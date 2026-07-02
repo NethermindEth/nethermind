@@ -51,5 +51,13 @@ public class DiscoveryConfig : IDiscoveryConfig
 
     public DiscoveryVersion DiscoveryVersion { get; set; } = DiscoveryVersion.V4;
 
+    public bool EnableTopicDiscovery { get; set; } = true;
+
     public int ConcurrentDiscoveryJob { get; set; } = 10;
+}
+
+internal static class DiscoveryConfigExtensions
+{
+    public static bool IsTopicDiscoveryEnabled(this IDiscoveryConfig discoveryConfig)
+        => discoveryConfig.EnableTopicDiscovery && (discoveryConfig.DiscoveryVersion & DiscoveryVersion.V5) != 0;
 }

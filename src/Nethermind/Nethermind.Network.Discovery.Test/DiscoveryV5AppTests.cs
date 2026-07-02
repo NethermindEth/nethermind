@@ -3,6 +3,7 @@
 
 using Autofac;
 using Autofac.Features.AttributeFilters;
+using Nethermind.Blockchain.Find;
 using Nethermind.Config;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -23,6 +24,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using NetworkForkId = Nethermind.Network.ForkId;
 
 namespace Nethermind.Network.Discovery.Test;
 
@@ -52,14 +54,18 @@ public class DiscoveryV5AppTests
         IEnode enode = new Enode(nodeKey.PublicKey, externalIp, networkConfig.P2PPort, networkConfig.DiscoveryPort);
         IIPResolver ipResolver = new FixedIpResolver(networkConfig);
         EthereumEcdsa ecdsa = new(0);
+        DiscoveryConfig discoveryConfig = new() { DiscoveryVersion = DiscoveryVersion.V5 };
         ContainerBuilder builder = new();
         builder.RegisterInstance(LimboLogs.Instance).As<ILogManager>();
         builder.RegisterInstance(networkConfig).As<INetworkConfig>();
+        builder.RegisterInstance(discoveryConfig).As<IDiscoveryConfig>();
         builder.RegisterInstance(enode).As<IEnode>();
         builder.RegisterInstance(ipResolver).As<IIPResolver>();
         builder.RegisterInstance(nodeKey).Keyed<IProtectedPrivateKey>(IProtectedPrivateKey.NodeKey);
         builder.RegisterInstance(ecdsa).As<IEthereumEcdsa>().As<IEcdsa>();
         builder.RegisterInstance(new CryptoRandom()).As<ICryptoRandom>();
+        builder.RegisterInstance(CreateForkInfo()).As<IForkInfo>();
+        builder.RegisterInstance(CreateBlockFinder()).As<IBlockFinder>();
         builder.RegisterInstance(new NetworkStorage(_discoveryDb, LimboLogs.Instance)).Keyed<INetworkStorage>(DbNames.DiscoveryV5Nodes);
         builder.RegisterInstance(Substitute.For<INodeStatsManager>()).As<INodeStatsManager>();
         builder.RegisterType<NodeRecordProvider>().As<INodeRecordProvider>().WithAttributeFiltering().SingleInstance();
@@ -72,11 +78,25 @@ public class DiscoveryV5AppTests
             enode,
             ipResolver,
             networkConfig,
-            new DiscoveryConfig { },
+            discoveryConfig,
             new ProcessExitSource(CancellationToken.None),
             LimboLogs.Instance,
             configureDiscv5Services
         );
+    }
+
+    private static IForkInfo CreateForkInfo()
+    {
+        IForkInfo forkInfo = Substitute.For<IForkInfo>();
+        forkInfo.GetForkId(Arg.Any<ulong>(), Arg.Any<ulong>()).Returns(new NetworkForkId(0x01020304, 0));
+        return forkInfo;
+    }
+
+    private static IBlockFinder CreateBlockFinder()
+    {
+        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
+        blockFinder.Head.Returns(Build.A.Block.WithNumber(1).TestObject);
+        return blockFinder;
     }
 
     [TearDown]

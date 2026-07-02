@@ -281,9 +281,89 @@ public class CodecTests
     }
 
     [Test]
+    public void MessageCodec_Roundtrips_RegTopic()
+    {
+        Hash256 topic = new("0x1111111111111111111111111111111111111111111111111111111111111111");
+        NodeRecord record = CreateNodeRecord(new PrivateKey(GethNodeAPrivateKey));
+        using RegTopicMsg message = new([0, 0, 0, 5], topic, record, new byte[] { 7, 8 }, [1, 255, 256]);
+
+        ArrayPoolSpan<byte> encoded = MessageCodec.Encode(message);
+        using Discv5Message decoded = MessageCodec.DecodeOwned(encoded.AsReadOnlyMemory(), encoded);
+
+        Assert.That(decoded, Is.InstanceOf<RegTopicMsg>());
+        RegTopicMsg decodedRegTopic = (RegTopicMsg)decoded;
+        Assert.That(decodedRegTopic.RequestId, Is.EqualTo(message.RequestId));
+        Assert.That(decodedRegTopic.Topic, Is.EqualTo(message.Topic));
+        Assert.That(decodedRegTopic.Record.EnrString, Is.EqualTo(message.Record.EnrString));
+        Assert.That(decodedRegTopic.Ticket.ToArray(), Is.EqualTo(message.Ticket.ToArray()));
+        Assert.That(decodedRegTopic.Distances, Is.EqualTo(message.Distances));
+    }
+
+    [Test]
+    public void MessageCodec_Roundtrips_RegConfirmation()
+    {
+        using RegConfirmationMsg message = new([0, 0, 0, 6], 1, new byte[] { 9, 10 }, 123);
+
+        ArrayPoolSpan<byte> encoded = MessageCodec.Encode(message);
+        using Discv5Message decoded = MessageCodec.DecodeOwned(encoded.AsReadOnlyMemory(), encoded);
+
+        Assert.That(decoded, Is.InstanceOf<RegConfirmationMsg>());
+        RegConfirmationMsg decodedRegConfirmation = (RegConfirmationMsg)decoded;
+        Assert.That(decodedRegConfirmation.RequestId, Is.EqualTo(message.RequestId));
+        Assert.That(decodedRegConfirmation.Total, Is.EqualTo(message.Total));
+        Assert.That(decodedRegConfirmation.Ticket.ToArray(), Is.EqualTo(message.Ticket.ToArray()));
+        Assert.That(decodedRegConfirmation.WaitTimeMilliseconds, Is.EqualTo(message.WaitTimeMilliseconds));
+    }
+
+    [Test]
+    public void MessageCodec_Roundtrips_TopicQuery()
+    {
+        Hash256 topic = new("0x1111111111111111111111111111111111111111111111111111111111111111");
+        using TopicQueryMsg message = new([0, 0, 0, 7], topic, [1, 255, 256]);
+
+        using ArrayPoolSpan<byte> encoded = MessageCodec.Encode(message);
+        using Discv5Message decoded = MessageCodec.Decode(encoded);
+
+        Assert.That(decoded, Is.InstanceOf<TopicQueryMsg>());
+        TopicQueryMsg decodedTopicQuery = (TopicQueryMsg)decoded;
+        Assert.That(decodedTopicQuery.RequestId, Is.EqualTo(message.RequestId));
+        Assert.That(decodedTopicQuery.Topic, Is.EqualTo(message.Topic));
+        Assert.That(decodedTopicQuery.Distances, Is.EqualTo(message.Distances));
+    }
+
+    [Test]
+    public void MessageCodec_Roundtrips_TopicNodes()
+    {
+        NodeRecord skippedRecord = CreateNodeRecord(new PrivateKey(GethNodeAPrivateKey));
+        NodeRecord expectedRecord = CreateNodeRecord(new PrivateKey(GethNodeBPrivateKey));
+        NodeRecord[] records = [skippedRecord, expectedRecord];
+        using TopicNodesMsg message = new([0, 0, 0, 8], 1, new ArraySegment<NodeRecord>(records, 1, 1));
+
+        using ArrayPoolSpan<byte> encoded = MessageCodec.Encode(message);
+        using Discv5Message decoded = MessageCodec.Decode(encoded);
+
+        Assert.That(decoded, Is.InstanceOf<TopicNodesMsg>());
+        TopicNodesMsg decodedTopicNodes = (TopicNodesMsg)decoded;
+        Assert.That(decodedTopicNodes.RequestId, Is.EqualTo(message.RequestId));
+        Assert.That(decodedTopicNodes.Total, Is.EqualTo(message.Total));
+        Assert.That(decodedTopicNodes.Records.Count, Is.EqualTo(1));
+        Assert.That(decodedTopicNodes.Records[0].EnrString, Is.EqualTo(expectedRecord.EnrString));
+    }
+
+    [Test]
     public void MessageCodec_Requires_Owned_Memory_For_Talk_Messages()
     {
         using TalkRespMsg message = new([0, 0, 0, 4], new byte[] { 5, 6, 7, 8 });
+        using ArrayPoolSpan<byte> encoded = MessageCodec.Encode(message);
+
+        Assert.That(() => MessageCodec.Decode(encoded), Throws.TypeOf<RlpException>());
+    }
+
+    [Test]
+    public void MessageCodec_Requires_Owned_Memory_For_RegTopic()
+    {
+        NodeRecord record = CreateNodeRecord(new PrivateKey(GethNodeAPrivateKey));
+        using RegTopicMsg message = new([0, 0, 0, 5], Hash256.Zero, record, new byte[] { 1 }, [1]);
         using ArrayPoolSpan<byte> encoded = MessageCodec.Encode(message);
 
         Assert.That(() => MessageCodec.Decode(encoded), Throws.TypeOf<RlpException>());
@@ -353,6 +433,81 @@ public class CodecTests
         Assert.That(() => MessageCodec.Decode(message), Throws.TypeOf<RlpException>());
     }
 
+    [Test]
+    public void MessageCodec_Rejects_Too_Many_TopicQuery_Distances()
+    {
+        Rlp[] distances = new Rlp[Distances.MaxCount + 1];
+        Array.Fill(distances, Rlp.Encode(1));
+        byte[] message = CreateMessage(
+            MessageType.TopicQuery,
+            Rlp.Encode(
+                Rlp.Encode(new byte[] { 1 }),
+                Rlp.Encode(new byte[Hash256.Size]),
+                Rlp.Encode(distances)));
+
+        Assert.That(() => MessageCodec.Decode(message), Throws.TypeOf<RlpException>());
+    }
+
+    [Test]
+    public void MessageCodec_Rejects_Invalid_TopicQuery_Topic_Length()
+    {
+        byte[] message = CreateMessage(
+            MessageType.TopicQuery,
+            Rlp.Encode(
+                Rlp.Encode(new byte[] { 1 }),
+                Rlp.Encode(new byte[Hash256.Size - 1]),
+                Rlp.Encode(Array.Empty<Rlp>())));
+
+        Assert.That(() => MessageCodec.Decode(message), Throws.TypeOf<RlpException>());
+    }
+
+    [Test]
+    public void MessageCodec_Rejects_Invalid_RegTopic_Topic_Length()
+    {
+        NodeRecord record = CreateNodeRecord(new PrivateKey(GethNodeAPrivateKey));
+        byte[] message = CreateMessage(
+            MessageType.RegTopic,
+            Rlp.Encode(
+                Rlp.Encode(new byte[] { 1 }),
+                Rlp.Encode(new byte[Hash256.Size - 1]),
+                new Rlp(record.ToRlpBytes()),
+                Rlp.Encode(Array.Empty<byte>()),
+                Rlp.Encode(Rlp.Encode(1))));
+
+        AssertDecodeOwnedThrows(message);
+    }
+
+    [TestCase(0)]
+    [TestCase(257)]
+    public void MessageCodec_Rejects_Invalid_TopicQuery_Distance(int distance)
+    {
+        byte[] message = CreateMessage(
+            MessageType.TopicQuery,
+            Rlp.Encode(
+                Rlp.Encode(new byte[] { 1 }),
+                Rlp.Encode(new byte[Hash256.Size]),
+                Rlp.Encode(Rlp.Encode(distance))));
+
+        Assert.That(() => MessageCodec.Decode(message), Throws.TypeOf<RlpException>());
+    }
+
+    [TestCase(0)]
+    [TestCase(257)]
+    public void MessageCodec_Rejects_Invalid_RegTopic_Distance(int distance)
+    {
+        NodeRecord record = CreateNodeRecord(new PrivateKey(GethNodeAPrivateKey));
+        byte[] message = CreateMessage(
+            MessageType.RegTopic,
+            Rlp.Encode(
+                Rlp.Encode(new byte[] { 1 }),
+                Rlp.Encode(new byte[Hash256.Size]),
+                new Rlp(record.ToRlpBytes()),
+                Rlp.Encode(Array.Empty<byte>()),
+                Rlp.Encode(Rlp.Encode(distance))));
+
+        AssertDecodeOwnedThrows(message);
+    }
+
     private static PacketCodec CreateCodec(PrivateKey privateKey)
         => new(
             new InsecureProtectedPrivateKey(privateKey),
@@ -374,6 +529,22 @@ public class CodecTests
         message[0] = (byte)messageType;
         payload.Bytes.CopyTo(message.AsSpan(1));
         return message;
+    }
+
+    private static void AssertDecodeOwnedThrows(byte[] message)
+    {
+        ArrayPoolSpan<byte> owner = new(message.Length);
+        message.CopyTo(owner);
+
+        Discv5Message? decoded = null;
+        try
+        {
+            Assert.That(() => decoded = MessageCodec.DecodeOwned(owner.AsReadOnlyMemory(), owner), Throws.TypeOf<RlpException>());
+        }
+        finally
+        {
+            decoded?.Dispose();
+        }
     }
 
     private static void AssertRequestId(RequestId requestId, ReadOnlySpan<byte> expected)

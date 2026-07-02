@@ -82,6 +82,26 @@ public class KademliaAdapterTests
         Assert.Throws<ArgumentOutOfRangeException>(() => adapter.GetNodesAtDistances([distance]));
     }
 
+    [TestCase(0)]
+    [TestCase(257)]
+    public void FindTopicNodes_ShouldRejectInvalidTopicDistance(int distance)
+    {
+        KademliaAdapter adapter = CreateAdapter();
+        Node receiver = CreateNode(TestItem.PublicKeyB, 2);
+
+        Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => adapter.FindTopicNodes(receiver, Hash256.Zero, [distance], CancellationToken.None));
+    }
+
+    [TestCase(0)]
+    [TestCase(257)]
+    public void RegisterTopic_ShouldRejectInvalidTopicDistance(int distance)
+    {
+        KademliaAdapter adapter = CreateAdapter();
+        Node registrar = CreateNode(TestItem.PublicKeyB, 2);
+
+        Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => adapter.RegisterTopic(registrar, Hash256.Zero, [distance], ReadOnlyMemory<byte>.Empty, CancellationToken.None));
+    }
+
     [Test]
     public void TryAcceptChallenge_ShouldLimitBurstPerIp()
     {

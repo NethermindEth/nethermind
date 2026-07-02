@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Net;
@@ -126,6 +126,10 @@ public class NodeRecordSigner(IEcdsa? ethereumEcdsa, PrivateKey? privateKey = nu
                     ReadOnlySpan<byte> keyBytes = reader.DecodeByteArraySpan();
                     CompressedPublicKey reportedKey = new(keyBytes);
                     nodeRecord.SetEntry(new SecP256k1Entry(reportedKey));
+                    break;
+                case 15 when key.SequenceEqual(EnrContentKey.TopicDiscoveryU8):
+                    int topicDiscoveryVersion = reader.DecodePositiveInt();
+                    nodeRecord.SetEntry(new TopicDiscoveryEntry(topicDiscoveryVersion));
                     break;
                 default:
                     int valueStart = reader.Position;

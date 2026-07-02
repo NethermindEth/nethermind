@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 namespace Nethermind.Network.Enr
@@ -61,6 +61,12 @@ namespace Nethermind.Network.Enr
         /// </summary>
         public const string Udp = "udp";
         public static ReadOnlySpan<byte> UdpU8 => "udp"u8;
+
+        /// <summary>
+        /// Topic discovery protocol version.
+        /// </summary>
+        public const string TopicDiscovery = "topic-discovery";
+        public static ReadOnlySpan<byte> TopicDiscoveryU8 => "topic-discovery"u8;
 
         /// <summary>
         /// IPv6-specific UDP port, big endian integer

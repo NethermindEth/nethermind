@@ -197,14 +197,185 @@ public class WireTests
         peerA.Kademlia.Received().AddOrRefresh(Arg.Is<Node>(node => node.Id.Equals(TestItem.PrivateKeyC.PublicKey)));
     }
 
-    private static TestPeer CreatePeer(PrivateKey privateKey, IPEndPoint endpoint, bool includeEndpointInRecord = true)
+    [Test]
+    public async Task TopicQuery_Completes_With_Empty_TopicNodes_Response()
+    {
+        IPEndPoint endpointA = IPEndPoint.Parse("127.0.0.1:10000");
+        IPEndPoint endpointB = IPEndPoint.Parse("127.0.0.1:10001");
+        await using TestPeer peerA = CreatePeer(TestItem.PrivateKeyA, endpointA);
+        await using TestPeer peerB = CreatePeer(TestItem.PrivateKeyB, endpointB);
+        Node nodeB = new(TestItem.PrivateKeyB.PublicKey, endpointB)
+        {
+            Enr = peerB.NodeRecordProvider.Current.EnrString
+        };
+
+        using CancellationTokenSource cancellationSource = new(10_000);
+        Task runA = peerA.Adapter.RunAsync(cancellationSource.Token);
+        Task runB = peerB.Adapter.RunAsync(cancellationSource.Token);
+
+        Task<Node[]?> topicTask = peerA.Adapter.FindTopicNodes(nodeB, TestItem.KeccakA, [1], cancellationSource.Token);
+        await PumpUntilComplete(topicTask, peerA, peerB, cancellationSource.Token);
+        Node[]? nodes = await topicTask;
+
+        await cancellationSource.CancelAsync();
+        await Task.WhenAll(runA, runB);
+
+        Assert.That(nodes, Is.Not.Null);
+        Assert.That(nodes, Is.Empty);
+        peerA.Kademlia.Received().AddOrRefresh(Arg.Is<Node>(node => node.Id.Equals(TestItem.PrivateKeyB.PublicKey)));
+        peerB.Kademlia.Received().AddOrRefresh(Arg.Is<Node>(node => node.Id.Equals(TestItem.PrivateKeyA.PublicKey)));
+    }
+
+    [Test]
+    public async Task RegisterTopic_Allows_Querying_Advertiser()
+    {
+        IPEndPoint endpointA = IPEndPoint.Parse("127.0.0.1:10000");
+        IPEndPoint endpointB = IPEndPoint.Parse("127.0.0.1:10001");
+        IPEndPoint endpointC = IPEndPoint.Parse("127.0.0.1:10002");
+        await using TestPeer peerA = CreatePeer(TestItem.PrivateKeyA, endpointA);
+        await using TestPeer peerB = CreatePeer(TestItem.PrivateKeyB, endpointB);
+        await using TestPeer peerC = CreatePeer(TestItem.PrivateKeyC, endpointC);
+        Node nodeB = new(TestItem.PrivateKeyB.PublicKey, endpointB)
+        {
+            Enr = peerB.NodeRecordProvider.Current.EnrString
+        };
+        Node nodeC = new(TestItem.PrivateKeyC.PublicKey, endpointC)
+        {
+            Enr = peerC.NodeRecordProvider.Current.EnrString
+        };
+        int auxiliaryDistance = Hash256KademliaDistance.Instance.CalculateLogDistance(TestItem.KeccakA, nodeC.Id.Hash);
+        peerB.Kademlia.IterateNodes().Returns([nodeC]);
+
+        using CancellationTokenSource cancellationSource = new(10_000);
+        Task runA = peerA.Adapter.RunAsync(cancellationSource.Token);
+        Task runB = peerB.Adapter.RunAsync(cancellationSource.Token);
+        Task runC = peerC.Adapter.RunAsync(cancellationSource.Token);
+
+        Task<TopicRegistrationResult?> firstRegistrationTask = peerA.Adapter.RegisterTopic(nodeB, TestItem.KeccakA, [auxiliaryDistance], ReadOnlyMemory<byte>.Empty, cancellationSource.Token);
+        await PumpUntilComplete(firstRegistrationTask, peerA, peerB, cancellationSource.Token);
+        TopicRegistrationResult? firstRegistration = await firstRegistrationTask;
+        Assert.That(firstRegistration, Is.Not.Null);
+        Assert.That(firstRegistration!.IsAdmitted, Is.False);
+        Assert.That(firstRegistration.Ticket, Is.Not.Empty);
+
+        await Task.Delay(firstRegistration.WaitTime + TimeSpan.FromMilliseconds(20), cancellationSource.Token);
+
+        Task<TopicRegistrationResult?> registrationTask = peerA.Adapter.RegisterTopic(nodeB, TestItem.KeccakA, [auxiliaryDistance], firstRegistration.Ticket, cancellationSource.Token);
+        await PumpUntilComplete(registrationTask, peerA, peerB, cancellationSource.Token);
+        TopicRegistrationResult? registration = await registrationTask;
+
+        Task<Node[]?> topicTask = peerC.Adapter.FindTopicNodes(nodeB, TestItem.KeccakA, [1], cancellationSource.Token);
+        await PumpUntilComplete(topicTask, peerC, peerB, cancellationSource.Token);
+        Node[]? nodes = await topicTask;
+
+        await cancellationSource.CancelAsync();
+        await Task.WhenAll(runA, runB, runC);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(registration, Is.Not.Null);
+            Assert.That(registration!.IsAdmitted, Is.True);
+            Assert.That(registration.Ticket, Is.Empty);
+            Assert.That(registration.WaitTime, Is.GreaterThan(TimeSpan.Zero));
+            Assert.That(nodes, Is.Not.Null);
+            Assert.That(nodes, Has.Length.EqualTo(1));
+            Assert.That(nodes![0].Id, Is.EqualTo(TestItem.PrivateKeyA.PublicKey));
+        }
+    }
+
+    [Test]
+    public async Task TopicQuery_ShouldNotReturnPrivateAdvertiserToPublicRequester()
+    {
+        IPEndPoint privateEndpointA = IPEndPoint.Parse("127.0.0.1:10000");
+        IPEndPoint privateEndpointB = IPEndPoint.Parse("127.0.0.1:10001");
+        IPEndPoint publicEndpointC = IPEndPoint.Parse("8.8.8.8:10002");
+        await using TestPeer peerA = CreatePeer(TestItem.PrivateKeyA, privateEndpointA);
+        await using TestPeer peerB = CreatePeer(TestItem.PrivateKeyB, privateEndpointB);
+        await using TestPeer peerC = CreatePeer(TestItem.PrivateKeyC, publicEndpointC);
+        Node nodeB = new(TestItem.PrivateKeyB.PublicKey, privateEndpointB)
+        {
+            Enr = peerB.NodeRecordProvider.Current.EnrString
+        };
+
+        using CancellationTokenSource cancellationSource = new(10_000);
+        Task runA = peerA.Adapter.RunAsync(cancellationSource.Token);
+        Task runB = peerB.Adapter.RunAsync(cancellationSource.Token);
+        Task runC = peerC.Adapter.RunAsync(cancellationSource.Token);
+
+        Task<TopicRegistrationResult?> firstRegistrationTask = peerA.Adapter.RegisterTopic(nodeB, TestItem.KeccakA, [1], ReadOnlyMemory<byte>.Empty, cancellationSource.Token);
+        await PumpUntilComplete(firstRegistrationTask, peerA, peerB, cancellationSource.Token);
+        TopicRegistrationResult? firstRegistration = await firstRegistrationTask;
+        Assert.That(firstRegistration, Is.Not.Null);
+
+        await Task.Delay(firstRegistration!.WaitTime + TimeSpan.FromMilliseconds(20), cancellationSource.Token);
+
+        Task<TopicRegistrationResult?> registrationTask = peerA.Adapter.RegisterTopic(nodeB, TestItem.KeccakA, [1], firstRegistration.Ticket, cancellationSource.Token);
+        await PumpUntilComplete(registrationTask, peerA, peerB, cancellationSource.Token);
+        TopicRegistrationResult? registration = await registrationTask;
+
+        Task<Node[]?> topicTask = peerC.Adapter.FindTopicNodes(nodeB, TestItem.KeccakA, [1], cancellationSource.Token);
+        await PumpUntilComplete(topicTask, peerC, peerB, cancellationSource.Token);
+        Node[]? nodes = await topicTask;
+
+        await cancellationSource.CancelAsync();
+        await Task.WhenAll(runA, runB, runC);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(registration, Is.Not.Null);
+            Assert.That(registration!.IsAdmitted, Is.True);
+            Assert.That(nodes, Is.Not.Null);
+            Assert.That(nodes, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task RegisterTopic_ShouldNotAdmitUdpOnlyAdvertiser()
+    {
+        IPEndPoint endpointA = IPEndPoint.Parse("127.0.0.1:10000");
+        IPEndPoint endpointB = IPEndPoint.Parse("127.0.0.1:10001");
+        IPEndPoint endpointC = IPEndPoint.Parse("127.0.0.1:10002");
+        await using TestPeer peerA = CreatePeer(TestItem.PrivateKeyA, endpointA, includeTcpInRecord: false);
+        await using TestPeer peerB = CreatePeer(TestItem.PrivateKeyB, endpointB);
+        await using TestPeer peerC = CreatePeer(TestItem.PrivateKeyC, endpointC);
+        Node nodeB = new(TestItem.PrivateKeyB.PublicKey, endpointB)
+        {
+            Enr = peerB.NodeRecordProvider.Current.EnrString
+        };
+
+        using CancellationTokenSource cancellationSource = new(10_000);
+        Task runA = peerA.Adapter.RunAsync(cancellationSource.Token);
+        Task runB = peerB.Adapter.RunAsync(cancellationSource.Token);
+        Task runC = peerC.Adapter.RunAsync(cancellationSource.Token);
+
+        Task<TopicRegistrationResult?> registrationTask = peerA.Adapter.RegisterTopic(nodeB, TestItem.KeccakA, [1], ReadOnlyMemory<byte>.Empty, cancellationSource.Token);
+        await PumpUntilComplete(registrationTask, peerA, peerB, cancellationSource.Token);
+        TopicRegistrationResult? registration = await registrationTask;
+
+        Task<Node[]?> topicTask = peerC.Adapter.FindTopicNodes(nodeB, TestItem.KeccakA, [1], cancellationSource.Token);
+        await PumpUntilComplete(topicTask, peerC, peerB, cancellationSource.Token);
+        Node[]? nodes = await topicTask;
+
+        await cancellationSource.CancelAsync();
+        await Task.WhenAll(runA, runB, runC);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(registration, Is.Not.Null);
+            Assert.That(registration!.IsAdmitted, Is.False);
+            Assert.That(nodes, Is.Not.Null);
+            Assert.That(nodes, Is.Empty);
+        }
+    }
+
+    private static TestPeer CreatePeer(PrivateKey privateKey, IPEndPoint endpoint, bool includeEndpointInRecord = true, bool includeTcpInRecord = true)
     {
         IKademlia<PublicKey, Node> kademlia = Substitute.For<IKademlia<PublicKey, Node>>();
         NettyDiscoveryV5Handler handler = new(new TestLogManager());
         EmbeddedChannel channel = new();
         handler.InitializeChannel(channel);
 
-        TestNodeRecordProvider nodeRecordProvider = new(privateKey, endpoint, includeEndpointInRecord);
+        TestNodeRecordProvider nodeRecordProvider = new(privateKey, endpoint, includeEndpointInRecord, includeTcpInRecord);
         PacketCodec packetCodec = new(
             new InsecureProtectedPrivateKey(privateKey),
             new CryptoRandom(),
@@ -284,12 +455,14 @@ public class WireTests
         }
     }
 
-    private sealed class TestNodeRecordProvider(PrivateKey privateKey, IPEndPoint endpoint, bool includeEndpoint) : INodeRecordProvider
+    private sealed class TestNodeRecordProvider(PrivateKey privateKey, IPEndPoint endpoint, bool includeEndpoint, bool includeTcp) : INodeRecordProvider
     {
         public NodeRecord Current { get; } = includeEndpoint
-            ? TestEnrBuilder.BuildSigned(privateKey, endpoint.Address, tcpPort: endpoint.Port, udpPort: endpoint.Port)
+            ? TestEnrBuilder.BuildSigned(privateKey, endpoint.Address, tcpPort: includeTcp ? endpoint.Port : null, udpPort: endpoint.Port, configureExtras: AddTopicDiscovery)
             : TestEnrBuilder.BuildSignedWithoutEndpoint(privateKey);
 
         public ValueTask<NodeRecord> GetCurrentAsync(CancellationToken cancellationToken = default) => new(Current);
     }
+
+    private static void AddTopicDiscovery(NodeRecord enr) => enr.SetEntry(TopicDiscoveryEntry.Current);
 }

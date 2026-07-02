@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Autofac.Features.AttributeFilters;
@@ -12,7 +12,8 @@ public sealed class NodeRecordProvider(
     [KeyFilter(IProtectedPrivateKey.NodeKey)] IProtectedPrivateKey nodeKey,
     IIPResolver ipResolver,
     IEthereumEcdsa ethereumEcdsa,
-    INetworkConfig networkConfig
+    INetworkConfig networkConfig,
+    IDiscoveryConfig discoveryConfig
 ) : INodeRecordProvider
 {
     private readonly Lock _lock = new();
@@ -45,6 +46,10 @@ public sealed class NodeRecordProvider(
         selfNodeRecord.SetEntry(new TcpEntry(networkConfig.P2PPort));
         selfNodeRecord.SetEntry(new UdpEntry(networkConfig.DiscoveryPort));
         selfNodeRecord.SetEntry(new SecP256k1Entry(nodeKey.CompressedPublicKey));
+        if (discoveryConfig.IsTopicDiscoveryEnabled())
+        {
+            selfNodeRecord.SetEntry(TopicDiscoveryEntry.Current);
+        }
         selfNodeRecord.EnrSequence = 1;
         NodeRecordSigner enrSigner = new(ethereumEcdsa, nodeKey.Unprotect());
         enrSigner.Sign(selfNodeRecord);
