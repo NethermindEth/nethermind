@@ -16,6 +16,8 @@ namespace Nethermind.Network.Discovery.Discv5.Kademlia;
 public sealed class NodeSource(
     IKademlia<PublicKey, Node> kademlia,
     IKademliaDiscovery<PublicKey, Node> kademliaDiscovery,
+    ITopicDiscoveryService topicDiscoveryService,
+    IForkIdTopicProvider forkIdTopicProvider,
     IDiscoveryConfig discoveryConfig,
     KademliaConfig<Node> kademliaConfig,
     IDiscv5RecordFilter recordFilter,
@@ -23,6 +25,7 @@ public sealed class NodeSource(
     : IKademliaNodeSource
 {
     private const int ChannelCapacity = 64;
+    private const int ForkTopicResultLimit = 16;
 
     private readonly ILogger _logger = logManager.GetClassLogger<NodeSource>();
     private readonly Hash256 _currentNodeHash = kademliaConfig.CurrentNodeId.IdHash;
@@ -51,7 +54,11 @@ public sealed class NodeSource(
 
         if (_logger.IsDebug) _logger.Debug($"Discv5 node source emitted {initialNodes} initial nodes from the routing table.");
 
-        Task discoverTask = DiscoverAsync();
+        Task activeDiscoveryTask = DiscoverAsync();
+        Task forkTopicDiscoveryTask = discoveryConfig.IsTopicDiscoveryEnabled()
+            ? DiscoverForkTopicAsync()
+            : Task.CompletedTask;
+        Task discoverTask = Task.WhenAll(activeDiscoveryTask, forkTopicDiscoveryTask);
         kademlia.OnNodeAdded += Handler;
         try
         {
@@ -80,20 +87,7 @@ public sealed class NodeSource(
             {
                 await foreach (Node node in kademliaDiscovery.DiscoverNodes(discoveryConfig.ConcurrentDiscoveryJob, ChannelCapacity, discoveryToken))
                 {
-                    if (!TryReservePeerCandidate(node, out Node? peerCandidate))
-                    {
-                        continue;
-                    }
-
-                    try
-                    {
-                        await channel.Writer.WriteAsync(peerCandidate, discoveryToken);
-                    }
-                    catch
-                    {
-                        recentlyWrittenNodes.Release(peerCandidate.IdHash);
-                        throw;
-                    }
+                    await WritePeerCandidate(node, discoveryToken);
                 }
             }
             catch (OperationCanceledException) when (discoveryToken.IsCancellationRequested)
@@ -102,6 +96,60 @@ public sealed class NodeSource(
             catch (Exception ex)
             {
                 if (_logger.IsError) _logger.Error("Discv5 Kademlia discovery node stream failed.", ex);
+            }
+        }
+
+        async Task DiscoverForkTopicAsync()
+        {
+            Hash256? currentTopic = null;
+            while (!discoveryToken.IsCancellationRequested)
+            {
+                try
+                {
+                    if (forkIdTopicProvider.TryGetCurrentTopic(out Hash256 topic, out Nethermind.Network.ForkId forkId))
+                    {
+                        if (currentTopic is null || !currentTopic.Equals(topic))
+                        {
+                            currentTopic = topic;
+                            if (_logger.IsDebug) _logger.Debug($"Discv5 fork topic switched to {topic} for fork id {forkId}.");
+                        }
+
+                        _ = await topicDiscoveryService.AdvertiseAsync(topic, discoveryToken);
+                        Node[] advertisers = await topicDiscoveryService.DiscoverAsync(topic, ForkTopicResultLimit, discoveryToken);
+                        for (int i = 0; i < advertisers.Length; i++)
+                        {
+                            await WritePeerCandidate(advertisers[i], discoveryToken);
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (discoveryToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    if (_logger.IsError) _logger.Error("Discv5 fork topic discovery loop failed.", ex);
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(discoveryConfig.DiscoveryInterval, 1_000)), discoveryToken);
+            }
+        }
+
+        async Task WritePeerCandidate(Node node, CancellationToken token)
+        {
+            if (!TryReservePeerCandidate(node, out Node? peerCandidate))
+            {
+                return;
+            }
+
+            try
+            {
+                await channel.Writer.WriteAsync(peerCandidate, token);
+            }
+            catch
+            {
+                recentlyWrittenNodes.Release(peerCandidate.IdHash);
+                throw;
             }
         }
 
