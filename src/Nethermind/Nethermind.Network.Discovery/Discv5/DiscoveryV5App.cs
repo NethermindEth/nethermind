@@ -70,8 +70,14 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
         _persistenceManager = services.PersistenceManager;
         _discv5Adapter = services.Discv5Adapter;
         _discoveryHandlerFactory = services.NettyDiscoveryHandlerFactory;
+        TopicDiscovery = services.TopicDiscoveryService;
         UseKademliaServices(services.NodeSource, services.Kademlia);
     }
+
+    /// <summary>
+    /// Gets the standardized discv5 TopDisc service for arbitrary topic advertisement and lookup.
+    /// </summary>
+    public ITopicDiscoveryService TopicDiscovery { get; }
 
     /// <summary>
     /// Just a small class to make resolve easier
@@ -80,6 +86,7 @@ public sealed class DiscoveryV5App : KademliaDiscoveryApp
         IKademliaNodeSource NodeSource,
         DiscoveryPersistenceManager PersistenceManager,
         IKademliaAdapter Discv5Adapter,
+        ITopicDiscoveryService TopicDiscoveryService,
         IKademlia<PublicKey, Node> Kademlia,
         Func<NettyDiscoveryV5Handler> NettyDiscoveryHandlerFactory
     )

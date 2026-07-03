@@ -3,7 +3,6 @@
 
 using Autofac;
 using Autofac.Features.AttributeFilters;
-using Nethermind.Blockchain.Find;
 using Nethermind.Config;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -14,6 +13,7 @@ using Nethermind.Kademlia;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
 using Nethermind.Network.Discovery.Discv5;
+using Nethermind.Network.Discovery.Discv5.Kademlia;
 using Nethermind.Network.Enr;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -24,7 +24,6 @@ using System.Collections.Generic;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
-using NetworkForkId = Nethermind.Network.ForkId;
 
 namespace Nethermind.Network.Discovery.Test;
 
@@ -64,8 +63,6 @@ public class DiscoveryV5AppTests
         builder.RegisterInstance(nodeKey).Keyed<IProtectedPrivateKey>(IProtectedPrivateKey.NodeKey);
         builder.RegisterInstance(ecdsa).As<IEthereumEcdsa>().As<IEcdsa>();
         builder.RegisterInstance(new CryptoRandom()).As<ICryptoRandom>();
-        builder.RegisterInstance(CreateForkInfo()).As<IForkInfo>();
-        builder.RegisterInstance(CreateBlockFinder()).As<IBlockFinder>();
         builder.RegisterInstance(new NetworkStorage(_discoveryDb, LimboLogs.Instance)).Keyed<INetworkStorage>(DbNames.DiscoveryV5Nodes);
         builder.RegisterInstance(Substitute.For<INodeStatsManager>()).As<INodeStatsManager>();
         builder.RegisterType<NodeRecordProvider>().As<INodeRecordProvider>().WithAttributeFiltering().SingleInstance();
@@ -83,20 +80,6 @@ public class DiscoveryV5AppTests
             LimboLogs.Instance,
             configureDiscv5Services
         );
-    }
-
-    private static IForkInfo CreateForkInfo()
-    {
-        IForkInfo forkInfo = Substitute.For<IForkInfo>();
-        forkInfo.GetForkId(Arg.Any<ulong>(), Arg.Any<ulong>()).Returns(new NetworkForkId(0x01020304, 0));
-        return forkInfo;
-    }
-
-    private static IBlockFinder CreateBlockFinder()
-    {
-        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
-        blockFinder.Head.Returns(Build.A.Block.WithNumber(1).TestObject);
-        return blockFinder;
     }
 
     [TearDown]
@@ -220,6 +203,10 @@ public class DiscoveryV5AppTests
             Assert.That(node, Is.Null);
         }
     }
+
+    [Test]
+    public void Should_Expose_Topic_Discovery_Service() =>
+        Assert.That(_discoveryV5App.TopicDiscovery, Is.InstanceOf<ITopicDiscoveryService>());
 
     [Test]
     public async Task AddNodeToDiscovery_ShouldSkipNodeWithoutEnr()

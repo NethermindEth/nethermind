@@ -1157,12 +1157,24 @@ public sealed class KademliaAdapter(
             ArrayPoolListRef<NodeRecord> result = new(MaxTopicAdvertisementsPerResponse);
             try
             {
-                for (int i = 0; i < advertisements.Count && result.Count < MaxTopicAdvertisementsPerResponse; i++)
+                int eligibleCount = 0;
+                for (int i = 0; i < advertisements.Count; i++)
                 {
                     TopicAdvertisement advertisement = advertisements[i];
                     if (IsAcceptableTopicAdvertiserRecord(advertisement.Record, advertisement.NodeId, allowNonRoutableRelays, recordFilter))
                     {
-                        result.Add(advertisement.Record);
+                        eligibleCount++;
+                        if (result.Count < MaxTopicAdvertisementsPerResponse)
+                        {
+                            result.Add(advertisement.Record);
+                            continue;
+                        }
+
+                        int replacementIndex = cryptoRandom.NextInt(eligibleCount);
+                        if (replacementIndex < MaxTopicAdvertisementsPerResponse)
+                        {
+                            result[replacementIndex] = advertisement.Record;
+                        }
                     }
                 }
 
@@ -1182,30 +1194,61 @@ public sealed class KademliaAdapter(
             return [];
         }
 
-        using PooledSet<Hash256> seen = new(MaxTopicAuxiliaryRecords);
-        ArrayPoolListRef<NodeRecord> result = new(MaxTopicAuxiliaryRecords);
-        try
+        Span<bool> requestedDistances = stackalloc bool[_distance.MaxDistance + 1];
+        int requestedDistanceCount = 0;
+        for (int i = 0; i < distances.Count; i++)
         {
-            bool allowNonRoutableRelays = requester.Address.Address.IsLoopbackOrPrivateOrLinkLocal;
-            TryAddTopicAuxiliaryRecord(selfRecord, topic, distances, requester.Id.Hash, allowNonRoutableRelays, seen, ref result);
-
-            TopicServiceNode[] serviceNodes = GetTopicServiceNodeEntries(topic);
-            for (int i = 0; i < serviceNodes.Length && result.Count < MaxTopicAuxiliaryRecords; i++)
+            int distance = distances[i];
+            if (distance <= 0 || distance > _distance.MaxDistance || requestedDistances[distance])
             {
-                TryAddTopicAuxiliaryRecord(serviceNodes[i].Record, topic, distances, requester.Id.Hash, allowNonRoutableRelays, seen, ref result);
+                continue;
             }
 
-            foreach (Node node in kademlia.Value.IterateNodes())
-            {
-                if (result.Count >= MaxTopicAuxiliaryRecords)
-                {
-                    break;
-                }
+            requestedDistances[distance] = true;
+            requestedDistanceCount++;
+        }
 
-                NodeRecord? record = GetFindNodeRecord(node, allowNonRoutableRelays);
-                if (record is not null)
+        if (requestedDistanceCount == 0)
+        {
+            return [];
+        }
+
+        NodeRecord?[] recordsByDistance = new NodeRecord?[_distance.MaxDistance + 1];
+        int[] candidateCountsByDistance = new int[_distance.MaxDistance + 1];
+        using PooledSet<Hash256> seen = new(MaxTopicAuxiliaryRecords);
+        bool allowNonRoutableRelays = requester.Address.Address.IsLoopbackOrPrivateOrLinkLocal;
+        int selectedDistanceCount = 0;
+
+        TrySelectTopicAuxiliaryRecord(selfRecord, topic, requestedDistances, requester.Id.Hash, allowNonRoutableRelays, seen, recordsByDistance, candidateCountsByDistance, ref selectedDistanceCount);
+
+        TopicServiceNode[] serviceNodes = GetTopicServiceNodeEntries(topic);
+        for (int i = 0; i < serviceNodes.Length; i++)
+        {
+            TrySelectTopicAuxiliaryRecord(serviceNodes[i].Record, topic, requestedDistances, requester.Id.Hash, allowNonRoutableRelays, seen, recordsByDistance, candidateCountsByDistance, ref selectedDistanceCount);
+        }
+
+        foreach (Node node in kademlia.Value.IterateNodes())
+        {
+            NodeRecord? record = GetFindNodeRecord(node, allowNonRoutableRelays);
+            if (record is not null)
+            {
+                TrySelectTopicAuxiliaryRecord(record, topic, requestedDistances, requester.Id.Hash, allowNonRoutableRelays, seen, recordsByDistance, candidateCountsByDistance, ref selectedDistanceCount);
+            }
+        }
+
+        if (selectedDistanceCount == 0)
+        {
+            return [];
+        }
+
+        ArrayPoolListRef<NodeRecord> result = new(Math.Min(MaxTopicAuxiliaryRecords, selectedDistanceCount));
+        try
+        {
+            for (int i = 1; i < recordsByDistance.Length && result.Count < MaxTopicAuxiliaryRecords; i++)
+            {
+                if (recordsByDistance[i] is { } record)
                 {
-                    TryAddTopicAuxiliaryRecord(record, topic, distances, requester.Id.Hash, allowNonRoutableRelays, seen, ref result);
+                    result.Add(record);
                 }
             }
 
@@ -1217,43 +1260,49 @@ public sealed class KademliaAdapter(
         }
     }
 
-    private bool TryAddTopicAuxiliaryRecord(
+    private bool TrySelectTopicAuxiliaryRecord(
         NodeRecord record,
         Hash256 topic,
-        Distances distances,
+        ReadOnlySpan<bool> requestedDistances,
         Hash256 requesterHash,
         bool allowNonRoutableRelays,
         PooledSet<Hash256> seen,
-        ref ArrayPoolListRef<NodeRecord> result)
+        NodeRecord?[] recordsByDistance,
+        int[] candidateCountsByDistance,
+        ref int selectedDistanceCount)
     {
-        if (result.Count >= MaxTopicAuxiliaryRecords ||
-            !HasSupportedTopicDiscovery(record) ||
+        if (!HasSupportedTopicDiscovery(record) ||
             recordFilter.Excludes(record) ||
             !Node.TryFromDiscoveryEnr(record, out Node? node) ||
             node.Id.Hash == requesterHash ||
             !DiscoveryV5App.IsDiscoveryAddressAcceptable(node.Address.Address, allowNonRoutableRelays) ||
-            !MatchesTopicDistance(topic, node.Id.Hash, distances) ||
             !seen.Add(node.Id.Hash))
         {
             return false;
         }
 
-        result.Add(record);
-        return true;
-    }
-
-    private bool MatchesTopicDistance(Hash256 topic, Hash256 nodeId, Distances distances)
-    {
-        int distance = _distance.CalculateLogDistance(topic, nodeId);
-        for (int i = 0; i < distances.Count; i++)
+        int distance = _distance.CalculateLogDistance(topic, node.Id.Hash);
+        if (distance <= 0 ||
+            distance >= requestedDistances.Length ||
+            !requestedDistances[distance])
         {
-            if (distances[i] == distance)
-            {
-                return true;
-            }
+            return false;
         }
 
-        return false;
+        int candidateCount = ++candidateCountsByDistance[distance];
+        if (recordsByDistance[distance] is null)
+        {
+            selectedDistanceCount++;
+            recordsByDistance[distance] = record;
+            return true;
+        }
+
+        if (cryptoRandom.NextInt(candidateCount) == 0)
+        {
+            recordsByDistance[distance] = record;
+        }
+
+        return true;
     }
 
     private void AddTopicServiceNodes(Hash256 topic, Node[] nodes)

@@ -20,6 +20,7 @@ public sealed class KademliaModule(Node currentNode, IReadOnlyList<Node> bootNod
     protected override void RegisterProtocolServices(ContainerBuilder builder) => builder
         .AddSingleton<IDiscv5RecordFilter>(ExecutionLayerDiscv5RecordFilter.Instance)
         .AddSingleton<IKademliaNodeSource, NodeSource>()
+        .AddSingleton<ITopicDiscoveryService, TopicDiscoveryService>()
         .AddSingleton<IKademliaAdapter, KademliaAdapter>()
         .Bind<IKademliaMessageSender<PublicKey, Node>, IKademliaAdapter>()
         .AddSingleton<NettyDiscoveryV5Handler>()
