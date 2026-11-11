@@ -430,7 +430,7 @@ public class BeaconNodeValidatorApiTests
         BeaconStateFulu state = HeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
         Attestation queued = new() { Data = new AttestationData { Slot = HeadSlot } };
-        for (int i = 0; i < BeaconSyncOrchestrator.VoteQueueCapacity; i++)
+        for (int i = 0; i < DeferredGossipValidation.VoteQueueCapacity; i++)
             if (!node.Orchestrator.QueueGossipAttestation(queued)) break;
         Assert.That(node.Orchestrator.QueueGossipAttestation(queued), Is.False);
         SingleAttestation attestation = await SignedAttestation(node, state);

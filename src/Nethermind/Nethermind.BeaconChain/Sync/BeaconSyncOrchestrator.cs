@@ -92,10 +92,8 @@ public sealed class BeaconSyncOrchestrator(
 
     internal const int WorkQueueCapacity = 512;
 
-    internal const int VoteQueueCapacity = 1024;
-
     /// <summary>The most queued votes that wait for a slot tick the worker has not reached.</summary>
-    internal const int MaxVotesAheadOfTick = VoteQueueCapacity / 4;
+    internal const int MaxVotesAheadOfTick = DeferredGossipValidation.VoteQueueCapacity / 4;
 
     /// <summary>The most gossip votes and slashings verified per worker pass, so a flood of them delays queued blocks by one batch at most.</summary>
     internal const int VotesPerPass = 64;
@@ -123,7 +121,7 @@ public sealed class BeaconSyncOrchestrator(
 
     // Each queued vote costs a BLS verify and a forged one is never penalized, so votes wait apart: a flood of them must not fill _work and drop gossip blocks.
     private readonly Channel<QueuedVote> _votes = Channel.CreateBounded<QueuedVote>(
-        new BoundedChannelOptions(VoteQueueCapacity) { SingleReader = true });
+        new BoundedChannelOptions(DeferredGossipValidation.VoteQueueCapacity) { SingleReader = true });
 
     // Keep early local attestations separate so they wait for their slot without blocking current votes.
     private readonly Channel<QueuedVote> _pendingAttestations = Channel.CreateBounded<QueuedVote>(

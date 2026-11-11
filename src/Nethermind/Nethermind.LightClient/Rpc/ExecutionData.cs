@@ -354,7 +354,7 @@ internal sealed class ExecutionData(IExecutionStateSource source, ISpecProvider 
         // A ready submission may follow the sender's announced local transactions, as eth_getTransactionCount("pending") reports.
         Account expected = requireReady ? source.GetPendingAccount(transaction.SenderAddress!, sender, transaction.Nonce) : sender;
         ValidateRelayNonce(transaction.Nonce, expected.Nonce, requireReady);
-        if (!TryGetSenderCost(mempoolTransaction, out UInt256 cost) || cost > expected.Balance)
+        if (!BoundedTransactionRelay.TryGetSenderCost(mempoolTransaction, out UInt256 cost) || cost > expected.Balance)
             throw Unready("Transaction exceeds the sender's authenticated balance.");
         if (sender.HasCode)
         {
@@ -380,23 +380,6 @@ internal sealed class ExecutionData(IExecutionStateSource source, ISpecProvider 
         if (submitted < expected) throw new RpcException(-32003, "Transaction nonce is below authenticated state.");
         if (requireReady && submitted > expected)
             throw new RpcException(6, "Transaction nonce has a gap from authenticated state.", RpcBackend.Quantity(expected));
-    }
-
-    internal static bool TryGetSenderCost(MempoolTransaction mempoolTransaction, out UInt256 cost)
-    {
-        Transaction transaction = mempoolTransaction.Transaction;
-        cost = default;
-        if (transaction.SupportsFrames)
-        {
-            cost = mempoolTransaction.PayerAddress is { } payer && payer != transaction.SenderAddress
-                ? UInt256.Zero : transaction.MaxFee;
-            return true;
-        }
-        UInt256 feeCap = transaction.Supports1559 ? transaction.MaxFeePerGas : transaction.GasPrice;
-        return !UInt256.MultiplyOverflow(feeCap, transaction.GasLimit, out UInt256 gasCost)
-            && !UInt256.AddOverflow(gasCost, transaction.Value, out cost)
-            && (!transaction.CarriesBlobs || BlobGasCalculator.TryCalculateBlobMaxFee(transaction.GetBlobCount(),
-                transaction.MaxFeePerBlobGas ?? UInt256.Zero, out UInt256 blobCost) && !UInt256.AddOverflow(cost, blobCost, out cost));
     }
 
     internal async Task<JsonElement> GetFeeHistoryAsync(BlockHeader[] headers, double[]? percentiles, CancellationToken cancellationToken)

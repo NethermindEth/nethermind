@@ -36,7 +36,8 @@ using ResultType = Nethermind.Core.ResultType;
 
 namespace Nethermind.LightClient.Rpc;
 
-internal sealed partial class EvmExecutor
+internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpecProvider specs, ILogManager logs, TimeProvider? clock = null,
+    ulong? secondsPerSlot = null, IWithdrawalProcessorFactory? withdrawalProcessorFactory = null, long cacheCapacity = BoundedMemoryCache.Capacity)
 {
     // Every state item a simulation touches first costs a proof round trip, so the limits stay far below a full node's.
     private readonly JsonRpcConfig _simulateConfig = new()
@@ -89,6 +90,12 @@ internal sealed partial class EvmExecutor
         .AddScoped<ITransactionProcessorAdapter, ITransactionProcessor, TransactionProcessorAdapterFactory>(
             static (processor, adapterFactory) => adapterFactory(processor))
         .Build();
+
+    partial void DisposeBlockExecutors()
+    {
+        _simulation.Dispose();
+        if (_replay.IsValueCreated) _replay.Value.Dispose();
+    }
 
     /// <summary>Runs <c>eth_simulateV1</c> on top of <paramref name="head"/>, fetching missing state between clean attempts.</summary>
     /// <param name="payload">The JSON simulation payload, read afresh for every attempt because the simulator mutates it.</param>

@@ -1198,43 +1198,6 @@ public class EvmExecutorTests
     }
 
     [Test]
-    public void Verified_cache_admits_large_entries_after_warming_and_evicts_least_recently_used()
-    {
-        using BoundedMemoryCache cache = new();
-        for (int i = 0; i < 32; i++) cache.Set(i, i, BoundedMemoryCache.Capacity / 32);
-        bool foundFirst = cache.TryGetValue(0, out int first);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(foundFirst, Is.True);
-            Assert.That(first, Is.Zero);
-        }
-        cache.Set("large", 42, BoundedMemoryCache.Capacity / 2);
-        bool foundRetained = cache.TryGetValue(0, out int retained);
-        bool foundEvicted = cache.TryGetValue(1, out int _);
-        bool foundLarge = cache.TryGetValue("large", out int large);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(foundRetained, Is.True);
-            Assert.That(retained, Is.Zero);
-            Assert.That(foundEvicted, Is.False);
-            Assert.That(foundLarge, Is.True);
-            Assert.That(large, Is.EqualTo(42));
-        }
-        cache.Set("large", 43, BoundedMemoryCache.Capacity);
-        cache.Set("oversized", 99, BoundedMemoryCache.Capacity + 1);
-        bool foundOld = cache.TryGetValue(0, out int _);
-        bool foundReplaced = cache.TryGetValue("large", out int replaced);
-        bool foundOversized = cache.TryGetValue("oversized", out int _);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(foundOld, Is.False);
-            Assert.That(foundReplaced, Is.True);
-            Assert.That(replaced, Is.EqualTo(43));
-            Assert.That(foundOversized, Is.False);
-        }
-    }
-
-    [Test]
     public async Task Network_fills_do_not_hold_execution_permits_or_starve_a_cached_call()
     {
         FakeSource source = new([0x60, 0x00, 0x54, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);

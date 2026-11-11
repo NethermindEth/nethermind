@@ -12,8 +12,6 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Consensus;
-using Nethermind.Consensus.AuRa;
-using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.Ethash;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Consensus.Validators;
@@ -29,12 +27,10 @@ using Nethermind.Core.Specs;
 using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
-using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.KeyStore.Config;
 using Nethermind.LightClient.Rpc;
 using Nethermind.Logging;
-using Nethermind.Merge.AuRa.Withdrawals;
 using Nethermind.Network;
 using Nethermind.Network.Config;
 using Nethermind.Network.Contract.P2P;
@@ -46,7 +42,6 @@ using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.Eip7928;
-using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
 using Nethermind.State.Snap;
@@ -66,7 +61,7 @@ using Nethermind.TxPool;
 namespace Nethermind.LightClient;
 
 /// <summary>Connects to execution peers without starting block or state synchronization.</summary>
-internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisposable
+internal sealed partial class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisposable
 {
     private const int ExecutionRequestLimit = 4;
     private const int ExecutionBulkLimit = ExecutionRequestLimit - 1;
@@ -140,36 +135,24 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
 
     internal ExecutionPeerTransport(string network, ILogManager logManager, VerifiedHead? head = null, ulong timestamp = 0,
         string? dataDirectory = null, Address[]? hostedAccounts = null, int port = 30307,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null, long cacheCapacity = BoundedMemoryCache.Capacity)
     {
         _clock = clock ?? TimeProvider.System;
-        _bodies = new(BodySize, _stop.Token);
-        _receipts = new(ReceiptsSize, _stop.Token);
-        _headers = new(static header => 2048 + header.ExtraData.LongLength, _stop.Token);
-        _accounts = new(static _ => 1024, _stop.Token);
-        _storage = new(static _ => 1024, _stop.Token);
-        _code = new(static bytes => bytes.Length, _stop.Token);
+        _bodies = new(BodySize, _stop.Token, cacheCapacity);
+        _receipts = new(ReceiptsSize, _stop.Token, cacheCapacity);
+        _headers = new(static header => 2048 + header.ExtraData.LongLength, _stop.Token, cacheCapacity);
+        _accounts = new(static _ => 1024, _stop.Token, cacheCapacity);
+        _storage = new(static _ => 1024, _stop.Token, cacheCapacity);
+        _code = new(static bytes => bytes.Length, _stop.Token, cacheCapacity);
         _blockAccessLists = new(static list => 1024 + 4L * BlockAccessListDecoder.Instance.GetLength(list, RlpBehaviors.None)
-            + 512L * list.ItemCount + 128L * list.TotalStorageChangeEvents, _stop.Token);
+            + 512L * list.ItemCount + 128L * list.TotalStorageChangeEvents, _stop.Token, cacheCapacity);
         _logManager = logManager;
         _logger = logManager.GetClassLogger<ExecutionPeerTransport>();
         if (hostedAccounts is { Length: > 0 })
             _hostedAccounts = new(hostedAccounts, this, DownloadStorageAsync, _logger);
         _ = typeof(EthashChainSpecEngineParameters).Assembly;
-        _ = typeof(AuRaChainSpecEngineParameters).Assembly;
-        TypeDiscovery.Initialize();
-        (string chainSpecFile, Hash256 genesisHash) = network switch
-        {
-            "mainnet" => ("foundation.json", KnownHashes.MainnetGenesis),
-            "hoodi" => ("hoodi.json", KnownHashes.HoodiGenesis),
-            "sepolia" => ("sepolia.json", KnownHashes.SepoliaGenesis),
-            "gnosis" => ("gnosis.json", KnownHashes.GnosisGenesis),
-            _ => throw new ArgumentException("Supported networks: mainnet, hoodi, sepolia, gnosis.", nameof(network)),
-        };
-        ChainSpec chainSpec = new ChainSpecFileLoader(new EthereumJsonSerializer(), logManager)
-            .LoadEmbeddedOrFromFile(chainSpecFile);
+        ChainSpec chainSpec = LoadChainSpec(network, logManager, out Hash256 genesisHash);
         bool isGnosis = network == "gnosis";
-        if (isGnosis) AuRaChainSpecLoader.ProcessChainSpec(chainSpec);
         (chainSpec.Genesis ?? throw new InvalidOperationException("Chain spec has no genesis block")).Header.Hash = genesisHash;
         _syncServer = new LightSyncServer(chainSpec, head, timestamp);
         InitConfig init = new() { DiagnosticMode = DiagnosticMode.MemDb, DataDir = "src/Nethermind/artifacts/lightclient-execution" };
@@ -200,13 +183,7 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         KeyStoreConfig keyStore = new() { KeyStoreDirectory = Path.GetFullPath(dataDirectory ?? init.DataDir) };
         ConfigProvider config = new(init, net, sync, discovery, keyStore, new FlatDbConfig { Enabled = false });
         ContainerBuilder builder = new();
-        builder.RegisterModule(new NethermindModule(chainSpec, config, logManager));
-        if (isGnosis)
-        {
-            builder.AddModule(new AuRaHeaderModule())
-                .AddSingleton(chainSpec.EngineChainSpecParametersProvider.GetChainSpecParameters<AuRaChainSpecEngineParameters>())
-                .AddModule(new AuRaWithdrawalModule());
-        }
+        RegisterModules(builder, chainSpec, config, logManager, isGnosis);
         builder.RegisterModule(new LightExecutionOverrides(_syncServer, _transactionRelay, _stop.Token));
         if (dataDirectory is not null)
         {
@@ -767,10 +744,11 @@ internal sealed class ExecutionPeerTransport : IExecutionStateSource, IAsyncDisp
         copy.ParentBeaconBlockRoot = CopyHash(header.ParentBeaconBlockRoot);
         copy.RequestsHash = CopyHash(header.RequestsHash);
         copy.BlockAccessListHash = CopyHash(header.BlockAccessListHash);
-        if (copy is AuRaBlockHeader { AuRaSignature: { } signature } aura)
-            aura.AuRaSignature = signature.AsSpan().ToArray();
+        CopyPlatformHeaderFields(copy);
         return copy;
     }
+
+    static partial void CopyPlatformHeaderFields(BlockHeader copy);
 
     private static Hash256? CopyHash(Hash256? hash) => hash is null ? null : new Hash256(hash.ValueHash256);
 

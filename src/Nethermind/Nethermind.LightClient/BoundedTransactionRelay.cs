@@ -6,6 +6,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
+using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.LightClient.Rpc;
 using Nethermind.Network.Contract.Messages;
@@ -54,7 +55,7 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
         foreach (object key in _transactions.Keys)
         {
             if (_transactions.TryGetValue(key, out Entry? entry) && entry is { IsAnnounced: true, Transaction: { } tx } && tx.SenderAddress == address
-                && tx.NonceKeys is null && tx.Nonce >= nonce && ExecutionData.TryGetSenderCost(tx, out UInt256 cost))
+                && tx.NonceKeys is null && tx.Nonce >= nonce && TryGetSenderCost(tx, out UInt256 cost))
             {
                 local ??= [];
                 if (!local.TryGetValue(tx.Nonce, out UInt256 existing) || cost < existing) local[tx.Nonce] = cost;
@@ -67,6 +68,23 @@ internal sealed class BoundedTransactionRelay : ITxPool, IDisposable
             nonce++;
         }
         return account.WithChangedNonce(nonce).WithChangedBalance(balance);
+    }
+
+    internal static bool TryGetSenderCost(MempoolTransaction mempoolTransaction, out UInt256 cost)
+    {
+        Transaction transaction = mempoolTransaction.Transaction;
+        cost = default;
+        if (transaction.SupportsFrames)
+        {
+            cost = mempoolTransaction.PayerAddress is { } payer && payer != transaction.SenderAddress
+                ? UInt256.Zero : transaction.MaxFee;
+            return true;
+        }
+        UInt256 feeCap = transaction.Supports1559 ? transaction.MaxFeePerGas : transaction.GasPrice;
+        return !UInt256.MultiplyOverflow(feeCap, transaction.GasLimit, out UInt256 gasCost)
+            && !UInt256.AddOverflow(gasCost, transaction.Value, out cost)
+            && (!transaction.CarriesBlobs || BlobGasCalculator.TryCalculateBlobMaxFee(transaction.GetBlobCount(),
+                transaction.MaxFeePerBlobGas ?? UInt256.Zero, out UInt256 blobCost) && !UInt256.AddOverflow(cost, blobCost, out cost));
     }
 
     public bool SupportsBlobs => true;
