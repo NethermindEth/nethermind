@@ -325,7 +325,7 @@ public class PbtDbManagerTests
             container.Resolve<IPbtPersistedSnapshotLoader>().Load();
             IPbtPersistedSnapshotCompactor compactor = container.Resolve<IPbtPersistedSnapshotCompactor>();
             Assert.That(compactor, Is.TypeOf<NullPbtPersistedSnapshotCompactor>());
-            ArrayPoolList<StateId> batch = new(8);
+            ArrayPoolList<StateId> batch = [with(8)];
             await compactor.EnqueueAsync(batch, 0, CancellationToken.None);
             Assert.That(() => batch.Add(StateId.PreGenesis), Throws.InstanceOf<ObjectDisposedException>());
         }
@@ -343,7 +343,7 @@ public class PbtDbManagerTests
             initial.Resolve<IPbtPersistedSnapshotLoader>().Load();
             IPbtPersistedSnapshotCompactor compactor = initial.Resolve<IPbtPersistedSnapshotCompactor>();
             Assert.That(compactor, Is.TypeOf<PbtPersistedSnapshotCompactor>());
-            ArrayPoolList<StateId> batch = new(8);
+            ArrayPoolList<StateId> batch = [with(8)];
             for (ulong block = 1; block <= 8; block++)
             {
                 StateId state = new(block, TestItem.KeccakA.ValueHash256);

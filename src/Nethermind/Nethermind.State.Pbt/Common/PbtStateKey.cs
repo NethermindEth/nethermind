@@ -15,7 +15,7 @@ public static class PbtStateKey
     public static ArrayPoolList<KeyValuePair<PbtPath, ValueHash256>> AccountLeaves(in ValueHash256 addressHash, Account account, CodeInfo? code)
     {
         PbtAccount stem = PbtAccount.From(account, code);
-        ArrayPoolList<KeyValuePair<PbtPath, ValueHash256>> leaves = new(2);
+        ArrayPoolList<KeyValuePair<PbtPath, ValueHash256>> leaves = [with(2)];
         if (stem.BasicData != default) leaves.Add(new(Eip8297KeyDerivation.AccountKey(addressHash, PbtKeyDerivation.BasicDataLeafKey), stem.BasicData));
         if (stem.IsDelegation)
         {

@@ -177,7 +177,7 @@ public sealed class PbtImageVerifier : IDisposable
             ValueHash256 codeLeaf = delegation ?? codeHash ?? throw new InvalidDataException("Account has no code-hash leaf.");
             Account account = new PbtAccount(basicData, codeLeaf, IsDelegation: delegation is not null).ToAccount();
             PbtOfflineSource.WriteAccountPreimageKey(path, addressPath);
-            writer.Add(path, AccountDecoder.Slim.Encode(account).Bytes);
+            writer.Add(path, AccountDecoder.Slim.Encode(account));
             stem = null;
             accountListed = false;
             basicData = default;
@@ -224,7 +224,7 @@ public sealed class PbtImageVerifier : IDisposable
             void AddAccount()
             {
                 if (account is not null)
-                    accountsRoot.Add(addressHash, AccountDecoder.Instance.Encode(account.WithChangedStorageRoot(storageRoot.Finish().ToHash256())).Bytes);
+                    accountsRoot.Add(addressHash, AccountDecoder.Instance.Encode(account.WithChangedStorageRoot(storageRoot.Finish().ToHash256())));
             }
         }
 

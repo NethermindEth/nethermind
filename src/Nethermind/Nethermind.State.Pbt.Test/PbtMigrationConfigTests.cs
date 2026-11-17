@@ -13,6 +13,8 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
 using Nethermind.State.Flat;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
 using NUnit.Framework;
 
@@ -43,7 +45,7 @@ public class PbtMigrationConfigTests
         using MemDb metadata = new();
         PbtConfig pbt = new() { CompactSize = 8, CompactionOffset = 3, PersistedSnapshotMaxCompactSize = 64 };
         ICompactionSchedule first = PbtCoreRegistration.CreateCompactionSchedule(metadata, pbt, LimboLogs.Instance);
-        ((IDb)metadata).Set(MetadataDbKeys.FlatDbCompactionOffset, Nethermind.Serialization.Rlp.Rlp.Encode(3L).Bytes);
+        ((IDb)metadata).Set(MetadataDbKeys.FlatDbCompactionOffset, Nethermind.Serialization.Rlp.Rlp.Encode(3L));
         ICompactionSchedule restored = PbtCoreRegistration.CreateCompactionSchedule(metadata, new PbtConfig
         {
             CompactSize = 8,
@@ -62,9 +64,9 @@ public class PbtMigrationConfigTests
     public void Pbt_schedule_regeneration_updates_the_shared_metadata_key()
     {
         using MemDb metadata = new();
-        ((IDb)metadata).Set(MetadataDbKeys.FlatDbCompactionOffset, Nethermind.Serialization.Rlp.Rlp.Encode(long.MaxValue).Bytes);
+        ((IDb)metadata).Set(MetadataDbKeys.FlatDbCompactionOffset, Nethermind.Serialization.Rlp.Rlp.Encode(long.MaxValue));
         PbtCoreRegistration.CreateCompactionSchedule(metadata, new PbtConfig { RegenerateCompactionOffset = true }, LimboLogs.Instance);
-        long stored = new Nethermind.Serialization.Rlp.RlpReader(((IDb)metadata).Get(MetadataDbKeys.FlatDbCompactionOffset)!).DecodeLong();
+        long stored = RlpCodec.Read(((IDb)metadata).Get(MetadataDbKeys.FlatDbCompactionOffset)!, static (ref RlpReader r) => r.DecodeLong());
         Assert.That(stored, Is.InRange(0L, (long)int.MaxValue - 1));
     }
 

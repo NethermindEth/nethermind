@@ -62,7 +62,7 @@ public class MigrationLifecycleE2ETests
         foreach (string name in new[] { "a1", "a2", "a3", "a4", "a5" }) AssertRoot(name);
         await using (ScopedBlockProducerEnv producer = container.Resolve<IBlockProducerEnvFactory>().CreateTransient())
         {
-            Block candidateInput = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(expected["a4"].GetProperty("blockRlp").GetString()!)))!;
+            Block candidateInput = Rlp.Decode<Block>(Bytes.FromHexString(expected["a4"].GetProperty("blockRlp").GetString()!))!;
             candidateInput.Header.IsPostMerge = true;
             candidateInput.Header.TotalDifficulty = 0;
             foreach (IBlockPreprocessorStep preprocessor in container.Resolve<IReadOnlyList<IBlockPreprocessorStep>>()) preprocessor.RecoverData(candidateInput);

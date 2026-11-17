@@ -855,7 +855,7 @@ public class Eip8297CanonicalTreeTests
         }
 
         using BulkSerialOracle tree = new();
-        HashSet<byte[]> live = new(Bytes.EqualityComparer);
+        HashSet<byte[]> live = [with(Bytes.EqualityComparer)];
         Apply([.. keys.Select((key, index) => (key, (byte[]?)Value((byte)(index + 1))))], "insert");
         Apply([.. keys.Where((_, index) => index % 2 == 0).Select(key => (key, (byte[]?)Value(0x80)))], "update");
         // Deleting down to a single leaf promotes and lifts branches through every group on the way up.

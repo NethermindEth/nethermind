@@ -905,7 +905,7 @@ public class PbtSnapshotCompactorTests
                     using (snapshot) Assert.That(loader.ConvertAndRegister(snapshot), Is.True);
                 }
                 IPbtPersistedSnapshotCompactor compactor = container.Resolve<IPbtPersistedSnapshotCompactor>();
-                ArrayPoolList<StateId> batch = new(8);
+                ArrayPoolList<StateId> batch = [with(8)];
                 for (int block = 1; block <= 8; block++) batch.Add(CompactionState(block));
                 await compactor.EnqueueAsync(batch, 0, CancellationToken.None);
                 await compactor.DisposeAsync();
@@ -957,7 +957,7 @@ public class PbtSnapshotCompactorTests
         /// <summary>Compacts <paramref name="blocks"/> as one batch and waits for every job it schedules, which retires the compactor.</summary>
         internal async Task CompactAsync(ulong persistedBlockNumber, params int[] blocks)
         {
-            ArrayPoolList<StateId> batch = new(blocks.Length);
+            ArrayPoolList<StateId> batch = [with(blocks.Length)];
             foreach (int block in blocks) batch.Add(CompactionState(block));
             await Compactor.EnqueueAsync(batch, persistedBlockNumber, CancellationToken.None);
             await Compactor.DisposeAsync();

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.IO;
 using System.Numerics;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.ClearScript;
 using Microsoft.ClearScript.JavaScript;
@@ -14,7 +16,7 @@ using Nethermind.Evm;
 
 namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 
-public class Engine : IDisposable
+public partial class Engine : IDisposable
 {
     private const bool IsDebugging = false;
 
@@ -139,7 +141,7 @@ public class Engine : IDisposable
     /// <summary>
     /// Converts input to 20 byte Address byte representation
     /// </summary>
-    private ITypedArray<byte> ToAddress(object address) => address.ToAddress().Bytes.ToArray().ToTypedScriptArray();
+    private ITypedArray<byte> ToAddress(object address) => address.ToAddress().Bytes.ToTypedScriptArray();
 
     /// <summary>
     /// Checks if contract at given address is a precompile
@@ -162,13 +164,13 @@ public class Engine : IDisposable
     /// <summary>
     /// Creates a contract address from sender and nonce (used for CREATE instruction)
     /// </summary>
-    private ITypedArray<byte> ToContract(object from, ulong nonce) => ContractAddress.From(from.ToAddress(), nonce).Bytes.ToArray().ToTypedScriptArray();
+    private ITypedArray<byte> ToContract(object from, ulong nonce) => ContractAddress.From(from.ToAddress(), nonce).Bytes.ToTypedScriptArray();
 
     /// <summary>
     /// Creates a contract address from sender, salt and initcode (used for CREATE2 instruction)
     /// </summary>
     private ITypedArray<byte> ToContract2(object from, string salt, object initcode) =>
-        ContractAddress.From(from.ToAddress(), Bytes.FromHexString(salt, EvmStack.WordSize), initcode.ToBytes()).Bytes.ToArray().ToTypedScriptArray();
+        ContractAddress.From(from.ToAddress(), Bytes.FromHexString(salt, EvmStack.WordSize), initcode.ToBytes()).Bytes.ToTypedScriptArray();
 
     /// <summary>
     /// Stops the running script, and any script the engine runs later. Called from a timer thread, so the engine
@@ -259,7 +261,16 @@ public class Engine : IDisposable
     /// <summary>
     /// Creates a JavaScript V8Engine typed byte array
     /// </summary>
-    public ITypedArray<byte> CreateUint8Array(byte[] buffer) => _createUint8Array(buffer);
+    public ITypedArray<byte> CreateUint8Array(ReadOnlySpan<byte> buffer)
+    {
+        ITypedArray<byte> array = _createUint8Array(buffer.Length);
+        if (buffer.Length > 0)
+        {
+            array.WriteBytes(buffer, 0, (ulong)buffer.Length, 0);
+        }
+
+        return array;
+    }
 
     /// <summary>
     /// Creates a JavaScript BigInteger object
@@ -269,7 +280,36 @@ public class Engine : IDisposable
     /// <summary>
     /// Creates a JavaScript tracer object from JavaScript code or name
     /// </summary>
-    public dynamic CreateTracer(string tracer) => V8Engine.Evaluate(_runtime.GetTracerScript(tracer));
+    public dynamic CreateTracer(string tracer)
+    {
+        try
+        {
+            return V8Engine.Evaluate(_runtime.GetTracerScript(tracer));
+        }
+        catch (ScriptEngineException ex) when (IdentifierRegex().IsMatch(tracer.Trim())
+            && ex.Message == $"ReferenceError: {tracer.Trim()} is not defined")
+        {
+            // Pack adds a leading '(', so the selector starts in column 2.
+            int line = 1, column = 2;
+            foreach (char character in tracer.AsSpan(0, tracer.Length - tracer.TrimStart().Length))
+            {
+                if (character == '\n')
+                {
+                    line++;
+                    column = 1;
+                }
+                else column++;
+            }
+            throw new InvalidDataException($"{ex.Message} at <eval>:{line}:{column}(0)", ex);
+        }
+        catch (ScriptEngineException ex) when (JavaScriptTraceFailure.IsRecoverable(ex))
+        {
+            throw new InvalidDataException(ex.Message, ex);
+        }
+    }
+
+    [GeneratedRegex(@"\A[A-Za-z_$][A-Za-z0-9_$]*\z")]
+    private static partial Regex IdentifierRegex();
 
     // Capture the intrinsic before user code runs; strict frames hide the per-call marker from caller introspection.
     internal void PrepareNullThrowCapture() => _nullThrowInvoker ??= (ScriptObject)V8Engine.Evaluate("""

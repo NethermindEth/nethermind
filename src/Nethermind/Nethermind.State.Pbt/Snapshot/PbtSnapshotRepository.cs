@@ -243,7 +243,7 @@ public class PbtSnapshotRepository(IMetricsConfig metricsConfig, [KeyFilter(DbNa
 
     private ArrayPoolList<StateId> GetPersistedStatesInRange(ulong first, ulong last)
     {
-        ArrayPoolList<StateId> states = new(16);
+        ArrayPoolList<StateId> states = [with(16)];
         lock (_lock)
             foreach (StateId state in _persisted.StatesBetween(new(first, default), new(last, ValueKeccak.MaxValue)))
                 states.Add(state);

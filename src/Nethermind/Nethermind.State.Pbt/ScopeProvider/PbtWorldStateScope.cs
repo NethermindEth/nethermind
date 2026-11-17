@@ -371,7 +371,7 @@ public sealed class PbtWorldStateScope : IWorldStateScopeProvider.IScope
 
                 codeSetter ??= CodeDb.BeginCodeWrite();
                 codeSetter.Set(codeChange.CodeHash, code);
-                (writtenCodeHashes ??= new ArrayPoolList<ValueHash256>(1)).Add(codeChange.CodeHash);
+                (writtenCodeHashes ??= [with(1)]).Add(codeChange.CodeHash);
             }
             return writtenCodeHashes;
         }
@@ -547,7 +547,7 @@ public sealed class PbtWorldStateScope : IWorldStateScopeProvider.IScope
         // One batch serves one contract on one thread, so the address hash is derived once for the whole run of slots.
         private readonly ValueHash256 _addressHash = Eip8297KeyDerivation.AddressHash(address.ToHash().Bytes);
         // Applied together, so each slot run the writes touch is rewritten once for all of its adjacent writes.
-        private readonly ArrayPoolList<(UInt256 Slot, UInt256 Value)> _writes = new(estimatedEntries);
+        private readonly ArrayPoolList<(UInt256 Slot, UInt256 Value)> _writes = [with(estimatedEntries)];
 
         public void Set(in UInt256 index, in UInt256 value)
         {
@@ -584,9 +584,9 @@ public sealed class PbtWorldStateScope : IWorldStateScopeProvider.IScope
         private BalKeys(ReadOnlyBlockAccessList bal)
         {
             Bal = bal;
-            _accountIndexes = new(bal.AccountChanges.Count);
+            _accountIndexes = [with(bal.AccountChanges.Count)];
             Missing = new bool[bal.AccountChanges.Count];
-            Accounts = new(bal.AccountChanges.Count);
+            Accounts = [with(bal.AccountChanges.Count)];
         }
 
         public ReadOnlyBlockAccessList Bal { get; }

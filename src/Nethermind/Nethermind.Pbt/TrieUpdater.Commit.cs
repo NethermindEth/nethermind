@@ -19,7 +19,7 @@ public static partial class TrieUpdater<TKey, TPath>
         /// <summary>How many pending groups a pooled state keeps room for; a state grown past it is not pooled.</summary>
         private const int MaxPooledPendingGroups = 4096;
 
-        private readonly ArrayPoolList<PendingGroup> _pendingGroups = new(16);
+        private readonly ArrayPoolList<PendingGroup> _pendingGroups = [with(16)];
 
         private bool IsPoolable => _pendingGroups.Capacity <= MaxPooledPendingGroups;
 

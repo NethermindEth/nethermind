@@ -129,7 +129,7 @@ internal sealed class MigrationLifecycleHarness(IContainer container, Dictionary
         foreach (JsonElement item in fixture.RootElement.EnumerateArray())
         {
             string name = item.GetProperty("name").GetString()!;
-            Block block = Rlp.Decode<Block>(new Rlp(Bytes.FromHexString(item.GetProperty("blockRlp").GetString()!)))!;
+            Block block = Rlp.Decode<Block>(Bytes.FromHexString(item.GetProperty("blockRlp").GetString()!))!;
             blocks.Add(name, block);
             expected.Add(name, item.Clone());
         }

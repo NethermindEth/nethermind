@@ -14,7 +14,7 @@ namespace Nethermind.State.Pbt.PersistedSnapshots;
 /// </remarks>
 public sealed class PbtPersistedSnapshotList(int initialCapacity) : IDisposable, IReadOnlyList<PbtPersistedSnapshot>
 {
-    private readonly ArrayPoolList<PbtPersistedSnapshot> _list = new(initialCapacity);
+    private readonly ArrayPoolList<PbtPersistedSnapshot> _list = [with(initialCapacity)];
 
     public int Count => _list.Count;
 

@@ -10,6 +10,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.State.Flat;
@@ -360,7 +361,7 @@ public sealed class PbtBalFollower(
 
     /// <summary>Decodes <paramref name="rlp"/> when it is exactly the BAL <paramref name="header"/> commits to.</summary>
     /// <returns>The BAL, or null when <paramref name="rlp"/> encodes another one.</returns>
-    /// <exception cref="RlpException"><paramref name="rlp"/> is not a single well-formed BAL.</exception>
+    /// <exception cref="RlpReaderException"><paramref name="rlp"/> is not a single well-formed BAL.</exception>
     public static ReadOnlyBlockAccessList? DecodeAuthenticated(BlockHeader header, ReadOnlySpan<byte> rlp)
     {
         // The decoder hashes the bytes it consumed, which DecodeComplete pins to the whole input.
@@ -374,7 +375,7 @@ public sealed class PbtBalFollower(
         {
             return DecodeAuthenticated(header, rlp);
         }
-        catch (RlpException exception)
+        catch (RlpReaderException exception)
         {
             if (_logger.IsDebug) _logger.Debug($"Invalid migration BAL for {header.Hash}: {exception.Message}");
             return null;

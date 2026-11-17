@@ -293,7 +293,7 @@ public class MigrationBalFollowerTests
             foreach (JsonElement metadata in blocks.RootElement.EnumerateArray())
             {
                 string name = metadata.GetProperty("name").GetString()!;
-                BlockHeader header = Rlp.Decode<BlockHeader>(new Rlp(Bytes.FromHexString(metadata.GetProperty("headerRlp").GetString()!)))!;
+                BlockHeader header = Rlp.Decode<BlockHeader>(Bytes.FromHexString(metadata.GetProperty("headerRlp").GetString()!))!;
                 Blocks.Add(name, new Block(header));
                 Metadata.Add(name, metadata.Clone());
                 _blockTree.SuggestBlock(Blocks[name]);
@@ -595,7 +595,7 @@ public class MigrationBalFollowerTests
                     _onFetch?.Invoke();
                     IReadOnlyList<ValueHash256> requested = ci.Arg<IReadOnlyList<ValueHash256>>();
                     _largestRequest = Math.Max(_largestRequest, requested.Count);
-                    ArrayPoolList<byte[]> response = new(requested.Count);
+                    ArrayPoolList<byte[]> response = [with(requested.Count)];
                     for (int i = 0; i < requested.Count; i++) response.Add(_balByHash.GetValueOrDefault(requested[i], []));
                     return Task.FromResult<IByteArrayList>(new ByteArrayListAdapter(response));
                 });
@@ -615,7 +615,7 @@ public class MigrationBalFollowerTests
                 {
                     IReadOnlyList<Hash256> requested = ci.Arg<IReadOnlyList<Hash256>>();
                     _largestRequest = Math.Max(_largestRequest, requested.Count);
-                    ArrayPoolList<byte[]?> response = new(requested.Count);
+                    ArrayPoolList<byte[]?> response = [with(requested.Count)];
                     foreach (Hash256 hash in requested)
                         response.Add(_balByHash.TryGetValue(hash.ValueHash256, out byte[]? rlp) ? rlp : null);
                     return Task.FromResult<IOwnedReadOnlyList<byte[]?>>(response);

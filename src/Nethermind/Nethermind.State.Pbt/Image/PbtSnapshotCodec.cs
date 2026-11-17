@@ -41,7 +41,7 @@ public static class PbtSnapshotCodec
 
     public static IEnumerable<RebuildEntry> ReadLeaves(Stream source, CancellationToken cancellationToken)
     {
-        List<RebuildEntry> leaves = new(GroupWidth);
+        List<RebuildEntry> leaves = [with(GroupWidth)];
         using HeaderCursor headers = new(source, source.Position);
         byte[] codePrefix = [Eip8297KeyDerivation.CodeZone];
         byte[] storagePrefix = new byte[1 + ValueHash256.MemorySize];

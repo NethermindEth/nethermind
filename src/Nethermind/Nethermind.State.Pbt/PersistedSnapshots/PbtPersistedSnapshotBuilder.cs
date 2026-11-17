@@ -158,6 +158,6 @@ public static class PbtPersistedSnapshotBuilder
     private static byte[] EncodeChunk(ReadOnlySpan<byte> payload)
     {
         if (payload.Length is <= 0 or > PbtPersistedFormat.ChunkSize) throw new InvalidDataException("Invalid persisted PBT chunk length.");
-        return Rlp.Encode(payload).Bytes;
+        return Rlp.Encode(payload);
     }
 }

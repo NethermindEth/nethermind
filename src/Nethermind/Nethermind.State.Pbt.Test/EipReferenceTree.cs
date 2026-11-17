@@ -12,7 +12,7 @@ namespace Nethermind.State.Pbt.Test;
 /// <summary>Independent rebuild-from-entries oracle for the variable-length EIP-8297 tree.</summary>
 public sealed class EipReferenceTree
 {
-    private readonly SortedDictionary<byte[], byte[]> _entries = new(Bytes.Comparer);
+    private readonly SortedDictionary<byte[], byte[]> _entries = [with(Bytes.Comparer)];
 
     /// <summary>The live keys and their values, in key order.</summary>
     public IEnumerable<(byte[] Key, byte[]? Value)> Entries => _entries.Select(static entry => (entry.Key, (byte[]?)entry.Value));

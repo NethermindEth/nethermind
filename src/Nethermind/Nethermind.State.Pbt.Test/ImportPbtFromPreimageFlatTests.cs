@@ -400,7 +400,7 @@ public class ImportPbtFromPreimageFlatTests
         {
             byte[] key = new byte[32];
             Array.Fill(key, prefix);
-            Add(PbtColumns.Accounts, key, Nethermind.Serialization.Rlp.Rlp.Encode(new Account(1, 100).WithChangedCodeHash(TestItem.KeccakB)).Bytes);
+            Add(PbtColumns.Accounts, key, Nethermind.Serialization.Rlp.Rlp.Encode(new Account(1, 100).WithChangedCodeHash(TestItem.KeccakB)));
             Add(PbtColumns.Codes, key, Bytes.FromHexString("0x6001600055"));
             foreach (byte zone in new[] { Eip8297KeyDerivation.AccountZone, Eip8297KeyDerivation.StorageZone })
             {
@@ -412,7 +412,7 @@ public class ImportPbtFromPreimageFlatTests
             }
         }
         Add(PbtColumns.Codes, TestItem.KeccakB.Bytes.ToArray(), Bytes.FromHexString("0x01"));
-        Add(PbtColumns.Accounts, TestItem.KeccakC.Bytes.ToArray(), Nethermind.Serialization.Rlp.Rlp.Encode(new Account(1, 100).WithChangedCodeHash(TestItem.KeccakA)).Bytes);
+        Add(PbtColumns.Accounts, TestItem.KeccakC.Bytes.ToArray(), Nethermind.Serialization.Rlp.Rlp.Encode(new Account(1, 100).WithChangedCodeHash(TestItem.KeccakA)));
         long[] expectedGroups = new long[PbtThreeLevelGroupGeometry.MaxPathDepth + 1];
         long[] expectedNodes = new long[expectedGroups.Length];
         long[] expectedPayloads = new long[expectedGroups.Length];

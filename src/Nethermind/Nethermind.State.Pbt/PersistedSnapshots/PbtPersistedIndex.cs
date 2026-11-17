@@ -11,7 +11,7 @@ namespace Nethermind.State.Pbt.PersistedSnapshots;
 public sealed class PbtPersistedIndex(IComparer<StateId> stateOrder)
 {
     private readonly Dictionary<(StateId To, SnapshotTier Tier), PbtPersistedSnapshot> _byCatalogKey = [];
-    private readonly SortedSet<StateId> _states = new(stateOrder);
+    private readonly SortedSet<StateId> _states = [with(stateOrder)];
     private readonly Dictionary<StateId, int> _snapshotsPerState = [];
 
     public int Count => _byCatalogKey.Count;

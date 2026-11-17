@@ -93,7 +93,7 @@ internal static class Eip8347FixtureState
                 UInt256 slot = new(rawSlot.Bytes, isBigEndian: true);
                 UInt256 value = new(leaves[PbtTestLeaves.SlotKey(address!, slot)].Bytes, isBigEndian: true);
                 batch.SetStorage(address!, slot, value);
-                storage.Add(ValueKeccak.Compute(rawSlot.Bytes), Rlp.Encode(value).Bytes);
+                storage.Add(ValueKeccak.Compute(rawSlot.Bytes), Rlp.Encode(value));
             }
             Account account = new(nonce, balance, storage.Finish().ToHash256(), Keccak.Compute(code));
             batch.SetAccount(address!, account);

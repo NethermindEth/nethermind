@@ -24,7 +24,7 @@ public sealed class PbtWriteBatchBuilder<TKey> : IDisposable, IResettable where 
     private sealed class Shard(int capacity)
     {
         public readonly Lock Lock = new();
-        public readonly Dictionary<TKey, ValueHash256> Entries = new(capacity);
+        public readonly Dictionary<TKey, ValueHash256> Entries = [with(capacity)];
     }
 
     /// <remarks>

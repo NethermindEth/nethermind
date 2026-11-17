@@ -145,7 +145,7 @@ public class PbtPersistenceManager(IPbtConfig config, IStateHeaderProvider final
 
     private async Task<bool> Convert(PbtSnapshot candidate, bool range)
     {
-        ArrayPoolList<StateId> converted = new(64);
+        ArrayPoolList<StateId> converted = [with(64)];
         try
         {
             StateId persisted = GetCurrentPersistedStateId();
