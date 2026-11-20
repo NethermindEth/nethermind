@@ -348,6 +348,27 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    [TestCase(1, true, TestName = "ProofMode_DefaultCodePayer_ApprovesWithClaimAtIndexOne")]
+    [TestCase(0, false, TestName = "ProofMode_DefaultCodePayer_RejectsClaimAtIndexZero")]
+    public void ProofMode_DefaultCodePayer_ChecksProofIndexOne(int payerProofIndex, bool executes)
+    {
+        UseProofMode();
+        Address sponsor = TestItem.AddressB;
+        _stateProvider.CreateAccount(sponsor, 1.Ether);
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecution));
+        DeployContract(Recipient, EchoProofVerifierCode());
+        TxFrame contractProof = ContractProofTx(Recipient).Frames![0];
+        TxFrame payerProof = ProofFrame(PrecompiledAddresses.Secp256k1Verifier, PaddedKey(sponsor), new byte[32], new byte[65]);
+        TxFrame[] proofs = payerProofIndex == 1 ? [contractProof, payerProof] : [payerProof, contractProof];
+        Transaction tx = ProofTx([.. proofs,
+            Frame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, gasLimit: 200_000, UInt256.Zero, default),
+            Frame(FrameMode.Sender, target: Observer)]);
+        SignSecp256k1Proof(tx, payerProofIndex, TestItem.PrivateKeyB);
+
+        Assert.That(Process(tx).TransactionExecuted, Is.EqualTo(executes));
+    }
+
     [Test]
     public void ProofMode_ProofFrameChargesFullExecutionLimit()
     {
