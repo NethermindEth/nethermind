@@ -301,6 +301,54 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    public void ProofMode_DelegatedVerifier_InvalidatesTransaction()
+    {
+        UseProofMode();
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Observer, EchoProofVerifierCode());
+        DeployContract(Recipient, [.. Eip7702Constants.DelegationHeader, .. Observer.Bytes]);
+
+        Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.False);
+    }
+
+    [TestCase(ProofFrameGasLimit, true)]
+    [TestCase(100UL, false)]
+    public void ProofMode_PrecompileVerifierGasLimit_BoundsVerification(ulong gasLimit, bool executes)
+    {
+        UseProofMode();
+        _stateProvider.CreateAccount(Sender, 1.Ether);
+        _stateProvider.Commit(Spec);
+        TxFrame proofFrame = ProofFrame(PrecompiledAddresses.Secp256k1Verifier, PaddedKey(Sender), new byte[32], new byte[65], gasLimit);
+        Transaction tx = ProofTx(proofFrame, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
+        SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
+
+        Assert.That(Process(tx).TransactionExecuted, Is.EqualTo(executes));
+    }
+
+    [TestCase(1)]
+    [TestCase(2)]
+    public void ProofMode_TxParamProofCount_ReturnsLeadingProofFrames(int proofFrames)
+    {
+        UseProofMode();
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, EchoProofVerifierCode());
+        DeployContract(Observer, Prepare.EvmCode
+            .PushData(0x0B).Op(Instruction.TXPARAM).PushData(0).Op(Instruction.SSTORE)
+            .Op(Instruction.STOP).Done);
+        TxFrame proofFrame = ContractProofTx(Recipient).Frames![0];
+        TxFrame[] frames = [.. Enumerable.Repeat(proofFrame, proofFrames),
+            Frame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null),
+            Frame(FrameMode.Default, target: Observer)];
+
+        bool executed = Process(ProofTx(frames)).TransactionExecuted;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executed, Is.True);
+            Assert.That(StorageAt(new StorageCell(Observer, 0)), Is.EqualTo((UInt256)proofFrames));
+        }
+    }
+
+    [Test]
     public void ProofMode_ProofFrameChargesFullExecutionLimit()
     {
         UseProofMode();
