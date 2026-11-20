@@ -113,7 +113,7 @@ public static unsafe partial class EvmInstructions
             0x08 => stack.PushBytes<TTracingInst>(ctx.SigHash.BytesAsSpan),
             0x09 => stack.PushUInt256<TTracingInst>((UInt256)ctx.Frames.Length),
             0x0A => stack.PushUInt256<TTracingInst>((UInt256)ctx.CurrentFrameIndex),
-            0x0B => stack.PushUInt256<TTracingInst>((UInt256)ctx.Signatures.Length),
+            0x0B => stack.PushUInt256<TTracingInst>((UInt256)(ctx.IsProofFormat ? ctx.ProofFrameCount : ctx.Signatures.Length)),
             0x0C => stack.PushUInt256<TTracingInst>((UInt256)(ulong)Math.Max(0, TGasPolicy.GetStateReservoir(in gas))),
             0x0D when TEip8250.IsActive => stack.PushUInt256<TTracingInst>(ctx.LegacyNonce),
             0x0E when TEip8250.IsActive => stack.PushUInt256<TTracingInst>((UInt256)(ctx.NonceKeys?.Length ?? 0)),
@@ -137,6 +137,7 @@ public static unsafe partial class EvmInstructions
         // Spec stack order: offset on top, frameIndex second (matching CALLDATALOAD).
         if (!stack.PopUInt256(out UInt256 offset, out UInt256 frameIndex)) return EvmExceptionType.StackUnderflow;
         if (!frameIndex.IsUint64 || frameIndex.u0 >= (ulong)ctx.Frames.Length) return EvmExceptionType.BadInstruction;
+        if (ctx.Frames[(int)frameIndex.u0].Mode == FrameMode.Proof) return EvmExceptionType.BadInstruction;
 
         ReadOnlySpan<byte> data = ctx.Frames[(int)frameIndex.u0].Data.Span;
         if (!offset.IsUint64 || offset.u0 >= (uint)data.Length)
@@ -164,6 +165,7 @@ public static unsafe partial class EvmInstructions
         if (!stack.PopUInt256(out UInt256 memOffset, out UInt256 dataOffset, out UInt256 length, out UInt256 frameIndex))
             return EvmExceptionType.StackUnderflow;
         if (frameIndex >= (UInt256)ctx.Frames.Length) return EvmExceptionType.BadInstruction;
+        if (ctx.Frames[(int)frameIndex.u0].Mode == FrameMode.Proof) return EvmExceptionType.BadInstruction;
 
         return DataCopyCore<TGasPolicy, TTracingInst>(vm, ref gas, in memOffset, in dataOffset, in length, ctx.Frames[(int)frameIndex.u0].Data.Span);
     }
@@ -259,6 +261,30 @@ public static unsafe partial class EvmInstructions
                 ? stack.PushUInt256<TTracingInst>((UInt256)signature.Signature.Length)
                 : EvmExceptionType.BadInstruction,
             _ => EvmExceptionType.BadInstruction,
+        };
+    }
+
+    [SkipLocalsInit]
+    public static EvmExceptionType InstructionProofParam<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag
+    {
+        FrameTxContext? ctx = vm.TxExecutionContext.FrameTxContext;
+        if (ctx is null) return EvmExceptionType.BadInstruction;
+
+        if (!stack.PopUInt256(out UInt256 frameIndex, out UInt256 param)) return EvmExceptionType.StackUnderflow;
+        if (!frameIndex.IsUint64 || frameIndex.u0 >= (ulong)ctx.ProofFrameCount) return EvmExceptionType.BadInstruction;
+        if (!param.IsUint64 || param.u0 > 0x02) return EvmExceptionType.BadInstruction;
+
+        int index = (int)frameIndex.u0;
+        ReadOnlySpan<byte> data = ctx.Frames[index].Data.Span;
+
+        if (!TGasPolicy.UpdateGas<BaseGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
+        return param.u0 switch
+        {
+            0x00 => stack.PushBytes<TTracingInst>(data[..32]),
+            0x01 => stack.PushAddress<TTracingInst>(ctx.ResolvedTarget(index)),
+            _ => stack.PushBytes<TTracingInst>(data.Slice(32, 32)),
         };
     }
 

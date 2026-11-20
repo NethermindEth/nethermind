@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -102,6 +103,41 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (mask != UInt256.MaxValue)
                 PrepareFilteredOpcodes(mask, table.GetHandlers<SilentInstructionFlag, TCancelable>(spec));
         }
+
+        if (TxExecutionContext.IsPureContext)
+            _opcodeHandlers = GetPureContextHandlers(_opcodeHandlers);
+    }
+
+    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _pureContextSource;
+    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _pureContextHandlers;
+
+    private static ReadOnlySpan<byte> PureContextHaltingOpcodes =>
+    [
+        0x30, 0x31, 0x32, 0x33, 0x3A, 0x3B, 0x3C, 0x3F,
+        0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B,
+        0x54, 0x5A, 0x5C, 0xAA, 0xB0, 0xB1, 0xB2, 0xB3, 0xB4,
+        (byte)Instruction.CALL, (byte)Instruction.CALLCODE, (byte)Instruction.DELEGATECALL,
+    ];
+
+    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetPureContextHandlers(
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] source)
+    {
+        if (_pureContextSource == source) return _pureContextHandlers!;
+
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] pure =
+            new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[source.Length];
+        Array.Copy(source, pure, source.Length);
+        foreach (byte opcode in PureContextHaltingOpcodes)
+        {
+            for (int offset = 0; offset < source.Length; offset += FallbackHandlersOffset)
+            {
+                pure[offset + opcode] = source[offset + (int)Instruction.INVALID];
+            }
+        }
+
+        _pureContextSource = source;
+        _pureContextHandlers = pure;
+        return pure;
     }
 
     /// <summary>Resolves what an attached frame code runner needs for the coming transaction; nothing in builds without one.</summary>

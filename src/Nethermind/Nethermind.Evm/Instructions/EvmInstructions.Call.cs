@@ -191,6 +191,8 @@ public static partial class EvmInstructions
         if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(codeSource)) goto OutOfGas;
 
         CodeInfo codeInfo = vm.CodeInfoRepository.GetCachedCodeInfo(codeSource, followDelegation: false, vmSpec: spec, delegationAddress: out Address? delegated);
+        if (vm.TxExecutionContext.IsPureContext && (TOpCall.ExecutionType != ExecutionType.STATICCALL || !codeInfo.IsPrecompile))
+            return EvmExceptionType.BadInstruction;
 
         if (TSpec.UseHotAndColdStorage && delegated is not null)
         {

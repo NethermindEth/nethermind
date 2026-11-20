@@ -8,6 +8,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
@@ -265,6 +266,22 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                     Journal: frameContext.FrameJournalCheckpoint, Destroys: accessTracker.DestroyList.TakeSnapshot());
                 batchTracker = accessTracker;
                 batchTracker.TakeSnapshot();
+            }
+
+            if (frame.Mode == FrameMode.Proof)
+            {
+                if (!TryVerifyProofFrame(frame, frame.Target ?? sender, tx, in effectiveGasPrice, frameContext, spec, out string? proofError))
+                {
+                    WorldState.Restore(txSnapshot);
+                    return TransactionResult.ErrorType.MalformedTransaction.WithDetail(proofError!);
+                }
+
+                frameReceiptTracer?.ReportFrameEnd(i, null);
+                totalFrameGasUsed += frame.ExecutionGasLimit;
+                frameContext.MarkFrameSucceeded(i);
+                frameReceipts[i] = new TxFrameReceipt(TxFrameReceipt.StatusSuccess, frame.ExecutionGasLimit, 0, []);
+                frameContext.RecordFrameReceipt(i, frame.ExecutionGasLimit, 0);
+                continue;
             }
 
             bool isSender = frame.Mode == FrameMode.Sender;
@@ -661,6 +678,25 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             for (int i = 0; i < frames.Length; i++)
             {
                 TxFrame frame = frames[i];
+                if (frame.Mode == FrameMode.Proof)
+                {
+                    frameContext.CurrentFrameIndex = i;
+                    if (!TryVerifyProofFrame(frame, frame.Target ?? sender, tx, in effectiveGasPrice, frameContext, spec, out string? proofError))
+                    {
+                        return TransactionResult.ErrorType.MalformedTransaction.WithDetail(proofError!);
+                    }
+
+                    verifyGasUsed += frame.ExecutionGasLimit;
+                    if (verifyGasUsed > maxVerifyGas)
+                    {
+                        return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction validation prefix exceeds MAX_VERIFY_GAS");
+                    }
+
+                    frameContext.MarkFrameSucceeded(i);
+                    frameContext.RecordFrameReceipt(i, frame.ExecutionGasLimit, 0);
+                    continue;
+                }
+
                 bool isDeployFrame = OpensDeployPrefix(frames, i);
 
                 // EIP-8141 § Validation Prefix: the shortest prefix that sets a payer, so a non-VERIFY frame
@@ -816,6 +852,90 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         && i + 1 < frames.Length
         && FrameTxValidation.IsDeployFrame(frames[i])
         && frames[i + 1].Mode == FrameMode.Verify;
+
+    private bool TryVerifyProofFrame(TxFrame frame, Address verifier, Transaction tx, in UInt256 effectiveGasPrice, FrameTxContext frameContext, IReleaseSpec spec, out string? error)
+    {
+        ReadOnlySpan<byte> data = frame.Data.Span;
+        byte[] input = new byte[data.Length - 32];
+        ReadOnlySpan<byte> msg = data.Slice(32, 32);
+        if (msg.IndexOfAnyExcept((byte)0) < 0)
+        {
+            frameContext.SigHash.Bytes.CopyTo(input);
+        }
+        else
+        {
+            msg.CopyTo(input);
+        }
+
+        data[64..].CopyTo(input.AsSpan(32));
+
+        IPrecompile? precompile = _codeInfoRepository.GetPrecompile(verifier, spec);
+        if (precompile is not null)
+        {
+            return TryRunPrecompileVerifier(precompile, input, data[..32], frame.ExecutionGasLimit, spec, out error);
+        }
+
+        if (WorldState.GetCodeHash(verifier) == Keccak.OfAnEmptyString)
+        {
+            error = "PROOF frame verifier has no code";
+            return false;
+        }
+
+        _codeInfoRepository.GetCachedCodeInfo(verifier, followDelegation: false, spec, out Address? delegation);
+        if (delegation is not null)
+        {
+            error = "PROOF frame verifier is a delegated account";
+            return false;
+        }
+
+        return TryRunContractVerifier(frame, verifier, input, data[..32], tx, in effectiveGasPrice, frameContext, spec, out error);
+    }
+
+    private static bool TryRunPrecompileVerifier(IPrecompile precompile, byte[] input, ReadOnlySpan<byte> key, ulong gasLimit, IReleaseSpec spec, out string? error)
+    {
+        ulong cost = GasCostOf.WarmStateRead + precompile.BaseGasCost(spec) + precompile.DataGasCost(input, spec);
+        if (cost > gasLimit)
+        {
+            error = "PROOF frame verifier out of gas";
+            return false;
+        }
+
+        Result<byte[]> output = precompile.Run(input, spec);
+        if (!output || !output.Data.AsSpan().SequenceEqual(key))
+        {
+            error = "PROOF frame claim does not hold";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private bool TryRunContractVerifier(TxFrame frame, Address verifier, byte[] input, ReadOnlySpan<byte> key, Transaction tx, in UInt256 effectiveGasPrice, FrameTxContext frameContext, IReleaseSpec spec, out string? error)
+    {
+        TxFrame pureFrame = new(FrameMode.Default, default, verifier, frame.ExecutionGasLimit, UInt256.Zero, input);
+        Snapshot snapshot = WorldState.TakeSnapshot();
+        using StackAccessTracker pureAccessTracker = new(false);
+        VirtualMachine.SetTxExecutionContext(new TxExecutionContext(
+            Eip8141Constants.EntryPointAddress, _codeInfoRepository, tx.BlobVersionedHashes, in effectiveGasPrice, frameContext)
+        {
+            SuppressLogs = true,
+            IsPureContext = true
+        });
+
+        TransactionSubstate substate = ExecuteFrame<OffFlag>(pureFrame, verifier, Eip8141Constants.EntryPointAddress, isStatic: true, frameContext, in pureAccessTracker, spec, NullTxTracer.Instance, out _, out _);
+        WorldState.Restore(snapshot);
+        WorldState.ResetTransient();
+
+        if (substate.IsError || substate.ShouldRevert || !substate.Output.Span.SequenceEqual(key))
+        {
+            error = "PROOF frame claim does not hold";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
 
     private TransactionSubstate ExecuteFrame<TTracing>(TxFrame frame, Address resolvedTarget, Address caller, bool isStatic, FrameTxContext frameContext, in StackAccessTracker accessTracker, IReleaseSpec spec, ITxTracer tracer, out ulong gasUsed, out long stateGasUsed)
         where TTracing : struct, IFlag
@@ -1001,11 +1121,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         int sigIndex = (allowedScope & FrameFlags.ApproveExecution) != 0 ? 0 : 1;
-        TxFrameSignature[] signatures = frameContext.Signatures;
-        if (signatures.Length <= sigIndex
-            || signatures[sigIndex].Scheme != TxFrameSignature.SchemeSecp256k1
-            || !signatures[sigIndex].Msg.IsEmpty
-            || frameContext.ResolvedSigner(sigIndex) != resolvedTarget)
+        if (frameContext.IsProofFormat
+            ? !IsDefaultCodeProofClaim(frameContext, sigIndex, resolvedTarget)
+            : !IsDefaultCodeSignature(frameContext, sigIndex, resolvedTarget))
         {
             return new TransactionSubstate(EvmExceptionType.Revert, isTracingInstructions);
         }
@@ -1036,6 +1154,29 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
         frameContext.ApplyApproval(in plan, resolvedTarget, WorldState, spec, in accessTracker);
         return DefaultCodeSuccess();
+    }
+
+    private static bool IsDefaultCodeSignature(FrameTxContext frameContext, int sigIndex, Address resolvedTarget)
+    {
+        TxFrameSignature[] signatures = frameContext.Signatures;
+        return signatures.Length > sigIndex
+            && signatures[sigIndex].Scheme == TxFrameSignature.SchemeSecp256k1
+            && signatures[sigIndex].Msg.IsEmpty
+            && frameContext.ResolvedSigner(sigIndex) == resolvedTarget;
+    }
+
+    private static bool IsDefaultCodeProofClaim(FrameTxContext frameContext, int proofIndex, Address resolvedTarget)
+    {
+        if (proofIndex >= frameContext.ProofFrameCount
+            || frameContext.ResolvedTarget(proofIndex) != PrecompiledAddresses.Secp256k1Verifier)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> data = frameContext.Frames[proofIndex].Data.Span;
+        return data[..12].IndexOfAnyExcept((byte)0) < 0
+            && data[12..32].SequenceEqual(resolvedTarget.Bytes)
+            && data.Slice(32, 32).IndexOfAnyExcept((byte)0) < 0;
     }
 
     private static TransactionSubstate DefaultCodeSuccess() =>

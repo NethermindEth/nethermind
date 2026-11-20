@@ -77,6 +77,17 @@ public sealed class FrameTxContext(
     /// <c>TXPARAM(0x08)</c> need it.</remarks>
     public ValueHash256 SigHash => _sigHash ??= FrameTxSigHash.ComputeValue(transaction);
 
+    public bool IsProofFormat { get; } = transaction is { FrameSignatures: null };
+
+    public int ProofFrameCount { get; } = CountProofFrames(frames);
+
+    private static int CountProofFrames(TxFrame[] frames)
+    {
+        int count = 0;
+        while (count < frames.Length && frames[count] is { Mode: FrameMode.Proof }) count++;
+        return count;
+    }
+
     private ValueHash256? _sigHash = sigHash;
 
     /// <summary>The <c>max_cost</c> an approving payer is charged up front: <c>required_max_fee</c> at the block's

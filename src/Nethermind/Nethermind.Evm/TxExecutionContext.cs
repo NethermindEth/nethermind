@@ -26,6 +26,7 @@ namespace Nethermind.Evm
         internal BalDataMeter? BalDataMeter { get; init; }
 
         internal bool SuppressLogs { get; init; }
+        internal bool IsPureContext { get; init; }
         internal bool MaterializeLogMemory { get; init; }
     }
 }

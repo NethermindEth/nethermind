@@ -170,6 +170,7 @@ public enum Instruction : byte
     FRAMEPARAM = 0xb3,
     SIGPARAM = 0xb4,
     SIGDATACOPY = 0xb5,
+    PROOFPARAM = 0xb4,
 
     // EIP-7906 transaction outcome assertions
     TXTRACE = 0xb6,
