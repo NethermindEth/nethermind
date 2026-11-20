@@ -24,6 +24,7 @@ public static class FrameTxValidation
     public const string ProofFrameDataTooShort = "PROOF frame data must hold a 32-byte key and a 32-byte msg";
     public const string ZeroProofKey = "PROOF frame key must not be zero";
     public const string SignaturesWithProofMode = "frame transaction must not carry signatures once PROOF mode is enabled";
+    public const string MissingSignaturesBeforeProofMode = "frame transaction must carry a signature list before PROOF mode is enabled";
     public const int ProofClaimLength = 64;
     public const string AssertFrameNotTrailing = "ASSERT frames must form a trailing suffix of the frame list";
     public const string AssertFrameNotEnabled = "ASSERT frames are not enabled";
@@ -88,6 +89,12 @@ public static class FrameTxValidation
         if (proofEnabled && transaction.FrameSignatures is not null)
         {
             error = SignaturesWithProofMode;
+            return false;
+        }
+
+        if (!proofEnabled && transaction.FrameSignatures is null)
+        {
+            error = MissingSignaturesBeforeProofMode;
             return false;
         }
 

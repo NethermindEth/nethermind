@@ -130,6 +130,10 @@ public class FrameTxProofModeTests
 
         yield return Case("ValidLeadingProofFrame", static _ => { }, true, null);
         yield return Case("ProofFrameBeforeFork_NotEnabled", static tx => tx.FrameSignatures = [], false, FrameTxValidation.ProofFrameNotEnabled);
+        yield return Case("ProofFormatBeforeFork_NoProofFrames_Rejected",
+            static tx => tx.Frames = [tx.Frames![1]], false, FrameTxValidation.MissingSignaturesBeforeProofMode);
+        yield return Case("EmptySignatureListBeforeFork_NoProofFrames_Valid",
+            static tx => { tx.Frames = [tx.Frames![1]]; tx.FrameSignatures = []; }, false, null);
         yield return Case("SignatureListAfterFork_Rejected", static tx => tx.FrameSignatures = [], true, FrameTxValidation.SignaturesWithProofMode);
         yield return Case("ProofFrameAfterVerify_NotLeading",
             static tx => tx.Frames = [tx.Frames![1], tx.Frames[0]], true, FrameTxValidation.ProofFrameNotLeading);
