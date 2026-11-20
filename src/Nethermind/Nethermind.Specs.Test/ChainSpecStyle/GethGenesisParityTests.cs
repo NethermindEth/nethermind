@@ -52,6 +52,7 @@ public class GethGenesisParityTests
     [
         // Prototypes and devnet forks riding on Amsterdam's blob parameters; devnets key blob changes by the fork they run on.
         nameof(Eip8141Prototype),
+        nameof(Eip8141ProofPrototype),
         nameof(Eip8250Prototype),
         nameof(Eip8272Prototype),
         nameof(Eip7906Prototype),
@@ -388,9 +389,9 @@ public class GethGenesisParityTests
         List<string> blobEntries = [];
         foreach ((NamedReleaseSpec f, ulong time) in Schedule(fork))
         {
-            foreach (int eip in NewlyEnabledEips(f))
+            foreach (string feature in NewlyEnabledFeatures(f))
             {
-                string field = $"Eip{eip}TransitionTimestamp";
+                string field = $"{feature}TransitionTimestamp";
                 if (typeof(ChainSpecParamsJson).GetProperty(field) is not null) fields.Add($"\"{ToCamelCase(field)}\": \"0x{time:x}\"");
             }
 
@@ -420,12 +421,11 @@ public class GethGenesisParityTests
             """;
     }
 
-    private static IEnumerable<int> NewlyEnabledEips(NamedReleaseSpec fork) =>
+    private static IEnumerable<string> NewlyEnabledFeatures(NamedReleaseSpec fork) =>
         typeof(ReleaseSpec).GetProperties()
             .Where(static p => p.PropertyType == typeof(bool) && p.Name.StartsWith("IsEip", StringComparison.Ordinal) && p.Name.EndsWith("Enabled", StringComparison.Ordinal))
             .Where(p => (bool)p.GetValue(fork)! && !(bool)p.GetValue(fork.Parent)!)
-            .Select(static p => int.TryParse(p.Name["IsEip".Length..^"Enabled".Length], out int eip) ? eip : -1)
-            .Where(static eip => eip > 0);
+            .Select(static p => p.Name["Is".Length..^"Enabled".Length]);
 
     internal static ChainSpec LoadGeth(string json)
     {

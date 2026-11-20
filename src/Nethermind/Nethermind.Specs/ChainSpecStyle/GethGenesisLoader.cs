@@ -254,6 +254,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             Eip7251ContractAddress = config.PragueTime is null ? null : Eip7251Constants.ConsolidationRequestPredeployAddress,
             Eip7934MaxRlpBlockSize = Eip7934Constants.DefaultMaxRlpBlockSize,
             ZeroNonceStorageAccounts = config.ZeroNonceStorageAccounts,
+            Eip8141ProofModeTransitionTimestamp = config.Eip8141ProofPrototypeTime,
 
             BlobSchedule = blobSchedule
         };
