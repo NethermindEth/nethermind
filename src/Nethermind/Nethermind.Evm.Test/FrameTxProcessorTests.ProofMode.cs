@@ -50,6 +50,7 @@ namespace Nethermind.Evm.Test;
 
 public partial class FrameTxProcessorTests
 {
+    private const Instruction ProofParam = Instruction.SIGPARAM;
     private const ulong ProofFrameGasLimit = 50_000;
     private static readonly EthereumEcdsa ProofEcdsa = new(TestBlockchainIds.ChainId);
 
@@ -91,7 +92,7 @@ public partial class FrameTxProcessorTests
 
     private void DeployObserverReadingProofParam(byte param) =>
         DeployContract(Observer, Prepare.EvmCode
-            .PushData(param).PushData(0).Op(Instruction.PROOFPARAM)
+            .PushData(param).PushData(0).Op(ProofParam)
             .PushData(0).Op(Instruction.SSTORE).Done);
 
     [Test]
@@ -173,7 +174,7 @@ public partial class FrameTxProcessorTests
         UseProofMode();
         _stateProvider.CreateAccount(Sender, 1.Ether);
         DeployContract(Observer, Prepare.EvmCode
-            .PushData(0).PushData(1).Op(Instruction.PROOFPARAM)
+            .PushData(0).PushData(1).Op(ProofParam)
             .PushData(0).Op(Instruction.SSTORE).Done);
         Transaction tx = ProofTx(Secp256k1ProofFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
@@ -203,6 +204,28 @@ public partial class FrameTxProcessorTests
         {
             Assert.That(executed, Is.True);
             Assert.That(StorageAt(new StorageCell(Observer, 1)), Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [TestCase((byte)0x04, false, TestName = "ProofMode_FrameParamDataLengthOfProofFrame_HaltsSenderFrame")]
+    [TestCase((byte)0x02, true, TestName = "ProofMode_FrameParamModeOfProofFrame_ReturnsProof")]
+    public void ProofMode_FrameParamOfProofFrame(byte param, bool completes)
+    {
+        UseProofMode();
+        _stateProvider.CreateAccount(Sender, 1.Ether);
+        DeployContract(Observer, Prepare.EvmCode
+            .PushData(param).PushData(0).Op(Instruction.FRAMEPARAM)
+            .PushData(0).Op(Instruction.SSTORE)
+            .PushData(1).PushData(1).Op(Instruction.SSTORE).Done);
+        Transaction tx = ProofTx(Secp256k1ProofFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
+        SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
+
+        bool executed = Process(tx).TransactionExecuted;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executed, Is.True);
+            Assert.That(StorageAt(new StorageCell(Observer, 1)), Is.EqualTo(completes ? UInt256.One : UInt256.Zero));
+            Assert.That(StorageAt(new StorageCell(Observer, 0)), Is.EqualTo(completes ? (UInt256)(byte)FrameMode.Proof : UInt256.Zero));
         }
     }
 

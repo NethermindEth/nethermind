@@ -194,7 +194,7 @@ public static unsafe partial class EvmInstructions
             0x01 => stack.PushUInt256<TTracingInst>((UInt256)frame.ExecutionGasLimit),
             0x02 => stack.PushUInt32<TTracingInst, OnFlag>((byte)frame.Mode),
             0x03 => stack.PushUInt32<TTracingInst, OnFlag>((byte)frame.Flags),
-            0x04 => stack.PushUInt256<TTracingInst>((UInt256)frame.Data.Length),
+            0x04 => frame.Mode == FrameMode.Proof ? EvmExceptionType.BadInstruction : stack.PushUInt256<TTracingInst>((UInt256)frame.Data.Length),
             0x05 => FrameStatus<TTracingInst>(ctx, index, ref stack),
             0x06 => stack.PushUInt32<TTracingInst, OnFlag>((byte)frame.AllowedApproveScope),
             0x07 => stack.PushUInt32<TTracingInst, OnFlag>((uint)(frame.IsAtomicBatch ? 1 : 0)),
@@ -229,13 +229,15 @@ public static unsafe partial class EvmInstructions
         return stack.PushUInt32<TTracingInst, OnFlag>(status);
     }
 
-    /// <summary>SIGPARAM (0xb4): read a signature-scoped field.</summary>
+    /// <summary>SIGPARAM (0xb4): read a signature-scoped field; PROOFPARAM once EIP-8141 PROOF mode is enabled.</summary>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static EvmExceptionType InstructionSigParam<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
+        if (vm.Spec.IsEip8141ProofModeEnabled) return InstructionProofParam<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
+
         FrameTxContext? ctx = vm.TxExecutionContext.FrameTxContext;
         if (ctx is null) return EvmExceptionType.BadInstruction;
 
