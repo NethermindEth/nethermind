@@ -112,7 +112,7 @@ public class FrameTransactionForRpc : EIP1559TransactionForRpc, IFromTransaction
         tx.GasLimit = totalFrameGas;
         tx.NonceKeys = NonceKeys;
         tx.Frames = frames;
-        tx.FrameSignatures = signatures;
+        tx.FrameSignatures = signatures ?? (spec?.IsEip8141ProofModeEnabled == true ? null : []);
         tx.BlobVersionedHashes = BlobVersionedHashes;
         // A call priced per gas is converted to the budget those prices buy: the per-gas cap over max_gas plus the
         // per-blob cap over the blob gas.

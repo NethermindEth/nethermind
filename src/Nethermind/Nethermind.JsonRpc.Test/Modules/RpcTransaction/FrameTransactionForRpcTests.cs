@@ -438,6 +438,30 @@ public class FrameTransactionForRpcTests
         Assert.That(result.IsError, Is.EqualTo(expectedError), result.Error);
     }
 
+    [TestCase(false, TestName = "ToTransaction_SignaturesOmittedBeforeProofMode_YieldsTheEmptyList")]
+    [TestCase(true, TestName = "ToTransaction_SignaturesOmittedWithProofMode_YieldsNoList")]
+    public void FrameTransactionForRpc_ToTransaction_OmittedSignaturesFollowTheFork(bool proofMode)
+    {
+        IReleaseSpec spec = proofMode ? Eip8141ProofPrototype.Instance : Eip8141Prototype.Instance;
+        FrameTransactionForRpc rpc = new()
+        {
+            To = TestItem.AddressB,
+            Frames =
+            [
+                new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 30_000 },
+                new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressC, ExecutionGas = 40_000 },
+            ],
+        };
+
+        Transaction tx = rpc.ToTransaction(validateUserInput: true, gasCap: GasCap, spec: spec).Data!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tx.FrameSignatures, proofMode ? Is.Null : Is.Empty);
+            Assert.That(FrameTxValidation.IsWellFormed(tx, spec.IsEip7906Enabled, spec.IsEip8141ProofModeEnabled, out string? error), Is.True, error);
+        }
+    }
+
     /// <remarks>
     /// <c>FrameTxDecoder</c> gives a decoded frame tx the sum of its frame gas limits, since the type has no
     /// <c>gas_limit</c> field of its own. An RPC-built one has to agree, or the consumers that read
@@ -952,12 +976,13 @@ public class FrameTransactionForRpcTests
     /// <c>Frame</c> schema requires. Pinning the string rather than round-tripping catches a change that moved
     /// both ends together.</remarks>
     private const string PinnedFramesJson =
-        """[{"mode":"0x1","flags":"0x3","executionGas":"0xc350","stateGas":"0x3e8","value":"0x0","data":"0x"},{"mode":"0x2","flags":"0x4","target":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","executionGas":"0x5208","stateGas":"0x0","value":"0x7","data":"0xdead"},{"mode":"0x3","flags":"0x0","target":"0x76e68a8696537e4141926f3e528733af9e237d69","executionGas":"0x3e8","stateGas":"0x7d0","value":"0x0","data":"0x"}]""";
+        """[{"mode":"0x3","flags":"0x0","executionGas":"0x0","stateGas":"0x0","value":"0x0","data":"0x01"},{"mode":"0x1","flags":"0x3","executionGas":"0xc350","stateGas":"0x3e8","value":"0x0","data":"0x"},{"mode":"0x2","flags":"0x4","target":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","executionGas":"0x5208","stateGas":"0x0","value":"0x7","data":"0xdead"},{"mode":"0x4","flags":"0x0","target":"0x76e68a8696537e4141926f3e528733af9e237d69","executionGas":"0x3e8","stateGas":"0x7d0","value":"0x0","data":"0x"}]""";
 
     /// <summary>The frames <see cref="PinnedFramesJson"/> was captured from: every mode, an approval scope, the
     /// atomic-batch bit, an omitted target and a present one, both gas limits, a value and calldata.</summary>
     private static TxFrame[] PinnedFrames() =>
     [
+        new TxFrame(FrameMode.Proof, FrameFlags.None, target: null, 0, 0, UInt256.Zero, new byte[] { 0x01 }),
         new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, 50_000, 1_000, UInt256.Zero, default),
         new TxFrame(FrameMode.Sender, FrameFlags.AtomicBatch, TestItem.AddressB, 21_000, 0, (UInt256)7, new byte[] { 0xde, 0xad }),
         new TxFrame(FrameMode.Assert, FrameFlags.None, TestItem.AddressC, 1_000, 2_000, UInt256.Zero, default),
@@ -970,7 +995,7 @@ public class FrameTransactionForRpcTests
     /// <remarks><c>eth_sendTransaction</c> callers and t8n fixture input may still send <c>mode</c> and
     /// <c>flags</c> as JSON numbers, so that form reads the same frames.</remarks>
     [TestCase(PinnedFramesJson)]
-    [TestCase("""[{"mode":1,"flags":3,"executionGas":"0xc350","stateGas":"0x3e8","value":"0x0","data":"0x"},{"mode":2,"flags":4,"target":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","executionGas":"0x5208","stateGas":"0x0","value":"0x7","data":"0xdead"},{"mode":3,"flags":0,"target":"0x76e68a8696537e4141926f3e528733af9e237d69","executionGas":"0x3e8","stateGas":"0x7d0","value":"0x0","data":"0x"}]""")]
+    [TestCase("""[{"mode":3,"flags":0,"executionGas":"0x0","stateGas":"0x0","value":"0x0","data":"0x01"},{"mode":1,"flags":3,"executionGas":"0xc350","stateGas":"0x3e8","value":"0x0","data":"0x"},{"mode":2,"flags":4,"target":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","executionGas":"0x5208","stateGas":"0x0","value":"0x7","data":"0xdead"},{"mode":4,"flags":0,"target":"0x76e68a8696537e4141926f3e528733af9e237d69","executionGas":"0x3e8","stateGas":"0x7d0","value":"0x0","data":"0x"}]""")]
     public void FrameForRpc_DeserializedFromThePinnedForm_YieldsTheSameFrames(string framesJson)
     {
         FrameForRpc[]? parsed = Serializer.Deserialize<FrameForRpc[]>(framesJson);

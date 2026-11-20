@@ -333,6 +333,22 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
+    public async Task FrameGas_SignaturesOmitted_AcceptedOnBothSidesOfProofMode(
+        [Values("eth_call", "eth_estimateGas")] string method,
+        [Values] bool proofMode)
+    {
+        IReleaseSpec spec = proofMode ? Eip8141ProofPrototype.Instance : Eip8141Prototype.Instance;
+        using Context ctx = await Context.Create(new TestSpecProvider(spec));
+        FrameTransactionForRpc request = FrameGasRequest();
+        request.Signatures = null;
+        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.From}}}":{"code":"0x60035f5faa"}}""")!;
+
+        string response = await ctx.Test.TestEthRpc(method, request, "latest", overrides);
+
+        Assert.That(JToken.Parse(response)["error"], Is.Null, response);
+    }
+
+    [Test]
     public async Task FrameGas_EstimateGas_RunsInTheRequestedBlock()
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
