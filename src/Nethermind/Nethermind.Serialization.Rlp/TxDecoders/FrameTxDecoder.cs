@@ -111,7 +111,9 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         transaction.Nonce = DecodeNonce<TCanonicalChecks>(ref reader);
         transaction.SenderAddress = reader.DecodeAddress();
         transaction.Frames = DecodeFrames<TCanonicalChecks>(ref reader, source, itemBehaviors);
-        transaction.FrameSignatures = DecodeSignatures<TCanonicalChecks>(ref reader, source, itemBehaviors);
+        transaction.FrameSignatures = reader.CountItems() != ProofFormatTrailingItems
+            ? DecodeSignatures<TCanonicalChecks>(ref reader, source, itemBehaviors)
+            : null;
         RlpReader fees = reader.EnterSequence<TCanonicalChecks>(out int feesLength);
         transaction.MaxFee = fees.DecodeUInt256<TCanonicalChecks>();
         if (!fees.HasNext) ThrowShortFeeList();
@@ -130,6 +132,8 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
             transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
         }
     }
+
+    private const int ProofFormatTrailingItems = 2;
 
     private static TxFrame[] DecodeFrames<TCanonicalChecks>(ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
         where TCanonicalChecks : struct, IFlag
@@ -227,8 +231,12 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         writer.Encode(transaction.ChainId ?? 0);
         FrameTxNonceCalldata.Encode(transaction, ref writer);
         writer.Encode(transaction.SenderAddress);
-        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames);
-        TxFrameSignatureDecoder.Instance.EncodeArray(ref writer, transaction.FrameSignatures, elideCanonicalSignatureBytes);
+        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames, elideProofs: elideCanonicalSignatureBytes);
+        if (transaction.FrameSignatures is not null)
+        {
+            TxFrameSignatureDecoder.Instance.EncodeArray(ref writer, transaction.FrameSignatures, elideCanonicalSignatureBytes);
+        }
+
         RlpSequence fees = writer.StartSequence(GetFeesContentLength(transaction));
         writer.Encode(transaction.MaxFee);
         writer.Encode(transaction.GasPrice);
@@ -276,8 +284,8 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         Rlp.LengthOf(transaction.ChainId ?? 0)
         + FrameTxNonceCalldata.Length(transaction)
         + Rlp.LengthOf(transaction.SenderAddress)
-        + TxFrameDecoder.Instance.GetArrayLength(transaction.Frames)
-        + TxFrameSignatureDecoder.Instance.GetArrayLength(transaction.FrameSignatures, elideCanonicalSignatureBytes: forSigning)
+        + TxFrameDecoder.Instance.GetArrayLength(transaction.Frames, elideProofs: forSigning)
+        + (transaction.FrameSignatures is null ? 0 : TxFrameSignatureDecoder.Instance.GetArrayLength(transaction.FrameSignatures, elideCanonicalSignatureBytes: forSigning))
         + Rlp.LengthOfSequence(GetFeesContentLength(transaction))
         + GetVersionedHashesLength(transaction.BlobVersionedHashes);
 

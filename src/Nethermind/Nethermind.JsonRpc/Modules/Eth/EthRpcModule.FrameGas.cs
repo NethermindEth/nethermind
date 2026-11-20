@@ -70,7 +70,7 @@ public partial class EthRpcModule
         Result<Transaction> converted = request.ToCallTransaction(spec, _rpcConfig.GasCap, validateFeeCapOrder: false, checksFork: checksFork);
         if (!converted.Success(out Transaction? tx, out string? error)) return Result<FrameForRpc[]>.Fail(error);
         tx.ChainId = _blockchainBridge.GetChainId();
-        if (!FrameTxValidation.IsWellFormed(tx, spec.IsEip7906Enabled, out error)) return Result<FrameForRpc[]>.Fail(error!);
+        if (!FrameTxValidation.IsWellFormed(tx, spec.IsEip7906Enabled, spec.IsEip8141ProofModeEnabled, out error)) return Result<FrameForRpc[]>.Fail(error!);
         ulong gasCap = _rpcConfig.GasCap.EffectiveGasCap();
         Func<ulong, UInt256>? maxFeeAt = request.PerGasBudget(tx, gasCap) is null ? null : maxGas => request.PerGasBudget(tx, maxGas)!.Value;
 

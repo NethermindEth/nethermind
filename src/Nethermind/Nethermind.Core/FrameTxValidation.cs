@@ -17,7 +17,14 @@ public static class FrameTxValidation
 {
     public const string MissingFrames = "frame transaction must contain between 1 and 64 frames";
     public const string MissingSender = "frame transaction sender must be set";
-    public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, or ASSERT";
+    public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, PROOF, or ASSERT";
+    public const string ProofFrameNotEnabled = "PROOF frames are not enabled";
+    public const string ProofFrameNotLeading = "PROOF frames must lead the frame list";
+    public const string InvalidProofFrame = "PROOF frames must have zero flags and state gas limit";
+    public const string ProofFrameDataTooShort = "PROOF frame data must hold a 32-byte key and a 32-byte msg";
+    public const string ZeroProofKey = "PROOF frame key must not be zero";
+    public const string SignaturesWithProofMode = "frame transaction must not carry signatures once PROOF mode is enabled";
+    public const int ProofClaimLength = 64;
     public const string AssertFrameNotTrailing = "ASSERT frames must form a trailing suffix of the frame list";
     public const string AssertFrameNotEnabled = "ASSERT frames are not enabled";
     public const string InvalidFlags = "frame flags must not use reserved bits";
@@ -68,9 +75,21 @@ public static class FrameTxValidation
     /// <param name="error">On failure, the first violated constraint, always one of this type's message constants;
     /// <see langword="null"/> on success.</param>
     /// <returns><see langword="true"/> if every stateless constraint holds.</returns>
-    public static bool IsWellFormed(Transaction transaction, bool assertEnabled, out string? error)
+    public static bool IsWellFormed(Transaction transaction, bool assertEnabled, out string? error) =>
+        IsWellFormed(transaction, assertEnabled, proofEnabled: false, out error);
+
+    /// <inheritdoc cref="IsWellFormed(Transaction, bool, out string?)"/>
+    /// <param name="proofEnabled">Whether EIP-8141 PROOF mode is active, which admits <see cref="FrameMode.Proof"/>
+    /// frames and removes the signature list.</param>
+    public static bool IsWellFormed(Transaction transaction, bool assertEnabled, bool proofEnabled, out string? error)
     {
         error = null;
+
+        if (proofEnabled && transaction.FrameSignatures is not null)
+        {
+            error = SignaturesWithProofMode;
+            return false;
+        }
 
         TxFrame[]? frames = transaction.Frames;
         if (frames is null || frames.Length == 0 || frames.Length > Eip8141Constants.MaxFrames)
@@ -100,6 +119,11 @@ public static class FrameTxValidation
             if (frame.Mode == FrameMode.Assert && !assertEnabled)
             {
                 error = AssertFrameNotEnabled;
+                return false;
+            }
+
+            if (frame.Mode == FrameMode.Proof && !IsWellFormedProofFrame(frames, i, proofEnabled, out error))
+            {
                 return false;
             }
 
@@ -242,6 +266,18 @@ public static class FrameTxValidation
         // The EIP-7594 blob-count limit and versioned-hash version byte need the release spec, so they
         // are enforced by FrameTxFieldsTxValidator rather than in this stateless check.
         return true;
+
+        static bool IsWellFormedProofFrame(TxFrame[] frames, int i, bool proofEnabled, out string? error)
+        {
+            TxFrame frame = frames[i];
+            error = !proofEnabled ? ProofFrameNotEnabled
+                : i > 0 && frames[i - 1].Mode != FrameMode.Proof ? ProofFrameNotLeading
+                : frame.Flags != FrameFlags.None || frame.StateGasLimit != 0 ? InvalidProofFrame
+                : frame.Data.Length < ProofClaimLength ? ProofFrameDataTooShort
+                : frame.Data.Span[..32].IsZero() ? ZeroProofKey
+                : null;
+            return error is null;
+        }
 
         static bool BelongsToAtomicBatch(TxFrame[] frames, int i) =>
             (frames[i].Flags & FrameFlags.AtomicBatch) != 0
@@ -727,7 +763,10 @@ public static class FrameTxValidation
         ulong valueTransferCost = 0;
         foreach (TxFrame frame in frames)
         {
-            tokens += CountCalldataTokens(frame.Data.Span, spec);
+            tokens += frame.Mode == FrameMode.Proof && frame.Data.Length >= ProofClaimLength
+                ? CountCalldataTokens(frame.Data.Span[..ProofClaimLength], spec)
+                  + (ulong)(frame.Data.Length - ProofClaimLength) * spec.GasCosts.TxDataNonZeroMultiplier
+                : CountCalldataTokens(frame.Data.Span, spec);
             dataLength += (ulong)frame.Data.Length;
 
             ulong frameGas = frame.ExecutionGasLimit + frame.StateGasLimit;

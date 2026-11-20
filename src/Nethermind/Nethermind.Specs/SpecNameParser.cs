@@ -67,6 +67,7 @@ namespace Nethermind.Specs
                 nameof(Eip8250Prototype) => Eip8250Prototype.Instance,
                 nameof(Eip8272Prototype) => Eip8272Prototype.Instance,
                 nameof(Eip7906Prototype) => Eip7906Prototype.Instance,
+                nameof(Eip8141ProofPrototype) => Eip8141ProofPrototype.Instance,
                 nameof(Eip4758Prototype) => Eip4758Prototype.Instance,
                 nameof(FramesDevnet1) => FramesDevnet1.Instance,
                 nameof(BogotaDevnet2) => BogotaDevnet2.Instance,

@@ -117,7 +117,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
         // eth_call and the other estimation/tracing entry points reach the processor with validation
         // skipped, so the whole structural constraint set is enforced here and not only in TxValidator.
-        if (!FrameTxValidation.IsWellFormed(tx, spec.IsEip7906Enabled, out string? malformed))
+        if (!FrameTxValidation.IsWellFormed(tx, spec.IsEip7906Enabled, spec.IsEip8141ProofModeEnabled, out string? malformed))
         {
             return TransactionResult.ErrorType.MalformedTransaction.WithDetail(malformed!);
         }

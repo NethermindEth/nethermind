@@ -343,6 +343,11 @@ namespace Nethermind.Core.Specs
         bool IsEip7906Enabled { get; }
 
         /// <summary>
+        /// EIP-8141 PROOF mode: proof frames, verifier precompiles and <c>PROOFPARAM</c>, replacing the transaction's signature list.
+        /// </summary>
+        bool IsEip8141ProofModeEnabled { get; }
+
+        /// <summary>
         /// EIP-8151: ecRecover returns the recovered address only when its raw code is empty or an EIP-7702 delegation.
         /// </summary>
         bool IsEip8151Enabled { get; }

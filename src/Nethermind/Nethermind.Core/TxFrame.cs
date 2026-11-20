@@ -32,9 +32,13 @@ public enum FrameMode : byte
     /// <remarks>Rejected at execution unless an earlier frame has already approved execution for the sender.</remarks>
     Sender = 2,
 
+    /// <summary>A leading frame that asserts the claim <c>(verifier, key, msg)</c> carried in its data, checked by
+    /// calling the verifier in the pure context.</summary>
+    Proof = 3,
+
     /// <summary>EIP-7906: a read-only trailing frame, called by <c>ENTRY_POINT</c>, that asserts the
     /// transaction's outcome.</summary>
-    Assert = 3,
+    Assert = 4,
 }
 
 /// <summary>The approval scope an EIP-8141 frame may grant, plus its atomic-batch membership.</summary>
