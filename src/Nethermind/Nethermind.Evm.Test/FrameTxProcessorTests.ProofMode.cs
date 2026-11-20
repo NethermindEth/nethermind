@@ -391,4 +391,29 @@ public partial class FrameTxProcessorTests
             Assert.That((afterFirst - afterSecond) - (start - afterFirst), Is.EqualTo((UInt256)100_000));
         }
     }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ProofMode_ContractVerifier_OwnAccessSets_WarmNothingForLaterFrames(bool measureVerifier)
+    {
+        UseProofMode();
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, EchoProofVerifierCode());
+        DeployContract(Observer, Prepare.EvmCode
+            .Op(Instruction.GAS)
+            .PushData(measureVerifier ? Recipient : Sender).Op(Instruction.BALANCE).Op(Instruction.POP)
+            .Op(Instruction.GAS).Op(Instruction.SWAP1).Op(Instruction.SUB)
+            .PushData(0).Op(Instruction.SSTORE).Done);
+        Transaction proofTx = ContractProofTx(Recipient);
+        Transaction tx = ProofTx(proofTx.Frames![0], proofTx.Frames[1], Frame(FrameMode.Sender, target: Observer));
+
+        bool executed = Process(tx).TransactionExecuted;
+        ulong accessGas = measureVerifier ? _spec.GasCosts.ColdAccountAccessCost : GasCostOf.WarmStateRead;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executed, Is.True);
+            Assert.That(StorageAt(new StorageCell(Observer, 0)), Is.EqualTo((UInt256)(accessGas + GasCostOf.VeryLow + GasCostOf.Base * 2)));
+        }
+    }
 }
