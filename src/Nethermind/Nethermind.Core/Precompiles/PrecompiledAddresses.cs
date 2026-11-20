@@ -25,6 +25,9 @@ public static class PrecompiledAddresses
     public static readonly Address Bls12381PairingCheck = Precompile(0x0f);
     public static readonly Address Bls12381FpToG1 = Precompile(0x10);
     public static readonly Address Bls12381Fp2ToG2 = Precompile(0x11);
+    public static readonly Address Secp256k1Verifier = Precompile(0x12);
+    public static readonly Address P256Verifier = Precompile(0x13);
+    public static readonly Address LeanSphincsVerifier = Precompile(0x14);
     public static readonly Address P256Verify = Precompile(0x100);
 
     /// <remarks>Avoids <see cref="Address.FromNumber"/>, whose shifts stop ILC from precomputing this type for the zkEVM guest.</remarks>

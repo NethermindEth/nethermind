@@ -221,6 +221,13 @@ public class ReleaseSpec : IReleaseSpec
 
         if (IsRip7212Enabled || IsEip7951Enabled) cache.Add(PrecompiledAddresses.P256Verify);
 
+        if (IsEip8141ProofModeEnabled)
+        {
+            cache.Add(PrecompiledAddresses.Secp256k1Verifier);
+            cache.Add(PrecompiledAddresses.P256Verifier);
+            cache.Add(PrecompiledAddresses.LeanSphincsVerifier);
+        }
+
         return cache.ToFrozenSet();
     }
 
