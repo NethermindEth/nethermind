@@ -10,6 +10,7 @@ using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.TxDecoders;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.Core.Test.Encoding;
@@ -77,6 +78,36 @@ public class FrameTxProofModeTests
         Assert.That(FrameTxSigHash.ComputeValue(second), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(first)));
     }
 
+    [Test]
+    public void IntrinsicGas_ProofBytes_PricedAsNonZeroWhateverTheirValue()
+    {
+        Transaction zeros = CreateProofTx(ProofData(Key(0xaa), new byte[32], new byte[65]));
+        Transaction nonZeros = CreateProofTx(ProofData(Key(0xaa), new byte[32], FilledBytes(65, 0x11)));
+        Transaction longer = CreateProofTx(ProofData(Key(0xaa), new byte[32], new byte[66]));
+
+        FrameTxValidation.TryCalculateGasBudget(zeros, Eip8141ProofPrototype.Instance, out ulong zerosGas, out _, out _);
+        FrameTxValidation.TryCalculateGasBudget(nonZeros, Eip8141ProofPrototype.Instance, out ulong nonZerosGas, out _, out _);
+        FrameTxValidation.TryCalculateGasBudget(longer, Eip8141ProofPrototype.Instance, out ulong longerGas, out _, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(zerosGas, Is.EqualTo(nonZerosGas));
+            Assert.That(longerGas - zerosGas, Is.EqualTo(16UL));
+        }
+    }
+
+    [Test]
+    public void IntrinsicGas_ClaimBytes_KeepCalldataPricing()
+    {
+        Transaction zeroMsg = CreateProofTx(ProofData(Key(0xaa), new byte[32], []));
+        Transaction nonZeroMsg = CreateProofTx(ProofData(Key(0xaa), FilledBytes(32, 0x11), []));
+
+        FrameTxValidation.TryCalculateGasBudget(zeroMsg, Eip8141ProofPrototype.Instance, out ulong zeroMsgGas, out _, out _);
+        FrameTxValidation.TryCalculateGasBudget(nonZeroMsg, Eip8141ProofPrototype.Instance, out ulong nonZeroMsgGas, out _, out _);
+
+        Assert.That(nonZeroMsgGas - zeroMsgGas, Is.EqualTo(32UL * 12));
+    }
+
     [TestCaseSource(nameof(WellFormedCases))]
     public void IsWellFormed_ProofModeRules_ReturnsExpectedError(Action<Transaction> mutate, bool proofEnabled, string? expectedError)
     {
@@ -112,6 +143,9 @@ public class FrameTxProofModeTests
             static tx => tx.Frames![0] = ProofFrame(new byte[63]), true, FrameTxValidation.ProofFrameDataTooShort);
         yield return Case("ZeroKey_Rejected",
             static tx => tx.Frames![0] = ProofFrame(new byte[64]), true, FrameTxValidation.ZeroProofKey);
+        yield return Case("NonZeroValue_Invalid",
+            static tx => tx.Frames![0] = new TxFrame(FrameMode.Proof, FrameFlags.None, PrecompiledAddresses.Secp256k1Verifier, 10_000, 0, UInt256.One, tx.Frames[0].Data.ToArray()),
+            true, FrameTxValidation.ValueOutsideSenderMode);
         yield return Case("ExactClaimWithEmptyProof_Valid",
             static tx => tx.Frames![0] = ProofFrame(ProofData(Key(0xaa), new byte[32], [])), true, null);
     }
