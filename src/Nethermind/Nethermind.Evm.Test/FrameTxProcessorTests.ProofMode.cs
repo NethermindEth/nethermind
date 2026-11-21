@@ -322,6 +322,21 @@ public partial class FrameTxProcessorTests
         Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.EqualTo(toPrecompile));
     }
 
+    [TestCase(0x01, 2999, false)]
+    [TestCase(0x01, 3000, true)]
+    [TestCase(0x02, 59, false)]
+    [TestCase(0x02, 60, true)]
+    public void ProofMode_PureContractVerifier_PrecompileShortOfGasHalts(int precompile, int gas, bool executes)
+    {
+        UseProofMode();
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        byte[] call = Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0)
+            .PushData(precompile).PushData(gas).Op(Instruction.STATICCALL).Op(Instruction.POP).Done;
+        DeployContract(Recipient, EchoProofVerifierCode(call));
+
+        Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.EqualTo(executes));
+    }
+
     [Test]
     public void ProofMode_CodelessVerifier_InvalidatesTransaction()
     {
