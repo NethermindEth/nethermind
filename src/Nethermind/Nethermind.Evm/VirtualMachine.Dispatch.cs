@@ -111,13 +111,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _pureContextSource;
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _pureContextHandlers;
 
-    private static ReadOnlySpan<byte> PureContextHaltingOpcodes =>
-    [
-        0x30, 0x31, 0x32, 0x33, 0x3A, 0x3B, 0x3C, 0x3F,
-        0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B,
-        0x54, 0x5A, 0x5C, 0xAA, 0xB0, 0xB1, 0xB2, 0xB3, 0xB4,
-        (byte)Instruction.CALL, (byte)Instruction.CALLCODE, (byte)Instruction.DELEGATECALL,
-    ];
+    private static bool IsPureContextOpcode(int opcode) => opcode is
+        <= 0x0B or (>= 0x10 and <= 0x1E) or 0x20 or (>= 0x34 and <= 0x39) or 0x3D or 0x3E
+        or (>= 0x50 and <= 0x53) or (>= 0x55 and <= 0x59) or 0x5B or (>= 0x5D and <= 0xA4)
+        or (>= 0xE6 and <= 0xE8) or 0xF0 or 0xF3 or 0xF5 or 0xFA or 0xFD or 0xFE or 0xFF;
 
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetPureContextHandlers(
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] source)
@@ -127,8 +124,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] pure =
             new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[source.Length];
         Array.Copy(source, pure, source.Length);
-        foreach (byte opcode in PureContextHaltingOpcodes)
+        for (int opcode = 0; opcode < FallbackHandlersOffset; opcode++)
         {
+            if (IsPureContextOpcode(opcode)) continue;
             for (int offset = 0; offset < source.Length; offset += FallbackHandlersOffset)
             {
                 pure[offset + opcode] = source[offset + (int)Instruction.INVALID];

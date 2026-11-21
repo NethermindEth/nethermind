@@ -268,6 +268,37 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    public void ProofMode_PureContractVerifier_LaterEipOpcodeInvalidates()
+    {
+        UseProofMode();
+        _spec.IsEip7979Enabled = true;
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        byte[] subroutine =
+        [
+            (byte)Instruction.PUSH1, 5, (byte)Instruction.JUMP,
+            (byte)Instruction.CALLDEST, (byte)Instruction.RETURNSUB,
+            (byte)Instruction.JUMPDEST, (byte)Instruction.PUSH1, 3, (byte)Instruction.CALLSUB,
+        ];
+        DeployContract(Recipient, EchoProofVerifierCode(subroutine));
+
+        Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.False);
+    }
+
+    [TestCase(Instruction.CLZ)]
+    [TestCase(Instruction.MCOPY)]
+    public void ProofMode_PureContractVerifier_BaseForkOpcodeAllowed(Instruction opcode)
+    {
+        UseProofMode();
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        byte[] prelude = opcode == Instruction.CLZ
+            ? Prepare.EvmCode.PushData(1).Op(Instruction.CLZ).Op(Instruction.POP).Done
+            : Prepare.EvmCode.PushData(0).PushData(0).PushData(0).Op(Instruction.MCOPY).Done;
+        DeployContract(Recipient, EchoProofVerifierCode(prelude));
+
+        Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.True);
+    }
+
+    [Test]
     public void ProofMode_PureContractVerifier_SloadInvalidates()
     {
         UseProofMode();
