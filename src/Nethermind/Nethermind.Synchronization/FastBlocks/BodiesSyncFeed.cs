@@ -41,7 +41,8 @@ namespace Nethermind.Synchronization.FastBlocks
         protected override Func<bool> HasPivot =>
             () => _syncPointers.LowestInsertedBodyNumber is not null && _syncPointers.LowestInsertedBodyNumber <= _blockTree.SyncPivot.BlockNumber;
 
-        private readonly FastBlocksAllocationStrategy _approximateAllocationStrategy = new(TransferSpeedType.Bodies, 0, true);
+        // Only sizes the next request, which is not built yet; its own allocation checks the exact range.
+        private readonly FastBlocksRequestSizeStrategy _approximateAllocationStrategy;
 
         private const ulong DefaultFlushDbInterval = 100000; // About every 10GB on mainnet
         private readonly ulong _flushDbInterval; // About every 10GB on mainnet
@@ -89,6 +90,7 @@ namespace Nethermind.Synchronization.FastBlocks
             _historyPruner = historyPruner;
             _flushDbInterval = flushDbInterval;
             _bodiesDownloadStrategy = new(_blockTree, _syncReport, _historyPruner);
+            _approximateAllocationStrategy = new(TransferSpeedType.Bodies, () => _syncStatusList.LowestInsertWithoutGaps);
 
             if (!_syncConfig.FastSync)
             {

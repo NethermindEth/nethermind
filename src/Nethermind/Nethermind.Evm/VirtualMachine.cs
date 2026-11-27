@@ -1523,7 +1523,7 @@ public partial class VirtualMachine<TGasPolicy>(
         }
 
         // The policy reads the precompile's own base/data cost (with the overflow guard inside).
-        if (!TGasPolicy.TryConsumePrecompileGas(ref gas, precompile, callData, spec))
+        if (!IGasPolicy<TGasPolicy>.TryChargePrecompile(ref gas, ref precompile, callData, spec))
         {
             return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
         }

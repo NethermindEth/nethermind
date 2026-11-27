@@ -522,4 +522,89 @@ public class BodiesSyncFeedTests
         _syncPeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!);
     }
 
+    [Test]
+    public async Task Request_size_estimate_admits_a_peer_without_genesis_history()
+    {
+        IPeerAllocationStrategy? estimate = null;
+        _syncPeerPool.EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Do<IPeerAllocationStrategy>(strategy => estimate = strategy),
+            Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<int?>(null));
+        _feed.InitializeFeed();
+        using BodiesSyncBatch request = (await _feed.PrepareRequest())!;
+        PeerInfo servesBatch = CreateHistoryPeer(1);
+        PeerInfo prunedAboveBatch = CreateHistoryPeer(request.MinNumber!.Value + 1);
+        INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+        IPeerAllocationStrategy batchStrategy = new FastBlocksPeerAllocationStrategyFactory().Create(request);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimate?.Allocate(null, [servesBatch], stats, _syncingToBlockTree), Is.SameAs(servesBatch),
+                "an eth/69 earliest block above genesis must not exclude the peer from sizing the next request");
+            Assert.That(batchStrategy.Allocate(null, [servesBatch], stats, _syncingToBlockTree), Is.SameAs(servesBatch));
+            Assert.That(batchStrategy.Allocate(null, [prunedAboveBatch], stats, _syncingToBlockTree), Is.Null,
+                "the request itself still goes only to a peer whose advertised history covers it");
+        }
+
+        PeerInfo CreateHistoryPeer(ulong earliest) => BodiesSyncFeedTests.CreateHistoryPeer(earliest, _pivotBlock.Number);
+    }
+
+    [Test]
+    public async Task Request_size_estimate_skips_a_peer_pruned_above_the_backfill_frontier()
+    {
+        IPeerAllocationStrategy? estimate = null;
+        _syncPeerPool.EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Do<IPeerAllocationStrategy>(strategy => estimate = strategy),
+            Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<int?>(null));
+        _feed.InitializeFeed();
+        // Still out, so the next request starts below it while the frontier stays at or above it.
+        using BodiesSyncBatch outstanding = (await _feed.PrepareRequest())!;
+        ulong pivot = _pivotBlock.Number;
+        PeerInfo archive = CreateHistoryPeer(0, pivot + 64);
+        PeerInfo prunedAboveFrontier = CreateHistoryPeer(pivot + 1, pivot + 64);
+        PeerInfo servesFrontier = CreateHistoryPeer(outstanding.MinNumber!.Value, pivot + 64);
+        PeerInfo headBelowFrontier = CreateHistoryPeer(0, outstanding.MinNumber!.Value - 1);
+        // No peer has a speed sample, so the first admitted candidate is taken to measure it.
+        INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimate?.Allocate(null, [prunedAboveFrontier, archive], stats, _syncingToBlockTree), Is.SameAs(archive),
+                "a peer that cannot serve any pending block must not size the request with its own limit");
+            Assert.That(estimate?.Allocate(null, [prunedAboveFrontier], stats, _syncingToBlockTree), Is.Null);
+            Assert.That(estimate?.Allocate(prunedAboveFrontier, [], stats, _syncingToBlockTree), Is.Null);
+            Assert.That(estimate?.Allocate(null, [servesFrontier], stats, _syncingToBlockTree), Is.SameAs(servesFrontier));
+            Assert.That(estimate?.Allocate(null, [headBelowFrontier], stats, _syncingToBlockTree), Is.SameAs(headBelowFrontier),
+                "the next request starts below the frontier, so a head below the frontier must not cost the estimate");
+        }
+    }
+
+    [Test]
+    public async Task Request_size_estimate_follows_the_backfill_frontier()
+    {
+        IPeerAllocationStrategy? estimate = null;
+        _syncPeerPool.EstimateRequestLimit(Arg.Any<RequestType>(), Arg.Do<IPeerAllocationStrategy>(strategy => estimate = strategy),
+            Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<int?>(null));
+        _feed.InitializeFeed();
+        using BodiesSyncBatch first = (await _feed.PrepareRequest())!;
+        PeerInfo servesPivotOnly = CreateHistoryPeer(_pivotBlock.Number, _pivotBlock.Number + 64);
+        INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+        Assert.That(estimate?.Allocate(null, [servesPivotOnly], stats, _syncingToBlockTree), Is.SameAs(servesPivotOnly));
+
+        first.Response = new OwnedBlockBodies(first.Infos.Take(8).Select(info =>
+            _syncingFromBlockTree.FindBlock(info!.BlockNumber, BlockTreeLookupOptions.None)!.Body).ToArray());
+        _feed.HandleResponse(first);
+        using BodiesSyncBatch second = (await _feed.PrepareRequest())!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second.MinNumber, Is.EqualTo(_pivotBlock.Number - 8));
+            Assert.That(estimate?.Allocate(null, [servesPivotOnly], stats, _syncingToBlockTree), Is.Null,
+                "blocks already inserted no longer make a peer eligible to size the next request");
+        }
+    }
+
+    private static PeerInfo CreateHistoryPeer(ulong earliest, ulong head)
+    {
+        ISyncPeer remote = Substitute.For<ISyncPeer>();
+        remote.IsInitialized.Returns(true);
+        remote.HeadNumber = head;
+        remote.EarliestBlockNumber.Returns(earliest);
+        return new PeerInfo(remote);
+    }
 }

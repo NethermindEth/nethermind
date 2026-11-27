@@ -53,7 +53,7 @@ public sealed partial class PrecompileCaches
     private readonly FrozenDictionary<AddressAsKey, Partition> _partitions;
 
     /// <summary> Bounded by entry count and by <see cref="MaxSurvivingEntryBytes"/>, and is never cleared. </summary>
-    private readonly ClockCache<Key, Result<byte[]>> _survivingCache;
+    private readonly SurvivingTier _survivingCache;
 
     // ReSharper disable once UnusedMember.Global - used by DI
     /// <summary> Caches the results of every precompile from <paramref name="precompileProvider"/> that supports caching. </summary>
@@ -69,7 +69,7 @@ public sealed partial class PrecompileCaches
         // equal shares per precompile for now
         long partitionSize = precompiles.Count == 0 ? 0 : maxBytes / precompiles.Count;
         int survivingMaxEntries = precompiles.Count == 0 ? 0 : config.SurvivingPrecompileCacheMaxEntries;
-        _survivingCache = new ClockCache<Key, Result<byte[]>>(survivingMaxEntries, comparer: EqualityComparer<Key>.Default);
+        _survivingCache = new SurvivingTier(survivingMaxEntries);
 
         _partitions = precompiles.ToFrozenDictionary(
             static precompile => precompile.Address,
@@ -102,6 +102,8 @@ public sealed partial class PrecompileCaches
 
     /// <summary> Entries held by the surviving tier, across every precompile. </summary>
     internal int SurvivingCacheCount => _survivingCache.Count;
+
+    internal SurvivingTier Surviving => _survivingCache;
 
     /// <summary> The per-block partition for <paramref name="address"/>, or <c>false</c> if it is not cached. </summary>
     public bool TryGetPartition(Address address, [NotNullWhen(true)] out Partition? partition) =>
@@ -166,7 +168,7 @@ public sealed partial class PrecompileCaches
     {
         private readonly ConcurrentDictionary<Key, Result<byte[]>> _entries;
 
-        private readonly ClockCache<Key, Result<byte[]>> _survivingCache;
+        private readonly SurvivingTier _survivingCache;
 
         private long _bytes;
 
@@ -180,7 +182,7 @@ public sealed partial class PrecompileCaches
         /// </remarks>
         internal long UsedBytes => Volatile.Read(ref _bytes);
 
-        internal Partition(string name, long maxBytes, ClockCache<Key, Result<byte[]>> survivingCache)
+        internal Partition(string name, long maxBytes, SurvivingTier survivingCache)
         {
             // prefer partition to never resize - resizing takes locks on the whole dictionary
             int maxEntries = (int)Math.Min(maxBytes / EntryOverheadBytes, MaxPartitionCapacity);
@@ -226,23 +228,29 @@ public sealed partial class PrecompileCaches
             }
 
             bool tier2 = entryBytes <= MaxSurvivingEntryBytes;
-            if (!tier1 && !tier2) return false;
+            if (!tier1)
+            {
+                if (tier2) _survivingCache.TrySet(key, result, copyKey: true);
+                return false;
+            }
 
             // we need to rebuild the key with data copy as the data can be changed by VM processing
             // effective-input bounds are expected to remain the same
             Key copiedKey = key.WithCopiedData();
 
-            if (tier1 && !_entries.TryAdd(copiedKey, result))
+            if (_entries.TryAdd(copiedKey, result))
+            {
+                CountAdmitted();
+            }
+            else
             {
                 Interlocked.Add(ref _bytes, -reservation);
                 tier1 = false;
             }
 
-            if (tier1) CountAdmitted();
-
             if (tier2)
             {
-                _survivingCache.Set(copiedKey, result);
+                _survivingCache.TrySet(copiedKey, result, copyKey: false);
             }
 
             return tier1;
@@ -263,6 +271,43 @@ public sealed partial class PrecompileCaches
         partial void CountRejectedFull();
         partial void CountAdmitted();
         partial void ResetAdmitted();
+    }
+
+    /// <summary> Cross-block tier shared by every precompile, written best-effort. </summary>
+    /// <remarks>
+    /// <see cref="ClockCache{TKey,TValue}"/> inserts every new key under one cache-wide queued lock. Block processing and
+    /// every prewarm worker insert here after each miss, so many unique inputs would queue block processing behind
+    /// speculative writers. A write is skipped instead while another thread writes, which only costs a later miss.
+    /// </remarks>
+    internal sealed class SurvivingTier(int maxEntries)
+    {
+        private readonly ClockCache<Key, Result<byte[]>> _cache = new(maxEntries, comparer: EqualityComparer<Key>.Default);
+
+        private int _writing;
+
+        internal int Count => _cache.Count;
+
+        internal bool TryGet(in Key key, out Result<byte[]> result) => _cache.TryGet(key, out result);
+
+        /// <summary> Stores <paramref name="result"/> unless another thread is writing. </summary>
+        /// <param name="copyKey"> Whether to store a data-owning copy of <paramref name="key"/>, made only when the write goes ahead. </param>
+        internal void TrySet(in Key key, Result<byte[]> result, bool copyKey)
+        {
+            if (!TryEnterWrite()) return;
+
+            try
+            {
+                _cache.Set(copyKey ? key.WithCopiedData() : key, result);
+            }
+            finally
+            {
+                ExitWrite();
+            }
+        }
+
+        internal bool TryEnterWrite() => maxEntries != 0 && Interlocked.CompareExchange(ref _writing, 1, 0) == 0;
+
+        internal void ExitWrite() => Volatile.Write(ref _writing, 0);
     }
 
     /// <summary> Key combining precompile address, its effective input, and the fork it ran under. </summary>

@@ -172,6 +172,18 @@ public partial interface IGasPolicy<TSelf> where TSelf : struct, IGasPolicy<TSel
         ulong dataGasCost = precompile.DataGasCost(inputData, spec);
         return baseGasCost <= ulong.MaxValue - dataGasCost && TSelf.UpdateGas(ref gas, baseGasCost + dataGasCost);
     }
+
+    internal static bool TryChargePrecompile(ref TSelf gas, ref IPrecompile precompile, ReadOnlyMemory<byte> inputData, IReleaseSpec spec)
+    {
+        ulong before = TSelf.GetRemainingGas(in gas);
+        if (!TSelf.TryConsumePrecompileGas(ref gas, precompile, inputData, spec)) return false;
+
+        if (precompile is GasFilteredPrecompile filtered)
+            precompile = filtered.Select(before - TSelf.GetRemainingGas(in gas));
+
+        return true;
+    }
+
     static abstract bool TryConsumeSelfDestructGas(ref TSelf gas);
     static abstract void Refund(ref TSelf gas, in TSelf childGas);
 

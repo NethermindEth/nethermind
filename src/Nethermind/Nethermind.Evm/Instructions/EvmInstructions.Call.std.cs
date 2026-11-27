@@ -43,7 +43,7 @@ public static partial class EvmInstructions
         TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, gasLimitUl);
         IReleaseSpec spec = vm.Spec;
 
-        if (!TGasPolicy.TryConsumePrecompileGas(ref childGas, precompile, callData, spec))
+        if (!IGasPolicy<TGasPolicy>.TryChargePrecompile(ref childGas, ref precompile, callData, spec))
         {
             TGasPolicy.RestoreChildStateGasOnHalt(ref gas, in childGas);
             vm.ReturnDataBuffer = default;

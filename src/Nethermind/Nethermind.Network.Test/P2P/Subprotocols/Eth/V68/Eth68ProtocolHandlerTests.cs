@@ -938,7 +938,7 @@ public class Eth68ProtocolHandlerTests
             .SelectMany(static call => call.GetArguments().OfType<GetPooledTransactionsMessage>()).ToArray();
     }
 
-    private static bool HasTxShape(Eth68ProtocolHandler handler, ValueHash256 hash) =>
+    internal static bool HasTxShape(Eth68ProtocolHandler handler, ValueHash256 hash) =>
         (bool)typeof(Eth68ProtocolHandler)
             .GetMethod("TryGetTxShape", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(handler, [hash, null])!;

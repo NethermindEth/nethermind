@@ -216,7 +216,16 @@ namespace Nethermind.Synchronization.FastBlocks
 
             // Resume logic
             BlockHeader? lowestInserted = _blockTree.LowestInsertedHeader;
-            if (lowestInserted is not null && lowestInserted.Number < _pivotNumber)
+            if (lowestInserted is not null && lowestInserted.Number == _pivotNumber && lowestInserted.Hash != nextHeaderHash)
+            {
+                // A lowest inserted header at the pivot height that is not the pivot does not belong to this sync,
+                // so start from the pivot again.
+                _blockTree.LowestInsertedHeader = null;
+                lowestInserted = null;
+            }
+
+            // `<=`: when only the pivot is inserted, resume from its parent rather than requesting the pivot again.
+            if (lowestInserted is not null && lowestInserted.Number <= _pivotNumber)
             {
                 if (lowestInserted.TotalDifficulty is null)
                 {
@@ -826,7 +835,8 @@ namespace Nethermind.Synchronization.FastBlocks
             ulong addedLast = batch.StartNumber == 0 ? 0UL : batch.StartNumber - 1UL;
             ulong addedEarliest = batch.EndNumber + 1UL;
             BlockHeader? storedBoundary = LowestInsertedBlockHeader;
-            if (storedBoundary is not null && storedBoundary.Number >= batch.StartNumber)
+            // The lowest inserted header loaded at startup has no total difficulty, so the parent's may not be derivable from it.
+            if (storedBoundary is not null && CanDetermineParentTotalDifficulty(storedBoundary) && storedBoundary.Number >= batch.StartNumber)
             {
                 ulong boundaryIndex = storedBoundary.Number - batch.StartNumber;
                 if (boundaryIndex < (ulong)response.Length && response[(int)boundaryIndex] is { } boundary &&
@@ -1062,6 +1072,12 @@ namespace Nethermind.Synchronization.FastBlocks
         protected void SetExpectedNextHeaderToParent(BlockHeader header) => _expectedNextHeader = new NextHeader(header.ParentHash, DetermineParentTotalDifficulty(header));
 
         protected virtual UInt256? DetermineParentTotalDifficulty(BlockHeader header) => _totalDifficultyStrategy.ParentTotalDifficulty(header);
+
+        /// <summary>
+        /// Whether <see cref="DetermineParentTotalDifficulty"/> can derive the parent's total difficulty from <paramref name="header"/>:
+        /// the cumulative strategy reads it from the header's own total difficulty, so a header without one cannot provide it.
+        /// </summary>
+        protected virtual bool CanDetermineParentTotalDifficulty(BlockHeader header) => header.TotalDifficulty is not null;
 
         private bool _disposed = false;
 

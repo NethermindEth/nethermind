@@ -11,6 +11,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Evm;
 using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
@@ -124,8 +125,7 @@ public class PrecompileCachedCodeInfoRepositoryTests
 
         if (expectWrapped)
         {
-            Assert.That(resolved, Is.Not.SameAs(precompile), "a cacheable precompile must be wrapped when caches are supplied");
-            Assert.That(resolved.GetType().Name, Does.Contain("CachedPrecompile"));
+            Assert.That(resolved, Is.TypeOf<GasFilteredPrecompile>(), "a cacheable precompile must be wrapped when caches are supplied");
         }
         else
         {
@@ -228,7 +228,8 @@ public class PrecompileCachedCodeInfoRepositoryTests
     {
         (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(Sha256Precompile.Instance, Sha256Precompile.Address);
 
-        byte[] input = [1, 2, 3, 4, 5];
+        // 4 words cost 108 gas, enough to be cached
+        byte[] input = new byte[128];
         Result<byte[]> first = resolved.Run(input, Prague.Instance);
         Result<byte[]> second = resolved.Run(input, Prague.Instance);
 
@@ -401,10 +402,98 @@ public class PrecompileCachedCodeInfoRepositoryTests
         resolved.Run(refused, Prague.Instance);
         Assert.That(caches.SurvivingCacheCount, Is.EqualTo(2), "the surviving tier takes an entry the full partition refused");
 
+        refused[0] = 3;
         caches.ClearBlockCache();
-        resolved.Run(refused, Prague.Instance);
+        resolved.Run(new byte[] { 2, 1, 2, 3 }, Prague.Instance);
 
         Assert.That(runCount, Is.EqualTo(2), "an entry the full partition refused must still be served from the surviving tier");
+    }
+
+    [Test]
+    public void Run_WhileAnotherThreadWritesTheSurvivingTier_SkipsTheWriteInsteadOfWaiting([Values] bool partitionFull)
+    {
+        (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(
+            new TestPrecompile(supportsCaching: true),
+            maxBytes: partitionFull ? 1 : UnconstrainedMaxBytes);
+
+        Assert.That(caches.Surviving.TryEnterWrite(), Is.True, "precondition: the test holds the surviving tier's writer slot");
+        bool completed;
+        try
+        {
+            completed = Task.Run(() => resolved.Run(new byte[] { 1, 2, 3 }, Prague.Instance)).Wait(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            caches.Surviving.ExitWrite();
+        }
+
+        Assert.That(completed, Is.True, "a call must not wait for the surviving tier's writer");
+
+        resolved.Run(new byte[] { 4, 5, 6 }, Prague.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(caches.SurvivingCacheCount, Is.EqualTo(1), "a busy surviving tier must drop the write, and a free one must take it");
+            Assert.That(caches.BlockCacheCount, Is.EqualTo(partitionFull ? 0 : 2), "the per-block tier must not depend on the surviving tier's writer");
+        }
+    }
+
+    [Test]
+    public void Run_AtGivenGasCost_CachesOnlyFromTheMinimum(
+        [Values(99UL, 100UL)] ulong gasCost, [Values] bool chargeThroughVm)
+    {
+        IPrecompile inner = Substitute.For<IPrecompile>();
+        ReadOnlyMemory<byte> input = new byte[] { 1, 2, 3 };
+        inner.SupportsCaching.Returns(true);
+        inner.Name.Returns("PricingTest");
+        inner.BaseGasCost(Prague.Instance).Returns(60UL);
+        inner.DataGasCost(input, Prague.Instance).Returns(gasCost - 60);
+        inner.NormalizeInput(input).Returns(input);
+        inner.Run(input, Prague.Instance).Returns(new byte[] { 42 });
+        (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(inner);
+        EthereumGasPolicy gas = EthereumGasPolicy.FromULong(2 * gasCost);
+
+        for (int i = 0; i < 2; i++)
+        {
+            IPrecompile target = resolved;
+            if (chargeThroughVm)
+                Assert.That(IGasPolicy<EthereumGasPolicy>.TryChargePrecompile(ref gas, ref target, input, Prague.Instance), Is.True);
+            target.Run(input, Prague.Instance);
+        }
+
+        bool cached = gasCost >= GasFilteredPrecompile.MinCachedGasCost;
+        inner.Received(2).DataGasCost(input, Prague.Instance);
+        inner.Received(cached ? 2 : 0).NormalizeInput(input);
+        inner.Received(cached ? 1 : 2).Run(input, Prague.Instance);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(gas.Value, Is.EqualTo(chargeThroughVm ? 0UL : 2 * gasCost));
+            Assert.That(caches.BlockCacheCount, Is.EqualTo(cached ? 1 : 0));
+            Assert.That(caches.SurvivingCacheCount, Is.EqualTo(cached ? 1 : 0));
+        }
+    }
+
+    [Test]
+    public void DisabledSurvivingTier_DeclinesWriterSlot()
+    {
+        (_, PrecompileCaches caches) = ResolveWithCache(new TestPrecompile(supportsCaching: true), survivingMaxEntries: 0);
+        Assert.That(caches.Surviving.TryEnterWrite(), Is.False);
+    }
+
+    [Test]
+    public void Run_ZeroRoundBlake2F_RunsWithoutTheCache()
+    {
+        (IPrecompile resolved, PrecompileCaches caches) = ResolveWithCache(Blake2FPrecompile.Instance, Blake2FPrecompile.Address);
+
+        byte[] input = new byte[213];
+        Result<byte[]> result = resolved.Run(input, Prague.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.IsError, Is.False, "precondition: a zero-round call is valid");
+            Assert.That(caches.BlockCacheCount, Is.Zero, "a call cheaper than a cache operation must not take a per-block entry");
+            Assert.That(caches.SurvivingCacheCount, Is.Zero, "a call cheaper than a cache operation must not take a surviving entry");
+        }
     }
 
     [Test]
@@ -649,7 +738,7 @@ public class PrecompileCachedCodeInfoRepositoryTests
 
         public bool SupportsCaching => supportsCaching;
 
-        public ulong BaseGasCost(IReleaseSpec releaseSpec) => 0UL;
+        public ulong BaseGasCost(IReleaseSpec releaseSpec) => GasFilteredPrecompile.MinCachedGasCost;
 
         public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
 
@@ -667,7 +756,7 @@ public class PrecompileCachedCodeInfoRepositoryTests
         public ReadOnlyMemory<byte> NormalizeInput(ReadOnlyMemory<byte> inputData) =>
             inputData.Length > effectiveLength ? inputData[..effectiveLength] : inputData;
 
-        public ulong BaseGasCost(IReleaseSpec releaseSpec) => 0UL;
+        public ulong BaseGasCost(IReleaseSpec releaseSpec) => GasFilteredPrecompile.MinCachedGasCost;
 
         public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
 
@@ -684,7 +773,7 @@ public class PrecompileCachedCodeInfoRepositoryTests
     {
         public bool SupportsCaching => true;
 
-        public ulong BaseGasCost(IReleaseSpec releaseSpec) => 0UL;
+        public ulong BaseGasCost(IReleaseSpec releaseSpec) => GasFilteredPrecompile.MinCachedGasCost;
 
         public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
 

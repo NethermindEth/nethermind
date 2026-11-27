@@ -10,6 +10,7 @@ using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Specs.Forks;
@@ -17,7 +18,7 @@ using Nethermind.State;
 
 namespace Nethermind.Evm.Benchmark;
 
-/// <summary>Measures cached SHA256 precompile runs served from each cache tier, and admission into an empty cache.</summary>
+/// <summary>Measures SHA256 gas charging and execution below the cache threshold, on cache hits, and on admission.</summary>
 /// <remarks>
 /// Both tiers store <see cref="Result{TData}"/> values, so their size sets the copy on each hit, the per-block
 /// dictionary node, and the surviving tier's slots. Results are per call. <see cref="Admit"/> also runs SHA256 on
@@ -31,6 +32,7 @@ public class PrecompileCacheBenchmarks
     private IContainer _container = null!;
     private readonly List<ILifetimeScope> _processingScopes = [];
     private ReadOnlyMemory<byte>[] _inputs = null!;
+    private ReadOnlyMemory<byte>[] _shortInputs = null!;
     private IPrecompile _blockTier = null!;
     private IPrecompile _survivingTier = null!;
     private IPrecompile _admitting = null!;
@@ -44,18 +46,21 @@ public class PrecompileCacheBenchmarks
             .Build();
 
         _inputs = new ReadOnlyMemory<byte>[Inputs];
+        _shortInputs = new ReadOnlyMemory<byte>[Inputs];
         for (int i = 0; i < Inputs; i++)
         {
-            byte[] input = new byte[32];
+            // 4 words cost 108 gas, enough to be cached
+            byte[] input = new byte[128];
             BitConverter.TryWriteBytes(input, i);
             _inputs[i] = input;
+            _shortInputs[i] = input.AsMemory(0, 32);
         }
 
         (_blockTier, _) = CreateCachedSha256(survivingMaxEntries: Inputs);
-        RunAll(_blockTier);
+        RunAll(_blockTier, _inputs);
 
         (_survivingTier, PrecompileCaches survivingCaches) = CreateCachedSha256(survivingMaxEntries: Inputs);
-        RunAll(_survivingTier);
+        RunAll(_survivingTier, _inputs);
         survivingCaches.ClearBlockCache(publishMetrics: false);
 
         (_admitting, _admittingCaches) = CreateCachedSha256(survivingMaxEntries: 0);
@@ -69,24 +74,33 @@ public class PrecompileCacheBenchmarks
     }
 
     [Benchmark(OperationsPerInvoke = Inputs)]
-    public void BlockTierHit() => RunAll(_blockTier);
+    public void BlockTierHit() => RunAll(_blockTier, _inputs);
 
     [Benchmark(OperationsPerInvoke = Inputs)]
-    public void SurvivingTierHit() => RunAll(_survivingTier);
+    public void SurvivingTierHit() => RunAll(_survivingTier, _inputs);
+
+    [Benchmark(OperationsPerInvoke = Inputs)]
+    public void BelowThreshold() => RunAll(_blockTier, _shortInputs);
+
+    [Benchmark(OperationsPerInvoke = Inputs)]
+    public void BelowThresholdWithoutCache() => RunAll(Sha256Precompile.Instance, _shortInputs);
 
     [Benchmark(OperationsPerInvoke = Inputs)]
     public void Admit()
     {
         _admittingCaches.ClearBlockCache(publishMetrics: false);
-        RunAll(_admitting);
+        RunAll(_admitting, _inputs);
     }
 
-    private void RunAll(IPrecompile precompile)
+    private static void RunAll(IPrecompile precompile, ReadOnlyMemory<byte>[] inputs)
     {
-        ReadOnlyMemory<byte>[] inputs = _inputs;
+        EthereumGasPolicy gas = EthereumGasPolicy.FromULong(ulong.MaxValue);
         for (int i = 0; i < inputs.Length; i++)
         {
-            if (!precompile.Run(inputs[i], Osaka.Instance))
+            IPrecompile target = precompile;
+            ReadOnlyMemory<byte> input = inputs[i];
+            if (!IGasPolicy<EthereumGasPolicy>.TryChargePrecompile(ref gas, ref target, input, Osaka.Instance)
+                || !target.Run(input, Osaka.Instance))
                 throw new InvalidOperationException("SHA256 precompile failed.");
         }
     }

@@ -12594,7 +12594,7 @@ public class Eth72ProtocolHandlerTests
         (long)typeof(SparseBlobPoolPeerRegistry).GetField("_earlyCellsBytes", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(registry)!;
 
     [Test]
-    public void Maximal_announcement_keeps_first_and_last_transaction_shape(
+    public void Maximal_announcement_validates_retained_boundary_transaction_shape(
         [Values(0, 4095)] int responseIndex, [Values] bool wrongSize)
     {
         Transaction transaction = Build.A.Transaction.SignedAndResolved().TestObject;
@@ -12602,8 +12602,6 @@ public class Eth72ProtocolHandlerTests
         int[] sizes = new int[4096];
         ValueHash256[] hashes = new ValueHash256[4096];
         Array.Fill(sizes, 1024);
-        for (int i = 0; i < hashes.Length; i++) hashes[i] = HashFromInt(i);
-        hashes[responseIndex] = transaction.Hash!;
         sizes[responseIndex] = transaction.GetLength() + (wrongSize ? 9 : 0);
         _transactionPool.NotifyAboutTx(transaction.Hash!, Arg.Any<IMessageHandler<PooledTransactionRequestMessage>>())
             .Returns(AnnounceResult.RequestRequired);
@@ -12616,9 +12614,30 @@ public class Eth72ProtocolHandlerTests
                     new PooledTransactionsMessage65(Array.Empty<Transaction>().ToPooledList()));
                 HandleZeroMessage(emptyResponse, Eth66MessageCode.PooledTransactions);
             });
+
+        // The announced-shape cache is lossy: a filler that maps to either of the checked hash's two slots can evict its
+        // shape, and the slots follow the per-process hash seed. Fillers that share neither slot cannot, so the boundary
+        // transaction's shape is retained in every process and its delivery is always checked against it.
+        (int Way0, int Way1) checkedSlots = TxShapeSlots(requestedHash);
+        for (int i = 0, next = 0; i < hashes.Length; i++)
+        {
+            if (i == responseIndex)
+            {
+                hashes[i] = requestedHash;
+                continue;
+            }
+
+            ValueHash256 filler;
+            do filler = HashFromInt(next++).ValueHash256;
+            while (TxShapeSlots(filler) is var slots && (slots.Way0 == checkedSlots.Way0 || slots.Way1 == checkedSlots.Way1));
+            hashes[i] = filler;
+        }
+
         using NewPooledTransactionHashesMessage72 announcement = new(types, sizes, hashes, BlobCellMask.Empty.ToBytes());
         HandleIncomingStatusMessage();
         HandleZeroMessage(announcement, Eth72MessageCode.NewPooledTransactionHashes);
+        Assert.That(V68.Eth68ProtocolHandlerTests.HasTxShape(_handler, requestedHash), Is.True, "boundary transaction's announced shape retained");
+
         long requestId = GetLastGetPooledTransactionsRequestId(transaction.Hash!);
         using PooledTransactionsMessage66 response = new(requestId,
             new PooledTransactionsMessage65(new[] { transaction }.ToPooledList()));
@@ -12635,6 +12654,19 @@ public class Eth72ProtocolHandlerTests
             _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
             _transactionPool.Received(1).SubmitTx(Arg.Any<Transaction>(), Arg.Any<TxHandlingOptions>());
         }
+    }
+
+    private static readonly int TxShapeSetMask = (1 << (int)typeof(Eth68ProtocolHandler)
+        .GetField("TxShapeAnnouncementsSetsBits", BindingFlags.Static | BindingFlags.NonPublic)!.GetRawConstantValue()!) - 1;
+
+    private static readonly int TxShapeWay1Shift = (int)typeof(Nethermind.Core.Collections.SeqlockCache<ValueHash256, (int Size, TxType Type)>)
+        .GetField("Way1Shift", BindingFlags.Static | BindingFlags.NonPublic)!.GetRawConstantValue()!;
+
+    /// <summary>The two slots (one per way) the announced-shape cache can hold <paramref name="hash"/> in.</summary>
+    private static (int Way0, int Way1) TxShapeSlots(in ValueHash256 hash)
+    {
+        long hashCode = hash.GetHashCode64();
+        return ((int)hashCode & TxShapeSetMask, (int)(hashCode >> TxShapeWay1Shift) & TxShapeSetMask);
     }
 
     [Test]

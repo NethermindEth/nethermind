@@ -79,6 +79,10 @@ public sealed partial class RetryCache<TMessage, TResourceId> : IAsyncDisposable
     internal int RetainedBatchCapacity => Volatile.Read(ref _batchedRetryRequests)?.Capacity ?? 0;
     internal int TrackedRequestsInUse => Volatile.Read(ref _trackedRequestsCounter);
     internal int RetryRequestRetainedCapacity => _retryRequests.RetainedCapacity;
+
+    /// <summary>Sizes every request stripe for <paramref name="capacity"/> entries, so allocation tests do not see stripe resizes.</summary>
+    internal void EnsureRetryRequestCapacity(int capacity) => _retryRequests.EnsureCapacity(capacity);
+
     internal int OverflowRequestsInUse => Volatile.Read(ref _overflowRequestsInUse);
     internal Task DisposalReachedOperationBarrier => _disposeReachedOperationBarrier.Task;
     internal int OverflowRetainedCapacity
@@ -171,6 +175,14 @@ public sealed partial class RetryCache<TMessage, TResourceId> : IAsyncDisposable
                     lock (stripe.Sync) capacity += stripe.Entries.EnsureCapacity(0);
                 }
                 return capacity;
+            }
+        }
+
+        public void EnsureCapacity(int capacity)
+        {
+            foreach (Stripe stripe in _stripes)
+            {
+                lock (stripe.Sync) stripe.Entries.EnsureCapacity(capacity);
             }
         }
 
@@ -560,20 +572,45 @@ public sealed partial class RetryCache<TMessage, TResourceId> : IAsyncDisposable
                     return AnnounceResult.Delayed;
                 }
 
-                bool candidateSlotReserved = TryReserveHandlerSlot(handler);
-                if (!candidateSlotReserved)
+                // A full bag refuses every later candidate of its lifecycle; answering here keeps them off the index lock.
+                if (existingEntry.Handlers.IsFull(_maxRetryRequests, existingEntry.Generation))
                 {
-                    _logger.TraceWarn($"{handler} has reached the pending {typeof(TResourceId)} limit, suppressing request");
                     return AnnounceResult.Delayed;
                 }
 
-                HandlerBagAddResult addResult;
+                bool candidateSlotReserved = false;
+                HandlerBagAddResult addResult = HandlerBagAddResult.Inactive;
+                IMessageHandler<TMessage>? displacedHandler = null;
                 try
                 {
-                    addResult = existingEntry.Handlers.Add(handler, _maxRetryRequests, existingEntry.Generation);
-                    if (addResult is HandlerBagAddResult.Added)
+                    lock (_indexLock)
                     {
-                        candidateSlotReserved = false;
+                        if (_retryRequests.TryGetValue(resourceId, out RetryRequestEntry current)
+                            && current.RequestGeneration == existingEntry.RequestGeneration
+                            && current.Generation == existingEntry.Generation)
+                        {
+                            // A bag only fills up under this lock, so of the candidates that passed the check above
+                            // together only the ones it still has a place for reserve a slot. The others would create
+                            // and drop a source account per hash for a peer with nothing pending.
+                            if (existingEntry.Handlers.IsFull(_maxRetryRequests, existingEntry.Generation))
+                            {
+                                return AnnounceResult.Delayed;
+                            }
+
+                            candidateSlotReserved = TryReserveHandlerSlot(handler);
+                            if (!candidateSlotReserved)
+                            {
+                                _logger.TraceWarn($"{handler} has reached the pending {typeof(TResourceId)} limit, suppressing request");
+                                return AnnounceResult.Delayed;
+                            }
+
+                            addResult = existingEntry.Handlers.Add(handler, _maxRetryRequests, existingEntry.Generation, out displacedHandler);
+                            if (addResult is HandlerBagAddResult.Added)
+                            {
+                                candidateSlotReserved = false;
+                                PublishAssociation(resourceId, handler, existingEntry.RequestGeneration, replaced: displacedHandler);
+                            }
+                        }
                     }
                 }
                 finally
@@ -582,9 +619,8 @@ public sealed partial class RetryCache<TMessage, TResourceId> : IAsyncDisposable
                     {
                         ReleaseHandlerSlot(handler);
                     }
+                    if (displacedHandler is not null) ReleaseHandlerSlot(displacedHandler);
                 }
-
-                if (addResult is HandlerBagAddResult.Added) PublishAssociation(resourceId, handler, existingEntry.RequestGeneration);
 
                 if (addResult is not HandlerBagAddResult.Inactive)
                 {
@@ -1511,6 +1547,7 @@ internal sealed class HandlerBag<TMessage>
     private int _pendingCount;
     private int _deferredCount;
     private long _generation;
+    private bool _replacedPendingHandler;
 
     /// <summary>
     /// Activates the bag for a new lifecycle and returns its generation.
@@ -1522,6 +1559,7 @@ internal sealed class HandlerBag<TMessage>
             _active = true;
             _pendingCount = 0;
             _deferredCount = 0;
+            _replacedPendingHandler = false;
             return ++_generation;
         }
     }
@@ -1553,25 +1591,33 @@ internal sealed class HandlerBag<TMessage>
     }
 
     /// <summary>
-    /// Adds a distinct handler while the matching lifecycle is accepting candidates.
+    /// Adds a distinct handler. A full bag can replace its last pending handler once per lifecycle.
     /// </summary>
-    public HandlerBagAddResult Add(IMessageHandler<TMessage> handler, int maxCount, long generation)
+    public HandlerBagAddResult Add(IMessageHandler<TMessage> handler, int maxCount, long generation, out IMessageHandler<TMessage>? displacedHandler)
     {
         lock (_lock)
         {
+            displacedHandler = null;
             if (!_active || generation != _generation)
                 return HandlerBagAddResult.Inactive;
 
             ReadOnlySpan<IMessageHandler<TMessage>> handlers = new(_handlers, 0, _handlerCount);
-            if (handlers.Length >= maxCount)
-                return HandlerBagAddResult.Full;
-
             for (int i = 0; i < handlers.Length; i++)
             {
                 if (ReferenceEquals(handlers[i], handler))
                 {
                     return HandlerBagAddResult.Duplicate;
                 }
+            }
+
+            if (handlers.Length >= maxCount)
+            {
+                if (_pendingCount == 0 || _replacedPendingHandler) return HandlerBagAddResult.Full;
+                int index = _pendingCount - 1;
+                displacedHandler = _handlers[index];
+                _handlers[index] = handler;
+                _replacedPendingHandler = true;
+                return HandlerBagAddResult.Added;
             }
 
             if (_handlerCount == _handlers.Length)
@@ -1585,6 +1631,16 @@ internal sealed class HandlerBag<TMessage>
 
             _pendingCount++;
             return HandlerBagAddResult.Added;
+        }
+    }
+
+    /// <summary>Whether the matching lifecycle has no slot for a new or replacement candidate.</summary>
+    public bool IsFull(int maxCount, long generation)
+    {
+        lock (_lock)
+        {
+            return _active && generation == _generation && _handlerCount >= maxCount &&
+                (_pendingCount == 0 || _replacedPendingHandler);
         }
     }
 

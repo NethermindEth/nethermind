@@ -25,10 +25,13 @@ using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.Merge.Plugin.Synchronization;
 using Nethermind.Specs;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.Stats;
+using Nethermind.Stats.Model;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
+using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
 using NSubstitute;
 using NUnit.Framework;
@@ -501,6 +504,106 @@ public class BeaconHeadersSyncTests
         Assert.That(request, Is.Null);
     }
 
+    [Test]
+    public async Task Resumes_below_the_lowest_inserted_header_after_reinitialization()
+    {
+        Context ctx = CreateContextWithStoredSyncPivot(syncPivotNumber: 500, beaconPivotNumber: 700);
+        // The first request covers only its top header, so it is the only header inserted before the feed is initialized again.
+        ctx.PeerPool.EstimateRequestLimit(RequestType.Headers, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Headers, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<int?>(1), Task.FromResult<int?>(null));
+        PeerInfo peer = new(Substitute.For<ISyncPeer>());
+        ctx.Feed.InitializeFeed();
+        using (HeadersSyncBatch first = (await ctx.Feed.PrepareRequest())!)
+        {
+            BuildHeadersSyncBatchResponse(first, ctx.RemoteBlockTree);
+            first.ResponseSourcePeer = peer;
+            ctx.Feed.HandleResponse(first);
+        }
+        Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(ctx.BeaconPivot.PivotNumber - 1));
+
+        ctx.Feed.InitializeFeed();
+        for (int i = 0; i < 16 && !ctx.Feed.IsFinished; i++)
+        {
+            using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+            using HeadersSyncBatch? batch = await Task.Run(() => ctx.Feed.PrepareRequest(cts.Token)).WaitAsync(cts.Token);
+            if (batch is null) continue;
+            BuildHeadersSyncBatchResponse(batch, ctx.RemoteBlockTree);
+            batch.ResponseSourcePeer = peer;
+            ctx.Feed.HandleResponse(batch);
+        }
+
+        Assert.That(ctx.Feed.IsFinished, Is.True, "beacon header sync completes");
+        ctx.PeerPool.DidNotReceive().ReportBreachOfProtocol(Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
+    // The lowest inserted beacon header has no total difficulty after a restart. Beacon headers do not need it, so a response
+    // that covers that header still connects the headers below it.
+    [Test]
+    public async Task Inserts_the_headers_below_a_lowest_beacon_header_without_total_difficulty()
+    {
+        Context ctx = CreateContextWithStoredSyncPivot(syncPivotNumber: 500, beaconPivotNumber: 700);
+        PeerInfo peer = new(Substitute.For<ISyncPeer>());
+        ctx.Feed.InitializeFeed();
+        using (HeadersSyncBatch first = (await ctx.Feed.PrepareRequest())!)
+        {
+            BuildHeadersSyncBatchResponse(first, ctx.RemoteBlockTree);
+            first.ResponseSourcePeer = peer;
+            ctx.Feed.HandleResponse(first);
+        }
+        BlockHeader lowest = ctx.BlockTree.LowestInsertedBeaconHeader!;
+        lowest.TotalDifficulty = null; // As loaded at startup.
+
+        ctx.Feed.InitializeFeed();
+        using HeadersSyncBatch overlap = (await ctx.Feed.PrepareRequest())!;
+        Assert.That(overlap.EndNumber, Is.EqualTo(lowest.Number - 1));
+        // Shift the range up by one, so the response ends at the stored lowest header.
+        overlap.StartNumber++;
+        BuildHeadersSyncBatchResponse(overlap, ctx.RemoteBlockTree);
+        overlap.ResponseSourcePeer = peer;
+        SyncResponseHandlingResult result = ctx.Feed.HandleResponse(overlap);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(SyncResponseHandlingResult.OK));
+            Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Number, Is.EqualTo(overlap.StartNumber), "the headers below the stored one are inserted");
+        }
+        ctx.PeerPool.DidNotReceive().ReportBreachOfProtocol(Arg.Any<PeerInfo>(), Arg.Any<DisconnectReason>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task Rejects_a_first_header_with_an_unexpected_hash_at_the_lowest_inserted_number()
+    {
+        Context ctx = CreateContextWithStoredSyncPivot(syncPivotNumber: 500, beaconPivotNumber: 700);
+        ctx.Feed.InitializeFeed();
+        using HeadersSyncBatch upper = (await ctx.Feed.PrepareRequest())!;
+        using HeadersSyncBatch last = (await ctx.Feed.PrepareRequest())!;
+        Assert.That(last.StartNumber, Is.EqualTo(ctx.BlockTree.SyncPivot.BlockNumber + 1));
+        BuildHeadersSyncBatchResponse(upper, ctx.RemoteBlockTree);
+        ctx.Feed.HandleResponse(upper);
+
+        // While the last request is in flight, its first block is inserted the way a new payload with a known but
+        // unprocessed parent is, which makes it the lowest inserted beacon header.
+        Block block = ctx.RemoteBlockTree.FindBlock(last.StartNumber, BlockTreeLookupOptions.None)!;
+        ctx.BlockTree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks,
+            BlockTreeInsertHeaderOptions.BeaconBlockInsert);
+        Assert.That(ctx.BlockTree.LowestInsertedBeaconHeader?.Hash, Is.EqualTo(block.Hash));
+
+        BlockHeader otherHeader = Build.A.BlockHeader.WithParent(ctx.RemoteBlockTree.FindHeader(block.ParentHash!, BlockTreeLookupOptions.None)!)
+            .WithExtraData([1]).TestObject;
+        PeerInfo peer = new(Substitute.For<ISyncPeer>());
+        last.MarkSent();
+        last.Response = new ArrayPoolList<BlockHeader?>(1) { otherHeader };
+        last.ResponseSourcePeer = peer;
+        ctx.Feed.HandleResponse(last);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.BlockTree.FindHeader(otherHeader.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded), Is.Null, "header is not stored");
+            Assert.That(ctx.ChainLevelInfoRepository.LoadLevel(block.Number)?.BeaconMainChainBlock?.BlockHash, Is.Not.EqualTo(otherHeader.Hash));
+        }
+        ctx.PeerPool.Received().ReportBreachOfProtocol(peer, DisconnectReason.UnexpectedHeaderHash, Arg.Any<string>());
+    }
+
     // With the memory budget full, PrepareRequest keeps inserting the dependencies that connect, as tracked by the lowest
     // inserted beacon header, before it requests more headers.
     [Test]
@@ -556,6 +659,30 @@ public class BeaconHeadersSyncTests
         (IDictionary<ulong, HeadersSyncBatch>)typeof(HeadersSyncFeed)
             .GetField("_dependencies", BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(feed)!;
+
+    /// <summary>
+    /// Creates a context whose local tree holds the sync pivot header, as stored by the fast headers sync, and whose
+    /// beacon headers sync runs from <paramref name="beaconPivotNumber"/> down to the sync pivot.
+    /// </summary>
+    private static Context CreateContextWithStoredSyncPivot(ulong syncPivotNumber, ulong beaconPivotNumber)
+    {
+        Context ctx = new();
+        ctx.SetupRemoteBlockTreeOfLength(1000);
+        BlockHeader syncPivot = ctx.RemoteBlockTree.FindHeader(syncPivotNumber, BlockTreeLookupOptions.None)!;
+        ctx.SyncConfig = new SyncConfig
+        {
+            FastSync = true,
+            PivotNumber = syncPivot.Number,
+            PivotHash = syncPivot.Hash!.ToString(),
+            PivotTotalDifficulty = syncPivot.TotalDifficulty.ToString()!
+        };
+        ctx.BlockTree.SyncPivot = (syncPivot.Number, syncPivot.Hash!);
+        Assert.That(ctx.BlockTree.Insert(syncPivot), Is.EqualTo(AddBlockResult.Added));
+        ctx.BeaconPivot = PreparePivot(beaconPivotNumber, ctx.SyncConfig, ctx.BlockTree,
+            ctx.RemoteBlockTree.FindHeader(beaconPivotNumber, BlockTreeLookupOptions.None));
+        return ctx;
+    }
+
     private async Task BuildAndProcessHeaderSyncBatches(
         Context ctx,
         BlockTree blockTree,

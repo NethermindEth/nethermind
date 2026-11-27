@@ -222,4 +222,7 @@ public sealed class BeaconHeadersSyncFeed(
         header.TotalDifficulty is not null && header.TotalDifficulty >= header.Difficulty
             ? header.TotalDifficulty - header.Difficulty
             : null;
+
+    // Without a total difficulty, the parent's is left unknown rather than derived.
+    protected override bool CanDetermineParentTotalDifficulty(BlockHeader header) => true;
 }

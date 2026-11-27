@@ -28,13 +28,18 @@ namespace Nethermind.Synchronization.FastBlocks
         {
             IPeerAllocationStrategy strategy = _priority ? _fastest : _slowest;
             bool CanServe(PeerInfo peer) => _minNumber is null || (peer.HeadNumber >= _minNumber &&
-                (speedType is not (TransferSpeedType.Bodies or TransferSpeedType.Receipts)
-                    || peer.SyncPeer.EarliestBlockNumber <= _minNumber
-                    && peer.HistoryFloor(speedType == TransferSpeedType.Bodies ? AllocationContexts.Bodies : AllocationContexts.Receipts) <= _minNumber));
+                (speedType is not (TransferSpeedType.Bodies or TransferSpeedType.Receipts) || HasHistory(peer, speedType, _minNumber.Value)));
             peers = peers.Where(CanServe);
             if (currentPeer is not null && !CanServe(currentPeer)) currentPeer = null;
             PeerInfo? allocated = strategy.Allocate(currentPeer, peers, nodeStatsManager, blockTree);
             return allocated;
         }
+
+        /// <summary>
+        /// Whether the peer's advertised and learned bodies or receipts history reaches down to <paramref name="number"/>.
+        /// </summary>
+        internal static bool HasHistory(PeerInfo peer, TransferSpeedType speedType, ulong number) =>
+            peer.SyncPeer.EarliestBlockNumber <= number
+            && peer.HistoryFloor(speedType == TransferSpeedType.Bodies ? AllocationContexts.Bodies : AllocationContexts.Receipts) <= number;
     }
 }

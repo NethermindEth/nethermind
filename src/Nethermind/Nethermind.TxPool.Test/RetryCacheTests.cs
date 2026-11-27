@@ -1027,7 +1027,7 @@ public class RetryCacheTests
     public void Received_NonExistentResource_DoesNotThrow() => Assert.That(() => _cache.Received(999), Throws.Nothing);
 
     [Test]
-    public async Task Announced_WhenRetryHandlerLimitReached_DoesNotExecuteRejectedHandler()
+    public async Task Announced_WhenRetryHandlerLimitReached_RetainsTheLatestCandidate()
     {
         ManualTimeProvider timeProvider = new();
         using CancellationTokenSource cancellationTokenSource = new();
@@ -1043,20 +1043,26 @@ public class RetryCacheTests
             TestHandler request1 = new();
             TestHandler request2 = new();
             TestHandler request3 = new();
-            TestHandler rejectedRequest = new();
+            TestHandler latestRequest = new();
 
             cache.Announced(1, request1);
             AnnounceResult result1 = cache.Announced(1, request2);
             AnnounceResult result2 = cache.Announced(1, request3);
-            AnnounceResult result3 = cache.Announced(1, rejectedRequest);
+            AnnounceResult result3 = cache.Announced(1, latestRequest);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(cache.HandlerReferences(request3).Tracked, Is.Zero);
+                Assert.That(cache.HandlerReferences(latestRequest).Tracked, Is.EqualTo(1));
+            }
 
             timeProvider.AdvanceAndFireTimer(TimeSpan.FromMilliseconds(CacheTimeoutMs));
             Assert.That(
-                () => request2.HandleMessageCallCount + request3.HandleMessageCallCount,
+                () => request2.HandleMessageCallCount + latestRequest.HandleMessageCallCount,
                 Is.EqualTo(1).After(AssertTimeoutMs, 100));
             timeProvider.AdvanceAndFireTimer(TimeSpan.FromMilliseconds(CacheTimeoutMs));
             Assert.That(
-                () => request2.HandleMessageCallCount + request3.HandleMessageCallCount,
+                () => request2.HandleMessageCallCount + latestRequest.HandleMessageCallCount,
                 Is.EqualTo(2).After(AssertTimeoutMs, 100));
 
             using (Assert.EnterMultipleScope())
@@ -1066,8 +1072,8 @@ public class RetryCacheTests
                 Assert.That(result3, Is.EqualTo(AnnounceResult.Delayed));
                 Assert.That(request1.WasCalled, Is.False);
                 Assert.That(request2.WasCalled, Is.True);
-                Assert.That(request3.WasCalled, Is.True);
-                Assert.That(rejectedRequest.WasCalled, Is.False);
+                Assert.That(request3.WasCalled, Is.False);
+                Assert.That(latestRequest.WasCalled, Is.True);
             }
         }
         finally
@@ -2255,14 +2261,14 @@ public class RetryCacheTests
         TestHandler handler1 = new();
         TestHandler staleHandler = new();
 
-        bag.Add(handler1, 8, staleGeneration);
+        bag.Add(handler1, 8, staleGeneration, out _);
         Assert.That(TakeAll(bag, staleGeneration), Has.Count.EqualTo(1));
 
         bag.Reset();
         long currentGeneration = bag.Activate();
 
-        HandlerBagAddResult staleAdd = bag.Add(staleHandler, 8, staleGeneration);
-        HandlerBagAddResult currentAdd = bag.Add(handler1, 8, currentGeneration);
+        HandlerBagAddResult staleAdd = bag.Add(staleHandler, 8, staleGeneration, out _);
+        HandlerBagAddResult currentAdd = bag.Add(handler1, 8, currentGeneration, out _);
         List<IMessageHandler<ResourceRequestMessage>> currentHandlers = TakeAll(bag, currentGeneration);
 
         using (Assert.EnterMultipleScope())
@@ -2280,10 +2286,10 @@ public class RetryCacheTests
         long generation = bag.Activate();
 
         TestHandler first = new(), later = new();
-        bag.Add(first, 8, generation);
+        bag.Add(first, 8, generation, out _);
         Assert.That(bag.TryTakeSpecific(generation, first), Is.True);
 
-        HandlerBagAddResult added = bag.Add(later, 8, generation);
+        HandlerBagAddResult added = bag.Add(later, 8, generation, out _);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(added, Is.EqualTo(HandlerBagAddResult.Added));
@@ -2298,11 +2304,11 @@ public class RetryCacheTests
         HandlerBag<ResourceRequestMessage> bag = new();
         long generation = bag.Activate();
 
-        bag.Add(new TestHandler(), 8, generation);
+        bag.Add(new TestHandler(), 8, generation, out _);
         NoopHandlerBagProcessor processor = default;
         bag.Deactivate(generation, ref processor);
 
-        HandlerBagAddResult added = bag.Add(new TestHandler(), 8, generation);
+        HandlerBagAddResult added = bag.Add(new TestHandler(), 8, generation, out _);
         Assert.That(added, Is.EqualTo(HandlerBagAddResult.Inactive));
     }
 
@@ -2315,8 +2321,8 @@ public class RetryCacheTests
         TestHandler handler = new();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(bag.Add(handler, 8, generation), Is.EqualTo(HandlerBagAddResult.Added));
-            Assert.That(bag.Add(handler, 8, generation), Is.EqualTo(HandlerBagAddResult.Duplicate));
+            Assert.That(bag.Add(handler, 8, generation, out _), Is.EqualTo(HandlerBagAddResult.Added));
+            Assert.That(bag.Add(handler, 8, generation, out _), Is.EqualTo(HandlerBagAddResult.Duplicate));
             Assert.That(bag.TryTakeSpecific(generation, handler), Is.True);
             Assert.That(bag.TryTakeSpecific(generation, handler), Is.False);
         }
@@ -2331,11 +2337,31 @@ public class RetryCacheTests
         TestHandler first = new();
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(bag.Add(first, 3, generation), Is.EqualTo(HandlerBagAddResult.Added));
-            Assert.That(bag.Add(new TestHandler(), 3, generation), Is.EqualTo(HandlerBagAddResult.Added));
+            Assert.That(bag.Add(first, 3, generation, out _), Is.EqualTo(HandlerBagAddResult.Added));
+            Assert.That(bag.Add(new TestHandler(), 3, generation, out _), Is.EqualTo(HandlerBagAddResult.Added));
             Assert.That(bag.TryTakeSpecific(generation, first), Is.True);
-            Assert.That(bag.Add(new TestHandler(), 3, generation), Is.EqualTo(HandlerBagAddResult.Added));
-            Assert.That(bag.Add(new TestHandler(), 3, generation), Is.EqualTo(HandlerBagAddResult.Full));
+            Assert.That(bag.Add(new TestHandler(), 3, generation, out _), Is.EqualTo(HandlerBagAddResult.Added));
+            Assert.That(bag.Add(new TestHandler(), 3, generation, out IMessageHandler<ResourceRequestMessage> displaced),
+                Is.EqualTo(HandlerBagAddResult.Added));
+            Assert.That(displaced, Is.Not.Null);
+            Assert.That(bag.Add(displaced!, 3, generation, out _), Is.EqualTo(HandlerBagAddResult.Full));
+            Assert.That(bag.IsFull(3, generation), Is.True);
+        }
+    }
+
+    [Test]
+    public void HandlerBag_cannot_replace_a_handler_after_all_attempts_are_taken()
+    {
+        HandlerBag<ResourceRequestMessage> bag = new();
+        long generation = bag.Activate();
+        TestHandler handler = new();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bag.Add(handler, 1, generation, out _), Is.EqualTo(HandlerBagAddResult.Added));
+            Assert.That(bag.IsFull(1, generation), Is.False);
+            Assert.That(bag.TryTakeSpecific(generation, handler), Is.True);
+            Assert.That(bag.IsFull(1, generation), Is.True);
+            Assert.That(bag.Add(new TestHandler(), 1, generation, out _), Is.EqualTo(HandlerBagAddResult.Full));
         }
     }
 
@@ -2351,15 +2377,15 @@ public class RetryCacheTests
             long generation = bag.Activate();
             for (int i = 0; i < count; i++)
             {
-                Assert.That(bag.Add(handlers[i], handlers.Length, generation), Is.EqualTo(HandlerBagAddResult.Added));
+                Assert.That(bag.Add(handlers[i], handlers.Length, generation, out _), Is.EqualTo(HandlerBagAddResult.Added));
             }
 
             IMessageHandler<ResourceRequestMessage> taken = handlers[0];
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(bag.TryTakeSpecific(generation, taken), Is.True);
-                Assert.That(bag.Add(taken, handlers.Length, generation), Is.EqualTo(HandlerBagAddResult.Duplicate));
-                Assert.That(bag.Add(handlers[count], handlers.Length, generation), Is.EqualTo(HandlerBagAddResult.Added));
+                Assert.That(bag.Add(taken, handlers.Length, generation, out _), Is.EqualTo(HandlerBagAddResult.Duplicate));
+                Assert.That(bag.Add(handlers[count], handlers.Length, generation, out _), Is.EqualTo(HandlerBagAddResult.Added));
             }
             List<IMessageHandler<ResourceRequestMessage>> remaining = TakeAll(bag, generation);
             remaining.Add(taken);
@@ -3162,6 +3188,299 @@ public class RetryCacheTests
             Assert.That(sources.Select(static source => source.Resources), Is.All.EqualTo(24 * 32));
             Assert.That(cache.RetainedSelectionCapacity, Is.LessThanOrEqualTo(16_384));
         }
+    }
+
+    [Test]
+    public void Reused_peer_state_starts_clean_for_a_new_peer()
+    {
+        TestHandler source = new();
+        TestHandler alternate = new();
+        TestHandler next = new();
+        AnnounceWithFallbacks(_cache, 1, source, alternate);
+        // The source's local refusal is parked behind the pending alternate: its heap is empty, but it is still referenced.
+        Assert.That(_cache.TryDeferRequest(1, source), Is.True);
+        RetryCache<ResourceRequestMessage, ResourceId>.PeerStateView? parked = _cache.PeerStateOf(source);
+        RetryCache<ResourceRequestMessage, ResourceId>.PeerStateView? ready = _cache.PeerStateOf(alternate);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(parked, Is.Not.Null, "a referenced peer with an empty heap keeps its state");
+            Assert.That(ready, Is.Not.Null);
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(parked.Value.References, Is.EqualTo(1));
+            Assert.That(parked.Value.Associations, Is.Zero);
+            Assert.That(ready.Value.Ready, Is.True);
+            Assert.That(_cache.ReadyPeers, Is.EqualTo(1));
+            Assert.That(_cache.PooledPeerStates, Is.Zero);
+        }
+
+        _cache.Received(1);
+        RetryCache<ResourceRequestMessage, ResourceId>.PeerStateView? pooled = _cache.NextPooledPeerState();
+        Assert.That(pooled, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_cache.PooledPeerStates, Is.EqualTo(2));
+            Assert.That(_cache.IndexedPeers, Is.Zero);
+            Assert.That(_cache.ReadyPeers, Is.Zero);
+            Assert.That(_cache.FuturePeers, Is.Zero);
+            Assert.That(pooled.Value.Identity, Is.Null, "a pooled state does not keep its last peer alive");
+            Assert.That(pooled.Value.References, Is.Zero);
+            Assert.That(pooled.Value.Associations, Is.Zero);
+            Assert.That(pooled.Value.Ready, Is.False);
+            Assert.That(pooled.Value.HeapIndex, Is.EqualTo(-1));
+        }
+
+        AnnounceWithFallbacks(_cache, 2, source, next);
+        RetryCache<ResourceRequestMessage, ResourceId>.PeerStateView? reused = _cache.PeerStateOf(next);
+        Assert.That(reused, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reused.Value.Node, Is.SameAs(pooled.Value.Node), "the new peer takes the pooled state");
+            Assert.That(reused.Value.Identity, Is.SameAs(next));
+            Assert.That(reused.Value.Sequence, Is.GreaterThan(Math.Max(parked.Value.Sequence, ready.Value.Sequence)),
+                "a reused state is ordered after every earlier peer, like a new one");
+            Assert.That(reused.Value.References, Is.EqualTo(1));
+            Assert.That(reused.Value.Associations, Is.EqualTo(1));
+            Assert.That(reused.Value.Ready, Is.False);
+            Assert.That(reused.Value.HeapIndex, Is.Zero, "the only entry of the future heap");
+            Assert.That(_cache.PeerStateOf(source), Is.Null);
+            Assert.That(_cache.PeerStateOf(alternate), Is.Null);
+            Assert.That(_cache.IndexedPeers, Is.EqualTo(1));
+            Assert.That(_cache.FuturePeers, Is.EqualTo(1));
+            Assert.That(_cache.ReadyPeers, Is.Zero);
+            Assert.That(_cache.PooledPeerStates, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task Idle_peer_state_pool_is_bounded_by_count_and_heap_capacity()
+    {
+        const int peers = 130;
+        TestHandler source = new();
+        for (int i = 0; i < peers; i++) AnnounceWithFallbacks(_cache, i, source, new TestHandler());
+        Assert.That(_cache.IndexedPeers, Is.EqualTo(peers));
+        for (int i = 0; i < peers; i++) _cache.Received(i);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_cache.IndexedPeers, Is.Zero);
+            Assert.That(_cache.PooledPeerStates, Is.EqualTo(128), "at most 128 idle states are retained");
+        }
+
+        await using RetryCache<ResourceRequestMessage, ResourceId> cache = new(TestLogManager.Instance, _timeProvider, timeoutMs: CacheTimeoutMs);
+        TestHandler small = new();
+        TestHandler large = new();
+        for (int i = 0; i <= 1024; i++)
+        {
+            if (i < 1024) AnnounceWithFallbacks(cache, i, source, large, small);
+            else AnnounceWithFallbacks(cache, i, source, large);
+        }
+        RetryCache<ResourceRequestMessage, ResourceId>.PeerStateView? smallState = cache.PeerStateOf(small);
+        RetryCache<ResourceRequestMessage, ResourceId>.PeerStateView? largeState = cache.PeerStateOf(large);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(smallState, Is.Not.Null);
+            Assert.That(largeState, Is.Not.Null);
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(smallState.Value.AssociationCapacity, Is.EqualTo(1024));
+            Assert.That(largeState.Value.AssociationCapacity, Is.GreaterThan(1024));
+        }
+
+        for (int i = 0; i <= 1024; i++) cache.Received(i);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cache.IndexedPeers, Is.Zero);
+            Assert.That(cache.PooledPeerStates, Is.EqualTo(1), "a heap above 1024 entries is not retained");
+            Assert.That(cache.NextPooledPeerState()?.Node, Is.SameAs(smallState.Value.Node), "a heap of exactly 1024 entries is retained");
+        }
+    }
+
+    [Test]
+    public void Full_handler_bag_delays_without_reserving_until_its_lifecycle_ends()
+    {
+        TestHandler source = new();
+        TestHandler[] fallbacks = [new(), new(), new(), new()];
+        AnnounceWithFallbacks(_cache, 1, source, fallbacks);
+        // A full bag replaces its last pending fallback once per lifecycle.
+        TestHandler replacement = new();
+        Assert.That(_cache.Announced(1, replacement), Is.EqualTo(AnnounceResult.Delayed));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_cache.HandlerReferences(replacement), Is.EqualTo((1, 0)), "the latest candidate is retained");
+            Assert.That(_cache.HandlerReferences(fallbacks[^1]), Is.EqualTo((0, 0)), "the displaced fallback is released");
+        }
+        // Runs the refused path once, so the measured calls below see only steady-state allocations.
+        Assert.That(_cache.Announced(1, new TestHandler()), Is.EqualTo(AnnounceResult.Delayed));
+
+        AssertRefusedWithoutReservation("full bag");
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(CacheTimeoutMs));
+        _cache.ProcessRetryTick();
+        TestHandler[] candidates = [.. fallbacks, replacement];
+        Assert.That(candidates.Count(static candidate => candidate.WasCalled), Is.EqualTo(1), "the retry selected one candidate");
+        AssertRefusedWithoutReservation("full bag after a selection");
+
+        _cache.Received(1);
+        TestHandler admitted = new();
+        AnnounceWithFallbacks(_cache, 1, source, admitted);
+        Assert.That(_cache.HandlerReferences(admitted), Is.EqualTo((1, 0)), "a new lifecycle admits a new fallback");
+
+        void AssertRefusedWithoutReservation(string when)
+        {
+            TestHandler late = new();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            AnnounceResult result = _cache.Announced(1, late);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(AnnounceResult.Delayed), when);
+                Assert.That(allocated, Is.Zero, $"{when}: no source account is created and dropped");
+                Assert.That(_cache.HandlerReferences(late), Is.EqualTo((0, 0)), when);
+            }
+        }
+    }
+
+    [Test]
+    public async Task Concurrent_candidates_for_a_bag_at_capacity_reserve_only_the_replacement()
+    {
+        const int Rounds = 16;
+        const int Candidates = 8;
+        HookedClock clock = new();
+        await using RetryCache<ResourceRequestMessage, ResourceId> cache = new(TestLogManager.Instance, clock);
+        for (int round = 0; round < Rounds; round++)
+        {
+            ResourceId resource = round;
+            TestHandler[] fallbacks = [new(), new(), new(), new()];
+            AnnounceWithFallbacks(cache, round, new TestHandler(), fallbacks);
+
+            TestHandler[] candidates = new TestHandler[Candidates];
+            AnnounceResult[] results = new AnnounceResult[Candidates];
+            Thread[] announcers = new Thread[Candidates];
+            for (int i = 0; i < Candidates; i++)
+            {
+                int index = i;
+                candidates[i] = new TestHandler();
+                results[i] = AnnounceResult.RequestRequired;
+                announcers[i] = new Thread(() => results[index] = cache.Announced(resource, candidates[index])) { IsBackground = true };
+            }
+
+            bool queued = false;
+            int reservedWhileQueued = -1;
+            // Runs on this thread inside the tick's index lock: every candidate sees a bag that can still replace its last
+            // pending fallback and queues on the lock, where only the first to enter can take that replacement.
+            clock.OnNextTimestamp(() =>
+            {
+                foreach (Thread announcer in announcers) announcer.Start();
+                queued = SpinWait.SpinUntil(
+                    () => announcers.All(static announcer => announcer.ThreadState.HasFlag(ThreadState.WaitSleepJoin)),
+                    TimeSpan.FromMilliseconds(AssertTimeoutMs));
+                reservedWhileQueued = candidates.Count(candidate => cache.HandlerReferences(candidate) != (0, 0));
+            });
+            cache.ProcessRetryTick();
+            foreach (Thread announcer in announcers) Assert.That(announcer.Join(AssertTimeoutMs), Is.True);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(queued, Is.True, "every candidate waits for the index lock");
+                Assert.That(reservedWhileQueued, Is.Zero, "a candidate reserves no slot before the bag accepts it");
+                Assert.That(results, Is.All.EqualTo(AnnounceResult.Delayed));
+                Assert.That(candidates.Count(candidate => cache.HandlerReferences(candidate) == (1, 0)), Is.EqualTo(1), "one candidate takes the replacement");
+                Assert.That(candidates.Count(candidate => cache.HandlerReferences(candidate) == (0, 0)), Is.EqualTo(Candidates - 1), "a refused candidate holds no slot");
+                Assert.That(cache.HandlerReferences(fallbacks[^1]), Is.EqualTo((0, 0)), "the displaced fallback is released");
+            }
+        }
+    }
+
+    [Test]
+    public void Replacement_takes_over_the_displaced_candidates_index_node()
+    {
+        TestHandler source = new();
+        TestHandler replacement = new();
+        // Tracking another resource gives the replacement its account and peer state, so only an index node is left to allocate.
+        AnnounceWithFallbacks(_cache, 0, source, replacement);
+
+        // The first replacement warms the path up, so the second sees only steady-state allocations.
+        Replace(1);
+        Assert.That(Replace(2), Is.Zero, "the replacement reuses the displaced candidate's index node");
+
+        long Replace(int resource)
+        {
+            TestHandler[] fallbacks = [new(), new(), new(), new()];
+            AnnounceWithFallbacks(_cache, resource, source, fallbacks);
+            int associations = _cache.RetainedAssociationsInUse;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            AnnounceResult result = _cache.Announced(resource, replacement);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(AnnounceResult.Delayed));
+                Assert.That(_cache.HandlerReferences(replacement), Is.EqualTo((resource + 1, 0)), "the replacement is retained");
+                Assert.That(_cache.HandlerReferences(fallbacks[^1]), Is.EqualTo((0, 0)), "the displaced fallback is released");
+                Assert.That(_cache.RetainedAssociationsInUse, Is.EqualTo(associations), "one index node per retained candidate");
+            }
+            return allocated;
+        }
+    }
+
+    [Test]
+    public void Handler_bag_is_full_only_for_its_active_lifecycle()
+    {
+        HandlerBag<ResourceRequestMessage> bag = new();
+        TestHandler[] handlers = [new(), new(), new(), new(), new()];
+        long first = bag.Activate();
+        for (int i = 0; i < 3; i++) Assert.That(bag.Add(handlers[i], 4, first, out _), Is.EqualTo(HandlerBagAddResult.Added));
+        Assert.That(bag.IsFull(4, first), Is.False);
+        HandlerBagAddResult fourth = bag.Add(handlers[3], 4, first, out _);
+        Assert.That(fourth, Is.EqualTo(HandlerBagAddResult.Added));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bag.IsFull(4, first), Is.False, "a full bag can still replace its last pending handler once");
+            Assert.That(bag.IsFull(4, first + 1), Is.False, "another lifecycle's generation");
+        }
+
+        // A selection takes a pending handler; the lifecycle has accepted its maximum, so its one replacement displaces
+        // a still pending handler and then the bag is full.
+        Assert.That(bag.TryTakeSpecific(first, handlers[0]), Is.True);
+        bool fullAfterSelection = bag.IsFull(4, first);
+        Assert.That(fullAfterSelection, Is.False);
+        HandlerBagAddResult replaced = bag.Add(handlers[4], 4, first, out IMessageHandler<ResourceRequestMessage> displaced);
+        Assert.That(replaced, Is.EqualTo(HandlerBagAddResult.Added));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(displaced, Is.Not.Null.And.Not.SameAs(handlers[0]), "the taken handler is never displaced");
+            Assert.That(bag.IsFull(4, first), Is.True);
+            Assert.That(bag.IsFull(4, first + 1), Is.False, "another lifecycle's generation");
+        }
+        Assert.That(bag.Add(new TestHandler(), 4, first, out _), Is.EqualTo(HandlerBagAddResult.Full));
+
+        NoopBagProcessor processor = default;
+        bool deactivated = bag.Deactivate(first, ref processor);
+        Assert.That(deactivated, Is.True);
+        bool fullOnceDeactivated = bag.IsFull(4, first);
+        Assert.That(fullOnceDeactivated, Is.False, "deactivated");
+
+        long second = bag.Activate();
+        for (int i = 1; i < 5; i++) Assert.That(bag.Add(handlers[i], 4, second, out _), Is.EqualTo(HandlerBagAddResult.Added));
+        Assert.That(bag.Add(handlers[0], 4, second, out _), Is.EqualTo(HandlerBagAddResult.Added), "the reused bag's one replacement");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bag.IsFull(4, second), Is.True);
+            Assert.That(bag.IsFull(4, first), Is.False, "a stale generation never sees the reused bag as full");
+        }
+    }
+
+    private static void AnnounceWithFallbacks(RetryCache<ResourceRequestMessage, ResourceId> cache, int resource,
+        TestHandler source, params TestHandler[] fallbacks)
+    {
+        Assert.That(cache.Announced(resource, source), Is.EqualTo(AnnounceResult.RequestRequired));
+        foreach (TestHandler fallback in fallbacks) Assert.That(cache.Announced(resource, fallback), Is.EqualTo(AnnounceResult.Delayed));
+    }
+
+    private struct NoopBagProcessor : IHandlerBagProcessor<ResourceRequestMessage>
+    {
+        public readonly void Process(IMessageHandler<ResourceRequestMessage> handler) { }
     }
 
     private static void PayUsefulReply(RetryCache<ResourceRequestMessage, ResourceId> cache,

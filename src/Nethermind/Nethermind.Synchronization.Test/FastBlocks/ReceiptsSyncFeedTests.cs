@@ -34,6 +34,7 @@ using Nethermind.Stats.Model;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
+using Nethermind.Synchronization.Peers.AllocationStrategies;
 using Nethermind.Synchronization.Reporting;
 using Nethermind.Synchronization.Test.ParallelSync;
 using NSubstitute;
@@ -940,4 +941,89 @@ public class ReceiptsSyncFeedTests
         _syncPeerPool.DidNotReceiveWithAnyArgs().ReportBreachOfProtocol(default!, default, default!);
     }
 
+    [Test]
+    public async Task Request_size_estimate_admits_a_peer_without_genesis_history()
+    {
+        IPeerAllocationStrategy? estimate = null;
+        _syncPeerPool.EstimateRequestLimit(Arg.Any<Nethermind.Stats.RequestType>(), Arg.Do<IPeerAllocationStrategy>(strategy => estimate = strategy),
+            Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<int?>(null));
+        LoadScenario(_1024BodiesWithOneTxEach);
+        using ReceiptsSyncBatch request = (await _feed.PrepareRequest())!;
+        PeerInfo servesBatch = CreateHistoryPeer(1);
+        PeerInfo prunedAboveBatch = CreateHistoryPeer(request.MinNumber!.Value + 1);
+        Nethermind.Stats.INodeStatsManager stats = Substitute.For<Nethermind.Stats.INodeStatsManager>();
+        IPeerAllocationStrategy batchStrategy = new FastBlocksPeerAllocationStrategyFactory().Create(request);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimate?.Allocate(null, [servesBatch], stats, _blockTree), Is.SameAs(servesBatch),
+                "an eth/69 earliest block above genesis must not exclude the peer from sizing the next request");
+            Assert.That(batchStrategy.Allocate(null, [servesBatch], stats, _blockTree), Is.SameAs(servesBatch));
+            Assert.That(batchStrategy.Allocate(null, [prunedAboveBatch], stats, _blockTree), Is.Null,
+                "the request itself still goes only to a peer whose advertised history covers it");
+        }
+
+        static PeerInfo CreateHistoryPeer(ulong earliest) => ReceiptsSyncFeedTests.CreateHistoryPeer(earliest, _pivotNumber);
+    }
+
+    [Test]
+    public async Task Request_size_estimate_skips_a_peer_pruned_above_the_backfill_frontier()
+    {
+        IPeerAllocationStrategy? estimate = null;
+        _syncPeerPool.EstimateRequestLimit(Arg.Any<Nethermind.Stats.RequestType>(), Arg.Do<IPeerAllocationStrategy>(strategy => estimate = strategy),
+            Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<int?>(null));
+        LoadScenario(_1024BodiesWithOneTxEach);
+        // Still out, so the next request starts below it while the frontier stays at or above it.
+        using ReceiptsSyncBatch outstanding = (await _feed.PrepareRequest())!;
+        PeerInfo archive = CreateHistoryPeer(0, _pivotNumber + 64);
+        PeerInfo prunedAboveFrontier = CreateHistoryPeer(_pivotNumber + 1, _pivotNumber + 64);
+        PeerInfo servesFrontier = CreateHistoryPeer(outstanding.MinNumber!.Value, _pivotNumber + 64);
+        PeerInfo headBelowFrontier = CreateHistoryPeer(0, outstanding.MinNumber!.Value - 1);
+        // No peer has a speed sample, so the first admitted candidate is taken to measure it.
+        Nethermind.Stats.INodeStatsManager stats = Substitute.For<Nethermind.Stats.INodeStatsManager>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(estimate?.Allocate(null, [prunedAboveFrontier, archive], stats, _blockTree), Is.SameAs(archive),
+                "a peer that cannot serve any pending block must not size the request with its own limit");
+            Assert.That(estimate?.Allocate(null, [prunedAboveFrontier], stats, _blockTree), Is.Null);
+            Assert.That(estimate?.Allocate(prunedAboveFrontier, [], stats, _blockTree), Is.Null);
+            Assert.That(estimate?.Allocate(null, [servesFrontier], stats, _blockTree), Is.SameAs(servesFrontier));
+            Assert.That(estimate?.Allocate(null, [headBelowFrontier], stats, _blockTree), Is.SameAs(headBelowFrontier),
+                "the next request starts below the frontier, so a head below the frontier must not cost the estimate");
+        }
+    }
+
+    [Test]
+    public async Task Request_size_estimate_follows_the_backfill_frontier()
+    {
+        IPeerAllocationStrategy? estimate = null;
+        _syncPeerPool.EstimateRequestLimit(Arg.Any<Nethermind.Stats.RequestType>(), Arg.Do<IPeerAllocationStrategy>(strategy => estimate = strategy),
+            Arg.Any<AllocationContexts>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<int?>(null));
+        LoadScenario(_1024BodiesWithOneTxEach);
+        using ReceiptsSyncBatch first = (await _feed.PrepareRequest())!;
+        ulong firstNumber = first.MinNumber!.Value;
+        PeerInfo servesFirstOnly = CreateHistoryPeer(firstNumber, _pivotNumber + 64);
+        Nethermind.Stats.INodeStatsManager stats = Substitute.For<Nethermind.Stats.INodeStatsManager>();
+        Assert.That(estimate?.Allocate(null, [servesFirstOnly], stats, _blockTree), Is.SameAs(servesFirstOnly));
+
+        FillBatchResponses(first);
+        SyncResponseHandlingResult handlingResult = _feed.HandleResponse(first);
+        using ReceiptsSyncBatch second = (await _feed.PrepareRequest())!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(handlingResult, Is.EqualTo(SyncResponseHandlingResult.OK));
+            Assert.That(second.MinNumber, Is.LessThan(firstNumber));
+            Assert.That(estimate?.Allocate(null, [servesFirstOnly], stats, _blockTree), Is.Null,
+                "blocks already inserted no longer make a peer eligible to size the next request");
+        }
+    }
+
+    private static PeerInfo CreateHistoryPeer(ulong earliest, ulong head)
+    {
+        ISyncPeer remote = Substitute.For<ISyncPeer>();
+        remote.IsInitialized.Returns(true);
+        remote.HeadNumber = head;
+        remote.EarliestBlockNumber.Returns(earliest);
+        return new PeerInfo(remote);
+    }
 }

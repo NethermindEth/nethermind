@@ -28,6 +28,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Threading;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -150,37 +151,43 @@ public class SnapProviderTests
         using IContainer measured = ProgressTrackerTests.CreateContainer(root: state.RootHash);
         SnapProvider provider = measured.Resolve<SnapProvider>();
         ISnapTrieFactory factory = measured.Resolve<ISnapTrieFactory>();
-        for (int i = 0; i < 2; i++)
+        // Committing the range runs a parallel BulkSet whose jobs land on whichever thread is free, so the per-thread
+        // allocation counter would miss a scheduler-dependent share. A one-worker scope keeps the whole operation on
+        // this thread, so each sample counts every byte.
+        using (ParallelUnbalancedWork.BeginWorkerScope(1))
         {
-            using (Assert.EnterMultipleScope())
+            for (int i = 0; i < 2; i++)
             {
-                Assert.That(SnapProviderHelper.AddAccountRange(factory, 1, state.RootHash, ValueKeccak.Zero,
-                    ValueKeccak.MaxValue, accounts).result, Is.EqualTo(AddRangeResult.OK));
-                Assert.That(provider.AddAccountRange(1, state.RootHash, ValueKeccak.Zero, accounts), Is.EqualTo(AddRangeResult.OK));
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(SnapProviderHelper.AddAccountRange(factory, 1, state.RootHash, ValueKeccak.Zero,
+                        ValueKeccak.MaxValue, accounts).result, Is.EqualTo(AddRangeResult.OK));
+                    Assert.That(provider.AddAccountRange(1, state.RootHash, ValueKeccak.Zero, accounts), Is.EqualTo(AddRangeResult.OK));
+                }
             }
-        }
-        long verificationBytes = long.MaxValue;
-        long providerBytes = long.MaxValue;
-        for (int i = 0; i < 5; i++)
-        {
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            AddRangeResult direct = SnapProviderHelper.AddAccountRange(factory, 1, state.RootHash, ValueKeccak.Zero,
-                ValueKeccak.MaxValue, accounts).result;
-            long verificationSample = GC.GetAllocatedBytesForCurrentThread() - before;
-            verificationBytes = Math.Min(verificationBytes, verificationSample);
-            before = GC.GetAllocatedBytesForCurrentThread();
-            AddRangeResult provided = provider.AddAccountRange(1, state.RootHash, ValueKeccak.Zero, accounts);
-            long providerSample = GC.GetAllocatedBytesForCurrentThread() - before;
-            providerBytes = Math.Min(providerBytes, providerSample);
-            TestContext.Out.WriteLine($"Allocation sample {i}: verifier={verificationSample}, provider={providerSample}");
-            using (Assert.EnterMultipleScope())
+            long verificationBytes = long.MaxValue;
+            long providerBytes = long.MaxValue;
+            for (int i = 0; i < 5; i++)
             {
-                Assert.That(direct, Is.EqualTo(AddRangeResult.OK));
-                Assert.That(provided, Is.EqualTo(AddRangeResult.OK));
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                AddRangeResult direct = SnapProviderHelper.AddAccountRange(factory, 1, state.RootHash, ValueKeccak.Zero,
+                    ValueKeccak.MaxValue, accounts).result;
+                long verificationSample = GC.GetAllocatedBytesForCurrentThread() - before;
+                verificationBytes = Math.Min(verificationBytes, verificationSample);
+                before = GC.GetAllocatedBytesForCurrentThread();
+                AddRangeResult provided = provider.AddAccountRange(1, state.RootHash, ValueKeccak.Zero, accounts);
+                long providerSample = GC.GetAllocatedBytesForCurrentThread() - before;
+                providerBytes = Math.Min(providerBytes, providerSample);
+                TestContext.Out.WriteLine($"Allocation sample {i}: verifier={verificationSample}, provider={providerSample}");
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(direct, Is.EqualTo(AddRangeResult.OK));
+                    Assert.That(provided, Is.EqualTo(AddRangeResult.OK));
+                }
             }
+            Assert.That(providerBytes - verificationBytes, Is.LessThan(32_768),
+                "provider metadata must not allocate an evidence object for each storage-free account");
         }
-        Assert.That(providerBytes - verificationBytes, Is.LessThan(32_768),
-            "provider metadata must not allocate an evidence object for each storage-free account");
         using IContainer behavioral = ProgressTrackerTests.CreateContainer(root: state.RootHash);
         ProgressTracker tracker = behavioral.Resolve<ProgressTracker>();
         SnapProvider verifiedProvider = behavioral.Resolve<SnapProvider>();

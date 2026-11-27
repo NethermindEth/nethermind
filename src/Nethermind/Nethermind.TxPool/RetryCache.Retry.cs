@@ -34,8 +34,13 @@ public sealed partial class RetryCache<TMessage, TResourceId>
 
     private readonly Lock _indexLock = new();
     private const int MaxPooledIndexNodes = 2048;
+    // A peer's state goes idle whenever its last association is delivered, so without reuse every announce batch would
+    // rebuild it and regrow its heap. Bounded by count and by retained heap capacity (at most 1 MiB of references).
+    private const int MaxPooledPeerStates = 128;
+    private const int MaxPooledPeerAssociationCapacity = 1024;
     private readonly Stack<RetryState> _unusedStates = new();
     private readonly Stack<Association> _unusedAssociations = new();
+    private readonly Stack<PeerState> _unusedPeers = new();
     private readonly Dictionary<object, PeerState> _peers = [with(IdentityComparer.Instance)];
     private readonly IndexedHeap<PeerState> _futurePeers = new();
     private readonly SortedSet<PeerState> _readyPeers = [with(PeerSequenceComparer.Instance)];
@@ -59,6 +64,29 @@ public sealed partial class RetryCache<TMessage, TResourceId>
         }
     }
 
+    /// <summary>A snapshot of one peer state for tests; <see cref="Node"/> identifies the pooled object itself.</summary>
+    internal readonly record struct PeerStateView(object Node, object? Identity, long Sequence, int References,
+        int Associations, int AssociationCapacity, bool Ready, int HeapIndex);
+
+    internal int IndexedPeers { get { lock (_indexLock) return _peers.Count; } }
+    internal int ReadyPeers { get { lock (_indexLock) return _readyPeers.Count; } }
+    internal int FuturePeers { get { lock (_indexLock) return _futurePeers.Count; } }
+    internal int PooledPeerStates { get { lock (_indexLock) return _unusedPeers.Count; } }
+
+    internal PeerStateView? PeerStateOf(IMessageHandler<TMessage> handler)
+    {
+        lock (_indexLock) return _peers.TryGetValue(Identity(handler), out PeerState? peer) ? View(peer) : null;
+    }
+
+    /// <summary>The pooled state the next new peer takes.</summary>
+    internal PeerStateView? NextPooledPeerState()
+    {
+        lock (_indexLock) return _unusedPeers.TryPeek(out PeerState? peer) ? View(peer) : null;
+    }
+
+    private static PeerStateView View(PeerState peer) => new(peer, peer.Identity, peer.Sequence, peer.References,
+        peer.Associations.Count, peer.Associations.Capacity, peer.Ready, peer.HeapIndex);
+
     internal int RetainedSelectionCapacity => Volatile.Read(ref _selectionScratch)?.Capacity ?? 0;
 
     private sealed class RetrySelectionScratch
@@ -72,8 +100,8 @@ public sealed partial class RetryCache<TMessage, TResourceId>
         internal readonly HashSet<RetryState> Seen = [];
         internal readonly Dictionary<RetryState, Association> AKeys = [];
         internal readonly Dictionary<RetryState, Association> BKeys = [];
-        internal readonly PeerState Low = new(new object());
-        internal readonly PeerState High = new(new object());
+        internal readonly PeerState Low = new();
+        internal readonly PeerState High = new();
 
         internal int Capacity => Selected.Capacity + Ready.Capacity + Counts.Capacity + A.Capacity + B.Capacity
             + Removed.Capacity + Seen.EnsureCapacity(0) + 2 * (AKeys.EnsureCapacity(0) + BKeys.EnsureCapacity(0));
@@ -342,9 +370,9 @@ public sealed partial class RetryCache<TMessage, TResourceId>
         internal Association? Next;
     }
 
-    private sealed class PeerState(object identity) : HeapNode
+    private sealed class PeerState : HeapNode
     {
-        internal readonly object Identity = identity;
+        internal object Identity = null!;
         internal readonly IndexedHeap<Association> Associations = new();
         internal int References;
         internal bool Ready;
@@ -360,6 +388,7 @@ public sealed partial class RetryCache<TMessage, TResourceId>
     {
         private readonly List<T> _items = [];
         internal int Count => _items.Count;
+        internal int Capacity => _items.Capacity;
         internal T? Head => _items.Count == 0 ? null : _items[0];
 
         internal void Add(T item)
@@ -454,13 +483,25 @@ public sealed partial class RetryCache<TMessage, TResourceId>
         return entry.State;
     }
 
-    private void PublishAssociation(in TResourceId resource, IMessageHandler<TMessage> handler, long generation, bool local = false)
+    private void PublishAssociation(in TResourceId resource, IMessageHandler<TMessage> handler, long generation, bool local = false,
+        IMessageHandler<TMessage>? replaced = null)
     {
         lock (_indexLock)
         {
             if (!_retryRequests.TryGetValue(resource, out RetryRequestEntry entry) || entry.RequestGeneration != generation) return;
             RetryState? state = GetState(resource, ref entry);
             if (state is null || state.Terminal) return;
+            Association? detached = null;
+            if (replaced is not null)
+            {
+                for (Association? old = state.Associations; old is not null; old = old.Next)
+                {
+                    if (old.Local || !ReferenceEquals(old.Handler, replaced)) continue;
+                    RemoveAssociation(state, old);
+                    detached = old;
+                    break;
+                }
+            }
             for (Association? old = state.Associations; old is not null; old = old.Next)
                 if (ReferenceEquals(old.Handler, handler) && old.Local == local)
                 {
@@ -470,8 +511,15 @@ public sealed partial class RetryCache<TMessage, TResourceId>
                 }
             object identity = Identity(handler);
             if (!_peers.TryGetValue(identity, out PeerState? peer))
-                _peers.Add(identity, peer = new(identity) { Sequence = ++_indexSequence });
-            Association association = _unusedAssociations.TryPop(out Association? unused) ? unused : new();
+            {
+                peer = _unusedPeers.TryPop(out PeerState? unusedPeer) ? unusedPeer : new();
+                peer.Identity = identity;
+                peer.Sequence = ++_indexSequence;
+                _peers.Add(identity, peer);
+            }
+            // Index nodes are only referenced under the index lock, and the displaced candidate's node has just left
+            // both the state's list and its peer's heap, so the replacement takes it over.
+            Association association = detached ?? (_unusedAssociations.TryPop(out Association? unused) ? unused : new());
             association.State = state;
             association.Peer = peer;
             association.Handler = handler;
@@ -499,10 +547,17 @@ public sealed partial class RetryCache<TMessage, TResourceId>
         {
             _futurePeers.Remove(peer);
             SetReady(peer, false);
-            if (peer.References == 0)
+            if (peer.References == 0 && peer.Identity is { } identity
+                && _peers.TryGetValue(identity, out PeerState? current) && ReferenceEquals(current, peer))
             {
-                _peers.Remove(peer.Identity);
+                _peers.Remove(identity);
                 if (_peers.Count == 0 && _peers.EnsureCapacity(0) > 16_384) _peers.TrimExcess();
+                // Idle means no association, ready set or future heap holds it, so the next new peer can take it over.
+                if (_unusedPeers.Count < MaxPooledPeerStates && peer.Associations.Capacity <= MaxPooledPeerAssociationCapacity)
+                {
+                    peer.Identity = null!;
+                    _unusedPeers.Push(peer);
+                }
             }
         }
     }

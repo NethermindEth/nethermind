@@ -100,7 +100,7 @@ public class PrecompileCachedCodeInfoRepository : ICodeInfoRepository
 
         return !precompile.SupportsCaching || !caches.TryGetPartition(originalPrecompile.Key.Value, out PrecompileCaches.Partition? partition)
             ? originalPrecompile.Value
-            : new CodeInfo(new CachedPrecompile(originalPrecompile.Key.Value, precompile, partition));
+            : new CodeInfo(new GasFilteredPrecompile(precompile, new CachedPrecompile(originalPrecompile.Key.Value, precompile, partition)));
     }
 
     private class CachedPrecompile(

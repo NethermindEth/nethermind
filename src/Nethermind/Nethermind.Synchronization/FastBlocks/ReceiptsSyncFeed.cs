@@ -49,7 +49,8 @@ namespace Nethermind.Synchronization.FastBlocks
         protected override Func<bool> HasPivot =>
             () => _receiptStorage.HasBlock(_blockTree.SyncPivot.BlockNumber, _blockTree.SyncPivot.BlockHash);
 
-        private readonly FastBlocksAllocationStrategy _approximateAllocationStrategy = new(TransferSpeedType.Receipts, 0, true);
+        // Only sizes the next request, which is not built yet; its own allocation checks the exact range.
+        private readonly FastBlocksRequestSizeStrategy _approximateAllocationStrategy;
 
         private readonly IBlockTree _blockTree;
         private readonly IBlockStore _blockStore;
@@ -96,6 +97,7 @@ namespace Nethermind.Synchronization.FastBlocks
             _blockStore = blockStore;
             _historyPruner = historyPruner;
             _receiptDownloadStrategy = new(_blockTree, _receiptStorage, _syncReport, _historyPruner);
+            _approximateAllocationStrategy = new(TransferSpeedType.Receipts, () => _syncStatusList.LowestInsertWithoutGaps);
 
             if (!_syncConfig.FastSync)
             {
