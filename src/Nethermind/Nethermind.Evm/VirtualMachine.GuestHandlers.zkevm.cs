@@ -127,6 +127,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.CALLDATALOAD] = AsTableEntry(&RawCalliHelper.ExecuteCallDataLoadOfWholeWord);
         lookup[(int)Instruction.CALLDATASIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.CallDataSizeValue>);
         lookup[(int)Instruction.GAS] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.GasValue>);
+        lookup[(int)Instruction.MSIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.MemorySizeValue>);
+        lookup[(int)Instruction.CODESIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.CodeSizeValue>);
         lookup[(int)Instruction.JUMPDEST] = AsTableEntry(&RawCalliHelper.ExecuteJumpDest);
         if (spec.ReturnDataOpcodesEnabled)
         {
@@ -570,7 +572,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// or a branch it cannot take in line, the comparison runs alone and the opcodes after it run as they would. A
         /// taken branch into the code that the bitmap does not hold yet runs the opcodes before the JUMPI and goes to
         /// <see cref="ExecuteJumpToUnanalyzedDestination{TConditional}"/>.
-        /// A short stack or gas runs the shared handler of the comparison instead, which faults on it.
+        /// A short stack runs the shared handler of the comparison instead, which faults on it. A short gas takes the
+        /// unfused path and leaves the gas negative, and the next test halts the frame (see <see cref="ChargeUntested"/>).
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -741,7 +744,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
 
                 // Unfused: the result replaces the deepest input, in limb layout.
-                if (TryCharge(ref gas, VeryLowGasCost.GasCost))
+                if (ChargeUntested(ref gas, VeryLowGasCost.GasCost))
                 {
                     nint result = -TCondition.Inputs * LimbsPerWord;
                     Unsafe.Add(ref end, result) = condition;
@@ -1914,15 +1917,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>Exchanges the words <paramref name="first"/> and <paramref name="second"/> below <paramref name="end"/>, the slot above the top word.</summary>
+        /// <remarks>
+        /// Each word is addressed once, and its limbs off that address: the JIT does not take a variable depth out of the
+        /// limb offsets, so addressing every limb off <paramref name="end"/> computes the depth again for each one.
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SwapWords(ref ulong end, nint first, nint second)
         {
-            nint top = -first * LimbsPerWord;
-            nint bottom = -second * LimbsPerWord;
-            SwapLimbs(ref end, top, bottom);
-            SwapLimbs(ref end, top + 1, bottom + 1);
-            SwapLimbs(ref end, top + 2, bottom + 2);
-            SwapLimbs(ref end, top + 3, bottom + 3);
+            ref ulong top = ref Unsafe.Subtract(ref end, first * LimbsPerWord);
+            ref ulong bottom = ref Unsafe.Subtract(ref end, second * LimbsPerWord);
+            SwapLimbs(ref top, ref bottom, 0);
+            SwapLimbs(ref top, ref bottom, 1);
+            SwapLimbs(ref top, ref bottom, 2);
+            SwapLimbs(ref top, ref bottom, 3);
         }
 
         /// <summary>Exchanges the limbs at <paramref name="top"/> and <paramref name="bottom"/> limbs from <paramref name="end"/>.</summary>
@@ -1933,6 +1940,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ulong limb = Unsafe.Add(ref end, bottom);
             Unsafe.Add(ref end, bottom) = Unsafe.Add(ref end, top);
             Unsafe.Add(ref end, top) = limb;
+        }
+
+        /// <summary>Exchanges the limbs <paramref name="limb"/> of the words at <paramref name="top"/> and <paramref name="bottom"/>.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SwapLimbs(ref ulong top, ref ulong bottom, nint limb)
+        {
+            ulong value = Unsafe.Add(ref bottom, limb);
+            Unsafe.Add(ref bottom, limb) = Unsafe.Add(ref top, limb);
+            Unsafe.Add(ref top, limb) = value;
         }
 
         /// <summary>PUSH1 with its immediate and the opcode after it read from one address.</summary>
@@ -1993,7 +2009,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>An opcode that pushes a value below 2^64 it reads without a call, as <typeparamref name="TValue"/> reads it.</summary>
-        /// <remarks>A short gas or a full stack runs the shared handler of the opcode instead.</remarks>
+        /// <remarks>
+        /// A full stack runs the shared handler of the opcode instead, and so does a short gas for GAS. For the other
+        /// opcodes a short gas takes the fast path and leaves the gas negative, and the next test halts the frame (see
+        /// <see cref="ChargeUntested"/>).
+        /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecutePushValue<TValue>(
@@ -2007,7 +2027,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte sp)
             where TValue : struct, IStackValue
         {
-            if (head < EvmStack.MaxStackSize - 1 && TryCharge(ref gas, BaseGasCost.GasCost))
+            // GAS reads the gas, so it tests its charge; the others leave a shortfall to the next test.
+            if (head < EvmStack.MaxStackSize - 1 && (typeof(TValue) == typeof(GasValue) ? TryCharge(ref gas, BaseGasCost.GasCost) : ChargeUntested(ref gas, BaseGasCost.GasCost)))
             {
                 SetWord(ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0)), TValue.Read(ref stack, ref state, gas));
                 head++;
@@ -2020,6 +2041,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             nint shared = TValue.SharedHandler;
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
+
+        /// <summary>Widens a non-negative native-width value to 64 bits.</summary>
+        /// <remarks>
+        /// A 64-bit target keeps the register as it is. A 32-bit target goes through <see cref="uint"/>, so the upper
+        /// half is a constant zero; a signed widening there would spend an instruction sign-extending it.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong ZeroExtendNative(nint value) =>
+            IntPtr.Size == sizeof(ulong) ? (ulong)value : (uint)value;
 
         /// <summary>A value of base cost that <see cref="ExecutePushValue{TValue}"/> pushes.</summary>
         internal interface IStackValue
@@ -2051,7 +2081,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Entry(&ExecuteOpcode<EnvUInt32Opcode<EvmInstructions.OpCallDataSize<TGasPolicy>, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => (ulong)stack.InputDataLength;
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => ZeroExtendNative(stack.InputDataLength);
         }
 
         /// <summary>GAS: the gas left once its own charge is paid.</summary>
@@ -2062,6 +2092,26 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => gas;
+        }
+
+        /// <summary>CODESIZE: the length of the running frame's code.</summary>
+        internal readonly struct CodeSizeValue : IStackValue
+        {
+            public static nint SharedHandler =>
+                Entry(&ExecuteOpcode<CodeSizeOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => (ulong)stack.CodeLength;
+        }
+
+        /// <summary>MSIZE: the size of the running frame's memory.</summary>
+        internal readonly struct MemorySizeValue : IStackValue
+        {
+            public static nint SharedHandler =>
+                Entry(&ExecuteOpcode<EnvUInt64Opcode<EvmInstructions.OpMSize<TGasPolicy>, OffFlag>, OffFlag, OffFlag, OnFlag>);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => AlignedMemory(ref state).Size;
         }
 
         /// <summary>RETURNDATASIZE: the length of the last call's return data.</summary>
@@ -2238,7 +2288,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>SELFBALANCE: the balance of the executing account, read off the state with no shell around the call.</summary>
-        /// <remarks>A short gas or a full stack runs the shared handler instead, which faults on it.</remarks>
+        /// <remarks>
+        /// A full stack runs the shared handler instead, which faults on it. A short gas takes the fast path and leaves
+        /// the gas negative, and the next test halts the frame (see <see cref="ChargeUntested"/>). Its balance read then
+        /// touches only the executing account, which the frame has accessed already.
+        /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecuteSelfBalance(
@@ -2251,7 +2305,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte code,
             ref byte sp)
         {
-            if (head < EvmStack.MaxStackSize - 1 && TryCharge(ref gas, SelfBalanceGasCost.GasCost))
+            if (head < EvmStack.MaxStackSize - 1 && ChargeUntested(ref gas, SelfBalanceGasCost.GasCost))
             {
                 VirtualMachine<TGasPolicy> vm = state.Vm;
                 ref readonly UInt256 balance = ref vm.WorldState.GetBalance(vm.VmState.Env.ExecutingAccount);
@@ -2274,8 +2328,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>An opcode that pushes a word of the block's, the transaction's or the frame's context, as <typeparamref name="TWord"/> writes it.</summary>
         /// <remarks>
         /// The context does not change while a frame runs, so the word comes straight off <see cref="DispatchState.Vm"/>
-        /// with no call. A short gas, a full stack, or a word the block does not have runs the shared handler of the
-        /// opcode instead. It does not record BlockContextReads, which only the host's mempool footprints read.
+        /// with no call. A full stack or a word the block does not have runs the shared handler of the opcode instead.
+        /// A short gas takes the fast path and leaves the gas negative, and the next test halts the frame (see
+        /// <see cref="ChargeUntested"/>). It does not record BlockContextReads, which only the host's mempool footprints read.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2290,7 +2345,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte sp)
             where TWord : struct, IContextWord
         {
-            if (head < EvmStack.MaxStackSize - 1 && TWord.IsAvailable(state.Vm) && TryCharge(ref gas, BaseGasCost.GasCost))
+            if (head < EvmStack.MaxStackSize - 1 && TWord.IsAvailable(state.Vm) && ChargeUntested(ref gas, BaseGasCost.GasCost))
             {
                 TWord.Write(state.Vm, ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0)));
                 head++;
@@ -2370,7 +2425,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                LoadBigEndian(ref slot, ref Unsafe.As<ValueHash256, byte>(ref Unsafe.AsRef(in vm.BlockExecutionContext.PrevRandao)));
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.PrevRandaoLimbs), ref slot);
         }
 
         /// <summary>GASLIMIT: the block's gas limit.</summary>
@@ -2416,7 +2471,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                LoadBigEndian(ref slot, ref Unsafe.As<ValueHash256, byte>(ref Unsafe.AsRef(in vm.BlockExecutionContext.BlobBaseFee)));
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.BlobBaseFeeLimbs), ref slot);
         }
 
         /// <summary>SLOTNUM: the block's slot number, zero where the header has none.</summary>
@@ -3572,7 +3627,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 gas += (nuint)VeryLowGasCost.GasCost;
             }
 
-            nint shared = Entry(&ExecuteOpcode<MStore8Opcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+            nint shared = Entry(&ExecuteOpcode<MStore8Opcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 

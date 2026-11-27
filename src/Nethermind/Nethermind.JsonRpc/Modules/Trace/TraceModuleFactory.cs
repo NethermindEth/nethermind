@@ -63,7 +63,7 @@ public class TraceModuleFactory(
         // The trace_* calls and replays run in these two scopes. The modules come last, as in every query environment, so
         // what a module registers takes precedence.
         ILifetimeScope rpcProcessingScope = rootLifetimeScope.BeginLifetimeScope((builder) =>
-            ConfigureCommonBlockProcessing(builder, static p => new UnpricedCallTraceAdapter(p), validationBlockProcessingModules)
+            ConfigureCommonBlockProcessing(builder, static p => new UnpricedCallTraceAdapter(p, ExecutionOptions.SkipRollupFees), validationBlockProcessingModules)
                 .AddDecorator<ITransactionProcessor.IBlobBaseFeeCalculator, UnpricedBlobFeeCalculator>()
                 .AddModule(env)
                 .AddReadOnlyQueryModules(readOnlyQueryModules, ReadOnlyQueryKind.Trace));

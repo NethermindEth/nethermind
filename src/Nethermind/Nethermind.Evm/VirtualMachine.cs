@@ -314,10 +314,14 @@ public partial class VirtualMachine<TGasPolicy>(
             ResetSpecCaches();
         }
         _blockExecutionContext = blockExecutionContext;
+        OnBlockExecutionContextSet();
     }
 
     /// <summary>Drops state cached for the previous block's spec.</summary>
     partial void ResetSpecCaches();
+
+    /// <summary>Derives what the build keeps from the block context just set.</summary>
+    partial void OnBlockExecutionContextSet();
     public ref readonly BlockExecutionContext BlockExecutionContext => ref _blockExecutionContext;
 
     /// <summary>The block context fields opcodes read since the caller last reset it.</summary>

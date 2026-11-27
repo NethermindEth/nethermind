@@ -221,9 +221,9 @@ namespace Nethermind.Core.Extensions
             return result;
         }
 
-        public static byte[] Concat(params byte[][] parts) => Concat(parts.AsSpan());
+        public static byte[] Concat(byte[][] parts) => Concat(parts.AsSpan());
 
-        public static byte[] Concat(ReadOnlySpan<byte[]> bytes)
+        public static byte[] Concat(params ReadOnlySpan<byte[]> bytes)
         {
             int totalLength = 0;
             foreach (byte[] byteArray in bytes)
@@ -491,7 +491,7 @@ namespace Nethermind.Core.Extensions
             return new BitArray(inverted);
         }
 
-        public static string ToHexString(this byte[] bytes) => ByteArrayToHexViaLookup32(bytes, false, false, false);
+        public static string ToHexString(this byte[] bytes) => Convert.ToHexStringLower(bytes);
 
         public static void StreamHex(this byte[] bytes, TextWriter streamWriter) => bytes.AsSpan().StreamHex(streamWriter);
 
@@ -509,12 +509,6 @@ namespace Nethermind.Core.Extensions
         public static string ToHexString(this byte[] bytes, bool withZeroX, bool noLeadingZeros = false, bool withEip55Checksum = false) =>
             ByteArrayToHexViaLookup32(bytes, withZeroX, noLeadingZeros, withEip55Checksum);
 
-        private readonly struct StateSmall(byte[] bytes, bool withZeroX)
-        {
-            public readonly byte[] Bytes = bytes;
-            public readonly bool WithZeroX = withZeroX;
-        }
-
         private readonly struct State(byte[] bytes, int leadingZeros, bool withZeroX)
         {
             public readonly byte[] Bytes = bytes;
@@ -525,31 +519,20 @@ namespace Nethermind.Core.Extensions
         [DebuggerStepThrough]
         public static string ByteArrayToHexViaLookup32Safe(byte[] bytes, bool withZeroX)
         {
-            if (bytes.Length == 0)
+            if (!withZeroX)
             {
-                return withZeroX ? "0x" : string.Empty;
+                return Convert.ToHexStringLower(bytes);
             }
 
-            int length = bytes.Length * 2 + (withZeroX ? 2 : 0);
-            StateSmall stateToPass = new(bytes, withZeroX);
+            if (bytes.Length == 0)
+            {
+                return EmptyHexValue;
+            }
 
-            return string.Create(length, stateToPass, static (chars, state) =>
+            return string.Create(bytes.Length * 2 + 2, bytes, static (chars, bytes) =>
             {
                 ref char charsRef = ref MemoryMarshal.GetReference(chars);
-
-                byte[] bytes = state.Bytes;
-                if (bytes.Length == 0)
-                {
-                    if (state.WithZeroX)
-                    {
-                        chars[1] = 'x';
-                        chars[0] = '0';
-                    }
-
-                    return;
-                }
-
-                OutputBytesToCharHex(ref bytes[0], state.Bytes.Length, ref charsRef, state.WithZeroX, leadingZeros: 0);
+                OutputBytesToCharHex(ref bytes[0], bytes.Length, ref charsRef, withZeroX: true, leadingZeros: 0);
             });
         }
 
@@ -557,6 +540,11 @@ namespace Nethermind.Core.Extensions
         private static string ByteArrayToHexViaLookup32(byte[] bytes, bool withZeroX, bool skipLeadingZeros,
             bool withEip55Checksum)
         {
+            if (!withZeroX && !skipLeadingZeros && !withEip55Checksum)
+            {
+                return Convert.ToHexStringLower(bytes);
+            }
+
             int leadingZerosFirstCheck = skipLeadingZeros ? CountLeadingNibbleZeros(bytes) : 0;
             int length = bytes.Length * 2 + (withZeroX ? 2 : 0) - leadingZerosFirstCheck;
             if (skipLeadingZeros && length == (withZeroX ? 2 : 0))
@@ -635,95 +623,13 @@ namespace Nethermind.Core.Extensions
             }
 
             int toProcess = length - skip;
-            if ((AdvSimd.Arm64.IsSupported || Ssse3.IsSupported) && toProcess >= 4)
+            if (toProcess > 0)
             {
-                // From HexConvertor.EncodeToUtf16_Vector128 in dotnet/runtime however that isn't exposed
-                // in an accessible api that will give the lowercase output directly
-                Vector128<byte> shuffleMask = Vector128.Create(
-                    0xFF, 0xFF, 0, 0xFF, 0xFF, 0xFF, 1, 0xFF,
-                    0xFF, 0xFF, 2, 0xFF, 0xFF, 0xFF, 3, 0xFF);
-
-                Vector128<byte> asciiTable = Vector128.Create((byte)'0', (byte)'1', (byte)'2', (byte)'3',
-                    (byte)'4', (byte)'5', (byte)'6', (byte)'7',
-                    (byte)'8', (byte)'9', (byte)'a', (byte)'b',
-                    (byte)'c', (byte)'d', (byte)'e', (byte)'f');
-
-                nuint pos = 0;
-                Debug.Assert(toProcess >= 4);
-
-                // it's used to ensure we can process the trailing elements in the same SIMD loop (with possible overlap)
-                // but we won't double compute for any evenly divisible by 4 length since we
-                // compare pos > lengthSubVector128 rather than pos >= lengthSubVector128
-                nuint lengthSubVector128 = (nuint)toProcess - (nuint)Vector128<int>.Count;
-                ref byte destRef = ref Unsafe.As<char, byte>(ref charsRef);
-                do
-                {
-                    // Read 32bits from "bytes" span at "pos" offset
-                    uint block = Unsafe.ReadUnaligned<uint>(
-                        ref Unsafe.Add(ref input, pos));
-
-                    // Calculate nibbles
-                    Vector128<byte> lowNibbles = Vector128.Shuffle(
-                        Vector128.CreateScalarUnsafe(block).AsByte(), shuffleMask);
-
-                    // ExtractVector128 is not entirely the same as ShiftRightLogical128BitLane, but it works here since
-                    // first two bytes in lowNibbles are guaranteed to be zeros
-                    Vector128<byte> shifted = Sse2.IsSupported ? Sse2.ShiftRightLogical128BitLane(lowNibbles, 2) : AdvSimd.ExtractVector128(lowNibbles, lowNibbles, 2);
-
-                    Vector128<byte> highNibbles = Vector128.ShiftRightLogical(shifted.AsInt32(), 4).AsByte();
-
-                    // Lookup the hex values at the positions of the indices
-                    Vector128<byte> indices = (lowNibbles | highNibbles) & Vector128.Create((byte)0xF);
-                    Vector128<byte> hex = Vector128.Shuffle(asciiTable, indices);
-
-                    // The high bytes (0x00) of the chars have also been converted
-                    // to ascii hex '0', so clear them out.
-                    hex &= Vector128.Create((ushort)0xFF).AsByte();
-                    hex.StoreUnsafe(ref destRef, pos * 4); // we encode 4 bytes as a single char (0x0-0xF)
-                    pos += (nuint)Vector128<int>.Count;
-
-                    if (pos == (nuint)toProcess)
-                    {
-                        return;
-                    }
-
-                    // Overlap with the current chunk for trailing elements
-                    if (pos > lengthSubVector128)
-                    {
-                        pos = lengthSubVector128;
-                    }
-                } while (true);
-            }
-            else
-            {
-                ref uint lookup32 = ref Lookup32[0];
-                ref uint output = ref Unsafe.As<char, uint>(ref charsRef);
-                while (toProcess >= 8)
-                {
-                    output = Unsafe.Add(ref lookup32, input);
-                    Unsafe.Add(ref output, 1) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 1));
-                    Unsafe.Add(ref output, 2) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 2));
-                    Unsafe.Add(ref output, 3) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 3));
-                    Unsafe.Add(ref output, 4) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 4));
-                    Unsafe.Add(ref output, 5) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 5));
-                    Unsafe.Add(ref output, 6) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 6));
-                    Unsafe.Add(ref output, 7) = Unsafe.Add(ref lookup32, Unsafe.Add(ref input, 7));
-
-                    output = ref Unsafe.Add(ref output, 8);
-                    input = ref Unsafe.Add(ref input, 8);
-
-                    toProcess -= 8;
-                }
-
-                while (toProcess > 0)
-                {
-                    output = Unsafe.Add(ref lookup32, input);
-
-                    output = ref Unsafe.Add(ref output, 1);
-                    input = ref Unsafe.Add(ref input, 1);
-
-                    toProcess -= 1;
-                }
+                bool encoded = Convert.TryToHexStringLower(
+                    MemoryMarshal.CreateReadOnlySpan(ref input, toProcess),
+                    MemoryMarshal.CreateSpan(ref charsRef, toProcess * 2),
+                    out _);
+                Debug.Assert(encoded);
             }
         }
 

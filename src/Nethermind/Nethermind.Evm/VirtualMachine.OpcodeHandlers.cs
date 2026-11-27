@@ -221,7 +221,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.POP] = OpcodeHandler<PopOpcode, TTracingInst, TCancelable>();
         lookup[(int)Instruction.MLOAD] = OpcodeHandler<MLoadOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.MSTORE] = OpcodeHandler<MStoreOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
-        lookup[(int)Instruction.MSTORE8] = OpcodeHandler<MStore8Opcode<TTracingInst>, TTracingInst, TCancelable>();
+        lookup[(int)Instruction.MSTORE8] = OpcodeHandler<MStore8Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
 
         lookup[(int)Instruction.JUMP] = OpcodeHandler<JumpOpcode<TTracingInst>, TTracingInst, TCancelable>();
         lookup[(int)Instruction.JUMPI] = JumpIfOpcodeHandler<TTracingInst, TCancelable>();
@@ -350,6 +350,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             lookup[(int)Instruction.MLOAD] = OpcodeHandler<MLoadOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.MSTORE] = OpcodeHandler<MStoreOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.MSTORE8] = OpcodeHandler<MStore8Opcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
         }
 
         ConfigureBuildHandlers<TTracingInst, TCancelable>(lookup, spec);
@@ -1275,6 +1276,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmInstructions.InstructionCallDataCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
+    /// <summary>Pushes a non-negative native-width value.</summary>
+    /// <remarks>
+    /// A 64-bit target pushes the full limb: narrowing to <see cref="uint"/> costs a sign extension and a zero
+    /// extension on RISC-V. A 32-bit target pushes a <see cref="uint"/>, whose upper limb half is stored from the
+    /// zero register; any 64-bit conversion there spends an instruction building that half.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static EvmExceptionType PushNativeUInt<TTracingInst>(ref EvmStack stack, nint value)
+        where TTracingInst : struct, IFlag =>
+        IntPtr.Size == sizeof(ulong)
+            ? stack.PushUInt64<TTracingInst, OffFlag>((ulong)value)
+            : stack.PushUInt32<TTracingInst, OffFlag>((uint)value);
+
     [SkipLocalsInit]
     private readonly struct CodeSizeOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
     {
@@ -1289,7 +1303,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)stack.CodeLength)
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, stack.CodeLength)
                 : EvmInstructions.InstructionCodeSize<TGasPolicy, TTracingInst>(ref stack, ref gas);
     }
 
@@ -1350,7 +1364,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)vm.ReturnDataBuffer.Length)
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, vm.ReturnDataBuffer.Length)
                 : EvmInstructions.InstructionReturnDataSize<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
@@ -1655,11 +1669,47 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmInstructions.InstructionMStore<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
+    /// <summary>MSTORE8; with <typeparamref name="TFast"/>, untraced dispatch first tries a byte inside the active, initialized memory.</summary>
+    /// <remarks>
+    /// Every other case - short gas or stack, a byte that grows memory or lies past the initialized memory, an offset
+    /// of 2^32 or more - runs the plain handler. The fast path charges <see cref="GasPolicy.EthereumGasPolicy"/>'s
+    /// constant directly, so no other policy gets it.
+    /// </remarks>
     [SkipLocalsInit]
-    private readonly struct MStore8Opcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct MStore8Opcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int StackInputs => 2;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state)
+        {
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            if (stack.Head < 2 || gasLeft < GasPolicy.VeryLowGasCost.GasCost)
+                return false;
+
+            ref ulong offset = ref Unsafe.As<byte, ulong>(ref stack.PeekBytesByRefUnchecked());
+            if ((Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) | (offset >> 32)) != 0)
+                return false;
+
+            ref byte target = ref state.Vm.VmState.Memory.GetActiveInitializedByte(offset);
+            if (Unsafe.IsNullRef(ref target))
+                return false;
+
+            ref byte top = ref stack.PeekBytesByRefUnchecked();
+            byte value = Unsafe.Subtract(ref top, EvmStack.WordSize);
+            (EvmPooledMemory.IsSwizzled ? ref SwizzledMemory.ByteAt(ref target) : ref target) = value;
+            gasLeft -= GasPolicy.VeryLowGasCost.GasCost;
+            stack.Head -= 2;
+            return true;
+        }
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
             EvmInstructions.InstructionMStore8<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
@@ -1769,7 +1819,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)(programCounter - 1))
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, programCounter - 1)
                 : EvmInstructions.InstructionProgramCounter<TGasPolicy, TTracingInst>(ref stack, ref gas, vm, programCounter);
     }
 

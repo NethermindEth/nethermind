@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -47,8 +48,15 @@ public class FrameQueue(ILogManager logManager) : IFrameQueue
 
         if (frame.IsLast)
         {
-            ReadOnlyMemory<byte> decodedChannel = ChannelDecoder.DecodeChannel(_frameData.ToArray());
-            _frameData.Clear();
+            ReadOnlyMemory<byte> decodedChannel;
+            try
+            {
+                decodedChannel = ChannelDecoder.DecodeChannel(CollectionsMarshal.AsSpan(_frameData));
+            }
+            finally
+            {
+                _frameData.Clear();
+            }
 
             RlpReader rlp = new(decodedChannel.Span);
             ReadOnlySpan<byte> batchDataSpan = rlp.DecodeByteArraySpan();

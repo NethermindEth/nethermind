@@ -14,44 +14,98 @@ public class ChannelDecoder
 
     public static ReadOnlyMemory<byte> DecodeChannel(byte[] data)
     {
-        MemoryStream memoryStream = new();
-        if ((data[0] & 0x0F) == 8 || (data[0] & 0x0F) == 15)
-        {
-            // zlib
-            using DeflateStream deflateStream = new(new MemoryStream(data[2..]), CompressionMode.Decompress);
-            CopyDataWithLimit(deflateStream, memoryStream);
-        }
-        else if (data[0] == 1)
-        {
-            // brotli
-            using BrotliStream stream = new(new MemoryStream(data[1..]), CompressionMode.Decompress);
-            CopyDataWithLimit(stream, memoryStream);
-        }
-        else
-        {
-            throw new Exception($"Unsupported compression algorithm {data[0]}");
-        }
-        return memoryStream.GetBuffer().AsMemory(0, (int)memoryStream.Length);
+        ArgumentNullException.ThrowIfNull(data);
+        return DecodeChannel(data.AsSpan());
     }
 
-    private static void CopyDataWithLimit(Stream input, Stream output)
+    internal static ReadOnlyMemory<byte> DecodeChannel(ReadOnlySpan<byte> data)
     {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(4096);
-        int bytesRead = 0;
-        int totalRead = 0;
+        if (data.IsEmpty)
+        {
+            throw new InvalidDataException("Channel data is empty.");
+        }
 
+        if ((data[0] & 0x0F) == 8 || (data[0] & 0x0F) == 15)
+        {
+            if (data.Length < 2)
+            {
+                throw new InvalidDataException("Truncated zlib channel header.");
+            }
+
+            // Raw deflate stream after the 2-byte zlib header; Optimism also permits CM=15.
+            return DecompressWithLimit(new DeflateAdapter(new DeflateDecoder()), data[2..], "deflate");
+        }
+
+        if (data[0] == 1)
+        {
+            return DecompressWithLimit(default(BrotliAdapter), data[1..], "brotli");
+        }
+
+        throw new Exception($"Unsupported compression algorithm {data[0]}");
+    }
+
+    private interface IChannelDecompressor
+    {
+        OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten);
+    }
+
+    private struct DeflateAdapter(DeflateDecoder decoder) : IChannelDecompressor, IDisposable
+    {
+        public OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten) =>
+            decoder.Decompress(source, destination, out bytesConsumed, out bytesWritten);
+
+        public void Dispose() => decoder.Dispose();
+    }
+
+    private struct BrotliAdapter : IChannelDecompressor, IDisposable
+    {
+        private BrotliDecoder _decoder;
+
+        public OperationStatus Decompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesConsumed, out int bytesWritten) =>
+            _decoder.Decompress(source, destination, out bytesConsumed, out bytesWritten);
+
+        public void Dispose() => _decoder.Dispose();
+    }
+
+    private static ReadOnlyMemory<byte> DecompressWithLimit<TDecoder>(TDecoder decoder, ReadOnlySpan<byte> compressed, string algorithm)
+        where TDecoder : struct, IChannelDecompressor, IDisposable
+    {
         try
         {
-            while (totalRead <= MaxRlpBytesPerChannel &&
-                   (bytesRead = input.Read(buffer, 0, Math.Min(buffer.Length, MaxRlpBytesPerChannel - totalRead))) > 0)
+            ArrayBufferWriter<byte> output = new();
+            ReadOnlySpan<byte> remaining = compressed;
+
+            while (output.WrittenCount < MaxRlpBytesPerChannel)
             {
-                totalRead += bytesRead;
-                output.Write(buffer, 0, bytesRead);
+                int remainingCapacity = MaxRlpBytesPerChannel - output.WrittenCount;
+                Span<byte> dest = output.GetSpan(Math.Min(4096, remainingCapacity));
+                if (dest.Length > remainingCapacity)
+                {
+                    dest = dest[..remainingCapacity];
+                }
+
+                OperationStatus status = decoder.Decompress(remaining, dest, out int consumed, out int written);
+                output.Advance(written);
+                remaining = remaining[consumed..];
+
+                if (status == OperationStatus.Done)
+                {
+                    break;
+                }
+
+                if (status == OperationStatus.DestinationTooSmall && (consumed > 0 || written > 0))
+                {
+                    continue;
+                }
+
+                throw new InvalidDataException($"Failed to decompress {algorithm} channel ({status}).");
             }
+
+            return output.WrittenMemory;
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            decoder.Dispose();
         }
     }
 }

@@ -208,6 +208,7 @@ public class BeaconApiBlobsTests : BeaconApiFixture
     [TestCase("{1}&versioned_hashes={0}", new[] { FirstSeed, SecondSeed })]
     [TestCase("{1},{0}", new[] { FirstSeed, SecondSeed })]
     [TestCase("0x01000000000000000000000000000000000000000000000000000000000000ee", new byte[0])]
+    [TestCase("0X01000000000000000000000000000000000000000000000000000000000000ee", new byte[0])]
     public async Task Versioned_hashes_select_blobs_in_commitment_order(string query, byte[] expectedSeeds)
     {
         Hash256?[] hashes = PayloadConverter.ToBlobVersionedHashes(_commitments);
@@ -240,6 +241,7 @@ public class BeaconApiBlobsTests : BeaconApiFixture
 
     [TestCase("not-a-block", Json, HttpStatusCode.BadRequest)]
     [TestCase("0x00000000000000000000000000000000000000000000000000000000000000b2?versioned_hashes=0x12", Json, HttpStatusCode.BadRequest)]
+    [TestCase("0x00000000000000000000000000000000000000000000000000000000000000b2?versioned_hashes=0x01000000000000000000000000000000000000000000000000000000000000zz", Json, HttpStatusCode.BadRequest)]
     [TestCase("0x00000000000000000000000000000000000000000000000000000000000000b2?versioned_hashes=0x01000000000000000000000000000000000000000000000000000000000000ee,0x01000000000000000000000000000000000000000000000000000000000000ee", Json, HttpStatusCode.BadRequest)]
     [TestCase("0x00000000000000000000000000000000000000000000000000000000000000ee", Json, HttpStatusCode.NotFound)]
     [TestCase("0x00000000000000000000000000000000000000000000000000000000000000b4", Json, HttpStatusCode.NotFound)]

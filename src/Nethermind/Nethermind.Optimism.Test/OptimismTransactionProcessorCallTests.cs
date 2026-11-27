@@ -61,8 +61,11 @@ public class OptimismTransactionProcessorCallTests
     }
 
     // SkipValidationAndCommit is how proof_getTransactionReceipt and retrospective tracing replay mined transactions.
+    // BuildUp is block production's mode. SkipValidation | BuildUp is eth_call's mode, which pays without SkipRollupFees.
     [TestCase(ExecutionOptions.Commit)]
     [TestCase(ExecutionOptions.SkipValidationAndCommit)]
+    [TestCase(ExecutionOptions.BuildUp)]
+    [TestCase(ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp)]
     public void Mined_transaction_pays_rollup_fees(ExecutionOptions options)
     {
         using ProcessorEnvironment context = new();
@@ -84,6 +87,9 @@ public class OptimismTransactionProcessorCallTests
     [TestCase(ExecutionOptions.Commit)]
     [TestCase(ExecutionOptions.SkipValidationAndCommit)]
     [TestCase(ExecutionOptions.Warmup | ExecutionOptions.SkipValidation)]
+    [TestCase(ExecutionOptions.BuildUp)]
+    [TestCase(ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp)]
+    [TestCase(ExecutionOptions.Warmup | ExecutionOptions.SkipValidation | ExecutionOptions.StrictWarmup)]
     public void Transaction_from_unfunded_sender_is_rejected_outside_calls(ExecutionOptions options)
     {
         using ProcessorEnvironment context = new();
@@ -92,6 +98,49 @@ public class OptimismTransactionProcessorCallTests
         TransactionResult result = context.Processor.Process(CreateTransaction(TestItem.AddressC), NullTxTracer.Instance, options);
 
         Assert.That(result, Is.EqualTo(TransactionResult.InsufficientSenderBalance));
+    }
+
+    // The modes of eth_call, debug_traceCall, eth_simulateV1 (without and with validation) and trace_call.
+    [TestCase(ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees)]
+    [TestCase(ExecutionOptions.SkipValidationAndCommit | ExecutionOptions.SkipRollupFees)]
+    [TestCase(ExecutionOptions.Commit | ExecutionOptions.SkipRollupFees)]
+    public void Run_with_SkipRollupFees_is_not_charged_rollup_fees(ExecutionOptions options)
+    {
+        using ProcessorEnvironment context = new();
+
+        context.Processor.SetBlockExecutionContext(context.BlockContext);
+        TransactionResult result = context.Processor.Process(CreateTransaction(TestItem.AddressC), NullTxTracer.Instance, options);
+
+        // Nothing was reserved, so nothing may be refunded to the sender or paid to either vault.
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            context.AssertRollupFeesNotComputed();
+            Assert.That(context.State.GetBalance(TestItem.AddressC), Is.EqualTo(UInt256.Zero));
+            Assert.That(context.State.GetBalance(L1FeeRecipient), Is.EqualTo(UInt256.One));
+            Assert.That(context.State.GetBalance(PreDeploys.OperatorFeeRecipient), Is.EqualTo(UInt256.One));
+        }
+    }
+
+    [Test]
+    public void Paying_run_after_an_exempt_run_pays_rollup_fees()
+    {
+        using ProcessorEnvironment context = new();
+        context.Processor.SetBlockExecutionContext(context.BlockContext);
+        TransactionResult exempt = context.Processor.Process(CreateTransaction(TestItem.AddressC), NullTxTracer.Instance,
+            ExecutionOptions.SkipValidationAndCommit | ExecutionOptions.SkipRollupFees);
+        Assert.That(exempt.TransactionExecuted, Is.True, $"precondition: {exempt.ErrorDescription}");
+
+        context.State.CreateAccount(TestItem.AddressA, 1.Ether);
+        context.State.Commit(Prague.Instance);
+        TransactionResult result = context.Processor.Process(CreateTransaction(TestItem.AddressA), NullTxTracer.Instance, ExecutionOptions.Commit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(TransactionResult.Ok));
+            Assert.That(context.State.GetBalance(L1FeeRecipient), Is.EqualTo((UInt256)L1Cost + 1));
+            Assert.That(context.State.GetBalance(PreDeploys.OperatorFeeRecipient), Is.EqualTo((UInt256)GasCostOf.Transaction * OperatorFeePerGas + 1));
+        }
     }
 
     private static Transaction CreateTransaction(Address sender) => Build.A.Transaction

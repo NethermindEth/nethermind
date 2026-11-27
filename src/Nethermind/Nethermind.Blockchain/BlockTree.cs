@@ -671,15 +671,24 @@ namespace Nethermind.Blockchain
 
         /// <inheritdoc/>
         /// <remarks>The levels and headers outside the cached window are read in one batch each, without caching them.</remarks>
-        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found)
+        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found) =>
+            IBlockFinder.FindConsecutiveCanonicalHeadersIfBloomMatches(this, firstBlockNumber, bloomMatches, headers, found);
+
+        /// <inheritdoc/>
+        /// <remarks>The levels and headers outside the cached window are read in one batch each, without caching them.</remarks>
+        public void FindCanonicalHeadersIfBloomMatches(ReadOnlyMemory<ulong> blockNumbers, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found)
         {
+            ReadOnlySpan<ulong> blockNumberSpan = blockNumbers.Span;
             Span<BlockHeader?> headerSpan = headers.Span;
             Span<bool> foundSpan = found.Span;
-            using ArrayPoolListRef<ulong> uncachedNumbers = new(headerSpan.Length);
-            using ArrayPoolListRef<int> uncachedIndexes = new(headerSpan.Length);
-            for (int i = 0; i < headerSpan.Length; i++)
+            ArgumentOutOfRangeException.ThrowIfNotEqual(headerSpan.Length, blockNumberSpan.Length);
+            ArgumentOutOfRangeException.ThrowIfNotEqual(foundSpan.Length, blockNumberSpan.Length);
+
+            using ArrayPoolListRef<ulong> uncachedNumbers = new(blockNumberSpan.Length);
+            using ArrayPoolListRef<int> uncachedIndexes = new(blockNumberSpan.Length);
+            for (int i = 0; i < blockNumberSpan.Length; i++)
             {
-                ulong number = firstBlockNumber + (ulong)i;
+                ulong number = blockNumberSpan[i];
                 if (ShouldCache(number))
                 {
                     headerSpan[i] = FindCanonicalHeaderIfBloomMatches(number, bloomMatches, out foundSpan[i]);
@@ -693,9 +702,15 @@ namespace Nethermind.Blockchain
                 }
             }
 
-            if (uncachedNumbers.Count == 0) return;
-
             int count = uncachedNumbers.Count;
+            if (count == 0) return;
+
+            if (count == 1)
+            {
+                headerSpan[uncachedIndexes[0]] = FindUncachedCanonicalHeaderIfBloomMatches(uncachedNumbers[0], bloomMatches, out foundSpan[uncachedIndexes[0]]);
+                return;
+            }
+
             using ArrayPoolSpan<ulong> numbers = new(count);
             using ArrayPoolSpan<(ValueHash256 BlockHash, UInt256 TotalDifficulty)> mainChainBlocks = new(count);
             uncachedNumbers.AsSpan().CopyTo(numbers);
@@ -716,6 +731,8 @@ namespace Nethermind.Blockchain
                 indexes[stored] = uncachedIndexes[i];
                 stored++;
             }
+
+            if (stored == 0) return;
 
             using ArrayPoolSpan<BlockHeader?> storedHeaders = new(stored);
             using ArrayPoolSpan<bool> storedFound = new(stored);
@@ -997,6 +1014,7 @@ namespace Nethermind.Blockchain
             ChainLevelInfo? nextLevel = null;
 
             using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
+            (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
             while (true)
             {
                 ChainLevelInfo? currentLevel = nextLevel ?? LoadLevel(currentNumber);
@@ -1051,6 +1069,11 @@ namespace Nethermind.Blockchain
             if (BestKnownNumber <= currentNumber)
             {
                 BestKnownNumber = Math.Min(BestKnownNumber, highestRemainingLevel);
+            }
+
+            if (observedHighWater <= currentNumber)
+            {
+                ClampHighestCanonicalLevel(highestRemainingLevel, observedGeneration);
             }
         }
 
@@ -1240,6 +1263,8 @@ namespace Nethermind.Blockchain
 
             using (BatchWrite batch = _chainLevelInfoRepository.StartBatch())
             {
+                (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
+
                 for (ulong levelNumber = previousHeadNumber; levelNumber > lastNumber;)
                 {
                     using IOwnedReadOnlyList<ChainLevelInfo?> levels = LoadLevelsDownTo(levelNumber, lastNumber);
@@ -1265,7 +1290,18 @@ namespace Nethermind.Blockchain
                 // (BlockDownloader) and forward processing (BlockchainProcessor), the markers above
                 // are either not yet set or belong to the same chain and must not be cleared.
                 if (forceUpdateHeadBlock && ClearStaleMarkersOnForcedHeadUpdate)
-                    ClearStaleMarkersAbove(Math.Max(previousHeadNumber, lastNumber), batch);
+                {
+                    ClearStaleMarkersAbove(
+                        Math.Max(previousHeadNumber, lastNumber),
+                        batch,
+                        out _,
+                        clampTo: lastNumber,
+                        snapshot: (observedHighWater, observedGeneration));
+                }
+                else if (previousHeadNumber > lastNumber && observedHighWater <= previousHeadNumber)
+                {
+                    ClampHighestCanonicalLevel(lastNumber, observedGeneration);
+                }
 
                 for (int i = 0; i < headers.Count; i++)
                 {
@@ -1570,6 +1606,7 @@ namespace Nethermind.Blockchain
 
             level.HasBlockOnMainChain = true;
             _chainLevelInfoRepository.PersistLevel(header.Number, level, batch);
+            RaiseHighestCanonicalLevel(header.Number);
 
             if (header.Number == _genesisBlockNumber)
             {
@@ -1711,7 +1748,7 @@ namespace Nethermind.Blockchain
                 if (isCurrentHead)
                 {
                     using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
-                    ClearStaleMarkersAbove(block.Number, batch);
+                    ClearStaleMarkersAbove(block.Number, batch, out _);
                 }
                 // Updating an existing canonical block clears the canonical markers above it.
                 else if (!TryUpdateMainChain(block.Header, wereProcessed: true, forceUpdateHeadBlock: true, block))
@@ -1785,6 +1822,11 @@ namespace Nethermind.Blockchain
 
             _chainLevelInfoRepository.PersistLevel(number, level, batch);
 
+            if (setAsMain)
+            {
+                RaiseHighestCanonicalLevel(number);
+            }
+
             return level;
         }
 
@@ -1798,6 +1840,7 @@ namespace Nethermind.Blockchain
             using IOwnedReadOnlyList<ChainLevelInfo?> levels = _chainLevelInfoRepository.MultiLoadLevel(blockNumbers);
             ReadOnlySpan<ChainLevelInfo?> levelsSpan = levels.AsSpan();
 
+            ulong highestCanonical = 0;
             for (int i = 0; i < blockInfos.Count; i++)
             {
                 (ulong number, BlockInfo blockInfo) = blockInfos[i];
@@ -1821,9 +1864,18 @@ namespace Nethermind.Blockchain
                 if (setAsMain)
                 {
                     level.HasBlockOnMainChain = true;
+                    if (number > highestCanonical)
+                    {
+                        highestCanonical = number;
+                    }
                 }
 
                 _chainLevelInfoRepository.PersistLevel(number, level, batch);
+            }
+
+            if (setAsMain && blockInfos.Count > 0)
+            {
+                RaiseHighestCanonicalLevel(highestCanonical);
             }
         }
 
@@ -2143,8 +2195,19 @@ namespace Nethermind.Blockchain
 
             using (BatchWrite batch = _chainLevelInfoRepository.StartBatch())
             {
+                (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
+                bool sweptAboveNewHead = false;
                 if (newHeadBlock is not null)
-                    ClearStaleMarkersAbove(newHeadBlock.Number, batch, (startNumber, endNumber.Value), scanThrough: Head!.Number);
+                {
+                    ClearStaleMarkersAbove(
+                        newHeadBlock.Number,
+                        batch,
+                        out sweptAboveNewHead,
+                        (startNumber, endNumber.Value),
+                        scanThrough: Head!.Number,
+                        bypassHighWaterMark: true,
+                        snapshot: (observedHighWater, observedGeneration));
+                }
 
                 for (ulong i = endNumber.Value; i >= startNumber;)
                 {
@@ -2169,6 +2232,15 @@ namespace Nethermind.Blockchain
                             _balStore.Delete(i, blockHash);
                         }
                     }
+                }
+
+                if (newHeadBlock is not null && sweptAboveNewHead)
+                {
+                    ClampHighestCanonicalLevel(newHeadBlock.Number, observedGeneration);
+                }
+                else if (newHeadBlock is null && endNumber.Value >= observedHighWater)
+                {
+                    ClampHighestCanonicalLevel(startNumber - 1, observedGeneration);
                 }
             }
 

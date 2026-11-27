@@ -17,8 +17,8 @@
   "Sync": {
     "FastSync": true,
     "SnapSync": true,
-    "PivotNumber": 24100000,
-    "PivotHash": "0x1227c9775354e2cac287d0c78e2b808f9c0d257bc48b95f12083c2e0a2455038",
+    "PivotNumber": 24210000,
+    "PivotHash": "0x926c3630b49b7c16b0946b5d11d809c085a0438ba30a2d1d185daa2ed98a05fb",
     "PivotTotalDifficulty": "231708131825107706987652208063906496124457284",
     "UseGethLimitsInFastBlocks": false
   },

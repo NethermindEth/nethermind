@@ -20,7 +20,7 @@ internal static class SnapshotChecksum
 
         if (logger.IsError)
             logger.Error(
-                $"Snapshot checksum verification failed. Expected: {expectedHex}, actual: {Convert.ToHexString(actual).ToLowerInvariant()}. {onMismatch}");
+                $"Snapshot checksum verification failed. Expected: {expectedHex}, actual: {Convert.ToHexStringLower(actual)}. {onMismatch}");
         return false;
     }
 }

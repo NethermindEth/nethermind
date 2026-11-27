@@ -14,8 +14,8 @@
     "SnapSync": true,
     "AncientBodiesBarrier": 105235063,
     "AncientReceiptsBarrier": 105235063,
-    "PivotNumber": 159840000,
-    "PivotHash": "0x499acf0096bf8423f13fd26af1830d4e6fc986cf9ae91c5d3cb6a13130f6889f"
+    "PivotNumber": 160140000,
+    "PivotHash": "0x5b3b311d75675a231bb2d6fbfd956e69fb0756da3169d716d9b6957fe7d91a1b"
   },
   "Discovery": {
     "DiscoveryVersion": "V5"
