@@ -30,6 +30,7 @@ using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Stats;
@@ -347,6 +348,23 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         {
             HandleIncomingStatusMessage();
             Assert.Throws<SubprotocolException>(HandleIncomingStatusMessage);
+        }
+
+        [Test]
+        public void Reports_failed_validation_for_a_first_status_that_fails_to_decode([Values] bool statusReceived)
+        {
+            INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+            RecreateHandler(stats);
+            if (statusReceived) HandleIncomingStatusMessage();
+            // The eth/69 layout has the fork ID where earlier versions have the best hash.
+            using StatusMessage69 status = new() { ProtocolVersion = 69, GenesisHash = _genesisBlock.Hash!, LatestBlockHash = _genesisBlock.Hash! };
+            StatusMessageSerializer69 serializer = new();
+            byte[] packet = new byte[serializer.GetLength(status)];
+            serializer.Serialize(packet, status);
+            using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(packet).AsDisposable();
+
+            Assert.That(() => HandleZeroMessage(buffer, Eth62MessageCode.Status), Throws.InstanceOf<RlpReaderException>());
+            stats.Received(statusReceived ? 0 : 1).ReportFailedValidation(_session.Node, CompatibilityValidationType.InvalidStatus);
         }
 
         [Test]
