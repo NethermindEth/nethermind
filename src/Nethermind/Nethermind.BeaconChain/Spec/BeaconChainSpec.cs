@@ -79,6 +79,17 @@ public partial record BeaconChainSpec
     public required ulong GloasForkEpoch { get; init; }
     /// <summary>The Gloas <c>fork_version</c>, meaningless while <see cref="GloasForkEpoch"/> is unscheduled.</summary>
     public required byte[] GloasForkVersion { get; init; }
+    /// <summary>
+    /// Whether this network activated Gloas under the <c>upgrade_to_gloas</c> of consensus-specs v1.7.0-beta.3 and
+    /// beta.4, which v1.7.0-beta.5 changed: every <c>execution_payload_availability</c> bit stays set, the fork slot's
+    /// included (ethereum/consensus-specs#5808), and builder onboarding checks the validator and builder registries
+    /// before the withdrawal credentials (ethereum/consensus-specs#5736).
+    /// </summary>
+    /// <remarks>
+    /// The upgrade runs once, at the fork, so replaying a network that already crossed it needs the rules it used then.
+    /// Only Sepolia: every network that activates Gloas later uses the beta.5 rules.
+    /// </remarks>
+    public bool PreBeta5GloasUpgrade { get; init; }
     /// <summary>The consensus-layer bootnode records for this network.</summary>
     /// <remarks>Held here rather than in a second switch keyed on chain id, which drifted:
     /// Sepolia was added to the spec and not to the bootnodes, and discovery threw on a
@@ -274,6 +285,7 @@ public partial record BeaconChainSpec
             MaxBlobsPerBlockElectra = specs[electra].MaxBlobCount,
             GloasForkEpoch = gloasEpoch,
             GloasForkVersion = gloasVersion,
+            PreBeta5GloasUpgrade = network.PreBeta5GloasUpgrade,
         };
 
         int Activation(Func<IReleaseSpec, bool> enabled, string fork)

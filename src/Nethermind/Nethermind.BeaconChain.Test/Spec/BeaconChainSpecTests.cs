@@ -130,6 +130,12 @@ public class BeaconChainSpecTests
     public void Every_shipped_spec_carries_bootnodes(string name, ulong chainId, BeaconChainSpec spec) =>
         Assert.That(spec.Bootnodes, Is.Not.Empty, $"{name} ({chainId}) has no bootnode records");
 
+    // Sepolia activated Gloas on 2026-10-06 under consensus-specs v1.7.0-beta.3, before v1.7.0-beta.5 changed upgrade_to_gloas
+    // (ethereum/consensus-specs#5736, #5808); every other network activates Gloas under beta.5.
+    [TestCaseSource(nameof(ShippedNetworks))]
+    public void Only_sepolia_activated_gloas_under_the_pre_beta5_upgrade(string name, ulong chainId, BeaconChainSpec spec) =>
+        Assert.That(spec.PreBeta5GloasUpgrade, Is.EqualTo(chainId == BlockchainIds.Sepolia), name);
+
     private static IEnumerable<object[]> ShippedNetworks() =>
     [
         ["Mainnet", BlockchainIds.Mainnet, BeaconChainSpec.Mainnet],

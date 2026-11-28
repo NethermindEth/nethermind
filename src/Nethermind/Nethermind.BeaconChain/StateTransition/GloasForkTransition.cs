@@ -15,7 +15,8 @@ namespace Nethermind.BeaconChain.StateTransition;
 
 /// <summary>
 /// Upgrades Fulu state to Gloas, initializes the PTC window and onboards pending builders
-/// (<c>specs/gloas/fork.md</c>, consensus-specs v1.7.0-beta.5).
+/// (<c>specs/gloas/fork.md</c>, consensus-specs v1.7.0-beta.5, or v1.7.0-beta.4 for a network with
+/// <see cref="BeaconChainSpec.PreBeta5GloasUpgrade"/>).
 /// </summary>
 /// <remarks>
 /// Committee sampling uses Fulu accessors: the upgrade preserves validators, balances,
@@ -118,7 +119,9 @@ public static class GloasForkTransition
         };
 
         // [New in Gloas:EIP7732] process_slot would have cleared this bit at the previous slot under Gloas rules.
-        post.ExecutionPayloadAvailability[(int)(post.Slot % Presets.SlotsPerHistoricalRoot)] = false;
+        // v1.7.0-beta.5 added this, so a network that activated Gloas before it keeps the bit set.
+        if (!spec.PreBeta5GloasUpgrade)
+            post.ExecutionPayloadAvailability[(int)(post.Slot % Presets.SlotsPerHistoricalRoot)] = false;
 
         // [New in Gloas:EIP7732]
         OnboardBuildersFromPendingDeposits(post, epoch, spec);
@@ -183,6 +186,9 @@ public static class GloasForkTransition
     /// has its public key. A builder-credential deposit with a valid signature registers a builder even under
     /// a validator's public key. One with an invalid signature stays queued only as a top-up of a validator or
     /// of a pending validator, which <c>is_pending_validator</c> checks against the deposits kept so far.
+    /// Under <see cref="BeaconChainSpec.PreBeta5GloasUpgrade"/> (v1.7.0-beta.4) the registries come first instead:
+    /// every deposit for an existing validator stays queued, any deposit for a builder tops it up, and a
+    /// builder-credential deposit for a pending validator stays queued whatever its signature.
     /// </remarks>
     public static void OnboardBuildersFromPendingDeposits(BeaconStateGloas state, ulong currentEpoch, BeaconChainSpec? spec = null)
     {
@@ -194,16 +200,17 @@ public static class GloasForkTransition
         Dictionary<BlsPublicKey, List<PendingDeposit>> uncheckedKept = [];
         HashSet<BlsPublicKey> pendingValidators = [];
         BeaconChainSpec signingSpec = spec ?? BeaconChainSpec.ForGenesisValidatorsRoot(state.GenesisValidatorsRoot!);
+        bool preBeta5 = signingSpec.PreBeta5GloasUpgrade;
         List<PendingDeposit> kept = [];
 
         foreach (PendingDeposit deposit in state.PendingDeposits ?? [])
         {
-            if (!IsBuilderWithdrawalCredential(deposit.WithdrawalCredentials!))
+            bool builderCredentials = IsBuilderWithdrawalCredential(deposit.WithdrawalCredentials!);
+            // beta.5 routes by credentials first; beta.4 first keeps every deposit for an existing validator, whose
+            // pubkey it never asks is_pending_validator about.
+            if (preBeta5 ? validatorPubkeys.Contains(deposit.Pubkey) : !builderCredentials)
             {
-                kept.Add(deposit);
-                if (!uncheckedKept.TryGetValue(deposit.Pubkey, out List<PendingDeposit>? pending))
-                    uncheckedKept[deposit.Pubkey] = pending = [];
-                pending.Add(deposit);
+                KeepUnchecked(deposit);
                 continue;
             }
 
@@ -223,10 +230,23 @@ public static class GloasForkTransition
                 continue;
             }
 
+            // Reached only under preBeta5, which looks up the builder before the credentials.
+            if (!builderCredentials)
+            {
+                KeepUnchecked(deposit);
+                continue;
+            }
+
+            if (preBeta5 && IsPendingValidator(deposit.Pubkey))
+            {
+                kept.Add(deposit);
+                continue;
+            }
+
             if (!IsValidSignature(deposit))
             {
                 // A deposit known to be invalid never makes its pubkey a pending validator, so it is not added to uncheckedKept.
-                if (validatorPubkeys.Contains(deposit.Pubkey) || IsPendingValidator(deposit.Pubkey))
+                if (!preBeta5 && (validatorPubkeys.Contains(deposit.Pubkey) || IsPendingValidator(deposit.Pubkey)))
                     kept.Add(deposit);
                 continue;
             }
@@ -241,6 +261,14 @@ public static class GloasForkTransition
 
         state.Builders = builders.ToArray();
         state.PendingDeposits = [.. kept];
+
+        void KeepUnchecked(PendingDeposit deposit)
+        {
+            kept.Add(deposit);
+            if (!uncheckedKept.TryGetValue(deposit.Pubkey, out List<PendingDeposit>? pending))
+                uncheckedKept[deposit.Pubkey] = pending = [];
+            pending.Add(deposit);
+        }
 
         bool IsValidSignature(PendingDeposit deposit) =>
             DepositSignatureVerifier.IsValid(signingSpec, deposit.Pubkey, deposit.WithdrawalCredentials!, deposit.Amount, deposit.Signature);
