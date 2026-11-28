@@ -243,8 +243,6 @@ internal sealed class SocketRlpxConnection(
         _closed.TrySetResult();
     }
 
-    #region Receive
-
     private async Task ReceiveLoopAsync()
     {
         PipeWriter writer = _pipe.Writer;
@@ -819,10 +817,6 @@ internal sealed class SocketRlpxConnection(
         packet?.Release();
     }
 
-    #endregion
-
-    #region Processing thread
-
     /// <summary>Handles an item on the connection's processing thread.</summary>
     internal void Process(in ProcessingItem item)
     {
@@ -978,10 +972,6 @@ internal sealed class SocketRlpxConnection(
             _logger.Trace($"Uncompressing with Snappy a message of length {length}");
         }
     }
-
-    #endregion
-
-    #region Send
 
     public int Enqueue<T>(T message) where T : P2PMessage
     {
@@ -1302,8 +1292,6 @@ internal sealed class SocketRlpxConnection(
 
         public void Advance(int count) => Length = _packetTypeLength + count;
     }
-
-    #endregion
 
     private readonly record struct OutboundItem(byte[] Buffer, int Length, bool Raw, FrameEncoder.EncodingMode Mode, long SendAfter);
 
