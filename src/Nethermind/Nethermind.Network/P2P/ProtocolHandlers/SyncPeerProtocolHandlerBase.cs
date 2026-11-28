@@ -16,11 +16,9 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Logging;
-using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
-using Nethermind.Network.Rlpx;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
@@ -99,25 +97,6 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         {
             if (Logger.IsTrace) Logger.Trace($"Disconnecting {Node?.ToString("c"):hide} because of the {details:hide}");
             Session.InitiateDisconnect(reason, details);
-        }
-
-        /// <summary>Deserializes the peer's Status message.</summary>
-        /// <remarks>
-        /// A Status that fails to decode can't be validated, so the peer is reported as failing validation, as a peer on
-        /// another network is. Otherwise it is dialed again whenever its disconnect delay runs out.
-        /// </remarks>
-        /// <exception cref="RlpReaderException">The Status fails to decode.</exception>
-        private protected T DeserializeStatus<T>(ZeroPacket message) where T : P2PMessage
-        {
-            try
-            {
-                return Deserialize<T>(message);
-            }
-            catch (RlpReaderException)
-            {
-                StatsManager.ReportFailedValidation(Session.Node, CompatibilityValidationType.InvalidStatus);
-                throw;
-            }
         }
 
         async Task<OwnedBlockBodies> ISyncPeer.GetBlockBodies(IReadOnlyList<Hash256> blockHashes, CancellationToken token)
