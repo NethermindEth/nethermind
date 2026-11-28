@@ -9,8 +9,9 @@ namespace Nethermind.Core;
 /// </summary>
 /// <remarks>
 /// EIP-8369 is Informational and leaves its budget caps to the Standards Track EIP that enforces them; EIP-7805
-/// § Profile 2 omission claims and per IL budgets fixes the values here. <c>IBlocksConfig.FocilProfile2MaxVerifyGas</c>
-/// is the operator-facing mirror, as <c>ITxPoolConfig.FrameTxMaxVerifyGas</c> is for EIP-8141's own cap.
+/// § Profile 2 omission claims and per IL budgets fixes the values here. Block building and validation both use
+/// them as they are; <c>IBlocksConfig.FocilProfile2MaxVerifyGas</c> only bounds what this node lists when building
+/// an inclusion list.
 /// </remarks>
 public static class Eip8369Constants
 {

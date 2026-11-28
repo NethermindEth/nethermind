@@ -3,7 +3,6 @@
 
 using System.Collections.Generic;
 using System.Linq;
-using Nethermind.Config;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Transactions;
 using Nethermind.Consensus.Validators;
@@ -257,13 +256,12 @@ public class InclusionListTxSourceTests
         Assert.That(GetTransactions(source, Attributes(il)).Select(tx => tx.Hash), Is.EquivalentTo(frameTxs.Select(tx => tx.CalculateHash())));
     }
 
-    [TestCase(0UL, 2, TestName = "Lifting MAX_VERIFY_GAS_PER_TX admits the costlier entry")]
-    [TestCase(Eip8369Constants.MaxVerifyGasPerTx, 1, TestName = "An entry over MAX_VERIFY_GAS_PER_TX is not offered")]
-    public void Frame_transaction_over_the_per_tx_cap_is_not_offered(ulong maxVerifyGasPerTx, int expected)
+    [Test]
+    public void Frame_transaction_over_the_per_tx_cap_is_not_offered()
     {
         Transaction admitted = Profile2FrameTx(TestItem.AddressB, 100_000);
         Transaction overCap = Profile2FrameTx(TestItem.AddressC, Eip8369Constants.MaxVerifyGasPerTx + 1);
-        InclusionListTxSource source = CreateProfile2Source(new BlocksConfig { FocilProfile2MaxVerifyGas = maxVerifyGasPerTx });
+        InclusionListTxSource source = CreateProfile2Source();
         byte[][][] il = AtPosition0([Encode(overCap), Encode(admitted)]);
 
         source.Set(il, Eip8369Prototype.Instance);
@@ -271,17 +269,16 @@ public class InclusionListTxSourceTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(offered, Has.Count.EqualTo(expected));
+            Assert.That(offered, Has.Count.EqualTo(1));
             Assert.That(offered.Select(tx => tx.Hash), Does.Contain(admitted.CalculateHash()));
         }
     }
 
-    private static InclusionListTxSource CreateProfile2Source(IBlocksConfig blocksConfig = null) => new(
+    private static InclusionListTxSource CreateProfile2Source() => new(
         new EthereumEcdsa(MainnetSpecProvider.Instance.ChainId),
         new CustomSpecProvider(((ForkActivation)0, Eip8369Prototype.Instance)),
         AcceptAll(),
-        LimboLogs.Instance,
-        blocksConfig: blocksConfig);
+        LimboLogs.Instance);
 
     private static ITxValidator AcceptAll()
     {

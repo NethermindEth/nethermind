@@ -96,6 +96,23 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task NewPayloadV6_accepts_the_claims_of_a_block_built_under_a_lower_local_cap()
+    {
+        using MergeTestBlockchain chain = await CreateProfile2Blockchain(
+            configure: builder => builder.AddSingleton<IBlocksConfig>(new BlocksConfig { FocilProfile2MaxVerifyGas = 1 }));
+        (GetPayloadV7Result built, byte[] frameTx, byte[] enabler, _) = await BuildProfile2Payload(chain);
+
+        ResultWrapper<PayloadStatusV2> newPayload = await chain.EngineRpcModule.engine_newPayloadV6(
+            built.ExecutionPayload, [], Keccak.Zero, built.ExecutionRequests, AtPositions([frameTx, enabler]), built.OmissionClaims);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(built.OmissionClaims, Is.EqualTo(new[] { new OmissionClaim(Keccak.Compute(frameTx), 0) }));
+            Assert.That(newPayload.Data.InclusionListSatisfied, Is.True, newPayload.Result.Error);
+        }
+    }
+
+    [Test]
     public async Task NewPayloadV6_does_not_reuse_a_verdict_checked_under_other_claims()
     {
         using MergeTestBlockchain chain = await CreateProfile2Blockchain();
