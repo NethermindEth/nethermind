@@ -524,25 +524,33 @@ public class TraceStoreRpcModuleTests
     [Test]
     public async Task trace_filter_from_store_stops_live_tracing_when_the_request_times_out([Values] bool streaming)
     {
-        const int timeoutMs = 50;
-        using StoreWithUnreadableBlocks test = new(streaming, readableBlocks: 0, timeoutMs);
+        using CancellationTokenSource timeout = new();
+        using StoreWithUnreadableBlocks test = new(streaming, readableBlocks: 0);
         test.InnerModule.trace_block(Arg.Any<BlockParameter>(), Arg.Any<string?>())
             .Returns(_ =>
             {
-                Thread.Sleep(4 * timeoutMs);
+                timeout.Cancel();
                 return ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success([]);
             });
 
-        Exception? failure = await Assert.CatchAsync(async () =>
+        JsonRpcConfigExtension.UseForNextTimeoutInFlow(timeout);
+        try
         {
-            using JsonRpcResponse response = test.Module.trace_filter(new TraceFilterForRpc { FromBlock = new BlockParameter(1), ToBlock = new BlockParameter(2) });
-            await Serialize(response);
-        });
+            Exception? failure = await Assert.CatchAsync(async () =>
+            {
+                using JsonRpcResponse response = test.Module.trace_filter(new TraceFilterForRpc { FromBlock = new BlockParameter(1), ToBlock = new BlockParameter(2) });
+                await Serialize(response);
+            });
 
-        using (Assert.EnterMultipleScope())
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(failure, Is.InstanceOf<OperationCanceledException>());
+                test.InnerModule.Received(1).trace_block(Arg.Any<BlockParameter>(), Arg.Any<string?>());
+            }
+        }
+        finally
         {
-            Assert.That(failure, Is.InstanceOf<OperationCanceledException>());
-            test.InnerModule.Received(1).trace_block(Arg.Any<BlockParameter>(), Arg.Any<string?>());
+            JsonRpcConfigExtension.EndTimeoutInFlow(timeout);
         }
     }
 
@@ -636,10 +644,10 @@ public class TraceStoreRpcModuleTests
         public Hash256[] Hashes { get; }
         public ITraceRpcModule Module => _context.Module;
 
-        public StoreWithUnreadableBlocks(bool streaming, int readableBlocks, int? timeoutMs = null, ITraceRpcModule? innerModule = null)
+        public StoreWithUnreadableBlocks(bool streaming, int readableBlocks, ITraceRpcModule? innerModule = null)
         {
             ParityLikeTraceSerializer serializer = new(LimboLogs.Instance);
-            _context = new TestContext(parallelization: 1, streaming, serializer: new UnreadableTraceSerializer(serializer), timeoutMs: timeoutMs, innerModule: innerModule);
+            _context = new TestContext(parallelization: 1, streaming, serializer: new UnreadableTraceSerializer(serializer), innerModule: innerModule);
             Hashes = [_context.BlockFinder.FindHeader(1)!.Hash!, _context.BlockFinder.FindHeader(2)!.Hash!];
             for (int i = 0; i < Hashes.Length; i++)
             {
@@ -1011,7 +1019,7 @@ public class TraceStoreRpcModuleTests
         public ITraceRpcModule Module { get; }
 
         public TestContext(int parallelization = 0, bool streaming = true, ParityTraceTypes storedTraceTypes = ParityTraceTypes.All,
-            ulong chainLength = 3, ITraceSerializer<ParityLikeTxTrace>? serializer = null, int? timeoutMs = null, ITraceRpcModule? innerModule = null)
+            ulong chainLength = 3, ITraceSerializer<ParityLikeTxTrace>? serializer = null, ITraceRpcModule? innerModule = null)
         {
             InnerModule = innerModule ?? Substitute.For<ITraceRpcModule>();
             Store = new MemDb();
@@ -1019,7 +1027,6 @@ public class TraceStoreRpcModuleTests
             ParityLikeTraceSerializer storeSerializer = new(LimboLogs.Instance);
             TraceStoreConfig traceConfig = new() { Enabled = true, BlocksToKeep = 0, TraceTypes = storedTraceTypes, DeserializationParallelization = parallelization };
             JsonRpcConfig rpcConfig = new() { EnableTracingStreamMode = streaming };
-            if (timeoutMs is { } timeout) rpcConfig.Timeout = timeout;
             _container = new ContainerBuilder()
                 .AddModule(new TestNethermindModule(traceConfig, rpcConfig))
                 .AddModule(new TraceStorePlugin(traceConfig, rpcConfig).Module)
