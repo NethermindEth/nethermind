@@ -298,28 +298,49 @@ public class AggregatedDependencyProofTests
     }
 
     /// <summary>A payload whose proof-wrapper transaction could not be proven in time is built without it, then rebuilt with
-    /// it and the aggregated proof once the statement that build scheduled is proven.</summary>
+    /// it and the aggregated proof once the statement that build scheduled is proven, not when an unrelated one completes.</summary>
     [Test]
     [CancelAfter(30000)]
-    public async Task Production_Mempool_QuietPool_GetPayloadCarriesTheWrapperTransactionOnceProven()
+    public async Task Production_Mempool_QuietPool_GetPayloadCarriesTheWrapperTransactionOnceProven([Values] bool anotherStatementProving)
     {
+        using ManualResetEventSlim otherGate = new();
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
+        ValueHash256 otherHash = default;
+        if (anotherStatementProving)
+        {
+            Transaction other = FrameTxWith(TestItem.AddressB, LeanSphincsClaim(TestItem.KeccakD, TestItem.KeccakE));
+            List<AggregatedDependency> otherDeps = AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(Build.A.Block.WithTransactions(other).TestObject));
+            otherHash = Eip8288Dependencies.ComputeDepsHash(otherDeps);
+            verifier.ProvingGates[otherHash] = otherGate;
+            cache.Schedule(otherDeps, otherHash, new AggregationInput());
+        }
+
         Transaction aggregated = AggregatedTxProductionTests.Covered(cache, verifier, FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB)));
         Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, (TestItem.KeccakC, TestItem.KeccakD));
         using ManualResetEventSlim gate = new();
         verifier.ProvingGates[Eip8288Dependencies.ComputeDepsHash(Eip8288Dependencies.Canonicalize(
             [.. ProofWrapperCodec.AggregatedDependencies(aggregated), .. ProofWrapperCodec.AggregatedDependencies(raw)]))] = gate;
-        MempoolProducer producer = new(cache, aggregated, raw);
+        AggregatedTxProduction production = new();
+        MempoolProducer producer = new(cache, production, aggregated, raw);
         TimeSpan slot = TimeSpan.FromSeconds(12);
         CapturingImprovementContextFactory factory = new(new AggregatingBlockImprovementContextFactory(
             new BlockImprovementContextFactory(producer, slot), cache,
-            new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool }, new TestSpecProvider(Spec), LimboLogs.Instance));
+            new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool }, new TestSpecProvider(Spec), LimboLogs.Instance, production));
         using PayloadPreparationService service = new(producer, Substitute.For<ITxPool>(), factory, Substitute.For<ITimerFactory>(), LimboLogs.Instance, slot);
 
         string payloadId = service.StartPreparingPayload(Build.A.BlockHeader.TestObject, new PayloadAttributes { Timestamp = 100 });
         Assert.That(() => factory.Last?.ImprovementTask.IsCompleted == true && cache.IsScheduled, Is.True.After(5000, 10));
         Block first = factory.Last!.Best.CurrentBestBlock!;
+        if (anotherStatementProving)
+        {
+            otherGate.Set();
+            // The statement covering the wrapper transaction waits behind the unrelated one, which must not spend the rebuild.
+            Assert.That(() => cache.TryGetProof(otherHash, out _), Is.True.After(5000, 10));
+            await Task.Delay(500);
+            Assert.That(producer.Builds, Is.EqualTo(1), "no rebuild for a statement the payload does not need");
+        }
+
         gate.Set();
         Assert.That(() => factory.Last.Best.CurrentBestBlock!.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated).After(5000, 10));
         IBlockProductionContext? payload = await service.GetPayload(payloadId);
@@ -502,9 +523,8 @@ public class AggregatedDependencyProofTests
 
     /// <summary>Builds payloads of a proof-wrapper transaction and a raw one, retrying without the former as
     /// <see cref="BlockProducerBase"/> does when its proof is not ready.</summary>
-    private sealed class MempoolProducer(DependencyProofCache cache, Transaction aggregated, Transaction raw) : IBlockProducer
+    private sealed class MempoolProducer(DependencyProofCache cache, AggregatedTxProduction production, Transaction aggregated, Transaction raw) : IBlockProducer
     {
-        private readonly AggregatedTxProduction _production = new();
         private int _builds;
 
         public int Builds => Volatile.Read(ref _builds);
@@ -515,14 +535,17 @@ public class AggregatedDependencyProofTests
             if (flags.HasFlag(IBlockProducer.Flags.PrepareEmptyBlock)) return Task.FromResult<Block?>(Build.A.Block.TestObject);
 
             Interlocked.Increment(ref _builds);
+            Block Block(params Transaction[] transactions) =>
+                Build.A.Block.WithParent(parentHeader!).WithTimestamp(payloadAttributes!.Timestamp).WithTransactions(transactions).TestObject;
+
             Block produced;
             try
             {
-                produced = AggregatedTxProductionTests.Produce(cache, _production, cancellationToken.CanBeCanceled, aggregated, raw);
+                produced = AggregatedTxProductionTests.Produce(cache, production, cancellationToken.CanBeCanceled, Block(aggregated, raw));
             }
             catch (AggregatedProofNotReadyException)
             {
-                produced = AggregatedTxProductionTests.Produce(cache, _production, cancellationToken.CanBeCanceled, raw);
+                produced = AggregatedTxProductionTests.Produce(cache, production, cancellationToken.CanBeCanceled, Block(raw));
             }
 
             produced.Header.GasUsed = 21_000UL * (ulong)produced.Transactions.Length;

@@ -29,7 +29,7 @@ namespace Nethermind.Consensus.ProofAggregation;
 /// </remarks>
 /// <param name="blockTransactionsExecutor">The scope's executor; only a production executor aggregates, and a scope that
 /// registers none, such as one supplying its own block processor, never does.</param>
-/// <param name="production">The scope's state shared with <see cref="AggregatedTxPicker"/>.</param>
+/// <param name="production">The production state shared with <see cref="AggregatedTxPicker"/> and <see cref="AggregatingBlockImprovementContextFactory"/>.</param>
 public sealed class AggregatingBlockProcessor(
     IBlockProcessor inner,
     DependencyProofCache proofCache,
@@ -57,7 +57,7 @@ public sealed class AggregatingBlockProcessor(
         }
 
         bool rebuild = _production.Excludes(suggestedBlock.Header);
-        void Aggregate(Block block) => TryAggregate(block, spec, token);
+        void Aggregate(Block block) => TryAggregate(block, spec, rebuild, token);
         inner.TransactionsExecuted += Aggregate;
         try
         {
@@ -70,7 +70,9 @@ public sealed class AggregatingBlockProcessor(
         }
     }
 
-    private void TryAggregate(Block block, IReleaseSpec spec, CancellationToken token)
+    /// <param name="rebuild">Whether the build leaves aggregated transactions out, so the statement covering them, scheduled
+    /// by the build it replaces, is not displaced by this one's.</param>
+    private void TryAggregate(Block block, IReleaseSpec spec, bool rebuild, CancellationToken token)
     {
         if (block.DependencyProof is not { Length: > 0 } rawProof || !FrameTxDependencyProof.TryDecode(rawProof, out byte[][] witnesses)) return;
 
@@ -113,9 +115,9 @@ public sealed class AggregatingBlockProcessor(
             AggregationInput? input = Plan(aggregated, aggregatedWitnesses, unwitnessed, canonical);
             if (input is null || token.CanBeCanceled)
             {
-                if (input is not null) proofCache.Schedule(canonical, depsHash, input);
+                if (input is not null && !rebuild) proofCache.Schedule(canonical, depsHash, input);
                 Interlocked.Increment(ref Metrics.LeanRawFallbacks);
-                if (mustAggregate) NotReady(block);
+                if (mustAggregate) NotReady(block, input is null ? null : depsHash);
                 return;
             }
 
@@ -128,7 +130,7 @@ public sealed class AggregatingBlockProcessor(
                 // The raw proof is already valid, so a prover failure costs only the aggregation, not the block.
                 if (_logger.IsWarn) _logger.Warn($"EIP-8288 aggregation of block {block.ToString(Block.Format.Short)} failed, keeping raw witnesses: {exception.Message}");
                 Interlocked.Increment(ref Metrics.LeanRawFallbacks);
-                if (mustAggregate) NotReady(block);
+                if (mustAggregate) NotReady(block, null);
                 return;
             }
 
@@ -172,9 +174,10 @@ public sealed class AggregatingBlockProcessor(
         return best;
     }
 
-    private void NotReady(Block block)
+    private void NotReady(Block block, ValueHash256? scheduled)
     {
         _production.ExcludeAggregatedFor = (block.Header.ParentHash!, block.Header.Timestamp);
+        if (scheduled is { } depsHash) _production.LeftOut = new(block.Header.ParentHash!, block.Header.Timestamp, depsHash);
         throw new AggregatedProofNotReadyException();
     }
 }

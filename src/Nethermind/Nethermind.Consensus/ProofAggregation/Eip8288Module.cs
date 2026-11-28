@@ -27,7 +27,7 @@ public sealed class Eip8288Module : Module
             specProvider.GetFinalSpec().IsEip8288Enabled ? native : UnavailableLeanSphincsVerifier.Instance)
         .AddDecorator<IBlockProcessor, AggregatingBlockProcessor>()
         .AddDecorator<IBlockImprovementContextFactory, AggregatingBlockImprovementContextFactory>()
-        .AddScoped<AggregatedTxProduction>()
+        .AddSingleton<AggregatedTxProduction>()
         .AddDecorator<BlockProcessor.IBlockProductionTransactionPicker, AggregatedTxPicker>()
         .AddLast<ITxGossipPolicy, AggregatedTxGossipPolicy>();
 }

@@ -144,9 +144,11 @@ public class AggregatedTxProductionTests
         return tx;
     }
 
-    internal static Block Produce(DependencyProofCache cache, AggregatedTxProduction production, bool deadline, params Transaction[] transactions)
+    internal static Block Produce(DependencyProofCache cache, AggregatedTxProduction production, bool deadline, params Transaction[] transactions) =>
+        Produce(cache, production, deadline, Build.A.Block.WithTransactions(transactions).TestObject);
+
+    internal static Block Produce(DependencyProofCache cache, AggregatedTxProduction production, bool deadline, Block block)
     {
-        Block block = Build.A.Block.WithTransactions(transactions).TestObject;
         IBlockProcessor inner = Substitute.For<IBlockProcessor>();
         inner.ProcessOne(default!, default, default!, default!, default).ReturnsForAnyArgs(call =>
         {
