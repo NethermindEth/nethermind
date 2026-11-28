@@ -1032,6 +1032,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
 
         if (block.Slot != payload.SlotNumber
             || message.BuilderIndex != block.BuilderIndex
+            || payload.GasLimit != block.GasLimit
             || payload.BlockHash != block.BlockHash
             || SszRoots.HashTreeRoot(requests) != block.ExecutionRequestsRoot)
         {
@@ -1183,7 +1184,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             if (stored.IsGloas)
             {
                 ExecutionPayloadBid.RefReader bid = stored.Bid;
-                block = new EnvelopeBlock(true, stored.Slot, bid.BuilderIndex, bid.BlockHash.ToHash256(), bid.ExecutionRequestsRoot.ToHash256());
+                block = new EnvelopeBlock(true, stored.Slot, bid.BuilderIndex, bid.GasLimit, bid.BlockHash.ToHash256(), bid.ExecutionRequestsRoot.ToHash256());
             }
         }
         catch (Exception e) when (e is BeaconStateException or InvalidDataException)
@@ -1363,9 +1364,9 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     }
 
     /// <summary>The bid fields of a held block that an envelope is checked against; <see cref="IsGloas"/> is false for a held block with no readable bid.</summary>
-    private sealed record EnvelopeBlock(bool IsGloas, ulong Slot, ulong BuilderIndex, Hash256? BlockHash, Hash256? ExecutionRequestsRoot)
+    private sealed record EnvelopeBlock(bool IsGloas, ulong Slot, ulong BuilderIndex, ulong GasLimit, Hash256? BlockHash, Hash256? ExecutionRequestsRoot)
     {
-        public static readonly EnvelopeBlock NotGloas = new(false, 0, 0, null, null);
+        public static readonly EnvelopeBlock NotGloas = new(false, 0, 0, 0, null, null);
     }
 
     /// <param name="Settled">Whether the message is raised with <paramref name="Validity"/> given at once, rather than dropped or left to the consumer.</param>

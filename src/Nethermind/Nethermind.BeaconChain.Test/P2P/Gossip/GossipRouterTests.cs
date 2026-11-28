@@ -430,6 +430,7 @@ public partial class GossipRouterTests
         AtFinalizedStartSlot,
         SlotMismatch,
         BuilderIndexMismatch,
+        GasLimitMismatch,
         BlockHashMismatch,
         ExecutionRequestsRootMismatch,
         TooManyWithdrawals,
@@ -455,6 +456,7 @@ public partial class GossipRouterTests
     [TestCase(EnvelopeCase.AtFinalizedStartSlot, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.SlotMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.BuilderIndexMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
+    [TestCase(EnvelopeCase.GasLimitMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.BlockHashMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.ExecutionRequestsRootMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.TooManyWithdrawals, MessageValidity.Rejected, GossipDropReason.LimitExceeded, false)]
@@ -520,6 +522,9 @@ public partial class GossipRouterTests
                 break;
             case EnvelopeCase.BuilderIndexMismatch:
                 message.BuilderIndex = EnvelopeFixture.BuilderIndex + 1;
+                break;
+            case EnvelopeCase.GasLimitMismatch:
+                message.Payload!.GasLimit = 1;
                 break;
             case EnvelopeCase.BlockHashMismatch:
                 message.Payload!.BlockHash = Keccak.OfAnEmptyString;
@@ -694,6 +699,7 @@ public partial class GossipRouterTests
     private sealed class EnvelopeFixture
     {
         public const ulong BuilderIndex = 5;
+        public const ulong GasLimit = 60_000_000;
         public static readonly ulong WallSlot = FirstGloasSlot + 3 * Sepolia.SlotsPerEpoch + 1;
         public static readonly ulong FinalizedBlockSlot = FirstGloasSlot + Sepolia.SlotsPerEpoch;
         private static readonly ulong FinalizedEpoch = Sepolia.GloasForkEpoch + 2;
@@ -737,6 +743,7 @@ public partial class GossipRouterTests
             SignedBeaconBlockGloas block = CreateMinimalGloasBlock(slot, parentRoot);
             ExecutionPayloadBid bid = block.Message!.Body!.SignedExecutionPayloadBid!.Message!;
             bid.BuilderIndex = BuilderIndex;
+            bid.GasLimit = GasLimit;
             bid.BlockHash = BlockHash;
             bid.ExecutionRequestsRoot = SszRoots.HashTreeRoot(new ExecutionRequestsGloas());
             Hash256 root = SszRoots.HashTreeRoot(block.Message);
@@ -752,7 +759,7 @@ public partial class GossipRouterTests
         {
             Message = new ExecutionPayloadEnvelope
             {
-                Payload = new ExecutionPayloadGloas { SlotNumber = WallSlot, BlockHash = BlockHash, Withdrawals = [] },
+                Payload = new ExecutionPayloadGloas { SlotNumber = WallSlot, BlockHash = BlockHash, GasLimit = GasLimit, Withdrawals = [] },
                 ExecutionRequests = new ExecutionRequestsGloas(),
                 BuilderIndex = builderIndex,
                 BeaconBlockRoot = blockRoot ?? BlockRoot,
