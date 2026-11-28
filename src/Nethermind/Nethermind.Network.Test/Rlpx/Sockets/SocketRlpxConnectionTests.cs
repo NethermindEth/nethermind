@@ -71,7 +71,7 @@ public class SocketRlpxConnectionTests
 
         await test.Peer.SendAsync(frames);
         Assert.That(() => test.Socket.Received, Is.EqualTo(received + frames.Length).After(5000, 10));
-        Assert.That(() => test.Connection.QueuedReceiveBytes, Is.GreaterThan(hello.Length).After(5000, 10), "the compressed packet is queued behind the hello");
+        Assert.That(() => test.Connection.QueuedReceiveBytes, Is.GreaterThan(SocketRlpxConnection.MinQueuedItemCharge).After(5000, 10), "the compressed packet is queued behind the hello");
         queued.SetResult();
         await test.WaitForEventsAsync(2);
 
@@ -181,11 +181,7 @@ public class SocketRlpxConnectionTests
     public async Task Reports_a_merger_error_and_keeps_decoding([Values] bool privileged)
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(privileged: privileged);
-        // An authenticated frame whose header body is not a well formed RLP list.
-        byte[] header = new byte[Frame.HeaderSize];
-        header[2] = Frame.BlockSize;
-        header[3] = 0xf7;
-        byte[] malformed = test.Peer.EncryptFrame(header, new byte[Frame.BlockSize]);
+        byte[] malformed = EncryptMalformedFrame(test.Peer);
         long received = test.Socket.Received;
 
         // The next frame comes in a later read, after the error was handled.
@@ -304,6 +300,26 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    public async Task Pauses_reading_frames_for_queued_packets_and_errors_without_content([Values] bool errors)
+    {
+        TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        const long maxQueuedReceiveBytes = 4 * SocketRlpxConnection.MinQueuedItemCharge;
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(
+            maxQueuedReceiveBytes: maxQueuedReceiveBytes,
+            onReceive: _ => handling.Task.Wait());
+        // The first packet holds the processing thread, so everything after it stays queued.
+        byte[] first = test.Peer.Encode(0x10, Content(10, 1), EncodingMode.Framed);
+        byte[][] rest = [.. Enumerable.Range(0, 100).Select(_ => errors ? EncryptMalformedFrame(test.Peer) : test.Peer.Encode(0x11, [], EncodingMode.Framed))];
+
+        await test.Peer.SendAsync([.. first, .. rest.SelectMany(static frame => frame)]);
+        Assert.That(() => test.Connection.QueuedReceiveBytes, Is.EqualTo(maxQueuedReceiveBytes).After(5000, 10), "the frame loop pauses at the limit");
+        handling.SetResult();
+
+        Assert.That(() => test.Connection.QueuedReceiveBytes, Is.Zero.After(5000, 10), "every charge is released once handled");
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
     public async Task Handles_an_error_raised_by_a_packet_before_the_next_packet()
     {
         TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -318,7 +334,8 @@ public class SocketRlpxConnectionTests
 
         byte[] first = Content(10, 1);
         byte[] last = Content(10, 2);
-        int queuedBytes = Snappy.CompressToArray(first).Length + invalidSnappy.Length + Snappy.CompressToArray(last).Length;
+        // Each packet is smaller than the least charge.
+        const int queuedBytes = 3 * SocketRlpxConnection.MinQueuedItemCharge;
 
         await test.Peer.SendAsync([
             .. test.Peer.Encode(0x20, first, EncodingMode.Snappy),
@@ -696,6 +713,15 @@ public class SocketRlpxConnectionTests
 
         Assert.That(test.Events, Is.Empty);
         await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    /// <summary>Encrypts an authenticated frame whose header body is not a well formed RLP list.</summary>
+    private static byte[] EncryptMalformedFrame(ScriptedRlpxPeer peer)
+    {
+        byte[] header = new byte[Frame.HeaderSize];
+        header[2] = Frame.BlockSize;
+        header[3] = 0xf7;
+        return peer.EncryptFrame(header, new byte[Frame.BlockSize]);
     }
 
     private static byte[] Content(int length, int seed)

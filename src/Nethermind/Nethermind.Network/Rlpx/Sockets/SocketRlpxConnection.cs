@@ -73,6 +73,13 @@ internal sealed class SocketRlpxConnection(
     /// </summary>
     internal const long DefaultMaxQueuedReceiveBytes = 16 * 1024 * 1024;
 
+    /// <summary>
+    /// The least that a queued packet or error counts toward <see cref="MaxQueuedReceiveBytes"/>, so that small or empty
+    /// packets and errors, which hold memory too, can't queue without bound.
+    /// </summary>
+    /// <remarks>Roughly what an error with its stack trace holds, or a small packet with its buffer and queue entry.</remarks>
+    internal const int MinQueuedItemCharge = 1024;
+
     private const int ReceiveSegmentSize = 16 * 1024;
 
     // A read goes into the rest of the current segment while at least this much is free, so that small reads fill a
@@ -771,16 +778,25 @@ internal sealed class SocketRlpxConnection(
 
     private void Dispatch(PooledPacket packet)
     {
-        int length = packet.Content.Length;
-        Interlocked.Add(ref _queuedReceiveBytes, length);
+        int charge = GetQueuedCharge(packet);
+        Interlocked.Add(ref _queuedReceiveBytes, charge);
         if (!_processingThread.TryEnqueue(new ProcessingItem(this, packet, null)))
         {
             packet.Release();
-            ReleaseQueuedBytes(length);
+            ReleaseQueuedBytes(charge);
         }
     }
 
-    private void QueueError(Exception exception) => _processingThread.TryEnqueue(new ProcessingItem(this, null, exception));
+    private void QueueError(Exception exception)
+    {
+        Interlocked.Add(ref _queuedReceiveBytes, MinQueuedItemCharge);
+        if (!_processingThread.TryEnqueue(new ProcessingItem(this, null, exception)))
+        {
+            ReleaseQueuedBytes(MinQueuedItemCharge);
+        }
+    }
+
+    private static int GetQueuedCharge(PooledPacket packet) => Math.Max(packet.Content.Length, MinQueuedItemCharge);
 
     private void ReleaseFrame()
     {
@@ -810,19 +826,26 @@ internal sealed class SocketRlpxConnection(
     {
         if (item.Packet is { } packet)
         {
-            int length = packet.Content.Length;
+            int charge = GetQueuedCharge(packet);
             try
             {
                 ProcessPacket(packet);
             }
             finally
             {
-                ReleaseQueuedBytes(length);
+                ReleaseQueuedBytes(charge);
             }
         }
         else if (item.Error is { } error)
         {
-            HandleError(error);
+            try
+            {
+                HandleError(error);
+            }
+            finally
+            {
+                ReleaseQueuedBytes(MinQueuedItemCharge);
+            }
         }
         else
         {
