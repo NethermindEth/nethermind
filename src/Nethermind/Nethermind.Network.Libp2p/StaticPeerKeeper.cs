@@ -17,31 +17,16 @@ namespace Nethermind.Network.Libp2p;
 /// <summary>Dials every static peer the gossip router holds no connection to and opens gossipsub on the session.</summary>
 /// <remarks>The router redials a peer only while its reconnection is not suppressed, and a peer it disconnected for an invalid RPC stays
 /// suppressed; discovering a known peer again does nothing, so a lost static peer such as the sequencer is dialed here.</remarks>
-public sealed class StaticPeerKeeper : IDisposable
+/// <param name="openGossip">Opens gossipsub on a session and completes when that channel ends; gossipsub v1.1 when null.</param>
+public sealed class StaticPeerKeeper(ILocalPeer localPeer, IRoutingStateContainer router, IReadOnlyList<Multiaddress> staticPeers, ILogger logger,
+    Func<ISession, CancellationToken, Task>? openGossip = null, TimeProvider? timeProvider = null) : IDisposable
 {
-    private readonly ILocalPeer _localPeer;
-    private readonly IRoutingStateContainer _router;
-    private readonly IReadOnlyList<Multiaddress> _staticPeers;
-    private readonly ILogger _logger;
-    private readonly Func<ISession, CancellationToken, Task> _openGossip;
-    private readonly TimeProvider _timeProvider;
-
-    public StaticPeerKeeper(ILocalPeer localPeer, IRoutingStateContainer router, IReadOnlyList<Multiaddress> staticPeers, ILogger logger)
-        : this(localPeer, router, staticPeers, logger, openGossip: null)
-    {
-    }
-
-    /// <param name="openGossip">Opens gossipsub on a session and completes when that channel ends; gossipsub v1.1 when null.</param>
-    internal StaticPeerKeeper(ILocalPeer localPeer, IRoutingStateContainer router, IReadOnlyList<Multiaddress> staticPeers, ILogger logger,
-        Func<ISession, CancellationToken, Task>? openGossip, TimeProvider? timeProvider = null)
-    {
-        _localPeer = localPeer;
-        _router = router;
-        _staticPeers = staticPeers;
-        _logger = logger;
-        _openGossip = openGossip ?? (static (session, token) => session.DialAsync<GossipsubProtocolV11>(token));
-        _timeProvider = timeProvider ?? TimeProvider.System;
-    }
+    private readonly ILocalPeer _localPeer = localPeer;
+    private readonly IRoutingStateContainer _router = router;
+    private readonly IReadOnlyList<Multiaddress> _staticPeers = staticPeers;
+    private readonly ILogger _logger = logger;
+    private readonly Func<ISession, CancellationToken, Task> _openGossip = openGossip ?? (static (session, token) => session.DialAsync<GossipsubProtocolV11>(token));
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     /// <summary>Decodes the entries of <paramref name="setting"/> a dial can reach; each other entry is skipped with an error that names it.</summary>
     /// <remarks>A dial reaches an IP address or DNS name with a TCP port and a peer id, or a dnsaddr name with a peer id.</remarks>
