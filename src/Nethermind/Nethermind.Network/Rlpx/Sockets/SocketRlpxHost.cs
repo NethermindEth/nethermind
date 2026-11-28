@@ -164,6 +164,9 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
             throw;
         }
 
+        // Read before the listener is published, after which a shutdown may dispose it.
+        IPEndPoint? endpoint = listener.LocalEndPoint as IPEndPoint;
+
         // A shutdown that started meanwhile has already looked for the listener, so it is closed here instead.
         bool shuttingDown;
         lock (_lock)
@@ -183,7 +186,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
             return;
         }
 
-        if (listener.LocalEndPoint is IPEndPoint endpoint)
+        if (endpoint is not null)
         {
             _ = _listenerState.TrackRlpxAddress(endpoint.Address, _listenerClosed.Task);
         }
