@@ -81,7 +81,9 @@ namespace Nethermind.HealthChecks
         {
             float minAvailableSpaceThreshold = 2 * _healthChecksConfig.LowStorageSpaceShutdownThreshold;
             if (_healthChecksConfig.LowStorageSpaceWarningThreshold > 0 && _healthChecksConfig.LowStorageSpaceWarningThreshold > _healthChecksConfig.LowStorageSpaceShutdownThreshold)
-                minAvailableSpaceThreshold = _healthChecksConfig.LowStorageSpaceWarningThreshold / 2.0f;
+                minAvailableSpaceThreshold = Math.Max(
+                    _healthChecksConfig.LowStorageSpaceWarningThreshold / 2.0f,
+                    _healthChecksConfig.LowStorageSpaceShutdownThreshold);
 
             if (!IsEnoughDiskSpace(minAvailableSpaceThreshold))
             {
