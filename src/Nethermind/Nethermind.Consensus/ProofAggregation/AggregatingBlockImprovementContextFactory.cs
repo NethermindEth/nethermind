@@ -17,10 +17,14 @@ using Nethermind.Logging;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
-/// <summary>Rebuilds a payload under <see cref="DependencyProofAggregation.BuilderOnly"/> once the EIP-8288 proof its
-/// build scheduled is ready, so the payload can carry the aggregated proof.</summary>
+/// <summary>Rebuilds a payload under <see cref="DependencyProofAggregation.BuilderOnly"/> or
+/// <see cref="DependencyProofAggregation.Mempool"/> once the EIP-8288 proof its build scheduled is ready, so the payload can
+/// carry the aggregated proof.</summary>
 /// <remarks>A build under a deadline ships raw witnesses and leaves the proof to a later build, but the payload service
-/// rebuilds only when transactions arrive, so a payload over a quiet pool would otherwise never use its proof.</remarks>
+/// rebuilds only when transactions arrive, so a payload over a quiet pool would otherwise never use its proof.
+/// <para>Under <see cref="DependencyProofAggregation.Mempool"/> a build whose proof-wrapper transactions could not be proven
+/// in time leaves them out, and the statement it scheduled covers them rather than the block built, so any scheduled proof
+/// completing while the payload lacks the aggregated proof starts the one rebuild, adopted only if it is better.</para></remarks>
 public sealed class AggregatingBlockImprovementContextFactory(
     IBlockImprovementContextFactory inner,
     DependencyProofCache proofCache,
@@ -36,14 +40,15 @@ public sealed class AggregatingBlockImprovementContextFactory(
         IBlockImprovementContext Start() =>
             inner.StartBlockImprovementContext(currentBestBlock, parentHeader, payloadAttributes, startDateTime, currentBlockFees, cts);
 
-        if (blocksConfig.DependencyProofAggregation != DependencyProofAggregation.BuilderOnly
+        if (blocksConfig.DependencyProofAggregation is not (DependencyProofAggregation.BuilderOnly or DependencyProofAggregation.Mempool)
             || !specProvider.GetSpec(parentHeader.Number + 1, payloadAttributes.Timestamp).IsEip8288Enabled)
         {
             return Start();
         }
 
         // Built from scratch, so a rebuild of the same transactions is not dismissed as no better than the build it replaces.
-        return new RebuildingContext(Start, () => inner.StartBlockImprovementContext(null, parentHeader, payloadAttributes, startDateTime, UInt256.Zero, cts), proofCache, _logger);
+        return new RebuildingContext(Start, () => inner.StartBlockImprovementContext(null, parentHeader, payloadAttributes, startDateTime, UInt256.Zero, cts), proofCache,
+            blocksConfig.DependencyProofAggregation == DependencyProofAggregation.Mempool, _logger);
     }
 
     private sealed class RebuildingContext : IBlockImprovementContext
@@ -52,16 +57,22 @@ public sealed class AggregatingBlockImprovementContextFactory(
         private readonly IBlockImprovementContext _first;
         private readonly Func<IBlockImprovementContext> _rebuild;
         private readonly DependencyProofCache _proofCache;
+        private readonly bool _awaitsAnyStatement;
         private readonly ILogger _logger;
         private ValueHash256? _awaited;
+        private bool _firstBuilt;
+        private bool _provenEarly;
+        private bool _lacksAggregatedProof;
         private IBlockImprovementContext? _second;
         private volatile BlockProductionSnapshot? _best;
         private volatile bool _disposed;
 
-        public RebuildingContext(Func<IBlockImprovementContext> start, Func<IBlockImprovementContext> rebuild, DependencyProofCache proofCache, ILogger logger)
+        public RebuildingContext(Func<IBlockImprovementContext> start, Func<IBlockImprovementContext> rebuild, DependencyProofCache proofCache,
+            bool awaitsAnyStatement, ILogger logger)
         {
             _rebuild = rebuild;
             _proofCache = proofCache;
+            _awaitsAnyStatement = awaitsAnyStatement;
             _logger = logger;
             // Subscribed before the build starts, so a proof its build schedules cannot complete unseen.
             proofCache.ScheduledProofCompleted += OnProven;
@@ -103,6 +114,23 @@ public sealed class AggregatingBlockImprovementContextFactory(
         /// <summary>Awaits the statement of the first build's raw leanSPHINCS witnesses, rebuilding at once if it is proven already.</summary>
         private void OnFirstBuilt()
         {
+            if (_awaitsAnyStatement)
+            {
+                bool provenEarly;
+                lock (_lock)
+                {
+                    _firstBuilt = true;
+                    _lacksAggregatedProof = _first.Best.CurrentBestBlock?.DependencyProof is not [Eip8288Constants.DependencyProofVersionAggregated, ..];
+                    provenEarly = _provenEarly && _lacksAggregatedProof;
+                }
+
+                if (provenEarly)
+                {
+                    Rebuild();
+                    return;
+                }
+            }
+
             if (_first.Best.CurrentBestBlock is not { DependencyProof: [Eip8141Constants.DependencyProofVersionRaw, ..] } block) return;
 
             List<AggregatedDependency> dependencies = AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(block));
@@ -116,7 +144,12 @@ public sealed class AggregatingBlockImprovementContextFactory(
         private void OnProven(ValueHash256 depsHash)
         {
             bool awaited;
-            lock (_lock) awaited = _awaited == depsHash;
+            lock (_lock)
+            {
+                if (_awaitsAnyStatement && !_firstBuilt) _provenEarly = true;
+                awaited = _awaited == depsHash || (_awaitsAnyStatement && _lacksAggregatedProof);
+            }
+
             // Off the prover's thread, which raised the event and would book a failure here against the proof.
             if (awaited) Task.Run(Rebuild);
         }

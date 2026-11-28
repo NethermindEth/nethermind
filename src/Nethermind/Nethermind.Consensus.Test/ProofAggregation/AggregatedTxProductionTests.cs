@@ -131,7 +131,7 @@ public class AggregatedTxProductionTests
     }
 
     /// <summary>Marks <paramref name="tx"/>'s leanSPHINCS witnesses as aggregated and remembers a proof covering them.</summary>
-    private static Transaction Covered(DependencyProofCache cache, FakeLeanProofVerifier verifier, Transaction tx)
+    internal static Transaction Covered(DependencyProofCache cache, FakeLeanProofVerifier verifier, Transaction tx)
     {
         List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx));
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(deps);
@@ -144,7 +144,7 @@ public class AggregatedTxProductionTests
         return tx;
     }
 
-    private static Block Produce(DependencyProofCache cache, AggregatedTxProduction production, bool deadline, params Transaction[] transactions)
+    internal static Block Produce(DependencyProofCache cache, AggregatedTxProduction production, bool deadline, params Transaction[] transactions)
     {
         Block block = Build.A.Block.WithTransactions(transactions).TestObject;
         IBlockProcessor inner = Substitute.For<IBlockProcessor>();
