@@ -566,11 +566,7 @@ public class SocketRlpxConnectionTests
                 bulkPackets++;
             }
         });
-        int lateLength = test.Connection.Enqueue(new PayloadMessage(late, () =>
-        {
-            other.Start();
-            other.Join();
-        }) { AdaptivePacketType = 0x10 });
+        int lateLength = test.Connection.Enqueue(new PayloadMessage(late, () => { other.Start(); other.Join(); }) { AdaptivePacketType = 0x10 });
         sending.SetResult();
         for (int i = 0; i < bulkPackets; i++)
         {
