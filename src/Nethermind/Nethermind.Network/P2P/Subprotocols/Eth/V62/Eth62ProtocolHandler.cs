@@ -138,7 +138,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             {
                 case Eth62MessageCode.Status:
                     {
-                        using StatusMessage statusMsg = Deserialize<StatusMessage>(message);
+                        using StatusMessage statusMsg = DeserializeStatus<StatusMessage>(message);
                         ReportIn(statusMsg, size);
                         Handle(statusMsg);
                         return true;
