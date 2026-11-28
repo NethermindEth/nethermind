@@ -48,14 +48,14 @@ public class BlockProcessingModuleTests
     }
 
     [Test]
-    public void Runner_uses_the_registered_producer_and_each_producer_is_disposed_once([Values] bool overridden)
+    public void Runner_uses_the_registered_producer_and_each_producer_is_disposed_once([Values] bool overridden, [Values] bool factoryHasProducer)
     {
         IBlockProducer factoryProducer = Substitute.For<IBlockProducer, IDisposable>();
         IBlockProducer overrideProducer = Substitute.For<IBlockProducer, IDisposable>();
-        IBlockProducer expected = overridden ? overrideProducer : factoryProducer;
+        IBlockProducer expected = overridden ? overrideProducer : factoryHasProducer ? factoryProducer : null;
         IBlockProducerFactory producerFactory = Substitute.For<IBlockProducerFactory>();
         IBlockProducerRunnerFactory runnerFactory = Substitute.For<IBlockProducerRunnerFactory>();
-        producerFactory.InitBlockProducer().Returns(factoryProducer);
+        producerFactory.InitBlockProducer().Returns(factoryHasProducer ? factoryProducer : null);
 
         ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new BlockProcessingModule(new InitConfig(), new BlocksConfig()))
@@ -66,13 +66,19 @@ public class BlockProcessingModuleTests
 
         using (IContainer container = builder.Build())
         {
-            container.Resolve<IBlockProducerRunner>();
-            runnerFactory.Received(1).InitBlockProducerRunner(expected);
+            IBlockProducerRunner runner = container.Resolve<IBlockProducerRunner>();
+            using (Assert.EnterMultipleScope())
+            {
+                if (expected is null) Assert.That(runner, Is.TypeOf<NoBlockProducerRunner>());
+                else runnerFactory.Received(1).InitBlockProducerRunner(expected);
+                // An override replaces the factory-backed producer, so the factory is not asked for one.
+                producerFactory.Received(overridden ? 0 : 1).InitBlockProducer();
+            }
         }
 
         using (Assert.EnterMultipleScope())
         {
-            ((IDisposable)factoryProducer).Received(1).Dispose();
+            ((IDisposable)factoryProducer).Received(!overridden && factoryHasProducer ? 1 : 0).Dispose();
             ((IDisposable)overrideProducer).Received(overridden ? 1 : 0).Dispose();
         }
     }

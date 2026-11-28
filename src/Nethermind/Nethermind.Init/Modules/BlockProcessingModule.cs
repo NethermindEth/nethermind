@@ -4,6 +4,7 @@
 using System;
 using System.Threading.Tasks;
 using Autofac;
+using Autofac.Core;
 using Nethermind.Api;
 using Nethermind.Api.Monitoring;
 using Nethermind.Blockchain;
@@ -177,6 +178,7 @@ public class BlockProcessingModule(IInitConfig initConfig, IBlocksConfig blocksC
         builder.Register(static ctx => ctx.Resolve<InitializedBlockProducer>().Producer
                 ?? throw new NotSupportedException($"Mining in {ctx.Resolve<ChainSpec>().SealEngineType} mode is not supported"))
             .As<IBlockProducer>()
+            .WithMetadata(FactoryProducerMetadata, true)
             .SingleInstance()
             .ExternallyOwned();
 
@@ -206,11 +208,18 @@ public class BlockProcessingModule(IInitConfig initConfig, IBlocksConfig blocksC
         }
     }
 
+    private const string FactoryProducerMetadata = "FactoryProducer";
+
     private static IBlockProducerRunner CreateBlockProducerRunner(IComponentContext ctx) =>
-        ctx.Resolve<IBlockProductionPolicy>().ShouldStartBlockProduction()
-        && ctx.Resolve<InitializedBlockProducer>().Producer is not null
+        ctx.Resolve<IBlockProductionPolicy>().ShouldStartBlockProduction() && HasBlockProducer(ctx)
             ? ResolveBlockProductionFactory<IBlockProducerRunnerFactory>(ctx).InitBlockProducerRunner(ctx.Resolve<IBlockProducer>())
             : new NoBlockProducerRunner();
+
+    // Only the factory-backed default can lack a producer; a plugin override always provides one.
+    private static bool HasBlockProducer(IComponentContext ctx) =>
+        !ctx.ComponentRegistry.TryGetRegistration(new TypedService(typeof(IBlockProducer)), out IComponentRegistration? registration)
+        || !registration.Metadata.ContainsKey(FactoryProducerMetadata)
+        || ctx.Resolve<InitializedBlockProducer>().Producer is not null;
 
     // Autofac rejects null from a delegate registration, and a factory may return no producer (e.g. Ethash).
     private sealed record InitializedBlockProducer(IBlockProducer? Producer) : IDisposable, IAsyncDisposable
