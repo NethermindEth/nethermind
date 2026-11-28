@@ -276,6 +276,34 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    public async Task Decodes_the_frames_left_by_a_pause_that_ends_before_the_frame_loop_waits()
+    {
+        TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        SocketRlpxConnection? connection = null;
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(
+            maxQueuedReceiveBytes: 1024,
+            afterDecoding: () =>
+            {
+                // The processing thread catches up after the frame loop stopped for it, before the frame loop waits.
+                if (connection is { QueuedReceiveBytes: >= 1024 } paused && !handling.Task.IsCompleted)
+                {
+                    handling.SetResult();
+                    SpinWait.SpinUntil(() => paused.QueuedReceiveBytes == 0, Timeout);
+                }
+            },
+            onReceive: _ => handling.Task.Wait());
+        connection = test.Connection;
+        byte[][] contents = [.. Enumerable.Range(1, 3).Select(static seed => Content(1024, seed))];
+
+        // The frames arrive in one read, so nothing received later wakes the frame loop.
+        await test.Peer.SendAsync([.. contents.SelectMany(content => test.Peer.Encode(0x10, content, EncodingMode.Framed))]);
+        await test.WaitForEventsAsync(contents.Length);
+
+        Assert.That(test.Packets, Is.EqualTo(contents.Select(static content => ((byte)0x10, content)).ToArray()));
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
     public async Task Handles_an_error_raised_by_a_packet_before_the_next_packet()
     {
         TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -737,6 +765,7 @@ public class SocketRlpxConnectionTests
             TimeSpan? readTimeout,
             long? maxQueuedReceiveBytes,
             Func<ValueTask>? beforeDecoding,
+            Action? afterDecoding,
             Action<ZeroPacket>? onReceive)
         {
             _role = role;
@@ -761,7 +790,8 @@ public class SocketRlpxConnectionTests
             {
                 ReadTimeout = readTimeout ?? SocketRlpxConnection.DefaultReadTimeout,
                 MaxQueuedReceiveBytes = maxQueuedReceiveBytes ?? SocketRlpxConnection.DefaultMaxQueuedReceiveBytes,
-                BeforeDecoding = beforeDecoding
+                BeforeDecoding = beforeDecoding,
+                AfterDecoding = afterDecoding
             };
 
             Session = Substitute.For<ISession>();
@@ -811,7 +841,7 @@ public class SocketRlpxConnectionTests
             TimeSpan? readTimeout = null,
             Func<ValueTask>? beforeDecoding = null,
             Action<ZeroPacket>? onReceive = null)
-            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, onReceive);
+            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, afterDecoding: null, onReceive);
 
         /// <summary>Starts the connection and completes the handshake as the peer.</summary>
         public static async Task<ConnectionUnderTest> StartAsync(
@@ -821,9 +851,10 @@ public class SocketRlpxConnectionTests
             TimeSpan? readTimeout = null,
             long? maxQueuedReceiveBytes = null,
             Func<ValueTask>? beforeDecoding = null,
+            Action? afterDecoding = null,
             Action<ZeroPacket>? onReceive = null)
         {
-            ConnectionUnderTest test = new(HandshakeRole.Recipient, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, onReceive);
+            ConnectionUnderTest test = new(HandshakeRole.Recipient, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding, onReceive);
             test.Start();
             await test.Peer.SendAsync(FakeHandshakeService.Message);
             await test.Peer.ReceiveHandshakeAsync(test.Cancellation);

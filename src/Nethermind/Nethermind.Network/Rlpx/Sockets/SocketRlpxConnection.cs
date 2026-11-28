@@ -156,6 +156,9 @@ internal sealed class SocketRlpxConnection(
     /// <summary>Runs before each batch of received bytes is decoded; a test holds it to hold the frame loop.</summary>
     internal Func<ValueTask>? BeforeDecoding { get; init; }
 
+    /// <summary>Runs after each batch of received bytes is decoded; a test frees queue capacity there to race the frame loop.</summary>
+    internal Action? AfterDecoding { get; init; }
+
     /// <summary>Gets or sets the bytes of received packets not yet handled at which the frame loop pauses.</summary>
     /// <remarks>
     /// While paused, the pipe fills and the receive loop stops reading, so TCP slows the peer down: a slow processing
@@ -501,10 +504,13 @@ internal sealed class SocketRlpxConnection(
             }
 
             ReadOnlySequence<byte> buffer = result.Buffer;
-            SequencePosition consumed = _discarding ? buffer.End : DecodeFrames(buffer);
-            if (IsReceiveQueueFull)
+            bool queueFull = false;
+            SequencePosition consumed = _discarding ? buffer.End : DecodeFrames(buffer, out queueFull);
+            AfterDecoding?.Invoke();
+            if (queueFull)
             {
-                // The bytes left are read again once the processing thread catches up, so they aren't marked examined.
+                // The bytes left are read again once the processing thread catches up, which it may have done already,
+                // so they aren't marked examined.
                 reader.AdvanceTo(consumed);
                 await WaitForQueueCapacityAsync();
                 continue;
@@ -552,14 +558,23 @@ internal sealed class SocketRlpxConnection(
     }
 
     /// <summary>Decodes every whole block available, as <see cref="ZeroFrameDecoder"/> does.</summary>
-    /// <returns>Where the bytes not yet consumed start: before the next frame if the processing thread fell behind.</returns>
-    private SequencePosition DecodeFrames(ReadOnlySequence<byte> buffer)
+    /// <param name="buffer">The bytes received and not yet consumed.</param>
+    /// <param name="queueFull">Whether decoding stopped with whole blocks left because the processing thread fell behind.</param>
+    /// <returns>Where the bytes not yet consumed start.</returns>
+    private SequencePosition DecodeFrames(ReadOnlySequence<byte> buffer, out bool queueFull)
     {
+        queueFull = false;
         SequenceReader<byte> input = new(buffer);
         Span<byte> block = stackalloc byte[Frame.HeaderSize + Frame.MacSize];
         Span<byte> plaintext = stackalloc byte[Frame.HeaderSize];
-        while (input.Remaining >= Frame.BlockSize && !IsReceiveQueueFull)
+        while (input.Remaining >= Frame.BlockSize)
         {
+            if (IsReceiveQueueFull)
+            {
+                queueFull = true;
+                return input.Position;
+            }
+
             switch (_frameState)
             {
                 case FrameState.Header:
