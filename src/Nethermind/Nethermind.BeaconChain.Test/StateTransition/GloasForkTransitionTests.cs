@@ -330,66 +330,18 @@ public class GloasForkTransitionTests
             "the validator deposits always stay; the builder deposit stays only while a validator is pending");
     }
 
-    // onboard_builders_from_pending_deposits (specs/gloas/fork.md, v1.7.0-beta.5): a validly signed builder deposit
-    // registers a builder even under the pubkey of an existing or a pending validator, whose deposits stay queued.
-    [Test]
-    public void UpgradeToGloas_registers_a_validly_signed_builder_deposit_under_a_validator_pubkey([Values] bool existingValidator)
-    {
-        BeaconStateFulu pre = CreateState(validatorCount: ValidatorCount);
-        Bls.SecretKey sk = DeriveKey(108);
-        Hash256 builderCredentials = BuilderWithdrawalCredentials(0xB0);
-        Hash256 validatorCredentials = EthWithdrawalCredentials(0x13);
-        (BlsPublicKey pubkey, BlsSignature builderSignature) = SignDeposit(sk, builderCredentials, 32 * Gwei);
-        (_, BlsSignature validatorSignature) = SignDeposit(sk, validatorCredentials, 32 * Gwei);
-        PendingDeposit builderDeposit = new() { Pubkey = pubkey, WithdrawalCredentials = builderCredentials, Amount = 32 * Gwei, Signature = builderSignature, Slot = pre.Slot };
-        PendingDeposit validatorDeposit = new() { Pubkey = pubkey, WithdrawalCredentials = validatorCredentials, Amount = 32 * Gwei, Signature = validatorSignature, Slot = pre.Slot };
-        if (existingValidator)
-            pre.Validators![0].Pubkey = pubkey;
-        pre.PendingDeposits = existingValidator ? [builderDeposit] : [validatorDeposit, builderDeposit];
-
-        BeaconStateGloas post = GloasForkTransition.UpgradeToGloas(pre, SyntheticSpec());
-
-        using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(post.Builders!.Select(static b => (b.Pubkey, b.Balance)), Is.EqualTo(new[] { (pubkey, 32 * Gwei) }).AsCollection);
-        Assert.That(post.PendingDeposits!.Select(static d => d.Signature), Is.EqualTo(existingValidator ? [] : new[] { validatorSignature }).AsCollection);
-        Assert.That(post.Validators![0].Pubkey == pubkey, Is.EqualTo(existingValidator), "the validator registry is left intact");
-    }
-
-    // onboard_builders_from_pending_deposits (specs/gloas/fork.md, v1.7.0-beta.5) checks the credentials before the
-    // builder registry, so a later 0x01 deposit for an onboarded builder's pubkey stays queued and does not top it up.
-    [Test]
-    public void UpgradeToGloas_keeps_a_later_validator_deposit_for_a_builder_pubkey_queued()
-    {
-        BeaconStateFulu pre = CreateState(validatorCount: ValidatorCount);
-        Bls.SecretKey sk = DeriveKey(105);
-        Hash256 builderCredentials = BuilderWithdrawalCredentials(0xAE);
-        Hash256 validatorCredentials = EthWithdrawalCredentials(0x12);
-        (BlsPublicKey pubkey, BlsSignature builderSignature) = SignDeposit(sk, builderCredentials, 32 * Gwei);
-        (_, BlsSignature validatorSignature) = SignDeposit(sk, validatorCredentials, 3 * Gwei);
-        pre.PendingDeposits =
-        [
-            new PendingDeposit { Pubkey = pubkey, WithdrawalCredentials = builderCredentials, Amount = 32 * Gwei, Signature = builderSignature, Slot = pre.Slot },
-            new PendingDeposit { Pubkey = pubkey, WithdrawalCredentials = validatorCredentials, Amount = 3 * Gwei, Signature = validatorSignature, Slot = pre.Slot },
-        ];
-
-        BeaconStateGloas post = GloasForkTransition.UpgradeToGloas(pre, SyntheticSpec());
-
-        using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(post.PendingDeposits!.Select(static d => (d.Amount, d.Signature)), Is.EqualTo(new[] { (3 * Gwei, validatorSignature) }).AsCollection);
-        Assert.That(post.Builders!.Select(static b => b.Balance), Is.EqualTo(new[] { 32 * Gwei }).AsCollection);
-    }
-
-    // Sepolia activated Gloas under consensus-specs v1.7.0-beta.3, whose onboarding keeps every deposit for an existing
-    // or pending validator queued; v1.7.0-beta.5 (ethereum/consensus-specs#5736), which Hoodi activates under, registers
-    // the builder from a validly signed builder deposit even under a validator's pubkey.
+    // onboard_builders_from_pending_deposits (specs/gloas/fork.md): v1.7.0-beta.5 (ethereum/consensus-specs#5736), which
+    // Hoodi activates under, registers a builder from a validly signed builder deposit even under the pubkey of an existing
+    // or a pending validator, whose deposits stay queued; v1.7.0-beta.3, which Sepolia activated Gloas under, keeps every
+    // deposit for an existing or pending validator queued.
     [Test]
     public void UpgradeToGloas_registers_a_builder_under_a_validator_pubkey_only_from_beta5([Values] bool sepolia, [Values] bool existingValidator)
     {
         BeaconChainSpec spec = sepolia ? BeaconChainSpec.Sepolia : BeaconChainSpec.Hoodi;
         BeaconStateFulu pre = CreateState(validatorCount: ValidatorCount);
-        Bls.SecretKey sk = DeriveKey(109);
-        Hash256 builderCredentials = BuilderWithdrawalCredentials(0xB1);
-        Hash256 validatorCredentials = EthWithdrawalCredentials(0x14);
+        Bls.SecretKey sk = DeriveKey(108);
+        Hash256 builderCredentials = BuilderWithdrawalCredentials(0xB0);
+        Hash256 validatorCredentials = EthWithdrawalCredentials(0x13);
         (BlsPublicKey pubkey, BlsSignature builderSignature) = SignDeposit(sk, builderCredentials, 32 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
         (_, BlsSignature validatorSignature) = SignDeposit(sk, validatorCredentials, 32 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
         PendingDeposit builderDeposit = new() { Pubkey = pubkey, WithdrawalCredentials = builderCredentials, Amount = 32 * Gwei, Signature = builderSignature, Slot = pre.Slot };
@@ -404,18 +356,20 @@ public class GloasForkTransitionTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(post.Builders!.Select(static b => (b.Pubkey, b.Balance)), Is.EqualTo(sepolia ? [] : new[] { (pubkey, 32 * Gwei) }).AsCollection);
         Assert.That(post.PendingDeposits!.Select(static d => d.Signature), Is.EqualTo(sepolia ? [.. validatorSignatures, builderSignature] : validatorSignatures).AsCollection);
+        Assert.That(post.Validators![0].Pubkey == pubkey, Is.EqualTo(existingValidator), "the validator registry is left intact");
     }
 
-    // v1.7.0-beta.3, which Sepolia activated Gloas under, looks up the builder registry before the credentials, so a later
-    // 0x01 deposit for a builder onboarded from the queue tops it up; under v1.7.0-beta.5 (Hoodi) it stays queued.
+    // onboard_builders_from_pending_deposits (specs/gloas/fork.md): v1.7.0-beta.5 (Hoodi) checks the credentials before the
+    // builder registry, so a later 0x01 deposit for an onboarded builder's pubkey stays queued and does not top it up;
+    // v1.7.0-beta.3, which Sepolia activated Gloas under, looks up the builder registry first and tops the builder up.
     [Test]
     public void UpgradeToGloas_tops_up_a_builder_from_a_later_validator_deposit_only_before_beta5([Values] bool sepolia)
     {
         BeaconChainSpec spec = sepolia ? BeaconChainSpec.Sepolia : BeaconChainSpec.Hoodi;
         BeaconStateFulu pre = CreateState(validatorCount: ValidatorCount);
-        Bls.SecretKey sk = DeriveKey(110);
-        Hash256 builderCredentials = BuilderWithdrawalCredentials(0xB2);
-        Hash256 validatorCredentials = EthWithdrawalCredentials(0x15);
+        Bls.SecretKey sk = DeriveKey(105);
+        Hash256 builderCredentials = BuilderWithdrawalCredentials(0xAE);
+        Hash256 validatorCredentials = EthWithdrawalCredentials(0x12);
         (BlsPublicKey pubkey, BlsSignature builderSignature) = SignDeposit(sk, builderCredentials, 32 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
         (_, BlsSignature validatorSignature) = SignDeposit(sk, validatorCredentials, 3 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
         pre.PendingDeposits =
@@ -428,7 +382,7 @@ public class GloasForkTransitionTests
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(post.Builders!.Select(static b => b.Balance), Is.EqualTo(new[] { sepolia ? 35 * Gwei : 32 * Gwei }).AsCollection);
-        Assert.That(post.PendingDeposits!.Select(static d => d.Signature), Is.EqualTo(sepolia ? [] : new[] { validatorSignature }).AsCollection);
+        Assert.That(post.PendingDeposits!.Select(static d => (d.Amount, d.Signature)), Is.EqualTo(sepolia ? [] : new[] { (3 * Gwei, validatorSignature) }).AsCollection);
     }
 
     // Independent compute_ptc oracle (specs/gloas/beacon-chain.md):8192validators yield two committees/slot; distinct mixes and32â€“2048ETH balances exercise seed and weighting.
