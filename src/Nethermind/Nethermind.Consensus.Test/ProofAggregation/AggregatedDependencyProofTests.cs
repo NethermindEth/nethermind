@@ -353,6 +353,40 @@ public class AggregatedDependencyProofTests
         }
     }
 
+    /// <summary>A later context of the same payload whose build already carries the aggregated proof does not rebuild for the
+    /// left-out statement an earlier build recorded.</summary>
+    [Test]
+    [CancelAfter(30000)]
+    public async Task Production_Mempool_LeftOutStatementAlreadyUsed_DoesNotRebuildAnAggregatedPayload()
+    {
+        FakeLeanProofVerifier verifier = new();
+        DependencyProofCache cache = new(verifier, LimboLogs.Instance);
+        Transaction aggregated = AggregatedTxProductionTests.Covered(cache, verifier, FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB)));
+        Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, (TestItem.KeccakC, TestItem.KeccakD));
+        List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(
+            [.. ProofWrapperCodec.AggregatedDependencies(aggregated), .. ProofWrapperCodec.AggregatedDependencies(raw)]);
+        ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(deps);
+        cache.Remember(deps, depsHash, verifier.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput()));
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        AggregatedTxProduction production = new() { LeftOut = new(parent.Hash!, 100, depsHash) };
+        MempoolProducer producer = new(cache, production, aggregated, raw);
+        TimeSpan slot = TimeSpan.FromSeconds(12);
+        CapturingImprovementContextFactory factory = new(new AggregatingBlockImprovementContextFactory(
+            new BlockImprovementContextFactory(producer, slot), cache,
+            new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool }, new TestSpecProvider(Spec), LimboLogs.Instance, production));
+        using PayloadPreparationService service = new(producer, Substitute.For<ITxPool>(), factory, Substitute.For<ITimerFactory>(), LimboLogs.Instance, slot);
+
+        service.StartPreparingPayload(parent, new PayloadAttributes { Timestamp = 100 });
+        Assert.That(() => factory.Last?.ImprovementTask.IsCompleted == true, Is.True.After(5000, 10));
+        await Task.Delay(500);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(factory.Last!.Best.CurrentBestBlock!.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated), "precondition");
+            Assert.That(producer.Builds, Is.EqualTo(1));
+        }
+    }
+
     [Test]
     public void Production_BuilderOnly_KeepsRawWitnessesWhenTheProverFails()
     {
