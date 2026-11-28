@@ -3293,6 +3293,7 @@ namespace Nethermind.TxPool
         private sealed class ParentNonces(Hash256 parentHash, IReadOnlyStateProvider state, int capacity) : IAccountStateProvider
         {
             private readonly ConcurrentDictionary<AddressAsKey, ulong> _nonces = new();
+            private int _reserved;
 
             public Hash256 ParentHash { get; } = parentHash;
 
@@ -3305,7 +3306,14 @@ namespace Nethermind.TxPool
                 if (_nonces.TryGetValue(address, out ulong nonce)) return nonce;
 
                 nonce = State.GetNonce(address);
-                if (_nonces.Count < capacity) _nonces.TryAdd(address, nonce);
+                if (Volatile.Read(ref _reserved) < capacity)
+                {
+                    if (Interlocked.Increment(ref _reserved) > capacity || !_nonces.TryAdd(address, nonce))
+                    {
+                        Interlocked.Decrement(ref _reserved);
+                    }
+                }
+
                 return nonce;
             }
         }
