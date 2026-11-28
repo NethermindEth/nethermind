@@ -220,6 +220,9 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         }
     }
 
+    /// <summary>Raised with a scheduled statement's dependency hash once it has been proven and remembered.</summary>
+    public event Action<ValueHash256>? ScheduledProofCompleted;
+
     /// <summary>Whether a scheduled statement is still being proven.</summary>
     public bool IsScheduled => Volatile.Read(ref _scheduled) is { IsCompleted: false };
 
@@ -251,6 +254,7 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
             {
                 byte[] proof = DependencyProofAggregator.Prove(statement.Input, this, statement.DepsHash);
                 Remember(statement.Deps, statement.DepsHash, proof);
+                ScheduledProofCompleted?.Invoke(statement.DepsHash);
             }
         }
         catch (LeanProverBusyException)

@@ -8,13 +8,14 @@ using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Crypto;
 
 namespace Nethermind.Consensus.Test.ProofAggregation;
 
 /// <summary>A Lean backend whose proof of a statement is its dependency digest, padded to <see cref="ProofLength"/>, so a
 /// proof verifies only against the statement it was produced for.</summary>
 /// <remarks>Like the native backend, it rejects aggregate proofs under any key but its pinned guest's.</remarks>
-internal sealed class FakeLeanProofVerifier : ILeanProofVerifier
+internal sealed class FakeLeanProofVerifier : ILeanProofVerifier, ILeanSphincsVerifier
 {
     private int _proofCalls;
 
@@ -25,11 +26,14 @@ internal sealed class FakeLeanProofVerifier : ILeanProofVerifier
     public int ProofCalls => Volatile.Read(ref _proofCalls);
     /// <summary>Every input proven, in call order.</summary>
     public List<AggregationInput> ProvingInputs { get; } = [];
-    public ManualResetEventSlim? ProvingGate { get; set; }
+    /// <summary>Holds the proving of each statement keyed here until its gate is set.</summary>
+    public Dictionary<ValueHash256, ManualResetEventSlim> ProvingGates { get; } = [];
 
     public void EnsureAvailable() { }
 
     public bool VerifyLeanSphincs(in ValueHash256 message, in ValueHash256 publicKey, ReadOnlySpan<byte> witness) => !Reject;
+
+    public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) => !Reject;
 
     public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof) =>
         Fault ? throw new InvalidOperationException("native fault") : !Reject && aggregatedVk.SequenceEqual(Eip8288Constants.AggregatedVk) && proof.SequenceEqual(ProofOf(depsHash));
@@ -37,7 +41,7 @@ internal sealed class FakeLeanProofVerifier : ILeanProofVerifier
     public byte[] ProveDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, AggregationInput input)
     {
         if (Fault) throw new InvalidOperationException("native fault");
-        ProvingGate?.Wait();
+        if (ProvingGates.TryGetValue(depsHash, out ManualResetEventSlim? gate)) gate.Wait();
         Interlocked.Increment(ref _proofCalls);
         lock (ProvingInputs) ProvingInputs.Add(input);
         return ProofOf(depsHash);

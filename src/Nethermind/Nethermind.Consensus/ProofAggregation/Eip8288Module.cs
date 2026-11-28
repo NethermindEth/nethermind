@@ -3,6 +3,7 @@
 
 using Autofac;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
@@ -25,6 +26,7 @@ public sealed class Eip8288Module : Module
         .AddSingleton<ILeanSphincsVerifier, ISpecProvider, NativeLeanProofVerifier>(static (specProvider, native) =>
             specProvider.GetFinalSpec().IsEip8288Enabled ? native : UnavailableLeanSphincsVerifier.Instance)
         .AddDecorator<IBlockProcessor, AggregatingBlockProcessor>()
+        .AddDecorator<IBlockImprovementContextFactory, AggregatingBlockImprovementContextFactory>()
         .AddScoped<AggregatedTxProduction>()
         .AddDecorator<BlockProcessor.IBlockProductionTransactionPicker, AggregatedTxPicker>()
         .AddLast<ITxGossipPolicy, AggregatedTxGossipPolicy>();
