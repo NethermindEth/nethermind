@@ -5138,33 +5138,40 @@ namespace Nethermind.TxPool.Test
         {
             Block parent = _blockTree.Head!;
             Block nextParent = Build.A.Block.WithParent(parent).WithGasLimit(FixtureHeadGasLimit).TestObject;
-            ConcurrentDictionary<BlockHeader, int> nonceReads = [];
+            ConcurrentDictionary<(BlockHeader, Address), int> nonceReads = [];
             IStateReader state = Substitute.For<IStateReader>();
             state.TryGetAccount(Arg.Any<BlockHeader>(), Arg.Any<Address>(), out Arg.Any<AccountStruct>()).Returns(call =>
             {
-                if (call.Arg<Address>() == TestItem.AddressA) nonceReads.AddOrUpdate(call.Arg<BlockHeader>(), 1, static (_, reads) => reads + 1);
+                nonceReads.AddOrUpdate((call.Arg<BlockHeader>(), call.Arg<Address>()), 1, static (_, reads) => reads + 1);
                 call[2] = new AccountStruct(0, UInt256.MaxValue);
                 return true;
             });
-            _txPool = CreatePool(chainHeadInfoProvider: new ChainHeadInfoProvider(
+            // A pool of one transaction caps the parent's nonce cache at one sender.
+            _txPool = CreatePool(new TxPoolConfig { Size = 1 }, chainHeadInfoProvider: new ChainHeadInfoProvider(
                 new ChainHeadSpecProvider(_specProvider, _blockTree), _blockTree, state, blockProcessingTracker: _blockProcessing));
-            Transaction tx = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Transaction txA = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            Assert.That(_txPool.SubmitTx(txA, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             nonceReads.Clear();
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(ReadsForProductionOn(parent), Is.EqualTo(1));
-                Assert.That(ReadsForProductionOn(parent), Is.EqualTo(1), "same parent reuses its nonces");
+                Assert.That(ReadsForProductionOn(parent, TestItem.AddressA), Is.EqualTo(1));
+                Assert.That(ReadsForProductionOn(parent, TestItem.AddressA), Is.EqualTo(1), "same parent reuses its nonces");
                 SetCanonicalHead(nextParent);
-                Assert.That(ReadsForProductionOn(nextParent), Is.EqualTo(1), "a new parent reads its own state");
+                Assert.That(ReadsForProductionOn(nextParent, TestItem.AddressA), Is.EqualTo(1), "a new parent reads its own state");
+
+                Assert.That(_txPool.RemoveTransaction(txA.Hash), Is.True);
+                Transaction txB = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB).TestObject;
+                Assert.That(_txPool.SubmitTx(txB, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                int readsOfB = ReadsForProductionOn(nextParent, TestItem.AddressB);
+                Assert.That(ReadsForProductionOn(nextParent, TestItem.AddressB), Is.EqualTo(readsOfB + 1), "a full cache keeps no new sender");
             }
 
-            int ReadsForProductionOn(Block block)
+            int ReadsForProductionOn(Block block, Address sender)
             {
                 BlockHeader target = Build.A.BlockHeader.WithParent(block.Header).TestObject;
-                Assert.That(_txPool.GetPendingForProduction(target, true, UInt256.Zero).Transactions.ContainsKey(TestItem.AddressA), Is.True);
-                return nonceReads.GetValueOrDefault(block.Header);
+                Assert.That(_txPool.GetPendingForProduction(target, true, UInt256.Zero).Transactions.ContainsKey(sender), Is.True);
+                return nonceReads.GetValueOrDefault((block.Header, sender));
             }
         }
 

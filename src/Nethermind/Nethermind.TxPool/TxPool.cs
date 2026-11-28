@@ -3136,7 +3136,7 @@ namespace Nethermind.TxPool
             ParentNonces? cached = Volatile.Read(ref _productionParentNonces);
             if (cached is not null && cached.ParentHash == parentHash) return cached;
 
-            ParentNonces nonces = new(parentHash, parentState);
+            ParentNonces nonces = new(parentHash, parentState, _txPoolConfig.Size);
             Volatile.Write(ref _productionParentNonces, nonces);
             return nonces;
         }
@@ -3288,7 +3288,9 @@ namespace Nethermind.TxPool
 
         /// <summary>Nonces read from the state of one block, which never changes, so they stay valid for as long as
         /// they are kept.</summary>
-        private sealed class ParentNonces(Hash256 parentHash, IReadOnlyStateProvider state) : IAccountStateProvider
+        /// <remarks>Keeps at most <paramref name="capacity"/> nonces, so senders that churn through the pool while
+        /// blocks are built on one parent cannot grow it past the pool size; later senders are read uncached.</remarks>
+        private sealed class ParentNonces(Hash256 parentHash, IReadOnlyStateProvider state, int capacity) : IAccountStateProvider
         {
             private readonly ConcurrentDictionary<AddressAsKey, ulong> _nonces = new();
 
@@ -3298,8 +3300,14 @@ namespace Nethermind.TxPool
 
             public bool TryGetAccount(Address address, out AccountStruct account) => State.TryGetAccount(address, out account);
 
-            public ulong GetNonce(Address address) =>
-                _nonces.GetOrAdd(address, static (key, state) => state.GetNonce(key.Value), State);
+            public ulong GetNonce(Address address)
+            {
+                if (_nonces.TryGetValue(address, out ulong nonce)) return nonce;
+
+                nonce = State.GetNonce(address);
+                if (_nonces.Count < capacity) _nonces.TryAdd(address, nonce);
+                return nonce;
+            }
         }
 
         internal sealed class AccountCache : IAccountStateProvider
