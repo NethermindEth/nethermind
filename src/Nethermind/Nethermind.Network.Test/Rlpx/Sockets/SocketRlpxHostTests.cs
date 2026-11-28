@@ -315,18 +315,24 @@ public class SocketRlpxHostTests
         int sessions = 0;
         host.SessionCreated += (_, _) => Interlocked.Increment(ref sessions);
         await host.Init();
-
-        // A private address that answers nothing, so the dial stays pending until it is canceled.
-        Task<bool> dial = host.ConnectAsync(new Node(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Parse("10.255.255.1"), 30303)));
-        await Task.Delay(100);
-        Assume.That(dial.IsCompleted, Is.False, "the network refused the address at once, so there is no pending dial to test");
-        await host.Shutdown();
-
-        using (Assert.EnterMultipleScope())
+        try
         {
-            Assert.That(dial.IsCompleted, Is.True, "shutdown waits for the dial");
-            Assert.That(await dial, Is.False);
-            Assert.That(sessions, Is.Zero);
+            // A private address that answers nothing, so the dial stays pending until it is canceled.
+            Task<bool> dial = host.ConnectAsync(new Node(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Parse("10.255.255.1"), 30303)));
+            await Task.Delay(100);
+            Assume.That(dial.IsCompleted, Is.False, "the network refused the address at once, so there is no pending dial to test");
+            await host.Shutdown();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(dial.IsCompleted, Is.True, "shutdown waits for the dial");
+                Assert.That(await dial, Is.False);
+                Assert.That(sessions, Is.Zero);
+            }
+        }
+        finally
+        {
+            await host.Shutdown();
         }
     }
 
