@@ -551,6 +551,8 @@ internal sealed class SocketRlpxConnection(
         }
         finally
         {
+            // The peer wasn't read while paused, so its idle time starts when the pause ends.
+            Volatile.Write(ref _lastReceive, Environment.TickCount64);
             _awaitingQueueCapacity = false;
         }
     }

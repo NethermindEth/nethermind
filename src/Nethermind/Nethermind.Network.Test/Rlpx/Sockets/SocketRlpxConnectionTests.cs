@@ -244,7 +244,7 @@ public class SocketRlpxConnectionTests
     public async Task Pauses_reading_frames_while_the_processing_thread_holds_too_many_received_bytes()
     {
         TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TimeSpan readTimeout = TimeSpan.FromMilliseconds(200);
+        TimeSpan readTimeout = TimeSpan.FromSeconds(1);
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(
             readTimeout: readTimeout,
             maxQueuedReceiveBytes: 4 * 1024,
@@ -255,16 +255,19 @@ public class SocketRlpxConnectionTests
 
         await test.Peer.SendAsync(frames);
         Assert.That(() => test.Socket.Received, Is.EqualTo(received + frames.Length).After(5000, 10), "the packets are in the pipe");
-        await Task.Delay(readTimeout * 3);
+        // The pause outlasts the read timeout and ends halfway between two checks of the idle timer.
+        await Task.Delay(readTimeout * 1.5);
         int heldPackets = test.Pool.OutstandingExceptSendBatch.Length;
         bool closedWhilePaused = test.Connection.Closed.IsCompleted;
         handling.SetResult();
         await test.WaitForEventsAsync(contents.Length);
+        await Task.Delay(readTimeout * 0.7);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(heldPackets, Is.EqualTo(4), "the packets up to 4 KiB, one of them being handled");
             Assert.That(closedWhilePaused, Is.False, "a pause isn't a read timeout");
+            Assert.That(test.Connection.Closed.IsCompleted, Is.False, "the read timeout restarts when the pause ends");
             Assert.That(test.Packets, Is.EqualTo(contents.Select(static content => ((byte)0x10, content)).ToArray()));
         }
 
