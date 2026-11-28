@@ -39,8 +39,8 @@ public class InclusionListTxSource(
     /// position by position for the per-IL VERIFY budget fill.</summary>
     private sealed record DecodedInclusionLists(Transaction[] ForProduction, Transaction[][] ByPosition, IReleaseSpec Spec)
     {
-        /// <summary>The fill under the cap it ran with; every improvement of one build asks again.</summary>
-        public (ulong MaxVerifyGasPerTx, IReadOnlySet<Hash256AsKey>? Candidates)? Profile2Candidates;
+        /// <summary>The fill, computed once; every improvement of one build asks again.</summary>
+        public StrongBox<IReadOnlySet<Hash256AsKey>?>? Profile2Candidates;
     }
 
     /// <inheritdoc/>
@@ -52,14 +52,14 @@ public class InclusionListTxSource(
         if (!TryGetDecoded(payloadAttributes, out DecodedInclusionLists? decoded)) return [];
         if (!Eip8369Profile2.IsActive(decoded.Spec)) return decoded.ForProduction;
 
-        IReadOnlySet<Hash256AsKey>? admitted = GetProfile2Candidates(payloadAttributes, Eip8369Constants.MaxVerifyGasPerTx);
+        IReadOnlySet<Hash256AsKey>? admitted = GetProfile2Candidates(payloadAttributes);
         return decoded.ForProduction.Where(tx => !tx.SupportsFrames || (admitted is not null && tx.Hash is not null && admitted.Contains(tx.Hash)));
     }
 
-    public IReadOnlySet<Hash256AsKey>? GetProfile2Candidates(PayloadAttributes? payloadAttributes, ulong maxVerifyGasPerTx)
+    public IReadOnlySet<Hash256AsKey>? GetProfile2Candidates(PayloadAttributes? payloadAttributes)
     {
         if (!TryGetDecoded(payloadAttributes, out DecodedInclusionLists? decoded)) return null;
-        if (decoded.Profile2Candidates is { } cached && cached.MaxVerifyGasPerTx == maxVerifyGasPerTx) return cached.Candidates;
+        if (decoded.Profile2Candidates is { } cached) return cached.Value;
 
         IReleaseSpec spec = decoded.Spec;
         // EIP-7805: before Profile 2 is active no entry is a candidate, so the build claims nothing.
@@ -67,10 +67,10 @@ public class InclusionListTxSource(
         Func<Transaction, bool> signaturesValid = profile2Replayer is not null
             ? tx => profile2Replayer.AreSignaturesValid(tx, spec)
             : tx => Profile2EligibilityReplayer.AreSignaturesValid(tx, ecdsa, spec);
-        HashSet<Hash256AsKey> admitted = Eip8369Profile2.AdmitByVerifyBudget(InclusionLists.InFillOrder(decoded.ByPosition), maxVerifyGasPerTx, signaturesValid,
+        HashSet<Hash256AsKey> admitted = Eip8369Profile2.AdmitByVerifyBudget(InclusionLists.InFillOrder(decoded.ByPosition), Eip8369Constants.MaxVerifyGasPerTx, signaturesValid,
             tx => InclusionListValidator.Profile2StaticChecks.IsWellFormed(tx, spec));
         IReadOnlySet<Hash256AsKey>? candidates = admitted.Count > 0 ? admitted : null;
-        decoded.Profile2Candidates = (maxVerifyGasPerTx, candidates);
+        decoded.Profile2Candidates = new(candidates);
         return candidates;
     }
 

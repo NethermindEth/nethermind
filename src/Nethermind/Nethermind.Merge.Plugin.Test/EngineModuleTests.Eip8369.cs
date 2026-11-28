@@ -81,7 +81,6 @@ public partial class EngineModuleTests
         Assert.That(newPayload.Data.Status, Is.EqualTo(PayloadStatus.Valid), newPayload.Result.Error);
     }
 
-    /// <summary>Claims change the verdict, so the same block and lists under other claims are another check.</summary>
     [Test]
     public async Task NewPayloadV6_classifies_candidates_by_the_forks_verify_gas_cap_whatever_the_local_cap()
     {
@@ -112,6 +111,7 @@ public partial class EngineModuleTests
         }
     }
 
+    /// <summary>Claims change the verdict, so the same block and lists under other claims are another check.</summary>
     [Test]
     public async Task NewPayloadV6_does_not_reuse_a_verdict_checked_under_other_claims()
     {

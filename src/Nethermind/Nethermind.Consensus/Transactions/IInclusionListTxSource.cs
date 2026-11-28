@@ -18,5 +18,5 @@ public interface IInclusionListTxSource : ITxSource
 
     /// <summary>The build's Profile 2 candidates that some committee position's VERIFY budget fill admits, so the
     /// build answers each it fails to append with an omission claim; <c>null</c> when there are none.</summary>
-    IReadOnlySet<Hash256AsKey>? GetProfile2Candidates(PayloadAttributes? payloadAttributes, ulong maxVerifyGasPerTx);
+    IReadOnlySet<Hash256AsKey>? GetProfile2Candidates(PayloadAttributes? payloadAttributes);
 }

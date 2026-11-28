@@ -1157,8 +1157,8 @@ public partial class EngineModuleTests
 
         public void Set(byte[][][] inclusionLists, IReleaseSpec spec) => inner.Set(inclusionLists, spec);
 
-        public IReadOnlySet<Hash256AsKey>? GetProfile2Candidates(PayloadAttributes? payloadAttributes, ulong maxVerifyGasPerTx) =>
-            inner.GetProfile2Candidates(payloadAttributes, maxVerifyGasPerTx);
+        public IReadOnlySet<Hash256AsKey>? GetProfile2Candidates(PayloadAttributes? payloadAttributes) =>
+            inner.GetProfile2Candidates(payloadAttributes);
     }
 
     // A canonical block this node ran is VALID, and its inclusion check is judged against its own state; once that
