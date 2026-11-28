@@ -462,6 +462,62 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         Assert.That(batch.SelfDestructRangeCalls, selfDestructsTheRange ? Is.Not.Empty : Is.Empty);
     }
 
+    [TestCase("a0a0a0a0", false, new[] { 2 })]
+    [TestCase("a0a0a0a0", true, new[] { 2, 5 })]
+    [TestCase("a0a0a0a", false, new[] { 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 })]
+    public void SaveNode_deletes_the_children_a_branch_RemoveMismatchedNode_took_out_had_or_got_since_that_the_new_branch_lacks(
+        string branchPath, bool savedUnderAnotherChild, int[] deletedChildren)
+    {
+        TreePath path = TreePath.FromHexString(branchPath);
+        byte[] removedBranch = Branch(path, 0b0110);
+        byte[] newBranch = Branch(path, 0b1010);
+        using (FlatTestContainer container = CreateContainer(_persistence))
+        {
+            container.Resolve<FlatTreeSyncStore>().SaveNode(null, path, ValueKeccak.Compute(removedBranch), removedBranch);
+        }
+
+        FakeWriteBatch batch = new();
+        using FlatTestContainer recording = CreateContainer(new BatchRecordingPersistence(_persistence, batch));
+        FlatTreeSyncStore store = recording.Resolve<FlatTreeSyncStore>();
+        store.RemoveMismatchedNode(null, path, ValueKeccak.Compute(newBranch));
+        // The recording batch keeps the removal from the db.
+        using (IPersistence.IWriteBatch dbBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL))
+        {
+            dbBatch.SetStateTrieNode(path, default);
+        }
+
+        if (savedUnderAnotherChild)
+        {
+            SaveAccountLeaf(store, new Hash256(("0x" + branchPath + "5").PadRight(66, '0')), depth: path.Length + 1);
+        }
+
+        batch.SelfDestructRangeCalls.Clear();
+
+        store.SaveNode(null, path, ValueKeccak.Compute(newBranch), newBranch);
+
+        Assert.That(batch.SelfDestructRangeCalls.SelectMany(call => ChildrenIn(path, call.FromPath, call.ToPath)), Is.EqualTo(deletedChildren));
+    }
+
+    /// <summary>The children of the branch at the path whose ranges [from, to] covers.</summary>
+    private static IEnumerable<int> ChildrenIn(TreePath path, ValueHash256 from, ValueHash256 to)
+    {
+        for (int child = new TreePath(from, 64)[path.Length]; child <= new TreePath(to, 64)[path.Length]; child++) yield return child;
+    }
+
+    /// <summary>The branch at the path with a hashed leaf under each child in the mask.</summary>
+    private static byte[] Branch(TreePath path, ushort children)
+    {
+        TrieNode branch = TrieNodeFactory.CreateBranch();
+        for (int i = 0; i < 16; i++)
+        {
+            if ((children & (1 << i)) != 0) branch[i] = TrieNodeFactory.CreateLeaf([0], new byte[33]);
+        }
+
+        TreePath resolvePath = path;
+        branch.ResolveKey(NullTrieNodeResolver.Instance, ref resolvePath);
+        return branch.FullRlp.ToArray()!;
+    }
+
     private static readonly byte[] StorageNodeRlp = [0xc2, 0x80, 0x80];
     private static readonly TreePath[] StorageNodePaths = [TreePath.FromHexString("1"), TreePath.FromHexString("1111111111111111")];
 
