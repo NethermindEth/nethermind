@@ -131,7 +131,8 @@ public sealed class Profile2EligibilityReplayer(
         FrameTxValidationTracer tracer = new(sender, Eip8141Constants.ExpiryVerifierAddress, state, spec,
             maxVerifyGas: Eip8369Constants.MaxVerifyGasPerTx,
             payer: sender, storageSlotBound: Eip8369Constants.AaVopsSlotCount, createInDeployFrame: true,
-            maxCodeBodies: Eip8369Constants.MaxReplayCodeBodies, maxCodeBytes: Eip8369Constants.MaxReplayCodeBytes);
+            maxCodeBodies: Eip8369Constants.MaxReplayCodeBodies, maxCodeBytes: Eip8369Constants.MaxReplayCodeBytes,
+            refuseMutableCode: false);
         try
         {
             // Prefix-only simulation restores its own snapshot, so the reconstructed state serves the next candidate.

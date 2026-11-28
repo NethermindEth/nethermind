@@ -36,6 +36,7 @@ public class Profile2EligibilityReplayerTests
 {
     private static readonly Address Sender = TestItem.AddressD;
     private static readonly IReleaseSpec Spec = new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8272Enabled = true };
+    private static readonly IReleaseSpec Eip8298Spec = new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsEip8272Enabled = true, IsEip8298Enabled = true };
     private const ulong BlockSlot = 10_000;
 
     public static IEnumerable<TestCaseData> Cases
@@ -153,6 +154,34 @@ public class Profile2EligibilityReplayerTests
         Assert.That(IsEligible(replayer, ChildOfHead(chain, new ReadOnlyBlockAccessList([Changes()], 1)), tx, 0), Is.EqualTo(eligible));
     }
 
+    public enum SetCodeFromTarget { HashRead, CalledPastIt, CalledIntoIt }
+
+    /// <summary>EIP-8369 replay judges one fixed state, so a target whose code merely holds <c>SETCODEFROM</c> cannot excuse
+    /// an omission; running <c>SETCODEFROM</c> in the prefix still makes the candidate ineligible.</summary>
+    [TestCase(SetCodeFromTarget.HashRead, true, TestName = "EXTCODEHASH of an undelegated contract holding SETCODEFROM is eligible")]
+    [TestCase(SetCodeFromTarget.CalledPastIt, true, TestName = "Call into a contract that stops before its SETCODEFROM is eligible")]
+    [TestCase(SetCodeFromTarget.CalledIntoIt, false, TestName = "Call into a contract that runs SETCODEFROM is ineligible")]
+    public async Task Code_holding_SETCODEFROM_does_not_excuse_an_omission_unless_it_runs(SetCodeFromTarget kind, bool eligible)
+    {
+        Address target = TestItem.AddressE;
+        byte[] targetCode = kind == SetCodeFromTarget.CalledIntoIt
+            ? Prepare.EvmCode.SETCODEFROM(TestItem.AddressF).STOP().Done
+            : Prepare.EvmCode.STOP().SETCODEFROM(TestItem.AddressF).Done;
+        Prepare touch = kind == SetCodeFromTarget.HashRead
+            ? Prepare.EvmCode.PushData(target).Op(Instruction.EXTCODEHASH).Op(Instruction.POP)
+            : Prepare.EvmCode.Call(target, 50_000).Op(Instruction.POP);
+        byte[] approve = [(byte)Instruction.PUSH1, (byte)FrameFlags.ApproveExecutionAndPayment, (byte)Instruction.PUSH1, 0, (byte)Instruction.PUSH1, 0, (byte)Instruction.APPROVE];
+        using BasicTestBlockchain chain = await CreateChain([.. touch.Done, .. approve], worldState =>
+        {
+            worldState.CreateAccount(target, 0);
+            worldState.InsertCode(target, targetCode, Eip8298Spec);
+        }, spec: Eip8298Spec);
+        IProfile2EligibilityReplayer replayer = chain.Container.Resolve<IProfile2EligibilityReplayer>();
+        Block block = ChildOfHead(chain, new ReadOnlyBlockAccessList([Changes()], 1));
+
+        Assert.That(replayer.AreEligible(block, [(FrameTx(), 0)], Eip8298Spec)[0], Is.EqualTo(eligible));
+    }
+
     public enum DeployFactory { Contract, Codeless, Delegated }
 
     /// <summary>EIP-7805 replay: the deploy frame's factory is a dependency of the deployment, so it must be a contract
@@ -252,9 +281,9 @@ public class Profile2EligibilityReplayerTests
 
     private static Task<BasicTestBlockchain> CreateChain(byte slot) => CreateChain(ApproveWhileSlotIsZero(slot));
 
-    private static Task<BasicTestBlockchain> CreateChain(byte[] senderCode, Action<IWorldState>? genesis = null, ulong? localMaxVerifyGas = null) => BasicTestBlockchain.Create(builder =>
+    private static Task<BasicTestBlockchain> CreateChain(byte[] senderCode, Action<IWorldState>? genesis = null, ulong? localMaxVerifyGas = null, IReleaseSpec? spec = null) => BasicTestBlockchain.Create(builder =>
     {
-        builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Spec));
+        builder.AddSingleton<ISpecProvider>(new TestSpecProvider(spec ?? Spec));
         if (localMaxVerifyGas is { } cap) builder.AddSingleton<IBlocksConfig>(new BlocksConfig { FocilProfile2MaxVerifyGas = cap });
         builder.AddScoped<IGenesisPostProcessor, IWorldState, ISpecProvider>((worldState, specProvider) =>
             new FunctionalGenesisPostProcessor(_ =>

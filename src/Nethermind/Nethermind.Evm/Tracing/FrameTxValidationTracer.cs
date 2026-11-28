@@ -39,6 +39,8 @@ namespace Nethermind.Evm.Tracing;
 /// <param name="maxVerifyGas">The prefix's VERIFY gas bound; EIP-8141's <c>MAX_VERIFY_GAS</c> by default.</param>
 /// <param name="maxCodeDependencies">The most distinct accounts <see cref="CodeDependencies"/> may hold; recording one
 /// more violates the prefix.</param>
+/// <param name="refuseMutableCode">Whether a target whose code holds <c>SETCODEFROM</c> is refused, as the public mempool must;
+/// a replay judges one fixed state, so it refuses only <c>SETCODEFROM</c> run in the prefix.</param>
 public sealed class FrameTxValidationTracer(
     Address sender,
     Address expiryVerifier,
@@ -54,7 +56,8 @@ public sealed class FrameTxValidationTracer(
     UInt256 storageSlotBound = default,
     bool createInDeployFrame = false,
     int maxCodeBodies = 0,
-    long maxCodeBytes = 0)
+    long maxCodeBytes = 0,
+    bool refuseMutableCode = true)
     : TxTracer, ITxTracer, IFrameTxReceiptTracer, IFrameTxPrefixTracer, IInstructionTracingFilter
 {
     /// <summary>The opcodes that reach <see cref="StartOperation"/>; every other opcode runs untraced.</summary>
@@ -468,7 +471,7 @@ public sealed class FrameTxValidationTracer(
     /// </remarks>
     private bool HasMutableCode(Address target)
     {
-        if (!spec.IsEip8298Enabled || target == sender || spec.IsPrecompile(target)) return false;
+        if (!refuseMutableCode || !spec.IsEip8298Enabled || target == sender || spec.IsPrecompile(target)) return false;
 
         ValueHash256 codeHash = state.GetCodeHash(target);
         (ValueHash256, bool) key = (codeHash, spec.IsEip8024Enabled);
