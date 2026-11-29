@@ -173,19 +173,26 @@ public class PersistenceManager(
         // Seed from the committed head so the forced persist follows the canonical chain rather than an
         // arbitrary/longest fork (which RemoveSiblingAndDescendents would then orphan); fall back to the
         // longest chain, then the latest state, only when nothing was committed this session.
-        // The strict `>` fires one block past the backstop and FindSnapshotToPersist advances the base by
-        // up to CompactSize. Unlike the finalized-driven path above, this forced path does NOT clamp the
-        // fold endpoint to the window floor or the finalized block, so right after a forced persist the
-        // reconstructable boundary can sit up to CompactSize (default 32) inside the backstop depth, and if
-        // the finalized block falls in that chunk its post-state is pruned too. That is a known gap vs a
-        // strict EIP-8252 window: a branch forking exactly at the boundary would miss state. This setting
-        // bounds memory by a backstop depth; floor-clamping the forced candidate for full-window coverage
-        // is a separate follow-up.
+        // The strict `>` fires one block past the backstop. FindSnapshotToPersist advances the base by up
+        // to CompactSize, which can overshoot the window floor (head - backstop) and prune state the
+        // EIP-8252 window still requires — including the last finalized block's post-state, which a reorg
+        // may fork at. So, like the finalized-driven path, defer a candidate whose new base would cross
+        // that floor: the base then lags the floor by at most CompactSize until the floor reaches the next
+        // chunk boundary, bounding the memory overshoot without dropping in-window (or finalized) state.
         if (!held && snapshotsDepth > _backstopReorgDepth)
         {
             (PersistedSnapshot? persisted, Snapshot? inMemory) =
                 snapshotRepository.FindSnapshotToPersist(ForcedPersistSeed(latestSnapshot), currentPersistedState, _compactSize);
-            if (persisted is not null || inMemory is not null)
+            StateId? forcedFrom = persisted is not null ? persisted.From : inMemory?.From;
+            StateId? forcedTo = persisted is not null ? persisted.To : inMemory?.To;
+            if (ForcedFoldOvershootsWindowFloor(forcedFrom, forcedTo, latestSnapshot))
+            {
+                // Folding this chunk would advance the base past the window floor; wait for the floor to
+                // reach the next chunk boundary rather than prune in-window (and finalized) state.
+                persisted?.Dispose();
+                inMemory?.Dispose();
+            }
+            else if (persisted is not null || inMemory is not null)
             {
                 if (_logger.IsWarn) _logger.Warn(
                     $"In-memory state depth {snapshotsDepth} exceeded the force-persist backstop {_backstopReorgDepth}; " +
@@ -241,6 +248,19 @@ public class PersistenceManager(
         && (nextBoundary - currentPersistedState.BlockNumber == _compactSize
             || !snapshotRepository.HasBasePersistedSnapshot(currentPersistedState))
         && latestSnapshot.BlockNumber.SaturatingSub(nextBoundary) < _minReorgDepth + _compactSize;
+
+    // Defer a FINE (<= CompactSize) forced fold whose new base would advance past the window floor
+    // (head - backstop): collapsing that chunk drops per-block in-window state — including the last
+    // finalized block, which a reorg may fork at. The base then lags the floor by at most CompactSize until
+    // the floor reaches the chunk boundary. Coarser units (a bulk-imported wide base, a large-compacted
+    // span) are let through even when they cross the floor: their intermediate per-block states were never
+    // individually reconstructable, so deferring would pin memory without preserving any reorg target. The
+    // byte-pressure path is likewise not clamped (it must relieve memory to avoid OOM; documented on
+    // MaxInMemorySnapshotBytes).
+    private bool ForcedFoldOvershootsWindowFloor(StateId? from, StateId? to, in StateId latestSnapshot) =>
+        from is { } f && to is { } t
+        && t.BlockNumber - f.BlockNumber <= _compactSize
+        && t.BlockNumber > latestSnapshot.BlockNumber.SaturatingSub(_backstopReorgDepth);
 
     private StateId ForcedPersistSeed(in StateId latestSnapshot) =>
         snapshotRepository.GetLastCommittedStateId() ?? snapshotRepository.GetLastSnapshotId() ?? latestSnapshot;

@@ -14,12 +14,13 @@ public class FlatDbConfig : IFlatDbConfig
     /// covers leak-driven non-finality up to ~79% initial offline stake (ln(2f/(1-f))=2); a larger offline
     /// share can take longer to recover and is expected to rely on external sync. Nethermind borrows the
     /// number as the default long-finality force-persist backstop depth: the deepest non-finality span the
-    /// persisted-snapshot tier keeps reconstructable before forcing a persist to bound memory. It is a
-    /// backstop DEPTH, not an exact per-block guarantee that every post-state within head-W is
-    /// reconstructable: persistence folds in CompactSize chunks and the forced path is not clamped to the
-    /// window floor (see PersistenceManager), so the boundary can sit up to CompactSize inside it, and
-    /// MaxInMemorySnapshotBytes / CompactSize settings shift retention further. Under healthy finality
-    /// state folds toward the finalized boundary as usual; this only bounds how deep the retained span may
+    /// persisted-snapshot tier keeps reconstructable before forcing a persist to bound memory. The forced
+    /// fold defers rather than advancing the base past the window floor (head - W; see PersistenceManager),
+    /// so every in-window post-state — including the last finalized block's, which a reorg may fork at —
+    /// stays reconstructable to within one CompactSize of persist timing. A positive MaxInMemorySnapshotBytes
+    /// (byte pressure) can still shorten the window, and CompactSize=1 disables finalized folds. Under
+    /// healthy finality state folds toward the finalized boundary as usual; this only bounds how deep the
+    /// retained span may
     /// grow while finality is stuck.
     /// </summary>
     public const ulong ReorgRetentionWindow = 262_144;

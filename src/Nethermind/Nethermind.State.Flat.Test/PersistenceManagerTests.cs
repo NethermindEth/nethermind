@@ -722,10 +722,13 @@ public class PersistenceManagerTests
     }
 
     // With MinReorgDepth >= the configured backstop, the effective backstop is raised to
-    // MinReorgDepth + CompactSize, so a depth just past the configured 90000 does NOT force-persist,
-    // but one past MinReorgDepth + CompactSize does.
+    // MinReorgDepth + CompactSize (90016). A depth just past the configured 90000 does NOT force-persist.
+    // Past the effective backstop a CompactSize fold still force-persists only once the window floor has
+    // reached the chunk boundary (head >= backstop + CompactSize = 90032); between the backstop and that
+    // boundary the fold would overshoot the floor (pruning in-window state) and is deferred.
     [TestCase(90001, false, TestName = "DetermineSnapshotAction_BackstopRaised_BelowMinPlusCompactSize_NoForce")]
-    [TestCase(90000 + 16 + 1, true, TestName = "DetermineSnapshotAction_BackstopRaised_AboveMinPlusCompactSize_Forces")]
+    [TestCase(90017, false, TestName = "DetermineSnapshotAction_BackstopRaised_PastBackstop_ChunkOvershoot_Deferred")]
+    [TestCase(90032, true, TestName = "DetermineSnapshotAction_BackstopRaised_FloorAtChunkBoundary_Forces")]
     public void DetermineSnapshotAction_BackstopRaisedAboveMinReorgDepth(int latestBlock, bool expectForcedPersist)
     {
         // MinReorgDepth == configured backstop == 90000, CompactSize 16 → effective backstop 90016.
@@ -765,9 +768,12 @@ public class PersistenceManagerTests
     // EIP-8252: under the default long-finality config the force-persist backstop depth IS the
     // REORG_RETENTION_WINDOW. MinReorgDepth + CompactSize (128 + 32) stays far below it, so the effective
     // backstop is the window itself (the strict `>` in DetermineSnapshotAction): a depth equal to the
-    // window does not force-persist, one block past it does.
+    // window does not force-persist. Past the window a CompactSize fold would advance the base ahead of the
+    // window floor (head - window) and prune state still inside the window, so it is deferred until the
+    // floor reaches the chunk boundary (head >= window + CompactSize); only then does it force-persist.
     [TestCase(0UL, false, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_AtWindow_NoForce")]
-    [TestCase(1UL, true, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_PastWindow_Forces")]
+    [TestCase(1UL, false, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_PastWindow_ChunkOvershoot_Deferred")]
+    [TestCase(32UL, true, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_FloorAtChunkBoundary_Forces")]
     public void DetermineSnapshotAction_BackstopUsesReorgRetentionWindow(ulong pastWindow, bool expectForcedPersist)
     {
         FlatDbConfig config = new()
@@ -998,13 +1004,14 @@ public class PersistenceManagerTests
             Substitute.For<IProcessExitSource>());
 
         // Finalized at/above the next boundary so the finalized branch IS entered, but leave
-        // GetFinalizedHeader(16) unset so its seed resolves to null. Depth (90017) exceeds the
-        // effective backstop (MinReorgDepth + CompactSize = 90016), so the backstop must persist.
+        // GetFinalizedHeader(16) unset so its seed resolves to null. Depth (90032) exceeds the effective
+        // backstop (MinReorgDepth + CompactSize = 90016), and the window floor has reached the CompactSize
+        // boundary (90032 - 90016 = 16 = tierTip) so the fold does not overshoot it — the backstop persists.
         StateId tierTip = CreateStateId(config.CompactSize);
         using Snapshot expected = CreateSnapshot(Block0, tierTip, compacted: false);
         _finalizedStateProvider.SetFinalizedBlockNumber(90000);
 
-        (_, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) = pm.DetermineSnapshotAction(CreateStateId(90017));
+        (_, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) = pm.DetermineSnapshotAction(CreateStateId(90032));
 
         Assert.That(toPersist, Is.Not.Null, "Backstop must force a persist even when the finalized branch ran but found no seed");
         using (Assert.EnterMultipleScope())
