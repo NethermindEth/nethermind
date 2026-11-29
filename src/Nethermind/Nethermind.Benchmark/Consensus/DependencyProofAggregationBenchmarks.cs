@@ -242,7 +242,7 @@ public class DependencyProofAggregationBenchmarks
                 claims[i] = (message, File.ReadAllBytes(path));
             });
 
-            if (!NativeLeanProofVerifier.Instance.Verify(in key, in claims[0].Item1, claims[0].Item2))
+            if (!NativeLeanSphincsVerifier.Instance.Verify(in key, in claims[0].Item1, claims[0].Item2))
                 throw new InvalidDataException($"{cache} does not verify under this package's leanSPHINCS key; delete it to sign again");
             return (key, [.. claims]);
         }
