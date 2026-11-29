@@ -865,11 +865,20 @@ public class PersistenceManagerTests
             // Base stayed at or below the floor...
             Assert.That(persistedBase.BlockNumber, Is.LessThanOrEqualTo(windowLow),
                 "forced fold advanced the persisted base past the window floor");
-            // ...and every in-window block stays reconstructable.
+            // ...and every in-window block's state is still present.
             for (ulong b = windowLow; b <= config.CompactSize; b++)
                 Assert.That(_snapshotRepository.HasState(canonical[(int)b]), Is.True,
                     $"post-state of in-window block {b} was pruned");
         }
+
+        // Presence is not reconstructability: assemble the floor block's state through the normal read
+        // path (the snapshot gather + ReadOnlySnapshotBundle that FlatStateReader reads through) and read
+        // a known value, proving the state actually rebuilds rather than that a snapshot object exists.
+        AssembledSnapshotResult assembled = _snapshotRepository.AssembleSnapshots(canonical[(int)windowLow], Block0, estimatedSize: 3);
+        assembled.Persisted.Dispose(); // no persisted tier here; the bundle owns and disposes the in-memory list
+        using (ReadOnlySnapshotBundle bundle = new(assembled.InMemory, Substitute.For<IPersistence.IPersistenceReader>(), false, PersistedSnapshotStack.Empty(), bufferPin: null))
+            Assert.That(bundle.GetAccount(TestItem.AddressA), Is.EqualTo(new Account(1, 100)),
+                "floor block state is reconstructable through the normal reader, not merely present");
 
         foreach (Snapshot s in leases) s.Dispose();
     }
