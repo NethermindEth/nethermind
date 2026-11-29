@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Concurrent;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -29,6 +30,11 @@ public class FlatTreeSyncStore(
 
     private readonly Lock _replacedNodesLock = new();
     private readonly Dictionary<(ValueHash256 Address, TreePath Path), ReplacedNode> _replacedNodes = [];
+
+    // The state leaves that InvalidateNode took out, by path, which SaveNode compares a new node at the path with.
+    // Without one, SaveNode deletes the whole range of the new node, which for a leaf reads all storage of its account.
+    // Unlike the replaced nodes, a leaf stays here over rounds and past the bound of the replaced nodes.
+    private readonly ConcurrentDictionary<TreePath, TrieNode> _removedLeaves = new();
 
     /// <summary>
     /// The most replaced nodes kept. A node invalidated past this bound is not kept, and saving its path then deletes
@@ -88,6 +94,10 @@ public class FlatTreeSyncStore(
 
         if (address is null)
         {
+            if (_removedLeaves.TryRemove(path, out TrieNode? removedLeaf)) existingNode ??= removedLeaf;
+            // A leaf writes its account at its full path, which can be under a removed leaf below the node.
+            TreePath written = node.IsLeaf ? path.Append(node.Key) : path;
+            ForgetRemovedLeavesAbove(written, savedNodeLength: path.Length, writtenAccount: node.IsLeaf ? written.Path : null);
             RequestStateDeletion(writeBatch, path, node, existingNode);
 
             writeBatch.SetStateTrieNode(path, data);
@@ -95,6 +105,7 @@ public class FlatTreeSyncStore(
         }
         else
         {
+            ForgetRemovedLeavesAbove(new TreePath(address.ValueHash256, 64), savedNodeLength: 0, writtenAccount: address.ValueHash256);
             RequestStorageDeletion(writeBatch, address, path, node, existingNode);
 
             writeBatch.SetStorageTrieNode(address, path, data);
@@ -104,6 +115,26 @@ public class FlatTreeSyncStore(
         if (node.IsExtension && !(existingNode is { NodeType: NodeType.Extension } && node.Key.SequenceEqual(existingNode.Key)))
         {
             DeleteNodesInsideKey(writeBatch, address, path, node);
+        }
+    }
+
+    /// <summary>
+    /// Forgets the removed leaves above <paramref name="written"/> that a state node or another account is written
+    /// under: a round that moved on to another root can save those there before the leaf is saved again, so the leaf no
+    /// longer stands for all the path holds. The storage of the leaf account is saved before the leaf, and kept by it.
+    /// </summary>
+    /// <param name="written">The full path of the account for a leaf or a storage node, else the path of the node.</param>
+    /// <param name="savedNodeLength">The length of the path of the state node saved, or 0 for a storage node.</param>
+    /// <param name="writtenAccount">The account written, if any.</param>
+    private void ForgetRemovedLeavesAbove(in TreePath written, int savedNodeLength, ValueHash256? writtenAccount)
+    {
+        if (_removedLeaves.IsEmpty) return;
+        for (int length = 0; length < written.Length; length++)
+        {
+            TreePath ancestor = written.Truncate(length);
+            if (_removedLeaves.TryGetValue(ancestor, out TrieNode? leaf)
+                && (length < savedNodeLength || ancestor.Append(leaf.Key).ToLowerBoundPath() != writtenAccount))
+                _removedLeaves.TryRemove(ancestor, out _);
         }
     }
 
@@ -119,6 +150,10 @@ public class FlatTreeSyncStore(
         }
 
         if (storedRlp is not null && ValueKeccak.Compute(storedRlp) == hash) return;
+
+        // The stored node is deleted below whenever there is one.
+        TrieNode? storedNode = storedRlp is null ? null : ResolveNode(storedRlp, path);
+        if (address is null && storedNode is { IsLeaf: true }) _removedLeaves[path] = storedNode;
 
         lock (_replacedNodesLock)
         {
@@ -138,7 +173,7 @@ public class FlatTreeSyncStore(
         if (storedRlp is null && !node.IsExtension && !node.IsLeaf) return;
 
         using IPersistence.IWriteBatch writeBatch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
-        if (node.IsLeaf && (storedRlp is null || !IsLeafWithKey(ResolveNode(storedRlp, path), node.Key!)))
+        if (node.IsLeaf && (storedNode is null || !IsLeafWithKey(storedNode, node.Key!)))
         {
             DeleteTrieNodesBelow(writeBatch, address, path);
         }
@@ -365,6 +400,7 @@ public class FlatTreeSyncStore(
         {
             _replacedNodes.Clear();
         }
+        _removedLeaves.Clear();
 
         using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
         StateId from = reader.CurrentState;
