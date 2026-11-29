@@ -27,7 +27,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Blockchain.Receipts
 {
-    public class PersistentReceiptStorage : IReceiptStorage, IReceiptMigrationStore
+    public class PersistentReceiptStorage : IReceiptStorage, IReceiptMigrationStore, IReceiptPruner
     {
         /// <summary>
         /// Key of the lowest-inserted-receipt-block pointer kept in <see cref="ReceiptsColumns.Default"/>. That column
@@ -542,7 +542,8 @@ namespace Nethermind.Blockchain.Receipts
                 RlpReader items = ReceiptArrayStorageDecoder.EnterCompactReceiptList<OffFlag>(ref reader);
                 RlpBehaviors behaviors = RlpBehaviors.Storage | RlpBehaviors.AllowExtraBytes | RlpBehaviors.TrustedInput
                     | (_eip7668EverEnabled && _specProvider.GetSpec(header).IsEip7668Enabled ? RlpBehaviors.Eip7668Receipts : RlpBehaviors.None);
-                CompactReceiptStorageDecoder decoder = CompactReceiptStorageDecoder.Instance;
+                IRlpDecoder<TxReceipt> decoder = ReceiptArrayStorageDecoder.GetCompactDecoder();
+                IReceiptRefDecoder refDecoder = (IReceiptRefDecoder)decoder;
                 TxReceipt? found = null;
                 ulong gasUsedBefore = 0;
                 int logsBefore = 0;
@@ -554,7 +555,7 @@ namespace Nethermind.Blockchain.Receipts
 
                     if (count < index)
                     {
-                        decoder.DecodeStructRef(ref items, RlpBehaviors.Storage | RlpBehaviors.TrustedInput, out TxReceiptStructRef previous);
+                        refDecoder.DecodeStructRef(ref items, RlpBehaviors.Storage | RlpBehaviors.TrustedInput, out TxReceiptStructRef previous);
                         gasUsedBefore = previous.GasUsedTotal;
                         RlpReader logs = new RlpReader(previous.LogsRlp).EnterSequence<OffFlag>(out _);
                         logsBefore += logs.CountItems<OffFlag>(int.MaxValue);
@@ -1394,9 +1395,6 @@ namespace Nethermind.Blockchain.Receipts
                 if (fromInclusive < toExclusive) _receiptsDb.ReclaimBlockNumberRange(fromInclusive, toExclusive);
             }
         }
-
-        public byte[]? SweepTransactionIndex(ulong retainedFromBlock, byte[]? resumeFrom, int maxEntries, CancellationToken cancellationToken, out int removed) =>
-            SweepTransactionIndex(retainedFromBlock, resumeFrom, maxEntries, isHeightRetained: null, cancellationToken, out removed);
 
         [SkipLocalsInit]
         public byte[]? SweepTransactionIndex(ulong retainedFromBlock, byte[]? resumeFrom, int maxEntries, Func<ulong, bool>? isHeightRetained, CancellationToken cancellationToken, out int removed)

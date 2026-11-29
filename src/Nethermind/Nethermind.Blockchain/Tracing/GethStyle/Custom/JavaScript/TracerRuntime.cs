@@ -44,9 +44,13 @@ internal sealed partial class TracerRuntime : IDisposable
 
     private const string TracersPath = "Data/JSTracers/";
     private const string Extension = ".js";
+    private const string LegacySuffix = "_legacy";
+    private const string GethLegacySuffix = "Legacy";
     private const string BigIntegerJavaScript = "_bigInteger.js";
     private const string StringifyResultJavaScript = "_stringifyResult.js";
     private const string CreateUint8ArrayCode = "(function (U) {return function (length) {return new U(length);};})(Uint8Array)";
+    // Element assignment coerces like Uint8Array.from without calling anything a tracer script can replace.
+    private const string ToUint8ArrayCode = "(function (U) {return function (values) {var n = values.length, bytes = new U(n); for (var i = 0; i < n; i++) bytes[i] = values[i]; return bytes;};})(Uint8Array)";
 
     // PublicationOnly does not cache a failed load, so a later request retries it instead of rethrowing it for the process lifetime.
     private static readonly Lazy<Dictionary<string, string>> _builtInSources = new(LoadBuiltInSources, LazyThreadSafetyMode.PublicationOnly);
@@ -91,6 +95,8 @@ internal sealed partial class TracerRuntime : IDisposable
             ? code
             : throw new FileNotFoundException($"JavaScript tracer helper '{StringifyResultJavaScript}' is missing from {TracersPath}"));
 
+    public V8Script ToUint8Array => GetScript(nameof(ToUint8ArrayCode), ToUint8ArrayCode);
+
     /// <summary>
     /// Compiles the tracer given as inline code or as the name of a tracer shipped under <c>Data/JSTracers</c>.
     /// </summary>
@@ -105,6 +111,12 @@ internal sealed partial class TracerRuntime : IDisposable
         fileName = string.Empty;
         if (!BuiltInNameRegex().IsMatch(tracer)) return false;
         fileName = ToTracerFileName(tracer);
+        if (IsBuiltIn(fileName)) return true;
+
+        // Geth names the legacy tracers in camel case, e.g. callTracerLegacy for callTracer_legacy.
+        string name = Path.GetFileNameWithoutExtension(fileName);
+        if (!name.EndsWith(GethLegacySuffix, StringComparison.Ordinal)) return false;
+        fileName = ToTracerFileName(name[..^GethLegacySuffix.Length] + LegacySuffix);
         return IsBuiltIn(fileName);
     }
 
