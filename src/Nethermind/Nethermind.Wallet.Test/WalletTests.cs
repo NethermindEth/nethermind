@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FastEnumUtility;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
@@ -267,6 +268,37 @@ public class WalletTests
             Assert.That(wallet.HasKey(listed), Is.True, "the account list names this account");
             Assert.That(wallet.HasKey(TestItem.AddressE), Is.False, "the account list does not name this account");
             Assert.That(((IWallet)NullWallet.Instance).HasKey(TestItem.AddressE), Is.False, "a wallet without accounts holds no key");
+        }
+    }
+
+    [Test]
+    public void ProtectedKeyStoreWallet_Unlocked_account_lookup_uses_address_value_equality()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using SecureString passphrase = "passphrase".Secure();
+        KeyStoreConfig config = new() { KeyStoreDirectory = directory.Path, KdfparamsN = 1024 };
+        FileKeyStore keyStore = new(config, new EthereumJsonSerializer(), new AesEncrypter(config, LimboLogs.Instance),
+            new CryptoRandom(), LimboLogs.Instance, new PrivateKeyStoreIOSettingsProvider(config));
+        keyStore.StoreKey(TestItem.PrivateKeyD, passphrase);
+        ProtectedKeyStoreWallet wallet = new(keyStore, new ProtectedPrivateKeyFactory(new CryptoRandom(), Timestamper.Default, directory.Path),
+            Timestamper.Default, LimboLogs.Instance);
+
+        Address equalCopy = new(TestItem.AddressD.Bytes);
+
+        bool unlocked = wallet.UnlockAccount(TestItem.AddressD, passphrase, timeSpan: null);
+        bool isUnlocked = wallet.IsUnlocked(equalCopy);
+        bool signed = wallet.TrySign(TestItem.KeccakA.ValueHash256, equalCopy, out Signature signature);
+        bool locked = wallet.LockAccount(equalCopy);
+        bool isUnlockedAfterLock = wallet.IsUnlocked(TestItem.AddressD);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(unlocked, Is.True);
+            Assert.That(isUnlocked, Is.True);
+            Assert.That(signed, Is.True);
+            Assert.That(signature, Is.Not.Null);
+            Assert.That(locked, Is.True);
+            Assert.That(isUnlockedAfterLock, Is.False);
         }
     }
 }
