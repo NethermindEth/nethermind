@@ -7,6 +7,9 @@
   <Import Project="../tests.props" />
 
   <ItemGroup>
+    <None Update="ProofAggregation\Eip8437Vectors\*.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Nethermind.Consensus\Nethermind.Consensus.csproj" />

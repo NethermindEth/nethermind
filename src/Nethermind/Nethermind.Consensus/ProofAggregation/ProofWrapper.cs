@@ -14,7 +14,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
-/// <summary>An EIP-8518 proof wrapper <c>[transactions, deps, recursive-stark]</c>: frame transactions whose leanSPHINCS
+/// <summary>An EIP-8437 proof wrapper <c>[transactions, deps, recursive-stark]</c>: frame transactions whose leanSPHINCS
 /// witnesses one EIP-8288 recursive proof replaces.</summary>
 /// <remarks>
 /// Each transaction is EIP-8141's pooled encoding with the witness of every aggregatable claim emptied; the other claims keep
@@ -42,23 +42,23 @@ public sealed class ProofWrapper
 
     public required Hash256 Hash { get; init; }
 
-    /// <summary>Keccak-256 of the concatenated 96-byte dependencies: EIP-8518's <c>deps-hash</c>, which is EIP-8288's
+    /// <summary>Keccak-256 of the concatenated 96-byte dependencies: EIP-8437's <c>deps-hash</c>, which is EIP-8288's
     /// <c>get_deps_hash</c>.</summary>
     public required ValueHash256 DepsHash { get; init; }
 
-    /// <summary>Keccak-256 of the concatenated, ascending consensus transaction hashes: EIP-8518's <c>txs-hash</c>.</summary>
+    /// <summary>Keccak-256 of the concatenated, ascending consensus transaction hashes: EIP-8437's <c>txs-hash</c>.</summary>
     public required ValueHash256 TxsHash { get; init; }
 
-    /// <summary>The ascending consensus transaction hashes: EIP-8518's manifest.</summary>
+    /// <summary>The ascending consensus transaction hashes: EIP-8437's manifest.</summary>
     public required Hash256[] Manifest { get; init; }
 
     public int Length => Encoded.Length;
 }
 
-/// <summary>Encodes, decodes and checks EIP-8518 proof wrappers.</summary>
+/// <summary>Encodes, decodes and checks EIP-8437 proof wrappers.</summary>
 public static class ProofWrapperCodec
 {
-    /// <summary>EIP-8518 <c>MAX_WRAPPER_BYTES</c> (2 MiB).</summary>
+    /// <summary>EIP-8437 <c>MAX_WRAPPER_BYTES</c> (2 MiB).</summary>
     public const int MaxWrapperBytes = 1 << 21;
 
     /// <summary>The pooled encoding of an aggregate transaction: its typed envelope, with its pooled wrapper.</summary>
@@ -121,7 +121,7 @@ public static class ProofWrapperCodec
         return TxDecoder.Instance.Encode(copy, TransactionBehaviors);
     }
 
-    /// <summary>EIP-8518's <c>encoding-hash</c>: Keccak-256 of an aggregate transaction encoding, without its RLP string prefix.</summary>
+    /// <summary>EIP-8437's <c>encoding-hash</c>: Keccak-256 of an aggregate transaction encoding, without its RLP string prefix.</summary>
     public static ValueHash256 EncodingHash(ReadOnlySpan<byte> encodedTransaction) => ValueKeccak.Compute(encodedTransaction);
 
     /// <summary>The aggregated dependencies of <paramref name="tx"/>'s claims, unsorted and with repetitions.</summary>
@@ -161,7 +161,7 @@ public static class ProofWrapperCodec
         };
     }
 
-    /// <summary>EIP-8518's <c>txs-hash</c> of a manifest.</summary>
+    /// <summary>EIP-8437's <c>txs-hash</c> of a manifest.</summary>
     public static ValueHash256 ComputeTxsHash(IReadOnlyList<Hash256> manifest)
     {
         KeccakHash hash = KeccakHash.Create();
@@ -187,7 +187,7 @@ public static class ProofWrapperCodec
         for (int i = 0; i < references.Length; i++)
         {
             byte[] transaction = encodedTransactions[i];
-            // A reference is used only where it is smaller, as EIP-8518 asks.
+            // A reference is used only where it is smaller, as EIP-8437 asks.
             references[i] = reference is not null && Rlp.LengthOf(transaction) > ReferenceLength && reference(transaction);
             txsLength += references[i] ? ReferenceLength : Rlp.LengthOf(transaction);
         }
@@ -351,8 +351,19 @@ public static class ProofWrapperCodec
             throw new RlpReaderException("wrapper transaction is not a pooled transaction", exception);
         }
 
+        // EIP-8437: the elided blob field is the empty list, not an empty byte string, which the decoder would also take.
+        if (transaction.CarriesBlobs && !IsBlobFieldAList(encoded)) throw new RlpReaderException("elided blob field is not a list");
         transaction.Hash ??= transaction.CalculateHash();
         return transaction;
+    }
+
+    private static bool IsBlobFieldAList(ReadOnlySpan<byte> encoded)
+    {
+        RlpReader reader = new(encoded[1..]);
+        RlpReader fields = reader.EnterSequence(out _);
+        for (int i = 0; i < 3; i++) fields.SkipItem();
+        RlpReader sidecar = fields.EnterSequence(out _);
+        return sidecar.ReadEncodedItem()[0] >= 0xc0;
     }
 
     private static Verdict CheckClaims(Transaction transaction, List<AggregatedDependency> deps, out string? error)
