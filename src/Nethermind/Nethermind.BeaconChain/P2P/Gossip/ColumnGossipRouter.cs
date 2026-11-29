@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers.Binary;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
@@ -239,6 +238,7 @@ public sealed class ColumnGossipRouter(
 
     // A copy of _subscriptions read without _subscriptionLock: publishing may run under the pubsub router's monitor, which subscribing takes under that lock.
     private volatile Dictionary<uint, List<(ulong Subnet, ITopic Topic)>> _publishTopics = [];
+    private volatile CachedPublishDigest? _cachedPublishDigest;
 
     private readonly LruKeyCache<Hash256> _reconstructedBlockRoots = new(SeenCacheSize, "beacon column reconstruction completed blocks");
 
@@ -312,7 +312,7 @@ public sealed class ColumnGossipRouter(
                 throw new InvalidOperationException($"{nameof(ColumnGossipRouter)} is not started");
             }
 
-            uint key = DigestKey(forkDigest);
+            uint key = ForkDigest.ToKey(forkDigest);
             if (_subscriptions.ContainsKey(key))
             {
                 return;
@@ -338,7 +338,7 @@ public sealed class ColumnGossipRouter(
     {
         lock (_subscriptionLock)
         {
-            uint key = DigestKey(forkDigest);
+            uint key = ForkDigest.ToKey(forkDigest);
             if (!_subscriptions.Remove(key, out List<(ulong Subnet, ITopic Topic)>? subscriptions))
             {
                 return;
@@ -353,17 +353,6 @@ public sealed class ColumnGossipRouter(
 
             if (_logger.IsInfo) _logger.Info($"Unsubscribed data column sidecar subnets for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
         }
-    }
-
-    private static uint DigestKey(byte[] forkDigest)
-    {
-        ArgumentNullException.ThrowIfNull(forkDigest);
-        if (forkDigest.Length != 4)
-        {
-            throw new ArgumentException("Fork digest must be 4 bytes.", nameof(forkDigest));
-        }
-
-        return BinaryPrimitives.ReadUInt32LittleEndian(forkDigest);
     }
 
     /// <summary>Validates a raw message from the <c>data_column_sidecar_{subnet_id}</c> topic of a Fulu or Gloas digest and consumes it when it passes.</summary>
@@ -1596,8 +1585,8 @@ public sealed class ColumnGossipRouter(
         }
 
         // Every entry is a column of one block, so of one slot and one digest.
-        byte[] digest = ForkDigest.Compute(spec, spec.GetEpoch(entries[0].Slot));
-        if (!_publishTopics.TryGetValue(DigestKey(digest), out List<(ulong Subnet, ITopic Topic)>? subscribed)) return;
+        CachedPublishDigest digest = GetPublishDigest(spec.GetEpoch(entries[0].Slot));
+        if (!_publishTopics.TryGetValue(digest.Key, out List<(ulong Subnet, ITopic Topic)>? subscribed)) return;
         foreach (ReconstructedSidecarToPublish entry in entries)
         {
             // A reconstructed sidecar carries the signed header of a held column, which sync may have pooled under another signature.
@@ -1618,7 +1607,7 @@ public sealed class ColumnGossipRouter(
             {
                 byte[] message = Snappy.CompressToArray(DataColumnSidecar.Encode(entry.Sidecar));
                 if (topic is not null) topic.Publish(message);
-                else _publishUnsubscribed!(GossipTopics.Topic(digest, GossipTopics.DataColumnSidecarTopicName(entry.Subnet)), message);
+                else _publishUnsubscribed!(GossipTopics.Topic(digest.Bytes, GossipTopics.DataColumnSidecarTopicName(entry.Subnet)), message);
             }
             catch (InvalidOperationException e)
             {
@@ -1627,6 +1616,22 @@ public sealed class ColumnGossipRouter(
             }
         }
     }
+
+    private CachedPublishDigest GetPublishDigest(ulong epoch)
+    {
+        CachedPublishDigest? cached = _cachedPublishDigest;
+        if (cached is not null && cached.Epoch == epoch)
+        {
+            return cached;
+        }
+
+        byte[] bytes = ForkDigest.Compute(spec, epoch);
+        cached = new CachedPublishDigest(epoch, ForkDigest.ToKey(bytes), bytes);
+        _cachedPublishDigest = cached;
+        return cached;
+    }
+
+    private sealed record CachedPublishDigest(ulong Epoch, uint Key, byte[] Bytes);
 
     private ColumnGossipDropReason? ValidateNotFromFuture(ulong slot)
     {

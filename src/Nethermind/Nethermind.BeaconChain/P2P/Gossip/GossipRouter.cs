@@ -154,7 +154,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     private readonly LruKeyCache<ValueHash256> _seenPayloadAttestationMessages = new(SeenCacheSize, "beacon gossip seen payload attestation messages");
     private readonly long[] _dropCounts = new long[Enum.GetValues<GossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
-    private readonly Dictionary<string, List<ITopic>> _subscriptions = [];
+    private readonly Dictionary<uint, List<ITopic>> _subscriptions = [];
 
     // Written by the import worker once a block's proposer signature verifies; read on the network thread.
     private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _seenProposals = new(SeenProposalCacheSize, "beacon gossip proposals");
@@ -459,7 +459,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 throw new InvalidOperationException($"{nameof(GossipRouter)} is not started");
             }
 
-            string key = Convert.ToHexStringLower(forkDigest);
+            uint key = ForkDigest.ToKey(forkDigest);
             if (_subscriptions.ContainsKey(key))
             {
                 return;
@@ -476,7 +476,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
             }
 
             _subscriptions[key] = subscriptions;
-            if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{key}");
+            if (_logger.IsInfo) _logger.Info($"Subscribed beacon gossip topics for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
         }
     }
 
@@ -485,7 +485,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         lock (_subscriptionLock)
         {
-            string key = Convert.ToHexStringLower(forkDigest);
+            uint key = ForkDigest.ToKey(forkDigest);
             if (!_subscriptions.Remove(key, out List<ITopic>? subscriptions))
             {
                 return;
@@ -496,7 +496,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
                 topic.Unsubscribe();
             }
 
-            if (_logger.IsInfo) _logger.Info($"Unsubscribed beacon gossip topics for fork digest 0x{key}");
+            if (_logger.IsInfo) _logger.Info($"Unsubscribed beacon gossip topics for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
         }
     }
 
