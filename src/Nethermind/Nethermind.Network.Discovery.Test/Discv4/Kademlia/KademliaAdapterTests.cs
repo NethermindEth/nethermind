@@ -223,7 +223,8 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
             bool result = await _adapter.Ping(knownNode, token);
 
             Assert.That(result, Is.True);
-            _nodeHealthTracker.Received(1).OnIncomingMessageFrom(Arg.Is<Node>(added =>
+            // Once for the bonding pong's liveness record, once for the outbound publish gate.
+            _nodeHealthTracker.Received(2).OnIncomingMessageFrom(Arg.Is<Node>(added =>
                 ReferenceEquals(added.Enr, knownRecord) &&
                 added.IsVerifiedEnr(knownRecord) &&
                 added.HighestObservedEnrSequence == knownRecord.EnrSequence));
@@ -1319,6 +1320,42 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
                     Assert.That(peerNode.Port, Is.EqualTo(advertisedTcpPort));
                     Assert.That(peerNode.DiscoveryAddress, Is.EqualTo(discoveryEndpoint));
                 }
+            }
+            else
+            {
+                await AssertNoPeerCandidate(token);
+            }
+        }
+
+        [TestCase(BucketAddResult.Rejected, false)]
+        [TestCase(BucketAddResult.Full, true)]
+        [TestCase(BucketAddResult.Refreshed, true)]
+        [TestCase(BucketAddResult.Added, true)]
+        [CancelAfter(10000)]
+        public async Task OnIncomingMsg_ping_should_drop_candidate_when_routing_table_rejects_it(
+            BucketAddResult verdict,
+            bool shouldPublish,
+            CancellationToken token)
+        {
+            _nodeHealthTracker.OnIncomingMessageFrom(Arg.Any<Node>()).Returns(verdict);
+            ConfigureBondCallback();
+            IPEndPoint discoveryEndpoint = new(_receiver.Address.Address, 30304);
+            PingMsg pingMsg = new(
+                discoveryEndpoint,
+                _timestamper.UnixTime.SecondsLong + 20,
+                discoveryEndpoint,
+                30303,
+                0)
+            {
+                FarAddress = discoveryEndpoint
+            };
+            pingMsg = AddReceiverFarAddress(pingMsg);
+
+            await _adapter.OnIncomingMsg(pingMsg);
+
+            if (shouldPublish)
+            {
+                Assert.That((await ReadPeerCandidate(token)).Id, Is.EqualTo(_receiver.Id));
             }
             else
             {

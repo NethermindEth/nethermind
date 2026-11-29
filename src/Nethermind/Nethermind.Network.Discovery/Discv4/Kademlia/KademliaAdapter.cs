@@ -88,7 +88,10 @@ public class KademliaAdapter(
 
         await RefreshRemoteRecordIfNewer(node, pong.EnrSequence, token);
         if (token.IsCancellationRequested) return false;
-        PublishNode(node, nodeSession, signedPing: null, pong.EnrSequence);
+        if (ShouldPublishCandidate(node))
+        {
+            PublishNode(node, nodeSession, signedPing: null, pong.EnrSequence);
+        }
 
         if (Logger.IsTrace) TracePongSent(node);
         return true;
@@ -260,7 +263,10 @@ public class KademliaAdapter(
 
         await RefreshRemoteRecordIfNewer(receiver, pong.EnrSequence, token);
         if (token.IsCancellationRequested) return false;
-        PublishNode(receiver, session, signedPing: null, pong.EnrSequence);
+        if (ShouldPublishCandidate(receiver))
+        {
+            PublishNode(receiver, session, signedPing: null, pong.EnrSequence);
+        }
         return true;
     }
 
@@ -502,9 +508,17 @@ public class KademliaAdapter(
 
         ulong? advertisedSequence = HighestSequence(ping.EnrSequence, bondingPong?.EnrSequence);
         await RefreshRemoteRecordIfNewer(node, advertisedSequence, token);
-        PublishNode(node, session, ping, advertisedSequence);
+        if (ShouldPublishCandidate(node))
+        {
+            PublishNode(node, session, ping, advertisedSequence);
+        }
         return true;
     }
+
+    private bool ShouldPublishCandidate(Node node) =>
+        // The table owns the only bucket-aware subnet verdict, so a bucket-rejected endpoint must not
+        // reach the candidate stream even though the table-wide probe in NodeSource would still admit it.
+        nodeHealthTracker.Value.OnIncomingMessageFrom(node) != BucketAddResult.Rejected;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void TraceUnbondedEnrRequest(IPEndPoint endpoint, Node node) =>
@@ -642,10 +656,8 @@ public class KademliaAdapter(
                 case MsgType.Ping:
                     PingMsg ping = (PingMsg)msg;
                     if (!ValidatePingAddress(ping)) return;
-                    if (await HandlePing(node, session, ping, token))
-                    {
-                        nodeHealthTracker.Value.OnIncomingMessageFrom(node);
-                    }
+                    // HandlePing records the routing-table verdict itself before publishing a candidate.
+                    await HandlePing(node, session, ping, token);
                     break;
                 case MsgType.FindNode:
                     if (await HandleFindNode(node, session, (FindNodeMsg)msg, token))
