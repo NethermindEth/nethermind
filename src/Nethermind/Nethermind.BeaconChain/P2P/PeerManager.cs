@@ -180,7 +180,6 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         _localCustody = new DiscoveryNodeCustodySource(discovery);
         _outboundDialGate = new SemaphoreSlim(Math.Max(1, config.MaxConcurrentOutboundDials));
         ValidateStaticPeers(_config.StaticPeers, config.QuicPort > 0);
-        _ = GetStaticPeers();
 
         // A session the remote side opened has no dial here to admit it through; this is its only way in.
         p2p.SessionEstablished += OnSessionEstablished;
@@ -1172,8 +1171,9 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
             ReadOnlySpan<char> address = span[range].Trim();
             if (!address.IsEmpty)
             {
-                addresses.Add(address.ToString());
-                peerIds.Add(ExtractPeerIdSpan(address).ToString());
+                string entry = address.ToString();
+                addresses.Add(entry);
+                peerIds.Add(ExtractPeerId(entry));
             }
         }
 
@@ -1225,14 +1225,6 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
                 throw new InvalidConfigurationException($"BeaconChain.StaticPeers entry '{address}' must name a TCP endpoint or an enabled QUIC IP endpoint with a /p2p/<peer-id> component.", ExitCodes.ForbiddenOptionValue);
             }
         }
-    }
-
-    private static ReadOnlySpan<char> ExtractPeerIdSpan(ReadOnlySpan<char> address)
-    {
-        int index = address.LastIndexOf(PeerIdSeparator, StringComparison.Ordinal);
-        return index < 0
-            ? throw new ArgumentException($"{address} has no {PeerIdSeparator} peer id", nameof(address))
-            : address[(index + PeerIdSeparator.Length)..];
     }
 
     /// <summary>The stable part of a dial address to key the ban list and diagnostics on: the libp2p peer id after the last <c>/p2p/</c> component.</summary>
