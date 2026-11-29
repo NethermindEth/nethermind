@@ -330,6 +330,31 @@ public class DiscoveryNodeLimiterTests
         Assert.That(limiter.TryAdmit(CreateNode(TestItem.PrivateKeys[20].PublicKey, "192.0.2.200"), []), Is.False);
     }
 
+    [Test]
+    public void Revoked_exemption_refresh_refused_by_bucket_still_counts_the_retained_incumbent()
+    {
+        DiscoveryNodeLimiter limiter = CreateLimiter();
+        AdmitNodes(limiter, 9);
+
+        Node[] saturatedBucket =
+        [
+            CreateNode(TestItem.PrivateKeys[0].PublicKey, "192.0.2.1"),
+            CreateNode(TestItem.PrivateKeys[1].PublicKey, "192.0.2.2"),
+            CreateNode(TestItem.PrivateKeys[50].PublicKey, "192.0.2.50")
+        ];
+
+        // The tenth peer is exempt, so it is admitted into the saturated bucket without consuming a slot.
+        Node tenth = saturatedBucket[2];
+        _exemptions.IsExempt(tenth.Id).Returns(true);
+        Assert.That(limiter.TryAdmit(tenth, saturatedBucket), Is.True);
+
+        // Revoking the exemption leaves the active incumbent unadmittable in its own bucket, but the
+        // refused refresh keeps the entry: it must be charged, so a later insert elsewhere is refused.
+        _exemptions.IsExempt(tenth.Id).Returns(false);
+        Assert.That(limiter.TryAdmit(tenth, saturatedBucket), Is.False);
+        Assert.That(limiter.TryAdmit(CreateNode(TestItem.PrivateKeys[20].PublicKey, "192.0.2.200"), []), Is.False);
+    }
+
     private static void AdmitNodes(
         DiscoveryNodeLimiter limiter,
         int count = DiscoveryNodeLimiter.TableLimit,

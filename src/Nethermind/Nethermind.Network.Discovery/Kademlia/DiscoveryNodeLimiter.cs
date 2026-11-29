@@ -89,8 +89,19 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         // A refresh of the identity in place neither consumes nor re-checks a slot.
         if (_held.TryGetValue(node.Id, out NodeFilter.IpSubnetKey existingKey) && existingKey.Equals(key)) return true;
 
-        if (CountInBucket(bucketNodes, key, node.Id) >= BucketLimit) return false;
-        if (_counts.TryGetValue(key, out int tableCount) && tableCount >= TableLimit) return false;
+        if (CountInBucket(bucketNodes, key, node.Id) >= BucketLimit)
+        {
+            // A rejected refresh leaves the incumbent active: if it is already in the bucket but holds
+            // no charge (e.g. a revoked exemption that was never charged), charge it so later admissions
+            // elsewhere see the full subnet instead of admitting past the table limit.
+            ChargeRetainedIncumbent(node.Id, key, bucketNodes);
+            return false;
+        }
+        if (_counts.TryGetValue(key, out int tableCount) && tableCount >= TableLimit)
+        {
+            ChargeRetainedIncumbent(node.Id, key, bucketNodes);
+            return false;
+        }
 
         // All checks passed before mutating, so a refused address change keeps the old endpoint and charge.
         _counts[key] = tableCount + 1;
@@ -154,6 +165,26 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         }
 
         return count;
+    }
+
+    /// <summary>
+    /// Charges a retained incumbent whose refresh was refused. The routing table rejects the refresh but
+    /// keeps the active entry, so an identity already present in <paramref name="bucketNodes"/> that holds
+    /// no charge (a revoked exemption was never charged) must start consuming its subnet slot. Identities
+    /// already held under any key keep their existing charge and are left untouched.
+    /// </summary>
+    private void ChargeRetainedIncumbent(PublicKey identity, NodeFilter.IpSubnetKey key, ReadOnlySpan<Node> bucketNodes)
+    {
+        if (_held.ContainsKey(identity)) return;
+
+        foreach (Node bucketNode in bucketNodes)
+        {
+            if (!bucketNode.Id.Equals(identity)) continue;
+
+            _counts[key] = _counts.TryGetValue(key, out int count) ? count + 1 : 1;
+            _held[identity] = key;
+            return;
+        }
     }
 
     private void Decrement(NodeFilter.IpSubnetKey key)
