@@ -49,10 +49,6 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     public void EnsureAvailable() => verifier.EnsureAvailable();
 
     /// <inheritdoc/>
-    public bool VerifyLeanSphincs(in ValueHash256 message, in ValueHash256 publicKey, ReadOnlySpan<byte> witness) =>
-        verifier.VerifyLeanSphincs(in message, in publicKey, witness);
-
-    /// <inheritdoc/>
     /// <remarks>A proof that verified once is accepted again without the native call: a produced block is verified when
     /// proven and again on import.</remarks>
     public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof)

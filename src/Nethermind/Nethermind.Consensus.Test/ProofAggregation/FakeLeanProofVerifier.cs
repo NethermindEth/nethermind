@@ -31,8 +31,6 @@ internal sealed class FakeLeanProofVerifier : ILeanProofVerifier, ILeanSphincsVe
 
     public void EnsureAvailable() { }
 
-    public bool VerifyLeanSphincs(in ValueHash256 message, in ValueHash256 publicKey, ReadOnlySpan<byte> witness) => !Reject;
-
     public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) => !Reject;
 
     public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof) =>

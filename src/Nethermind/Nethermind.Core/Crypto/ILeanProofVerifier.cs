@@ -11,10 +11,6 @@ public interface ILeanProofVerifier
     /// <summary>Checks that the backend is ready before a configured EIP-8288 fork starts.</summary>
     void EnsureAvailable();
 
-    /// <summary>Verifies a leanSPHINCS signature over <paramref name="message"/> under <paramref name="publicKey"/>.</summary>
-    /// <param name="witness">The public key followed by the signature, as the native backend takes it.</param>
-    bool VerifyLeanSphincs(in ValueHash256 message, in ValueHash256 publicKey, ReadOnlySpan<byte> witness);
-
     /// <summary>Verifies a recursive STARK for dependency digest <paramref name="depsHash"/> under <paramref name="aggregatedVk"/>.</summary>
     /// <remarks>The native backend accepts only its pinned guest key; it does not verify arbitrary recursive programs.</remarks>
     bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof);

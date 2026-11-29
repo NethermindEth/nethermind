@@ -207,9 +207,6 @@ public class DependencyProofAggregationBenchmarks
 
         public void EnsureAvailable() => inner.EnsureAvailable();
 
-        public bool VerifyLeanSphincs(in ValueHash256 message, in ValueHash256 publicKey, ReadOnlySpan<byte> witness) =>
-            inner.VerifyLeanSphincs(in message, in publicKey, witness);
-
         public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof) =>
             inner.VerifyDependencyProof(in depsHash, aggregatedVk, proof);
 

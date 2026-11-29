@@ -14,7 +14,7 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Crypto;
 
-/// <summary>Checks leanSPHINCS signatures and recursive proofs with the pinned native backend, and proves the latter;
+/// <summary>Checks and proves EIP-8288 recursive proofs with the pinned native backend;
 /// a native fault, ABI mismatch or missing library throws <see cref="NativeLeanBackendException"/> instead of returning a verdict.</summary>
 // Pinned spans remain valid for each call; Rust bounds all buffers and owns returned proof allocations.
 public sealed unsafe partial class NativeLeanProofVerifier : ILeanProofVerifier
@@ -67,20 +67,6 @@ public sealed unsafe partial class NativeLeanProofVerifier : ILeanProofVerifier
             }
             return key;
         }
-    }
-
-    /// <inheritdoc/>
-    public bool VerifyLeanSphincs(in ValueHash256 message, in ValueHash256 publicKey, ReadOnlySpan<byte> witness)
-    {
-        if (witness.Length != Eip8288Constants.LeanSphincsWitnessBytes) return false;
-        try
-        {
-            fixed (byte* d = message.Bytes)
-            fixed (byte* v = publicKey.Bytes)
-            fixed (byte* w = witness)
-                return Verdict(AbiVersion != ExpectedAbiVersion ? -1 : nlean_verify_leansphincs(d, v, w, (nuint)witness.Length));
-        }
-        catch (Exception e) when (IsUnavailable(e)) { throw new NativeLeanBackendException("Native Lean backend unavailable", e); }
     }
 
     /// <inheritdoc/>
@@ -271,9 +257,6 @@ public sealed unsafe partial class NativeLeanProofVerifier : ILeanProofVerifier
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     private static partial int nlean_aggregated_vk(byte* output);
-    [LibraryImport(Library)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial int nlean_verify_leansphincs(byte* dataHash, byte* vk, byte* witness, nuint witnessLen);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     private static partial int nlean_verify_recursive(byte* depsHash, byte* vk, nuint vkLen, byte* proof, nuint proofLen);
