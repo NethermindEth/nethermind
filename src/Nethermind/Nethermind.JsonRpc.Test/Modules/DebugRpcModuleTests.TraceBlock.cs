@@ -1291,7 +1291,6 @@ public partial class DebugRpcModuleTests
         [Values(null, "noopTracer", "callTracer", "muxTracer")] string? tracer,
         [Values(null, false, true)] bool? streamMode)
     {
-        // A JavaScript mux child reports the duration error through the JavaScript failure path
         Dictionary<string, object>? tracerConfig = tracer == "muxTracer"
             ? new() { ["{step:function(){},fault:function(){},result:function(){return {};}}"] = new { } }
             : null;
