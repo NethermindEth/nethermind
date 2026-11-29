@@ -313,6 +313,23 @@ public class DiscoveryNodeLimiterTests
     }
 
     [Test]
+    public void ManagedNodeExemptions_keep_hostname_static_peer_exempt_without_dns()
+    {
+        // A transient DNS failure at construction must not omit a configured static identity:
+        // the id is derived from validated enode syntax, independently of DNS resolution.
+        PublicKey key = TestItem.PrivateKeys[52].PublicKey;
+        string staticEnode = $"enode://{key.ToString(false)}@unresolvable-host.invalid:30303";
+        NetworkConfig configWithStatic = new() { StaticPeers = staticEnode };
+        ManagedNodeExemptions exemptions = new(
+            Substitute.For<IStaticNodesManager>(),
+            Substitute.For<ITrustedNodesManager>(),
+            configWithStatic,
+            LimboLogs.Instance);
+
+        Assert.That(exemptions.IsExempt(key), Is.True);
+    }
+
+    [Test]
     public void Revoked_exemption_recharges_on_next_refresh_when_there_is_room()
     {
         DiscoveryNodeLimiter limiter = CreateLimiter();
