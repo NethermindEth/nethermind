@@ -322,6 +322,38 @@ public class KBucketTreeTests
     }
 
     [Test]
+    public void Full_unsplittable_leaf_probes_without_charging_and_promotion_charges()
+    {
+        SubnetLimiter limiter = new(bucketLimit: 16, tableLimit: 10);
+        KBucketTree<int, int> tree = CreateTree(k: 2, beta: -100, limiter: limiter);
+
+        Assert.That(Add(tree, 100, 100), Is.EqualTo(BucketAddResult.Added));
+        Assert.That(Add(tree, 101, 101), Is.EqualTo(BucketAddResult.Added));
+        int admitsBefore = limiter.AdmitCalls;
+
+        // Bucket is full and unsplittable: the absent key parks in the replacement cache.
+        // The probe must not publish a transient charge, so WouldAdmit stays true and
+        // TryAdmit is never called for the parked candidate.
+        Assert.That(Add(tree, 102, 102), Is.EqualTo(BucketAddResult.Full));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(limiter.CountFor(1), Is.EqualTo(2));
+            Assert.That(limiter.AdmitCalls, Is.EqualTo(admitsBefore));
+            Assert.That(limiter.WouldAdmit(102), Is.True);
+            Assert.That(tree.IterateBuckets().SelectMany(static bucket => bucket.Nodes), Does.Not.Contain(102));
+        }
+
+        // Freeing a slot promotes the parked candidate, which charges at promotion time.
+        Assert.That(tree.Remove(100), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.TryGet(102, out _), Is.True);
+            Assert.That(limiter.CountFor(1), Is.EqualTo(2));
+        }
+        AssertCountsMatchActiveEntries(tree, limiter);
+    }
+
+    [Test]
     public void Promotion_into_a_free_slot_is_admitted()
     {
         SubnetLimiter limiter = new(bucketLimit: 2, tableLimit: 10);
@@ -456,12 +488,15 @@ public class KBucketTreeTests
 
         public int ReleaseCalls { get; private set; }
 
+        public int AdmitCalls { get; private set; }
+
         public int CountFor(int key) => _counts.GetValueOrDefault(key);
 
         public IEnumerable<int> Keys => _counts.Keys;
 
         public bool TryAdmit(int node, ReadOnlySpan<int> bucketNodes)
         {
+            AdmitCalls++;
             int key = KeyOf(node);
             if (Exempt.Contains(node))
             {
@@ -497,6 +532,23 @@ public class KBucketTreeTests
             Exempt.Contains(node) ||
             (_held.TryGetValue(node, out int heldKey) && heldKey == KeyOf(node)) ||
             _counts.GetValueOrDefault(KeyOf(node)) < tableLimit;
+
+        public bool ProbeAdmit(int node, ReadOnlySpan<int> bucketNodes)
+        {
+            int key = KeyOf(node);
+            if (Exempt.Contains(node)) return true;
+            if (_held.TryGetValue(node, out int existingKey) && existingKey == key) return true;
+
+            int inBucket = 0;
+            foreach (int bucketNode in bucketNodes)
+            {
+                if (bucketNode == node || Exempt.Contains(bucketNode)) continue;
+                if (KeyOf(bucketNode) == key && ++inBucket >= bucketLimit) break;
+            }
+
+            if (inBucket >= bucketLimit) return false;
+            return _counts.GetValueOrDefault(key) < tableLimit;
+        }
 
         private void Decrement(int key)
         {

@@ -111,6 +111,44 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
                     continue;
                 }
 
+                // A full unsplittable leaf can only park an absent key in the replacement cache, which
+                // holds no charge until promotion. Probe without charging so a transient charge never
+                // becomes visible to the limiter-lock-only WouldAdmit consumer between TryAdmit and
+                // the Full release. Promotion via TryAdmit charges on a free slot.
+                if (_limiter is not null
+                    && !current.Bucket.ContainsNode(nodeHash)
+                    && current.Bucket.Count >= _k
+                    && !ShouldSplit(depth, logDistance))
+                {
+                    if (!_limiter.ProbeAdmit(node, current.Bucket.GetAllCached()))
+                    {
+                        if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Subnet limiter rejected node {node}");
+                        nodeToStore = node;
+                        toRefresh = default;
+                        fireAdded = false;
+                        return BucketAddResult.Rejected;
+                    }
+
+                    nodeToStore = node;
+                    if (_mergeOnRefresh is not null && current.Bucket.TryGetStored(nodeHash, out TNode? previousUncharged))
+                    {
+                        _isMergingRefresh = true;
+                        try
+                        {
+                            nodeToStore = _mergeOnRefresh(node, previousUncharged);
+                        }
+                        finally
+                        {
+                            _isMergingRefresh = false;
+                        }
+                    }
+
+                    BucketAddResult unchargedResp = current.Bucket.TryAddOrRefresh(nodeHash, nodeToStore, out toRefresh);
+                    fireAdded = unchargedResp == BucketAddResult.Added;
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Failed to add node {nodeHash} {nodeToStore}. Bucket at depth {depth} is full. {_k} {current.Bucket.Count}");
+                    return unchargedResp;
+                }
+
                 if (_limiter is not null && !_limiter.TryAdmit(node, current.Bucket.GetAllCached()))
                 {
                     if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Subnet limiter rejected node {node}");

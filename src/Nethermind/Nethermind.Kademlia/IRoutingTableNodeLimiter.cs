@@ -23,4 +23,15 @@ public interface IRoutingTableNodeLimiter<TNode>
 
     /// <summary>Table-wide probe: whether <see cref="TryAdmit"/> would find a table slot. Does not reserve.</summary>
     bool WouldAdmit(TNode node);
+
+    /// <summary>
+    /// Bucket-scoped probe: whether <see cref="TryAdmit"/> would admit <paramref name="node"/> to the bucket
+    /// whose active entries are <paramref name="bucketNodes"/>. Pure check: never charges, releases, or
+    /// mutates limiter state.
+    /// </summary>
+    /// <remarks>
+    /// The default implementation falls back to the table-wide <see cref="WouldAdmit"/> probe.
+    /// Called under the routing-table lock. Must not call back into the table.
+    /// </remarks>
+    bool ProbeAdmit(TNode node, ReadOnlySpan<TNode> bucketNodes) => WouldAdmit(node);
 }

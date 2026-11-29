@@ -139,6 +139,25 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         }
     }
 
+    /// <inheritdoc/>
+    public bool ProbeAdmit(Node node, ReadOnlySpan<Node> bucketNodes)
+    {
+        lock (_lock)
+        {
+            return ProbeAdmitLocked(node, bucketNodes);
+        }
+    }
+
+    private bool ProbeAdmitLocked(Node node, ReadOnlySpan<Node> bucketNodes)
+    {
+        if (!_networkConfig.FilterDiscoveryNodesByRecentIp) return true;
+        if (IsExempt(node)) return true;
+        if (GetKey(node) is not { } key) return true;
+        if (_held.TryGetValue(node.Id, out NodeFilter.IpSubnetKey existingKey) && existingKey.Equals(key)) return true;
+        if (CountInBucket(bucketNodes, key, node.Id) >= BucketLimit) return false;
+        return !_counts.TryGetValue(key, out int tableCount) || tableCount < TableLimit;
+    }
+
     private bool WouldAdmitLocked(Node node)
     {
         if (!_networkConfig.FilterDiscoveryNodesByRecentIp) return true;
