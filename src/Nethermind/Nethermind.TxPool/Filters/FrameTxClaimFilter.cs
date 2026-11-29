@@ -30,15 +30,16 @@ namespace Nethermind.TxPool.Filters;
 /// A gossiped transaction's verification yields between claims to block processing and to this node's block
 /// building, and is deferred, as <see cref="FrameTxSimulationFilter"/> defers its simulation.
 /// </remarks>
-/// <param name="acceptAggregated">Admits a leanSPHINCS claim whose witness a verified EIP-8288 proof stands for, as an
-/// EIP-8518 proof wrapper or a reorged block hands it, once EIP-8288 is active; for a node aggregating its mempool, which can
-/// build such a transaction into a block.</param>
+/// <param name="aggregateCoverage">For a node aggregating its mempool, which can build such a transaction into a block:
+/// whether held, verified EIP-8288 proofs cover a transaction's aggregatable claims. A leanSPHINCS claim whose witness such a
+/// proof stands for, as an EIP-8437 proof wrapper or a reorged block hands it, is then admitted once EIP-8288 is active,
+/// and only while that coverage is held: EIP-8437 readmits a reorged transaction with omitted witnesses only with it.</param>
 internal sealed class FrameTxClaimFilter(
     IChainHeadSpecProvider specProvider,
     IEthereumEcdsa ecdsa,
     ILogger logger,
     IChainHeadInfoProvider? headInfo = null,
-    bool acceptAggregated = false)
+    Func<Transaction, bool>? aggregateCoverage = null)
     : IIncomingTxFilter
 {
     private readonly Func<bool>? _blockWorkInProgress = headInfo is null ? null : () => headInfo.IsProcessingBlock || headInfo.IsBuildingBlock;
@@ -52,9 +53,16 @@ internal sealed class FrameTxClaimFilter(
         }
 
         IReleaseSpec spec = specProvider.GetCurrentHeadSpec();
-        if (!FrameTxClaimVerifier.CheckWitnesses(tx, allowPlaceholders: false, out string? error, acceptAggregated && spec.IsEip8288Enabled))
+        if (!FrameTxClaimVerifier.CheckWitnesses(tx, allowPlaceholders: false, out string? error, aggregateCoverage is not null && spec.IsEip8288Enabled))
         {
             return Reject(tx, error!, ref state);
+        }
+
+        // Missing coverage is unavailability, not an invalid witness, so it is not counted as one.
+        if (FrameTxClaimVerifier.HasAggregatedWitness(tx) && !aggregateCoverage!(tx))
+        {
+            if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {NotCovered}.");
+            return AcceptTxResult.Invalid.WithMessage(NotCovered);
         }
 
         // Same availability test the processor makes, so a chain reaching P256VERIFY via RIP-7212 rather
@@ -83,6 +91,8 @@ internal sealed class FrameTxClaimFilter(
         state.FrameClaimsVerified = !hasSkippedClaims;
         return AcceptTxResult.Accepted;
     }
+
+    private const string NotCovered = "no held proof covers its aggregated claims";
 
     private AcceptTxResult Reject(Transaction tx, string error, ref TxFilteringState state)
     {

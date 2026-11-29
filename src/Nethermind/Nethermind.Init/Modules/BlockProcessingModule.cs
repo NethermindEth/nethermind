@@ -132,7 +132,10 @@ public class BlockProcessingModule(IInitConfig initConfig, IBlocksConfig blocksC
                 ctx.Resolve<ITxGossipPolicy>(),
                 frameTxPrefixSimulator: ctx.ResolveOptional<IFrameTxPrefixSimulator>(),
                 stateHeaderProvider: ctx.Resolve<IStateHeaderProvider>(),
-                blocksConfig: ctx.Resolve<IBlocksConfig>()))
+                blocksConfig: ctx.Resolve<IBlocksConfig>(),
+                aggregateCoverage: ctx.ResolveOptional<DependencyProofCache>() is { } proofCache
+                    ? tx => proofCache.Covers(ProofWrapperCodec.AggregatedDependencies(tx))
+                    : null))
             .AddSingleton<ITxSender, ITxPool, IWallet, IChainHeadSpecProvider, ITimestamper, INonceManager, IEthereumEcdsa>((txPool, wallet, specProvider, timestamper, nonceManager, ecdsa) =>
                 new TxPoolSender(txPool, new TxSealer(new WalletTxSigner(wallet, specProvider.ChainId), timestamper), nonceManager, ecdsa, specProvider))
             .AddSingleton<IBackgroundTaskScheduler, IMainProcessingContext, IChainHeadInfoProvider, ILogManager>((mainProcessingContext, chainHeadInfoProvider, logManager) => new BackgroundTaskScheduler(

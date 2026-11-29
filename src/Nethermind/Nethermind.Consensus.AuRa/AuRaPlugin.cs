@@ -25,6 +25,7 @@ using Nethermind.Consensus.AuRa.Rewards;
 using Nethermind.Consensus.AuRa.Services;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Transactions;
 using Nethermind.Consensus.Validators;
@@ -174,7 +175,10 @@ namespace Nethermind.Consensus.AuRa
                 txPriorityContract is not null || localDataSource is not null,
                 frameTxPrefixSimulator: ctx.ResolveOptional<IFrameTxPrefixSimulator>(),
                 stateHeaderProvider: ctx.Resolve<IStateHeaderProvider>(),
-                blocksConfig: ctx.Resolve<IBlocksConfig>());
+                blocksConfig: ctx.Resolve<IBlocksConfig>(),
+                aggregateCoverage: ctx.ResolveOptional<DependencyProofCache>() is { } proofCache
+                    ? tx => proofCache.Covers(ProofWrapperCodec.AggregatedDependencies(tx))
+                    : null);
         }
 
         private static IComparer<Transaction> CreateTxPoolTxComparer(IComponentContext ctx, TxPriorityContract? txPriorityContract, TxPriorityContract.LocalDataSource? localDataSource)

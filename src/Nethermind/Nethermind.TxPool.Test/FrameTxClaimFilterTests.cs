@@ -115,18 +115,20 @@ internal class FrameTxClaimFilterTests
     }
 
     /// <summary>A leanSPHINCS witness a verified EIP-8288 proof stands for is admitted only by a node aggregating its mempool,
-    /// which can build the transaction, and only once EIP-8288 is active.</summary>
-    [TestCase(true, true, true)]
-    [TestCase(false, true, false)]
-    [TestCase(true, false, false)]
-    public void Accept_AggregatedWitness_OnlyWhenAggregatingTheMempool(bool acceptAggregated, bool eip8288, bool expected)
+    /// which can build the transaction, only once EIP-8288 is active, and only while a held proof covers it, as EIP-8437 asks of
+    /// a transaction a reorg returns with omitted witnesses.</summary>
+    [TestCase(true, true, true, true)]
+    [TestCase(false, true, true, false)]
+    [TestCase(true, false, true, false)]
+    [TestCase(true, true, false, false, TestName = "Accept_AggregatedWitness_NoHeldCoverage_IsRejected")]
+    public void Accept_AggregatedWitness_OnlyWhenAggregatingTheMempool(bool acceptAggregated, bool eip8288, bool covered, bool expected)
     {
         Transaction tx = LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
         tx.ClaimWitnesses![0] = FrameTxClaimVerifier.AggregatedWitness;
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(eip8288 ? Eip8288Prototype.Instance : Eip8141Prototype.Instance);
         FrameTxClaimFilter filter = new(specProvider, EthereumEcdsa, LimboLogs.Instance.GetClassLogger<FrameTxClaimFilterTests>(),
-            acceptAggregated: acceptAggregated);
+            aggregateCoverage: acceptAggregated ? _ => covered : null);
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 
         AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
