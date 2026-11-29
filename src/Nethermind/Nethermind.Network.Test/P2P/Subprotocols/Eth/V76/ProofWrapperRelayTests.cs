@@ -660,10 +660,11 @@ public class ProofWrapperRelayTests
         await context.Relay.OnAnnouncement(late, [Announcement(waiting)]);
         Assert.That(late.Requests, Is.EqualTo(1), "precondition: fetched once and deferred");
 
-        await Task.Delay(TimeSpan.FromSeconds(2.1) - clock.Elapsed);
+        await Task.Delay(Until(TimeSpan.FromSeconds(2.1), clock));
         await SpendGlobalBudget(context, 1);
-        await Task.Delay(TimeSpan.FromSeconds(3.5) - clock.Elapsed);
-        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(4)), "precondition: still within the second global window");
+        await Task.Delay(Until(TimeSpan.FromSeconds(3.5), clock));
+        // A runner too slow to stay within the second global window cannot exercise the case.
+        Assume.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(4)));
         context.Relay.Tick();
         Assert.That(late.Requests, Is.EqualTo(1), "not downloaded again while the new window is spent");
 
@@ -673,6 +674,9 @@ public class ProofWrapperRelayTests
         Assert.That(() => context.TxPool.ReceivedCalls().Any(c => c.GetArguments() is [Transaction submitted, ..] && submitted.Hash == tx.Hash),
             Is.True.After(5000, 10));
     }
+
+    private static TimeSpan Until(TimeSpan target, System.Diagnostics.Stopwatch clock) =>
+        target > clock.Elapsed ? target - clock.Elapsed : TimeSpan.Zero;
 
     /// <summary>Has fresh nodes spend the unreserved part of the global verification window.</summary>
     private static async Task SpendGlobalBudget(Context context, int round)
@@ -1153,9 +1157,28 @@ public class ProofWrapperRelayTests
         }
     }
 
-    private static Transaction WithFee(Transaction tx, ulong gwei)
+    /// <summary>A transaction whose fee cap is below the head's base fee ranks after the payable ones, whatever its tip.</summary>
+    [Test]
+    public void Aggregate_TransactionBelowTheBaseFee_RanksAfterThePayableOnes()
     {
-        tx.GasPrice = tx.DecodedMaxFeePerGas = gwei * 1_000_000_000UL;
+        using Context context = new();
+        context.BlockTree.Head.Returns(Build.A.Block.WithBaseFeePerGas(5_000_000_000UL).TestObject);
+        Transaction[] payable = new Transaction[256];
+        for (int i = 0; i < payable.Length; i++) payable[i] = WithFee(Tx((ulong)i, Keccak.Compute([(byte)(i >> 8), (byte)i])), 6);
+        Transaction unpayable = WithFee(Tx(1000, TestItem.KeccakE), tip: 100, maxFee: 4);
+        context.TxPool.GetPendingTransactions().Returns([unpayable, .. payable]);
+
+        ProofWrapper wrapper = context.Relay.Aggregate()!;
+
+        Assert.That(wrapper.Transactions.Select(static tx => tx.Hash), Does.Not.Contain(unpayable.Hash));
+    }
+
+    private static Transaction WithFee(Transaction tx, ulong gwei) => WithFee(tx, gwei, gwei);
+
+    private static Transaction WithFee(Transaction tx, ulong tip, ulong maxFee)
+    {
+        tx.GasPrice = tip * 1_000_000_000UL;
+        tx.DecodedMaxFeePerGas = maxFee * 1_000_000_000UL;
         tx.Hash = tx.CalculateHash();
         return tx;
     }
@@ -1213,11 +1236,13 @@ public class ProofWrapperRelayTests
             ProofCache = new DependencyProofCache(Verifier, LimboLogs.Instance);
             Registry = new SparseBlobPoolPeerRegistry(TxPool, new BlobCustodyTracker(), RunImmediatelyScheduler.Instance, LimboLogs.Instance);
             Relay = new ProofWrapperRelay(TxPool, ProofCache, new TestSingleReleaseSpecProvider(spec ?? Eip8288Prototype.Instance),
-                Substitute.For<IBlockTree>(), Timestamper.Default, new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool },
+                BlockTree, Timestamper.Default, new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool },
                 LimboLogs.Instance, samplesBlobs ? registry ?? Registry : null);
         }
 
         public SparseBlobPoolPeerRegistry Registry { get; }
+
+        public IBlockTree BlockTree { get; } = Substitute.For<IBlockTree>();
 
         public ITxPool TxPool { get; } = Substitute.For<ITxPool>();
         public FakeVerifier Verifier { get; } = new();

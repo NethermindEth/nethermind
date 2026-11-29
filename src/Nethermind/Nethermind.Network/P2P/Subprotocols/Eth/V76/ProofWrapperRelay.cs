@@ -15,6 +15,7 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
 using Nethermind.Network.P2P.Subprotocols.Eth.V76.Messages;
@@ -1063,28 +1064,31 @@ public sealed class ProofWrapperRelay : IDisposable
         return ProofWrapperCodec.Create(encodings, transactions, canonical, proof);
     }
 
-    /// <summary>The uncovered pending frame transactions, the blob pool's included, highest fee first; a blob pool light record
-    /// is read in full, without blob data, only once it is reached.</summary>
+    /// <summary>The uncovered pending frame transactions, the blob pool's included, highest effective tip at the head's base
+    /// fee first, as block production picks them; a blob pool light record is read in full, without blob data, only once it is
+    /// reached.</summary>
     private IEnumerable<Transaction> AggregationCandidates()
     {
-        List<(Transaction Tx, bool Light)> candidates = [];
-        foreach (Transaction tx in _txPool.GetPendingTransactions())
+        UInt256 baseFee = _blockTree.Head?.Header.BaseFeePerGas ?? UInt256.Zero;
+        List<(Transaction Tx, bool Light, bool Payable, UInt256 Tip)> candidates = [];
+        void Add(Transaction tx, bool light)
         {
-            if (tx.Type == TxType.FrameTx && !IsCovered(tx.Hash!)) candidates.Add((tx, false));
+            if (tx.Type != TxType.FrameTx || IsCovered(tx.Hash!)) return;
+            bool payable = tx.TryCalculatePremiumPerGas(baseFee, out UInt256 tip);
+            candidates.Add((tx, light, payable, tip));
         }
 
+        foreach (Transaction tx in _txPool.GetPendingTransactions()) Add(tx, light: false);
         foreach (Transaction[] senderTxs in _txPool.GetPendingLightBlobTransactionsBySender().Values)
         {
-            foreach (Transaction light in senderTxs)
-            {
-                if (light.Type == TxType.FrameTx && !IsCovered(light.Hash!)) candidates.Add((light, true));
-            }
+            foreach (Transaction light in senderTxs) Add(light, light: true);
         }
 
-        candidates.Sort(static (left, right) => right.Tx.MaxPriorityFeePerGas.CompareTo(left.Tx.MaxPriorityFeePerGas) is var byTip and not 0
-            ? byTip
+        candidates.Sort(static (left, right) =>
+            right.Payable.CompareTo(left.Payable) is var byPayable and not 0 ? byPayable
+            : right.Tip.CompareTo(left.Tip) is var byTip and not 0 ? byTip
             : right.Tx.MaxFeePerGas.CompareTo(left.Tx.MaxFeePerGas));
-        foreach ((Transaction tx, bool light) in candidates)
+        foreach ((Transaction tx, bool light, _, _) in candidates)
         {
             if (!light) yield return tx;
             else if (_txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Transaction? full)) yield return full;
