@@ -168,7 +168,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         _dialHistory = discovery?.DialHistory ?? new PeerDialHistory(_timestamper);
         _localCustody = new DiscoveryNodeCustodySource(discovery);
         _outboundDialGate = new SemaphoreSlim(Math.Max(1, config.MaxConcurrentOutboundDials));
-        ValidateStaticPeers(StaticPeerAddresses(), config.QuicPort > 0);
+        ValidateStaticPeers(_config.StaticPeers, config.QuicPort > 0);
 
         // A session the remote side opened has no dial here to admit it through; this is its only way in.
         p2p.SessionEstablished += OnSessionEstablished;
@@ -392,14 +392,13 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     {
         await MaintainPeerBandAsync(token, trim: false);
         await CheckHealthRoundAsync(token);
-        await TrimToPeerBandAsync(StaticPeerAddresses(), token);
+        await TrimToPeerBandAsync(token);
         PublishCustodyShortfall();
     }
 
     private async Task MaintainPeerBandAsync(CancellationToken token, bool trim = true)
     {
-        string[] staticAddresses = StaticPeerAddresses();
-        foreach (string address in staticAddresses)
+        foreach (string address in StaticPeerAddresses())
         {
             if (!IsConnected(address))
             {
@@ -409,7 +408,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
         if (trim)
         {
-            await TrimToPeerBandAsync(staticAddresses, token);
+            await TrimToPeerBandAsync(token);
             PublishCustodyShortfall();
         }
     }
@@ -422,14 +421,14 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     /// <remarks>Keep static peers and the last custodian of each sampled column (fulu/das-core.md). Rank others by health failures, then
     /// stale head; protected peers may leave the pool above the ceiling. An admission one over the ceiling drops its replaced peer itself
     /// once complete, so a trim that runs first must take only that one peer.</remarks>
-    private async Task TrimToPeerBandAsync(string[] staticAddresses, CancellationToken token)
+    private async Task TrimToPeerBandAsync(CancellationToken token)
     {
         if (_peers.Count <= _config.MaxPeerCount)
         {
             return;
         }
 
-        List<ManagedPeer> trimmable = TrimmableWorstFirst(staticAddresses);
+        List<ManagedPeer> trimmable = TrimmableWorstFirst();
         IReadOnlyList<ulong> sampled = _localCustody.Current?.SampledColumns ?? [];
         int[] custodians = CustodianCounts(sampled);
         int toDrop = Math.Min(trimmable.Count, _peers.Count - _config.MaxPeerCount);
@@ -455,20 +454,14 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         }
     }
 
-    private List<ManagedPeer> TrimmableWorstFirst(string[] staticAddresses)
+    private List<ManagedPeer> TrimmableWorstFirst()
     {
-        // By peer id, not pool key: a static peer that connected to us first is keyed by the address it
-        // came from, which never equals its configured dial address.
-        HashSet<string> exempt = [with(StringComparer.Ordinal)];
-        foreach (string address in staticAddresses)
-        {
-            exempt.Add(ExtractPeerId(address));
-        }
-
         List<ManagedPeer> trimmable = [];
         foreach (KeyValuePair<string, ManagedPeer> peer in _peers)
         {
-            if (!exempt.Contains(peer.Value.PeerId))
+            // By peer id, not pool key: a static peer that connected to us first is keyed by the address it
+            // came from, which never equals its configured dial address.
+            if (!IsStaticPeer(peer.Value.PeerId))
             {
                 trimmable.Add(peer.Value);
             }
@@ -518,7 +511,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
             }
         }
 
-        foreach (ManagedPeer peer in TrimmableWorstFirst(StaticPeerAddresses()))
+        foreach (ManagedPeer peer in TrimmableWorstFirst())
         {
             if (peer.Direction == PeerDirection.Outbound && OutboundCount <= OutboundFloor) continue;
             if (!IsLastCustodian(peer.Custody, sampled, custodians))
@@ -873,8 +866,16 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     private bool IsStaticPeer(string peerId)
     {
-        foreach (string address in StaticPeerAddresses())
-            if (ExtractPeerId(address) == peerId) return true;
+        ReadOnlySpan<char> staticPeers = _config.StaticPeers;
+        foreach (Range range in staticPeers.Split(','))
+        {
+            ReadOnlySpan<char> address = staticPeers[range].Trim();
+            if (!address.IsEmpty && ExtractPeerIdSpan(address).SequenceEqual(peerId))
+            {
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -1152,15 +1153,42 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         _ => "Other",
     };
 
-    private string[] StaticPeerAddresses() =>
-        _config.StaticPeers?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+    private IReadOnlyList<string> StaticPeerAddresses()
+    {
+        ReadOnlySpan<char> staticPeers = _config.StaticPeers;
+        if (staticPeers.IsEmpty)
+        {
+            return [];
+        }
+
+        List<string> addresses = [];
+        foreach (Range range in staticPeers.Split(','))
+        {
+            ReadOnlySpan<char> address = staticPeers[range].Trim();
+            if (!address.IsEmpty)
+            {
+                addresses.Add(address.ToString());
+            }
+        }
+
+        return addresses;
+    }
 
     /// <summary>Refuses a static peer the maintenance round could never dial.</summary>
     /// <exception cref="InvalidConfigurationException">An address does not decode, has no peer id, or uses an unsupported address form.</exception>
-    private static void ValidateStaticPeers(string[] addresses, bool quicEnabled)
+    private static void ValidateStaticPeers(string? staticPeers, bool quicEnabled)
     {
-        foreach (string address in addresses)
+        ReadOnlySpan<char> raw = staticPeers;
+        Span<Range> parts = stackalloc Range[9];
+        foreach (Range range in raw.Split(','))
         {
+            ReadOnlySpan<char> addressSpan = raw[range].Trim();
+            if (addressSpan.IsEmpty)
+            {
+                continue;
+            }
+
+            string address = addressSpan.ToString();
             Multiaddress multiaddress;
             try
             {
@@ -1171,15 +1199,32 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
                 throw new InvalidConfigurationException($"BeaconChain.StaticPeers entry '{address}' is not a multiaddr: {e.Message}", ExitCodes.ForbiddenOptionValue);
             }
 
-            string[] parts = address.Split('/');
-            bool tcp = parts is ["", "ip4" or "ip6" or "dns" or "dns4" or "dns6", _, "tcp", _, "p2p", _];
-            bool quic = quicEnabled && parts is ["", "ip4" or "ip6", _, "udp", _, "quic-v1", "p2p", _];
-            bool validPort = parts.Length > 4 && ushort.TryParse(parts[4], out ushort port) && port != 0;
+            int count = addressSpan.Split(parts, '/');
+            bool tcp = count == 7
+                && addressSpan[parts[0]].IsEmpty
+                && addressSpan[parts[1]] is "ip4" or "ip6" or "dns" or "dns4" or "dns6"
+                && addressSpan[parts[3]] is "tcp"
+                && addressSpan[parts[5]] is "p2p";
+            bool quic = quicEnabled && count == 8
+                && addressSpan[parts[0]].IsEmpty
+                && addressSpan[parts[1]] is "ip4" or "ip6"
+                && addressSpan[parts[3]] is "udp"
+                && addressSpan[parts[5]] is "quic-v1"
+                && addressSpan[parts[6]] is "p2p";
+            bool validPort = count > 4 && ushort.TryParse(addressSpan[parts[4]], out ushort port) && port != 0;
             if (multiaddress.GetPeerId() is null || !validPort || !(tcp || quic))
             {
                 throw new InvalidConfigurationException($"BeaconChain.StaticPeers entry '{address}' must name a TCP endpoint or an enabled QUIC IP endpoint with a /p2p/<peer-id> component.", ExitCodes.ForbiddenOptionValue);
             }
         }
+    }
+
+    private static ReadOnlySpan<char> ExtractPeerIdSpan(ReadOnlySpan<char> address)
+    {
+        int index = address.LastIndexOf(PeerIdSeparator, StringComparison.Ordinal);
+        return index < 0
+            ? throw new ArgumentException($"{address} has no {PeerIdSeparator} peer id", nameof(address))
+            : address[(index + PeerIdSeparator.Length)..];
     }
 
     /// <summary>The stable part of a dial address to key the ban list and diagnostics on: the libp2p peer id after the last <c>/p2p/</c> component.</summary>
