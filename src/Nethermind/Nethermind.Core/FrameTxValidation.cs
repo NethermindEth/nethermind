@@ -20,9 +20,10 @@ public static class FrameTxValidation
     public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, PROOF, or ASSERT";
     public const string ProofFrameNotEnabled = "PROOF frames are not enabled";
     public const string ProofFrameNotLeading = "PROOF frames must lead the frame list";
-    public const string InvalidProofFrame = "PROOF frames must have zero flags and state gas limit";
+    public const string InvalidProofFrame = "PROOF frames may set only the proof flags and must have zero state gas limit";
     public const string ProofFrameDataTooShort = "PROOF frame data must hold a 32-byte key and a 32-byte msg";
     public const string ZeroProofKey = "PROOF frame key must not be zero";
+    public const string CommittedProofWithZeroMsg = "PROOF frame committing to its proof must carry an explicit msg";
     public const string SignaturesWithProofMode = "frame transaction must not carry signatures once PROOF mode is enabled";
     public const string MissingSignaturesBeforeProofMode = "frame transaction must carry a signature list before PROOF mode is enabled";
     public const int ProofClaimLength = 64;
@@ -117,7 +118,7 @@ public static class FrameTxValidation
         {
             TxFrame frame = frames[i];
 
-            if (frame.Mode > FrameMode.Assert)
+            if (frame.Mode > FrameMode.Proof)
             {
                 error = InvalidMode;
                 return false;
@@ -152,7 +153,7 @@ public static class FrameTxValidation
                 }
             }
 
-            if (frame.Flags > (TxFrame.ApproveScopeMask | FrameFlags.AtomicBatch))
+            if (frame.Mode != FrameMode.Proof && (frame.Flags & ~(TxFrame.ApproveScopeMask | FrameFlags.AtomicBatch)) != 0)
             {
                 error = InvalidFlags;
                 return false;
@@ -279,9 +280,10 @@ public static class FrameTxValidation
             TxFrame frame = frames[i];
             error = !proofEnabled ? ProofFrameNotEnabled
                 : i > 0 && frames[i - 1].Mode != FrameMode.Proof ? ProofFrameNotLeading
-                : frame.Flags != FrameFlags.None || frame.StateGasLimit != 0 ? InvalidProofFrame
+                : (frame.Flags & ~(FrameFlags.ProofCommit | FrameFlags.ProofRead)) != 0 || frame.StateGasLimit != 0 ? InvalidProofFrame
                 : frame.Data.Length < ProofClaimLength ? ProofFrameDataTooShort
                 : frame.Data.Span[..32].IsZero() ? ZeroProofKey
+                : (frame.Flags & FrameFlags.ProofCommit) != 0 && frame.Data.Span[32..ProofClaimLength].IsZero() ? CommittedProofWithZeroMsg
                 : null;
             return error is null;
         }

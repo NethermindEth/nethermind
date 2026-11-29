@@ -32,13 +32,13 @@ public enum FrameMode : byte
     /// <remarks>Rejected at execution unless an earlier frame has already approved execution for the sender.</remarks>
     Sender = 2,
 
-    /// <summary>A leading frame that asserts the claim <c>(verifier, key, msg)</c> carried in its data, checked by
-    /// calling the verifier in the pure context.</summary>
-    Proof = 3,
-
     /// <summary>EIP-7906: a read-only trailing frame, called by <c>ENTRY_POINT</c>, that asserts the
     /// transaction's outcome.</summary>
-    Assert = 4,
+    Assert = 3,
+
+    /// <summary>A leading frame that asserts the claim <c>(verifier, key, msg)</c> carried in its data, checked by
+    /// calling the verifier in the pure context.</summary>
+    Proof = 4,
 }
 
 /// <summary>The approval scope an EIP-8141 frame may grant, plus its atomic-batch membership.</summary>
@@ -61,6 +61,12 @@ public enum FrameFlags : byte
 
     /// <summary>Ties the frame to the batch it opens or continues: any member failing unrolls them all.</summary>
     AtomicBatch = 0x4,
+
+    /// <summary>PROOF frames only: the signature hash commits to the proof through its digest.</summary>
+    ProofCommit = 0x8,
+
+    /// <summary>PROOF frames only: a <c>VERIFY</c> frame may read the frame's data.</summary>
+    ProofRead = 0x10,
 }
 
 /// <summary>

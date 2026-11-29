@@ -150,6 +150,22 @@ public class FrameTxProofModeTests
         yield return Case("NonZeroValue_Invalid",
             static tx => tx.Frames![0] = new TxFrame(FrameMode.Proof, FrameFlags.None, PrecompiledAddresses.Secp256k1Verifier, 10_000, 0, UInt256.One, tx.Frames[0].Data.ToArray()),
             true, FrameTxValidation.ValueOutsideSenderMode);
+        yield return Case("CommitFlagWithExplicitMsg_Valid",
+            static tx => tx.Frames![0] = ProofFrame(ProofData(Key(0xaa), FilledBytes(32, 0x11), []), FrameFlags.ProofCommit), true, null);
+        yield return Case("ReadFlagWithZeroMsg_Valid",
+            static tx => tx.Frames![0] = ProofFrame(tx.Frames[0].Data.ToArray(), FrameFlags.ProofRead), true, null);
+        yield return Case("CommitAndReadFlags_Valid",
+            static tx => tx.Frames![0] = ProofFrame(ProofData(Key(0xaa), FilledBytes(32, 0x11), []), FrameFlags.ProofCommit | FrameFlags.ProofRead), true, null);
+        yield return Case("CommitFlagWithZeroMsg_Rejected",
+            static tx => tx.Frames![0] = ProofFrame(tx.Frames[0].Data.ToArray(), FrameFlags.ProofCommit), true, FrameTxValidation.CommittedProofWithZeroMsg);
+        yield return Case("ReservedFlagBit_Invalid",
+            static tx => tx.Frames![0] = ProofFrame(tx.Frames[0].Data.ToArray(), (FrameFlags)0x20), true, FrameTxValidation.InvalidProofFrame);
+        yield return Case("AtomicBatchFlag_Invalid",
+            static tx => tx.Frames![0] = ProofFrame(tx.Frames[0].Data.ToArray(), FrameFlags.AtomicBatch), true, FrameTxValidation.InvalidProofFrame);
+        yield return Case("CommitFlagOnVerifyFrame_Invalid",
+            static tx => tx.Frames![1] = new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment | FrameFlags.ProofCommit, null, 100_000, 0, UInt256.Zero, Array.Empty<byte>()), true, FrameTxValidation.InvalidFlags);
+        yield return Case("ReadFlagOnSenderFrame_Invalid",
+            static tx => tx.Frames![1] = new TxFrame(FrameMode.Sender, FrameFlags.ProofRead, null, 100_000, 0, UInt256.Zero, Array.Empty<byte>()), true, FrameTxValidation.InvalidFlags);
         yield return Case("ExactClaimWithEmptyProof_Valid",
             static tx => tx.Frames![0] = ProofFrame(ProofData(Key(0xaa), new byte[32], [])), true, null);
     }
