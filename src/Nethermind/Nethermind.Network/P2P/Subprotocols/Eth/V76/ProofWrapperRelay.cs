@@ -646,7 +646,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
         state.Exchange(wrapper);
         // Only a proof this node verified itself, which became new coverage, earns a place in the reserved part of the caps.
-        if (Accept(wrapper, state) && !verified)
+        if (Accept(wrapper, peer, state) && !verified)
         {
             lock (_lock) state.Budget.Successes++;
         }
@@ -655,7 +655,7 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Admits a verified wrapper's transactions, and holds and relays it unless a retained witness fails.</summary>
     /// <returns>Whether the wrapper was held and admitted at least one transaction, which credits its sender; a wrapper whose
     /// transactions only await cells may still be relayed.</returns>
-    private bool Accept(ProofWrapper wrapper, PeerState source)
+    private bool Accept(ProofWrapper wrapper, IProofWrapperPeer peer, PeerState source)
     {
         // The proof stands for its dependencies whatever the transactions' other witnesses, so the transactions it admits
         // stay buildable even when the wrapper is discarded below.
@@ -696,6 +696,8 @@ public sealed class ProofWrapperRelay : IDisposable
         bool relay = admitted + pending > 0 && admitted >= rejected;
         bool held = Hold(wrapper);
         if (held && relay) AnnounceToAll(wrapper);
+        if (_logger.IsDebug)
+            _logger.Debug($"Proof wrapper {wrapper.Hash} from {peer}: {wrapper.Transactions.Length} transactions, {admitted} admitted, {pending} awaiting cells, {known} known, {rejected} rejected{(held && relay ? ", relayed" : "")}");
         Complete(wrapper.Hash.ValueHash256);
         return held && admitted > 0;
     }
@@ -982,19 +984,19 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
-    /// <summary>Aggregates pending frame transactions no held wrapper covers into one wrapper.</summary>
+    /// <summary>Aggregates pending frame transactions no held wrapper covers, blob-carrying ones included, into one wrapper.</summary>
     /// <remarks>A transaction with raw witnesses contributes them; one known only from a wrapper or a reorged block, which a
-    /// held wrapper no longer covers, is re-aggregated from the proofs that cover it, and is left out when none does.</remarks>
+    /// held wrapper no longer covers, is re-aggregated from the proofs that cover it, and is left out when none does. A
+    /// blob-carrying transaction enters in EIP-8070's elided form, as <see cref="ProofWrapperCodec.Normalize"/> requires.</remarks>
     /// <returns>The wrapper, or <see langword="null"/> when there is nothing to aggregate.</returns>
     internal ProofWrapper? Aggregate()
     {
-        Transaction[] pending = _txPool.GetPendingTransactions();
         List<(Transaction Tx, byte[] Encoding)> chosen = [];
         List<AggregatedDependency> witnessedDeps = [];
         List<ReadOnlyMemory<byte>> witnesses = [];
         List<AggregatedDependency> unwitnessed = [];
         int length = 0;
-        foreach (Transaction tx in pending)
+        foreach (Transaction tx in AggregationCandidates())
         {
             if (chosen.Count == MaxProducedTransactions) break;
             if (tx.Type != TxType.FrameTx || IsCovered(tx.Hash!) || ProofWrapperCodec.Normalize(tx) is not { } encoding) continue;
@@ -1046,6 +1048,24 @@ public sealed class ProofWrapperRelay : IDisposable
         Transaction[] transactions = new Transaction[chosen.Count];
         for (int i = 0; i < chosen.Count; i++) (transactions[i], encodings[i]) = chosen[i];
         return ProofWrapperCodec.Create(encodings, transactions, canonical, proof);
+    }
+
+    /// <summary>The pending frame transactions, then the blob pool's, whose light records are read in full without blob data.</summary>
+    private IEnumerable<Transaction> AggregationCandidates()
+    {
+        foreach (Transaction tx in _txPool.GetPendingTransactions()) yield return tx;
+
+        foreach (Transaction[] senderTxs in _txPool.GetPendingLightBlobTransactionsBySender().Values)
+        {
+            foreach (Transaction light in senderTxs)
+            {
+                if (light.Type == TxType.FrameTx && !IsCovered(light.Hash!)
+                    && _txPool.TryGetPendingTransactionWithoutBlobs(light.Hash!.ValueHash256, out Transaction? tx))
+                {
+                    yield return tx;
+                }
+            }
+        }
     }
 
     private void RecordAlternates()

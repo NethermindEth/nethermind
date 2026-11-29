@@ -1043,6 +1043,38 @@ public class ProofWrapperRelayTests
         }
     }
 
+    /// <summary>A blob-carrying frame transaction in the blob pool is aggregated in its elided form, and a peer receiving the
+    /// wrapper sends it to cell sampling.</summary>
+    [Test]
+    public async Task Aggregate_PendingBlobTransaction_IsCoveredByARelayedWrapper()
+    {
+        using Context producer = new();
+        Transaction blobTx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        Transaction light = new();
+        blobTx.CopyTo(light, copyHash: true);
+        light.NetworkWrapper = null;
+        producer.TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [blobTx.SenderAddress!] = [light] });
+        producer.TxPool.TryGetPendingTransactionWithoutBlobs(blobTx.Hash!.ValueHash256, out Arg.Any<Transaction?>())
+            .Returns(call =>
+            {
+                call[1] = BlobTransactionPayload.Elide(blobTx);
+                return true;
+            });
+
+        ProofWrapper wrapper = producer.Relay.Aggregate()!;
+        using Context receiver = new();
+        await receiver.Relay.OnAnnouncement(receiver.Peer(wrapper), [Announcement(wrapper)]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(wrapper.Transactions.Select(static tx => tx.Hash), Is.EqualTo(new[] { blobTx.Hash }));
+            Assert.That(wrapper.Transactions[0].NetworkWrapper, Is.TypeOf<ShardBlobNetworkWrapper>().With.Property(nameof(ShardBlobNetworkWrapper.Blobs)).Empty
+                .And.Property(nameof(ShardBlobNetworkWrapper.Commitments)).Length.EqualTo(1), "the elided sidecar keeps the commitments");
+            Assert.That(receiver.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
+            Assert.That(receiver.Registry.HasRecordedTransaction(blobTx.Hash.ValueHash256), Is.True);
+        }
+    }
+
     /// <summary>A reorg returns a transaction with aggregated witnesses to the pool; the proof of the block it came from
     /// covers it, so it is re-aggregated into a wrapper peers can fetch.</summary>
     [Test]
@@ -1092,6 +1124,7 @@ public class ProofWrapperRelayTests
             TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.Accepted);
             TxPool.ValidateTxForBlobSampling(default!).ReturnsForAnyArgs(AcceptTxResult.Accepted);
             TxPool.GetPendingTransactions().Returns([]);
+            TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]>());
             ProofCache = new DependencyProofCache(Verifier, LimboLogs.Instance);
             Registry = new SparseBlobPoolPeerRegistry(TxPool, new BlobCustodyTracker(), RunImmediatelyScheduler.Instance, LimboLogs.Instance);
             Relay = new ProofWrapperRelay(TxPool, ProofCache, new TestSingleReleaseSpecProvider(spec ?? Eip8288Prototype.Instance),
