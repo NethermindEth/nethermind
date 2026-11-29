@@ -305,7 +305,9 @@ public sealed class ProofWrapperRelay : IDisposable
     internal void AddLocal(ProofWrapper wrapper)
     {
         _proofCache.Remember(wrapper.Deps, wrapper.DepsHash, wrapper.Proof);
-        if (Hold(wrapper)) AnnounceToAll(wrapper);
+        bool held = Hold(wrapper);
+        if (held) AnnounceToAll(wrapper);
+        if (_logger.IsDebug) _logger.Debug($"Built proof wrapper {wrapper.Hash}: {wrapper.Transactions.Length} transactions, {wrapper.Length} bytes{(held ? ", announced" : ", not held")}");
     }
 
     /// <summary>Assigns every waiting fetch to its first announcer with a free request, up to 32 hashes per request, and

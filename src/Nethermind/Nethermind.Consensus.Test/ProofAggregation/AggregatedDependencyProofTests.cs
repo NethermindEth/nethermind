@@ -405,8 +405,6 @@ public class AggregatedDependencyProofTests
         Assert.That(produced.DependencyProof, Is.EqualTo(raw));
     }
 
-    /// <summary>Signatures fold in the fewest equal leaves within the native bound, and recursive inputs merge
-    /// <see cref="DependencyProofAggregator.FanIn"/> at a time in calls of their own.</summary>
     /// <summary>The builder and the mempool aggregation proving the same pending set back to back run the prover once.</summary>
     [Test]
     public void ProveDependencyProof_SameStatementBackToBack_ReusesTheProof()
@@ -426,6 +424,8 @@ public class AggregatedDependencyProofTests
         }
     }
 
+    /// <summary>Signatures fold in the fewest equal leaves within the native bound, and recursive inputs merge
+    /// <see cref="DependencyProofAggregator.FanIn"/> at a time in calls of their own.</summary>
     [TestCase(1, 0, new[] { 1 }, 1)]
     [TestCase(16, 0, new[] { 16 }, 1)]
     [TestCase(256, 0, new[] { 256 }, 1)]
