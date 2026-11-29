@@ -9,6 +9,7 @@ using Autofac;
 using Nethermind.Core.Test.IO;
 using Nethermind.Db;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.PersistedSnapshots;
 using Nethermind.State.Flat.PersistedSnapshots.Storage;
 using Nethermind.Trie;
@@ -52,7 +53,7 @@ public class PersistedSnapshotLoaderTests
         }
         ISnapshotCatalog catalog = Substitute.For<ISnapshotCatalog>();
         using BlobArenaManager blobs = new(Path.Combine(_testDir, "blobs"), 64 * 1024);
-        using PersistedSnapshotLoader loader = new(Substitute.For<ISnapshotRepository>(), arena, blobs, catalog,
+        using PersistedSnapshotLoader loader = new(Substitute.For<ISnapshotRepository>(), arena, blobs, catalog, new MemColumnsDb<FlatDbColumns>(),
             new FlatDbConfig { PersistedSnapshotBloomBitsPerKey = 0 }, LimboLogs.Instance);
 
         if (failArena) Assert.That(() => loader.ConvertAndRegister(snapshot), Throws.TypeOf<IOException>());
@@ -78,12 +79,39 @@ public class PersistedSnapshotLoaderTests
             arena,
             blobs,
             catalog,
+            new MemColumnsDb<FlatDbColumns>(),
             new FlatDbConfig { PersistedSnapshotBloomBitsPerKey = 0 },
             LimboLogs.Instance);
 
         loader.Load();
 
         arena.DidNotReceive().Open(Arg.Any<SnapshotLocation>());
+    }
+
+    [Test]
+    public void Load_DiscardsTheTierOfAFlatDbWipedForASync([Values] bool wiped)
+    {
+        CatalogEntry entry = new(default, default, new SnapshotLocation(0, 0, 4096), SnapshotTier.PersistedBase);
+        int initializedWith = -1;
+        IArenaManager arena = Substitute.For<IArenaManager>();
+        arena.Initialize(Arg.Do<IReadOnlyList<CatalogEntry>>(e => initializedWith = e.Count)).Returns(new HashSet<int> { 0 });
+        ISnapshotCatalog catalog = Substitute.For<ISnapshotCatalog>();
+        catalog.Load().Returns(new[] { entry });
+        MemColumnsDb<FlatDbColumns> flatDb = new();
+        if (wiped) BasePersistence.MarkWipeStarted(flatDb);
+
+        using BlobArenaManager blobs = new(Path.Combine(_testDir, "blobs"), 64 * 1024);
+        using PersistedSnapshotLoader loader = new(Substitute.For<ISnapshotRepository>(), arena, blobs, catalog, flatDb,
+            new FlatDbConfig { PersistedSnapshotBloomBitsPerKey = 0 }, LimboLogs.Instance);
+
+        loader.Load();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(initializedWith, Is.EqualTo(wiped ? 0 : 1));
+            if (wiped) catalog.Received(1).Remove(entry.To, entry.Tier);
+            else catalog.DidNotReceiveWithAnyArgs().Remove(default, default);
+        }
     }
 
     /// <summary>
