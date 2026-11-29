@@ -198,6 +198,26 @@ namespace Nethermind.Trie.Test.Pruning
         }
 
         [Test]
+        public void FindCachedOrUnknown_parallel_miss_does_not_double_count_memory()
+        {
+            using TrieStore trieStore = CreateTrieStore(pruningStrategy: new TestPruningStrategy(true));
+            long startSize = trieStore.MemoryUsedByDirtyCache;
+            TrieNode sizeProbe = new(NodeType.Leaf, Keccak.Zero);
+            long oneNodeSize = sizeProbe.GetMemorySize(false) + ExpectedPerNodeKeyMemorySize - MemorySizes.SmallObjectOverhead;
+
+            Parallel.For(0, Environment.ProcessorCount * 8, _ =>
+            {
+                trieStore.FindCachedOrUnknown(null, TreePath.Empty, TestItem.KeccakA);
+            });
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(trieStore.CachedNodesCount, Is.EqualTo(1));
+                Assert.That(trieStore.MemoryUsedByDirtyCache, Is.EqualTo(startSize + oneNodeSize));
+            }
+        }
+
+        [Test]
         public void Committed_node_replacing_a_cached_persisted_node_is_counted_in_its_place()
         {
             using TrieStore trieStore = CreateTrieStore();

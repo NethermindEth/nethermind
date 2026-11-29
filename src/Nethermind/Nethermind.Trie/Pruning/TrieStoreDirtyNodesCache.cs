@@ -82,7 +82,7 @@ internal class TrieStoreDirtyNodesCache
 
     public TrieNode FindCachedOrUnknown(in Key key)
     {
-        NodeRecord nodeRecord = GetOrAdd(in key, this);
+        NodeRecord nodeRecord = GetOrAddUnknown(in key);
         if (nodeRecord.Node.NodeType != NodeType.Unknown)
         {
             Metrics.IncrementLoadedFromCacheNodesCount();
@@ -173,19 +173,34 @@ internal class TrieStoreDirtyNodesCache
     // always above any real chain height.
     private const ulong NoCommitSentinel = ulong.MaxValue;
 
-    private NodeRecord GetOrAdd(in Key key, TrieStoreDirtyNodesCache cache) => _storeByHash
-        ? ByHashObjectCache.GetOrAdd(key.Keccak, static (keccak, cache) =>
+    /// <summary>
+    /// Creates an Unknown node for a missing key. Uses TryGetValue/TryAdd so only the
+    /// winning insert calls IncrementMemory; ConcurrentDictionary.GetOrAdd can run its
+    /// factory on several threads and would over-count discarded nodes.
+    /// </summary>
+    private NodeRecord GetOrAddUnknown(in Key key) => _storeByHash
+        ? GetOrAddUnknown(ByHashObjectCache, key.Keccak, key.Keccak)
+        : GetOrAddUnknown(ByKeyObjectCache, key, key.Keccak);
+
+    private NodeRecord GetOrAddUnknown<TKey>(ConcurrentDictionary<TKey, NodeRecord> dictionary, TKey key, Hash256 keccak)
+        where TKey : notnull
+    {
+        while (true)
         {
+            if (dictionary.TryGetValue(key, out NodeRecord existing))
+            {
+                return existing;
+            }
+
             TrieNode trieNode = new(NodeType.Unknown, keccak);
-            cache.IncrementMemory(trieNode);
-            return new NodeRecord(trieNode, NoCommitSentinel);
-        }, cache)
-        : ByKeyObjectCache.GetOrAdd(key, static (key, cache) =>
-        {
-            TrieNode trieNode = new(NodeType.Unknown, key.Keccak);
-            cache.IncrementMemory(trieNode);
-            return new NodeRecord(trieNode, NoCommitSentinel);
-        }, cache);
+            NodeRecord created = new(trieNode, NoCommitSentinel);
+            if (dictionary.TryAdd(key, created))
+            {
+                IncrementMemory(trieNode);
+                return created;
+            }
+        }
+    }
 
     public NodeRecord GetOrAdd(in Key key, NodeRecord record) => GetOrAdd(in key, record, out _);
 
