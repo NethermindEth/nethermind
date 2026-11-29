@@ -15,7 +15,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Consensus.Test.ProofAggregation;
 
-/// <summary>The EIP-8518 proof wrapper encoding and its checks against its transactions' claims.</summary>
+/// <summary>The EIP-8437 proof wrapper encoding and its checks against its transactions' claims.</summary>
 public class ProofWrapperTests
 {
     [Test]

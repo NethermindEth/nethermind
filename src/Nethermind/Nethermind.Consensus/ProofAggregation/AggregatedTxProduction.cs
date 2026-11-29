@@ -6,7 +6,7 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
-/// <summary>What block production's builds may do with transactions known only from EIP-8518 proof wrappers.</summary>
+/// <summary>What block production's builds may do with transactions known only from EIP-8437 proof wrappers.</summary>
 public sealed class AggregatedTxProduction
 {
     /// <summary>The parent and timestamp of a build whose aggregated transactions could not be proven in time, so that its

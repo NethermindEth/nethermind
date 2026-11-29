@@ -204,7 +204,7 @@ public partial class FrameTxProcessorTests
     }
 
     /// <summary>The pool's prefix simulation takes the stand-in a verified EIP-8288 proof leaves for a leanSPHINCS witness,
-    /// as an EIP-8518 proof wrapper hands it; a decoded empty witness is still refused.</summary>
+    /// as an EIP-8437 proof wrapper hands it; a decoded empty witness is still refused.</summary>
     [TestCase(true)]
     [TestCase(false)]
     public void PrefixSimulation_AggregatedLeanSphincsWitness_IsTakenAsProven(bool aggregated)

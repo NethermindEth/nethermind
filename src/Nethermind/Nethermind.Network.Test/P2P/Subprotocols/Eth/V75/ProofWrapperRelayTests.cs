@@ -19,8 +19,8 @@ using Nethermind.Crypto;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
-using Nethermind.Network.P2P.Subprotocols.Eth.V76;
-using Nethermind.Network.P2P.Subprotocols.Eth.V76.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V75;
+using Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 using Nethermind.Specs;
 using Nethermind.Stats.Model;
 using Nethermind.Specs.Forks;
@@ -28,9 +28,9 @@ using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
 
-namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V76;
+namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V75;
 
-/// <summary>EIP-8518 wrapper discovery, retrieval, validation, relay and mempool aggregation.</summary>
+/// <summary>EIP-8437 wrapper discovery, retrieval, validation, relay and mempool aggregation.</summary>
 [Parallelizable(ParallelScope.All)]
 public class ProofWrapperRelayTests
 {
@@ -54,21 +54,36 @@ public class ProofWrapperRelayTests
         }
     }
 
-    [Test]
-    public async Task Fetch_TransactionsAlreadyPending_HoldsButDoesNotRelay()
+    /// <summary>EIP-8437's relay policy: transactions already pending or newly admitted are eligible, and a wrapper is
+    /// announced when one is and they are no fewer than the rejected ones, as the specification's examples give.</summary>
+    [TestCase(1, 0, 1, true)]
+    [TestCase(1, 0, 2, false)]
+    [TestCase(0, 0, 1, false)]
+    [TestCase(0, 3, 0, true, TestName = "Relay_AllPending_FirstUsefulAggregateIsAnnounced")]
+    [TestCase(0, 2, 2, true)]
+    public async Task Relay_FollowsTheEligibleAndRejectedCounts(int admitted, int pending, int rejected, bool announced)
     {
         using Context context = new();
-        context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.AlreadyKnown);
-        ProofWrapper wrapper = context.Wrapper(Tx(0, TestItem.KeccakA));
+        List<Transaction> transactions = [];
+        void Add(int count, AcceptTxResult result)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                Transaction tx = Tx((ulong)transactions.Count, Keccak.Compute([(byte)transactions.Count]));
+                context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == tx.Hash), Arg.Any<TxHandlingOptions>()).Returns(result);
+                transactions.Add(tx);
+            }
+        }
+
+        Add(admitted, AcceptTxResult.Accepted);
+        Add(pending, AcceptTxResult.AlreadyKnown);
+        Add(rejected, AcceptTxResult.FeeTooLow);
+        ProofWrapper wrapper = context.Wrapper([.. transactions]);
         FakePeer other = context.Peer();
 
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
-            Assert.That(other.Announced, Is.Empty);
-        }
+        Assert.That(other.Announced.Select(static a => a.Hash), announced ? Contains.Item(wrapper.Hash.ValueHash256) : Is.Empty);
     }
 
     public enum Mismatch { Length, DepsHash, TxsHash }
@@ -155,7 +170,7 @@ public class ProofWrapperRelayTests
         Assert.That(context.Relay.HeldCount, Is.Zero);
     }
 
-    /// <summary>EIP-8518 forbids penalizing a peer for proof failures but allows deprioritizing its fetches: after repeated
+    /// <summary>EIP-8437 forbids penalizing a peer for proof failures but allows deprioritizing its fetches: after repeated
     /// failures its announcements are no longer fetched, and it stays connected.</summary>
     [Test]
     public async Task Fetch_RepeatedProofFailures_StopFetchingFromThePeer()
@@ -538,13 +553,17 @@ public class ProofWrapperRelayTests
         Assert.That(() => context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True.After(5000, 10));
     }
 
-    /// <summary>A transaction awaiting cells lets its wrapper circulate but does not offset a rejected one.</summary>
-    [Test]
-    public async Task Relay_PendingBlobTransaction_DoesNotOffsetARejection()
+    /// <summary>A transaction awaiting cells counts as eligible, so its wrapper circulates before availability, but no
+    /// more than once against the rejected ones.</summary>
+    [TestCase(1, true)]
+    [TestCase(2, false)]
+    public async Task Relay_BlobTransactionAwaitingCells_CountsAsEligible(int rejected, bool announced)
     {
         using Context context = new();
         context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.FeeTooLow);
-        ProofWrapper wrapper = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0), Tx(1, TestItem.KeccakC));
+        Transaction[] refused = new Transaction[rejected];
+        for (int i = 0; i < rejected; i++) refused[i] = Tx((ulong)(i + 1), Keccak.Compute([(byte)i]));
+        ProofWrapper wrapper = context.Wrapper([FrameTxTestFrames.LeanSphincsBlobTx(0), .. refused]);
         FakePeer other = context.Peer();
 
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
@@ -552,7 +571,7 @@ public class ProofWrapperRelayTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
-            Assert.That(other.Announced, Is.Empty);
+            Assert.That(other.Announced.Select(static a => a.Hash), announced ? Contains.Item(wrapper.Hash.ValueHash256) : Is.Empty);
         }
     }
 
@@ -575,7 +594,8 @@ public class ProofWrapperRelayTests
         }
     }
 
-    /// <summary>A blob-carrying transaction an earlier wrapper already sent to sampling counts as known, not as pending.</summary>
+    /// <summary>A blob-carrying transaction an earlier wrapper already sent to sampling counts as known, so a second wrapper
+    /// whose transactions are all pending is announced as a useful aggregate.</summary>
     [Test]
     public async Task Relay_BlobTransactionAlreadySampled_IsKnown()
     {
@@ -588,7 +608,7 @@ public class ProofWrapperRelayTests
 
         await context.Relay.OnAnnouncement(context.Peer(second), [Announcement(second)]);
 
-        Assert.That(other.Announced.Select(a => a.Hash), Does.Not.Contain(second.Hash.ValueHash256));
+        Assert.That(other.Announced.Select(a => a.Hash), Contains.Item(second.Hash.ValueHash256));
     }
 
     /// <summary>A node out of budget fetched from for a proven statement that serves another proof is charged a failure.</summary>
@@ -790,7 +810,7 @@ public class ProofWrapperRelayTests
         }
     }
 
-    /// <summary>A blob-carrying transaction awaiting its cells is not admitted: the wrapper is held and relayed, as EIP-8518
+    /// <summary>A blob-carrying transaction awaiting its cells is not admitted: the wrapper is held and relayed, as EIP-8437
     /// lets it circulate before availability, but not credited to its sender.</summary>
     [Test]
     public async Task Fetch_BlobTransactionAwaitingCells_IsNotAdmitted()
@@ -1306,7 +1326,7 @@ public class ProofWrapperRelayTests
         }
     }
 
-    /// <summary>An <c>eth/76</c> peer serving one wrapper.</summary>
+    /// <summary>An <c>eth/75</c> peer serving one wrapper.</summary>
     private sealed class FakePeer(ProofWrapper? served) : IProofWrapperPeer, ISparseBlobPoolPeer
     {
         PublicKey ISparseBlobPoolPeer.Id => NodeId;

@@ -32,7 +32,7 @@ public static class FrameTxClaimVerifier
         error is InvalidClaim or MissingWitnesses or WitnessCountMismatch or InvalidWitnessLength;
 
     /// <summary>The witness of a leanSPHINCS claim that a verified EIP-8288 proof has already proven: a block's aggregated
-    /// dependency proof, or an EIP-8518 proof wrapper's.</summary>
+    /// dependency proof, or an EIP-8437 proof wrapper's.</summary>
     /// <remarks>Recognized by reference, so no decoded witness can be it. <see cref="CheckWitnesses"/> refuses it unless asked
     /// to accept it, so the pool admits a transaction carrying it only when it aggregates its mempool.</remarks>
 #pragma warning disable CA1825 // A distinct instance, never Array.Empty, so no decoded witness can be it.

@@ -8,7 +8,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
-namespace Nethermind.Network.P2P.Subprotocols.Eth.V76.Messages;
+namespace Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 
 /// <remarks>Decoding enforces the transport rules whose violation warrants disconnection: the count, the strictly ascending
 /// hashes and each length's bounds. The payload bound is checked before decoding, by the session.</remarks>
@@ -16,11 +16,11 @@ public sealed class NewProofWrapperHashesMessageSerializer : IMessageSerializer<
 {
     public NewProofWrapperHashesMessage Deserialize(ReadOnlySpan<byte> data)
     {
-        if (data.Length > Eth76Protocol.MaxAnnouncementBytes) throw new RlpReaderException("NewProofWrapperHashes exceeds its byte bound.");
+        if (data.Length > Eth75Protocol.MaxAnnouncementBytes) throw new RlpReaderException("NewProofWrapperHashes exceeds its byte bound.");
 
         RlpReader reader = new(data);
         RlpReader entries = reader.EnterSequence(out int length);
-        int count = entries.CountItems(Eth76Protocol.MaxAnnouncedWrappers);
+        int count = entries.CountItems(Eth75Protocol.MaxAnnouncedWrappers);
         if (count == 0) throw new RlpReaderException("NewProofWrapperHashes announces no wrapper.");
 
         List<WrapperAnnouncement> announcements = [with(count)];

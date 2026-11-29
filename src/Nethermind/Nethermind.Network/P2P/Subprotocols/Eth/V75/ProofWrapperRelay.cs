@@ -18,16 +18,16 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
-using Nethermind.Network.P2P.Subprotocols.Eth.V76.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 using Nethermind.TxPool;
 using TxEventArgs = Nethermind.TxPool.TxEventArgs;
 using EncodingNode = System.Collections.Generic.LinkedListNode<(Nethermind.Core.Crypto.ValueHash256 Hash, byte[] Encoding)>;
 using WrapperNode = System.Collections.Generic.LinkedListNode<Nethermind.Consensus.ProofAggregation.ProofWrapper>;
 
-namespace Nethermind.Network.P2P.Subprotocols.Eth.V76;
+namespace Nethermind.Network.P2P.Subprotocols.Eth.V75;
 
-/// <summary>EIP-8518 mempool aggregation: holds validated proof wrappers, fetches announced ones, serves them over
-/// <c>eth/76</c>, and aggregates pending transactions no wrapper covers into new ones.</summary>
+/// <summary>EIP-8437 mempool aggregation: holds validated proof wrappers, fetches announced ones, serves them over
+/// <c>eth/75</c>, and aggregates pending transactions no wrapper covers into new ones.</summary>
 /// <remarks>
 /// <para>A fetched wrapper is checked against its sender's announcement and any manifest before its proof is verified, and
 /// its transactions are then submitted to the pool with their aggregated witnesses marked proven. Its proof is remembered by
@@ -56,7 +56,7 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Concurrent requests to one peer; its other hashes wait, or go to another announcer.</summary>
     private const int MaxRequestsPerPeer = 4;
 
-    /// <summary>Invalid proofs and unanswered requests after which a peer is no longer fetched from. EIP-8518 forbids
+    /// <summary>Invalid proofs and unanswered requests after which a peer is no longer fetched from. EIP-8437 forbids
     /// penalizing a peer for proof failures, but allows deprioritizing its fetches.</summary>
     private const int MaxFailuresPerPeer = 8;
 
@@ -139,7 +139,7 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <summary>Whether wrappers are exchanged now: this node aggregates its mempool and EIP-8288 is active at the current time.</summary>
-    /// <remarks>EIP-8518 selects the mempool fork by the current time, independently of the head.</remarks>
+    /// <remarks>EIP-8437 selects the mempool fork by the current time, independently of the head.</remarks>
     public bool IsActive => _enabled
         && _specProvider.GetSpec(new ForkActivation(_blockTree.Head?.Number ?? 0, _timestamper.UnixTime.Seconds)).IsEip8288Enabled;
 
@@ -175,7 +175,7 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
-    /// <summary>Registers an <c>eth/76</c> connection and offers it up to 64 held wrappers covering pending transactions,
+    /// <summary>Registers an <c>eth/75</c> connection and offers it up to 64 held wrappers covering pending transactions,
     /// most recent first.</summary>
     internal void AddPeer(IProofWrapperPeer peer)
     {
@@ -195,7 +195,7 @@ public sealed class ProofWrapperRelay : IDisposable
         List<ProofWrapper> offered = [];
         lock (_lock)
         {
-            for (WrapperNode? node = _heldOrder.Last; node is not null && offered.Count < Eth76Protocol.MaxAnnouncedWrappers; node = node.Previous)
+            for (WrapperNode? node = _heldOrder.Last; node is not null && offered.Count < Eth75Protocol.MaxAnnouncedWrappers; node = node.Previous)
             {
                 if (CoversPending(node.Value)) offered.Add(node.Value);
             }
@@ -265,7 +265,7 @@ public sealed class ProofWrapperRelay : IDisposable
         long size = 0;
         foreach (ValueHash256 hash in hashes)
         {
-            if (size >= Eth76Protocol.SoftResponseLimit) break;
+            if (size >= Eth75Protocol.SoftResponseLimit) break;
             if (!state.AnnouncedTo.Get(hash) || !TryGetHeld(hash, out ProofWrapper? wrapper)) continue;
 
             byte[] item = compact
@@ -290,7 +290,7 @@ public sealed class ProofWrapperRelay : IDisposable
         long size = 0;
         foreach (ValueHash256 hash in hashes)
         {
-            if (size >= Eth76Protocol.SoftResponseLimit) break;
+            if (size >= Eth75Protocol.SoftResponseLimit) break;
             if (!state.AnnouncedTo.Get(hash) || !TryGetHeld(hash, out ProofWrapper? wrapper)) continue;
 
             ValueHash256[] manifest = new ValueHash256[wrapper!.Manifest.Length];
@@ -339,7 +339,7 @@ public sealed class ProofWrapperRelay : IDisposable
                     if (batches.TryGetValue(announcer, out (NodeBudget Budget, List<ValueHash256> Hashes) started))
                     {
                         batch = started.Hashes;
-                        if (batch.Count == Eth76Protocol.MaxRequestedWrappers) continue;
+                        if (batch.Count == Eth75Protocol.MaxRequestedWrappers) continue;
                     }
                     else
                     {
@@ -382,7 +382,7 @@ public sealed class ProofWrapperRelay : IDisposable
         }
         catch (ProtocolViolation violation)
         {
-            if (_logger.IsDebug) _logger.Debug($"Disconnecting an eth/76 peer: {violation.Message}");
+            if (_logger.IsDebug) _logger.Debug($"Disconnecting an eth/75 peer: {violation.Message}");
             peer.Disconnect(violation.Message);
         }
         catch (Exception exception) when (exception is OperationCanceledException or TimeoutException)
@@ -572,9 +572,9 @@ public sealed class ProofWrapperRelay : IDisposable
     private async Task Request(IProofWrapperPeer peer, PeerState state, List<ValueHash256> hashes, bool compact,
         Dictionary<ValueHash256, ValueHash256[]>? manifests, List<ValueHash256>? retryFull, HashSet<ValueHash256> deferred)
     {
-        for (int offset = 0; offset < hashes.Count; offset += Eth76Protocol.MaxRequestedWrappers)
+        for (int offset = 0; offset < hashes.Count; offset += Eth75Protocol.MaxRequestedWrappers)
         {
-            List<ValueHash256> batch = hashes.GetRange(offset, Math.Min(Eth76Protocol.MaxRequestedWrappers, hashes.Count - offset));
+            List<ValueHash256> batch = hashes.GetRange(offset, Math.Min(Eth75Protocol.MaxRequestedWrappers, hashes.Count - offset));
             List<ValueHash256> pending = batch;
             // Hashes after the last returned wrapper were cut by the response limit and are asked again; earlier omissions
             // are unavailable from this peer.
@@ -689,7 +689,7 @@ public sealed class ProofWrapperRelay : IDisposable
             {
                 case Admission.Admitted: admitted++; break;
                 case Admission.Known: known++; break;
-                // A blob-carrying transaction awaiting its cells is not admitted yet; EIP-8518 lets its wrapper circulate meanwhile.
+                // A blob-carrying transaction awaiting its cells is not admitted yet; EIP-8437 lets its wrapper circulate meanwhile.
                 case Admission.Pending: pending++; break;
                 case Admission.Skipped: skipped++; break;
                 case Admission.Rejected when FrameTxClaimVerifier.IsWitnessError(result.Message):
@@ -706,8 +706,10 @@ public sealed class ProofWrapperRelay : IDisposable
             return false;
         }
 
-        // A transaction awaiting cells lets its wrapper circulate, as EIP-8518 allows, but does not offset a rejection.
-        bool relay = admitted + pending > 0 && admitted >= rejected;
+        // EIP-8437 counts transactions already pending or newly admitted as eligible. One awaiting its cells counts too, so
+        // a blob-carrying wrapper circulates before availability is established.
+        int eligible = admitted + known + pending;
+        bool relay = eligible > 0 && eligible >= rejected;
         bool held = Hold(wrapper);
         if (held && relay) AnnounceToAll(wrapper);
         if (_logger.IsDebug)
@@ -832,9 +834,9 @@ public sealed class ProofWrapperRelay : IDisposable
         if (announcements.Count == 0) return;
 
         announcements.Sort(static (left, right) => left.Hash.CompareTo(right.Hash));
-        for (int offset = 0; offset < announcements.Count; offset += Eth76Protocol.MaxAnnouncedWrappers)
+        for (int offset = 0; offset < announcements.Count; offset += Eth75Protocol.MaxAnnouncedWrappers)
         {
-            peer.Announce(announcements.GetRange(offset, Math.Min(Eth76Protocol.MaxAnnouncedWrappers, announcements.Count - offset)));
+            peer.Announce(announcements.GetRange(offset, Math.Min(Eth75Protocol.MaxAnnouncedWrappers, announcements.Count - offset)));
         }
     }
 
@@ -875,7 +877,7 @@ public sealed class ProofWrapperRelay : IDisposable
         return false;
     }
 
-    /// <summary>EIP-8518's manifest checks on arrival: nonempty, strictly ascending, smaller than the announced wrapper, and
+    /// <summary>EIP-8437's manifest checks on arrival: nonempty, strictly ascending, smaller than the announced wrapper, and
     /// hashing to the announced <c>txs-hash</c>.</summary>
     private static bool IsValidManifest(ValueHash256[] txHashes, in WrapperAnnouncement announcement)
     {

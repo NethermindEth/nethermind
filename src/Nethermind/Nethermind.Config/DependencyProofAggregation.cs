@@ -14,7 +14,7 @@ public enum DependencyProofAggregation
     /// when the proof is ready and smaller than the raw witnesses it replaces, and keeps them raw otherwise.</summary>
     BuilderOnly,
 
-    /// <summary>As <see cref="BuilderOnly"/>, and also aggregates pending transactions into EIP-8518 proof wrappers, relays
-    /// them over <c>eth/76</c>, and builds blocks from the transactions they cover.</summary>
+    /// <summary>As <see cref="BuilderOnly"/>, and also aggregates pending transactions into EIP-8437 proof wrappers, relays
+    /// them over <c>eth/75</c>, and builds blocks from the transactions they cover.</summary>
     Mempool,
 }

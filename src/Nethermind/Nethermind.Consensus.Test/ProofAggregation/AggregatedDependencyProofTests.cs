@@ -162,7 +162,7 @@ public class AggregatedDependencyProofTests
         Transaction tx = FrameTxWith(claimant, LeanSphincsClaim(TestItem.KeccakA, TestItem.KeccakB), LeanSphincsClaim(TestItem.KeccakC, TestItem.KeccakA));
         tx.GasPrice = tx.DecodedMaxFeePerGas = 1.GWei;
         tx.GasLimit = 1_000_000;
-        // A transaction known from an EIP-8518 proof wrapper carries placeholders, so only the proof below covers it.
+        // A transaction known from an EIP-8437 proof wrapper carries placeholders, so only the proof below covers it.
         tx.ClaimWitnesses = fromProofWrapper
             ? [FrameTxClaimVerifier.AggregatedWitness, FrameTxClaimVerifier.AggregatedWitness]
             : [Filled(Eip8141Constants.LeanSphincsSignatureSize, 1), Filled(Eip8141Constants.LeanSphincsSignatureSize, 3)];

@@ -23,7 +23,7 @@ namespace Nethermind.Consensus.ProofAggregation;
 /// statement and keeps the raw witnesses, and a later build of a block with the same leanSPHINCS dependencies uses the proof.
 /// A build without a deadline proves in place. The aggregated proof is used only when smaller than the raw one: a recursive
 /// STARK outweighs a few signatures.
-/// <para>A transaction known only from an EIP-8518 proof wrapper has no raw witness to fall back on, so a block holding one
+/// <para>A transaction known only from an EIP-8437 proof wrapper has no raw witness to fall back on, so a block holding one
 /// must carry the aggregated proof, extending the proofs that cover it. When that proof is not ready under a deadline, the
 /// build fails with <see cref="AggregatedProofNotReadyException"/> and is rebuilt without such transactions.</para>
 /// </remarks>

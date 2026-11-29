@@ -5,7 +5,7 @@ using System;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
-/// <summary>Thrown when a block being produced holds transactions known only from EIP-8518 proof wrappers whose combined
+/// <summary>Thrown when a block being produced holds transactions known only from EIP-8437 proof wrappers whose combined
 /// proof is not ready, so the block has no valid dependency proof.</summary>
 /// <remarks>The block producer rebuilds the block once without such transactions while the proof is prepared.</remarks>
 internal sealed class AggregatedProofNotReadyException()

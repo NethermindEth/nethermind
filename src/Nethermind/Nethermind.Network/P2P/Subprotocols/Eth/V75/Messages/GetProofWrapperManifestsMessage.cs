@@ -5,13 +5,13 @@ using System.Collections.Generic;
 using Nethermind.Core.Crypto;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 
-namespace Nethermind.Network.P2P.Subprotocols.Eth.V76.Messages;
+namespace Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 
-/// <summary>EIP-8518 <c>GetProofWrapperManifests</c>: the transaction hashes of 1 to 32 distinct wrappers the responder announced.</summary>
+/// <summary>EIP-8437 <c>GetProofWrapperManifests</c>: the transaction hashes of 1 to 32 distinct wrappers the responder announced.</summary>
 public sealed class GetProofWrapperManifestsMessage(IReadOnlyList<ValueHash256> hashes, bool generateRandomRequestId = true)
     : Eth66MessageBase(generateRandomRequestId)
 {
-    public override int PacketType => Eth76MessageCode.GetProofWrapperManifests;
+    public override int PacketType => Eth75MessageCode.GetProofWrapperManifests;
     public override string Protocol => "eth";
 
     public IReadOnlyList<ValueHash256> Hashes { get; } = hashes;

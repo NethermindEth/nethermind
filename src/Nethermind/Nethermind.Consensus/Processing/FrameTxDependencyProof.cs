@@ -289,7 +289,7 @@ public static class FrameTxDependencyProof
             return true;
         }
 
-        // An EIP-8518 aggregated transaction's leanSPHINCS witness is covered by the block's aggregated proof instead; the
+        // An EIP-8437 aggregated transaction's leanSPHINCS witness is covered by the block's aggregated proof instead; the
         // picker admits one only when this node holds a proof covering it.
         private static bool IsAggregated(in Dependency dependency, byte[] witness) =>
             ReferenceEquals(witness, FrameTxClaimVerifier.AggregatedWitness) && AggregatedDependencyProof.IsAggregated(dependency);

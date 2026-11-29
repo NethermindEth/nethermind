@@ -22,7 +22,7 @@ namespace Nethermind.Tools.Eip8288Bench;
 /// to a running network, timed by each node's <c>newPendingTransactions</c> subscription.</summary>
 /// <remarks>Every transaction comes from its own funded account at nonce 0, so admission never waits on nonce order. Latency runs
 /// from a transaction's first submission to its arrival at each other node, whether as a pooled transaction or, under
-/// <c>Mempool</c> aggregation, from an EIP-8518 proof wrapper.</remarks>
+/// <c>Mempool</c> aggregation, from an EIP-8437 proof wrapper.</remarks>
 internal static class MempoolLoad
 {
     private const ulong ChainId = 8288;

@@ -8,7 +8,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
-namespace Nethermind.Network.P2P.Subprotocols.Eth.V76.Messages;
+namespace Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 
 /// <remarks>Each wrapper is kept as its encoded RLP item and decoded only once matched against its request, which may
 /// resolve compact references from the transaction encodings this node holds.</remarks>
@@ -31,7 +31,7 @@ public sealed class ProofWrappersMessageSerializer : Eth66SerializerBase<ProofWr
     protected override ProofWrappersMessage DeserializeInternal(ref RlpReader ctx, long requestId)
     {
         RlpReader reader = ctx.EnterSequence(out int length);
-        int count = reader.CountItems(Eth76Protocol.MaxRequestedWrappers);
+        int count = reader.CountItems(Eth75Protocol.MaxRequestedWrappers);
         List<ServedWrapper> wrappers = [with(count)];
         while (reader.HasNext)
         {
@@ -82,7 +82,7 @@ public sealed class ProofWrapperManifestsMessageSerializer : Eth66SerializerBase
     protected override ProofWrapperManifestsMessage DeserializeInternal(ref RlpReader ctx, long requestId)
     {
         RlpReader reader = ctx.EnterSequence(out int length);
-        int count = reader.CountItems(Eth76Protocol.MaxRequestedWrappers);
+        int count = reader.CountItems(Eth75Protocol.MaxRequestedWrappers);
         List<ServedManifest> manifests = [with(count)];
         while (reader.HasNext)
         {

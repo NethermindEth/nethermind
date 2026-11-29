@@ -153,7 +153,7 @@ namespace Nethermind.Consensus.Producers
                     }
                     catch (AggregatedProofNotReadyException)
                     {
-                        // EIP-8518: the proof of the block's aggregated transactions is still being prepared, so the block
+                        // EIP-8437: the proof of the block's aggregated transactions is still being prepared, so the block
                         // is rebuilt without them.
                         if (Logger.IsDebug) Logger.Debug($"Rebuilding block {block.Number} without aggregated transactions while their proof is prepared");
                         block = PrepareBlock(parent, payloadAttributes, flags);

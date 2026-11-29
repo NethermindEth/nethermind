@@ -7,7 +7,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
-/// <summary>Keeps transactions known only from an EIP-8518 proof wrapper out of pooled-transaction announcements.</summary>
+/// <summary>Keeps transactions known only from an EIP-8437 proof wrapper out of pooled-transaction announcements.</summary>
 /// <remarks>Their aggregated witnesses cannot be reconstructed, so they have no complete pooled form to serve; they travel
 /// in proof wrappers only.</remarks>
 public sealed class AggregatedTxGossipPolicy : ITxGossipPolicy

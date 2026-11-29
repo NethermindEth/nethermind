@@ -14,7 +14,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
-/// <summary>Registers EIP-8288 proof verification, builder aggregation, and the block building of EIP-8518 aggregated transactions.</summary>
+/// <summary>Registers EIP-8288 proof verification, builder aggregation, and the block building of EIP-8437 aggregated transactions.</summary>
 /// <remarks>The native Lean backend verifies EIP-8141 leanSPHINCS claims only on chains with EIP-8288 scheduled, where
 /// startup checks it is available; elsewhere such claims stay unverifiable, as without this module.</remarks>
 public sealed class Eip8288Module : Module

@@ -109,11 +109,11 @@ public class MergeP2PCapabilityResolverTests
         }
     }
 
-    [TestCase(DependencyProofAggregation.Mempool, true, true, TestName = "Mempool aggregation, EIP-8288 scheduled: eth76")]
-    [TestCase(DependencyProofAggregation.Mempool, false, false, TestName = "Mempool aggregation, no EIP-8288: no eth76")]
-    [TestCase(DependencyProofAggregation.BuilderOnly, true, false, TestName = "Builder-only aggregation: no eth76")]
-    [TestCase(DependencyProofAggregation.None, true, false, TestName = "No aggregation: no eth76")]
-    public void Resolve_advertises_eth76_when_aggregating_the_mempool_once_eip8288_is_scheduled(DependencyProofAggregation mode, bool eip8288Scheduled, bool advertised)
+    [TestCase(DependencyProofAggregation.Mempool, true, true, TestName = "Mempool aggregation, EIP-8288 scheduled: eth75")]
+    [TestCase(DependencyProofAggregation.Mempool, false, false, TestName = "Mempool aggregation, no EIP-8288: no eth75")]
+    [TestCase(DependencyProofAggregation.BuilderOnly, true, false, TestName = "Builder-only aggregation: no eth75")]
+    [TestCase(DependencyProofAggregation.None, true, false, TestName = "No aggregation: no eth75")]
+    public void Resolve_advertises_eth75_when_aggregating_the_mempool_once_eip8288_is_scheduled(DependencyProofAggregation mode, bool eip8288Scheduled, bool advertised)
     {
         IPoSSwitcher poSSwitcher = Substitute.For<IPoSSwitcher>();
         poSSwitcher.TransitionFinished.Returns(true);
@@ -132,7 +132,7 @@ public class MergeP2PCapabilityResolverTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(capabilities.Contains(new Capability(Protocol.Eth, 74)), Is.True);
-            Assert.That(capabilities.Contains(new Capability(Protocol.Eth, 76)), Is.EqualTo(advertised));
+            Assert.That(capabilities.Contains(new Capability(Protocol.Eth, 75)), Is.EqualTo(advertised));
         }
     }
 

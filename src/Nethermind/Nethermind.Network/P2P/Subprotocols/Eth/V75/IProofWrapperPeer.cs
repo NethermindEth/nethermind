@@ -5,11 +5,11 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
-using Nethermind.Network.P2P.Subprotocols.Eth.V76.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 
-namespace Nethermind.Network.P2P.Subprotocols.Eth.V76;
+namespace Nethermind.Network.P2P.Subprotocols.Eth.V75;
 
-/// <summary>An <c>eth/76</c> connection as <see cref="ProofWrapperRelay"/> uses it.</summary>
+/// <summary>An <c>eth/75</c> connection as <see cref="ProofWrapperRelay"/> uses it.</summary>
 internal interface IProofWrapperPeer
 {
     /// <summary>The remote node, whose fetch and verification budget its connections share.</summary>

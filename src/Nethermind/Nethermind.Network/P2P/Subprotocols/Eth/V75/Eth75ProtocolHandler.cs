@@ -17,18 +17,18 @@ using Nethermind.Network.Contract.P2P;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
 using Nethermind.Network.P2P.Subprotocols.Eth.V74;
-using Nethermind.Network.P2P.Subprotocols.Eth.V76.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization;
 using Nethermind.TxPool;
 
-namespace Nethermind.Network.P2P.Subprotocols.Eth.V76;
+namespace Nethermind.Network.P2P.Subprotocols.Eth.V75;
 
-/// <summary>EIP-8518 <c>eth/76</c>: <c>eth/74</c> plus the exchange of EIP-8288 proof wrappers, which
+/// <summary>EIP-8437 <c>eth/75</c>: <c>eth/74</c> plus the exchange of EIP-8288 proof wrappers, which
 /// <see cref="ProofWrapperRelay"/> holds, fetches and serves.</summary>
-public class Eth76ProtocolHandler(
+public class Eth75ProtocolHandler(
     ISession session,
     IMessageSerializationService serializer,
     INodeStatsManager nodeStatsManager,
@@ -55,7 +55,7 @@ public class Eth76ProtocolHandler(
 
     private MessageDictionary<GetProofWrappersMessage, ProofWrappersMessage>? _wrapperRequests;
     private MessageDictionary<GetProofWrapperManifestsMessage, ProofWrapperManifestsMessage>? _manifestRequests;
-    private readonly RateLimiter _serveLimiter = new(Eth76Protocol.MaxServedRequestsPerSecond);
+    private readonly RateLimiter _serveLimiter = new(Eth75Protocol.MaxServedRequestsPerSecond);
 
     private MessageDictionary<GetProofWrappersMessage, ProofWrappersMessage> WrapperRequests =>
         LazyInitializer.EnsureInitialized(ref _wrapperRequests, () => new(this));
@@ -63,11 +63,11 @@ public class Eth76ProtocolHandler(
     private MessageDictionary<GetProofWrapperManifestsMessage, ProofWrapperManifestsMessage> ManifestRequests =>
         LazyInitializer.EnsureInitialized(ref _manifestRequests, () => new(this));
 
-    public override string Name => "eth76";
+    public override string Name => "eth75";
 
-    public new static byte Version => EthVersions.Eth76;
+    public new static byte Version => EthVersions.Eth75;
     public override byte ProtocolVersion => Version;
-    public override int MessageIdSpaceSize => Eth76Protocol.MessageIdSpaceSize;
+    public override int MessageIdSpaceSize => Eth75Protocol.MessageIdSpaceSize;
 
     public override void Init()
     {
@@ -85,21 +85,21 @@ public class Eth76ProtocolHandler(
     {
         switch (message.PacketType)
         {
-            case Eth76MessageCode.NewProofWrapperHashes:
+            case Eth75MessageCode.NewProofWrapperHashes:
                 NewProofWrapperHashesMessage announcement = Deserialize<NewProofWrapperHashesMessage>(message);
                 ReportIn(announcement, message.Content.Length);
                 _ = relay.OnAnnouncement(this, announcement.Announcements);
                 return true;
-            case Eth76MessageCode.GetProofWrappers:
+            case Eth75MessageCode.GetProofWrappers:
                 HandleInBackground<GetProofWrappersMessage, ProofWrappersMessage>(message, Handle);
                 return true;
-            case Eth76MessageCode.ProofWrappers:
+            case Eth75MessageCode.ProofWrappers:
                 HandleCorrelatedResponse(WrapperRequests, message, message.Content.Length, SelectWrappers);
                 return true;
-            case Eth76MessageCode.GetProofWrapperManifests:
+            case Eth75MessageCode.GetProofWrapperManifests:
                 HandleInBackground<GetProofWrapperManifestsMessage, ProofWrapperManifestsMessage>(message, Handle);
                 return true;
-            case Eth76MessageCode.ProofWrapperManifests:
+            case Eth75MessageCode.ProofWrapperManifests:
                 HandleCorrelatedResponse(ManifestRequests, message, message.Content.Length, SelectManifests);
                 return true;
             default:
@@ -111,7 +111,7 @@ public class Eth76ProtocolHandler(
     private async Task<ProofWrappersMessage> Handle(GetProofWrappersMessage request, CancellationToken cancellationToken)
     {
         using GetProofWrappersMessage req = request;
-        if (_serveLimiter.Backlog > Eth76Protocol.MaxServeBacklog) return new ProofWrappersMessage(req.RequestId, []);
+        if (_serveLimiter.Backlog > Eth75Protocol.MaxServeBacklog) return new ProofWrappersMessage(req.RequestId, []);
         await _serveLimiter.WaitAsync(cancellationToken);
         return new ProofWrappersMessage(req.RequestId, relay.ServeWrappers(this, req.Hashes, req.Compact));
     }
@@ -119,7 +119,7 @@ public class Eth76ProtocolHandler(
     private async Task<ProofWrapperManifestsMessage> Handle(GetProofWrapperManifestsMessage request, CancellationToken cancellationToken)
     {
         using GetProofWrapperManifestsMessage req = request;
-        if (_serveLimiter.Backlog > Eth76Protocol.MaxServeBacklog) return new ProofWrapperManifestsMessage(req.RequestId, []);
+        if (_serveLimiter.Backlog > Eth75Protocol.MaxServeBacklog) return new ProofWrapperManifestsMessage(req.RequestId, []);
         await _serveLimiter.WaitAsync(cancellationToken);
         return new ProofWrapperManifestsMessage(req.RequestId, relay.ServeManifests(this, req.Hashes));
     }

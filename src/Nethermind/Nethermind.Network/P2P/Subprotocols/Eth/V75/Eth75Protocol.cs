@@ -4,12 +4,12 @@
 using System;
 using Nethermind.Consensus.ProofAggregation;
 
-namespace Nethermind.Network.P2P.Subprotocols.Eth.V76;
+namespace Nethermind.Network.P2P.Subprotocols.Eth.V75;
 
-/// <summary>EIP-8518 message bounds and this client's local caps.</summary>
-public static class Eth76Protocol
+/// <summary>EIP-8437 message bounds and this client's local caps.</summary>
+public static class Eth75Protocol
 {
-    public const int MessageIdSpaceSize = Eth76MessageCode.ProofWrapperManifests + 1;
+    public const int MessageIdSpaceSize = Eth75MessageCode.ProofWrapperManifests + 1;
 
     /// <summary>Wrappers one <c>NewProofWrapperHashes</c> announces.</summary>
     public const int MaxAnnouncedWrappers = 64;
@@ -20,7 +20,7 @@ public static class Eth76Protocol
     /// <summary>Hashes one <c>GetProofWrappers</c> or <c>GetProofWrapperManifests</c> requests.</summary>
     public const int MaxRequestedWrappers = 32;
 
-    /// <summary>The EIP-8518 recommended soft limit of a <c>ProofWrappers</c> or <c>ProofWrapperManifests</c> response (2 MiB).</summary>
+    /// <summary>The EIP-8437 recommended soft limit of a <c>ProofWrappers</c> or <c>ProofWrapperManifests</c> response (2 MiB).</summary>
     public const int SoftResponseLimit = 2 * 1024 * 1024;
 
     /// <summary><c>GetProofWrappers</c> and <c>GetProofWrapperManifests</c> requests served per second per peer.</summary>
@@ -33,12 +33,12 @@ public static class Eth76Protocol
     /// one complete wrapper and its hash, plus the request ID and list prefixes.</summary>
     public const int LocalMaxResponseBytes = SoftResponseLimit + ProofWrapperCodec.MaxWrapperBytes + 64;
 
-    /// <summary>Whether an advertised uncompressed size exceeds this client's cap for an <c>eth/76</c> message, checked before
+    /// <summary>Whether an advertised uncompressed size exceeds this client's cap for an <c>eth/75</c> message, checked before
     /// decompression.</summary>
     public static bool ExceedsMessageLimit(int code, int uncompressedLength) => code switch
     {
-        Eth76MessageCode.NewProofWrapperHashes => uncompressedLength > MaxAnnouncementBytes,
-        Eth76MessageCode.ProofWrappers or Eth76MessageCode.ProofWrapperManifests => uncompressedLength > LocalMaxResponseBytes,
+        Eth75MessageCode.NewProofWrapperHashes => uncompressedLength > MaxAnnouncementBytes,
+        Eth75MessageCode.ProofWrappers or Eth75MessageCode.ProofWrapperManifests => uncompressedLength > LocalMaxResponseBytes,
         _ => false,
     };
 }

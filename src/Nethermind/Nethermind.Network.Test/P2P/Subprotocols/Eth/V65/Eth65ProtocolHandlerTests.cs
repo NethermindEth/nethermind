@@ -179,7 +179,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             Assert.That(response.Transactions.Count, Is.EqualTo(numberOfTxsInOneMsg));
         }
 
-        /// <summary>EIP-8518: a transaction known only from a proof wrapper has no complete pooled form.</summary>
+        /// <summary>EIP-8437: a transaction known only from a proof wrapper has no complete pooled form.</summary>
         [TestCase(false, 1)]
         [TestCase(true, 0)]
         public async Task should_not_serve_a_transaction_with_aggregated_witnesses(bool aggregated, int served)

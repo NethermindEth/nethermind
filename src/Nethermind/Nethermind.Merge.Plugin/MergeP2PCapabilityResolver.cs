@@ -100,8 +100,8 @@ public class MergeP2PCapabilityResolver : IP2PCapabilityResolver, IDisposable
             if (IsEip8141Scheduled())
             {
                 capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth74));
-                // EIP-8518 eth/76 adds proof wrapper exchange, which only a node aggregating its mempool takes part in.
-                if (_aggregatesMempool && IsEip8288Scheduled()) capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth76));
+                // EIP-8437 eth/75 adds proof wrapper exchange, which only a node aggregating its mempool takes part in.
+                if (_aggregatesMempool && IsEip8288Scheduled()) capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth75));
             }
         }
     }

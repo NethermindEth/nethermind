@@ -12,7 +12,7 @@ using Nethermind.Evm.TransactionProcessing;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
-/// <summary>Picks a transaction known only from an EIP-8518 proof wrapper only when a proof this node holds covers its
+/// <summary>Picks a transaction known only from an EIP-8437 proof wrapper only when a proof this node holds covers its
 /// aggregated claims, so the block's dependency proof can be built without its missing witnesses.</summary>
 internal sealed class AggregatedTxPicker(
     BlockProcessor.IBlockProductionTransactionPicker inner,

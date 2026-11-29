@@ -24,7 +24,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Consensus.Test.ProofAggregation;
 
-/// <summary>Building blocks from transactions known only from EIP-8518 proof wrappers.</summary>
+/// <summary>Building blocks from transactions known only from EIP-8437 proof wrappers.</summary>
 public class AggregatedTxProductionTests
 {
     private static readonly IReleaseSpec Spec = Eip8288Prototype.Instance;

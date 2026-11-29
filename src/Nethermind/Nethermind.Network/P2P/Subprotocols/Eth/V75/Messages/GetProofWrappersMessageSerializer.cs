@@ -7,7 +7,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
-namespace Nethermind.Network.P2P.Subprotocols.Eth.V76.Messages;
+namespace Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 
 public sealed class GetProofWrappersMessageSerializer : Eth66SerializerBase<GetProofWrappersMessage>
 {
@@ -39,7 +39,7 @@ public sealed class GetProofWrapperManifestsMessageSerializer : Eth66SerializerB
     protected override int GetLengthInternal(GetProofWrapperManifestsMessage message) => WrapperHashes.Length(message.Hashes);
 }
 
-/// <summary>The 1 to 32 distinct wrapper hashes of an <c>eth/76</c> request.</summary>
+/// <summary>The 1 to 32 distinct wrapper hashes of an <c>eth/75</c> request.</summary>
 internal static class WrapperHashes
 {
     public static void Write(ref RlpWriter writer, IReadOnlyList<ValueHash256> hashes)
@@ -52,15 +52,15 @@ internal static class WrapperHashes
     public static List<ValueHash256> Read(ref RlpReader ctx)
     {
         RlpReader reader = ctx.EnterSequence(out int length);
-        int count = reader.CountItems(Eth76Protocol.MaxRequestedWrappers);
-        if (count == 0) throw new RlpReaderException("An eth/76 request must name at least one wrapper.");
+        int count = reader.CountItems(Eth75Protocol.MaxRequestedWrappers);
+        if (count == 0) throw new RlpReaderException("An eth/75 request must name at least one wrapper.");
 
         List<ValueHash256> hashes = [with(count)];
         HashSet<ValueHash256> distinct = [with(count)];
         while (reader.HasNext)
         {
             ValueHash256 hash = reader.DecodeValueKeccakNonNull();
-            if (!distinct.Add(hash)) throw new RlpReaderException("An eth/76 request names a wrapper twice.");
+            if (!distinct.Add(hash)) throw new RlpReaderException("An eth/75 request names a wrapper twice.");
             hashes.Add(hash);
         }
 

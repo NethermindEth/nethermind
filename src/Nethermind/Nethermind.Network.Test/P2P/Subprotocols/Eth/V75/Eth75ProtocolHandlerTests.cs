@@ -25,8 +25,8 @@ using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72.Messages;
-using Nethermind.Network.P2P.Subprotocols.Eth.V76;
-using Nethermind.Network.P2P.Subprotocols.Eth.V76.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V75;
+using Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Serialization.Rlp;
@@ -39,15 +39,15 @@ using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
 
-namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V76;
+namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V75;
 
-/// <summary>EIP-8518 <c>eth/76</c> message handling over a session.</summary>
-public class Eth76ProtocolHandlerTests
+/// <summary>EIP-8437 <c>eth/75</c> message handling over a session.</summary>
+public class Eth75ProtocolHandlerTests
 {
     private ISession _session = null!;
     private IMessageSerializationService _serializer = null!;
     private List<P2PMessage> _delivered = null!;
-    private Eth76ProtocolHandler _handler = null!;
+    private Eth75ProtocolHandler _handler = null!;
     private SparseBlobPoolPeerRegistry _registry = null!;
     private ProofWrapperRelay _relay = null!;
     private ITxPool _txPool = null!;
@@ -80,12 +80,12 @@ public class Eth76ProtocolHandlerTests
         _registry = new SparseBlobPoolPeerRegistry(_txPool, custody, RunImmediatelyScheduler.Instance, LimboLogs.Instance);
         _relay = new ProofWrapperRelay(_txPool, new DependencyProofCache(new AcceptingVerifier(), LimboLogs.Instance), new TestSingleReleaseSpecProvider(Eip8288Prototype.Instance),
             Substitute.For<IBlockTree>(), Timestamper.Default, new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool }, LimboLogs.Instance);
-        _handler = new Eth76ProtocolHandler(_session, _serializer, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
+        _handler = new Eth75ProtocolHandler(_session, _serializer, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
             syncServer, RunImmediatelyScheduler.Instance, _txPool, Substitute.For<IGossipPolicy>(), new ForkInfo(specProvider, syncServer),
             LimboLogs.Instance, new TxPoolConfig { BlobsSupport = BlobsSupportMode.StorageWithReorgs }, specProvider, custody, _registry, Substitute.For<IBlockFinder>(),
             new DependencyProofStore(new TestMemDb()), _relay);
         _handler.Init();
-        using StatusMessage69 status = new() { ProtocolVersion = 76, GenesisHash = genesis.Hash!, LatestBlockHash = genesis.Hash! };
+        using StatusMessage69 status = new() { ProtocolVersion = 75, GenesisHash = genesis.Hash!, LatestBlockHash = genesis.Hash! };
         Handle(status, 0);
     }
 
@@ -104,21 +104,21 @@ public class Eth76ProtocolHandlerTests
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_handler.Name, Is.EqualTo("eth76"));
-            Assert.That(_handler.ProtocolVersion, Is.EqualTo(76));
+            Assert.That(_handler.Name, Is.EqualTo("eth75"));
+            Assert.That(_handler.ProtocolVersion, Is.EqualTo(75));
             Assert.That(_handler.MessageIdSpaceSize, Is.EqualTo(0x1d));
-            Assert.That(new[] { Eth76MessageCode.NewProofWrapperHashes, Eth76MessageCode.GetProofWrappers, Eth76MessageCode.ProofWrappers,
-                Eth76MessageCode.GetProofWrapperManifests, Eth76MessageCode.ProofWrapperManifests }, Is.EqualTo(new[] { 0x18, 0x19, 0x1a, 0x1b, 0x1c }));
+            Assert.That(new[] { Eth75MessageCode.NewProofWrapperHashes, Eth75MessageCode.GetProofWrappers, Eth75MessageCode.ProofWrappers,
+                Eth75MessageCode.GetProofWrapperManifests, Eth75MessageCode.ProofWrapperManifests }, Is.EqualTo(new[] { 0x18, 0x19, 0x1a, 0x1b, 0x1c }));
         }
     }
 
-    /// <summary>The handler factory registers each handler under its static version, so eth/76 must not take over eth/74.</summary>
+    /// <summary>The handler factory registers each handler under its static version, so eth/75 must not take over eth/74.</summary>
     [Test]
     public void Registers_under_its_own_version()
     {
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(StaticVersion<Eth76ProtocolHandler>(), Is.EqualTo(76));
+            Assert.That(StaticVersion<Eth75ProtocolHandler>(), Is.EqualTo(75));
             Assert.That(StaticVersion<Nethermind.Network.P2P.Subprotocols.Eth.V74.Eth74ProtocolHandler>(), Is.EqualTo(74));
         }
 
@@ -133,7 +133,7 @@ public class Eth76ProtocolHandlerTests
         NewProofWrapperHashesMessage announcement = Delivered<NewProofWrapperHashesMessage>().Single();
 
         GetProofWrappersMessage request = new(5, [wrapper.Hash.ValueHash256, TestItem.KeccakF.ValueHash256], compact: false);
-        Handle(request, Eth76MessageCode.GetProofWrappers);
+        Handle(request, Eth75MessageCode.GetProofWrappers);
         Assert.That(() => Delivered<ProofWrappersMessage>(), Has.Length.EqualTo(1).After(5000, 10));
         ProofWrappersMessage response = Delivered<ProofWrappersMessage>().Single();
 
@@ -150,11 +150,11 @@ public class Eth76ProtocolHandlerTests
     {
         ProofWrapper wrapper = Wrapper();
         Handle(new NewProofWrapperHashesMessage([new WrapperAnnouncement(wrapper.Length, wrapper.Hash.ValueHash256, wrapper.DepsHash, wrapper.TxsHash)]),
-            Eth76MessageCode.NewProofWrapperHashes);
+            Eth75MessageCode.NewProofWrapperHashes);
         Assert.That(() => Delivered<GetProofWrappersMessage>(), Has.Length.EqualTo(1).After(5000, 10));
         GetProofWrappersMessage request = Delivered<GetProofWrappersMessage>().Single();
 
-        Handle(new ProofWrappersMessage(request.RequestId, [new ServedWrapper(wrapper.Hash.ValueHash256, wrapper.Encoded)]), Eth76MessageCode.ProofWrappers);
+        Handle(new ProofWrappersMessage(request.RequestId, [new ServedWrapper(wrapper.Hash.ValueHash256, wrapper.Encoded)]), Eth75MessageCode.ProofWrappers);
 
         using (Assert.EnterMultipleScope())
         {
@@ -164,7 +164,7 @@ public class Eth76ProtocolHandlerTests
         }
     }
 
-    /// <summary>A blob-carrying frame transaction's cell announcement is tracked only while an EIP-8518 wrapper's elided copy
+    /// <summary>A blob-carrying frame transaction's cell announcement is tracked only while an EIP-8437 wrapper's elided copy
     /// of it awaits cells; other frame transactions keep travelling whole.</summary>
     [TestCase(true, 1)]
     [TestCase(false, 0)]

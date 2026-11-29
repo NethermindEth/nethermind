@@ -1706,7 +1706,7 @@ public class Eth72ProtocolHandler(
     }
 
     /// <summary>Whether an announced transaction's cells are sampled: a blob transaction's, and a blob-carrying frame
-    /// transaction's only while an EIP-8518 wrapper's elided copy of it awaits them.</summary>
+    /// transaction's only while an EIP-8437 wrapper's elided copy of it awaits them.</summary>
     private bool SamplesCells(TxType txType, in ValueHash256 hash) =>
         txType.SupportsBlobs() || (txType == TxType.FrameTx && _sparseBlobPoolPeerRegistry.HasRecordedTransaction(hash));
 
@@ -1721,7 +1721,7 @@ public class Eth72ProtocolHandler(
         }
 
         // Only blob transactions require a mask, so whether one is required depends on the announced types alone. A frame
-        // transaction's mask is optional, and used only while an EIP-8518 wrapper's elided copy of it awaits cells.
+        // transaction's mask is optional, and used only while an EIP-8437 wrapper's elided copy of it awaits cells.
         if (!containsBlobTransaction)
         {
             return containsFrameTransaction && message.CellMask.Length == BlobCellMask.FixedByteLength
