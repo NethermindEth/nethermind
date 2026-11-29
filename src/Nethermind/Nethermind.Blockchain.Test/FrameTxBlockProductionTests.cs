@@ -4,6 +4,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Autofac;
 using Nethermind.Blockchain.Tracing;
@@ -283,6 +284,17 @@ public class FrameTxBlockProductionTests
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
             Assert.That(leanSphincs.Calls, Is.EqualTo(1));
         }
+    }
+
+    /// <summary>The native leanSPHINCS verifier is registered only where Nethermind.Crypto.Lean ships its library.</summary>
+    [Test]
+    public void LeanSphincs_verifier_is_native_only_on_linux_x64_and_arm64()
+    {
+        using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule(Eip8141Prototype.Instance)).Build();
+        bool supported = OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64;
+
+        Assert.That(container.Resolve<ILeanSphincsVerifier>(),
+            supported ? Is.SameAs(NativeLeanSphincsVerifier.Instance) : Is.SameAs(UnavailableLeanSphincsVerifier.Instance));
     }
 
     /// <summary>The node's registered leanSPHINCS verifier accepts a real witness and rejects a tampered one, through the

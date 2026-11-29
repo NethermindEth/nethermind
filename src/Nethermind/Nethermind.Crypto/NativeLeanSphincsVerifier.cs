@@ -11,7 +11,7 @@ using Nethermind.Core.Crypto;
 namespace Nethermind.Crypto;
 
 /// <summary>Checks leanSPHINCS signatures with the pinned native Lean backend from the <c>Nethermind.Crypto.Lean</c> package.</summary>
-/// <remarks>A native fault, ABI mismatch or missing library throws instead of returning a verdict: reporting it as a rejection
+/// <remarks>A native fault, ABI mismatch or missing library throws <see cref="NativeLeanBackendException"/> instead of returning a verdict: reporting it as a rejection
 /// would mark a valid block invalid.</remarks>
 // Pinned spans remain valid for each call, and the native side bounds every buffer by the lengths passed.
 public sealed unsafe partial class NativeLeanSphincsVerifier : ILeanSphincsVerifier
@@ -41,7 +41,7 @@ public sealed unsafe partial class NativeLeanSphincsVerifier : ILeanSphincsVerif
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
-            throw new InvalidOperationException("leanSPHINCS verification requires the native Lean backend from the Nethermind.Crypto.Lean package, for linux-x64 or linux-arm64.", e);
+            throw new NativeLeanBackendException("leanSPHINCS verification requires the native Lean backend from the Nethermind.Crypto.Lean package, for linux-x64 or linux-arm64.", e);
         }
     }
 
@@ -49,8 +49,8 @@ public sealed unsafe partial class NativeLeanSphincsVerifier : ILeanSphincsVerif
     {
         1 => true,
         0 => false,
-        _ when nlean_abi_version() != ExpectedAbiVersion => throw new InvalidOperationException("Native Lean verifier has an incompatible ABI"),
-        _ => throw new InvalidOperationException($"Native Lean verifier panicked: {LastPanic()}")
+        _ when nlean_abi_version() != ExpectedAbiVersion => throw new NativeLeanBackendException("Native Lean verifier has an incompatible ABI"),
+        _ => throw new NativeLeanBackendException($"Native Lean verifier panicked: {LastPanic()}")
     };
 
     /// <summary>The calling thread's last contained native panic message.</summary>

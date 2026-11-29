@@ -16,6 +16,7 @@ using Nethermind.Core;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Threading;
+using Nethermind.Crypto;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -181,6 +182,7 @@ public class FrameTxPrefixSimulatorTests
         yield return new TestCaseData(new TrieException("trie failure")).SetName("trie error");
         yield return new TestCaseData(new ObjectDisposedException("db")).SetName("disposed db");
         yield return new TestCaseData(new IOException("disk failure")).SetName("disk error");
+        yield return new TestCaseData(new NativeLeanBackendException("native Lean verifier panicked")).SetName("native leanSPHINCS verifier fault");
     }
 
     [TestCaseSource(nameof(NodeFaults))]
