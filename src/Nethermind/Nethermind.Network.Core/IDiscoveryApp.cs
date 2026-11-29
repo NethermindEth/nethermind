@@ -10,6 +10,7 @@ namespace Nethermind.Network
     public interface IDiscoveryApp : INodeSource, IStoppableService
     {
         Task StartAsync();
-        void AddNodeToDiscovery(Node node);
+        /// <returns>True when the node was admitted and should count against feeder budgets; false when it was refused or skipped.</returns>
+        bool AddNodeToDiscovery(Node node);
     }
 }

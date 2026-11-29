@@ -206,7 +206,17 @@ public sealed class CompositeDiscoveryApp : IDiscoveryApp
 
     string IStoppableService.Description => "discovery connection";
 
-    public void AddNodeToDiscovery(Node node) => ForEachDiscoveryApp(static (discoveryApp, discoveredNode) => discoveryApp.AddNodeToDiscovery(discoveredNode), node);
+    public bool AddNodeToDiscovery(Node node)
+    {
+        IDiscoveryApp[] discoveryApps = _discoveryApps;
+        bool admitted = false;
+        for (int i = 0; i < discoveryApps.Length; i++)
+        {
+            admitted |= discoveryApps[i].AddNodeToDiscovery(node);
+        }
+
+        return admitted;
+    }
 
     private void ForEachDiscoveryApp<TState>(Action<IDiscoveryApp, TState> action, TState state)
     {

@@ -686,7 +686,7 @@ public class WireTests
         public event EventHandler<Node>? OnNodeAdded;
         public event EventHandler<Node>? OnNodeRemoved;
 
-        public void AddOrRefresh(Node node)
+        public BucketAddResult AddOrRefresh(Node node)
         {
             int distance = ValueHash256KademliaDistance.Instance.CalculateLogDistance(currentNodeHash.ValueHash256, node.Id.Hash.ValueHash256);
             bool added = false;
@@ -698,13 +698,13 @@ public class WireTests
                     if (nodes[i].Id.Equals(node.Id))
                     {
                         nodes[i] = node;
-                        return;
+                        return BucketAddResult.Refreshed;
                     }
                 }
 
                 if (nodes.Count >= capacityPerDistance)
                 {
-                    return;
+                    return BucketAddResult.Full;
                 }
 
                 nodes.Add(node);
@@ -715,6 +715,8 @@ public class WireTests
             {
                 OnNodeAdded?.Invoke(this, node);
             }
+
+            return BucketAddResult.Added;
         }
 
         public bool TryGetNode(ValueHash256 nodeHash, out Node storedNode)

@@ -29,6 +29,7 @@ public class NodeSourceToDiscV4FeederTests
         processExitSource.Token.Returns(token);
         NodeSourceToDiscV4Feeder feeder = new(source, discoveryApp, processExitSource, CreateListenerState(), LimboLogs.Instance, 10);
         TaskCompletionSource nodeAdded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        discoveryApp.AddNodeToDiscovery(Arg.Any<Node>()).Returns(true);
         discoveryApp.When(x => x.AddNodeToDiscovery(Arg.Any<Node>())).Do(_ => nodeAdded.TrySetResult());
 
         _ = feeder.Run();
@@ -49,12 +50,13 @@ public class NodeSourceToDiscV4FeederTests
         NodeSourceToDiscV4Feeder feeder = new(source, discoveryApp, processExitSource, CreateListenerState(), LimboLogs.Instance, 10);
         TaskCompletionSource expectedNodesAdded = new(TaskCreationOptions.RunContinuationsAsynchronously);
         int addedNodes = 0;
-        discoveryApp.When(x => x.AddNodeToDiscovery(Arg.Any<Node>())).Do(_ =>
+        discoveryApp.AddNodeToDiscovery(Arg.Any<Node>()).Returns(_ =>
         {
             if (Interlocked.Increment(ref addedNodes) == 10)
             {
                 expectedNodesAdded.TrySetResult();
             }
+            return true;
         });
 
         _ = feeder.Run();
@@ -93,6 +95,7 @@ public class NodeSourceToDiscV4FeederTests
         processExitSource.Token.Returns(token);
         NodeSourceToDiscV4Feeder feeder = new(source, discoveryApp, processExitSource, CreateListenerState(), LimboLogs.Instance, 1);
         TaskCompletionSource validNodeAdded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        discoveryApp.AddNodeToDiscovery(Arg.Any<Node>()).Returns(true);
         discoveryApp.When(x => x.AddNodeToDiscovery(Arg.Any<Node>())).Do(_ => validNodeAdded.TrySetResult());
         Task feederTask = feeder.Run();
         Assert.That(Node.TryFromEnr(CreateTcpOnlyRecord(), out Node? tcpOnlyNode), Is.True);
@@ -128,6 +131,7 @@ public class NodeSourceToDiscV4FeederTests
 #pragma warning restore NUnit2045
         Assert.That(node!.HasDiscoveryEndpoint, Is.False);
 
+        discoveryApp.AddNodeToDiscovery(Arg.Any<Node>()).Returns(true);
         Task feederTask = feeder.Run();
         source.AddNode(node);
         await feederTask.WaitAsync(token);
@@ -149,6 +153,7 @@ public class NodeSourceToDiscV4FeederTests
         processExitSource.Token.Returns(token);
         NetworkListenerState listenerState = CreateListenerState(IPAddress.IPv6Any, IPAddress.Any);
         NodeSourceToDiscV4Feeder feeder = new(source, discoveryApp, processExitSource, listenerState, LimboLogs.Instance, 1);
+        discoveryApp.AddNodeToDiscovery(Arg.Any<Node>()).Returns(true);
         Task feederTask = feeder.Run();
         Node ipv6Node = new(TestItem.PublicKeyA, "2001:db8::1", 30303, 30304);
         Node ipv4Node = new(TestItem.PublicKeyB, "192.0.2.1", 30303, 30304);
@@ -159,6 +164,28 @@ public class NodeSourceToDiscV4FeederTests
 
         discoveryApp.DidNotReceive().AddNodeToDiscovery(Arg.Is<Node>(node => ReferenceEquals(node, ipv6Node)));
         discoveryApp.Received(1).AddNodeToDiscovery(Arg.Is<Node>(node => ReferenceEquals(node, ipv4Node)));
+    }
+
+    [Test]
+    [CancelAfter(5000)]
+    public async Task Test_ShouldNotCountRejectedSeedAgainstLimit(CancellationToken token)
+    {
+        TestNodeSource source = new();
+        IDiscoveryApp discoveryApp = Substitute.For<IDiscoveryApp>();
+        IProcessExitSource processExitSource = Substitute.For<IProcessExitSource>();
+        processExitSource.Token.Returns(token);
+        NodeSourceToDiscV4Feeder feeder = new(source, discoveryApp, processExitSource, CreateListenerState(), LimboLogs.Instance, 1);
+        discoveryApp.AddNodeToDiscovery(Arg.Any<Node>()).Returns(false, true);
+
+        Task feederTask = feeder.Run();
+        Node rejectedNode = new(TestItem.PublicKeyA, TestItem.IPEndPointA);
+        Node admittedNode = new(TestItem.PublicKeyB, TestItem.IPEndPointB);
+        source.AddNode(rejectedNode);
+        source.AddNode(admittedNode);
+        await feederTask.WaitAsync(token);
+
+        discoveryApp.Received(1).AddNodeToDiscovery(Arg.Is<Node>(node => ReferenceEquals(node, rejectedNode)));
+        discoveryApp.Received(1).AddNodeToDiscovery(Arg.Is<Node>(node => ReferenceEquals(node, admittedNode)));
     }
 
     [Test]

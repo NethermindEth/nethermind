@@ -16,9 +16,7 @@ public sealed class NullDiscoveryApp : IDiscoveryApp
 
     public Task StopAsync() => Task.CompletedTask;
 
-    public void AddNodeToDiscovery(Node node)
-    {
-    }
+    public bool AddNodeToDiscovery(Node node) => false;
 
     public event EventHandler<NodeEventArgs>? NodeAdded
     {
