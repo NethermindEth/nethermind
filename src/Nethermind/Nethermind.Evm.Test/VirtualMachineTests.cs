@@ -3919,6 +3919,39 @@ public sealed class VirtualMachineExtensionHooksTests
     }
 
     [Test]
+    public void Cleared_access_list_warms_the_recipient_with_its_first_storage_access()
+    {
+        byte[] code = Prepare.EvmCode
+            .PushData(0).Op(Instruction.SLOAD).Op(Instruction.POP)
+            .Op(Instruction.ADDRESS).Op(Instruction.BALANCE).Op(Instruction.POP)
+            .Done;
+
+        ulong prewarmed = Execute(code).GasSpent;
+        _hookedMachine.ClearTopLevelAccessList = true;
+        ulong cleared = Execute(code).GasSpent;
+
+        Assert.That(cleared, Is.EqualTo(prewarmed), "the slot read adds the recipient, so its balance read is warm");
+    }
+
+    [Test]
+    public void Cleared_access_list_drops_the_recipient_again_when_its_storage_access_reverts()
+    {
+        // Run through DELEGATECALL, the child reads the recipient's storage and reverts.
+        Deploy(Prepare.EvmCode.PushData(0).Op(Instruction.SLOAD).Op(Instruction.POP).REVERT(0, 0).Done);
+        byte[] code = Prepare.EvmCode
+            .DelegateCall(Child, 50_000).Op(Instruction.POP)
+            .Op(Instruction.ADDRESS).Op(Instruction.BALANCE).Op(Instruction.POP)
+            .Done;
+
+        ulong prewarmed = Execute(code).GasSpent;
+        _hookedMachine.ClearTopLevelAccessList = true;
+        ulong cleared = Execute(code).GasSpent;
+
+        Assert.That(cleared - prewarmed, Is.EqualTo(GasCostOf.ColdAccountAccess - GasCostOf.WarmStateRead),
+            "the revert takes the recipient out with the slot, so its balance read is cold");
+    }
+
+    [Test]
     public void Nested_success_calls_are_reported_before_the_child_frame_is_merged()
     {
         Deploy(Prepare.EvmCode.Op(Instruction.STOP).Done);

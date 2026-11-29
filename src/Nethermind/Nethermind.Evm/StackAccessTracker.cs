@@ -64,7 +64,18 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         => _trackingState.AccessedAddresses.Add(address);
 
     /// <returns><see langword="true"/> when the cell was cold.</returns>
-    public readonly bool WarmUp(in StorageCell storageCell) => _trackingState.WarmUp(in storageCell);
+    /// <remarks>
+    /// An access list holds a slot only under its address, so a cold cell is added together with its account, as Geth's
+    /// <c>AddSlotToAccessList</c> does. Only after <see cref="ClearAccessList"/> can that account be cold: a frame's
+    /// storage account is otherwise warmed before the frame runs. The top-level account of a cleared call then turns warm
+    /// with its first storage access, and a later access to it is charged as warm.
+    /// </remarks>
+    public readonly bool WarmUp(in StorageCell storageCell)
+    {
+        if (!_trackingState.WarmUp(in storageCell)) return false;
+        if (_trackingState.PrecompilesCleared) _trackingState.AccessedAddresses.Add(storageCell.Address);
+        return true;
+    }
 
     [SkipLocalsInit]
     public readonly void WarmUp(AccessList? accessList)
