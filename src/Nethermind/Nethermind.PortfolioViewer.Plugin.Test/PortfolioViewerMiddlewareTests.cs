@@ -158,27 +158,12 @@ public class PortfolioViewerMiddlewareTests
     }
 
     [Test]
-    public async Task SideEffecting_SameOriginRequest_Allowed()
+    public async Task SideEffecting_SameOriginRequest_Allowed([Values] bool usePipeOnly)
     {
         (DefaultHttpContext ctx, _) = CreateContext(
             Port, method: "POST", path: "/portfolio-detect", origin: $"http://localhost:{Port}", host: $"localhost:{Port}",
-            body: """{"chainId":1,"address":"0xd8da6bf26964af9d7eed9e03e53415d37aa96045"}""");
-        IDetectionScanner scanner = Substitute.For<IDetectionScanner>();
-
-        await CreateMiddleware(scanner: scanner).InvokeAsync(ctx);
-
-        Assert.That(ctx.Response.StatusCode, Is.Not.EqualTo(StatusCodes.Status403Forbidden));
-        scanner.Received(1).RequestScan(1, Arg.Any<Address>());
-    }
-
-    [Test]
-    public async Task DetectPost_ReadsFromBodyReaderDirectly()
-    {
-        (DefaultHttpContext ctx, _) = CreateContext(
-            Port, method: "POST", path: "/portfolio-detect", origin: $"http://localhost:{Port}", host: $"localhost:{Port}");
-        ReadOnlySequence<byte> body = new(Encoding.UTF8.GetBytes("""{"chainId":1,"address":"0xd8da6bf26964af9d7eed9e03e53415d37aa96045"}"""));
-        ctx.Request.Body = Stream.Null;
-        ctx.Features.Set<IRequestBodyPipeFeature>(new PipeOnlyRequestBodyFeature(PipeReader.Create(body)));
+            body: """{"chainId":1,"address":"0xd8da6bf26964af9d7eed9e03e53415d37aa96045"}""",
+            usePipeOnly: usePipeOnly);
         IDetectionScanner scanner = Substitute.For<IDetectionScanner>();
 
         await CreateMiddleware(scanner: scanner).InvokeAsync(ctx);
@@ -221,7 +206,7 @@ public class PortfolioViewerMiddlewareTests
         new TestJsonRpcUrlCollection(new JsonRpcUrl("http", "127.0.0.1", Port, RpcEndpoint.Http, isAuthenticated, [ModuleType.Eth]));
 
     private static (DefaultHttpContext Context, MemoryStream ResponseBody) CreateContext(
-        int localPort, string method = "GET", string path = "/portfolio", string? origin = null, string? host = null, string? body = null)
+        int localPort, string method = "GET", string path = "/portfolio", string? origin = null, string? host = null, string? body = null, bool usePipeOnly = false)
     {
         DefaultHttpContext ctx = new()
         {
@@ -230,7 +215,19 @@ public class PortfolioViewerMiddlewareTests
         ctx.Connection.LocalPort = localPort;
         if (host is not null) ctx.Request.Host = new HostString(host);
         if (origin is not null) ctx.Request.Headers.Origin = origin;
-        if (body is not null) ctx.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
+        if (body is not null)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(body);
+            if (usePipeOnly)
+            {
+                ctx.Request.Body = Stream.Null;
+                ctx.Features.Set<IRequestBodyPipeFeature>(new PipeOnlyRequestBodyFeature(PipeReader.Create(new ReadOnlySequence<byte>(bytes))));
+            }
+            else
+            {
+                ctx.Request.Body = new MemoryStream(bytes);
+            }
+        }
         MemoryStream responseBody = new();
         ctx.Features.Set<IHttpResponseBodyFeature>(new StreamResponseBodyFeature(responseBody));
         return (ctx, responseBody);
