@@ -15,11 +15,9 @@ using Nethermind.Core.Crypto;
 namespace Nethermind.Crypto;
 
 /// <summary>Checks leanSPHINCS signatures and recursive proofs with the pinned native backend, and proves the latter;
-/// a native fault, ABI mismatch or missing library throws instead of returning a verdict.</summary>
-/// <remarks>Also the EIP-8141 <c>LEANSPHINCS_VERIFIER</c> of a node on an EIP-8288 chain, so raw leanSPHINCS witnesses and
-/// aggregated ones are checked by the same implementation.</remarks>
+/// a native fault, ABI mismatch or missing library throws <see cref="NativeLeanBackendException"/> instead of returning a verdict.</summary>
 // Pinned spans remain valid for each call; Rust bounds all buffers and owns returned proof allocations.
-public sealed unsafe partial class NativeLeanProofVerifier : ILeanProofVerifier, ILeanSphincsVerifier
+public sealed unsafe partial class NativeLeanProofVerifier : ILeanProofVerifier
 {
     private const string Library = "nethermind_lean";
     private const uint ExpectedAbiVersion = 24;
@@ -82,18 +80,7 @@ public sealed unsafe partial class NativeLeanProofVerifier : ILeanProofVerifier,
             fixed (byte* w = witness)
                 return Verdict(AbiVersion != ExpectedAbiVersion ? -1 : nlean_verify_leansphincs(d, v, w, (nuint)witness.Length));
         }
-        catch (Exception e) when (IsUnavailable(e)) { throw new InvalidOperationException("Native Lean backend unavailable", e); }
-    }
-
-    /// <inheritdoc/>
-    /// <remarks>The native backend takes the public key ahead of the signature as one witness.</remarks>
-    public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature)
-    {
-        if (signature.Length != Eip8141Constants.LeanSphincsSignatureSize) return false;
-        Span<byte> witness = stackalloc byte[Eip8288Constants.LeanSphincsWitnessBytes];
-        publicKey.Bytes.CopyTo(witness);
-        signature.CopyTo(witness[ValueHash256.MemorySize..]);
-        return VerifyLeanSphincs(in message, in publicKey, witness);
+        catch (Exception e) when (IsUnavailable(e)) { throw new NativeLeanBackendException("Native Lean backend unavailable", e); }
     }
 
     /// <inheritdoc/>
@@ -107,7 +94,7 @@ public sealed unsafe partial class NativeLeanProofVerifier : ILeanProofVerifier,
             fixed (byte* p = proof)
                 return Verdict(AbiVersion != ExpectedAbiVersion ? -1 : nlean_verify_recursive(h, vk, (nuint)aggregatedVk.Length, p, (nuint)proof.Length));
         }
-        catch (Exception e) when (IsUnavailable(e)) { throw new InvalidOperationException("Native Lean backend unavailable", e); }
+        catch (Exception e) when (IsUnavailable(e)) { throw new NativeLeanBackendException("Native Lean backend unavailable", e); }
     }
 
     /// <inheritdoc/>
@@ -116,7 +103,7 @@ public sealed unsafe partial class NativeLeanProofVerifier : ILeanProofVerifier,
         try { return Prove(in depsHash, aggregatedVk, input); }
         catch (Exception exception) when (IsUnavailable(exception))
         {
-            throw new InvalidOperationException("Native Lean backend unavailable", exception);
+            throw new NativeLeanBackendException("Native Lean backend unavailable", exception);
         }
     }
 
@@ -259,8 +246,8 @@ public sealed unsafe partial class NativeLeanProofVerifier : ILeanProofVerifier,
     {
         1 => true,
         0 => false,
-        _ when AbiVersion != ExpectedAbiVersion => throw new InvalidOperationException("Native Lean verifier has an incompatible ABI"),
-        _ => throw new InvalidOperationException($"Native Lean verifier panicked: {LastPanic()}")
+        _ when AbiVersion != ExpectedAbiVersion => throw new NativeLeanBackendException("Native Lean verifier has an incompatible ABI"),
+        _ => throw new NativeLeanBackendException($"Native Lean verifier panicked: {LastPanic()}")
     };
 
     /// <summary>The calling thread's last contained native panic message.</summary>
