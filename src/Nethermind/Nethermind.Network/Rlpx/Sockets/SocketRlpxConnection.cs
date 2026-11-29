@@ -1042,7 +1042,8 @@ internal sealed class SocketRlpxConnection(
 
     private async Task SendLoopAsync()
     {
-        byte[] batch = _pool.Rent(SendBatchSize);
+        // Rented only while packets are queued, so an idle connection holds no send buffer.
+        byte[]? batch = null;
         // The end of each packet in the batch and its charge, which is released once its last byte is sent.
         List<(int End, int Charge)> batchPackets = [];
         int used = 0;
@@ -1072,11 +1073,17 @@ internal sealed class SocketRlpxConnection(
                 {
                     if (used > 0)
                     {
-                        await SendAsync(batch, used, batchPackets, cancellation);
+                        await SendAsync(batch!, used, batchPackets, cancellation);
                         used = 0;
                     }
                     else
                     {
+                        if (batch is not null)
+                        {
+                            _pool.Return(batch);
+                            batch = null;
+                        }
+
                         await _sendSignal.WaitAsync(cancellation);
                     }
 
@@ -1085,6 +1092,7 @@ internal sealed class SocketRlpxConnection(
 
                 try
                 {
+                    batch ??= _pool.Rent(SendBatchSize);
                     if (item.SendAfter != 0)
                     {
                         long delay = item.SendAfter - Environment.TickCount64;
@@ -1146,7 +1154,10 @@ internal sealed class SocketRlpxConnection(
         }
         finally
         {
-            _pool.Return(batch);
+            if (batch is not null)
+            {
+                _pool.Return(batch);
+            }
         }
     }
 

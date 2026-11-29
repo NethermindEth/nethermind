@@ -173,7 +173,7 @@ public class SocketRlpxConnectionTests
             Assert.That(test.Connection.Closed.IsCompleted, Is.False, "the transport leaves closing to the session");
         }
 
-        Assert.That(() => test.Pool.OutstandingExceptSendBatch, Is.Empty.After(5000, 10), "the frame buffers are released while the connection stays open");
+        Assert.That(() => test.Pool.Outstanding, Is.Empty.After(5000, 10), "the frame buffers are released while the connection stays open");
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
@@ -257,7 +257,7 @@ public class SocketRlpxConnectionTests
         Assert.That(() => test.Socket.Received, Is.EqualTo(received + frames.Length).After(5000, 10), "the packets are in the pipe");
         // The pause outlasts the read timeout and ends halfway between two checks of the idle timer.
         await Task.Delay(readTimeout * 1.5);
-        int heldPackets = test.Pool.OutstandingExceptSendBatch.Length;
+        int heldPackets = test.Pool.Outstanding.Length;
         bool closedWhilePaused = test.Connection.Closed.IsCompleted;
         handling.SetResult();
         await test.WaitForEventsAsync(contents.Length);
@@ -521,6 +521,33 @@ public class SocketRlpxConnectionTests
             Assert.That((await test.Peer.ReceivePacketAsync(test.Cancellation)).Content, Is.EqualTo(large));
             Assert.That((await test.Peer.ReceivePacketAsync(test.Cancellation)).Content, Is.EqualTo(small));
         }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
+    public async Task Releases_the_send_batch_once_the_queue_drains([Values] HandshakeRole role)
+    {
+        await using ConnectionUnderTest test = ConnectionUnderTest.Create(role);
+        test.Start();
+
+        if (role == HandshakeRole.Recipient)
+        {
+            await test.Peer.SendAsync(FakeHandshakeService.Message);
+        }
+
+        await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
+        Assert.That(() => test.Pool.Outstanding, Is.Empty.After(5000, 10), "released after the handshake message");
+
+        if (role == HandshakeRole.Initiator)
+        {
+            await test.Peer.SendAsync(FakeHandshakeService.Message);
+        }
+
+        await test.Initialized.Task.WaitAsync(Timeout);
+        test.Enqueue(Content(100, 1));
+        await test.Peer.ReceivePacketAsync(test.Cancellation);
+        Assert.That(() => test.Pool.Outstanding, Is.Empty.After(5000, 10), "released after the packet");
 
         await test.StopAndAssertBuffersReturnedAsync();
     }

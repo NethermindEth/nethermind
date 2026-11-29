@@ -29,9 +29,6 @@ internal sealed class TrackingArrayPool : ArrayPool<byte>
         }
     }
 
-    /// <summary>Gets the lengths requested for the buffers not yet returned, apart from the send loop's batch.</summary>
-    public int[] OutstandingExceptSendBatch => [.. Outstanding.Where(static length => length != Nethermind.Network.Rlpx.Sockets.SocketRlpxConnection.SendBatchSize)];
-
     public int DoubleReturns => Volatile.Read(ref _doubleReturns);
 
     public override byte[] Rent(int minimumLength)
