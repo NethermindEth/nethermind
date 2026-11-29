@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #nullable enable
+using System.Buffers;
+using System.IO.Pipelines;
 using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -170,6 +172,22 @@ public class PortfolioViewerMiddlewareTests
     }
 
     [Test]
+    public async Task DetectPost_ReadsFromBodyReaderDirectly()
+    {
+        (DefaultHttpContext ctx, _) = CreateContext(
+            Port, method: "POST", path: "/portfolio-detect", origin: $"http://localhost:{Port}", host: $"localhost:{Port}");
+        ReadOnlySequence<byte> body = new(Encoding.UTF8.GetBytes("""{"chainId":1,"address":"0xd8da6bf26964af9d7eed9e03e53415d37aa96045"}"""));
+        ctx.Request.Body = Stream.Null;
+        ctx.Features.Set<IRequestBodyPipeFeature>(new PipeOnlyRequestBodyFeature(PipeReader.Create(body)));
+        IDetectionScanner scanner = Substitute.For<IDetectionScanner>();
+
+        await CreateMiddleware(scanner: scanner).InvokeAsync(ctx);
+
+        Assert.That(ctx.Response.StatusCode, Is.EqualTo(StatusCodes.Status200OK));
+        scanner.Received(1).RequestScan(1, new Address("0xd8da6bf26964af9d7eed9e03e53415d37aa96045"));
+    }
+
+    [Test]
     public async Task Ipfs_InvalidRef_Returns400([Values("/portfolio-ipfs/../portfolio", "/portfolio-ipfs/foo%20bar", "/portfolio-ipfs")] string path)
     {
         (DefaultHttpContext ctx, _) = CreateContext(Port, path: path);
@@ -228,5 +246,10 @@ public class PortfolioViewerMiddlewareTests
         }
 
         public string[] Urls { get; }
+    }
+
+    private sealed class PipeOnlyRequestBodyFeature(PipeReader reader) : IRequestBodyPipeFeature
+    {
+        public PipeReader Reader => reader;
     }
 }
