@@ -287,6 +287,7 @@ public class WalletTests
 
         bool unlocked = wallet.UnlockAccount(TestItem.AddressD, passphrase, timeSpan: null);
         bool isUnlocked = wallet.IsUnlocked(equalCopy);
+        bool hasKey = wallet.HasKey(equalCopy);
         bool signed = wallet.TrySign(TestItem.KeccakA.ValueHash256, equalCopy, out Signature signature);
         bool locked = wallet.LockAccount(equalCopy);
         bool isUnlockedAfterLock = wallet.IsUnlocked(TestItem.AddressD);
@@ -295,6 +296,7 @@ public class WalletTests
         {
             Assert.That(unlocked, Is.True);
             Assert.That(isUnlocked, Is.True);
+            Assert.That(hasKey, Is.True);
             Assert.That(signed, Is.True);
             Assert.That(signature, Is.Not.Null);
             Assert.That(locked, Is.True);
