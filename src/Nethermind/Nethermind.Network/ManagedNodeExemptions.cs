@@ -37,15 +37,6 @@ public sealed class ManagedNodeExemptions : IDiscoveryNodeExemptions
             .ToHashSet();
     }
 
-    /// <summary>Back-compat shim; config-file peers simply contribute no ids.</summary>
-    [System.Obsolete("Use the (IStaticNodesManager, ITrustedNodesManager, INetworkConfig, ILogManager) overload.")]
-    public ManagedNodeExemptions(
-        IStaticNodesManager staticNodesManager,
-        ITrustedNodesManager trustedNodesManager)
-        : this(staticNodesManager, trustedNodesManager, new Nethermind.Network.Config.NetworkConfig(), LimboLogs.Instance)
-    {
-    }
-
     /// <inheritdoc/>
     public bool IsExempt(PublicKey nodeId)
         => _configStaticIds.Contains(nodeId)
