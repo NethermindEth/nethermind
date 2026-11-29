@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using Autofac;
@@ -281,6 +282,35 @@ public class FrameTxBlockProductionTests
         {
             Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
             Assert.That(leanSphincs.Calls, Is.EqualTo(1));
+        }
+    }
+
+    /// <summary>The node's registered leanSPHINCS verifier accepts a real witness and rejects a tampered one, through the
+    /// validation executor DI builds.</summary>
+    [Test]
+    [Platform("Linux", Reason = "Nethermind.Crypto.Lean ships its native library and vectors for Linux only")]
+    public void LeanSphincs_claim_is_verified_by_the_native_verifier([Values] bool tampered)
+    {
+        string vectors = Path.Combine(AppContext.BaseDirectory, "lean-vectors");
+        byte[] publicKey = File.ReadAllBytes(Path.Combine(vectors, "sphincs-key.bin"));
+        byte[] message = File.ReadAllBytes(Path.Combine(vectors, "sphincs-message.bin"));
+        // The vector is a native witness: the public key ahead of the signature.
+        byte[] signature = File.ReadAllBytes(Path.Combine(vectors, "sphincs-signature.bin"))[publicKey.Length..];
+        if (tampered) signature[^1] ^= 1;
+        using Chain chain = new();
+        Transaction tx = FrameTx(SelfApprove());
+        tx.FrameClaims = [new TxFrameClaim(Eip8141Constants.LeanSphincsVerifierAddress, publicKey, message, 0, 0)];
+        tx.ClaimWitnesses = [signature];
+        tx.Hash = tx.CalculateHash();
+
+        if (tampered)
+        {
+            Assert.That(() => ProcessBlock(chain, 1, tx), Throws.InstanceOf<InvalidTransactionException>()
+                .With.Message.Contains(FrameTxClaimVerifier.InvalidClaim));
+        }
+        else
+        {
+            Assert.That(ProcessBlock(chain, 1, tx).Single().StatusCode, Is.EqualTo(TxFrameReceipt.StatusSuccess));
         }
     }
 
