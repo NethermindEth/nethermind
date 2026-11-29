@@ -407,6 +407,25 @@ public class AggregatedDependencyProofTests
 
     /// <summary>Signatures fold in the fewest equal leaves within the native bound, and recursive inputs merge
     /// <see cref="DependencyProofAggregator.FanIn"/> at a time in calls of their own.</summary>
+    /// <summary>The builder and the mempool aggregation proving the same pending set back to back run the prover once.</summary>
+    [Test]
+    public void ProveDependencyProof_SameStatementBackToBack_ReusesTheProof()
+    {
+        FakeLeanProofVerifier verifier = new();
+        DependencyProofCache cache = new(verifier, LimboLogs.Instance);
+        ValueHash256 depsHash = DepsHash(MixedTx());
+
+        byte[] first = cache.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput());
+        byte[] second = cache.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput());
+        cache.ProveDependencyProof(TestItem.KeccakH.ValueHash256, Eip8288Constants.AggregatedVk, new AggregationInput());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second, Is.SameAs(first));
+            Assert.That(verifier.ProofCalls, Is.EqualTo(2), "a different statement is still proven");
+        }
+    }
+
     [TestCase(1, 0, new[] { 1 }, 1)]
     [TestCase(16, 0, new[] { 16 }, 1)]
     [TestCase(256, 0, new[] { 256 }, 1)]

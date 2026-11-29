@@ -33,6 +33,7 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     private readonly LinkedList<ValueHash256> _verifiedOrder = [];
     private readonly LinkedList<Statement> _statements = [];
     private long _statementBytes;
+    private (ValueHash256 DepsHash, byte[] AggregatedVk, byte[] Proof)? _lastProven;
     private Task? _scheduled;
     private PendingStatement? _pending;
 
@@ -81,11 +82,14 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     }
 
     /// <inheritdoc/>
-    /// <remarks>Runs one native proof at a time and verifies it before returning it.</remarks>
+    /// <remarks>Runs one native proof at a time and verifies it before returning it. A request for the statement proven just
+    /// before it, as the builder and the mempool aggregation of the same pending set make, reuses that proof.</remarks>
     public byte[] ProveDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, AggregationInput input)
     {
         lock (_provingLock)
         {
+            if (_lastProven is { } last && last.DepsHash == depsHash && aggregatedVk.SequenceEqual(last.AggregatedVk)) return last.Proof;
+
             long started = Stopwatch.GetTimestamp();
             byte[] proof = verifier.ProveDependencyProof(in depsHash, aggregatedVk, input);
             long elapsed = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -96,6 +100,7 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
                 throw new InvalidOperationException("Produced EIP-8288 proof failed verification.");
 
             RememberVerified(VerifiedKey(in depsHash, aggregatedVk, proof));
+            _lastProven = (depsHash, aggregatedVk.ToArray(), proof);
             if (_logger.IsDebug)
                 _logger.Debug($"EIP-8288 proof in {elapsed} ms, {proof.Length} bytes: {input.Deps.Count} direct, {input.RecursiveProofs.Count} recursive, {input.Discards.Count} discarded");
             return proof;
