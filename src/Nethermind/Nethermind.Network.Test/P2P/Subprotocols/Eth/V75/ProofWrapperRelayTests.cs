@@ -1311,8 +1311,6 @@ public class ProofWrapperRelayTests
 
         public void EnsureAvailable() { }
 
-        public bool VerifyLeanSphincs(in ValueHash256 message, in ValueHash256 publicKey, ReadOnlySpan<byte> witness) => true;
-
         public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof)
         {
             Interlocked.Increment(ref _verifications);
