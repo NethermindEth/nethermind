@@ -179,6 +179,7 @@ public class PersistenceManager(
         // may fork at. So, like the finalized-driven path, defer a candidate whose new base would cross
         // that floor: the base then lags the floor by at most CompactSize until the floor reaches the next
         // chunk boundary, bounding the memory overshoot without dropping in-window (or finalized) state.
+        bool deferredForcedFoldToProtectWindow = false;
         if (!held && snapshotsDepth > _backstopReorgDepth)
         {
             (PersistedSnapshot? persisted, Snapshot? inMemory) =
@@ -187,8 +188,12 @@ public class PersistenceManager(
             StateId? forcedTo = persisted is not null ? persisted.To : inMemory?.To;
             if (ForcedFoldOvershootsWindowFloor(forcedFrom, forcedTo, latestSnapshot))
             {
-                // Folding this chunk would advance the base past the window floor; wait for the floor to
-                // reach the next chunk boundary rather than prune in-window (and finalized) state.
+                // A candidate was found and held back on purpose, so this is not a stall: skip the
+                // "no candidate" warning below and note the deferral at debug instead.
+                deferredForcedFoldToProtectWindow = true;
+                if (_logger.IsDebug) _logger.Debug(
+                    $"Deferred force-persist at depth {snapshotsDepth}: its fold would cross the EIP-8252 window floor " +
+                    $"(latest {latestSnapshot}, backstop {_backstopReorgDepth}); memory lags the floor by at most {_compactSize} blocks.");
                 persisted?.Dispose();
                 inMemory?.Dispose();
             }
@@ -214,8 +219,8 @@ public class PersistenceManager(
             return (null, byteBudgetPersist, null);
         }
 
-        if (!held && conversion is null && snapshotsDepth > _backstopReorgDepth && _logger.IsWarn
-            && _lastWarnedStall != currentPersistedState)
+        if (!held && conversion is null && !deferredForcedFoldToProtectWindow && snapshotsDepth > _backstopReorgDepth
+            && _logger.IsWarn && _lastWarnedStall != currentPersistedState)
         {
             _lastWarnedStall = currentPersistedState;
             _logger.Warn($"In-memory state depth {snapshotsDepth} exceeded the force-persist backstop {_backstopReorgDepth}, " +

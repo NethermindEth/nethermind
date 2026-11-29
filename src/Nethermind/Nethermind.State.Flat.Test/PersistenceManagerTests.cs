@@ -810,6 +810,70 @@ public class PersistenceManagerTests
         toPersist?.Dispose();
     }
 
+    // Under a finality stall the clamp must keep every in-window block reconstructable, not just gate whether
+    // a persist fires. Without it the forced fold moves the base up to CompactSize past the window floor and
+    // prunes the oldest in-window blocks. Drive the persist and check the fork point survives.
+    [Test]
+    public async Task AddToPersistence_ForcedFoldAcrossWindowFloor_KeepsInWindowForkPointReadable()
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 32,
+            MinReorgDepth = 128,
+            MaxReorgDepth = 256,
+            LongFinalityMaxReorgDepth = FlatDbConfig.ReorgRetentionWindow,
+            EnableLongFinality = true,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        ulong window = FlatDbConfig.ReorgRetentionWindow;
+
+        // Base snapshots for blocks 1..CompactSize, a compacted edge over them (the fold picked first), then a
+        // compacted snapshot to head = window + 1, one block past the backstop where the forced persist fires.
+        List<Snapshot> leases = [];
+        List<StateId> canonical = [Block0];
+        for (ulong b = 1; b <= config.CompactSize; b++)
+        {
+            StateId s = CreateStateId(b);
+            leases.Add(CreateSnapshot(canonical[^1], s));
+            canonical.Add(s);
+        }
+        leases.Add(CreateSnapshot(Block0, canonical[^1], compacted: true));
+        StateId head = CreateStateId(window + 1);
+        leases.Add(CreateSnapshot(canonical[^1], head, compacted: true));
+        _snapshotRepository.SetLastCommittedStateId(head);
+        _finalizedStateProvider.SetFinalizedBlockNumber(0); // finality stalled: the window, not finality, bounds retention
+
+        await pm.AddToPersistence(head);
+
+        ulong windowLow = head.BlockNumber - window; // == 1: the oldest block the window must retain
+        StateId persistedBase = pm.GetCurrentPersistedStateId();
+
+        using (Assert.EnterMultipleScope())
+        {
+            // Base stayed at or below the floor...
+            Assert.That(persistedBase.BlockNumber, Is.LessThanOrEqualTo(windowLow),
+                "forced fold advanced the persisted base past the window floor");
+            // ...and every in-window block stays reconstructable.
+            for (ulong b = windowLow; b <= config.CompactSize; b++)
+                Assert.That(_snapshotRepository.HasState(canonical[(int)b]), Is.True,
+                    $"post-state of in-window block {b} was pruned");
+        }
+
+        foreach (Snapshot s in leases) s.Dispose();
+    }
+
     [TestCase(0UL, 40UL, false, TestName = "DetermineSnapshotAction_ByteBudgetDisabled_FinalizedBelowFloor_ReturnsNull")]
     [TestCase(1UL, 40UL, false, TestName = "DetermineSnapshotAction_OverByteBudget_FinalizedBelowFloor_ReturnsNull")]
     [TestCase(1UL, 79UL, false, TestName = "DetermineSnapshotAction_OverByteBudget_FinalizedOneBelowFloor_ReturnsNull")]
