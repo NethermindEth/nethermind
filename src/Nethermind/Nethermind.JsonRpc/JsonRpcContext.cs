@@ -3,6 +3,7 @@
 
 using System;
 using System.Net;
+using System.Threading;
 using Microsoft.Extensions.Primitives;
 using Nethermind.JsonRpc.Modules;
 
@@ -35,12 +36,36 @@ namespace Nethermind.JsonRpc
         public JsonRpcUrl? Url { get; }
         public bool IsAuthenticated { get; }
 
+        /// <summary>The transport cancellation signal for modules that cooperate with request cancellation.</summary>
+        public CancellationToken RequestAborted { get; init; }
+
+        /// <summary>Optional per-batch execution and envelope budgets imposed by the transport.</summary>
+        public JsonRpcBatchLimits? BatchLimits { get; init; }
+
+        /// <summary>Uses strict JSON-RPC 2.0 notification classification and invalid-envelope errors.</summary>
+        public bool StrictEnvelope { get; init; }
+
         /// <summary>Address of the remote caller, or <see langword="null"/> when the transport has none (IPC).</summary>
         public IPAddress? RemoteAddress { get; init; }
 
         /// <summary>Identifies the client for per-client limits: the connection for WebSocket and IPC, the remote address for HTTP.</summary>
-        /// <remarks><see langword="null"/> when the transport gives no way to tell clients apart.</remarks>
-        public object? ClientKey => (object?)DuplexClient ?? (RemoteAddress?.IsIPv4MappedToIPv6 == true ? RemoteAddress.MapToIPv4() : RemoteAddress);
+        /// <remarks>
+        /// <see langword="null"/> when the transport gives no way to tell clients apart.
+        /// IPv6 addresses are grouped by /64, since one host usually controls a whole /64 and could otherwise rotate addresses to dodge a limit.
+        /// </remarks>
+        public object? ClientKey => (object?)DuplexClient ?? GetAddressKey(RemoteAddress);
+
+        private static IPAddress? GetAddressKey(IPAddress? address)
+        {
+            if (address is null) return null;
+            if (address.IsIPv4MappedToIPv6) return address.MapToIPv4();
+            if (address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6) return address;
+
+            Span<byte> bytes = stackalloc byte[16];
+            address.TryWriteBytes(bytes, out _);
+            bytes[8..].Clear();
+            return new IPAddress(bytes);
+        }
 
         /// <summary>Raw <c>X-Forwarded-For</c> header values of the request, empty when absent.</summary>
         /// <remarks>
