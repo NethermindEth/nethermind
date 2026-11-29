@@ -641,6 +641,54 @@ public class ProofWrapperRelayTests
             Is.True.After(5000, 10));
     }
 
+    /// <summary>A fetch the spent global verification budget deferred is not downloaded again while a new window is spent too,
+    /// and is fetched once the window has room.</summary>
+    [Test]
+    public async Task Verification_GlobalBudgetSpentAgain_KeepsTheDeferredFetchWaiting()
+    {
+        using Context context = new();
+        context.Relay.VerificationWindow = TimeSpan.FromSeconds(2);
+        System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        // The global window opens here, well before the fetch is deferred, so it rolls while the deferral still runs.
+        ProofWrapper opener = context.Wrapper(Tx(9000, TestItem.KeccakC));
+        await context.Relay.OnAnnouncement(context.Peer(opener), [Announcement(opener)]);
+        await Task.Delay(TimeSpan.FromSeconds(1.2));
+        await SpendGlobalBudget(context, 0);
+        Transaction tx = Tx(5000, TestItem.KeccakB);
+        ProofWrapper waiting = context.Wrapper(tx);
+        FakePeer late = context.Peer(waiting);
+        await context.Relay.OnAnnouncement(late, [Announcement(waiting)]);
+        Assert.That(late.Requests, Is.EqualTo(1), "precondition: fetched once and deferred");
+
+        await Task.Delay(TimeSpan.FromSeconds(2.1) - clock.Elapsed);
+        await SpendGlobalBudget(context, 1);
+        await Task.Delay(TimeSpan.FromSeconds(3.5) - clock.Elapsed);
+        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(4)), "precondition: still within the second global window");
+        context.Relay.Tick();
+        Assert.That(late.Requests, Is.EqualTo(1), "not downloaded again while the new window is spent");
+
+        context.Relay.VerificationWindow = TimeSpan.FromMilliseconds(1);
+        await Task.Delay(10);
+        context.Relay.Tick();
+        Assert.That(() => context.TxPool.ReceivedCalls().Any(c => c.GetArguments() is [Transaction submitted, ..] && submitted.Hash == tx.Hash),
+            Is.True.After(5000, 10));
+    }
+
+    /// <summary>Has fresh nodes spend the unreserved part of the global verification window.</summary>
+    private static async Task SpendGlobalBudget(Context context, int round)
+    {
+        for (int p = 0; p < 8; p++)
+        {
+            FakePeer flooder = context.Peer();
+            for (int i = 0; i < 30; i++)
+            {
+                ProofWrapper wrapper = context.Wrapper(Tx((ulong)(round * 10_000 + p * 100 + i), Keccak.Compute([(byte)round, (byte)p, (byte)i])));
+                flooder.Served = wrapper;
+                await context.Relay.OnAnnouncement(flooder, [Announcement(wrapper)]);
+            }
+        }
+    }
+
     /// <summary>A blob-carrying copy the sparse blobpool declines is neither pending nor rejected: the wrapper is not held, but
     /// left to the next announcer rather than discarded.</summary>
     [Test]
@@ -1073,6 +1121,43 @@ public class ProofWrapperRelayTests
             Assert.That(receiver.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
             Assert.That(receiver.Registry.HasRecordedTransaction(blobTx.Hash.ValueHash256), Is.True);
         }
+    }
+
+    /// <summary>A blob-carrying frame transaction competes with the others by fee, so one that outranks them is aggregated in the
+    /// round that is full without it.</summary>
+    [Test]
+    public void Aggregate_BlobTransactionOutrankingTheOthers_IsCoveredInTheSameRound()
+    {
+        using Context context = new();
+        Transaction[] plain = new Transaction[256];
+        for (int i = 0; i < plain.Length; i++) plain[i] = WithFee(Tx((ulong)i, Keccak.Compute([(byte)(i >> 8), (byte)i])), 1);
+        Transaction blobTx = WithFee(FrameTxTestFrames.LeanSphincsBlobTx(0), 2);
+        Transaction light = new();
+        blobTx.CopyTo(light, copyHash: true);
+        light.NetworkWrapper = null;
+        context.TxPool.GetPendingTransactions().Returns(plain);
+        context.TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [blobTx.SenderAddress!] = [light] });
+        context.TxPool.TryGetPendingTransactionWithoutBlobs(blobTx.Hash!.ValueHash256, out Arg.Any<Transaction?>())
+            .Returns(call =>
+            {
+                call[1] = BlobTransactionPayload.Elide(blobTx);
+                return true;
+            });
+
+        ProofWrapper wrapper = context.Relay.Aggregate()!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(wrapper.Transactions, Has.Length.EqualTo(256), "precondition: the round is full");
+            Assert.That(wrapper.Transactions.Select(static tx => tx.Hash), Contains.Item(blobTx.Hash));
+        }
+    }
+
+    private static Transaction WithFee(Transaction tx, ulong gwei)
+    {
+        tx.GasPrice = tx.DecodedMaxFeePerGas = gwei * 1_000_000_000UL;
+        tx.Hash = tx.CalculateHash();
+        return tx;
     }
 
     /// <summary>A reorg returns a transaction with aggregated witnesses to the pool; the proof of the block it came from

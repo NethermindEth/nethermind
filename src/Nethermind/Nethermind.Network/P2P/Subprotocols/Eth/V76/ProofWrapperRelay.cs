@@ -331,6 +331,9 @@ public sealed class ProofWrapperRelay : IDisposable
                     if (!_peers.TryGetValue(announcer, out PeerState? state) || state.Budget.Failures >= MaxFailuresPerPeer) continue;
                     bool exempted = !CanVerify(state.Budget);
                     if (exempted && !IsProven(state, hash)) continue;
+                    // A fetch the spent global budget deferred waits for room in it, rather than being downloaded only to be
+                    // deferred again.
+                    if (fetch.DeferredAt != 0 && !HasGlobalRoom(state.Budget) && !IsProven(state, hash)) continue;
                     List<ValueHash256> batch;
                     if (batches.TryGetValue(announcer, out (NodeBudget Budget, List<ValueHash256> Hashes) started))
                     {
@@ -482,6 +485,14 @@ public sealed class ProofWrapperRelay : IDisposable
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         budget.Roll(now, _verificationWindow);
         return budget.Verifications < MaxVerificationsPerNode;
+    }
+
+    /// <summary>Whether the global verification window has room for <paramref name="budget"/>'s node.</summary>
+    /// <remarks>Called under <see cref="_lock"/>.</remarks>
+    private bool HasGlobalRoom(NodeBudget budget)
+    {
+        _global.Roll(System.Diagnostics.Stopwatch.GetTimestamp(), _verificationWindow);
+        return WithinGlobalCap(budget, _global.Verifications, MaxVerifications);
     }
 
     /// <summary>Takes one verification from <paramref name="budget"/>'s window, and from the global one.</summary>
@@ -1052,21 +1063,31 @@ public sealed class ProofWrapperRelay : IDisposable
         return ProofWrapperCodec.Create(encodings, transactions, canonical, proof);
     }
 
-    /// <summary>The pending frame transactions, then the blob pool's, whose light records are read in full without blob data.</summary>
+    /// <summary>The uncovered pending frame transactions, the blob pool's included, highest fee first; a blob pool light record
+    /// is read in full, without blob data, only once it is reached.</summary>
     private IEnumerable<Transaction> AggregationCandidates()
     {
-        foreach (Transaction tx in _txPool.GetPendingTransactions()) yield return tx;
+        List<(Transaction Tx, bool Light)> candidates = [];
+        foreach (Transaction tx in _txPool.GetPendingTransactions())
+        {
+            if (tx.Type == TxType.FrameTx && !IsCovered(tx.Hash!)) candidates.Add((tx, false));
+        }
 
         foreach (Transaction[] senderTxs in _txPool.GetPendingLightBlobTransactionsBySender().Values)
         {
             foreach (Transaction light in senderTxs)
             {
-                if (light.Type == TxType.FrameTx && !IsCovered(light.Hash!)
-                    && _txPool.TryGetPendingTransactionWithoutBlobs(light.Hash!.ValueHash256, out Transaction? tx))
-                {
-                    yield return tx;
-                }
+                if (light.Type == TxType.FrameTx && !IsCovered(light.Hash!)) candidates.Add((light, true));
             }
+        }
+
+        candidates.Sort(static (left, right) => right.Tx.MaxPriorityFeePerGas.CompareTo(left.Tx.MaxPriorityFeePerGas) is var byTip and not 0
+            ? byTip
+            : right.Tx.MaxFeePerGas.CompareTo(left.Tx.MaxFeePerGas));
+        foreach ((Transaction tx, bool light) in candidates)
+        {
+            if (!light) yield return tx;
+            else if (_txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Transaction? full)) yield return full;
         }
     }
 
