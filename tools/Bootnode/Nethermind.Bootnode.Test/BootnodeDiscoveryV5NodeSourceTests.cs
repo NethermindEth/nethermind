@@ -173,7 +173,7 @@ public class BootnodeDiscoveryV5NodeSourceTests
 
         public event EventHandler<Node> OnNodeRemoved = delegate { };
 
-        public void AddOrRefresh(Node node) => throw new NotSupportedException();
+        public BucketAddResult AddOrRefresh(Node node) => throw new NotSupportedException();
 
         public void Remove(Node node) => throw new NotSupportedException();
 
