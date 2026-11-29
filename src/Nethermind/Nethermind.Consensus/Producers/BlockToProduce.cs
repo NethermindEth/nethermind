@@ -59,6 +59,7 @@ namespace Nethermind.Consensus.Producers
             RequiredTransactions = RequiredTransactions,
             InclusionList = InclusionList,
             AbandonToken = AbandonToken,
+            DependencyProof = DependencyProof,
         };
     }
 }
