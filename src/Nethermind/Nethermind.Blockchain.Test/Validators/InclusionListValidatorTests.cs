@@ -13,6 +13,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using NSubstitute;
@@ -572,6 +573,31 @@ public class InclusionListValidatorTests
     private static bool IsSatisfied(Profile2Case profile2, IProfile2EligibilityReplayer replayer, (ulong, ulong)[]? gasUsedBefore = null) =>
         InclusionListValidator.IsSatisfied(profile2.Block, profile2.Lists, StateWith(TestItem.AddressA, 10.Ether, 0), _frameSpecProvider.GetSpec(profile2.Block.Header),
             _txValidator, Eip8369Constants.MaxVerifyGasPerTx, profile2.Claims, replayer, gasUsedBefore);
+
+    [TestCase(0UL, ExpectedResult = false, TestName = "Entry that lands exactly on the payload size limit is appendable")]
+    [TestCase(1UL, ExpectedResult = true, TestName = "Entry one byte past the payload size limit is excused")]
+    public bool Appendability_is_judged_against_the_payload_size_limit(ulong excess)
+    {
+        Block block = Build.A.Block
+            .WithGasLimit(30_000_000)
+            .WithGasUsed(1_000_000)
+            .TestObject;
+        ulong entryLength = (ulong)TxDecoder.Instance.GetLength(_validTx, RlpBehaviors.SkipTypedWrapping);
+
+        return InclusionListValidator.IsSatisfied(block, AtPositions([_validTx]), StateWith(TestItem.AddressA, 10.Ether, 0), _specProvider.GetSpec(block.Header),
+            _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims: null, payloadSize: 8_384_512UL - entryLength - 4 + excess);
+    }
+
+    [Test]
+    public void Payload_size_counts_transactions_block_access_list_and_non_empty_requests()
+    {
+        Block block = Build.A.Block.TestObject;
+        block.EncodedTransactions = [new byte[100], new byte[50]];
+        block.EncodedBlockAccessList = new byte[30];
+        block.ExecutionRequests = [new byte[1], new byte[20]];
+
+        Assert.That(InclusionListValidator.PayloadSize(block), Is.EqualTo(208UL));
+    }
 
     /// <summary>Whether <paramref name="block"/> honours <paramref name="il"/>, the list at committee position 0.</summary>
     private static bool IsSatisfied(Block block, Transaction[] il, IReadOnlyStateProvider state, IReleaseSpec spec) =>

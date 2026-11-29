@@ -443,6 +443,30 @@ public partial class EngineModuleTests
         }
     }
 
+    [TestCase(0, ExpectedResult = true, TestName = "NewPayloadV6_excuses_an_entry_the_block_access_list_bytes_leave_no_room_for")]
+    [TestCase(1, ExpectedResult = false, TestName = "NewPayloadV6_reports_an_entry_that_fits_beside_the_block_access_list_bytes")]
+    public async Task<bool?> NewPayloadV6_counts_the_payload_bytes_toward_the_size_limit(int room)
+    {
+        Transaction entry = BuildInclusionListTransfer();
+        int entryBytes = TxDecoder.Instance.GetLength(entry, RlpBehaviors.SkipTypedWrapping) + (int)Eip7805Constants.TxFramingBytes;
+        using MergeTestBlockchain sizing = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
+        int payloadBytes = (await BuildEmptyPayload(sizing.EngineRpcModule, sizing.BlockTree.HeadHash)).BlockAccessList!.Length;
+        Assert.That(payloadBytes, Is.Positive);
+        OverridableReleaseSpec spec = new(Bogota.Instance)
+        {
+            Eip7934MaxRlpBlockSize = (int)Eip7805Constants.PayloadSizeMargin + entryBytes + (room == 0 ? 0 : payloadBytes),
+        };
+        using MergeTestBlockchain chain = await CreateBlockchain(spec, new MergeConfig { TerminalTotalDifficulty = "0" });
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        ExecutionPayloadV4 emptyPayload = await BuildEmptyPayload(rpc, chain.BlockTree.HeadHash);
+        Assert.That(emptyPayload.BlockAccessList!.Length, Is.EqualTo(payloadBytes));
+
+        ResultWrapper<PayloadStatusV2> result = await NewPayloadV6(rpc, emptyPayload, [], [Rlp.Encode(entry)]);
+
+        Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Valid));
+        return result.Data.InclusionListSatisfied;
+    }
+
     /// <summary>bogota.md § Inclusion checking: one payload under other inputs is checked again, each answer for its
     /// own inputs.</summary>
     [Test]

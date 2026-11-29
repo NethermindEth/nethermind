@@ -534,7 +534,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         IProfile2EligibilityReplayer? replayer, (ulong Execution, ulong State)[]? gasUsedBefore) =>
         spec.IsEip8037Enabled && block.Header.GasUsedPerDimension is null
             ? EvaluateWithUnknownGasDimensions(block, inclusionLists, claims, state, spec, replayer, gasUsedBefore)
-            : InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore);
+            : InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, InclusionListValidator.PayloadSize(block));
 
     /// <summary>Answers only when every possible gas-dimension assignment gives the same verdict.</summary>
     /// <remarks>Account reads are shared across the gas bounds.</remarks>
@@ -547,14 +547,14 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         try
         {
             block.Header.GasUsedPerDimension = (block.GasUsed, block.GasUsed);
-            bool? atMaximum = InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore);
+            bool? atMaximum = InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, InclusionListValidator.PayloadSize(block));
             if (atMaximum is not true) return atMaximum;
 
             block.Header.GasUsedPerDimension = (block.GasUsed, 0);
-            if (InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore) is not true) return null;
+            if (InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, InclusionListValidator.PayloadSize(block)) is not true) return null;
 
             block.Header.GasUsedPerDimension = (0, block.GasUsed);
-            return InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore) is true ? true : null;
+            return InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, InclusionListValidator.PayloadSize(block)) is true ? true : null;
         }
         finally
         {

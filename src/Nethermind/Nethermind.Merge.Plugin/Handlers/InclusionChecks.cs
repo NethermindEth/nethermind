@@ -37,6 +37,8 @@ public sealed class InclusionChecks(IInclusionListComplianceEvaluator evaluator,
             return null;
         }
 
+        block.Data.ExecutionRequests = executionPayload.ExecutionRequests;
+
         bool? verdict;
         try
         {

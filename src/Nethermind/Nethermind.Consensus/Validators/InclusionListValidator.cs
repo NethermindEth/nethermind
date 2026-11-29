@@ -12,6 +12,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 
 namespace Nethermind.Consensus.Validators;
@@ -33,8 +34,9 @@ public static class InclusionListValidator
     /// omission claims, an undecided check counting as not honoured.</summary>
     /// <seealso cref="Evaluate"/>
     public static bool IsSatisfied(Block block, IReadOnlyList<Transaction[]> inclusionLists, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator,
-        ulong maxVerifyGasPerTx, OmissionClaim[]? claims, IProfile2EligibilityReplayer? replayer = null, IReadOnlyList<(ulong Execution, ulong State)>? gasUsedBefore = null) =>
-        Evaluate(block, inclusionLists, state, spec, txValidator, maxVerifyGasPerTx, claims, replayer, gasUsedBefore) is true;
+        ulong maxVerifyGasPerTx, OmissionClaim[]? claims, IProfile2EligibilityReplayer? replayer = null, IReadOnlyList<(ulong Execution, ulong State)>? gasUsedBefore = null,
+        ulong payloadSize = 0) =>
+        Evaluate(block, inclusionLists, state, spec, txValidator, maxVerifyGasPerTx, claims, replayer, gasUsedBefore, payloadSize) is true;
 
     /// <summary>Whether <paramref name="block"/> honours EIP-7805's separate inclusion lists under the builder's
     /// omission claims.</summary>
@@ -50,8 +52,11 @@ public static class InclusionListValidator
     /// <param name="gasUsedBefore">EIP-8037 execution and state gas the block used before each transaction index,
     /// one entry per transaction, which a Profile 2 candidate claimed before the end of the payload must fit;
     /// <c>null</c> judges that fit against the whole block's gas, which only excuses more.</param>
+    /// <param name="payloadSize">EIP-7805 <c>payload_size(B)</c>, as <see cref="PayloadSize"/> computes it; an omitted
+    /// entry whose bytes would take the payload past <c>IL_PAYLOAD_SIZE_LIMIT</c> is excused.</param>
     public static bool? Evaluate(Block block, IReadOnlyList<Transaction[]> inclusionLists, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator,
-        ulong maxVerifyGasPerTx, OmissionClaim[]? claims, IProfile2EligibilityReplayer? replayer = null, IReadOnlyList<(ulong Execution, ulong State)>? gasUsedBefore = null)
+        ulong maxVerifyGasPerTx, OmissionClaim[]? claims, IProfile2EligibilityReplayer? replayer = null, IReadOnlyList<(ulong Execution, ulong State)>? gasUsedBefore = null,
+        ulong payloadSize = 0)
     {
         if (!spec.InclusionListsEnabled) return true;
         Transaction[] il = InclusionLists.Distinct(inclusionLists);
@@ -76,7 +81,7 @@ public static class InclusionListValidator
             if (gasUsedBefore is not null && gasUsedBefore.Count != block.Transactions.Length) gasUsedBefore = null;
             Profile2Inputs profile2 = new(profile2Active, maxVerifyGasPerTx, inclusionLists,
                 ClaimedIndices(claims, block.Transactions.Length), replayer, gasUsedBefore);
-            return Evaluate(block, il, included, state, spec, txValidator, in profile2);
+            return Evaluate(block, il, included, state, spec, txValidator, in profile2, payloadSize);
         }
         finally
         {
@@ -84,7 +89,7 @@ public static class InclusionListValidator
         }
     }
 
-    private static bool? Evaluate(Block block, Transaction[] il, Span<bool> included, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator, in Profile2Inputs profile2)
+    private static bool? Evaluate(Block block, Transaction[] il, Span<bool> included, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator, in Profile2Inputs profile2, ulong payloadSize)
     {
         // Index the first copy of each hash; included copies satisfy every occurrence in the IL.
         Dictionary<Hash256, int> ilByHash = [with(il.Length)];
@@ -125,7 +130,7 @@ public static class InclusionListValidator
             if (il[i].SupportsFrames) continue;
             // EIP-7805 excludes blob transactions from the appendability check.
             if (il[i].SupportsBlobs) continue;
-            if (CouldIncludeTx(il[i], block, state, spec, txValidator, ref accountCache)) return false;
+            if (CouldIncludeTx(il[i], block, state, spec, txValidator, payloadSize, ref accountCache)) return false;
         }
         if (toReplay is null) return true;
         return AnyUnjustified(block, toReplay, spec, in profile2) switch { true => false, false => true, null => null };
@@ -197,10 +202,11 @@ public static class InclusionListValidator
 
     /// <summary>Whether an omitted non-frame inclusion-list entry could have been appended to <paramref name="block"/>,
     /// judged at the end of the payload.</summary>
-    private static bool CouldIncludeTx(Transaction tx, Block block, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator, ref Dictionary<AddressAsKey, AccountStruct>? accountCache)
+    private static bool CouldIncludeTx(Transaction tx, Block block, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator, ulong payloadSize, ref Dictionary<AddressAsKey, AccountStruct>? accountCache)
     {
         if (tx.SenderAddress is null) return false;
         if (!FitsRemainingBlockGas(tx, block, spec, GasUsedBefore(block, block.Transactions.Length, null))) return false;
+        if (!FitsRemainingPayloadSize(tx, spec, payloadSize)) return false;
         // Appendability must match normal execution, so reuse the full well-formedness check, not a subset.
         if (!txValidator.IsWellFormed(tx, spec, block.GasLimit)) return false;
         if (tx.MaxFeePerGas < block.BaseFeePerGas) return false;
@@ -221,6 +227,37 @@ public static class InclusionListValidator
 
         return account.Balance >= txCost && account.Nonce == tx.Nonce;
     }
+
+    /// <summary>EIP-7805 <c>payload_size(B)</c>: the bytes of the payload's transactions, each with
+    /// <c>TX_FRAMING_BYTES</c>, its block access list and its non-empty requests.</summary>
+    public static ulong PayloadSize(Block block)
+    {
+        ulong size = (ulong)(block.EncodedBlockAccessList?.Length ?? 0);
+        if (block.EncodedTransactions is { } encoded)
+        {
+            foreach (byte[] transaction in encoded) size += (ulong)transaction.Length + Eip7805Constants.TxFramingBytes;
+        }
+        else
+        {
+            foreach (Transaction transaction in block.Transactions) size += EncodedLength(transaction) + Eip7805Constants.TxFramingBytes;
+        }
+
+        if (block.ExecutionRequests is { } requests)
+        {
+            foreach (byte[] request in requests)
+            {
+                if (request.Length > 1) size += (ulong)request.Length;
+            }
+        }
+        return size;
+    }
+
+    /// <summary>EIP-7805 appendability step 5: whether the entry's bytes fit under <c>IL_PAYLOAD_SIZE_LIMIT</c>.</summary>
+    private static bool FitsRemainingPayloadSize(Transaction tx, IReleaseSpec spec, ulong payloadSize) =>
+        !spec.IsEip7934Enabled
+        || payloadSize + EncodedLength(tx) + Eip7805Constants.TxFramingBytes <= (ulong)spec.Eip7934MaxRlpBlockSize - Eip7805Constants.PayloadSizeMargin;
+
+    private static ulong EncodedLength(Transaction tx) => (ulong)TxDecoder.Instance.GetLength(tx, RlpBehaviors.SkipTypedWrapping);
 
     /// <summary>Whether an appended transaction's worst-case block gas still fits.</summary>
     /// <remarks>EIP-8037 admits a transaction only if both its execution and its state reservation fit the
