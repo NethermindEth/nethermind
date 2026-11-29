@@ -110,9 +110,8 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     /// <returns>The routing-table verdict for <paramref name="node"/>.</returns>
     public BucketAddResult OnIncomingMessageFrom(TNode node)
     {
-        _isRefreshing.TryRemove(nodeHashProvider.GetHash(node), out _);
-
-        BucketAddResult addResult = routingTable.TryAddOrRefresh(nodeHashProvider.GetHash(node), node, out TNode? toRefresh);
+        TKadKey nodeHash = nodeHashProvider.GetHash(node);
+        BucketAddResult addResult = routingTable.TryAddOrRefresh(nodeHash, node, out TNode? toRefresh);
         if (addResult == BucketAddResult.Full && toRefresh is not null)
         {
             if (SameAsSelf(toRefresh))
@@ -125,7 +124,16 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                 TryRefresh(toRefresh);
             }
         }
-        _peerFailures.Delete(nodeHashProvider.GetHash(node));
+
+        if (addResult != BucketAddResult.Rejected)
+        {
+            // A rejected endpoint leaves the retained entry untouched, so it proves nothing about
+            // that entry's liveness. Keep any pending refresh and the failure count so the retained
+            // endpoint can still be evicted.
+            _isRefreshing.TryRemove(nodeHash, out _);
+            _peerFailures.Delete(nodeHash);
+        }
+
         return addResult;
     }
 

@@ -21,9 +21,17 @@ public class NodeHealthTrackerTests
         int? toRefresh = null,
         int failureThreshold = 5,
         TimeSpan? refreshPingTimeout = null,
-        IKademliaMessageSender<int, int>? sender = null)
+        IKademliaMessageSender<int, int>? sender = null,
+        IEnumerable<int>? rejectedHashes = null)
     {
         RoutingTableStub routing = new() { ToRefresh = toRefresh };
+        if (rejectedHashes is not null)
+        {
+            foreach (int rejected in rejectedHashes)
+            {
+                routing.RejectedHashes.Add(rejected);
+            }
+        }
         sender ??= Substitute.For<IKademliaMessageSender<int, int>>();
         KademliaConfig<int> config = new()
         {
@@ -87,6 +95,41 @@ public class NodeHealthTrackerTests
 
         await AssertEventuallyAsync(() => routing.HasAddedNode(Stale), token);
         Assert.That(routing.RemoveCalls, Does.Not.Contain(Stale));
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task OnIncomingMessageFrom_ShouldNotCancelPendingRefresh_WhenAddIsRejected(CancellationToken token)
+    {
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.Ping(Stale, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            sender: sender,
+            rejectedHashes: [Stale]);
+
+        tracker.OnIncomingMessageFrom(Remote);
+
+        Assert.That(tracker.OnIncomingMessageFrom(Stale), Is.EqualTo(BucketAddResult.Rejected));
+
+        await AssertEventuallyAsync(() => routing.RemoveCalls.Contains(Stale), token);
+    }
+
+    [Test]
+    public void OnIncomingMessageFrom_ShouldNotClearFailureCount_WhenAddIsRejected()
+    {
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            failureThreshold: 1,
+            rejectedHashes: [Remote]);
+
+        tracker.OnRequestFailed(Remote);
+        Assert.That(tracker.OnIncomingMessageFrom(Remote), Is.EqualTo(BucketAddResult.Rejected));
+        tracker.OnRequestFailed(Remote);
+
+        Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+        Assert.That(routing.RemoveCalls[0], Is.EqualTo(Remote));
     }
 
     [TestCase(false)]
@@ -161,12 +204,20 @@ public class NodeHealthTrackerTests
     {
         public int? ToRefresh { get; init; }
 
+        public HashSet<int> RejectedHashes { get; } = [];
+
         public List<(int Hash, int Node)> AddCalls { get; } = [];
 
         public List<int> RemoveCalls { get; } = [];
 
         public BucketAddResult TryAddOrRefresh(in int hash, int item, out int toRefresh)
         {
+            if (RejectedHashes.Contains(hash))
+            {
+                toRefresh = default;
+                return BucketAddResult.Rejected;
+            }
+
             bool isFirstAdd;
             lock (AddCalls)
             {
