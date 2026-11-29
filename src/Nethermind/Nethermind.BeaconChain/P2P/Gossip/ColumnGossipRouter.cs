@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers.Binary;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
@@ -234,10 +235,10 @@ public sealed class ColumnGossipRouter(
     private readonly int _maxGloasSidecarSize = (int)Math.Min(DataColumnSidecarGloasSize.ComputeMax(spec), (ulong)Eth2MessageId.MaxGossipSize);
     private readonly long[] _dropCounts = new long[Enum.GetValues<ColumnGossipDropReason>().Length];
     private readonly Lock _subscriptionLock = new();
-    private readonly Dictionary<string, List<(ulong Subnet, ITopic Topic)>> _subscriptions = [];
+    private readonly Dictionary<uint, List<(ulong Subnet, ITopic Topic)>> _subscriptions = [];
 
     // A copy of _subscriptions read without _subscriptionLock: publishing may run under the pubsub router's monitor, which subscribing takes under that lock.
-    private volatile Dictionary<string, List<(ulong Subnet, ITopic Topic)>> _publishTopics = [];
+    private volatile Dictionary<uint, List<(ulong Subnet, ITopic Topic)>> _publishTopics = [];
 
     private readonly LruKeyCache<Hash256> _reconstructedBlockRoots = new(SeenCacheSize, "beacon column reconstruction completed blocks");
 
@@ -311,7 +312,7 @@ public sealed class ColumnGossipRouter(
                 throw new InvalidOperationException($"{nameof(ColumnGossipRouter)} is not started");
             }
 
-            string key = Convert.ToHexStringLower(forkDigest);
+            uint key = DigestKey(forkDigest);
             if (_subscriptions.ContainsKey(key))
             {
                 return;
@@ -328,7 +329,7 @@ public sealed class ColumnGossipRouter(
 
             _subscriptions[key] = subscriptions;
             _publishTopics = [with(_subscriptions)];
-            if (_logger.IsInfo) _logger.Info($"Subscribed {_subnets.Count} data column sidecar subnets for fork digest 0x{key}");
+            if (_logger.IsInfo) _logger.Info($"Subscribed {_subnets.Count} data column sidecar subnets for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
         }
     }
 
@@ -337,7 +338,7 @@ public sealed class ColumnGossipRouter(
     {
         lock (_subscriptionLock)
         {
-            string key = Convert.ToHexStringLower(forkDigest);
+            uint key = DigestKey(forkDigest);
             if (!_subscriptions.Remove(key, out List<(ulong Subnet, ITopic Topic)>? subscriptions))
             {
                 return;
@@ -350,8 +351,19 @@ public sealed class ColumnGossipRouter(
                 topic.Unsubscribe();
             }
 
-            if (_logger.IsInfo) _logger.Info($"Unsubscribed data column sidecar subnets for fork digest 0x{key}");
+            if (_logger.IsInfo) _logger.Info($"Unsubscribed data column sidecar subnets for fork digest 0x{Convert.ToHexStringLower(forkDigest)}");
         }
+    }
+
+    private static uint DigestKey(byte[] forkDigest)
+    {
+        ArgumentNullException.ThrowIfNull(forkDigest);
+        if (forkDigest.Length != 4)
+        {
+            throw new ArgumentException("Fork digest must be 4 bytes.", nameof(forkDigest));
+        }
+
+        return BinaryPrimitives.ReadUInt32LittleEndian(forkDigest);
     }
 
     /// <summary>Validates a raw message from the <c>data_column_sidecar_{subnet_id}</c> topic of a Fulu or Gloas digest and consumes it when it passes.</summary>
@@ -1585,7 +1597,7 @@ public sealed class ColumnGossipRouter(
 
         // Every entry is a column of one block, so of one slot and one digest.
         byte[] digest = ForkDigest.Compute(spec, spec.GetEpoch(entries[0].Slot));
-        if (!_publishTopics.TryGetValue(Convert.ToHexStringLower(digest), out List<(ulong Subnet, ITopic Topic)>? subscribed)) return;
+        if (!_publishTopics.TryGetValue(DigestKey(digest), out List<(ulong Subnet, ITopic Topic)>? subscribed)) return;
         foreach (ReconstructedSidecarToPublish entry in entries)
         {
             // A reconstructed sidecar carries the signed header of a held column, which sync may have pooled under another signature.

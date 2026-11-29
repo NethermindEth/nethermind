@@ -40,8 +40,8 @@ public class ColumnGossipRouterSubscriptionTests
 
         router.Start(id => { requested.Add(id); return topics[id] = new RecordingTopic(); }, Bpo1Digest, subnets);
         router.SubscribeDigest(Bpo2Digest);
-        router.SubscribeDigest(Bpo2Digest);
-        router.UnsubscribeDigest(Bpo1Digest);
+        router.SubscribeDigest([.. Bpo2Digest]);
+        router.UnsubscribeDigest([.. Bpo1Digest]);
         router.UnsubscribeDigest(Bpo1Digest);
 
         using System.IDisposable assertionScope = Assert.EnterMultipleScope();
@@ -49,6 +49,19 @@ public class ColumnGossipRouterSubscriptionTests
             "every digest subscribes exactly the started subnets, each once");
         Assert.That(subnets.Select(s => topics[SubnetTopic(Bpo1Digest, s)].IsSubscribed), Is.All.False, "the unsubscribed digest drops all its subnets");
         Assert.That(subnets.Select(s => topics[SubnetTopic(Bpo2Digest, s)].IsSubscribed), Is.All.True, "the other digest keeps its subnets");
+    }
+
+    [Test]
+    public void Digest_must_be_four_bytes([Values(0, 3, 5)] int length)
+    {
+        using IContainer container = BuildContainer();
+        ColumnGossipRouter router = container.Resolve<ColumnGossipRouter>();
+        router.Start(_ => new RecordingTopic(), Bpo1Digest, [0]);
+        byte[] invalid = new byte[length];
+
+        using System.IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(() => router.SubscribeDigest(invalid), Throws.ArgumentException);
+        Assert.That(() => router.UnsubscribeDigest(invalid), Throws.ArgumentException);
     }
 
     [Test]
