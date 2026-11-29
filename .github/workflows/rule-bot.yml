@@ -523,7 +523,8 @@ jobs:
           SLUG: ${{ needs.propose.outputs.slug }}
         run: |
           set -euo pipefail
-          if [ -n "$(gh pr list --state open --label rule-bot --json number --jq '.[].number')" ]; then
+          open_prs=$(gh pr list --state open --label rule-bot --json number --jq '.[].number')
+          if [ -n "$open_prs" ]; then
             echo "A rule bot pull request is already open"
             exit 0
           fi
