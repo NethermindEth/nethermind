@@ -14,11 +14,7 @@ public class CompositeTxTracer : ITxTracer, IInstructionTracingFilter, IFrameTxR
 {
     internal readonly ITxTracer[] _txTracers;
 
-    public CompositeTxTracer(ITxTracer[] txTracers) : this((IList<ITxTracer>)txTracers)
-    {
-    }
-
-    public CompositeTxTracer(params ReadOnlySpan<ITxTracer> txTracers) : this(txTracers.ToArray())
+    public CompositeTxTracer(params ITxTracer[] txTracers) : this((IList<ITxTracer>)txTracers)
     {
     }
 
