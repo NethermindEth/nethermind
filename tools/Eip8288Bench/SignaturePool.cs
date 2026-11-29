@@ -61,7 +61,7 @@ internal sealed class SignaturePool
         }
         SignaturePool pool = new(key, records);
         // A pool from another package version would fail inside the timed proving call; check one claim up front.
-        if (!NativeLeanSphincsVerifier.Instance.Verify(key, pool.Records[0].Message, pool.Records[0].Witness))
+        if (!NativeLeanSphincsVerifier.Instance.Verify(key, pool.Records[0].Message, pool.Records[0].Witness.AsSpan(ValueHash256.MemorySize)))
             throw new InvalidDataException($"{path} does not verify under this package's leanSPHINCS key; delete it to regenerate");
         return pool;
     }
