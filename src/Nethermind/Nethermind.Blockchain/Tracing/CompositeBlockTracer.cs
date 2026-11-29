@@ -102,7 +102,17 @@ public class CompositeBlockTracer : IBlockTracer, ITxDiscardAwareTracer
         _version++;
     }
 
-    public void AddRange(params IBlockTracer[] tracers) => AddRange((IEnumerable<IBlockTracer>)tracers);
+    public void AddRange(IBlockTracer[] tracers) => AddRange(tracers.AsSpan());
+
+    public void AddRange(params ReadOnlySpan<IBlockTracer> tracers)
+    {
+        foreach (IBlockTracer tracer in tracers)
+        {
+            _childTracers.Add(tracer);
+            IsTracingRewards |= tracer.IsTracingRewards;
+        }
+        _version++;
+    }
 
     public void AddRange(IEnumerable<IBlockTracer> tracers)
     {
