@@ -31,8 +31,9 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V75;
 /// <remarks>
 /// <para>A fetched wrapper is checked against its sender's announcement and any manifest before its proof is verified, and
 /// its transactions are then submitted to the pool with their aggregated witnesses marked proven. Its proof is remembered by
-/// <see cref="DependencyProofCache"/>, from which the block builder covers those transactions. It is relayed when it newly
-/// admitted at least one transaction and no fewer than it rejected.</para>
+/// <see cref="DependencyProofCache"/>, from which the block builder covers those transactions. It is relayed when its eligible
+/// transactions, already pending, newly admitted or awaiting cells, are at least one and no fewer than those it rejected, as
+/// EIP-8437 asks.</para>
 /// <para>A block's aggregated proof is remembered too, so a transaction a reorg returns to the pool with aggregated witnesses
 /// stays buildable and is re-aggregated into a wrapper by the next aggregation round.</para>
 /// <para>Wrappers are exchanged only while EIP-8288 is active at the current time; received messages are ignored otherwise.

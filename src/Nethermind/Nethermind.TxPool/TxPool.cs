@@ -1857,7 +1857,8 @@ namespace Nethermind.TxPool
                 }
                 else
                 {
-                    if (accepted == AcceptTxResult.IncompleteBlobData && tx.Hash is not null)
+                    // Neither is a verdict on the transaction, so a later copy, or a wrapper covering it, may still be admitted.
+                    if ((accepted == AcceptTxResult.IncompleteBlobData || accepted == AcceptTxResult.AggregateNotCovered) && tx.Hash is not null)
                     {
                         _hashCache.DeleteFromCurrentBlock(tx.Hash);
                     }

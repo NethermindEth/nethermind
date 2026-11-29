@@ -127,6 +127,11 @@ namespace Nethermind.TxPool
         public static readonly AcceptTxResult IncompleteBlobData = new(TxErrorMessages.IncompleteBlobData);
 
         /// <summary>
+        /// No held EIP-8288 proof covers the transaction's aggregated claims; it may be admitted once one does.
+        /// </summary>
+        public static readonly AcceptTxResult AggregateNotCovered = new(TxPoolErrorMessages.AggregateNotCovered);
+
+        /// <summary>
         /// The node is syncing and cannot accept transactions at this time.
         /// </summary>
         public static readonly AcceptTxResult Syncing = new(TxPoolErrorMessages.NodeIsSyncing);

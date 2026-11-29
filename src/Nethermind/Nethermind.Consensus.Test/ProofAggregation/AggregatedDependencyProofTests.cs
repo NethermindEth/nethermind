@@ -167,6 +167,12 @@ public class AggregatedDependencyProofTests
             ? [FrameTxClaimVerifier.AggregatedWitness, FrameTxClaimVerifier.AggregatedWitness]
             : [Filled(Eip8141Constants.LeanSphincsSignatureSize, 1), Filled(Eip8141Constants.LeanSphincsSignatureSize, 3)];
         tx.Hash = tx.CalculateHash();
+        if (fromProofWrapper)
+        {
+            // Uncovered, it is unavailable rather than invalid, so it is admitted once a held proof covers it.
+            Assert.That(chain.TxPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AggregateNotCovered));
+        }
+
         // Proven off the payload deadline, as a scheduled statement is, so the deadline-bound build uses it.
         List<AggregatedDependency> deps = AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(Build.A.Block.WithTransactions(tx).TestObject));
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(deps);

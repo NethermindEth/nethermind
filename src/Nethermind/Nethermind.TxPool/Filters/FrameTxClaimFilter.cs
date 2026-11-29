@@ -61,8 +61,8 @@ internal sealed class FrameTxClaimFilter(
         // Missing coverage is unavailability, not an invalid witness, so it is not counted as one.
         if (FrameTxClaimVerifier.HasAggregatedWitness(tx) && !aggregateCoverage!(tx))
         {
-            if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {NotCovered}.");
-            return AcceptTxResult.Invalid.WithMessage(NotCovered);
+            if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {TxPoolErrorMessages.AggregateNotCovered}.");
+            return AcceptTxResult.AggregateNotCovered;
         }
 
         // Same availability test the processor makes, so a chain reaching P256VERIFY via RIP-7212 rather
@@ -91,8 +91,6 @@ internal sealed class FrameTxClaimFilter(
         state.FrameClaimsVerified = !hasSkippedClaims;
         return AcceptTxResult.Accepted;
     }
-
-    private const string NotCovered = "no held proof covers its aggregated claims";
 
     private AcceptTxResult Reject(Transaction tx, string error, ref TxFilteringState state)
     {
