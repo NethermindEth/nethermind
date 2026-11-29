@@ -44,6 +44,13 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
     private readonly ISpecProvider? _specProvider;
     private TraceStreamOutput _output;
 
+    /// <summary>
+    /// When a single transaction is filtered and rewards are requested, the buffered tracer attaches the
+    /// reward action to that transaction's trace. Streaming must hold the same trace until
+    /// <see cref="ReportReward"/> (or block end) rather than emitting an empty envelope early.
+    /// </summary>
+    private readonly bool _attachRewardsToFilteredTx;
+
     private ParityLikeTxTrace? _pendingRewardTrace;
     private Block? _block;
     private StreamingParityLikeTxTracer? _reusableTxTracer;
@@ -89,6 +96,7 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
         _defaultTypes = types;
         _mode = mode;
         _includeTxHash = includeTxHash;
+        _attachRewardsToFilteredTx = IsTracingRewards;
         _writer = writer;
         _pipeWriter = pipeWriter;
         _cancellationToken = cancellationToken;
@@ -131,6 +139,10 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
     {
         _cancellationToken.ThrowIfCancellationRequested();
 
+        // BlockProcessor commits reward state after ReportReward; flush the previous shell now so
+        // its stateDiff includes that commit before this tracer is reset for the next transaction.
+        FlushPendingRewardTrace();
+
         ParityTraceTypes resolvedTypes = ResolveTypes(tx);
         bool fillVmTraceSlot = _mode == ParityTraceStreamMode.Replay;
 
@@ -162,7 +174,17 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
     {
         _cancellationToken.ThrowIfCancellationRequested();
 
+        // Block-level reward shell: StartNewTxTrace(null) then ReportReward fills Action; emission
+        // waits until the post-ReportReward Commit (see FlushPendingRewardTrace from OnStart/EndBlockTrace).
         if (IsTracingRewards && trace.TransactionHash is null && trace.Action is null)
+        {
+            _pendingRewardTrace = trace;
+            return;
+        }
+
+        // Single-tx replay with rewards: match buffered ParityLikeBlockTracer, which attaches the
+        // reward action onto the filtered transaction rather than emitting a second envelope.
+        if (_attachRewardsToFilteredTx)
         {
             _pendingRewardTrace = trace;
             return;
@@ -187,10 +209,7 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
             Result = null
         };
 
-        EmitTrace(_pendingRewardTrace);
-        _pendingRewardTrace.Action = null;
-        _pendingRewardTrace = null;
-        FlushPipe();
+        // Do not emit here: ApplyMinerRewards commits state onto this same trace after ReportReward.
     }
 
     /// <summary>A filter counts what it has written, so its traces are serialized in block order; any other trace is
@@ -244,9 +263,20 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
 
     public override void EndBlockTrace()
     {
+        FlushPendingRewardTrace();
+
         _reusableTxTracer?.ReleaseResources();
         _reusableTxTracer = null;
         base.EndBlockTrace();
+    }
+
+    private void FlushPendingRewardTrace()
+    {
+        if (_pendingRewardTrace is null) return;
+
+        EmitTrace(_pendingRewardTrace);
+        _pendingRewardTrace = null;
+        FlushPipe();
     }
 
     public void Dispose()
