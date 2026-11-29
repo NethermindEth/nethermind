@@ -71,6 +71,10 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     internal static readonly TimeSpan MaxGossipRedialDelay = TimeSpan.FromMinutes(1);
     private const string PeerIdSeparator = "/p2p/";
 
+    // Largest valid multiaddr has 8 slash-separated segments (/ip4/.../udp/.../quic-v1/p2p/...);
+    // one extra slot lets Split place any remaining segments in slot 8 so count == 9 rejects over-long addresses.
+    private const int MaxMultiaddrSplitSegments = 9;
+
     // Bounds the per-peer-id ban/diagnostics table so years of churn on a public network cannot
     // grow it forever. Deterministic policy, see EvictIfOverCapacity: an entry that is not banned goes first.
     private const int MaxTrackedPeerIds = 8192;
@@ -119,6 +123,13 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     private CancellationToken _runToken;
 
     private sealed record ChainAhead(ulong Slot, long SinceTicks);
+
+    private sealed record StaticPeersSnapshot(string? Raw, string[] Addresses, HashSet<string> PeerIds)
+    {
+        public static readonly StaticPeersSnapshot Empty = new(null, [], [with(StringComparer.Ordinal)]);
+    }
+
+    private volatile StaticPeersSnapshot _staticPeers = StaticPeersSnapshot.Empty;
 
     // Keyed by peer id (not dial address), so a ban and the message/failure history behind it
     // survive both a disconnect and a later reconnection attempt from a different address.
@@ -169,6 +180,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         _localCustody = new DiscoveryNodeCustodySource(discovery);
         _outboundDialGate = new SemaphoreSlim(Math.Max(1, config.MaxConcurrentOutboundDials));
         ValidateStaticPeers(_config.StaticPeers, config.QuicPort > 0);
+        _ = GetStaticPeers();
 
         // A session the remote side opened has no dial here to admit it through; this is its only way in.
         p2p.SessionEstablished += OnSessionEstablished;
@@ -456,12 +468,13 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     private List<ManagedPeer> TrimmableWorstFirst()
     {
+        HashSet<string> exempt = GetStaticPeers().PeerIds;
         List<ManagedPeer> trimmable = [];
         foreach (KeyValuePair<string, ManagedPeer> peer in _peers)
         {
             // By peer id, not pool key: a static peer that connected to us first is keyed by the address it
             // came from, which never equals its configured dial address.
-            if (!IsStaticPeer(peer.Value.PeerId))
+            if (!exempt.Contains(peer.Value.PeerId))
             {
                 trimmable.Add(peer.Value);
             }
@@ -864,20 +877,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         }
     }
 
-    private bool IsStaticPeer(string peerId)
-    {
-        ReadOnlySpan<char> staticPeers = _config.StaticPeers;
-        foreach (Range range in staticPeers.Split(','))
-        {
-            ReadOnlySpan<char> address = staticPeers[range].Trim();
-            if (!address.IsEmpty && ExtractPeerIdSpan(address).SequenceEqual(peerId))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private bool IsStaticPeer(string peerId) => GetStaticPeers().PeerIds.Contains(peerId);
 
     /// <summary>Atomically reserves <paramref name="address"/> below the ceiling and rejects connected or in-flight peer ids at any address.</summary>
     /// <remarks><paramref name="atCeiling"/> distinguishes capacity refusal from duplication; only capacity refusal may disconnect the remote.</remarks>
@@ -1153,25 +1153,33 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         _ => "Other",
     };
 
-    private IReadOnlyList<string> StaticPeerAddresses()
+    private string[] StaticPeerAddresses() => GetStaticPeers().Addresses;
+
+    private StaticPeersSnapshot GetStaticPeers()
     {
-        ReadOnlySpan<char> staticPeers = _config.StaticPeers;
-        if (staticPeers.IsEmpty)
+        string? raw = _config.StaticPeers;
+        StaticPeersSnapshot cached = _staticPeers;
+        if (string.Equals(raw, cached.Raw, StringComparison.Ordinal))
         {
-            return [];
+            return cached;
         }
 
+        ReadOnlySpan<char> span = raw;
         List<string> addresses = [];
-        foreach (Range range in staticPeers.Split(','))
+        HashSet<string> peerIds = [with(StringComparer.Ordinal)];
+        foreach (Range range in span.Split(','))
         {
-            ReadOnlySpan<char> address = staticPeers[range].Trim();
+            ReadOnlySpan<char> address = span[range].Trim();
             if (!address.IsEmpty)
             {
                 addresses.Add(address.ToString());
+                peerIds.Add(ExtractPeerIdSpan(address).ToString());
             }
         }
 
-        return addresses;
+        StaticPeersSnapshot updated = new(raw, [.. addresses], peerIds);
+        _staticPeers = updated;
+        return updated;
     }
 
     /// <summary>Refuses a static peer the maintenance round could never dial.</summary>
@@ -1179,7 +1187,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     private static void ValidateStaticPeers(string? staticPeers, bool quicEnabled)
     {
         ReadOnlySpan<char> raw = staticPeers;
-        Span<Range> parts = stackalloc Range[9];
+        Span<Range> parts = stackalloc Range[MaxMultiaddrSplitSegments];
         foreach (Range range in raw.Split(','))
         {
             ReadOnlySpan<char> addressSpan = raw[range].Trim();
