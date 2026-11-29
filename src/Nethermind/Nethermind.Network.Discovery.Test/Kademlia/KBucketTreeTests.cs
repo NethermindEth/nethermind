@@ -270,6 +270,40 @@ public class KBucketTreeTests
     }
 
     [Test]
+    public void Rejected_refresh_does_not_run_merge_or_touch_stored_entry()
+    {
+        int merges = 0;
+        SubnetLimiter limiter = new(bucketLimit: 2, tableLimit: 10);
+        KBucketTree<int, int> tree = CreateTree(
+            k: 16,
+            mergeOnRefresh: (incoming, _) =>
+            {
+                merges++;
+                return incoming;
+            },
+            limiter: limiter);
+
+        Add(tree, 1000, 100);
+        Add(tree, 1001, 101);
+        Assert.That(merges, Is.EqualTo(0));
+
+        BucketAddResult rejected = tree.TryAddOrRefresh(1000, 102, out int toRefresh);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rejected, Is.EqualTo(BucketAddResult.Rejected));
+            // The merge shares mutable state with the stored entry (e.g. Node ENR state),
+            // so it must not run when admission refuses the new endpoint.
+            Assert.That(merges, Is.EqualTo(0));
+            Assert.That(toRefresh, Is.EqualTo(0));
+            Assert.That(tree.TryGet(1000, out int stored), Is.True);
+            Assert.That(stored, Is.EqualTo(100));
+            Assert.That(limiter.ReleaseCalls, Is.EqualTo(0));
+        }
+        AssertCountsMatchActiveEntries(tree, limiter);
+    }
+
+    [Test]
     public void Release_on_remove_lets_a_newcomer_into_the_bucket()
     {
         (KBucketTree<int, int> tree, SubnetLimiter limiter) = CreateSaturatedTree();

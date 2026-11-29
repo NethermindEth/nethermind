@@ -65,26 +65,12 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
     {
         BucketAddResult resp;
         bool fireAdded;
-        TNode nodeToStore = node;
+        TNode nodeToStore;
         IRoutingTableNodeLimiter<TNode>? limiter = _limiter;
         lock (_lock)
         {
             ThrowIfMergeReentered();
-            KBucket<TNode, TKadKey> bucket = GetBucketForHash(nodeHash);
-            if (_mergeOnRefresh is not null && bucket.TryGetStored(nodeHash, out TNode? previous))
-            {
-                _isMergingRefresh = true;
-                try
-                {
-                    nodeToStore = _mergeOnRefresh(nodeToStore, previous);
-                }
-                finally
-                {
-                    _isMergingRefresh = false;
-                }
-            }
-
-            resp = TryAddOrRefreshLocked(nodeHash, nodeToStore, out toRefresh, out fireAdded);
+            resp = TryAddOrRefreshLocked(nodeHash, node, out nodeToStore, out toRefresh, out fireAdded);
             if (resp == BucketAddResult.Full)
             {
                 // The node landed in the replacement cache, not the table: release the
@@ -101,6 +87,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
     private BucketAddResult TryAddOrRefreshLocked(
         in TKadKey nodeHash,
         TNode node,
+        out TNode nodeToStore,
         out TNode? toRefresh,
         out bool fireAdded)
     {
@@ -127,20 +114,38 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
                 if (_limiter is not null && !_limiter.TryAdmit(node, current.Bucket.GetAllCached()))
                 {
                     if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Subnet limiter rejected node {node}");
+                    nodeToStore = node;
                     toRefresh = default;
                     fireAdded = false;
                     return BucketAddResult.Rejected;
                 }
 
-                BucketAddResult resp = current.Bucket.TryAddOrRefresh(nodeHash, node, out toRefresh);
+                // Merge only after admission: the merge may share mutable state with the
+                // stored entry (e.g. Node ENR state), so a rejected endpoint change must
+                // not clobber the admitted endpoint that restore still needs.
+                nodeToStore = node;
+                if (_mergeOnRefresh is not null && current.Bucket.TryGetStored(nodeHash, out TNode? previous))
+                {
+                    _isMergingRefresh = true;
+                    try
+                    {
+                        nodeToStore = _mergeOnRefresh(node, previous);
+                    }
+                    finally
+                    {
+                        _isMergingRefresh = false;
+                    }
+                }
+
+                BucketAddResult resp = current.Bucket.TryAddOrRefresh(nodeHash, nodeToStore, out toRefresh);
                 fireAdded = resp == BucketAddResult.Added;
                 if (resp is BucketAddResult.Added or BucketAddResult.Refreshed)
                 {
-                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Successfully added/refreshed node {node} in bucket at depth {depth}");
+                    if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Successfully added/refreshed node {nodeToStore} in bucket at depth {depth}");
                     return resp;
                 }
 
-                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Failed to add node {nodeHash} {node}. Bucket at depth {depth} is full. {_k} {current.Bucket.Count}");
+                if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Failed to add node {nodeHash} {nodeToStore}. Bucket at depth {depth} is full. {_k} {current.Bucket.Count}");
                 return resp;
             }
 

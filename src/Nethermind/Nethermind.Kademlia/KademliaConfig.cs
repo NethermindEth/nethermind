@@ -67,6 +67,8 @@ public class KademliaConfig<TNode>
     /// <remarks>
     /// The merge must return promptly, must not perform I/O or mutate the routing table that invoked it, and must not
     /// acquire a lock that callers can hold while entering that routing table (which would invert the lock order).
+    /// The merge runs only after the node limiter admits the incoming value, so a rejected endpoint change
+    /// cannot mutate the stored entry's shared state.
     /// </remarks>
     public Func<TNode, TNode, TNode>? MergeOnRefresh { get; set; }
 
