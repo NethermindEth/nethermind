@@ -43,13 +43,15 @@ public class KademliaModuleTests
     [CancelAfter(30000)]
     public async Task Two_per_bucket_and_ten_per_table_reach_the_table_and_the_candidate_stream(CancellationToken token)
     {
-        (List<PublicKey> fillers, List<PublicKey> targets, PublicKey rejected, PublicKey afterRejected) = SelectPeers();
+        (List<PublicKey> fillers, List<PublicKey> earlyTargets, PublicKey bucketRejected, List<PublicKey> lateTargets, PublicKey tableRejected, PublicKey afterRejected) = SelectPeers();
+        List<PublicKey> targets = [.. earlyTargets, .. lateTargets];
         Dictionary<PublicKey, IPEndPoint> endpoints = [];
 
         await using IContainer container = BuildContainer();
         container.Resolve<NetworkListenerState>().SetDiscoveryAddress(IPAddress.Loopback);
         container.Resolve<NetworkListenerState>().SetRlpxAddress(IPAddress.Loopback);
         IRoutingTable<Node, ValueHash256> table = container.Resolve<IRoutingTable<Node, ValueHash256>>();
+        IRoutingTableNodeLimiter<Node> limiter = container.Resolve<KademliaConfig<Node>>().NodeLimiter!;
         IKademliaNodeSource nodeSource = container.Resolve<IKademliaNodeSource>();
         IKademliaAdapter adapter = container.Resolve<IKademliaAdapter>();
         IMessageSerializationService serializer = new SerializationBuilder().WithDiscovery(TestItem.PrivateKeyA).TestObject;
@@ -58,8 +60,17 @@ public class KademliaModuleTests
         adapter.MsgSender = sender;
 
         await BondAndInject(adapter, fillers, i => new IPEndPoint(IPAddress.Parse($"203.0.{i + 1}.1"), 30303), endpoints, idsByEndpoint);
-        await BondAndInject(adapter, targets, i => new IPEndPoint(IPAddress.Parse($"192.0.2.{i + 1}"), 30303), endpoints, idsByEndpoint);
-        await BondAndInject(adapter, [rejected], _ => new IPEndPoint(IPAddress.Parse("192.0.2.250"), 30303), endpoints, idsByEndpoint);
+        // The bucket rejection lands while the table count is below the table limit, so only the
+        // bucket guard can refuse it; the table rejection lands in a fresh leaf once the table is
+        // full, so only the table guard can refuse it.
+        await BondAndInject(adapter, earlyTargets, i => new IPEndPoint(IPAddress.Parse($"192.0.2.{i + 1}"), 30303), endpoints, idsByEndpoint);
+        await BondAndInject(adapter, [bucketRejected], _ => new IPEndPoint(IPAddress.Parse("192.0.2.240"), 30303), endpoints, idsByEndpoint);
+        // The table still has room here, so only the bucket guard can have refused the bucket-rejected node.
+        Assert.That(limiter.WouldAdmit(new Node(bucketRejected, endpoints[bucketRejected])), Is.True);
+        await BondAndInject(adapter, lateTargets, i => new IPEndPoint(IPAddress.Parse($"192.0.2.{earlyTargets.Count + i + 1}"), 30303), endpoints, idsByEndpoint);
+        // Empty bucket admits on bucket grounds by construction, so a refusal here can only come from the table guard.
+        Assert.That(limiter.TryAdmit(new Node(tableRejected, new IPEndPoint(IPAddress.Parse("192.0.2.250"), 30303)), ReadOnlySpan<Node>.Empty), Is.False);
+        await BondAndInject(adapter, [tableRejected], _ => new IPEndPoint(IPAddress.Parse("192.0.2.250"), 30303), endpoints, idsByEndpoint);
         await BondAndInject(adapter, [afterRejected], _ => new IPEndPoint(IPAddress.Parse("198.51.100.1"), 30303), endpoints, idsByEndpoint);
 
         Node[] tableNodes = [.. table.IterateBuckets().SelectMany(static bucket => bucket.Nodes)];
@@ -71,7 +82,8 @@ public class KademliaModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tableTargets, Has.Length.EqualTo(TargetCount));
-            Assert.That(tableNodes.Any(node => node.Id == rejected), Is.False);
+            Assert.That(tableNodes.Any(node => node.Id == bucketRejected), Is.False);
+            Assert.That(tableNodes.Any(node => node.Id == tableRejected), Is.False);
             Assert.That(
                 table.IterateBuckets().Max(bucket => bucket.Nodes.Count(node => targetIds.Contains(node.Id))),
                 Is.LessThanOrEqualTo(TargetBucketLimit));
@@ -87,19 +99,20 @@ public class KademliaModuleTests
         {
             Assert.That(candidates.Where(node => targetIds.Contains(node.Id)).Select(static node => node.Id).ToHashSet(),
                 Is.EquivalentTo(targetIds));
-            Assert.That(candidates.Any(node => node.Id == rejected), Is.False);
+            Assert.That(candidates.Any(node => node.Id == bucketRejected), Is.False);
+            Assert.That(candidates.Any(node => node.Id == tableRejected), Is.False);
             Assert.That(candidates.Any(node => node.Id == afterRejected), Is.True);
         }
 
         sender.Sent.Clear();
-        FindNodeMsg stillAnswered = new(rejected, long.MaxValue / 2, TestItem.PublicKeyA.Bytes)
+        FindNodeMsg stillAnswered = new(tableRejected, long.MaxValue / 2, TestItem.PublicKeyA.Bytes)
         {
-            FarAddress = endpoints[rejected]
+            FarAddress = endpoints[tableRejected]
         };
 
         await adapter.OnIncomingMsg(stillAnswered);
 
-        Assert.That(sender.Sent.OfType<NeighborsMsg>().Any(msg => endpoints[rejected].Equals(msg.FarAddress)), Is.True);
+        Assert.That(sender.Sent.OfType<NeighborsMsg>().Any(msg => endpoints[tableRejected].Equals(msg.FarAddress)), Is.True);
     }
 
     private static async Task BondAndInject(
@@ -132,7 +145,7 @@ public class KademliaModuleTests
         }
     }
 
-    private static (List<PublicKey> Fillers, List<PublicKey> Targets, PublicKey Rejected, PublicKey AfterRejected) SelectPeers()
+    private static (List<PublicKey> Fillers, List<PublicKey> EarlyTargets, PublicKey BucketRejected, List<PublicKey> LateTargets, PublicKey TableRejected, PublicKey AfterRejected) SelectPeers()
     {
         // Bucket placement follows the key hash bits, so pick keys by their top bits. The fillers arrive first
         // and share top bits to fill each branch and split the tree down to six leaves; the targets follow two
@@ -159,14 +172,22 @@ public class KademliaModuleTests
             targets.AddRange(byPrefix[prefix].Skip(fillerTakes[prefix]).Take(TargetBucketLimit));
         }
 
+        // Prefixes 4 and 5 share a leaf, so a third prefix-5 key is bucket-rejected once the two
+        // prefix-4 targets are in. Prefix 6 lands in a different leaf, so it sees an empty bucket
+        // and is rejected only by the full table count. The prefix-4 pair bonds first so the bucket
+        // rejection lands while the table count is below the table limit.
+        List<PublicKey> earlyTargets = [.. targets.Skip(TargetCount - TargetBucketLimit), .. targets.Take(TargetCount - 2 * TargetBucketLimit)];
+        List<PublicKey> lateTargets = [.. targets.Skip(TargetCount - 2 * TargetBucketLimit).Take(TargetBucketLimit)];
         HashSet<PublicKey> used = [.. fillers, .. targets];
-        PublicKey rejected = byPrefix[5].Skip(fillerTakes[5]).First(key => !used.Contains(key));
-        used.Add(rejected);
+        PublicKey bucketRejected = byPrefix[5].Skip(fillerTakes[5]).First(key => !used.Contains(key));
+        used.Add(bucketRejected);
+        PublicKey tableRejected = byPrefix[6].Skip(fillerTakes[6]).First(key => !used.Contains(key));
+        used.Add(tableRejected);
         PublicKey afterRejected = TestItem.PrivateKeys
             .Skip(1)
             .Select(static key => key.PublicKey)
             .First(key => !used.Contains(key));
-        return (fillers, targets, rejected, afterRejected);
+        return (fillers, earlyTargets, bucketRejected, lateTargets, tableRejected, afterRejected);
     }
 
     private static int TopThreeBits(PublicKey key) => key.Hash.ValueHash256.Bytes[0] >> 5;
