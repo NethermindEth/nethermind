@@ -2,20 +2,25 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Container;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -25,6 +30,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
 using Nethermind.State.Proofs;
@@ -286,15 +292,71 @@ public class FrameTxBlockProductionTests
         }
     }
 
-    /// <summary>The native leanSPHINCS verifier is registered only where Nethermind.Crypto.Lean ships its library.</summary>
+    /// <summary>The native leanSPHINCS verifier is registered on every platform: where its library is missing it reaches
+    /// no verdict, where an unavailable verifier would reject a valid claim.</summary>
     [Test]
-    public void LeanSphincs_verifier_is_native_only_on_linux_x64_and_arm64()
+    public void LeanSphincs_verifier_is_the_native_one()
     {
         using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule(Eip8141Prototype.Instance)).Build();
-        bool supported = OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64;
 
-        Assert.That(container.Resolve<ILeanSphincsVerifier>(),
-            supported ? Is.SameAs(NativeLeanSphincsVerifier.Instance) : Is.SameAs(UnavailableLeanSphincsVerifier.Instance));
+        Assert.That(container.Resolve<ILeanSphincsVerifier>(), Is.SameAs(NativeLeanSphincsVerifier.Instance));
+    }
+
+    /// <summary>A block whose leanSPHINCS claim the verifier cannot check, as without the native library, reaches no
+    /// verdict, so the node never caches a valid block as bad; a claim the verifier rejects invalidates the block.</summary>
+    [Test]
+    public async Task LeanSphincs_claim_the_verifier_cannot_check_leaves_the_block_without_a_verdict([Values] bool backendFault)
+    {
+        Address claimant = TestItem.AddressD;
+        using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+            .AddSingleton<ISpecProvider>(new TestSpecProvider(Eip8141Prototype.Instance) { AllowTestChainOverride = false })
+            .AddSingleton<ILeanSphincsVerifier>(new FaultingLeanSphincsVerifier(backendFault))
+            .WithGenesisPostProcessor((_, state, specProvider) =>
+            {
+                state.CreateAccount(claimant, 100.Ether);
+                state.InsertCode(claimant, Prepare.EvmCode
+                    .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done, specProvider.GenesisSpec);
+            }));
+        // A produced empty child of the head, never suggested, supplies the header the block extends.
+        chain.Timestamper.Add(TimeSpan.FromSeconds(12));
+        Block template = (await chain.BlockProducer.BuildBlock(chain.BlockTree.Head!.Header))!;
+
+        Transaction tx = FrameTx(claimant, SelfApprove());
+        tx.FrameClaims = [new TxFrameClaim(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.BytesToArray(), TestItem.KeccakB.BytesToArray(), 0, 0)];
+        tx.ClaimWitnesses = [new byte[Eip8141Constants.LeanSphincsSignatureSize]];
+        tx.Hash = tx.CalculateHash();
+        BlockHeader header = template.Header.Clone();
+        header.TxRoot = TxTrie.CalculateRoot([tx]);
+        Block block = new(header, new BlockBody([tx], [], template.Withdrawals));
+        FrameTxDependencyProof.Build(block);
+        header.Hash = header.CalculateHash();
+
+        TaskCompletionSource<BlockRemovedEventArgs> removed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        chain.BlockProcessingQueue.BlockRemoved += (_, e) => { if (e.BlockHash == block.Hash) removed.TrySetResult(e); };
+        Assert.That(chain.BlockTree.SuggestBlock(block), Is.EqualTo(AddBlockResult.Added));
+        BlockRemovedEventArgs result = await removed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        IEnumerable<Block> badBlocks = chain.Container.Resolve<IBadBlockStore>().GetAll();
+        using (Assert.EnterMultipleScope())
+        {
+            if (backendFault)
+            {
+                Assert.That(result.ProcessingResult, Is.EqualTo(ProcessingResult.Exception));
+                Assert.That(result.Exception, Is.TypeOf<NativeLeanBackendException>());
+                Assert.That(badBlocks, Is.Empty);
+            }
+            else
+            {
+                Assert.That(result.ProcessingResult, Is.EqualTo(ProcessingResult.ProcessingError), "positive control: a rejected claim invalidates the block");
+                Assert.That(badBlocks.Select(static b => b.Hash), Does.Contain(block.Hash));
+            }
+        }
+    }
+
+    private sealed class FaultingLeanSphincsVerifier(bool backendFault) : ILeanSphincsVerifier
+    {
+        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) =>
+            backendFault ? throw new NativeLeanBackendException("native Lean backend unavailable") : false;
     }
 
     /// <summary>The node's registered leanSPHINCS verifier accepts a real witness and rejects a tampered one, through the

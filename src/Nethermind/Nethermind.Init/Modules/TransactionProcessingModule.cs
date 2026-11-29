@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
-using System.Runtime.InteropServices;
 using Autofac;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
@@ -31,10 +29,7 @@ public class TransactionProcessingModule(int initialAccountCapacity = WorldState
             .AddScoped<ITransactionProcessor.IBlobBaseFeeCalculator, BlobBaseFeeCalculator>()
             .AddScoped<EthereumTransactionProcessor>()
             .AddSingleton<ITransactionProcessorFactory, TransactionProcessorFactory<EthereumGasPolicy>>()
-            // Nethermind.Crypto.Lean ships its native library for linux-x64 and linux-arm64 only.
-            .AddSingleton<ILeanSphincsVerifier>(OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64
-                ? NativeLeanSphincsVerifier.Instance
-                : UnavailableLeanSphincsVerifier.Instance)
+            .AddSingleton<ILeanSphincsVerifier>(NativeLeanSphincsVerifier.Instance)
             .AddScoped<ICodeInfoRepository, CacheCodeInfoRepository>()
                 .AddSingleton<IPrecompileProvider, EthereumPrecompileProvider>()
                 .AddSingleton<ICodeCache>(StaticCodeCache.Instance)
