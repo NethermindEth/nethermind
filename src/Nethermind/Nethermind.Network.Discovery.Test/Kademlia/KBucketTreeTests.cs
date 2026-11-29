@@ -310,7 +310,7 @@ public class KBucketTreeTests
 
     [TestCase(2, 10, new[] { 100, 101, 200 }, new[] { 102 }, 200, 102)]
     [TestCase(3, 2, new[] { 100, 101, 102 }, new[] { 102, 103 }, 102, 103)]
-    public void Promotion_discards_a_candidate_that_fails_readmission(
+    public void Promotion_retains_a_candidate_that_fails_readmission(
         int bucketLimit,
         int tableLimit,
         int[] activeNodes,
@@ -332,7 +332,18 @@ public class KBucketTreeTests
         limiter.Exempt.Clear();
 
         Assert.That(tree.Remove(removeNode), Is.True);
-        Assert.That(tree.TryGet(candidateNode, out _), Is.False);
+        // The candidate fails readmission so it stays in the replacement cache instead of
+        // being dropped, and is promoted once a later removal frees up a slot.
+        Assert.That(tree.TryGet(candidateNode, out _), Is.True);
+        AssertCountsMatchActiveEntries(tree, limiter);
+
+        int nextEvicted = activeNodes[0] == removeNode ? activeNodes[1] : activeNodes[0];
+        Assert.That(tree.Remove(nextEvicted), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.TryGet(candidateNode, out _), Is.True);
+            Assert.That(tree.IterateBuckets().SelectMany(static bucket => bucket.Nodes), Does.Contain(candidateNode));
+        }
         AssertCountsMatchActiveEntries(tree, limiter);
     }
 

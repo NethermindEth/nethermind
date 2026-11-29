@@ -65,18 +65,19 @@ public class KBucket<TNode, TKadKey>(int k)
     }
 
     /// <summary>
-    /// Promotes the most recently cached replacement that <paramref name="canPromote"/> accepts, discarding the
+    /// Promotes the most recently cached replacement that <paramref name="canPromote"/> accepts, retaining the
     /// candidates it rejects.
     /// </summary>
     /// <param name="canPromote">Admission predicate for a candidate, or <see langword="null"/> to accept the first.</param>
     /// <returns><see langword="true"/> when a replacement was promoted.</returns>
     public bool TryPromote(Func<TNode, bool>? canPromote)
     {
-        while (_replacement.TryPopHead(out TKadKey replacementHash, out TNode? replacement))
+        foreach ((TKadKey replacementHash, TNode replacement) in _replacement.GetAllWithKey())
         {
-            if (canPromote is not null && !canPromote(replacement!)) continue;
+            if (canPromote is not null && !canPromote(replacement)) continue;
 
-            _items.AddOrRefresh(replacementHash, replacement!);
+            _replacement.Remove(replacementHash);
+            _items.AddOrRefresh(replacementHash, replacement);
             UpdateCachedArray();
             return true;
         }
