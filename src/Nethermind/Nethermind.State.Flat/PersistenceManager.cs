@@ -174,9 +174,13 @@ public class PersistenceManager(
         // arbitrary/longest fork (which RemoveSiblingAndDescendents would then orphan); fall back to the
         // longest chain, then the latest state, only when nothing was committed this session.
         // The strict `>` fires one block past the backstop and FindSnapshotToPersist advances the base by
-        // up to CompactSize, so the retained reconstructable depth dips to ~_backstopReorgDepth - CompactSize
-        // right after a forced persist. That ~CompactSize (default 32) slack is within EIP-8252 tolerance:
-        // the window is the inactivity-leak upper bound on non-finality, not an exact retention target.
+        // up to CompactSize. Unlike the finalized-driven path above, this forced path does NOT clamp the
+        // fold endpoint to the window floor or the finalized block, so right after a forced persist the
+        // reconstructable boundary can sit up to CompactSize (default 32) inside the backstop depth, and if
+        // the finalized block falls in that chunk its post-state is pruned too. That is a known gap vs a
+        // strict EIP-8252 window: a branch forking exactly at the boundary would miss state. This setting
+        // bounds memory by a backstop depth; floor-clamping the forced candidate for full-window coverage
+        // is a separate follow-up.
         if (!held && snapshotsDepth > _backstopReorgDepth)
         {
             (PersistedSnapshot? persisted, Snapshot? inMemory) =

@@ -10,14 +10,17 @@ public class FlatDbConfig : IFlatDbConfig
 {
     /// <summary>
     /// EIP-8252 REORG_RETENTION_WINDOW: 262144 blocks = 8192 epochs x 32 slots = 2^18 (~36.4 days at
-    /// 12s slots). The inactivity-leak-bounded cap on how far non-finality can extend. EIP-8252 requires
-    /// retention only across non-finality: during a finality stall the client must be able to reconstruct
-    /// post-state back to the block where finality was lost, up to this many blocks, without external sync.
-    /// Under healthy finality the client is NOT required to keep every block within head-W; state folds
-    /// toward the finalized boundary as usual (see PersistenceManager), and this window only bounds how
-    /// deep the retained span may grow while finality is stuck. Used as the default long-finality
-    /// force-persist backstop depth: the deepest non-finality span the persisted-snapshot tier keeps
-    /// reconstructable before forcing a persist to bound memory.
+    /// 12s slots). This is the retention horizon EIP-8252 chooses, not a hard cap on stall duration: it
+    /// covers leak-driven non-finality up to ~79% initial offline stake (ln(2f/(1-f))=2); a larger offline
+    /// share can take longer to recover and is expected to rely on external sync. Nethermind borrows the
+    /// number as the default long-finality force-persist backstop depth: the deepest non-finality span the
+    /// persisted-snapshot tier keeps reconstructable before forcing a persist to bound memory. It is a
+    /// backstop DEPTH, not an exact per-block guarantee that every post-state within head-W is
+    /// reconstructable: persistence folds in CompactSize chunks and the forced path is not clamped to the
+    /// window floor (see PersistenceManager), so the boundary can sit up to CompactSize inside it, and
+    /// MaxInMemorySnapshotBytes / CompactSize settings shift retention further. Under healthy finality
+    /// state folds toward the finalized boundary as usual; this only bounds how deep the retained span may
+    /// grow while finality is stuck.
     /// </summary>
     public const ulong ReorgRetentionWindow = 262_144;
 
