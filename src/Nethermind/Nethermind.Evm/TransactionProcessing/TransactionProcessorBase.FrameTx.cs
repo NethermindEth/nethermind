@@ -865,7 +865,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         IPrecompile? precompile = _codeInfoRepository.GetPrecompile(verifier, spec);
         if (precompile is not null)
         {
-            return TryRunPrecompileVerifier(precompile, input, frame.ExecutionGasLimit, spec, out error);
+            return ProofClaimVerifier.TryVerifyPrecompile(precompile, input, frame.ExecutionGasLimit, spec, out error);
         }
 
         if (WorldState.GetCodeHash(verifier) == Keccak.OfAnEmptyString)
@@ -882,25 +882,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         return TryRunContractVerifier(frame, verifier, input, tx, in effectiveGasPrice, frameContext, spec, out error);
-    }
-
-    private static bool TryRunPrecompileVerifier(IPrecompile precompile, byte[] input, ulong gasLimit, IReleaseSpec spec, out string? error)
-    {
-        ulong cost = GasCostOf.WarmStateRead + precompile.BaseGasCost(spec) + precompile.DataGasCost(input, spec);
-        if (cost > gasLimit)
-        {
-            error = "PROOF frame verifier out of gas";
-            return false;
-        }
-
-        if (!precompile.Run(input, spec))
-        {
-            error = "PROOF frame claim does not hold";
-            return false;
-        }
-
-        error = null;
-        return true;
     }
 
     private bool TryRunContractVerifier(TxFrame frame, Address verifier, byte[] input, Transaction tx, in UInt256 effectiveGasPrice, FrameTxContext frameContext, IReleaseSpec spec, out string? error)

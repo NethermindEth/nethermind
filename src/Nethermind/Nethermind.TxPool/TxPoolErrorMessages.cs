@@ -31,6 +31,7 @@ public static class TxPoolErrorMessages
     public const string FrameTxExpired = "frame transaction expired";
     public const string FrameTxVerifyGasTooHigh = "frame transaction validation prefix exceeds the node verification budget";
     public const string FrameTxVerifyStateGasTooHigh = "frame transaction validation prefix exceeds MAX_VERIFY_STATE_GAS";
+    public const string FrameTxProofClaimInvalid = "frame transaction proof claim does not hold";
     public const string KeyedNonceUnmet = "keyed nonce sequence not current";
     public const string FrameTxPayerExposureExceeded = "frame transaction payer exposure exceeds balance";
     public const string FrameTxUnrecognizedPrefix = "unrecognized frame transaction validation prefix";

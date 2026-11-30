@@ -153,6 +153,9 @@ namespace Nethermind.TxPool
         /// <summary>An EIP-8141 frame transaction whose validation prefix budgets more state gas than <c>MAX_VERIFY_STATE_GAS</c>. A propagation bound separate from <see cref="FrameTxVerifyGasTooHigh"/>, not a validity rule.</summary>
         public static readonly AcceptTxResult FrameTxVerifyStateGasTooHigh = new(TxPoolErrorMessages.FrameTxVerifyStateGasTooHigh);
 
+        /// <summary>An EIP-8141 frame transaction with a <c>proof</c> frame whose verifier precompile claim does not hold.</summary>
+        public static readonly AcceptTxResult FrameTxProofClaimInvalid = new(TxPoolErrorMessages.FrameTxProofClaimInvalid);
+
         /// <summary>An EIP-8250 transaction whose selected nonce keys are not all at its <c>nonce_seq</c>: an exact match, so neither old nor future.</summary>
         public static readonly AcceptTxResult KeyedNonceUnmet = new(TxPoolErrorMessages.KeyedNonceUnmet);
 

@@ -42,11 +42,18 @@ internal class FrameTxVerifyGasFilterTest
             .SetName("the node default admits work at the shared floor");
         yield return new TestCaseData(new[] { SelfVerify(300_001) }, AcceptTxResult.FrameTxVerifyGasTooHigh, null)
             .SetName("the node default rejects work above the shared floor");
+        yield return new TestCaseData(new[] { ProofFrame(150_000), SelfVerify(150_000) }, AcceptTxResult.Accepted, null)
+            .SetName("proof frames count toward the prefix ceiling and a prefix at the ceiling is accepted");
+        yield return new TestCaseData(new[] { ProofFrame(150_000), SelfVerify(150_001) }, AcceptTxResult.FrameTxVerifyGasTooHigh, null)
+            .SetName("proof frames count toward the prefix ceiling and a prefix over it is rejected");
         yield return new TestCaseData(new[] { SelfVerify(500_000) }, AcceptTxResult.Accepted, (ulong?)500_000)
             .SetName("raised headroom accepts its configured limit");
         yield return new TestCaseData(new[] { SelfVerify(500_001) }, AcceptTxResult.FrameTxVerifyGasTooHigh, (ulong?)500_000)
             .SetName("raised headroom rejects one gas above its configured limit");
     }
+
+    private static TxFrame ProofFrame(ulong gasLimit) =>
+        new(FrameMode.Proof, FrameFlags.None, TestItem.AddressC, gasLimit, UInt256.Zero, new byte[96]);
 
     [TestCaseSource(nameof(PrefixCases))]
     public void Accept_ChargesEveryFrameThatMayRunBeforePayment(TxFrame[] frames, AcceptTxResult expected, ulong? maxVerifyGas)
