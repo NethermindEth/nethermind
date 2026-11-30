@@ -30,6 +30,7 @@ using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Stats;
@@ -264,6 +265,32 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             _syncManager.Received().FindHeadersRlp(TestItem.KeccakA, 3, 1, true);
         }
 
+        /// <remarks>The skip goes through the message serializer, which decodes it as an unsigned 32-bit integer.</remarks>
+        [TestCase(0x7FFFFFFFL, 3, 3, int.MaxValue)]
+        [TestCase(0x80000000L, 3, 1, 0)]
+        [TestCase(0xFFFFFFFEL, 3, 1, 0)]
+        [TestCase(0xFFFFFFFFL, 3, 1, 0)]
+        [TestCase(0xFFFFFFFFL, 0, 0, 0)]
+        public void Get_headers_with_a_skip_above_int_range_asks_only_for_the_first_header(long skip, long maxHeaders, int expectedMaxHeaders, int expectedSkip)
+        {
+            byte[] directions = [0, 1];
+            HandleIncomingStatusMessage();
+            foreach (byte reverse in directions)
+            {
+                using GetBlockHeadersMessage msg = new();
+                msg.StartBlockHash = TestItem.KeccakA;
+                msg.MaxHeaders = maxHeaders;
+                msg.Skip = skip;
+                msg.Reverse = reverse;
+
+                HandleZeroMessage(msg, Eth62MessageCode.GetBlockHeaders);
+
+                _syncManager.Received(1).FindHeadersRlp(TestItem.KeccakA, expectedMaxHeaders, expectedSkip, reverse == 1);
+            }
+
+            _syncManager.ReceivedWithAnyArgs(2).FindHeadersRlp(default!, default, default, default);
+        }
+
         [Test]
         public void Receiving_request_before_status_fails()
         {
@@ -321,6 +348,23 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         {
             HandleIncomingStatusMessage();
             Assert.Throws<SubprotocolException>(HandleIncomingStatusMessage);
+        }
+
+        [Test]
+        public void Reports_failed_validation_for_a_first_status_that_fails_to_decode([Values] bool statusReceived)
+        {
+            INodeStatsManager stats = Substitute.For<INodeStatsManager>();
+            RecreateHandler(stats);
+            if (statusReceived) HandleIncomingStatusMessage();
+            // The eth/69 layout has the fork ID where earlier versions have the best hash.
+            using StatusMessage69 status = new() { ProtocolVersion = 69, GenesisHash = _genesisBlock.Hash!, LatestBlockHash = _genesisBlock.Hash! };
+            StatusMessageSerializer69 serializer = new();
+            byte[] packet = new byte[serializer.GetLength(status)];
+            serializer.Serialize(packet, status);
+            using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(packet).AsDisposable();
+
+            Assert.That(() => HandleZeroMessage(buffer, Eth62MessageCode.Status), Throws.InstanceOf<RlpReaderException>());
+            stats.Received(statusReceived ? 0 : 1).ReportFailedValidation(_session.Node, CompatibilityValidationType.InvalidStatus);
         }
 
         [Test]

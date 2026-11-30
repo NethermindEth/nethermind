@@ -316,7 +316,7 @@ public class GloasEpochProcessingTests
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(availability[33], Is.False, "process_slot at slot 32 unsets slot 33");
         Assert.That(availability[34], Is.False, "process_slot at slot 33 unsets slot 34");
-        Assert.That(availability[32], Is.True, "the slot already processed under Fulu keeps its upgrade-time value");
+        Assert.That(availability[32], Is.False, "upgrade_to_gloas unsets the fork slot, as process_slot would have under Gloas rules");
     }
 
     [TestCase(3ul, 1ul, 2ul, new[] { true, true, false, false }, false, 2ul, 0xA2, 1ul, 0xB1, new[] { false, true, true, false },
