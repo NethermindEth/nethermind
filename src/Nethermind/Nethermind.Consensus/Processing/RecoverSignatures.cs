@@ -69,8 +69,7 @@ namespace Nethermind.Consensus.Processing
 
             Transaction[] txs = block.Transactions;
             if (txs.Length != 0
-                && !(mayDeferToRecoveryInFlight && IsRecoveryInFlight(txs))
-                && !AllSendersRecovered(txs, releaseSpec))
+                && !(mayDeferToRecoveryInFlight && IsRecoveryInFlight(txs)))
             {
                 RecoverData(txs, AlignedEncodings(txs, block.EncodedTransactions), releaseSpec, skipErrors: false, 0, txs.Length);
             }
@@ -81,14 +80,18 @@ namespace Nethermind.Consensus.Processing
             }
         }
 
-        private static bool AllSendersRecovered(ReadOnlySpan<Transaction> txs, IReleaseSpec releaseSpec)
+        private static bool AllSendersRecovered(ReadOnlySpan<Transaction> txs, IReleaseSpec releaseSpec, out bool? p256Active)
         {
             bool checkAuthorities = releaseSpec.IsAuthorizationListEnabled;
-            bool? checkP256 = null;
+            p256Active = null;
             foreach (Transaction tx in txs)
             {
-                if (tx.SupportsFrames && !FrameTxSignatureValidator.SignersRecovered(tx, releaseSpec, ref checkP256))
-                    return false;
+                if (tx.SupportsFrames)
+                {
+                    p256Active ??= releaseSpec.IsPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress);
+                    if (!FrameTxSignatureValidator.SignersRecovered(tx, p256Active.Value))
+                        return false;
+                }
 
                 if (!tx.IsSigned)
                     continue;
@@ -108,6 +111,11 @@ namespace Nethermind.Consensus.Processing
 
             return true;
         }
+
+        private static IPrecompile? ResolveP256Precompile(IReleaseSpec releaseSpec, bool? p256Active) =>
+            (p256Active ?? releaseSpec.IsPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress))
+                ? SecP256r1Precompile.Instance
+                : null;
 
         /// <summary>
         /// Queues recovery of senders and EIP-7702 authorities on the thread pool and returns without waiting, so
@@ -137,7 +145,7 @@ namespace Nethermind.Consensus.Processing
         {
             ParallelUnbalancedWork.WorkerGroup? group = ParallelUnbalancedWork.GetCurrentGroup();
             if (group?.Concurrency == 1) return;
-            if (txs.Length == 0 || AllSendersRecovered(txs, releaseSpec))
+            if (txs.Length == 0 || AllSendersRecovered(txs, releaseSpec, out bool? p256Active))
                 return;
 
             // A resent newPayload decodes its own transaction objects, so nothing else deduplicates this.
@@ -145,7 +153,8 @@ namespace Nethermind.Consensus.Processing
             if (current is not null && !current.IsCompleted && current.BlockHash == blockHash)
                 return;
 
-            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), cancellationToken);
+            IPrecompile? p256Precompile = ResolveP256Precompile(releaseSpec, p256Active);
+            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, p256Precompile, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), cancellationToken);
             Volatile.Write(ref _current, recovery);
             try
             {
@@ -202,44 +211,45 @@ namespace Nethermind.Consensus.Processing
             if (start >= end)
                 return;
 
-            if (AllSendersRecovered(txs.AsSpan(start, end - start), releaseSpec))
+            if (AllSendersRecovered(txs.AsSpan(start, end - start), releaseSpec, out bool? p256Active))
                 return;
 
+            IPrecompile? p256Precompile = ResolveP256Precompile(releaseSpec, p256Active);
             using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
             if (end - start > 3)
             {
                 ParallelUnbalancedWork.For(
                     start,
                     end,
-                    (recover: this, txs, encodedTransactions, releaseSpec, skipErrors),
+                    (recover: this, txs, encodedTransactions, releaseSpec, p256Precompile, skipErrors),
                     RecoverSingle);
             }
             else
             {
                 for (int i = start; i < end; i++)
                 {
-                    if (skipErrors) TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
-                    else Recover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
+                    if (skipErrors) TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
+                    else Recover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
                 }
             }
         }
 
-        private static (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, bool skipErrors) RecoverSingle(
+        private static (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, bool skipErrors) RecoverSingle(
             int i,
-            (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, bool skipErrors) state)
+            (RecoverSignatures recover, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, bool skipErrors) state)
         {
-            if (state.skipErrors) state.recover.TryRecover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec);
-            else state.recover.Recover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec);
+            if (state.skipErrors) state.recover.TryRecover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec, state.p256Precompile);
+            else state.recover.Recover(state.txs[i], EncodingAt(state.encodedTransactions, i), state.releaseSpec, state.p256Precompile);
             return state;
         }
 
         // An inclusion-list tx with valid RLP but an invalid signature is left with a null SenderAddress,
         // which makes it not-appendable, rather than failing the whole block.
-        private void TryRecover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec)
+        private void TryRecover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec, IPrecompile? p256Precompile)
         {
             try
             {
-                Recover(tx, encoded, releaseSpec);
+                Recover(tx, encoded, releaseSpec, p256Precompile);
             }
             catch (Exception e) when (e is InvalidDataException or ArgumentException or CryptographicException or RlpReaderException)
             {
@@ -253,19 +263,12 @@ namespace Nethermind.Consensus.Processing
         /// non-null <see cref="Transaction.SenderAddress"/> sees the recovered bytes with it. The only race left
         /// is reading a stale null, which each consumer handles by recovering inline or warming on a later pass.
         /// </remarks>
-        private void Recover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec)
+        private void Recover(Transaction tx, ReadOnlySpan<byte> encoded, IReleaseSpec releaseSpec, IPrecompile? p256Precompile)
         {
             _ = tx.Hash;
             tx.SenderAddress ??= _ecdsa.RecoverAddress(tx, encoded, !releaseSpec.ValidateChainId);
             RecoverAuthorities(tx, releaseSpec);
-            if (tx.SupportsFrames)
-            {
-                IPrecompile? p256Precompile = FrameTxSignatureValidator.HasP256Signature(tx)
-                    && releaseSpec.IsPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress)
-                    ? SecP256r1Precompile.Instance
-                    : null;
-                FrameTxSignatureValidator.RecoverSigners(tx, _ecdsa, p256Precompile, releaseSpec);
-            }
+            if (tx.SupportsFrames) FrameTxSignatureValidator.RecoverSigners(tx, _ecdsa, p256Precompile, releaseSpec);
             if (_logger.IsTrace) _logger.Trace($"Recovered {tx.SenderAddress} sender for {tx.Hash}");
         }
 
@@ -305,7 +308,7 @@ namespace Nethermind.Consensus.Processing
         /// touched a few times per worker rather than once per transaction; completion is pulsed under the gate the
         /// waiters wait on.
         /// </summary>
-        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, int concurrency, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
+        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, int concurrency, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
         {
             private readonly object _gate = new();
             private readonly int _progressBatch = Math.Max(1, txs.Length / (concurrency * ProgressPublicationsPerWorker));
@@ -370,7 +373,7 @@ namespace Nethermind.Consensus.Processing
 
             private bool IsCancellationRequested => cancellationToken.IsCancellationRequested;
 
-            private void Recover(int i) => owner.TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
+            private void Recover(int i) => owner.TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
 
             private static Worker RecoverOne(int i, Worker worker)
             {

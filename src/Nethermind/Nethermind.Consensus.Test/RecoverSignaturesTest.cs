@@ -14,8 +14,6 @@ using Nethermind.Consensus.Processing;
 using NSubstitute;
 using Nethermind.Crypto;
 using Nethermind.Core.Specs;
-using Nethermind.Evm.Precompiles;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using System.Collections.Generic;

@@ -150,12 +150,6 @@ public static class FrameTxSignatureValidator
         return true;
     }
 
-    /// <summary>Recovers the signer of every well-formed SECP256K1 entry into <see cref="TxFrameSignature.Recovered"/>,
-    /// so a later validation of the same transaction skips the recovery.</summary>
-    /// <remarks>Never decides validity: an entry is still fully checked when the transaction executes.</remarks>
-    public static void RecoverSecp256k1Signers(Transaction tx, IEthereumEcdsa ecdsa) =>
-        RecoverSigners(tx, ecdsa, p256Precompile: null, spec: null);
-
     /// <summary>Recovers every well-formed SECP256K1 entry and pre-verifies every well-formed P256 entry
     /// into <see cref="TxFrameSignature.Recovered"/> and the process-wide caches, parallelizing across entries
     /// when a transaction carries more than three signatures.</summary>
@@ -207,10 +201,6 @@ public static class FrameTxSignatureValidator
         }
     }
 
-    /// <summary>Whether every SECP256K1 entry carries a recovered signer.</summary>
-    public static bool Secp256k1SignersRecovered(Transaction tx) =>
-        SignersRecovered(tx, checkP256: false);
-
     /// <summary>Whether every protocol-verified entry (SECP256K1, and P256 when <paramref name="checkP256"/> is set)
     /// carries a cached recovery or verification result.</summary>
     internal static bool SignersRecovered(Transaction tx, bool checkP256)
@@ -226,41 +216,6 @@ public static class FrameTxSignatureValidator
         }
 
         return true;
-    }
-
-    /// <summary>Whether every protocol-verified entry (SECP256K1, and P256 when active on <paramref name="spec"/>)
-    /// carries a cached recovery or verification result, querying <paramref name="spec"/> lazily only when an
-    /// unverified P256 entry is encountered.</summary>
-    internal static bool SignersRecovered(Transaction tx, IReleaseSpec spec, ref bool? p256Active)
-    {
-        foreach (TxFrameSignature signature in tx.FrameSignatures ?? [])
-        {
-            if (signature.Recovered is not null) continue;
-
-            if (signature.Scheme == TxFrameSignature.SchemeSecp256k1)
-            {
-                return false;
-            }
-
-            if (signature.Scheme == TxFrameSignature.SchemeP256
-                && (p256Active ??= spec.IsPrecompile(P256VerifyPrecompileAddress)))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /// <summary>Whether <paramref name="tx"/> carries at least one <see cref="TxFrameSignature.SchemeP256"/> entry.</summary>
-    internal static bool HasP256Signature(Transaction tx)
-    {
-        foreach (TxFrameSignature signature in tx.FrameSignatures ?? [])
-        {
-            if (signature.Scheme == TxFrameSignature.SchemeP256) return true;
-        }
-
-        return false;
     }
 
     private static void PreVerifyEntry(
