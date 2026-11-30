@@ -123,7 +123,10 @@ namespace Nethermind.Core
 
             if (_preHash.Length > 0)
             {
-                _hash = hash = Keccak.Compute(_preHash.Span);
+                // PreHash stays the consensus encoding, which TxTrie reads, whatever the hash scheme.
+                _hash = hash = Type == TxType.FrameTx && FrameTxSszHash.IsEnabled
+                    ? new Hash256(FrameTxSszHash.ComputeTxHash(this))
+                    : Keccak.Compute(_preHash.Span);
                 ClearPreHashInternal();
             }
 

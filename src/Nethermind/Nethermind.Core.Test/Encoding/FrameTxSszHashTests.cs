@@ -159,14 +159,13 @@ public class FrameTxSszHashTests
         Assert.That(() => FrameTxSszHash.ComputeTxHash(tx, proofs), Throws.ArgumentException);
     }
 
+    /// <remarks>A transaction above the decoder's delayed-hash size is hashed eagerly, the others lazily.</remarks>
     [Test]
-    public void Enabled_DecodeCalculateHashAndSigHash_UseSszScheme()
+    public void Enabled_DecodeCalculateHashAndSigHash_UseSszScheme([Values(65, 40_000)] int proofLength)
     {
-        Transaction tx = Build();
+        Transaction tx = Build(proofLength: proofLength);
         byte[] encoded = Encode(tx);
-        bool wasEnabled = FrameTxSszHash.IsEnabled;
-        FrameTxSszHash.IsEnabled = true;
-        try
+        WithSszHash(() =>
         {
             Transaction decoded = TxDecoder.Instance.Decode(encoded, RlpBehaviors.SkipTypedWrapping)!;
             ValueHash256 expected = FrameTxSszHash.ComputeTxHash(tx);
@@ -177,6 +176,43 @@ public class FrameTxSszHashTests
                 Assert.That(tx.CalculateHash().ValueHash256, Is.EqualTo(expected));
                 Assert.That(FrameTxSigHash.ComputeValue(tx), Is.EqualTo(FrameTxSszHash.ComputeSigHash(tx)));
             }
+        });
+    }
+
+    [Test]
+    public void Enabled_ReceiptRecovery_UsesSszScheme([Values] bool fromEncoded)
+    {
+        Transaction tx = Build();
+        ValueHash256 expected = FrameTxSszHash.ComputeTxHash(tx);
+        WithSszHash(() =>
+        {
+            Block block = Builders.Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(tx).TestObject;
+            BlockDecoder decoder = new();
+            ReceiptRecoveryBlock recovery = fromEncoded
+                ? decoder.DecodeToReceiptRecoveryBlock(null, decoder.Encode(block), RlpBehaviors.None) ?? throw new AssertionException("encoded block should decode for receipt recovery")
+                : new ReceiptRecoveryBlock(block);
+            try
+            {
+                Assert.That(recovery.GetNextTransactionValueHash(), Is.EqualTo(expected));
+            }
+            finally
+            {
+                recovery.Dispose();
+            }
+        });
+    }
+
+    [Test]
+    public void NullSender_Throws() =>
+        Assert.That(() => FrameTxSszHash.ComputeTxHash(new Transaction { Type = TxType.FrameTx, Frames = [] }), Throws.ArgumentException);
+
+    private static void WithSszHash(Action action)
+    {
+        bool wasEnabled = FrameTxSszHash.IsEnabled;
+        FrameTxSszHash.IsEnabled = true;
+        try
+        {
+            action();
         }
         finally
         {

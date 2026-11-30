@@ -51,12 +51,19 @@ public static class SszMerkle<THasher> where THasher : struct, ISszMerkleHasher
     [SkipLocalsInit]
     public static ValueHash256 Hash(in ValueHash256 left, in ValueHash256 right)
     {
-        Span<byte> pair = stackalloc byte[64];
-        left.Bytes.CopyTo(pair);
-        right.Bytes.CopyTo(pair[32..]);
-        ValueHash256 parent = default;
-        THasher.HashPair(pair, parent.BytesAsSpan);
+        NodePair pair;
+        pair.Left = left;
+        pair.Right = right;
+        Unsafe.SkipInit(out ValueHash256 parent);
+        THasher.HashPair(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref pair, 1)), parent.BytesAsSpan);
         return parent;
+    }
+
+    /// <summary>Two sibling nodes side by side, the 64-byte block the hasher reads in place.</summary>
+    private struct NodePair
+    {
+        public ValueHash256 Left;
+        public ValueHash256 Right;
     }
 
     /// <summary>SSZ <c>merkleize(chunks, limit)</c>; a zero <paramref name="limit"/> pads to the chunk count.</summary>

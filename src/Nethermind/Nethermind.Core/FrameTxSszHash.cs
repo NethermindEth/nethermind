@@ -60,6 +60,9 @@ public static class FrameTxSszHash
     /// <summary>The domain of the canonical signature hash. See <see cref="TxHashDomain"/>.</summary>
     public static readonly ValueHash256 SigHashDomain = Domain(0x01);
 
+    /// <summary>Roots hashed from the stack rather than an array: covers <c>MAX_FRAMES</c>.</summary>
+    private const int MaxStackChunks = Eip8141Constants.MaxFrames;
+
     private const byte UnionSelectorNone = 0;
     private const byte UnionSelectorSome = 1;
     private const byte DataSelectorBytes = 0;
@@ -92,13 +95,15 @@ public static class FrameTxSszHash
     /// <inheritdoc cref="ComputeTxHash" path="/param"/>
     public static ValueHash256 HashTreeRoot(Transaction transaction, ReadOnlySpan<ElidedProof?> stripped, bool forSigning)
     {
+        Address sender = transaction.SenderAddress
+            ?? throw new ArgumentException("A frame transaction has an explicit sender.", nameof(transaction));
         TxFrame[] frames = transaction.Frames ?? [];
         if (!stripped.IsEmpty && stripped.Length != frames.Length)
         {
             throw new ArgumentException($"Expected one entry per frame, got {stripped.Length} for {frames.Length}.", nameof(stripped));
         }
 
-        ValueHash256[] frameRoots = new ValueHash256[frames.Length];
+        Span<ValueHash256> frameRoots = frames.Length <= MaxStackChunks ? stackalloc ValueHash256[frames.Length] : new ValueHash256[frames.Length];
         for (int i = 0; i < frames.Length; i++)
         {
             frameRoots[i] = FrameRoot(frames[i], stripped.IsEmpty ? null : stripped[i], forSigning);
@@ -111,7 +116,7 @@ public static class FrameTxSszHash
             Uint256Chunk(transaction.ChainId ?? 0),
             NonceKeysRoot(transaction.NonceKeys),
             K.Uint64Chunk(transaction.Nonce),
-            K.BytesChunk(transaction.SenderAddress is null ? [] : transaction.SenderAddress.Bytes),
+            K.BytesChunk(sender.Bytes),
             K.MixInLength(K.MerkleizeProgressive(frameRoots), (ulong)frames.Length),
             fees,
             BlobVersionedHashesRoot(transaction.BlobVersionedHashes),
@@ -178,7 +183,7 @@ public static class FrameTxSszHash
             return K.MixInSelector(default, UnionSelectorNone);
         }
 
-        ValueHash256[] chunks = new ValueHash256[nonceKeys.Length];
+        Span<ValueHash256> chunks = nonceKeys.Length <= MaxStackChunks ? stackalloc ValueHash256[nonceKeys.Length] : new ValueHash256[nonceKeys.Length];
         for (int i = 0; i < chunks.Length; i++)
         {
             chunks[i] = Uint256Chunk(nonceKeys[i]);
@@ -187,10 +192,11 @@ public static class FrameTxSszHash
         return K.MixInSelector(K.MixInLength(K.MerkleizeProgressive(chunks), (ulong)chunks.Length), UnionSelectorSome);
     }
 
+    /// <remarks>No hashes and an empty list share a root, as they share the RLP encoding <c>0xc0</c>.</remarks>
     private static ValueHash256 BlobVersionedHashesRoot(byte[]?[]? hashes)
     {
         int count = hashes?.Length ?? 0;
-        ValueHash256[] chunks = new ValueHash256[count];
+        Span<ValueHash256> chunks = count <= MaxStackChunks ? stackalloc ValueHash256[count] : new ValueHash256[count];
         for (int i = 0; i < count; i++)
         {
             chunks[i] = new ValueHash256(hashes![i] ?? throw new ArgumentException("A blob versioned hash is null.", nameof(hashes)));

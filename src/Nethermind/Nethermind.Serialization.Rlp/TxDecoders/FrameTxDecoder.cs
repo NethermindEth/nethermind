@@ -38,11 +38,6 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         {
             throw new RlpReaderException("RLP data is truncated: frame transaction payload is incomplete.", e);
         }
-
-        if (FrameTxSszHash.IsEnabled && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
-        {
-            transaction!.Hash = new Hash256(FrameTxSszHash.ComputeTxHash(transaction));
-        }
     }
 
     private void DecodeFrameTransaction(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
@@ -89,7 +84,10 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
         if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
         {
-            transaction.Hash = NetworkPayloadFormHash.Calculate(TxType.FrameTx, transactionSequence);
+            // Eager like the RLP hash here: the wrapper's inner sequence is not the consensus encoding TxTrie reads from PreHash.
+            transaction.Hash = FrameTxSszHash.IsEnabled
+                ? new Hash256(FrameTxSszHash.ComputeTxHash(transaction))
+                : NetworkPayloadFormHash.Calculate(TxType.FrameTx, transactionSequence);
         }
 
         return true;
