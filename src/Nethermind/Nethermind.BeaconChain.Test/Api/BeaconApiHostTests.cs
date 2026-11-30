@@ -71,7 +71,7 @@ public class BeaconApiHostTests : BeaconApiFixture
         "GET /eth/v1/node/peers/{peerId} json",
         "GET /eth/v1/node/syncing json",
         "GET /eth/v1/node/version json",
-        "GET /eth/v1/validator/attestation_data json",
+        "GET /eth/v1/validator/attestation_data ssz+json",
         "GET /eth/v1/validator/sync_committee_contribution json",
         "GET /eth/v1/validator/{**path} none",
         "GET /eth/v2/beacon/blocks/{blockId} ssz+json",
@@ -505,7 +505,7 @@ public class BeaconApiHostTests : BeaconApiFixture
     {
         BeaconApiConfig apiConfig = new() { Enabled = true, Host = "127.0.0.1", Port = 0 };
         BeaconApiHost host = new(apiConfig, Spec, _host.StatusHolder, _host.Clock, _host.Store,
-            new LocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>());
+            new LocalMetadataSource(), _engine, exitSource, LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), new());
 
         await host.StartAsync(CancellationToken.None);
         await host.DisposeAsync();
