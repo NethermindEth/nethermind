@@ -83,11 +83,11 @@ public class SszGeneratorDiagnosticTest
                     // Measure several windows so a one-off runtime allocation on this thread cannot flake a bound.
                     Span<long> windows = stackalloc long[5];
                     UInt256 root = default;
-                    for (int i = 0; i < windows.Length; i++)
+                    for (int w = 0; w < windows.Length; w++)
                     {
                         long before = GC.GetAllocatedBytesForCurrentThread();
-                        Merkleize(value, out root);
-                        windows[i] = GC.GetAllocatedBytesForCurrentThread() - before;
+                        for (int i = 0; i < 100; i++) Merkleize(value, out root);
+                        windows[w] = GC.GetAllocatedBytesForCurrentThread() - before;
                     }
                     windows.Sort();
                     return (root, windows[0], windows[^2]);
