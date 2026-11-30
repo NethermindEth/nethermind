@@ -312,7 +312,6 @@ public static partial class EvmInstructions
             return inlineResult;
         }
 
-#if !ZK_EVM
         // A registered storage-read function, served as its SLOAD without a frame where its charges hold.
         if (TOpCall.ExecutionType == ExecutionType.STATICCALL && vm.StorageReadCalls is { Any: true } && delegated is null &&
             TSpec.UseHotAndColdStorage && !TSpec.IsEip8038Enabled && !TSpec.IsEip8279Enabled && !TSpec.IsEip8360Enabled &&
@@ -321,7 +320,6 @@ public static partial class EvmInstructions
         {
             return storageReadResult;
         }
-#endif
 
         return TSpec.IsEip8360Enabled
             ? CreateFullCallFrame<TGasPolicy, TOpCall, TTracingInst, OnFlag>(vm, ref stack, ref gas, in dataOffset, in dataLength, in outputOffset, in outputLength, codeInfo, target, caller, codeSource, env, in callValue, gasLimitUl, chargesNewAccount)

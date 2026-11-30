@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core;
@@ -107,7 +106,6 @@ public sealed class StorageReadCallRegistry
         call.CodeHash == codeHash && ReferenceEquals(call.Spec, spec);
 }
 
-#if !ZK_EVM
 public static partial class EvmInstructions
 {
     /// <summary>
@@ -115,9 +113,8 @@ public static partial class EvmInstructions
     /// frame's base gas and the SLOAD's warm or cold charge from the call's gas, reads the slot, and returns the word as the
     /// frame would, in the return data and the output area; false, with nothing done, for any call it does not serve.
     /// </summary>
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool TryServeStorageReadCall<TGasPolicy, TTracingInst>(
+    /// <remarks>The zkEVM guest never serves the call.</remarks>
+    private static partial bool TryServeStorageReadCall<TGasPolicy, TTracingInst>(
         VirtualMachine<TGasPolicy> vm,
         ref EvmStack stack,
         ref TGasPolicy gas,
@@ -130,42 +127,5 @@ public static partial class EvmInstructions
         ulong gasLimitUl,
         out EvmExceptionType result)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-        where TTracingInst : struct, IFlag
-    {
-        result = default;
-        // Traced calls run their frame, as do calls that could run out of gas part way: the frame needs at most the base
-        // and a cold SLOAD.
-        if (TTracingInst.IsActive || vm.IsTracingActions || vm.IsTracingAccess || vm.IsTracingOpLevelStorage ||
-            !(dataLength.IsUint64 && dataLength.u0 == 36) || vm.StorageReadCalls is not { } registry)
-            return false;
-
-        ReadOnlySpan<StorageReadCall> codeCalls = registry.GetCalls(codeInfo.CodeHash, vm.Spec);
-        if (codeCalls.IsEmpty)
-            return false;
-
-        ReadOnlySpan<byte> input = vm.VmState.Memory.LoadSpanAfterGas(in dataOffset, in dataLength);
-        if (!StorageReadCallRegistry.TryGet(codeCalls, BinaryPrimitives.ReadUInt32BigEndian(input), out StorageReadCall call) ||
-            gasLimitUl < call.BaseGas || gasLimitUl - call.BaseGas < GasCostOf.ColdSLoad)
-            return false;
-
-        StorageCell cell = new(target, new UInt256(input.Slice(4, 32), isBigEndian: true));
-        TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, gasLimitUl);
-        TGasPolicy.UpdateGas(ref childGas, call.BaseGas);
-        TGasPolicy.TryConsumeStorageAccessGas(ref childGas, in vm.VmState.AccessTracker, in cell, StorageAccessType.SLOAD, vm.Spec);
-        vm.MetricsCounters.IncrementSLoad();
-        vm.WorldState.Get(in cell, out UInt256 value);
-        TGasPolicy.Refund(ref gas, in childGas);
-
-        Span<byte> word = stackalloc byte[32];
-        value.ToBigEndian(word);
-        // RETURNDATACOPY may read the output after this frame writes memory again, so it cannot live there.
-        Memory<byte> output = vm.CopyToPrecompileScratch(word);
-        vm.ReturnDataBuffer = output;
-        int copyLength = outputLength.IsUint64 && outputLength.u0 < 32 ? (int)outputLength.u0 : 32;
-        vm.VmState.Memory.SaveAfterGas(in outputOffset, output.Span[..copyLength]);
-
-        result = stack.PushBytes<TTracingInst>(StatusCode.SuccessBytes.Span);
-        return true;
-    }
+        where TTracingInst : struct, IFlag;
 }
-#endif
