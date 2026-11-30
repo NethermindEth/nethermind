@@ -16,7 +16,7 @@ sealed partial class Lifecycle(Func<string, string[], string?, CancellationToken
     private static readonly TimeSpan MaxRateLimitWait = TimeSpan.FromMinutes(5);
 
     private string Env(string key, string fallback = "") => environment(key) ?? fallback;
-    private string Name => Gcp.InstanceName(Env("RUNNER_LABEL"), Env("GITHUB_RUN_ATTEMPT", "1"));
+    private string Name => Gcp.InstanceName(Env("RUNNER_LABEL"), Env("RUN_ATTEMPT") is { Length: > 0 } attempt ? attempt : Env("GITHUB_RUN_ATTEMPT", "1"));
     private string Project => $"--project={Env("PROJECT_ID")}";
     private void Output(params string[] lines) => File.AppendAllText(Env("GITHUB_OUTPUT"), string.Join('\n', lines) + "\n");
     private void Summary(string line)

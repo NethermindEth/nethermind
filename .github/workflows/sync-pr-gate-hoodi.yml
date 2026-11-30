@@ -252,7 +252,8 @@ jobs:
         uses: ./.github/actions/gcp-runner
         with:
           action: destroy
-          runner_label: prg-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.mode }}-${{ inputs.consensus }}
+          runner_label: prg-${{ github.run_id }}-${{ needs.create-runner.outputs.attempt || github.run_attempt }}-${{ inputs.mode }}-${{ inputs.consensus }}
+          run_attempt: ${{ needs.create-runner.outputs.attempt || github.run_attempt }}
           github_token: ${{ steps.gh-admin-app.outputs.token }}
           expect_instance: ${{ needs.create-runner.result == 'success' }}
           zones: ${{ vars.GCP_ZONES }}
