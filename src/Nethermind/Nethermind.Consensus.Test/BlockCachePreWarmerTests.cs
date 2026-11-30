@@ -4116,7 +4116,7 @@ public class BlockCachePreWarmerTests
             }
 
             recovery.Complete();
-            warmTask.Wait(TimeSpan.FromSeconds(20), testToken);
+            Assert.That(warmTask.Wait(TimeSpan.FromSeconds(20), testToken), Is.True, "warming must terminate");
         }
 
         using (Assert.EnterMultipleScope())
@@ -4199,7 +4199,7 @@ public class BlockCachePreWarmerTests
                 gate.Set();
             }
 
-            warmTask.Wait(TimeSpan.FromSeconds(10), testToken);
+            Assert.That(warmTask.Wait(TimeSpan.FromSeconds(10), testToken), Is.True, "warming must terminate");
         }
 
         using (Assert.EnterMultipleScope())
@@ -4360,7 +4360,7 @@ public class BlockCachePreWarmerTests
                 gate.Set();
             }
 
-            warmTask.Wait(TimeSpan.FromSeconds(10), testToken);
+            Assert.That(warmTask.Wait(TimeSpan.FromSeconds(10), testToken), Is.True, "warming must terminate");
         }
 
         using (Assert.EnterMultipleScope())

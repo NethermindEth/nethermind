@@ -2960,36 +2960,13 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         /// <param name="remaining">How many late-wave jobs remained in the queue behind <paramref name="job"/>.</param>
         public bool TryTakeLateJob(bool forceRegroup, out WarmupJob job, out int remaining)
         {
-            while (true)
+            while (!Token.IsCancellationRequested)
             {
                 if (TryClaimLateJob(out job, out remaining)) return true;
-                if (Token.IsCancellationRequested)
-                {
-                    job = default;
-                    remaining = 0;
-                    return false;
-                }
 
                 if (Volatile.Read(ref _regrouping) != 0)
                 {
                     WaitForRegroup();
-                    if (Token.IsCancellationRequested)
-                    {
-                        job = default;
-                        remaining = 0;
-                        return false;
-                    }
-                    if (TryClaimLateJob(out job, out remaining)) return true;
-                    if (Volatile.Read(ref _remainingUnclaimed) == 0)
-                    {
-                        return TryClaimLateJob(out job, out remaining);
-                    }
-                    if (!forceRegroup && !ShouldRegroup())
-                    {
-                        job = default;
-                        remaining = 0;
-                        return false;
-                    }
                     continue;
                 }
 
@@ -2999,54 +2976,35 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     return TryClaimLateJob(out job, out remaining);
                 }
 
-                if (!forceRegroup && !ShouldRegroup())
-                {
-                    job = default;
-                    remaining = 0;
-                    return false;
-                }
+                if (!forceRegroup && !ShouldRegroup()) break;
 
-                if (Interlocked.CompareExchange(ref _regrouping, 1, 0) != 0)
-                {
-                    continue;
-                }
+                if (Interlocked.CompareExchange(ref _regrouping, 1, 0) != 0) continue;
 
-                int added;
+                bool published;
                 try
                 {
-                    if (HasPendingLateJobs())
-                    {
-                        added = 1;
-                    }
-                    else if (Volatile.Read(ref _remainingUnclaimed) == 0 || (!forceRegroup && !ShouldRegroup()))
-                    {
-                        added = 0;
-                    }
-                    else
-                    {
-                        added = RegroupLateWaveLocked();
-                    }
+                    published = HasPendingLateJobs()
+                        || (Volatile.Read(ref _remainingUnclaimed) != 0
+                            && (forceRegroup || ShouldRegroup())
+                            && RegroupLateWaveLocked() > 0);
                 }
                 finally
                 {
                     Volatile.Write(ref _regrouping, 0);
                 }
 
-                if (added > 0)
+                if (published)
                 {
                     forceRegroup = false;
                     continue;
                 }
 
-                if (Token.IsCancellationRequested)
-                {
-                    job = default;
-                    remaining = 0;
-                    return false;
-                }
-
-                return TryClaimLateJob(out job, out remaining);
+                break;
             }
+
+            job = default;
+            remaining = 0;
+            return false;
         }
 
         private bool TryClaimLateJob(out WarmupJob job, out int remaining)
@@ -3131,7 +3089,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             SpinWait spinner = default;
             while (Volatile.Read(ref _regrouping) != 0 && !Token.IsCancellationRequested)
             {
-                spinner.SpinOnce();
+                spinner.SpinOnce(sleep1Threshold: -1);
             }
         }
 
