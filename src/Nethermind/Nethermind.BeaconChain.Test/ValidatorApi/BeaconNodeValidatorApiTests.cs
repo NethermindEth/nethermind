@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Autofac;
+using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
@@ -44,7 +45,7 @@ public class BeaconNodeValidatorApiTests
 
     public enum HeadKind { Synced, Optimistic, Gloas }
 
-    public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant }
+    public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock }
 
     [TestCase(0UL, true, false, false)]
     [TestCase(2UL, true, true, false)]
@@ -159,18 +160,18 @@ public class BeaconNodeValidatorApiTests
         // HeadState fills the current committee with validators 0, 1, 2 in turn and the next with 3, 4.
         ulong member = nextPeriod ? 3UL : 0UL;
         IEnumerable<ulong> positions = Enumerable.Range(0, Presets.SyncCommitteeSize).Where(position => position % (nextPeriod ? 2 : 3) == 0).Select(static position => (ulong)position);
-        using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(result.Duties.Select(static duty => duty.ValidatorIndex), Is.EqualTo(new[] { member }));
+        using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(result.Duties[0].PublicKey, Is.EqualTo(state.Validators![(int)member].Pubkey));
         Assert.That(result.Duties[0].ValidatorSyncCommitteeIndices, Is.EqualTo(positions));
         Assert.That(result.DependentRoot, Is.Null);
     }
 
     [Test]
-    public async Task Attestation_data_votes_for_the_head_with_the_source_of_its_state_processed_to_the_slot([Values] bool crossesEpoch)
+    public async Task Attestation_data_votes_for_the_head_with_the_source_of_its_state_processed_to_the_slot([Values] bool crossesEpoch, [Values(1UL, 2UL)] ulong headLag)
     {
         ulong headSlot = crossesEpoch ? EpochStart - 1 : HeadSlot;
-        ulong slot = headSlot + 1;
+        ulong slot = headSlot + headLag;
         Hash256 headRoot = crossesEpoch ? ParentRoot : HeadRoot;
         BeaconStateFulu state = HeadState(headSlot);
         // Every validator voted for the head epoch's target, so epoch processing at its end justifies it.
@@ -188,6 +189,33 @@ public class BeaconNodeValidatorApiTests
         Assert.That((data.Slot, data.Index, data.BeaconBlockRoot), Is.EqualTo((slot, 0UL, headRoot)));
         Assert.That(CheckpointRef.From(data.Source!), Is.EqualTo(source), "phase0/validator.md: the source of the head state processed to the slot");
         Assert.That(CheckpointRef.From(data.Target!), Is.EqualTo(new CheckpointRef(HeadEpoch, crossesEpoch ? ParentRoot : BoundaryRoot)));
+    }
+
+    [Test]
+    public async Task Repeated_cross_epoch_attestation_requests_use_the_source_of_each_published_head()
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, EpochStart, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(EpochStart - 1);
+        state.CurrentEpochParticipation = [.. Enumerable.Repeat((byte)(1 << Presets.TimelyTargetFlagIndex), ValidatorCount)];
+        CheckpointRef justified = new(HeadEpoch - 1, BlockRootAt(BeaconStateAccessors.ComputeStartSlotAtEpoch(HeadEpoch - 1)));
+        node.Heads.Current = Head(state, ParentRoot, executionInSync: true);
+        await AssertSource(justified, ParentRoot);
+
+        Hash256 reorgRoot = Keccak.Compute("reorg before the epoch boundary");
+        node.Heads.Current = Head(HeadState(EpochStart - 1), reorgRoot, executionInSync: true);
+        await AssertSource(Finalized, reorgRoot);
+
+        async Task AssertSource(CheckpointRef expected, Hash256 headRoot)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                AttestationData data = await node.Api.ProduceAttestationData(EpochStart, 0, CancellationToken.None);
+                using IDisposable scope = Assert.EnterMultipleScope();
+                Assert.That(CheckpointRef.From(data.Source!), Is.EqualTo(expected));
+                Assert.That(data.BeaconBlockRoot, Is.EqualTo(headRoot));
+                Assert.That(CheckpointRef.From(data.Target!), Is.EqualTo(new CheckpointRef(HeadEpoch, headRoot)));
+            }
+        }
     }
 
     private static IEnumerable<TestCaseData> Refusals()
@@ -211,8 +239,8 @@ public class BeaconNodeValidatorApiTests
             api => api.GetAttesterDuties(HeadEpoch + 1, [0], CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
         yield return Refused("Duties on a Gloas head", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Gloas,
             api => api.GetProposerDuties(HeadEpoch, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
-        yield return Refused("Attestation data while the head lags", HeadSlot + 2, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
-            api => api.ProduceAttestationData(HeadSlot + 2, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotReady);
+        yield return Refused("Attestation data more than an epoch ahead of the head", nextEpochStart + Presets.SlotsPerEpoch, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
+            api => api.ProduceAttestationData(nextEpochStart + Presets.SlotsPerEpoch, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotReady);
         yield return Refused("Attestation data on an optimistic head", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Optimistic,
             api => api.ProduceAttestationData(HeadSlot, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotReady);
         yield return Refused("Attestation data for a slot other than the current one", HeadSlot, AttestationTimeMs, Presets.FarFutureEpoch, HeadKind.Synced,
@@ -249,6 +277,7 @@ public class BeaconNodeValidatorApiTests
     [TestCase(Flaw.Signature, "signature is invalid")]
     [TestCase(Flaw.TargetNotAncestor, "is not the checkpoint block")]
     [TestCase(Flaw.NotFinalizedDescendant, "does not descend from the finalized checkpoint")]
+    [TestCase(Flaw.InvalidExecutionBlock, "execution payload is invalid")]
     public async Task Submitted_attestation_is_published_on_its_subnet_and_queued_for_fork_choice_unless_a_gossip_check_refuses_it(Flaw flaw, string? refusal)
     {
         using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
@@ -268,6 +297,16 @@ public class BeaconNodeValidatorApiTests
             case Flaw.NotInCommittee: submitted.AttesterIndex = (ulong)Enumerable.Range(0, ValidatorCount).First(index => !committee.Contains(index)); break;
             case Flaw.TargetNotAncestor: data.BeaconBlockRoot = SiblingRoot; break;
             case Flaw.NotFinalizedDescendant: data.BeaconBlockRoot = data.Target!.Root = OrphanRoot; break;
+            case Flaw.InvalidExecutionBlock:
+                data.BeaconBlockRoot = data.Target!.Root = SiblingRoot;
+                node.Heads.Current = node.Heads.Current! with
+                {
+                    ForkChoice = node.Heads.Current.ForkChoice! with
+                    {
+                        Nodes = [.. Nodes.Select(entry => entry.Root == SiblingRoot ? entry with { ExecutionStatus = ExecutionStatus.Invalid } : entry)],
+                    },
+                };
+                break;
         }
         submitted.Signature = Sign(state, flaw == Flaw.Signature ? committee[0] : (int)submitted.AttesterIndex, data);
 
@@ -276,8 +315,8 @@ public class BeaconNodeValidatorApiTests
         // One committee a slot at this registry size, so compute_subnet_for_attestation is the slot's position in its epoch.
         string topic = GossipTopics.Topic(ForkDigest.Compute(node.Spec, HeadEpoch), $"beacon_attestation_{HeadSlot % Presets.SlotsPerEpoch}");
         SingleAttestation[] published = refusal is null ? [valid, submitted] : [valid];
-        using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(failures.Select(static failure => failure.Index), Is.EqualTo(refusal is null ? Array.Empty<int>() : [1]));
+        using IDisposable scope = Assert.EnterMultipleScope();
         if (refusal is not null) Assert.That(failures[0].Message, Does.Contain(refusal));
         Assert.That(node.Published, Is.EqualTo(published.Select(attestation => (topic, Snappy.CompressToArray(SingleAttestation.Encode(attestation))))));
         Assert.That(node.Orchestrator.QueuedVoteCount, Is.EqualTo(published.Length), "each published attestation waits for fork choice on the worker");
@@ -287,6 +326,222 @@ public class BeaconNodeValidatorApiTests
             AttestationData produced = await node.Api.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
             return new SingleAttestation { CommitteeIndex = 0, AttesterIndex = (ulong)validatorIndex, Data = produced, Signature = Sign(state, validatorIndex, produced) };
         }
+    }
+
+    [Test]
+    public async Task Attestation_data_refuses_a_consensus_head_more_than_an_epoch_behind()
+    {
+        ulong headSlot = EpochStart - 4;
+        using ValidatorNode node = new(Presets.FarFutureEpoch, EpochStart + 30, AttestationTimeMs);
+        node.Heads.Current = Head(HeadState(headSlot), ParentRoot, executionInSync: true);
+
+        Assert.That(await Refusal(() => node.Api.ProduceAttestationData(EpochStart + 30, 0, CancellationToken.None).AsTask()), Is.EqualTo(BeaconNodeApiError.NotReady));
+    }
+
+    [Test]
+    public async Task A_full_vote_queue_refuses_the_item_without_publishing_it()
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        Attestation queued = new() { Data = new AttestationData { Slot = HeadSlot } };
+        for (int i = 0; i < BeaconSyncOrchestrator.VoteQueueCapacity; i++)
+            if (!node.Orchestrator.QueueGossipAttestation(queued)) break;
+        Assert.That(node.Orchestrator.QueueGossipAttestation(queued), Is.False);
+        SingleAttestation attestation = await SignedAttestation(node, state);
+
+        IReadOnlyList<SubmissionFailure> failures = await node.Api.SubmitAttestations([attestation], CancellationToken.None);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(failures.Select(static failure => failure.Index), Is.EqualTo(new[] { 0 }));
+        Assert.That(node.Published, Is.Empty);
+    }
+
+    [Test]
+    public async Task Accepted_attester_epoch_pairs_are_published_and_queued_only_once()
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        SingleAttestation attestation = await SignedAttestation(node, state);
+        SingleAttestation otherVote = await SignedAttestation(node, state);
+        otherVote.Data!.Source!.Root = Keccak.Compute("different source for the same attester and epoch");
+        otherVote.Signature = Sign(state, (int)otherVote.AttesterIndex, otherVote.Data);
+
+        IReadOnlyList<SubmissionFailure> first = await node.Api.SubmitAttestations([attestation, attestation, otherVote], CancellationToken.None);
+        IReadOnlyList<SubmissionFailure> retry = await node.Api.SubmitAttestations([attestation], CancellationToken.None);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(first, Is.Empty);
+        Assert.That(retry, Is.Empty);
+        Assert.That(node.Published, Has.Count.EqualTo(1));
+        Assert.That(node.Orchestrator.QueuedVoteCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task The_configured_signature_verifier_can_refuse_an_otherwise_valid_submission()
+    {
+        CountingVerifier verifier = new() { Accept = false };
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs, verifier);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        SingleAttestation attestation = await SignedAttestation(node, state);
+
+        IReadOnlyList<SubmissionFailure> failures = await node.Api.SubmitAttestations([attestation], CancellationToken.None);
+
+        Assert.That(failures.Select(static failure => failure.Index), Is.EqualTo(new[] { 0 }));
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(verifier.Calls, Is.EqualTo(1));
+        Assert.That(node.Published, Is.Empty);
+        Assert.That(node.Orchestrator.QueuedVoteCount, Is.Zero);
+    }
+
+    [Test]
+    public async Task Oversized_batches_are_refused_before_signature_checks()
+    {
+        CountingVerifier verifier = new();
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs, verifier);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        SingleAttestation attestation = await SignedAttestation(node, state);
+        SingleAttestation[] batch = Enumerable.Repeat(attestation, 129).ToArray();
+
+        Assert.That(await Refusal(() => node.Api.SubmitAttestations(batch, CancellationToken.None).AsTask()), Is.EqualTo(BeaconNodeApiError.InvalidRequest));
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(verifier.Calls, Is.Zero);
+        Assert.That(node.Published, Is.Empty);
+    }
+
+    [Test]
+    public async Task Submission_admission_refuses_concurrent_verification_without_duplicate_work()
+    {
+        using ManualResetEventSlim verifying = new();
+        using ManualResetEventSlim release = new();
+        CountingVerifier verifier = new()
+        {
+            OnVerify = () =>
+            {
+                verifying.Set();
+                Assert.That(release.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            },
+        };
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs, verifier);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        SingleAttestation attestation = await SignedAttestation(node, state);
+        Task<IReadOnlyList<SubmissionFailure>> first = Task.Run(async () => await node.Api.SubmitAttestations([attestation], CancellationToken.None));
+        BeaconNodeApiError? concurrent;
+        try
+        {
+            Assert.That(verifying.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            concurrent = await Refusal(() => node.Api.SubmitAttestations([attestation], CancellationToken.None).AsTask());
+        }
+        finally
+        {
+            release.Set();
+        }
+        IReadOnlyList<SubmissionFailure> accepted = await first;
+        IReadOnlyList<SubmissionFailure> retry = await node.Api.SubmitAttestations([attestation], CancellationToken.None);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(concurrent, Is.EqualTo(BeaconNodeApiError.NotReady));
+        Assert.That(accepted, Is.Empty);
+        Assert.That(retry, Is.Empty);
+        Assert.That(verifier.Calls, Is.EqualTo(1));
+        Assert.That(node.Published, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public async Task An_expired_accepted_pair_is_checked_again_and_refused_as_stale()
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        SingleAttestation attestation = await SignedAttestation(node, state);
+        Assert.That(await node.Api.SubmitAttestations([attestation], CancellationToken.None), Is.Empty);
+        node.Clock.Add(TimeSpan.FromSeconds(2 * Presets.SlotsPerEpoch * node.Spec.SecondsPerSlot));
+
+        IReadOnlyList<SubmissionFailure> stale = await node.Api.SubmitAttestations([attestation], CancellationToken.None);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(stale.Select(static failure => failure.Index), Is.EqualTo(new[] { 0 }));
+        Assert.That(node.Published, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Previous_epoch_votes_remain_eligible_after_sixty_slots_per_EIP_7045()
+    {
+        ulong wallSlot = EpochStart + 31;
+        ulong voteSlot = wallSlot - 60;
+        using ValidatorNode node = new(Presets.FarFutureEpoch, wallSlot, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(wallSlot);
+        Hash256 previousTarget = Keccak.Compute("previous epoch boundary");
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true) with
+        {
+            ForkChoice = new ForkChoiceSnapshot(Finalized, Finalized, Hash256.Zero,
+                [.. Nodes, Node(EpochStart - Presets.SlotsPerEpoch, previousTarget, Finalized.Root)]),
+        };
+        int validator = CommitteeCache.Build(state, HeadEpoch - 1).GetBeaconCommittee(voteSlot, 0)[0];
+        AttestationData data = new()
+        {
+            Slot = voteSlot,
+            BeaconBlockRoot = previousTarget,
+            Source = new Checkpoint { Epoch = Finalized.Epoch, Root = Finalized.Root },
+            Target = new Checkpoint { Epoch = HeadEpoch - 1, Root = previousTarget },
+        };
+        SingleAttestation attestation = new() { AttesterIndex = (ulong)validator, Data = data, Signature = Sign(state, validator, data) };
+
+        IReadOnlyList<SubmissionFailure> failures = await node.Api.SubmitAttestations([attestation], CancellationToken.None);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(failures, Is.Empty);
+        Assert.That(node.Published, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public async Task A_mid_epoch_parentless_finalized_block_is_trusted_only_as_the_bootstrap_checkpoint([Values] bool trusted)
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true) with
+        {
+            ForkChoice = new ForkChoiceSnapshot(Finalized, Finalized, Hash256.Zero,
+                [.. Nodes.Select(entry => entry.Root == Finalized.Root ? entry with { Slot = entry.Slot + 3 } : entry)])
+            {
+                BootstrapCheckpoint = trusted ? Finalized : null,
+            },
+        };
+        SingleAttestation attestation = await SignedAttestation(node, state);
+
+        IReadOnlyList<SubmissionFailure> failures = await node.Api.SubmitAttestations([attestation], CancellationToken.None);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(failures.Count, Is.EqualTo(trusted ? 0 : 1));
+        Assert.That(node.Published.Count, Is.EqualTo(trusted ? 1 : 0));
+    }
+
+    private static async Task<SingleAttestation> SignedAttestation(ValidatorNode node, BeaconStateFulu state)
+    {
+        int validator = CommitteeCache.Build(state, state.GetCurrentEpoch()).GetBeaconCommittee(state.Slot, 0)[0];
+        AttestationData data = await node.Api.ProduceAttestationData(state.Slot, 0, CancellationToken.None);
+        return new SingleAttestation { CommitteeIndex = 0, AttesterIndex = (ulong)validator, Data = data, Signature = Sign(state, validator, data) };
+    }
+
+    private sealed class CountingVerifier : ISignatureVerifier
+    {
+        public bool Accept { get; init; } = true;
+        public int Calls { get; private set; }
+        public Action? OnVerify { get; init; }
+
+        public bool Verify(Nethermind.Crypto.Bls.P1Affine publicKey, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> message)
+        {
+            Calls++;
+            OnVerify?.Invoke();
+            return Accept && BlsSignatureVerifier.Instance.Verify(publicKey, signature, message);
+        }
+
+        public bool VerifyBatch(IReadOnlyList<BlsSignatureSet> sets) => throw new NotSupportedException();
+        public int FindInvalid(IReadOnlyList<BlsSignatureSet> sets) => throw new NotSupportedException();
     }
 
     [Test]
@@ -372,19 +627,20 @@ public class BeaconNodeValidatorApiTests
     {
         private readonly IContainer _container;
 
-        public ValidatorNode(ulong gloasForkEpoch, ulong wallSlot, long millisecondsIntoSlot)
+        public ValidatorNode(ulong gloasForkEpoch, ulong wallSlot, long millisecondsIntoSlot, ISignatureVerifier? signatureVerifier = null)
         {
-            BeaconChainSpec spec = BeaconChainSpec.Mainnet with { GloasForkEpoch = gloasForkEpoch };
-            ManualTimestamper clock = new(DateTimeOffset.FromUnixTimeMilliseconds((long)(spec.GenesisTime + wallSlot * spec.SecondsPerSlot) * 1000 + millisecondsIntoSlot).UtcDateTime);
+            BeaconChainSpec spec = BeaconChainSpec.Mainnet with { GloasForkEpoch = gloasForkEpoch, SignatureVerifier = signatureVerifier ?? BlsSignatureVerifier.Instance };
+            Clock = new(DateTimeOffset.FromUnixTimeMilliseconds((long)(spec.GenesisTime + wallSlot * spec.SecondsPerSlot) * 1000 + millisecondsIntoSlot).UtcDateTime);
             _container = BeaconChainTestContainer.Builder()
                 .AddSingleton(spec)
-                .AddSingleton<ITimestamper>(clock)
+                .AddSingleton<ITimestamper>(Clock)
                 .Build();
             Api = (BeaconNodeValidatorApi)_container.Resolve<IBeaconNodeValidatorApi>();
             Api.PublishGossip = (topic, message) => Published.Add((topic, message));
         }
 
         public BeaconNodeValidatorApi Api { get; }
+        public ManualTimestamper Clock { get; }
         public List<(string Topic, byte[] Message)> Published { get; } = [];
         public BeaconChainSpec Spec => _container.Resolve<BeaconChainSpec>();
         public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
