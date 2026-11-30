@@ -59,13 +59,17 @@ public sealed class NewPayloadWithWitnessHandler(
                 payload.ParentBeaconBlockRoot,
                 payload.ExecutionRequests));
 
-    /// <remarks>Inclusion is not part of the witness contract, so the V5 response shape is kept.</remarks>
+    /// <remarks>Inclusion is not part of the witness contract, so the V5 response shape is kept and the inclusion
+    /// check, whose verdict it cannot carry, is not run.</remarks>
     public Task<ResultWrapper<NewPayloadWithWitnessV1Result>> HandleAsync(InclusionListExecutionPayloadParams request) =>
         HandleAsync(
             request,
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6),
             static async (module, payload) =>
             {
+                if (module is EngineRpcModule engine)
+                    return await engine.NewPayloadV6WithoutInclusionCheck(payload);
+
                 ResultWrapper<PayloadStatusV2> result = await module.engine_newPayloadV6(
                     payload.ExecutionPayload,
                     payload.BlobVersionedHashes!,

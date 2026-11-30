@@ -44,6 +44,10 @@ public partial class EngineRpcModule : IEngineRpcModule
         => _newPayloadWithWitnessHandlerV6.HandleAsync(
             new InclusionListExecutionPayloadParams(executionPayload, blobVersionedHashes, parentBeaconBlockRoot, executionRequests, inclusionLists, omissionClaims));
 
+    /// <summary>Validates and executes a payload as <c>engine_newPayloadV6</c> does, without the inclusion check.</summary>
+    public Task<ResultWrapper<PayloadStatusV1>> NewPayloadV6WithoutInclusionCheck(ExecutionPayloadParams<ExecutionPayloadV4> executionPayloadParams)
+        => NewPayload(executionPayloadParams, EngineApiVersions.NewPayload.V6);
+
     /// <summary>Runs <see cref="NewPayload"/> and, once execution is <c>VALID</c>, completes the inclusion check for
     /// this call's inputs before answering (bogota.md § Inclusion checking).</summary>
     /// <remarks>A check that cannot be decided, its state or execution gas counters being unavailable, answers

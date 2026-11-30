@@ -379,6 +379,25 @@ public partial class EngineModuleTests
         }
     }
 
+    [Test]
+    public async Task NewPayloadWithWitnessV6_does_not_run_the_inclusion_check_its_response_cannot_carry()
+    {
+        UndecidedOnceReplayer replayer = new();
+        using MergeTestBlockchain chain = await CreateProfile2Blockchain(
+            new MergeConfig { TerminalTotalDifficulty = "0", NewPayloadCacheSize = 0 },
+            builder => builder.AddSingleton<IProfile2EligibilityReplayer>(replayer));
+        (GetPayloadV7Result built, byte[] frameTx, byte[] enabler, _) = await BuildProfile2Payload(chain);
+
+        ResultWrapper<NewPayloadWithWitnessV1Result> newPayload = await chain.EngineRpcModule.engine_newPayloadWithWitnessV6(
+            built.ExecutionPayload, [], Keccak.Zero, built.ExecutionRequests, AtPositions([frameTx, enabler]), []);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(newPayload.Data.Status, Is.EqualTo(PayloadStatus.Valid), newPayload.Result.Error);
+            Assert.That(replayer.Batches, Is.Zero);
+        }
+    }
+
     private async Task<MergeTestBlockchain> CreateProfile2Blockchain(MergeConfig? config = null, Action<ContainerBuilder>? configure = null) =>
         await CreateBlockchain(
             Eip8369Prototype.Instance,
