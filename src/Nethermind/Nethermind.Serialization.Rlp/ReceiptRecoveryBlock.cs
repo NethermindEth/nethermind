@@ -85,7 +85,8 @@ public struct ReceiptRecoveryBlock
     /// <summary>Returns the hash of the next transaction without decoding its fields.</summary>
     /// <remarks>
     /// Legacy transactions hash their complete RLP list, while typed transactions hash the contents
-    /// of the enclosing RLP string. The database-backed path hashes those slices directly.
+    /// of the enclosing RLP string. The database-backed path hashes those slices directly, except that under
+    /// <see cref="FrameTxSszHash.IsEnabled"/> it decodes a frame transaction to hash its tree.
     /// </remarks>
     public Hash256 GetNextTransactionHash()
     {
@@ -112,8 +113,7 @@ public struct ReceiptRecoveryBlock
     }
 
     /// <summary>Returns the hash of the next transaction without decoding its fields or allocating a <see cref="Hash256"/>.</summary>
-    /// <remarks><inheritdoc cref="GetNextTransactionHash" path="/remarks"/>
-    /// Under <see cref="FrameTxSszHash.IsEnabled"/> a frame transaction is the exception: it is decoded to hash its tree.</remarks>
+    /// <remarks><inheritdoc cref="GetNextTransactionHash" path="/remarks"/></remarks>
     public ValueHash256 GetNextTransactionValueHash()
     {
         if (_transactions is not null)
