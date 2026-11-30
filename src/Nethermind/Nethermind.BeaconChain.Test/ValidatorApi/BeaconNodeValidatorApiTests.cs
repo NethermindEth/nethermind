@@ -190,6 +190,68 @@ public class BeaconNodeValidatorApiTests
     }
 
     [Test]
+    public async Task Sync_duties_preserve_requested_order_and_duplicates_after_a_head_change([Values] bool nextPeriod)
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        ulong member = nextPeriod ? 3UL : 0UL;
+        int distinctMembers = nextPeriod ? 2 : 3;
+        ulong[] requested = [ulong.MaxValue, 63, member + 1, member, member];
+        ulong epoch = (SyncPeriod + (nextPeriod ? 1UL : 0UL)) * Presets.EpochsPerSyncCommitteePeriod;
+        for (int head = 0; head < 2; head++)
+        {
+            BeaconStateFulu state = HeadState(HeadSlot + (ulong)head);
+            SyncCommittee committee = nextPeriod ? state.NextSyncCommittee! : state.CurrentSyncCommittee!;
+            if (head == 1) Array.Reverse(committee.Pubkeys!);
+            node.Heads.Current = Head(state, head == 0 ? HeadRoot : SiblingRoot, executionInSync: true);
+
+            DutiesResult<SyncDuty> result = await node.Api.GetSyncDuties(epoch, requested, CancellationToken.None);
+
+            Assert.That(result.Duties.Select(static duty => duty.ValidatorIndex), Is.EqualTo(new[] { member + 1, member, member }));
+            using IDisposable scope = Assert.EnterMultipleScope();
+            foreach (SyncDuty duty in result.Duties)
+            {
+                IEnumerable<ulong> positions = Enumerable.Range(0, Presets.SyncCommitteeSize)
+                    .Where(position => (ulong)((head == 0 ? position : Presets.SyncCommitteeSize - 1 - position) % distinctMembers) + member == duty.ValidatorIndex)
+                    .Select(static position => (ulong)position);
+                Assert.That(duty.PublicKey, Is.EqualTo(state.Validators![(int)duty.ValidatorIndex].Pubkey));
+                Assert.That(duty.ValidatorSyncCommitteeIndices, Is.EqualTo(positions));
+            }
+        }
+    }
+
+    [Test]
+    [Explicit("Reports production sync-duty allocations; run by method name with --output Detailed --show-stdout All")]
+    public void Measure_sync_duty_request_allocations([Values(1, 2, Presets.SyncCommitteeSize)] int requestedCount)
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        Validator[] validators = GloasTestFixtures.CreateFuluState(Presets.SyncCommitteeSize).Validators!;
+        GloasTestFixtures.InstallValidatorKeys(validators, validators.Length);
+        state.Validators = validators;
+        state.CurrentSyncCommittee = new SyncCommittee
+        {
+            Pubkeys = [.. validators.Select(static validator => validator.Pubkey)],
+            AggregatePubkey = GloasTestFixtures.Pubkey(0x60),
+        };
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        ulong[] requested = [.. Enumerable.Range(0, requestedCount).Select(static index => (ulong)index)];
+        ulong epoch = SyncPeriod * Presets.EpochsPerSyncCommitteePeriod;
+        for (int i = 0; i < 50; i++) node.Api.GetSyncDuties(epoch, requested, CancellationToken.None).GetAwaiter().GetResult();
+
+        const int iterations = 200;
+        for (int replicate = 0; replicate < 5; replicate++)
+        {
+            int dutyCount = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < iterations; i++)
+                dutyCount += node.Api.GetSyncDuties(epoch, requested, CancellationToken.None).GetAwaiter().GetResult().Duties.Count;
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.That(dutyCount, Is.EqualTo(iterations * requestedCount));
+            TestContext.Progress.WriteLine($"requested={requestedCount} replicate={replicate} bytes/request={allocated / iterations}");
+        }
+    }
+
+    [Test]
     public async Task Attestation_data_votes_for_the_head_with_the_source_of_its_state_processed_to_the_slot([Values] bool crossesEpoch, [Values(1UL, 2UL)] ulong headLag)
     {
         ulong headSlot = crossesEpoch ? EpochStart - 1 : HeadSlot;

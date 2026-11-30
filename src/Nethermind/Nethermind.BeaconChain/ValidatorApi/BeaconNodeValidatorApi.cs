@@ -148,20 +148,27 @@ public sealed class BeaconNodeValidatorApi(
             : period > headPeriod ? throw NotReady($"The head in sync-committee period {headPeriod} is too far behind to know period {period}.")
             : throw InvalidRequest($"Sync-committee period {period} is before the period {headPeriod} of the head.");
 
-        Dictionary<BlsPublicKey, List<ulong>> positions = [];
         BlsPublicKey[] members = committee.Pubkeys!;
+        ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
+        Dictionary<BlsPublicKey, List<ulong>?> positions = [with(Math.Min(validatorIndices.Count, members.Length))];
+        foreach (ulong validatorIndex in validatorIndices)
+        {
+            if (validatorIndex < (ulong)validators.Length)
+                positions.TryAdd(validators[(int)validatorIndex].Pubkey, null);
+        }
         for (int position = 0; position < members.Length; position++)
         {
-            if (!positions.TryGetValue(members[position], out List<ulong>? held))
-                positions[members[position]] = held = [];
-            held.Add((ulong)position);
+            if (positions.TryGetValue(members[position], out List<ulong>? held))
+            {
+                if (held is null) positions[members[position]] = held = [];
+                held.Add((ulong)position);
+            }
         }
 
-        ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
         List<SyncDuty> duties = [];
         foreach (ulong validatorIndex in validatorIndices)
         {
-            if (validatorIndex < (ulong)validators.Length && positions.TryGetValue(validators[(int)validatorIndex].Pubkey, out List<ulong>? held))
+            if (validatorIndex < (ulong)validators.Length && positions.TryGetValue(validators[(int)validatorIndex].Pubkey, out List<ulong>? held) && held is not null)
                 duties.Add(new SyncDuty(validators[(int)validatorIndex].Pubkey, validatorIndex, held));
         }
 
