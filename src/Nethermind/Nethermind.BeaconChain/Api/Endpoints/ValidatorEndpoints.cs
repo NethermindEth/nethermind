@@ -23,14 +23,14 @@ namespace Nethermind.BeaconChain.Api.Endpoints;
 /// and encodes the result. <see cref="BeaconApiEndpoints"/> turns a <see cref="BeaconNodeApiException"/> into its status, and every
 /// other <c>/eth/v1/validator/*</c> route answers through it as not supported.
 /// </summary>
-internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
+internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi, BeaconChainSpec spec)
 {
     [HttpPost("/eth/v1/validator/duties/attester/{epoch}"), Negotiated]
     public async Task<IResult> AttesterDuties(string epoch, [FromBody] string[] ids, CancellationToken cancellationToken)
     {
         if (!TryParseUInt(epoch, out ulong parsedEpoch)) return Invalid($"Invalid epoch '{epoch}'.");
         if (!TryParseValidatorIndices(ids, out ulong[]? indices, out string? invalidId)) return Invalid($"Invalid validator index '{invalidId}'.");
-        DutiesResult<AttesterDuty> duties = await ctx.ValidatorApi.GetAttesterDuties(parsedEpoch, indices, cancellationToken);
+        DutiesResult<AttesterDuty> duties = await validatorApi.GetAttesterDuties(parsedEpoch, indices, cancellationToken);
         return Duties(duties, static duty => new AttesterDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), duty.CommitteeIndex.ToString(),
             duty.CommitteeLength.ToString(), duty.CommitteesAtSlot.ToString(), duty.ValidatorCommitteeIndex.ToString(), duty.Slot.ToString()));
     }
@@ -39,7 +39,7 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
     public async Task<IResult> ProposerDuties(string epoch, CancellationToken cancellationToken)
     {
         if (!TryParseUInt(epoch, out ulong parsedEpoch)) return Invalid($"Invalid epoch '{epoch}'.");
-        DutiesResult<ProposerDuty> duties = await ctx.ValidatorApi.GetProposerDuties(parsedEpoch, cancellationToken);
+        DutiesResult<ProposerDuty> duties = await validatorApi.GetProposerDuties(parsedEpoch, cancellationToken);
         return Duties(duties, static duty => new ProposerDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), duty.Slot.ToString()));
     }
 
@@ -48,7 +48,7 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
     {
         if (!TryParseUInt(epoch, out ulong parsedEpoch)) return Invalid($"Invalid epoch '{epoch}'.");
         if (!TryParseValidatorIndices(ids, out ulong[]? indices, out string? invalidId)) return Invalid($"Invalid validator index '{invalidId}'.");
-        DutiesResult<SyncDuty> duties = await ctx.ValidatorApi.GetSyncDuties(parsedEpoch, indices, cancellationToken);
+        DutiesResult<SyncDuty> duties = await validatorApi.GetSyncDuties(parsedEpoch, indices, cancellationToken);
         return Duties(duties, static duty => new SyncDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), ToStrings(duty.ValidatorSyncCommitteeIndices)));
     }
 
@@ -61,7 +61,7 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
             return Invalid($"Invalid slot '{slot}' or committee index '{committeeIndex}'.");
         }
 
-        AttestationData data = await ctx.ValidatorApi.ProduceAttestationData(parsedSlot, parsedCommitteeIndex, cancellationToken);
+        AttestationData data = await validatorApi.ProduceAttestationData(parsedSlot, parsedCommitteeIndex, cancellationToken);
         return ApiResults.Data(ToDto(data));
     }
 
@@ -72,14 +72,14 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
     {
         if (RequireElectraBody(consensusVersion) is { } wrongFork) return wrongFork;
         if (ConvertItems<SingleAttestationDto, SingleAttestation>(items, "Attestation", FromDto, out SingleAttestation[] attestations) is { } malformed) return malformed;
-        return Failures(await ctx.ValidatorApi.SubmitAttestations(attestations, cancellationToken), "Some attestations were not published.");
+        return Failures(await validatorApi.SubmitAttestations(attestations, cancellationToken), "Some attestations were not published.");
     }
 
     [HttpPost("/eth/v1/validator/beacon_committee_subscriptions"), Negotiated]
     public async Task<IResult> SubscribeToBeaconCommittees([FromBody] BeaconCommitteeSubscriptionDto[] items, CancellationToken cancellationToken)
     {
         if (ConvertItems<BeaconCommitteeSubscriptionDto, BeaconCommitteeSubscription>(items, "Subscription", FromDto, out BeaconCommitteeSubscription[] subscriptions) is { } malformed) return malformed;
-        await ctx.ValidatorApi.SubscribeToBeaconCommittees(subscriptions, cancellationToken);
+        await validatorApi.SubscribeToBeaconCommittees(subscriptions, cancellationToken);
         return Results.Ok();
     }
 
@@ -93,8 +93,8 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
             return Invalid($"Invalid attestation data root '{root}', slot '{slot}' or committee index '{committeeIndex}'.");
         }
 
-        Attestation aggregate = await ctx.ValidatorApi.GetAggregateAttestation(parsedSlot, parsedRoot!, parsedCommitteeIndex, cancellationToken);
-        BeaconFork fork = ctx.Spec.ForkAtEpoch(ctx.Spec.GetEpoch(parsedSlot));
+        Attestation aggregate = await validatorApi.GetAggregateAttestation(parsedSlot, parsedRoot!, parsedCommitteeIndex, cancellationToken);
+        BeaconFork fork = spec.ForkAtEpoch(spec.GetEpoch(parsedSlot));
         return ApiResults.Json(new VersionedDto<AttestationDto>(ResponseEnvelope.ForkName(fork), ToDto(aggregate))).WithConsensusVersion(fork);
     }
 
@@ -105,14 +105,14 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
     {
         if (RequireElectraBody(consensusVersion) is { } wrongFork) return wrongFork;
         if (ConvertItems<SignedAggregateAndProofDto, SignedAggregateAndProof>(items, "Aggregate", FromDto, out SignedAggregateAndProof[] aggregates) is { } malformed) return malformed;
-        return Failures(await ctx.ValidatorApi.SubmitAggregateAndProofs(aggregates, cancellationToken), "Some aggregates were not published.");
+        return Failures(await validatorApi.SubmitAggregateAndProofs(aggregates, cancellationToken), "Some aggregates were not published.");
     }
 
     [HttpPost("/eth/v1/validator/sync_committee_subscriptions"), Negotiated]
     public async Task<IResult> SubscribeToSyncCommittees([FromBody] SyncCommitteeSubscriptionDto[] items, CancellationToken cancellationToken)
     {
         if (ConvertItems<SyncCommitteeSubscriptionDto, SyncCommitteeSubscription>(items, "Subscription", FromDto, out SyncCommitteeSubscription[] subscriptions) is { } malformed) return malformed;
-        await ctx.ValidatorApi.SubscribeToSyncCommittees(subscriptions, cancellationToken);
+        await validatorApi.SubscribeToSyncCommittees(subscriptions, cancellationToken);
         return Results.Ok();
     }
 
@@ -120,7 +120,7 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
     public async Task<IResult> SubmitSyncCommitteeMessages([FromBody] SyncCommitteeMessageDto[] items, CancellationToken cancellationToken)
     {
         if (ConvertItems<SyncCommitteeMessageDto, SyncCommitteeMessage>(items, "Sync committee message", FromDto, out SyncCommitteeMessage[] messages) is { } malformed) return malformed;
-        return Failures(await ctx.ValidatorApi.SubmitSyncCommitteeMessages(messages, cancellationToken), "Some sync committee messages were not published.");
+        return Failures(await validatorApi.SubmitSyncCommitteeMessages(messages, cancellationToken), "Some sync committee messages were not published.");
     }
 
     [HttpGet("/eth/v1/validator/sync_committee_contribution"), Negotiated]
@@ -132,7 +132,7 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
             return Invalid($"Invalid slot '{slot}', subcommittee index '{subcommitteeIndex}' or beacon block root '{root}'.");
         }
 
-        SyncCommitteeContribution contribution = await ctx.ValidatorApi.ProduceSyncCommitteeContribution(parsedSlot, parsedSubcommitteeIndex, parsedRoot!, cancellationToken);
+        SyncCommitteeContribution contribution = await validatorApi.ProduceSyncCommitteeContribution(parsedSlot, parsedSubcommitteeIndex, parsedRoot!, cancellationToken);
         return ApiResults.Data(ToDto(contribution));
     }
 
@@ -140,14 +140,14 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
     public async Task<IResult> SubmitContributionAndProofs([FromBody] SignedContributionAndProofDto[] items, CancellationToken cancellationToken)
     {
         if (ConvertItems<SignedContributionAndProofDto, SignedContributionAndProof>(items, "Contribution", FromDto, out SignedContributionAndProof[] contributions) is { } malformed) return malformed;
-        return Failures(await ctx.ValidatorApi.SubmitContributionAndProofs(contributions, cancellationToken), "Some contributions were not published.");
+        return Failures(await validatorApi.SubmitContributionAndProofs(contributions, cancellationToken), "Some contributions were not published.");
     }
 
     [HttpPost("/eth/v1/validator/prepare_beacon_proposer"), Negotiated]
     public async Task<IResult> PrepareBeaconProposers([FromBody] ProposerPreparationDto[] items, CancellationToken cancellationToken)
     {
         if (ConvertItems<ProposerPreparationDto, ProposerPreparation>(items, "Preparation", FromDto, out ProposerPreparation[] preparations) is { } malformed) return malformed;
-        await ctx.ValidatorApi.PrepareBeaconProposers(preparations, cancellationToken);
+        await validatorApi.PrepareBeaconProposers(preparations, cancellationToken);
         return Results.Ok();
     }
 
@@ -167,8 +167,8 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
             return Invalid($"Invalid slot '{slot}', randao reveal '{randaoReveal}', graffiti '{graffiti}' or builder boost factor '{builderBoostFactor}'.");
         }
 
-        ProducedBlock produced = await ctx.ValidatorApi.ProduceBlock(parsedSlot, parsedReveal, parsedGraffiti!, cancellationToken);
-        BeaconFork fork = ctx.Spec.ForkAtEpoch(ctx.Spec.GetEpoch(parsedSlot));
+        ProducedBlock produced = await validatorApi.ProduceBlock(parsedSlot, parsedReveal, parsedGraffiti!, cancellationToken);
+        BeaconFork fork = spec.ForkAtEpoch(spec.GetEpoch(parsedSlot));
         return WithBlockValues(ApiResults.SszOrJson(
             ssz: () => ApiResults.Ssz(EncodeBlockContents(produced)),
             json: () => ApiResults.Write(c => WriteProducedBlock(c, ResponseEnvelope.ForkName(fork), produced))), produced).WithConsensusVersion(fork);
@@ -185,7 +185,7 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
         if (broadcastValidation is not null && broadcastValidation != "gossip") return Invalid($"Broadcast validation '{broadcastValidation}' is not served; only gossip is.");
         (SignedBlockContents? contents, IResult? unreadable) = await ReadSignedBlockContents(c);
         if (unreadable is not null) return unreadable;
-        await ctx.ValidatorApi.PublishBlock(contents!, c.RequestAborted);
+        await validatorApi.PublishBlock(contents!, c.RequestAborted);
         return Results.Ok();
     }
 
