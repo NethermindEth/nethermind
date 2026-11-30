@@ -72,6 +72,15 @@ foreach (var scenario in new[] { "quota", "capacity", "not-offered", "nowhere", 
         }
         else Cases.True(fixture.Commands.Any(command => command[0] == "gh" && command.Contains("DELETE")), "runner cleanup");
     });
+foreach (var external in new[] { "true", "false" })
+    await Cases.Test($"create with external_ip {external}", async () =>
+    {
+        using var fixture = new LifecycleFixture();
+        fixture.Environment["EXTERNAL_IP"] = external;
+        fixture.SucceedZone = "europe-west1-b";
+        Cases.Equal(0, await fixture.Execute());
+        Cases.Equal(external == "false", fixture.Commands.Single(command => command.Contains("create")).Contains("--no-address"));
+    });
 Cases.Test("no implicit standard fallback", () =>
 {
     var text = File.ReadAllText(Path.Combine(Cases.Root(), ".github/actions/gcp-runner/action.yaml"));
