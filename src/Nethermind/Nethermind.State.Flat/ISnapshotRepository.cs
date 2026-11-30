@@ -133,14 +133,19 @@ public interface ISnapshotRepository
     /// </summary>
     /// <remarks>
     /// Always overwrites the previous value with no monotonic guard: a reorg legitimately moves the head
-    /// to a same- or lower-numbered state with a different root. Unlike <see cref="GetLastSnapshotId"/>
-    /// (the longest in-memory chain) this follows the canonical head, so a forced persist does not start
-    /// its ancestor walk from a longer non-canonical fork.
+    /// to a same- or lower-numbered state with a different root. This is the last payload the main scope
+    /// committed, which a competing branch's newPayload can advance ahead of the forkchoice-selected head;
+    /// the forced persist therefore prefers the forkchoice head and uses this only as a fallback.
     /// </remarks>
     void SetLastCommittedStateId(in StateId stateId);
 
     /// <summary>Returns the most recently committed state, or <c>null</c> if nothing was committed this session.</summary>
     StateId? GetLastCommittedStateId();
+
+    /// <summary>Whether <paramref name="target"/> lies on <paramref name="head"/>'s ancestry — head's snapshot
+    /// chain descends through it (true when equal). Lets a forced persist confirm its fold endpoint is on the
+    /// forkchoice-selected head before pruning, so it never orphans that head's branch.</summary>
+    bool IsOnAncestry(in StateId head, in StateId target);
 
     /// <summary>All registered in-memory state ids at <paramref name="blockNumber"/> (a fork can have
     /// several). Caller disposes the list.</summary>

@@ -921,6 +921,68 @@ public class PersistenceManagerTests
         foreach (Snapshot s in leases) s.Dispose();
     }
 
+    // A competing branch's newPayload advances the committed state ahead of the forkchoice-selected head.
+    // The forced persist must fold along the forkchoice head's branch, not the committed one — else
+    // RemoveSiblingAndDescendents prunes the selected head's branch. Assert the fold endpoint lands on the
+    // forkchoice branch; seeding from the committed tip instead (the prior behaviour) lands it on the competing one.
+    [Test]
+    public void DetermineSnapshotAction_ForcedPersist_FollowsForkchoiceHead_NotCommittedBranch()
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 2,
+            MinReorgDepth = 1,
+            MaxReorgDepth = 3,
+            LongFinalityMaxReorgDepth = 3,
+            EnableLongFinality = false,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        // Two branches from the persisted base (Block0): the forkchoice-selected one (root 1) and a competing
+        // one (root 2) that newPayload extended one block further and committed. Both pass the backstop depth.
+        List<Snapshot> leases = [];
+        StateId prevC = Block0, prevO = Block0, forkchoiceHead = Block0, committedTip = Block0;
+        for (ulong b = 1; b <= 6; b++)
+        {
+            StateId c = CreateStateId(b, 1);
+            leases.Add(CreateSnapshot(prevC, c));
+            prevC = forkchoiceHead = c;
+        }
+        for (ulong b = 1; b <= 7; b++)
+        {
+            StateId o = CreateStateId(b, 2);
+            leases.Add(CreateSnapshot(prevO, o));
+            prevO = committedTip = o;
+        }
+        _snapshotRepository.SetLastCommittedStateId(committedTip);
+        _finalizedStateProvider.SetForkchoiceHead(forkchoiceHead);
+        _finalizedStateProvider.SetFinalizedBlockNumber(0);
+
+        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(committedTip);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(toPersist, Is.Not.Null, "the backstop must force-persist");
+            Assert.That(_snapshotRepository.IsOnAncestry(forkchoiceHead, toPersist!.To), Is.True,
+                "forced fold followed the forkchoice-selected head, not the committed competing branch");
+            Assert.That(_snapshotRepository.IsOnAncestry(committedTip, toPersist.To), Is.False,
+                "fold endpoint is not on the competing (committed) branch");
+        }
+        toPersist?.Dispose();
+        foreach (Snapshot s in leases) s.Dispose();
+    }
+
     [TestCase(0UL, 40UL, false, TestName = "DetermineSnapshotAction_ByteBudgetDisabled_FinalizedBelowFloor_ReturnsNull")]
     [TestCase(1UL, 40UL, false, TestName = "DetermineSnapshotAction_OverByteBudget_FinalizedBelowFloor_ReturnsNull")]
     [TestCase(1UL, 79UL, false, TestName = "DetermineSnapshotAction_OverByteBudget_FinalizedOneBelowFloor_ReturnsNull")]
@@ -2787,9 +2849,16 @@ public class PersistenceManagerTests
         private readonly Dictionary<ulong, Hash256> _finalizedStateRoots = [];
         private readonly Dictionary<ulong, int> _lookupCounts = [];
 
+        private BlockHeader? _forkchoiceHead;
+
         public ulong FinalizedBlockNumber => _finalizedBlockNumber;
 
         public ulong RootLookupCeiling { get; set; } = ulong.MaxValue;
+
+        public BlockHeader? ForkchoiceHead => _forkchoiceHead;
+
+        public void SetForkchoiceHead(in StateId head) =>
+            _forkchoiceHead = new BlockHeader(Keccak.EmptyTreeHash, Keccak.EmptyTreeHash, Address.Zero, UInt256.Zero, head.BlockNumber, 30_000_000, 0, []) { StateRoot = new Hash256(head.StateRoot) };
 
         public void SetFinalizedBlockNumber(ulong blockNumber) => _finalizedBlockNumber = blockNumber;
 

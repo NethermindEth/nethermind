@@ -582,6 +582,8 @@ public class SnapshotRepository : ISnapshotRepository, IDisposable
     /// across both tiers. Crossing into the persisted tier is required so a canonical in-memory state
     /// whose ancestry descends through a converted snapshot is not mistaken for an orphan.
     /// </remarks>
+    public bool IsOnAncestry(in StateId head, in StateId target) => CanReachState(head, target);
+
     private bool CanReachState(in StateId from, in StateId target)
     {
         if (from == target) return true;
