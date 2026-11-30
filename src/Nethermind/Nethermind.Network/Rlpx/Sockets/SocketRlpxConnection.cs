@@ -1092,7 +1092,6 @@ internal sealed class SocketRlpxConnection(
 
                 try
                 {
-                    batch ??= _pool.Rent(SendBatchSize);
                     if (item.SendAfter != 0)
                     {
                         long delay = item.SendAfter - Environment.TickCount64;
@@ -1100,7 +1099,7 @@ internal sealed class SocketRlpxConnection(
                         {
                             if (used > 0)
                             {
-                                await SendAsync(batch, used, batchPackets, cancellation);
+                                await SendAsync(batch!, used, batchPackets, cancellation);
                                 used = 0;
                             }
 
@@ -1109,13 +1108,13 @@ internal sealed class SocketRlpxConnection(
                     }
 
                     int bound = item.Raw ? item.Length : encoder!.GetMaxEncodedLength(item.Length, item.Mode);
-                    if (used + bound > batch.Length && used > 0)
+                    if (used + bound > SendBatchSize && used > 0)
                     {
-                        await SendAsync(batch, used, batchPackets, cancellation);
+                        await SendAsync(batch!, used, batchPackets, cancellation);
                         used = 0;
                     }
 
-                    if (bound > batch.Length)
+                    if (bound > SendBatchSize)
                     {
                         // A packet larger than the batch gets its own buffer, since the encoder needs it contiguous.
                         byte[] own = _pool.Rent(bound);
@@ -1132,10 +1131,14 @@ internal sealed class SocketRlpxConnection(
                             _pool.Return(own);
                         }
                     }
-                    else if (TryEncode(item, encoder, batch.AsSpan(used), out int written))
+                    else
                     {
-                        used += written;
-                        batchPackets.Add((used, written));
+                        batch ??= _pool.Rent(SendBatchSize);
+                        if (TryEncode(item, encoder, batch.AsSpan(used), out int written))
+                        {
+                            used += written;
+                            batchPackets.Add((used, written));
+                        }
                     }
                 }
                 finally

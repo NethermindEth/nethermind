@@ -526,6 +526,25 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    public async Task Sends_a_lone_packet_larger_than_the_batch_without_renting_the_batch()
+    {
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        byte[] large = Content(SocketRlpxConnection.SendBatchSize + 1000, 1);
+        int rentals = test.Pool.Rented.Length;
+
+        test.Enqueue(large);
+        byte[] received = (await test.Peer.ReceivePacketAsync(test.Cancellation)).Content;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(received, Is.EqualTo(large));
+            Assert.That(test.Pool.Rented[rentals..], Has.No.Member(SocketRlpxConnection.SendBatchSize), "the packet goes out from its own buffer");
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
     public async Task Releases_the_send_batch_once_the_queue_drains([Values] HandshakeRole role)
     {
         await using ConnectionUnderTest test = ConnectionUnderTest.Create(role);

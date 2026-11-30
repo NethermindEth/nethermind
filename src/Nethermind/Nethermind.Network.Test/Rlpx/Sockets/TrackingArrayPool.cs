@@ -15,6 +15,7 @@ internal sealed class TrackingArrayPool : ArrayPool<byte>
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<byte[], int> _outstanding = [with(ReferenceEqualityComparer.Instance)];
+    private readonly List<int> _rented = [];
     private int _doubleReturns;
 
     /// <summary>Gets the lengths requested for the buffers not yet returned.</summary>
@@ -29,6 +30,18 @@ internal sealed class TrackingArrayPool : ArrayPool<byte>
         }
     }
 
+    /// <summary>Gets the lengths requested for every buffer rented so far, in order.</summary>
+    public int[] Rented
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _rented];
+            }
+        }
+    }
+
     public int DoubleReturns => Volatile.Read(ref _doubleReturns);
 
     public override byte[] Rent(int minimumLength)
@@ -37,6 +50,7 @@ internal sealed class TrackingArrayPool : ArrayPool<byte>
         lock (_lock)
         {
             _outstanding.Add(buffer, minimumLength);
+            _rented.Add(minimumLength);
         }
 
         return buffer;
