@@ -394,7 +394,7 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(v6.ErrorCode, Is.EqualTo(MergeErrorCodes.UnsupportedFork));
-            Assert.That(executionPayload.DependencyProof, Is.Empty);
+            Assert.That(executionPayload.DependencyProof, Is.EqualTo(Eip8141Constants.EmptyDependencyProof.ToArray()));
             Assert.That(newPayload.Data.Status, Is.EqualTo(PayloadStatus.Valid), newPayload.Data.ValidationError);
         }
     }

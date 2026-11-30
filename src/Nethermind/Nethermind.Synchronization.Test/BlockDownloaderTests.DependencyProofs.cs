@@ -137,7 +137,7 @@ public partial class BlockDownloaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(next?.DependencyProofsRequests.Count ?? 0, Is.Zero, "the empty proof is not requested");
-            foreach (BlockHeader header in headers) Assert.That(proofStore.Get(header.Number, header.Hash!), Is.Empty);
+            foreach (BlockHeader header in headers) Assert.That(proofStore.Get(header.Number, header.Hash!), Is.EqualTo(Eip8141Constants.EmptyDependencyProof.ToArray()));
         }
     }
 

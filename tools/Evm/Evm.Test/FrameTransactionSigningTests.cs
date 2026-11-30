@@ -154,11 +154,12 @@ public class FrameTransactionSigningTests
     private static Transaction EncodeDecode(Transaction transaction)
     {
         TxDecoder decoder = TxDecoder.Instance;
-        byte[] bytes = new byte[decoder.GetLength(transaction, RlpBehaviors.None)];
+        // The pooled form, which carries the segregated proofs the block form elides.
+        byte[] bytes = new byte[decoder.GetLength(transaction, RlpBehaviors.InMempoolForm)];
         RlpWriter writer = RlpWriter.ContentWriter(bytes);
-        decoder.Encode(ref writer, transaction, RlpBehaviors.None);
+        decoder.Encode(ref writer, transaction, RlpBehaviors.InMempoolForm);
         RlpReader reader = new(bytes);
-        return decoder.Decode(ref reader, RlpBehaviors.None)!;
+        return decoder.Decode(ref reader, RlpBehaviors.InMempoolForm)!;
     }
 
     /// <summary>A proof frame claiming <paramref name="key"/> over <paramref name="msg"/> (zero for the canonical

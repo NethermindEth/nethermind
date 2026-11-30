@@ -92,7 +92,7 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
         {
             Name = TestContext.CurrentContext.Test.Name,
             Fork = Fork,
-            TxBytes = Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping).ToHexString(true),
+            TxBytes = Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm).ToHexString(true),
             ExpectedException = expectedException,
         };
 }
