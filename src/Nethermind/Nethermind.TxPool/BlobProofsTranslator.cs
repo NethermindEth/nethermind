@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
 using CkzgLib;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 
 namespace Nethermind.TxPool;
@@ -39,19 +41,38 @@ internal static class BlobProofsTranslator
 
     private static bool TryConvertBlobProofsToCellProofs(Transaction tx, ShardBlobNetworkWrapper wrapper)
     {
+        int blobCount = wrapper.Blobs.Length;
         const int proofsPerBlobLength = Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof;
-        byte[] cellProofs = new byte[proofsPerBlobLength * wrapper.Blobs.Length];
+        byte[] cellProofs = new byte[proofsPerBlobLength * blobCount];
 
-        try
+        if (blobCount <= 1)
         {
-            for (int blobIndex = 0; blobIndex < wrapper.Blobs.Length; blobIndex++)
+            if (blobCount == 1 && !TryComputeCellProofsForBlob(wrapper.Blobs[0], cellProofs, 0, proofsPerBlobLength))
             {
-                KzgPolynomialCommitments.ComputeCellProofs(wrapper.Blobs[blobIndex], cellProofs.AsSpan(blobIndex * proofsPerBlobLength, proofsPerBlobLength));
+                return false;
             }
         }
-        catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
+        else
         {
-            return false;
+            _ = KzgPolynomialCommitments.CkzgSetup;
+            int failed = 0;
+            ParallelUnbalancedWork.For(0, blobCount, blobIndex =>
+            {
+                if (Volatile.Read(ref failed) != 0)
+                {
+                    return;
+                }
+
+                if (!TryComputeCellProofsForBlob(wrapper.Blobs[blobIndex], cellProofs, blobIndex * proofsPerBlobLength, proofsPerBlobLength))
+                {
+                    Volatile.Write(ref failed, 1);
+                }
+            });
+
+            if (Volatile.Read(ref failed) != 0)
+            {
+                return false;
+            }
         }
 
         tx.NetworkWrapper = wrapper with { Proofs = cellProofs, Version = ProofVersion.V1 };
@@ -59,25 +80,70 @@ internal static class BlobProofsTranslator
         return true;
     }
 
-    private static bool TryConvertCellProofsToBlobProofs(Transaction tx, ShardBlobNetworkWrapper wrapper)
+    private static bool TryComputeCellProofsForBlob(byte[] blob, byte[] cellProofs, int offset, int length)
     {
-        byte[] proofs = new byte[wrapper.Blobs.Length * Ckzg.BytesPerProof];
-
         try
         {
-            for (int i = 0; i < wrapper.Blobs.Length; i++)
-            {
-                KzgPolynomialCommitments.ComputeBlobProof(wrapper.Blobs[i], wrapper.Commitments[i], proofs.AsSpan(i * Ckzg.BytesPerProof, Ckzg.BytesPerProof));
-            }
+            KzgPolynomialCommitments.ComputeCellProofs(blob, cellProofs.AsSpan(offset, length));
+            return true;
         }
         catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
         {
             return false;
         }
+    }
+
+    private static bool TryConvertCellProofsToBlobProofs(Transaction tx, ShardBlobNetworkWrapper wrapper)
+    {
+        int blobCount = wrapper.Blobs.Length;
+        byte[] proofs = new byte[blobCount * Ckzg.BytesPerProof];
+
+        if (blobCount <= 1)
+        {
+            if (blobCount == 1 && !TryComputeBlobProofForBlob(wrapper.Blobs[0], wrapper.Commitments[0], proofs, 0))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            _ = KzgPolynomialCommitments.CkzgSetup;
+            int failed = 0;
+            ParallelUnbalancedWork.For(0, blobCount, i =>
+            {
+                if (Volatile.Read(ref failed) != 0)
+                {
+                    return;
+                }
+
+                if (!TryComputeBlobProofForBlob(wrapper.Blobs[i], wrapper.Commitments[i], proofs, i * Ckzg.BytesPerProof))
+                {
+                    Volatile.Write(ref failed, 1);
+                }
+            });
+
+            if (Volatile.Read(ref failed) != 0)
+            {
+                return false;
+            }
+        }
 
         tx.NetworkWrapper = wrapper with { Proofs = proofs, Version = ProofVersion.V0 };
         tx.ClearLengthCache();
         return true;
+    }
+
+    private static bool TryComputeBlobProofForBlob(byte[] blob, byte[] commitment, byte[] proofs, int offset)
+    {
+        try
+        {
+            KzgPolynomialCommitments.ComputeBlobProof(blob, commitment, proofs.AsSpan(offset, Ckzg.BytesPerProof));
+            return true;
+        }
+        catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
+        {
+            return false;
+        }
     }
 
     private static bool ValidateSourceBlobWrapper(Transaction tx, ShardBlobNetworkWrapper wrapper)

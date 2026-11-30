@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CkzgLib;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Threading;
 using Nethermind.Int256;
 using Nethermind.Logging;
 
@@ -18,6 +19,16 @@ public static partial class KzgPolynomialCommitments
     /// <see href="https://eips.ethereum.org/EIPS/eip-4844#parameters"/>
     /// </summary>
     public static readonly UInt256 BlsModulus = new(18446744069414584321ul, 6034159408538082302ul, 3691218898639771653ul, 8353516859464449352ul);
+
+    /// <summary><see cref="BlsModulus"/> as big-endian bytes, which unlike the field need no static initializer.</summary>
+    internal static ReadOnlySpan<byte> BlsModulusBigEndian =>
+    [
+        0x73, 0xed, 0xa7, 0x53, 0x29, 0x9d, 0x7d, 0x48, 0x33, 0x39, 0xd8, 0x08, 0x09, 0xa1, 0xd8, 0x05,
+        0x53, 0xbd, 0xa4, 0x02, 0xff, 0xfe, 0x5b, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01
+    ];
+
+    /// <summary>Minimum number of cells verified per native batch call when splitting across cores.</summary>
+    internal const int MinCellsPerVerificationChunk = Ckzg.CellsPerExtBlob;
 
     public const byte KzgBlobHashVersionV1 = 1;
 
@@ -156,4 +167,91 @@ public static partial class KzgPolynomialCommitments
     /// <param name="count">The number of held cells.</param>
     public static void RecoverCellsAndProofs(Span<byte> recoveredCells, Span<byte> recoveredProofs, ReadOnlySpan<ulong> cellIndices, ReadOnlySpan<byte> cells, int count) =>
         Ckzg.RecoverCellsAndKzgProofs(recoveredCells, recoveredProofs, cellIndices, cells, count, CkzgSetup);
+
+    /// <summary>
+    /// Returns whether <paramref name="blob"/> has length <c>BYTES_PER_BLOB</c> and every 32-byte field element
+    /// is canonical (strictly less than <see cref="BlsModulus"/>).
+    /// </summary>
+    internal static bool IsCanonicalBlob(ReadOnlySpan<byte> blob)
+    {
+        if (blob.Length != Ckzg.BytesPerBlob)
+        {
+            return false;
+        }
+
+        const byte modulusFirstByte = 0x73;
+        for (int offset = 0; offset < Ckzg.BytesPerBlob; offset += Ckzg.BytesPerFieldElement)
+        {
+            byte firstByte = blob[offset];
+            if (firstByte < modulusFirstByte)
+            {
+                continue;
+            }
+
+            if (firstByte > modulusFirstByte
+                || blob.Slice(offset, Ckzg.BytesPerFieldElement).SequenceCompareTo(BlsModulusBigEndian) >= 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal delegate bool ChunkVerifier(int start, int length, ref int failed);
+
+    /// <summary>
+    /// Splits <paramref name="itemCount"/> items into balanced chunks bounded by
+    /// [<paramref name="minItemsPerChunk"/>, <paramref name="maxItemsPerChunk"/>] and runs
+    /// <paramref name="verifyChunk"/> across cores with early exit on the first failure.
+    /// </summary>
+    internal static bool VerifyInChunks(
+        int itemCount,
+        int minItemsPerChunk,
+        int maxItemsPerChunk,
+        ChunkVerifier verifyChunk)
+    {
+        if (itemCount <= 0)
+        {
+            return true;
+        }
+
+        int failed = 0;
+        int maxChunks = itemCount / minItemsPerChunk;
+        if (maxChunks <= 1)
+        {
+            return verifyChunk(0, itemCount, ref failed);
+        }
+
+        int maxWorkers = ParallelUnbalancedWork.DefaultOptions.MaxDegreeOfParallelism;
+        int minChunksForMemoryCap = (itemCount + maxItemsPerChunk - 1) / maxItemsPerChunk;
+        int targetChunks = maxWorkers > 1
+            ? Math.Max(minChunksForMemoryCap, maxWorkers * 2)
+            : minChunksForMemoryCap;
+        int chunkCount = Math.Min(maxChunks, targetChunks);
+        if (chunkCount <= 1)
+        {
+            return verifyChunk(0, itemCount, ref failed);
+        }
+
+        int baseItems = itemCount / chunkCount;
+        int remainder = itemCount % chunkCount;
+
+        ParallelUnbalancedWork.For(0, chunkCount, chunkIndex =>
+        {
+            if (Volatile.Read(ref failed) != 0)
+            {
+                return;
+            }
+
+            int start = chunkIndex * baseItems + Math.Min(chunkIndex, remainder);
+            int length = baseItems + (chunkIndex < remainder ? 1 : 0);
+            if (!verifyChunk(start, length, ref failed))
+            {
+                Volatile.Write(ref failed, 1);
+            }
+        });
+
+        return Volatile.Read(ref failed) == 0;
+    }
 }

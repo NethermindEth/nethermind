@@ -7380,6 +7380,106 @@ namespace Nethermind.TxPool.Test
             return tx;
         }
 
+        [Test]
+        public void blob_pool_serves_systematic_cells_without_caching_extended_and_caches_extended_cells_lazily(
+            [Values] bool persistent)
+        {
+            IComparer<Transaction> comparer = new TransactionComparerProvider(GetOsakaSpecProvider(), _blockTree).GetDefaultComparer();
+            BlobTxDistinctSortedPool blobPool = persistent
+                ? new PersistentBlobTxDistinctSortedPool(
+                    new BlobTxStorage(),
+                    new TxPoolConfig { BlobsSupport = BlobsSupportMode.Storage, BlobCacheSize = 8, PersistentBlobStorageSize = 8, Size = 8 },
+                    comparer,
+                    LimboLogs.Instance)
+                : new BlobTxDistinctSortedPool(8, comparer, LimboLogs.Instance);
+
+            try
+            {
+                Transaction tx = Build.A.Transaction
+                    .WithShardBlobTxTypeAndFields(blobCount: 3, spec: Osaka.Instance)
+                    .WithMaxFeePerGas(1.GWei)
+                    .WithMaxPriorityFeePerGas(1.GWei)
+                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+                ShardBlobNetworkWrapper wrapper = (ShardBlobNetworkWrapper)tx.NetworkWrapper!;
+                byte[][] hashes = tx.BlobVersionedHashes!;
+
+                Assert.That(blobPool.TryInsert(tx.Hash, tx, out _), Is.True);
+
+                BlobCellMask systematicMask = BlobCellMask.FromIndices([0, 15, 63]);
+                BlobCellMask[] masks = new BlobCellMask[hashes.Length];
+                byte[][][] batchCells = new byte[hashes.Length][][];
+                byte[][][] batchProofs = new byte[hashes.Length][][];
+
+                int systematicFound = blobPool.TryGetBlobCellsAndProofsV1(hashes, systematicMask, masks, batchCells, batchProofs);
+                bool systematicGetCells = blobPool.TryGetCells(tx.Hash!.ValueHash256, systematicMask, out BlobCellMask systematicAvail, out byte[][] flattenedSystematic);
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(systematicFound, Is.EqualTo(hashes.Length));
+                    Assert.That(systematicGetCells, Is.True);
+                    Assert.That(systematicAvail, Is.EqualTo(systematicMask));
+                    Assert.That(blobPool.ExtendedCellsCache.Count, Is.Zero, "systematic-only requests must not run or cache extended FFTs");
+                    Assert.That(BlobCellsHelper.TryGetFlattenedCells(wrapper, systematicMask, out byte[][] expectedSystematic), Is.True);
+                    Assert.That(flattenedSystematic, Is.EqualTo(expectedSystematic));
+                }
+
+                BlobCellMask mixedMask = BlobCellMask.FromIndices([0, 63, 64, 127]);
+                int mixedFound = blobPool.TryGetBlobCellsAndProofsV1(hashes, mixedMask, masks, batchCells, batchProofs);
+                bool mixedGetCells = blobPool.TryGetCells(tx.Hash!.ValueHash256, mixedMask, out BlobCellMask mixedAvail, out byte[][] flattenedMixed);
+
+                Assert.That(BlobCellsHelper.TryGetFlattenedCells(wrapper, mixedMask, out byte[][] expectedMixed), Is.True);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(mixedFound, Is.EqualTo(hashes.Length));
+                    Assert.That(mixedGetCells, Is.True);
+                    Assert.That(mixedAvail, Is.EqualTo(mixedMask));
+                    Assert.That(blobPool.ExtendedCellsCache.Count, Is.EqualTo(hashes.Length), "extended requests lazily cache extended cells per versioned hash");
+                    Assert.That(flattenedMixed, Is.EqualTo(expectedMixed));
+                    for (int b = 0; b < hashes.Length; b++)
+                    {
+                        Assert.That(masks[b], Is.EqualTo(mixedMask));
+                        Assert.That(batchProofs[b], Is.EqualTo(BlobCellsHelper.SelectProofs(wrapper, b, mixedMask)));
+                        for (int c = 0; c < mixedMask.Count; c++)
+                        {
+                            Assert.That(batchCells[b]![c], Is.EqualTo(expectedMixed[b * mixedMask.Count + c]));
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                (blobPool as IDisposable)?.Dispose();
+            }
+        }
+
+        [Test]
+        public void multi_blob_proof_translator_converts_between_v0_and_v1_and_validates()
+        {
+            Transaction tx = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields(blobCount: 4, spec: Cancun.Instance)
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+
+            bool toV1 = BlobProofsTranslator.TryTranslateToCurrentProofVersion(tx, ProofVersion.V1);
+            ShardBlobNetworkWrapper v1Wrapper = (ShardBlobNetworkWrapper)tx.NetworkWrapper!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(toV1, Is.True);
+                Assert.That(v1Wrapper.Version, Is.EqualTo(ProofVersion.V1));
+                Assert.That(IBlobProofsManager.For(ProofVersion.V1).ValidateProofs(v1Wrapper), Is.True);
+            }
+
+            bool toV0 = BlobProofsTranslator.TryTranslateToCurrentProofVersion(tx, ProofVersion.V0);
+            ShardBlobNetworkWrapper v0Wrapper = (ShardBlobNetworkWrapper)tx.NetworkWrapper!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(toV0, Is.True);
+                Assert.That(v0Wrapper.Version, Is.EqualTo(ProofVersion.V0));
+                Assert.That(IBlobProofsManager.For(ProofVersion.V0).ValidateProofs(v0Wrapper), Is.True);
+            }
+        }
+
         /// <summary>A blob tx storage counting the processed rows it is asked to read.</summary>
         /// <remarks>Reads go through a second storage over the same database, because a re-implemented interface member
         /// cannot call the explicit implementation it replaces.</remarks>

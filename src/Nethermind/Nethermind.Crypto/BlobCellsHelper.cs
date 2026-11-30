@@ -2,9 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using CkzgLib;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Threading;
 
 namespace Nethermind.Crypto;
 
@@ -17,6 +22,17 @@ public static class BlobCellsHelper
     /// Number of verified cells required to recover a complete blob.
     /// </summary>
     public const int RequiredCellsForRecovery = Ckzg.CellsPerExtBlob / 2;
+
+    /// <summary>
+    /// Number of systematic cells (indices <c>0..63</c>) that map directly to contiguous 2,048-byte slices of the raw blob.
+    /// </summary>
+    internal const int SystematicCellCount = Ckzg.CellsPerExtBlob / 2;
+
+    // 512 * 2 KiB = 1 MiB keeps per-chunk flat cell buffers inside ArrayPool TLS buckets.
+    private const int MaxCellsPerVerificationChunk = 512;
+
+    /// <summary>Returns whether <paramref name="mask"/> includes any extended parity cell (<c>64..127</c>).</summary>
+    internal static bool HasExtendedCells(BlobCellMask mask) => (mask.Value >> SystematicCellCount) != 0;
 
     /// <summary>
     /// Validates sparse-cell shape and KZG proofs against the wrapper commitments.
@@ -63,29 +79,54 @@ public static class BlobCellsHelper
             }
         }
 
-        using ArrayPoolSpan<byte> flatCommitments = new(blobCount * cellsPerBlob * Ckzg.BytesPerCommitment);
-        using ArrayPoolSpan<byte> flatProofs = new(blobCount * cellsPerBlob * Ckzg.BytesPerProof);
-        using ArrayPoolSpan<byte> flatCells = new(blobCount * cellsPerBlob * Ckzg.BytesPerCell);
-        using ArrayPoolSpan<ulong> indices = new(blobCount * cellsPerBlob);
+        int totalCells = blobCount * cellsPerBlob;
+        if (totalCells == 0)
+        {
+            return true;
+        }
+
+        using ArrayPoolSpan<int> cellIndices = new(cellsPerBlob);
+        int cellPosition = 0;
+        foreach (int cellIndex in wrapper.CellMask.EnumerateSetBits())
+        {
+            cellIndices[cellPosition++] = cellIndex;
+        }
+
+        nint setup = KzgPolynomialCommitments.CkzgSetup;
+        return KzgPolynomialCommitments.VerifyInChunks(
+            totalCells,
+            KzgPolynomialCommitments.MinCellsPerVerificationChunk,
+            MaxCellsPerVerificationChunk,
+            (int start, int length, ref int _) => ValidateCellRange(wrapper, cellIndices, start, length, cellsPerBlob, setup));
+    }
+
+    private static bool ValidateCellRange(
+        ShardBlobNetworkWrapper wrapper,
+        ReadOnlySpan<int> cellIndices,
+        int start,
+        int length,
+        int cellsPerBlob,
+        nint setup)
+    {
+        using ArrayPoolSpan<byte> flatCommitments = new(length * Ckzg.BytesPerCommitment);
+        using ArrayPoolSpan<byte> flatProofs = new(length * Ckzg.BytesPerProof);
+        using ArrayPoolSpan<byte> flatCells = new(length * Ckzg.BytesPerCell);
+        using ArrayPoolSpan<ulong> indices = new(length);
 
         try
         {
-            int position = 0;
-            foreach (int cellIndex in wrapper.CellMask.EnumerateSetBits())
+            for (int i = 0; i < length; i++)
             {
-                for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
-                {
-                    int flatIndex = blobIndex * cellsPerBlob + position;
-                    wrapper.Commitments[blobIndex].CopyTo(flatCommitments.Slice(flatIndex * Ckzg.BytesPerCommitment, Ckzg.BytesPerCommitment));
-                    wrapper.GetProofs(blobIndex * Ckzg.CellsPerExtBlob + cellIndex).Span.CopyTo(flatProofs.Slice(flatIndex * Ckzg.BytesPerProof, Ckzg.BytesPerProof));
-                    wrapper.Cells[flatIndex].CopyTo(flatCells.Slice(flatIndex * Ckzg.BytesPerCell, Ckzg.BytesPerCell));
-                    indices[flatIndex] = (ulong)cellIndex;
-                }
-
-                position++;
+                int flatIndex = start + i;
+                int blobIndex = flatIndex / cellsPerBlob;
+                int cellIndex = cellIndices[flatIndex - blobIndex * cellsPerBlob];
+                wrapper.Commitments[blobIndex].CopyTo(flatCommitments.Slice(i * Ckzg.BytesPerCommitment, Ckzg.BytesPerCommitment));
+                wrapper.GetProofs(blobIndex * Ckzg.CellsPerExtBlob + cellIndex).Span.CopyTo(flatProofs.Slice(i * Ckzg.BytesPerProof, Ckzg.BytesPerProof));
+                wrapper.Cells![flatIndex].CopyTo(flatCells.Slice(i * Ckzg.BytesPerCell, Ckzg.BytesPerCell));
+                indices[i] = (ulong)cellIndex;
             }
 
-            return Ckzg.VerifyCellKzgProofBatch(flatCommitments, indices, flatCells, flatProofs, blobCount * cellsPerBlob, KzgPolynomialCommitments.CkzgSetup);
+            return Ckzg.VerifyCellKzgProofBatch(flatCommitments, indices, flatCells, flatProofs, length, setup);
         }
         catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
         {
@@ -141,8 +182,6 @@ public static class BlobCellsHelper
         const int proofsPerBlobLength = Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof;
         byte[] proofs = new byte[blobCount * proofsPerBlobLength];
         using ArrayPoolSpan<ulong> indices = new(cellsPerBlob);
-        using ArrayPoolSpan<byte> inputCells = new(cellsPerBlob * Ckzg.BytesPerCell);
-        using ArrayPoolSpan<byte> recoveredCells = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell);
 
         int indexPosition = 0;
         foreach (int cellIndex in wrapper.CellMask.EnumerateSetBits())
@@ -150,31 +189,34 @@ public static class BlobCellsHelper
             indices[indexPosition++] = (ulong)cellIndex;
         }
 
-        try
+        nint setup = KzgPolynomialCommitments.CkzgSetup;
+        if (blobCount == 1)
         {
-            for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
+            if (!TryRecoverSingleBlob(cells, indices, 0, cellsPerBlob, blobs, proofs, proofsPerBlobLength, setup))
             {
-                int sourceOffset = blobIndex * cellsPerBlob;
-                for (int cellPosition = 0; cellPosition < cellsPerBlob; cellPosition++)
-                {
-                    cells[sourceOffset + cellPosition].CopyTo(
-                        inputCells.Slice(cellPosition * Ckzg.BytesPerCell, Ckzg.BytesPerCell));
-                }
-
-                Ckzg.RecoverCellsAndKzgProofs(
-                    recoveredCells,
-                    proofs.AsSpan(blobIndex * proofsPerBlobLength, proofsPerBlobLength),
-                    indices,
-                    inputCells,
-                    cellsPerBlob,
-                    KzgPolynomialCommitments.CkzgSetup);
-
-                blobs[blobIndex] = recoveredCells.Slice(0, Ckzg.BytesPerBlob).ToArray();
+                return false;
             }
         }
-        catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
+        else
         {
-            return false;
+            int failed = 0;
+            ParallelUnbalancedWork.For(0, blobCount, blobIndex =>
+            {
+                if (Volatile.Read(ref failed) != 0)
+                {
+                    return;
+                }
+
+                if (!TryRecoverSingleBlob(cells, indices, blobIndex, cellsPerBlob, blobs, proofs, proofsPerBlobLength, setup))
+                {
+                    Volatile.Write(ref failed, 1);
+                }
+            });
+
+            if (Volatile.Read(ref failed) != 0)
+            {
+                return false;
+            }
         }
 
         recoveredWrapper = wrapper with
@@ -187,11 +229,71 @@ public static class BlobCellsHelper
         return true;
     }
 
+    private static bool TryRecoverSingleBlob(
+        byte[][] cells,
+        ReadOnlySpan<ulong> indices,
+        int blobIndex,
+        int cellsPerBlob,
+        byte[][] blobs,
+        byte[] proofs,
+        int proofsPerBlobLength,
+        nint setup)
+    {
+        using ArrayPoolSpan<byte> inputCells = new(cellsPerBlob * Ckzg.BytesPerCell);
+        using ArrayPoolSpan<byte> recoveredCells = new(Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell);
+
+        int sourceOffset = blobIndex * cellsPerBlob;
+        for (int cellPosition = 0; cellPosition < cellsPerBlob; cellPosition++)
+        {
+            cells[sourceOffset + cellPosition].CopyTo(
+                inputCells.Slice(cellPosition * Ckzg.BytesPerCell, Ckzg.BytesPerCell));
+        }
+
+        try
+        {
+            Ckzg.RecoverCellsAndKzgProofs(
+                recoveredCells,
+                proofs.AsSpan(blobIndex * proofsPerBlobLength, proofsPerBlobLength),
+                indices,
+                inputCells,
+                cellsPerBlob,
+                setup);
+        }
+        catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
+        {
+            return false;
+        }
+
+        blobs[blobIndex] = recoveredCells.Slice(0, Ckzg.BytesPerBlob).ToArray();
+        return true;
+    }
+
     /// <summary>
     /// Gets the requested locally available cells in blob-major order.
     /// </summary>
     /// <returns><c>true</c> when at least one requested cell is available for every blob.</returns>
-    public static bool TryGetFlattenedCells(ShardBlobNetworkWrapper wrapper, BlobCellMask requestedMask, out byte[][] cells)
+    public static bool TryGetFlattenedCells(ShardBlobNetworkWrapper wrapper, BlobCellMask requestedMask, out byte[][] cells) =>
+        TryGetFlattenedCellsCore(wrapper, blobVersionedHashes: null, requestedMask, extendedCellsCache: null, validateCanonical: true, out cells);
+
+    /// <summary>
+    /// Gets the requested locally available cells from already-validated blobs, avoiding canonical re-validation on
+    /// systematic cells (<c>0..63</c>) and lazily caching extended cells (<c>64..127</c>) by versioned hash.
+    /// </summary>
+    internal static bool TryGetFlattenedCellsFromValidatedBlobs(
+        ShardBlobNetworkWrapper wrapper,
+        byte[]?[]? blobVersionedHashes,
+        BlobCellMask requestedMask,
+        LruCache<ValueHash256, byte[]>? extendedCellsCache,
+        out byte[][] cells) =>
+        TryGetFlattenedCellsCore(wrapper, blobVersionedHashes, requestedMask, extendedCellsCache, validateCanonical: false, out cells);
+
+    private static bool TryGetFlattenedCellsCore(
+        ShardBlobNetworkWrapper wrapper,
+        byte[]?[]? blobVersionedHashes,
+        BlobCellMask requestedMask,
+        LruCache<ValueHash256, byte[]>? extendedCellsCache,
+        bool validateCanonical,
+        out byte[][] cells)
     {
         int blobCount = wrapper.Commitments.Length;
         BlobCellMask availableMask = wrapper.GetAvailableCellMask() & requestedMask;
@@ -205,19 +307,101 @@ public static class BlobCellsHelper
 
         if (wrapper.HasFullBlobs())
         {
-            cells = new byte[blobCount * cellsPerBlob][];
-            using ArrayPoolSpan<byte> allCells = new(Ckzg.BytesPerCell * Ckzg.CellsPerExtBlob);
+            if (wrapper.Blobs.Length != blobCount)
+            {
+                cells = [];
+                return false;
+            }
+
             for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
             {
-                Ckzg.ComputeCells(allCells, wrapper.Blobs[blobIndex], KzgPolynomialCommitments.CkzgSetup);
-                int outIndex = blobIndex * cellsPerBlob;
-                foreach (int cellIndex in availableMask.EnumerateSetBits())
+                if (wrapper.Blobs[blobIndex] is not { Length: Ckzg.BytesPerBlob })
                 {
-                    cells[outIndex] = allCells.Slice(cellIndex * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray();
-                    outIndex++;
+                    cells = [];
+                    return false;
                 }
             }
 
+            byte[][] result = new byte[blobCount * cellsPerBlob][];
+            if (!HasExtendedCells(availableMask))
+            {
+                for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
+                {
+                    byte[] blob = wrapper.Blobs[blobIndex];
+                    if (validateCanonical && !KzgPolynomialCommitments.IsCanonicalBlob(blob))
+                    {
+                        cells = [];
+                        return false;
+                    }
+
+                    CopySystematicCells(blob, availableMask, result, blobIndex * cellsPerBlob);
+                }
+
+                cells = result;
+                return true;
+            }
+
+            using ArrayPoolListRef<int> missedBlobs = new(blobCount);
+            for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
+            {
+                byte[]? blobVersionedHash = GetBlobVersionedHash(blobVersionedHashes, blobIndex);
+                if (TryGetCachedExtendedCells(blobVersionedHash, extendedCellsCache, out byte[]? extendedCells))
+                {
+                    byte[] blob = wrapper.Blobs[blobIndex];
+                    if (validateCanonical && !KzgPolynomialCommitments.IsCanonicalBlob(blob))
+                    {
+                        cells = [];
+                        return false;
+                    }
+
+                    CopyCellsFromBlobAndExtended(blob, extendedCells, availableMask, result, blobIndex * cellsPerBlob);
+                }
+                else
+                {
+                    missedBlobs.Add(blobIndex);
+                }
+            }
+
+            if (missedBlobs.Count > 0)
+            {
+                nint setup = KzgPolynomialCommitments.CkzgSetup;
+                if (missedBlobs.Count == 1)
+                {
+                    int blobIndex = missedBlobs[0];
+                    if (!TryComputeAndCopyCells(wrapper.Blobs[blobIndex], GetBlobVersionedHash(blobVersionedHashes, blobIndex), availableMask, extendedCellsCache, result, blobIndex * cellsPerBlob, setup))
+                    {
+                        cells = [];
+                        return false;
+                    }
+                }
+                else
+                {
+                    int[] misses = missedBlobs.UnsafeGetInternalArray();
+                    int missCount = missedBlobs.Count;
+                    int failed = 0;
+                    ParallelUnbalancedWork.For(0, missCount, i =>
+                    {
+                        if (Volatile.Read(ref failed) != 0)
+                        {
+                            return;
+                        }
+
+                        int blobIndex = misses[i];
+                        if (!TryComputeAndCopyCells(wrapper.Blobs[blobIndex], GetBlobVersionedHash(blobVersionedHashes, blobIndex), availableMask, extendedCellsCache, result, blobIndex * cellsPerBlob, setup))
+                        {
+                            Volatile.Write(ref failed, 1);
+                        }
+                    });
+
+                    if (Volatile.Read(ref failed) != 0)
+                    {
+                        cells = [];
+                        return false;
+                    }
+                }
+            }
+
+            cells = result;
             return true;
         }
 
@@ -229,6 +413,143 @@ public static class BlobCellsHelper
 
         cells = SelectFlattenedCells(wrapper.Cells, wrapper.CellMask, availableMask, blobCount);
         return true;
+    }
+
+    /// <summary>
+    /// Extracts the requested cells of a single full blob, slicing systematic cells (<c>0..63</c>) directly and
+    /// lazily computing and caching extended cells (<c>64..127</c>) when needed.
+    /// </summary>
+    internal static bool TryGetCellsForFullBlob(
+        byte[] blob,
+        byte[]? blobVersionedHash,
+        BlobCellMask availableMask,
+        LruCache<ValueHash256, byte[]>? extendedCellsCache,
+        bool validateCanonical,
+        [NotNullWhen(true)] out byte[][]? cells)
+    {
+        if (blob.Length != Ckzg.BytesPerBlob || availableMask.IsEmpty)
+        {
+            cells = default;
+            return false;
+        }
+
+        byte[][] result = new byte[availableMask.Count][];
+        if (!HasExtendedCells(availableMask))
+        {
+            if (validateCanonical && !KzgPolynomialCommitments.IsCanonicalBlob(blob))
+            {
+                cells = default;
+                return false;
+            }
+
+            CopySystematicCells(blob, availableMask, result, 0);
+            cells = result;
+            return true;
+        }
+
+        if (TryGetCachedExtendedCells(blobVersionedHash, extendedCellsCache, out byte[]? extendedCells))
+        {
+            if (validateCanonical && !KzgPolynomialCommitments.IsCanonicalBlob(blob))
+            {
+                cells = default;
+                return false;
+            }
+
+            CopyCellsFromBlobAndExtended(blob, extendedCells, availableMask, result, 0);
+            cells = result;
+            return true;
+        }
+
+        nint setup = KzgPolynomialCommitments.CkzgSetup;
+        if (!TryComputeAndCopyCells(blob, blobVersionedHash, availableMask, extendedCellsCache, result, 0, setup))
+        {
+            cells = default;
+            return false;
+        }
+
+        cells = result;
+        return true;
+    }
+
+    private static byte[]? GetBlobVersionedHash(byte[]?[]? blobVersionedHashes, int blobIndex) =>
+        blobVersionedHashes is not null && (uint)blobIndex < (uint)blobVersionedHashes.Length
+            ? blobVersionedHashes[blobIndex]
+            : null;
+
+    private static bool TryGetCachedExtendedCells(
+        byte[]? blobVersionedHash,
+        LruCache<ValueHash256, byte[]>? extendedCellsCache,
+        [NotNullWhen(true)] out byte[]? extendedCells)
+    {
+        if (extendedCellsCache is not null
+            && blobVersionedHash is { Length: Eip4844Constants.BytesPerBlobVersionedHash }
+            && extendedCellsCache.TryGet(new ValueHash256(blobVersionedHash), out extendedCells)
+            && extendedCells is not null)
+        {
+            return true;
+        }
+
+        extendedCells = null;
+        return false;
+    }
+
+    private static bool TryComputeAndCopyCells(
+        byte[] blob,
+        byte[]? blobVersionedHash,
+        BlobCellMask availableMask,
+        LruCache<ValueHash256, byte[]>? extendedCellsCache,
+        byte[][] destination,
+        int destinationOffset,
+        nint setup)
+    {
+        using ArrayPoolSpan<byte> allCells = new(Ckzg.BytesPerCell * Ckzg.CellsPerExtBlob);
+        try
+        {
+            Ckzg.ComputeCells(allCells, blob, setup);
+        }
+        catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
+        {
+            return false;
+        }
+
+        if (extendedCellsCache is not null && blobVersionedHash is { Length: Eip4844Constants.BytesPerBlobVersionedHash })
+        {
+            byte[] extendedCells = allCells.Slice(Ckzg.BytesPerBlob, Ckzg.BytesPerBlob).ToArray();
+            extendedCellsCache.Set(new ValueHash256(blobVersionedHash), extendedCells);
+        }
+
+        int outIndex = destinationOffset;
+        foreach (int cellIndex in availableMask.EnumerateSetBits())
+        {
+            destination[outIndex++] = allCells.Slice(cellIndex * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray();
+        }
+
+        return true;
+    }
+
+    private static void CopySystematicCells(byte[] blob, BlobCellMask availableMask, byte[][] destination, int destinationOffset)
+    {
+        int outIndex = destinationOffset;
+        foreach (int cellIndex in availableMask.EnumerateSetBits())
+        {
+            destination[outIndex++] = blob.AsSpan(cellIndex * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray();
+        }
+    }
+
+    private static void CopyCellsFromBlobAndExtended(
+        byte[] blob,
+        byte[] extendedCells,
+        BlobCellMask availableMask,
+        byte[][] destination,
+        int destinationOffset)
+    {
+        int outIndex = destinationOffset;
+        foreach (int cellIndex in availableMask.EnumerateSetBits())
+        {
+            destination[outIndex++] = cellIndex < SystematicCellCount
+                ? blob.AsSpan(cellIndex * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray()
+                : extendedCells.AsSpan((cellIndex - SystematicCellCount) * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray();
+        }
     }
 
     /// <summary>

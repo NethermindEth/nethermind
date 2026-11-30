@@ -636,7 +636,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
     {
         if (TryGetFullBlobTransactionOutsideLock(hash, out Transaction? blobTx)
             && blobTx.NetworkWrapper is ShardBlobNetworkWrapper wrapper
-            && BlobCellsHelper.TryGetFlattenedCells(wrapper, requestedMask, out byte[][] flattenedCells))
+            && BlobCellsHelper.TryGetFlattenedCellsFromValidatedBlobs(wrapper, blobTx.BlobVersionedHashes, requestedMask, ExtendedCellsCache, out byte[][] flattenedCells))
         {
             availableMask = wrapper.GetAvailableCellMask() & requestedMask;
             cells = flattenedCells;
@@ -655,15 +655,100 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         out byte[][]? cells,
         out byte[][]? proofs)
     {
-        List<PersistentBlobCellsCandidate>? candidates = null;
-        bool hasV1Candidate = false;
+        if (!TryLoadBlobCellsCandidates(requestedBlobVersionedHash, requestedMask, out List<BlobCellsCandidate>? loadedCandidates, out bool hasV1Candidate))
+        {
+            availableMask = default;
+            cells = hasV1Candidate ? [] : default;
+            proofs = hasV1Candidate ? [] : default;
+            return hasV1Candidate;
+        }
+
+        return TryBuildBlobCellsAndProofsResponse(
+            loadedCandidates,
+            requestedBlobVersionedHash,
+            requestedMask,
+            ExtendedCellsCache,
+            validateCanonical: false,
+            out availableMask,
+            out cells,
+            out proofs);
+    }
+
+    internal override int TryGetBlobCellsAndProofsV1(
+        byte[][] requestedBlobVersionedHashes,
+        BlobCellMask requestedMask,
+        BlobCellMask[] availableMasks,
+        byte[][]?[] cells,
+        byte[][]?[] proofs)
+    {
+        int count = requestedBlobVersionedHashes.Length;
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        if (count == 1 || !BlobCellsHelper.HasExtendedCells(requestedMask))
+        {
+            int found = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (TryGetBlobCellsAndProofsV1(requestedBlobVersionedHashes[i], requestedMask, out availableMasks[i], out cells[i], out proofs[i]))
+                {
+                    found++;
+                }
+            }
+
+            return found;
+        }
+
+        List<BlobCellsCandidate>?[] allCandidates = new List<BlobCellsCandidate>?[count];
+        int emptyV1Found = 0;
+        int candidateEntries = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (TryLoadBlobCellsCandidates(requestedBlobVersionedHashes[i], requestedMask, out List<BlobCellsCandidate>? loadedCandidates, out bool hasV1Candidate))
+            {
+                allCandidates[i] = loadedCandidates;
+                candidateEntries++;
+            }
+            else if (hasV1Candidate)
+            {
+                availableMasks[i] = default;
+                cells[i] = [];
+                proofs[i] = [];
+                emptyV1Found++;
+            }
+            else
+            {
+                availableMasks[i] = default;
+                cells[i] = default;
+                proofs[i] = default;
+            }
+        }
+
+        return emptyV1Found + BuildBlobCellsAndProofsResponses(
+            allCandidates,
+            requestedBlobVersionedHashes,
+            requestedMask,
+            availableMasks,
+            cells,
+            proofs,
+            candidateEntries);
+    }
+
+    private bool TryLoadBlobCellsCandidates(
+        byte[] requestedBlobVersionedHash,
+        BlobCellMask requestedMask,
+        [NotNullWhen(true)] out List<BlobCellsCandidate>? loadedCandidates,
+        out bool hasV1Candidate)
+    {
+        List<PersistentBlobCellsCandidate>? candidates;
+        hasV1Candidate = false;
         using (McsLock.Disposable lockRelease = Lock.Acquire())
         {
             if (!BlobIndex.TryGetValue(requestedBlobVersionedHash, out List<Hash256>? txHashes))
             {
-                availableMask = default;
-                cells = default;
-                proofs = default;
+                loadedCandidates = null;
                 return false;
             }
 
@@ -694,14 +779,12 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
 
         if (candidates.Count == 0)
         {
-            availableMask = default;
-            cells = hasV1Candidate ? [] : default;
-            proofs = hasV1Candidate ? [] : default;
-            return hasV1Candidate;
+            loadedCandidates = null;
+            return false;
         }
 
         candidates.Sort(static (x, y) => y.AvailableMask.Count.CompareTo(x.AvailableMask.Count));
-        List<BlobCellsCandidate> loadedCandidates = [with(Math.Min(candidates.Count, requestedMask.Count))];
+        List<BlobCellsCandidate> resolvedCandidates = [with(Math.Min(candidates.Count, requestedMask.Count))];
         BlobCellMask loadedMask = BlobCellMask.Empty;
         int candidateLoads = 0;
         for (int i = 0;
@@ -727,11 +810,19 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
                 continue;
             }
 
-            loadedCandidates.Add(new BlobCellsCandidate(wrapper, candidate.BlobIndex));
+            resolvedCandidates.Add(new BlobCellsCandidate(wrapper, candidate.BlobIndex));
             loadedMask |= actualMask;
         }
 
-        return TryBuildBlobCellsAndProofsResponse(loadedCandidates, requestedMask, out availableMask, out cells, out proofs);
+        if (resolvedCandidates.Count == 0)
+        {
+            loadedCandidates = null;
+            hasV1Candidate = false;
+            return false;
+        }
+
+        loadedCandidates = resolvedCandidates;
+        return true;
     }
 
     private bool TryGetFullBlobTransactionOutsideLock(ValueHash256 hash, [NotNullWhen(true)] out Transaction? fullBlobTx)
