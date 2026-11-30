@@ -42,6 +42,8 @@ jobs:
       contents: read
       id-token: write
     timeout-minutes: 15
+    outputs:
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -74,7 +76,9 @@ jobs:
   benchmark:
     name: Benchmarks
     needs: create-runner
-    if: github.repository_owner == 'NethermindEth'
+    # "Re-run failed jobs" keeps the earlier attempt's create result, whose VM is already deleted,
+    # so this job would wait for a runner that never registers. Skip it and let teardown explain.
+    if: github.repository_owner == 'NethermindEth' && needs.create-runner.outputs.attempt == github.run_attempt
     runs-on: bdn-benchmark-${{ github.run_id }}
     timeout-minutes: 180
     defaults:
@@ -187,6 +191,12 @@ jobs:
       id-token: write
     timeout-minutes: 15
     steps:
+      - name: Reject a partial re-run
+        if: needs.benchmark.result == 'skipped' && needs.create-runner.result == 'success' && needs.create-runner.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error title=Benchmark::Re-run failed jobs cannot recreate the deleted runner. Use 'Re-run all jobs' instead."
+          exit 1
+
       - name: Check out repository
         uses: actions/checkout@v6
 

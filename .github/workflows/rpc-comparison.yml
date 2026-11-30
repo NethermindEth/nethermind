@@ -170,6 +170,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       allowed_ips: ${{ steps.allowed_ips.outputs.value }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -376,7 +377,9 @@ jobs:
     name: Run rpc_int against the Nethermind node
     runs-on: rpc-comparison-${{ github.run_id }}
     needs: [verify_correctness_of_setup, create_rpc_runner, resolve_urls]
-    if: ${{ !cancelled() && needs.create_rpc_runner.result == 'success' && needs.resolve_urls.result == 'success' }}
+    # "Re-run failed jobs" keeps the earlier attempt's create result, whose VM is already deleted,
+    # so this job would wait for a runner that never registers. Skip it and let teardown explain.
+    if: ${{ !cancelled() && needs.create_rpc_runner.result == 'success' && needs.create_rpc_runner.outputs.attempt == github.run_attempt && needs.resolve_urls.result == 'success' }}
     # The sync wait shares this job because the runner takes a single job.
     timeout-minutes: 1500
     steps:
@@ -672,6 +675,12 @@ jobs:
       id-token: write
     timeout-minutes: 15
     steps:
+      - name: Reject a partial re-run
+        if: needs.compare.result == 'skipped' && needs.create_rpc_runner.result == 'success' && needs.create_rpc_runner.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error title=RPC comparison::Re-run failed jobs cannot recreate the deleted runner. Use 'Re-run all jobs' instead."
+          exit 1
+
       - name: Check out repository
         uses: actions/checkout@v6
 

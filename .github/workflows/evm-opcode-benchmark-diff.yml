@@ -75,6 +75,8 @@ jobs:
       contents: read
       id-token: write
     timeout-minutes: 15
+    outputs:
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -107,7 +109,9 @@ jobs:
   compare-evm-opcodes:
     name: Compare EVM opcode benchmarks (base vs PR)
     needs: [check-trigger, create-runner]
-    if: needs.check-trigger.outputs.should_run == 'true'
+    # "Re-run failed jobs" keeps the earlier attempt's create result, whose VM is already deleted,
+    # so this job would wait for a runner that never registers. Skip it and let teardown explain.
+    if: needs.check-trigger.outputs.should_run == 'true' && needs.create-runner.outputs.attempt == github.run_attempt
     runs-on: evm-opcode-benchmark-${{ github.run_id }}
     timeout-minutes: 720
     env:
@@ -409,6 +413,12 @@ jobs:
       id-token: write
     timeout-minutes: 15
     steps:
+      - name: Reject a partial re-run
+        if: needs.compare-evm-opcodes.result == 'skipped' && needs.create-runner.result == 'success' && needs.create-runner.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error title=EVM opcode benchmark::Re-run failed jobs cannot recreate the deleted runner. Use 'Re-run all jobs' instead."
+          exit 1
+
       - name: Check out repository
         uses: actions/checkout@v6
 
