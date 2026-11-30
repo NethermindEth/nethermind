@@ -70,7 +70,7 @@ public class LightTxDecoderTests
     public void Round_trip_preserves_the_proof_version([Values(ProofVersion.V0, ProofVersion.V1)] ProofVersion version)
     {
         Transaction tx = BlobCarryingTx(TxType.Blob);
-        tx.NetworkWrapper = new ShardBlobNetworkWrapper([[1]], [[2]], [[3]], version);
+        tx.NetworkWrapper = new ShardBlobNetworkWrapper([[1]], [[2]], [3], version);
 
         Assert.That(LightTxDecoder.Decode(LightTxDecoder.Encode(tx)).ProofVersion, Is.EqualTo(version));
     }
@@ -545,7 +545,7 @@ public class LightTxDecoderTests
             Value = 5,
             PoolIndex = 11,
             Timestamp = 42,
-            NetworkWrapper = new ShardBlobNetworkWrapper([[1]], [[2]], [[3]], ProofVersion.V1),
+            NetworkWrapper = new ShardBlobNetworkWrapper([[1]], [[2]], [3], ProofVersion.V1),
             NonceKeys = nonceKeys,
         };
 
@@ -668,7 +668,7 @@ public class LightTxDecoderTests
             (proofVersion is ProofVersion.V1 ? 1 : 0)               // wrapper_version
             + RlpTestHelper.OfEmptyList.Length                                // elided blobs
             + Rlp.LengthOf(wrapper.Commitments)
-            + Rlp.LengthOf(wrapper.Proofs);
+            + Rlp.LengthOf(wrapper.SplitProofs());
 
         using (Assert.EnterMultipleScope())
         {
@@ -751,8 +751,8 @@ public class LightTxDecoderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(typeof(LightTransaction).GetConstructor(constructorParameters), Is.Not.Null);
-            Assert.That(typeof(ITxPool).GetMethod(nameof(ITxPool.TryMergeBlobCells), [typeof(Hash256), typeof(BlobCellMask), typeof(byte[][])]), Is.Not.Null);
-            Assert.That(typeof(BlobTxDistinctSortedPool).GetMethod(nameof(BlobTxDistinctSortedPool.TryMergeCells), [typeof(ValueHash256), typeof(BlobCellMask), typeof(byte[][])]), Is.Not.Null);
+            Assert.That(typeof(ITxPool).GetMethod(nameof(ITxPool.MergeBlobCells), [typeof(Hash256), typeof(BlobCellMask), typeof(byte[][])]), Is.Not.Null);
+            Assert.That(typeof(BlobTxDistinctSortedPool).GetMethod(nameof(BlobTxDistinctSortedPool.MergeCells), [typeof(ValueHash256), typeof(BlobCellMask), typeof(byte[][])]), Is.Not.Null);
             Assert.That(lightTx.GetConsensusEncodingSize(), Is.EqualTo(fullTx.GetLength(shouldCountBlobs: false)));
             Assert.That(lightTx.GetElidedNetworkEncodingSize(), Is.EqualTo(fullTx.GetElidedNetworkEncodingSize()));
         }

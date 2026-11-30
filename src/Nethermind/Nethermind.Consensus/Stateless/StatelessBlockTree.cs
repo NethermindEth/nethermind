@@ -172,6 +172,9 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
     public void DeleteInvalidBlock(Block invalidBlock)
         => throw new NotSupportedException();
 
+    public void DeleteBranchWithoutBadBlockReport(BlockHeader branchRoot)
+        => throw new NotSupportedException();
+
     public void ReportBadBlock(Block badBlock)
         => throw new NotSupportedException();
 
@@ -216,12 +219,6 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
         => throw new NotSupportedException();
 
     public (ulong BlockNumber, Hash256 BlockHash) SyncPivot
-    {
-        get => throw new NotSupportedException();
-        set => throw new NotSupportedException();
-    }
-
-    public bool IsProcessingBlock
     {
         get => throw new NotSupportedException();
         set => throw new NotSupportedException();

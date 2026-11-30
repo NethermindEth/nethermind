@@ -35,6 +35,11 @@ public sealed class TrieNodeLogShard : IAsyncDisposable
     private const string FileExtension = ".log";
     private const int ScanBufferSize = 4 * 1024 * 1024;
 
+    private void OnDeleteFailed(string path, Exception e)
+    {
+        if (_logger.IsWarn) _logger.Warn($"Could not delete merged trie node log file {path}: {e.Message}");
+    }
+
     private static readonly int ColumnCount = Enum.GetValues<PbtColumns>().Length;
 
     private static long _listCountTotal;
@@ -277,7 +282,7 @@ public sealed class TrieNodeLogShard : IAsyncDisposable
     {
         WaitForBacklog();
         using Lock.Scope _ = _lock.EnterScope();
-        TrieNodeLogGeneration generation = new(_nextGeneration, System.IO.Path.Combine(_basePath, $"{FilePrefix}{_nextGeneration:D8}{FileExtension}"), _indexCapacity);
+        TrieNodeLogGeneration generation = new(_nextGeneration, System.IO.Path.Combine(_basePath, $"{FilePrefix}{_nextGeneration:D8}{FileExtension}"), _indexCapacity, OnDeleteFailed);
         generation.WriteFileHeader();
         _nextGeneration++;
         _generations.Add(generation);
@@ -608,7 +613,7 @@ public sealed class TrieNodeLogShard : IAsyncDisposable
             }
         }
 
-        TrieNodeLogGeneration generation = new(number, path, TrieNodeLogGeneration.CapacityForRecords(records));
+        TrieNodeLogGeneration generation = new(number, path, TrieNodeLogGeneration.CapacityForRecords(records), OnDeleteFailed);
         generation.Truncate(frontier);
 
         // Second pass: index the surviving records; a later record of the same key replaces the earlier slot.

@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Logging;
 
 namespace Nethermind.State.Pbt.Migration;
 
 /// <summary>Serializes delayed BAL catch-up and cancels obsolete targets before starting their replacements.</summary>
-public sealed class PbtBalFollowerScheduler(Func<BlockHeader, CancellationToken, Task<bool>> follow) : IAsyncDisposable
+public sealed class PbtBalFollowerScheduler(Func<BlockHeader, CancellationToken, Task<bool>> follow, ILogger logger) : IAsyncDisposable
 {
     private readonly object _gate = new();
     private CancellationTokenSource? _cancellation;
@@ -34,12 +35,18 @@ public sealed class PbtBalFollowerScheduler(Func<BlockHeader, CancellationToken,
                         {
                             if (await follow(target, cancellation.Token)) break;
                         }
-                        catch (Exception exception) when (exception is not OperationCanceledException) { }
+                        catch (Exception exception) when (exception is not OperationCanceledException)
+                        {
+                            if (logger.IsDebug) logger.Debug($"BAL catch-up to {target.ToString(BlockHeader.Format.Short)} failed, retrying: {exception.Message}");
+                        }
                         await Task.Delay(TimeSpan.FromSeconds(1), cancellation.Token);
                     }
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-                catch (Exception) { }
+                catch (Exception exception)
+                {
+                    if (logger.IsError) logger.Error($"BAL catch-up to {target.ToString(BlockHeader.Format.Short)} stopped", exception);
+                }
                 finally
                 {
                     lock (_gate)

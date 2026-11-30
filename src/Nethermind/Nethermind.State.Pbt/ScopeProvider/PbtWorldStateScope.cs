@@ -739,14 +739,8 @@ public sealed class PbtWorldStateScope : IWorldStateScopeProvider.IScope
             lock (_lock)
             {
                 _firstPhaseCancellation?.Cancel();
-                try
-                {
-                    _firstPhase?.GetAwaiter().GetResult();
-                }
-                catch (Exception)
-                {
-                    // Stop logs the fault.
-                }
+                // Stop logs the fault.
+                _firstPhase?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
             }
         }
 

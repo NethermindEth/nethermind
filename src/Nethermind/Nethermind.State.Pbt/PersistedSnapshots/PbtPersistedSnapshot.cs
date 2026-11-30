@@ -329,7 +329,7 @@ public sealed class PbtPersistedScanner : IDisposable
 
     public PbtPersistedScanner(PbtPersistedSnapshot snapshot)
     {
-        if (!snapshot.TryLease()) throw new ObjectDisposedException(nameof(snapshot));
+        ObjectDisposedException.ThrowIf(!snapshot.TryLease(), snapshot);
         _snapshot = snapshot;
         try
         {

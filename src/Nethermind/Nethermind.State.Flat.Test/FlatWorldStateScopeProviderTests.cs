@@ -28,6 +28,7 @@ using Nethermind.Evm.State;
 using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.PersistedSnapshots;
@@ -1025,7 +1026,8 @@ public class FlatWorldStateScopeProviderTests
 
     [Test]
     [NonParallelizable]
-    public void EarlyStorageApply_ReconcilesFinalWrites([Values] bool applyEarly, [Values] bool clearAtBlockEnd, [Values] bool deferStorageTrieCommit)
+    public void EarlyStorageApply_ReconcilesFinalWrites([Values] bool applyEarly, [Values] bool clearAtBlockEnd, [Values] bool deferStorageTrieCommit,
+        [Values(40, 300)] int slotCount)
     {
         using IDisposable gap = SetMinIdleGap(TimeSpan.Zero);
         using TestContext ctx = new(config: new FlatDbConfig { ApplyStorageWritesOnIdleThread = applyEarly, DeferStorageTrieCommit = deferStorageTrieCommit });
@@ -1041,7 +1043,7 @@ public class FlatWorldStateScopeProviderTests
         scope.Commit(1);
         FlatStorageTree tree = (FlatStorageTree)scope.CreateStorageTree(address);
         Hash256 preBlockRoot = tree.RootHash;
-        UInt256[] expected = new UInt256[40];
+        UInt256[] expected = new UInt256[slotCount];
         expected[3] = clearAtBlockEnd ? UInt256.Zero : (UInt256)30;
 
         if (applyEarly)
@@ -1196,6 +1198,55 @@ public class FlatWorldStateScopeProviderTests
 
     [Test]
     [NonParallelizable]
+    public void EarlyStorageApply_BlockEndDuringAPassKeepsTheFinishedPasses()
+    {
+        using IDisposable gap = SetMinIdleGap(TimeSpan.Zero);
+        using TestContext ctx = new();
+        Address address = TestItem.AddressA;
+        ctx.PersistenceReader.GetAccount(address).Returns(Build.An.Account.WithBalance(1).TestObject);
+        FlatStorageTree tree = (FlatStorageTree)ctx.Scope.CreateStorageTree(address);
+        UInt256[] expected = new UInt256[20];
+        for (int slot = 1; slot < expected.Length; slot++) expected[slot] = (UInt256)(slot + 100);
+        ApplyEarlyHints(tree, () => tree.HintSet(1, 500));
+        for (int slot = 1; slot < 10; slot++)
+        {
+            int committedSlot = slot;
+            ApplyEarlyHints(tree, () => tree.HintSet((UInt256)committedSlot, expected[committedSlot]));
+        }
+
+        using ManualResetEventSlim started = new();
+        using ManualResetEventSlim resume = new();
+        tree.OnEarlyPassDrained = () => { started.Set(); resume.Wait(); };
+        try
+        {
+            tree.HintSet(1, 999);
+            Assert.That(started.Wait(5000), Is.True);
+
+            Task blockEnd = Task.Run(() =>
+            {
+                using IWorldStateScopeProvider.IWorldStateWriteBatch batch = ctx.Scope.StartWriteBatch(1);
+                using IWorldStateScopeProvider.IStorageWriteBatch storage = batch.CreateStorageWriteBatch(address, expected.Length);
+                for (int slot = 1; slot < expected.Length; slot++) storage.Set((UInt256)slot, expected[slot]);
+            });
+            Assert.That(blockEnd.Wait(5000), Is.True, "the block end must not wait for the unfinished pass");
+        }
+        finally
+        {
+            resume.Set();
+        }
+
+        Assert.That(() => ctx.Scope.EarlyApplyCounts.Applied, Is.EqualTo(11).After(5000, 10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ctx.Scope.EarlyApplyCounts.Reused, Is.EqualTo(9), "the slots of the finished passes are reused");
+            Assert.That(ctx.Scope.EarlyApplyCounts.Abandoned, Is.EqualTo(1));
+        }
+        ctx.Scope.Commit(1);
+        AssertStorageRoot(ctx, expected);
+    }
+
+    [Test]
+    [NonParallelizable]
     public void EarlyStorageApply_FailedPassIsNotAdopted()
     {
         using IDisposable gap = SetMinIdleGap(TimeSpan.Zero);
@@ -1277,6 +1328,20 @@ public class FlatWorldStateScopeProviderTests
         Assert.That(enabled.Scope.AppliesStorageWritesEarly, Is.False);
         using TestContext next = new();
         Assert.That(next.Scope.AppliesStorageWritesEarly, Is.False);
+    }
+
+    [Test]
+    public void EarlyStorageApply_StartupFailureStopsStartedHelpers([Values(1, 2)] int startedCount)
+    {
+        List<Thread> started = [];
+        Assert.Throws<ThreadStateException>(() => new IdleStorageApplier(LimboLogs.Instance, 2, thread =>
+        {
+            if (started.Count == startedCount) throw new ThreadStateException();
+            thread.Start();
+            started.Add(thread);
+        }));
+
+        foreach (Thread thread in started) Assert.That(thread.Join(5000), Is.True);
     }
 
     [Test]
@@ -1635,7 +1700,7 @@ public class FlatWorldStateScopeProviderTests
             FlatTestHelpers.SnapshotList(SnapshotWithNode(ownSnapshotPath, ownSnapshotRlp)));
 
         byte[]? Load(TreePath path, byte[] rlp) =>
-            FlatTestHelpers.LoadRlp((action, nodes) => bundle.TryLoadTrieNodeRecord(address, path, action, nodes)) is { } loaded && ValueKeccak.Compute(loaded) == ValueKeccak.Compute(rlp) ? loaded : null;
+            FlatTestHelpers.LoadRlp((action, nodes) => bundle.TryLoadTrieNodeRecord(address, path, ValueKeccak.Compute(rlp), action, nodes)) is { } loaded && ValueKeccak.Compute(loaded) == ValueKeccak.Compute(rlp) ? loaded : null;
 
         using (Assert.EnterMultipleScope())
         {
@@ -2663,10 +2728,15 @@ public class FlatWorldStateScopeProviderTests
         public Account? GetAccount(Address address) => _empty.GetAccount(address);
         public bool TryGetSlot(Address address, in UInt256 slot, ref UInt256 outValue) => _empty.TryGetSlot(address, slot, ref outValue);
         public StateId CurrentState => _empty.CurrentState;
+        public MigrationCursor? GetMigrationCursor() => null;
         public bool TryLoadStateRlp<TArg>(in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             _empty.TryLoadStateRlp(path, flags, action, arg);
         public bool TryLoadStorageRlp<TArg>(Hash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             _empty.TryLoadStorageRlp(address, path, flags, action, arg);
+        public bool TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
+            _empty.TryLoadStateRlp(path, hash, flags, action, arg);
+        public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
+            _empty.TryLoadStorageRlp(address, path, hash, flags, action, arg);
         public byte[]? GetAccountRaw(in ValueHash256 addrHash) => _empty.GetAccountRaw(addrHash);
         public bool TryGetStorageRaw(in ValueHash256 addrHash, in ValueHash256 slotHash, ref UInt256 value) => _empty.TryGetStorageRaw(addrHash, slotHash, ref value);
         public IPersistence.IFlatIterator CreateAccountIterator(in ValueHash256 startKey, in ValueHash256 endKey) => _empty.CreateAccountIterator(startKey, endKey);
@@ -3092,9 +3162,16 @@ public class FlatWorldStateScopeProviderTests
         public bool TryLoadStorageRlp<TArg>(Hash256 address, in TreePath nodePath, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             TryLoadStateRlp(nodePath, flags, action, arg);
 
+        public bool TryLoadStateRlp<TArg>(in TreePath nodePath, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
+            TryLoadStateRlp(nodePath, flags, action, arg);
+
+        public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath nodePath, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
+            TryLoadStateRlp(nodePath, flags, action, arg);
+
         public Account? GetAccount(Address address) => null;
         public bool TryGetSlot(Address address, in UInt256 slot, ref UInt256 outValue) => false;
         public StateId CurrentState => new(0, Keccak.EmptyTreeHash);
+        public MigrationCursor? GetMigrationCursor() => null;
         public byte[]? GetAccountRaw(in ValueHash256 addrHash) => null;
         public bool TryGetStorageRaw(in ValueHash256 addrHash, in ValueHash256 slotHash, ref UInt256 value) => false;
         public IPersistence.IFlatIterator CreateAccountIterator(in ValueHash256 startKey, in ValueHash256 endKey) => throw new NotSupportedException();
@@ -3137,6 +3214,14 @@ public class FlatWorldStateScopeProviderTests
 
         public bool TryLoadStorageRlp<TArg>(Hash256 address, in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct => false;
 
+        public bool TryLoadStateRlp<TArg>(in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct
+        {
+            TryLoadStateRlp(path, flags);
+            return false;
+        }
+
+        public bool TryLoadStorageRlp<TArg>(in ValueHash256 address, in TreePath path, in ValueHash256 hash, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct => false;
+
         public void Dispose()
         {
             if (Volatile.Read(ref _activeReads) != 0) _disposedDuringActiveRead = true;
@@ -3148,6 +3233,7 @@ public class FlatWorldStateScopeProviderTests
         public Account? GetAccount(Address address) => null;
         public bool TryGetSlot(Address address, in UInt256 slot, ref UInt256 outValue) => false;
         public StateId CurrentState => new(0, Keccak.EmptyTreeHash);
+        public MigrationCursor? GetMigrationCursor() => null;
         public byte[]? GetAccountRaw(in ValueHash256 addrHash) => null;
         public bool TryGetStorageRaw(in ValueHash256 addrHash, in ValueHash256 slotHash, ref UInt256 value) => false;
         public IPersistence.IFlatIterator CreateAccountIterator(in ValueHash256 startKey, in ValueHash256 endKey) => throw new NotSupportedException();

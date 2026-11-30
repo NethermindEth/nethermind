@@ -175,7 +175,7 @@ public static partial class EvmInstructions
         }
 
         // Load the initialization code from memory based on the specified position and length.
-        if (!vm.VmState.Memory.TryLoadOwned(in memoryPositionOfInitCode, in initCodeLength, out ReadOnlyMemory<byte> initCode))
+        if (!CodeInfo.TryLoadInitCode(ref vm.VmState.Memory, in memoryPositionOfInitCode, in initCodeLength, env.CallDepth + 1, out ReadOnlyMemory<byte> initCode))
             goto OutOfGas;
 
         // Check that the executing account has sufficient balance to transfer the specified value.
@@ -194,6 +194,9 @@ public static partial class EvmInstructions
         ulong accountNonce = state.GetNonce(env.ExecutingAccount);
         if (accountNonce >= ulong.MaxValue)
         {
+            if (!TEip8037.IsActive && vm.IsTracingActions)
+                TraceRejectedCreate<TGasPolicy, TOpCreate, TSpec>(vm, gas, in value, in memoryPositionOfInitCode, in initCodeLength, salt, EvmExceptionType.NonceOverflow);
+
             vm.ReturnDataBuffer = default;
             return stack.PushZero<TTracingInst, OnFlag>();
         }
@@ -207,7 +210,7 @@ public static partial class EvmInstructions
         if (isTransientCreate)
         {
             // EIP-8360: no account-creation charge; the target access is priced as an EIP-8038 account access.
-            if (!TSpec.TryConsumeAccountAccessGas(ref gas, spec, in vm.VmState.AccessTracker, vm.IsTracingAccess, contractAddress))
+            if (!TSpec.TryConsumeAccountAccessGas(ref gas, spec, in vm.VmState.AccessTracker, contractAddress))
                 goto OutOfGas;
             if (TSpec.IsEip8279Enabled && !vm.TryMeterBalAddress(contractAddress))
                 goto OutOfGas;
@@ -287,7 +290,7 @@ public static partial class EvmInstructions
         // This environment sets up the call frame for executing the contract's initialization code.
         ExecutionEnvironment callEnv = ExecutionEnvironment.Rent(
             vm.EnvironmentCache,
-            codeInfo: new CodeInfo(initCode),
+            codeInfo: CodeInfo.ForInitCode(initCode, env.CallDepth + 1),
             executingAccount: contractAddress,
             caller: env.ExecutingAccount,
             codeSource: null,
@@ -387,7 +390,7 @@ public static partial class EvmInstructions
     }
 
     /// <summary>
-    /// Reports a creation that failed its depth or balance precheck as an action that entered no frame, with the
+    /// Reports a creation that failed its depth, balance or nonce precheck as an action that entered no frame, with the
     /// gas it would have forwarded, which returns at once. Only used before EIP-8037, which moves the precheck into
     /// the creating operation, so the creation has no frame of its own.
     /// </summary>

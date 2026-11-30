@@ -51,7 +51,7 @@ public sealed class MerkleShadowFollower(
         lock (_gate)
         {
             if (_scheduler is not null) return;
-            _scheduler = new PbtBalFollowerScheduler(Follow);
+            _scheduler = new PbtBalFollowerScheduler(Follow, _logger);
             blockTree.OnUpdateMainChain += OnCanonicalChanged;
             blockTree.OnForkChoiceUpdated += OnForkChoiceUpdated;
         }

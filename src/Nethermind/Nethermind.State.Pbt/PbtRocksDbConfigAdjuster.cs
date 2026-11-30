@@ -37,7 +37,7 @@ public sealed class PbtRocksDbConfigAdjuster(
 {
     private readonly ILogger _logger = logManager.GetClassLogger<PbtRocksDbConfigAdjuster>();
 
-    public IRocksDbConfig GetForDatabase(string databaseName, string? columnName)
+    public IRocksDbConfig GetForDatabase(string? databaseName, string? columnName)
     {
         // The migration's scratch genesis source has no IDbConfig entries either, so it takes the global options.
         if (databaseName == MigrationGenesisSource.DbName) return new PerTableDbConfig(dbConfig, databaseName, columnName, validate: false);

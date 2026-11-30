@@ -677,7 +677,6 @@ public class PbtAnchorImportTests
         public string Name => database.Name;
         public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => database.Get(key, flags);
         public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) => database.Set(key, value, flags);
-        public KeyValuePair<byte[], byte[]?>[] this[byte[][] keys] => database[keys];
         public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => database.GetAll(ordered);
         public IEnumerable<byte[]> GetAllKeys(bool ordered = false) => database.GetAllKeys(ordered);
         public IEnumerable<byte[]> GetAllValues(bool ordered = false) => database.GetAllValues(ordered);

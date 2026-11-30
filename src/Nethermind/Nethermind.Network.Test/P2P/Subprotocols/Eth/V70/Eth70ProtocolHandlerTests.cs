@@ -165,6 +165,21 @@ public class Eth70ProtocolHandlerTests
     }
 
     [Test]
+    public void Should_prefetch_receipts_a_window_at_a_time()
+    {
+        using GetReceiptsMessage70 request = new(1111, 0, Enumerable.Repeat(Keccak.Zero, 40).ToArray().ToPooledList());
+        _syncManager.GetReceipts(Arg.Any<Hash256>()).Returns(Array.Empty<TxReceipt>());
+
+        HandleIncomingStatusMessage();
+        HandleZeroMessage(request, Eth70MessageCode.GetReceipts);
+
+        _syncManager.ReceivedWithAnyArgs(3).PrefetchReceipts(null!, 0, 0);
+        _syncManager.Received(1).PrefetchReceipts(Arg.Any<IReadOnlyList<Hash256>>(), 0, 16);
+        _syncManager.Received(1).PrefetchReceipts(Arg.Any<IReadOnlyList<Hash256>>(), 16, 16);
+        _syncManager.Received(1).PrefetchReceipts(Arg.Any<IReadOnlyList<Hash256>>(), 32, 8);
+    }
+
+    [Test]
     public void Should_stop_response_when_receipts_are_not_known_locally()
     {
         using GetReceiptsMessage70 request = new(1111, 0, new[] { Keccak.Zero }.ToPooledList());
@@ -482,7 +497,8 @@ public class Eth70ProtocolHandlerTests
         });
 
         HandleIncomingStatusMessage();
-        Task<IOwnedReadOnlyList<TxReceipt[]>> task = _handler.GetReceipts([Keccak.Zero, TestItem.KeccakA], new[] { block1.Length, block2.Length }, CancellationToken.None);
+        Task<IOwnedReadOnlyList<TxReceipt[]>> task = _handler.GetReceipts([Keccak.Zero, TestItem.KeccakA],
+            new[] { block1.Length, block2.Length }, CancellationToken.None);
 
         if (exceedsCount)
         {
@@ -499,17 +515,45 @@ public class Eth70ProtocolHandlerTests
         AssertReceiptsEqual(result[1], block2);
     }
 
+    [TestCase(-1, 3)]
+    [TestCase(1, 2)]
+    [TestCase(2, 3)]
+    [TestCase(3, 3)]
+    public async Task Caller_receipt_bounds_do_not_widen_the_known_body_count(int bound, int received)
+    {
+        Hash256 hash = TestItem.KeccakA;
+        SetupBlockMetadata(hash, 1_000_000, 42_000, 100_000, 100_000);
+        GetReceiptsMessage70? request = null;
+        _session.When(session => session.DeliverMessage(Arg.Any<GetReceiptsMessage70>()))
+            .Do(call => request = call.Arg<GetReceiptsMessage70>());
+        HandleIncomingStatusMessage();
+        using CancellationTokenSource cancellation = new();
+        Task pending = _handler.GetReceipts([hash], new[] { bound }, cancellation.Token);
+        try
+        {
+            Assert.That(request, Is.Not.Null);
+            UndecodableResponse.AssertReceiptsRejectedBeforeDecoding(_handler.HandleMessage,
+                UndecodableResponse.CreateReceipts(request!.RequestId, received, Rlp.Encode(0)), Eth70MessageCode.Receipts);
+        }
+        finally
+        {
+            await cancellation.CancelAsync();
+            await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
     [Test]
     public async Task Should_not_page_receipts_of_block_with_unknown_header(
         [Values(0, 1)] int knownLeadingBlocks,
-        [Values] bool unknownBlockIncomplete)
+        [Values] bool unknownBlockIncomplete, [Values] bool bounded)
     {
         Hash256[] hashes = [Keccak.Zero, TestItem.KeccakA];
         _syncManager.FindHeader(hashes[knownLeadingBlocks]).Returns((BlockHeader?)null);
         StrongBox<int> requestCount = RespondWithSingleReceiptPages(knownLeadingBlocks > 0, unknownBlockIncomplete);
 
         HandleIncomingStatusMessage();
-        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(hashes.Take(knownLeadingBlocks + 1).ToArray(), CancellationToken.None);
+        ReadOnlyMemory<int> counts = bounded ? new[] { 2, 2 } : ReadOnlyMemory<int>.Empty;
+        using IOwnedReadOnlyList<TxReceipt[]> result = await _handler.GetReceipts(hashes.Take(knownLeadingBlocks + 1).ToArray(), counts, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1597,6 +1641,43 @@ public class Eth70ProtocolHandlerTests
         {
             Assert.That(responses[1].Message, Is.EqualTo(responses[0].Message));
             Assert.That(responses[1].LastBlockIncomplete, Is.EqualTo(responses[0].LastBlockIncomplete));
+        }
+    }
+
+    [Test]
+    public void Serves_full_receipts_response_as_decoded_ones([Values(0L, 3L)] long firstBlockReceiptIndex)
+    {
+        const int count = 64;
+        TxReceipt[][] blocks = [.. Enumerable.Range(0, count).Select(static i => SoftLimitTestHelper.CreateLogHeavyReceipts(200 + i))];
+        Hash256[] hashes = [.. Enumerable.Range(0, count).Select(static i => Keccak.Compute(i.ToString()))];
+        for (int i = 0; i < count; i++) _syncManager.GetReceipts(hashes[i]).Returns(blocks[i]);
+        ReceiptsMessageSerializer70 serializer = new(_specProvider);
+        byte[]? response = null;
+        int servedCount = 0;
+        bool lastBlockIncomplete = false;
+        _session.When(session => session.DeliverMessage(Arg.Any<ReceiptsMessage70>()))
+            .Do(call =>
+            {
+                ReceiptsMessage70 message = (ReceiptsMessage70)call[0];
+                servedCount = message.TxReceipts.Count;
+                lastBlockIncomplete = message.LastBlockIncomplete;
+                response = new byte[serializer.GetLength(message)];
+                serializer.Serialize(response, message);
+            });
+        HandleIncomingStatusMessage();
+
+        using GetReceiptsMessage70 request = new(1111, firstBlockReceiptIndex, hashes.ToPooledList());
+        HandleZeroMessage(request, Eth70MessageCode.GetReceipts);
+
+        TxReceipt[][] expectedBlocks = blocks[..servedCount];
+        expectedBlocks[0] = expectedBlocks[0][(int)firstBlockReceiptIndex..];
+        using ReceiptsMessage70 decoded = new(1111, expectedBlocks.ToPooledList(), lastBlockIncomplete);
+        byte[] expected = new byte[serializer.GetLength(decoded)];
+        serializer.Serialize(expected, decoded);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(expected, Has.Length.GreaterThan(1024 * 1024));
+            Assert.That(response, Is.EqualTo(expected));
         }
     }
 

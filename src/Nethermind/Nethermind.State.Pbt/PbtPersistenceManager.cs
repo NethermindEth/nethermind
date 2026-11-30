@@ -73,8 +73,9 @@ public class PbtPersistenceManager(IPbtConfig config, IStateHeaderProvider final
             && latest.BlockNumber.SaturatingSub(nextBoundary) >= (ulong)config.MinReorgDepth
             && finalizedStateProvider.GetFinalizedHeader(nextBoundary)?.StateRoot is Hash256 root)
         {
-            (PbtPersistedSnapshot?, PbtSnapshot?) candidate = FindCandidate(new(nextBoundary, root), persisted);
-            if (candidate is not (null, null)) return new() { Persist = candidate };
+            (PbtPersistedSnapshot? Persisted, PbtSnapshot? InMemory) candidate = FindCandidate(new(nextBoundary, root), persisted);
+            if (IsDeferrablePartialChunk(candidate.Persisted, persisted, nextBoundary, latest)) candidate.Persisted!.Dispose();
+            else if (candidate is not (null, null)) return new() { Persist = candidate };
         }
         if (depth > _backstopReorgDepth)
         {
@@ -114,6 +115,26 @@ public class PbtPersistenceManager(IPbtConfig config, IStateHeaderProvider final
         }
         return new();
     }
+
+    /// <summary>
+    /// Whether a finalized-driven persisted-tier candidate stops short of the next compaction boundary and
+    /// can wait one more compaction window for the full chunk.
+    /// </summary>
+    /// <remarks>
+    /// When persistence outruns the persisted-snapshot compactor, the walk only finds the oldest small piece
+    /// of the range, and draining it piece by piece costs one RocksDB batch each instead of one per range.
+    /// Deferring is bounded: once the head is a full window past the <c>MinReorgDepth</c> gate, the partial
+    /// chunk is persisted as before. Only a base on a compaction boundary, or one no persisted snapshot ends
+    /// at, defers. A fresh database never defers: from <c>PreGenesis</c> the full chunk spans more than
+    /// <c>CompactSize</c> and can never be persisted whole.
+    /// </remarks>
+    private bool IsDeferrablePartialChunk(PbtPersistedSnapshot? candidate, in StateId persisted, ulong nextBoundary, in StateId latest) =>
+        candidate is not null
+        && candidate.To.BlockNumber != nextBoundary
+        && persisted != StateId.PreGenesis
+        && (nextBoundary - persisted.BlockNumber == (ulong)config.CompactSize
+            || !repository.HasBasePersistedSnapshot(persisted))
+        && latest.BlockNumber.SaturatingSub(nextBoundary) < (ulong)config.MinReorgDepth + (ulong)config.CompactSize;
 
     private StateId ForcedSeed(in StateId latest) => repository.GetLastCommittedStateId() ?? repository.GetLastSnapshotId() ?? latest;
     private bool AcceptFinalizedRoot(StateId state) => finalizedStateProvider.GetFinalizedHeader(state.BlockNumber)?.StateRoot is not { } root || state.StateRoot == root.ValueHash256;
@@ -178,7 +199,7 @@ public class PbtPersistenceManager(IPbtConfig config, IStateHeaderProvider final
 
     public StateId FlushToPersistenceState(CancellationToken cancellationToken)
     {
-        _persistenceLock.Wait();
+        _persistenceLock.Wait(cancellationToken);
         try
         {
             StateId persisted = GetCurrentPersistedStateId();

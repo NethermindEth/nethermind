@@ -25,7 +25,9 @@ public sealed class PbtUnsupportedTreeSyncStore : ITreeSyncStore
 
     public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) => throw Unsupported();
 
-    public void EnsureStorageEmpty(Hash256 address) => throw Unsupported();
+    public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) => throw Unsupported();
+
+    public void EnsureStorageEmpty(in ValueHash256 address) => throw Unsupported();
 
     public void FinalizeSync(BlockHeader pivotHeader) => throw Unsupported();
 

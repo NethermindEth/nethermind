@@ -36,6 +36,7 @@ public sealed unsafe class TrieNodeLogGeneration : RefCountingDisposable
 
     private readonly ulong* _slots;
     private readonly int _mask;
+    private readonly Action<string, Exception> _onDeleteFailed;
     private int _preserve;
 
     public ulong Number { get; }
@@ -56,8 +57,9 @@ public sealed unsafe class TrieNodeLogGeneration : RefCountingDisposable
 
     public bool IsFlushed { get; set; }
 
-    public TrieNodeLogGeneration(ulong number, string path, int capacity)
+    public TrieNodeLogGeneration(ulong number, string path, int capacity, Action<string, Exception> onDeleteFailed)
     {
+        _onDeleteFailed = onDeleteFailed;
         Number = number;
         Path = path;
         Capacity = Math.Max(MinCapacity, (int)BitOperations.RoundUpToPowerOf2((uint)capacity));
@@ -226,7 +228,14 @@ public sealed unsafe class TrieNodeLogGeneration : RefCountingDisposable
         Interlocked.Add(ref _aliveIndexBytes, -IndexBytes);
         if (Volatile.Read(ref _preserve) == 0)
         {
-            try { File.Delete(Path); } catch { /* best-effort */ }
+            try
+            {
+                File.Delete(Path);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                _onDeleteFailed(Path, e);
+            }
         }
     }
 }

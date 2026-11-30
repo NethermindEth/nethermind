@@ -467,7 +467,7 @@ public class MigrationBalFollowerTests
                 Assert.That(result, Is.EqualTo(repairable));
                 Assert.That(consumed, Is.EqualTo(repairable ? 1 : 0));
                 Assert.That(_balStore.Exists(to.Number, to.Hash!), Is.EqualTo(repairable));
-                Assert.That(_allocations, Has.Count.EqualTo(repairable ? 1 : 51));
+                Assert.That(_allocations, Has.Count.EqualTo(repairable ? 1 : 50));
             }
         }
 

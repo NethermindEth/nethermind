@@ -1018,7 +1018,6 @@ public class ImportPbtFromPreimageFlatTests
             public string Name => database.Name;
             public byte[]? FirstKey => Sorted.FirstKey;
             public byte[]? LastKey => Sorted.LastKey;
-            public KeyValuePair<byte[], byte[]?>[] this[byte[][] keys] => database[keys];
             public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => owner.ForbidPointReads ? throw new InvalidOperationException("Scanner must not perform point reads.") : database.Get(key, flags);
             public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None) => database.Set(key, value, flags);
             public IEnumerable<KeyValuePair<byte[], byte[]>> GetAll(bool ordered = false) => database.GetAll(ordered);

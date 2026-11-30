@@ -72,7 +72,7 @@ public class Eth69ProtocolHandler(
         switch (message.PacketType)
         {
             case Eth69MessageCode.Status:
-                StatusMessage69 statusMsg = Deserialize<StatusMessage69>(message);
+                StatusMessage69 statusMsg = DeserializeStatus<StatusMessage69>(message);
                 ReportIn(statusMsg, size);
                 Handle(statusMsg);
                 return true;
@@ -158,7 +158,7 @@ public class Eth69ProtocolHandler(
             NetworkId = SyncServer.NetworkId,
             GenesisHash = SyncServer.Genesis.Hash!,
             ForkId = _forkInfo.GetForkId(head.Number, head.Timestamp),
-            EarliestBlock = SyncServer.LowestBlock,
+            EarliestBlock = Math.Min(SyncServer.LowestBlock, head.Number),
             LatestBlock = head.Number,
             LatestBlockHash = head.Hash!
         };

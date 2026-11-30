@@ -6,7 +6,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Int256;
-using Nethermind.Serialization.Rlp;
 
 namespace Ethereum.Test.Base
 {
@@ -35,6 +34,12 @@ namespace Ethereum.Test.Base
         public Dictionary<Address, AccountState>? Pre { get; set; }
         public Dictionary<Address, AccountState>? PostState { get; set; }
         public Hash256? PostStateRoot { get; set; }
+
+        /// <summary>The <c>blockchain_tests_engine_x</c> pre-allocation group the test runs on.</summary>
+        public string? PreHash { get; set; }
+
+        /// <summary>The <c>blockchain_tests_engine_x</c> post-state as changes to the group's pre-allocation; a null account is deleted.</summary>
+        public Dictionary<Address, AccountState?>? PostStateDiff { get; set; }
 
         public override string? ToString() => Name;
     }

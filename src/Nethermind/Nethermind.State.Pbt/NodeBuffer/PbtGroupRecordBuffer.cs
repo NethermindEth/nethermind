@@ -148,8 +148,7 @@ public sealed class PbtGroupRecordBuffer : IPbtGroupRecordBuffer
         lock (_lock)
         {
             ThrowIfUnavailable();
-            if (generation < _oldestLive || generation > _active.Id || _generations[generation & GenerationSlotMask]!.Dropping)
-                throw new ObjectDisposedException(nameof(PbtGroupRecordBufferPin));
+            ObjectDisposedException.ThrowIf(generation < _oldestLive || generation > _active.Id || _generations[generation & GenerationSlotMask]!.Dropping, typeof(PbtGroupRecordBufferPin));
             _pinCount++;
             _generations[generation & GenerationSlotMask]!.PinCount++;
             _generations[generation & GenerationSlotMask]!.HeadPinCount++;

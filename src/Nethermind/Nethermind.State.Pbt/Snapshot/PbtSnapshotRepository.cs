@@ -553,6 +553,11 @@ public class PbtSnapshotRepository(IMetricsConfig metricsConfig, [KeyFilter(DbNa
         lock (_lock) return state == baseState || HasPersistedBase(state);
     }
 
+    public bool HasBasePersistedSnapshot(in StateId stateId)
+    {
+        lock (_lock) return HasPersistedBase(stateId);
+    }
+
     public void MarkPersistedTierForShutdown()
     {
         lock (_lock) foreach (PbtPersistedSnapshot snapshot in _persisted.Snapshots) snapshot.PersistOnShutdown();

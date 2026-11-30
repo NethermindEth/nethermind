@@ -101,8 +101,7 @@ public sealed class PbtCodeReassembly : IDisposable
     public void Dispose()
     {
         _cancellation.Cancel();
-        try { _rebuild?.Wait(); }
-        catch (AggregateException) { }
+        _rebuild?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
         _codeWriter.Dispose();
         _chunkWriter?.Dispose();
         _stemCursor?.Dispose();

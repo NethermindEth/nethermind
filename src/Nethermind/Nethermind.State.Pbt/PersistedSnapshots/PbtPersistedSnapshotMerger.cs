@@ -132,7 +132,7 @@ public static class PbtPersistedSnapshotMerger
 
         public MergeCursor(PbtPersistedSnapshot snapshot)
         {
-            if (!snapshot.TryLease()) throw new ObjectDisposedException(nameof(snapshot));
+            ObjectDisposedException.ThrowIf(!snapshot.TryLease(), snapshot);
             _snapshot = snapshot;
             WholeReadSession? session = null;
             try
