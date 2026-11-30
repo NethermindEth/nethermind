@@ -154,12 +154,12 @@ public static class FrameTxSignatureValidator
     /// into <see cref="TxFrameSignature.Recovered"/> and the process-wide caches, parallelizing across entries
     /// when a transaction carries more than three signatures.</summary>
     /// <remarks>Never decides validity: every entry is still fully checked when the transaction executes.</remarks>
-    internal static void RecoverSigners(Transaction tx, IEthereumEcdsa ecdsa, IPrecompile? p256Precompile, IReleaseSpec? spec)
+    internal static void RecoverSigners(Transaction tx, IEthereumEcdsa ecdsa, IPrecompile? p256Precompile, IReleaseSpec spec)
     {
         TxFrameSignature[]? signatures = tx.FrameSignatures;
         if (signatures is null || signatures.Length == 0) return;
 
-        bool verifyP256 = p256Precompile is not null && spec is not null;
+        bool verifyP256 = p256Precompile is not null;
         bool hasWork = false;
         bool needsSigHash = false;
         for (int i = 0; i < signatures.Length; i++)
@@ -224,7 +224,7 @@ public static class FrameTxSignatureValidator
         in ValueHash256 sigHash,
         IEthereumEcdsa ecdsa,
         IPrecompile? p256Precompile,
-        IReleaseSpec? spec)
+        IReleaseSpec spec)
     {
         if (signature.Scheme == TxFrameSignature.SchemeSecp256k1)
         {
@@ -232,7 +232,7 @@ public static class FrameTxSignatureValidator
             ValueHash256 message = signature.Msg.IsEmpty ? sigHash : new ValueHash256(signature.Msg.Span);
             RecoverSecp256k1(signature, raw, in message, ecdsa);
         }
-        else if (p256Precompile is not null && spec is not null && signature.Scheme == TxFrameSignature.SchemeP256)
+        else if (p256Precompile is not null && signature.Scheme == TxFrameSignature.SchemeP256)
         {
             if (!TryPrepareP256(signature, sender, p256Precompile, out ReadOnlySpan<byte> raw, out Address? resolvedSigner)) return;
             ValueHash256 message = signature.Msg.IsEmpty ? sigHash : new ValueHash256(signature.Msg.Span);

@@ -417,7 +417,7 @@ public class FrameTxSignatureValidatorTests
         tx.FrameSignatures = [Secp256k1Entry(tx, TestItem.PrivateKeyB, signer: TestItem.PrivateKeyB.Address)];
         Assert.That(FrameTxSignatureValidator.SignersRecovered(tx, checkP256: false), Is.False);
 
-        FrameTxSignatureValidator.RecoverSigners(tx, _ethereumEcdsa, p256Precompile: null, spec: null);
+        FrameTxSignatureValidator.RecoverSigners(tx, _ethereumEcdsa, p256Precompile: null, _spec);
 
         using (Assert.EnterMultipleScope())
         {
@@ -433,7 +433,7 @@ public class FrameTxSignatureValidatorTests
         Transaction tx = CreateFrameTx();
         tx.BlobVersionedHashes = [BlobVersionedHash(0x01)];
         tx.FrameSignatures = [Secp256k1Entry(tx, TestItem.PrivateKeyB, signer: TestItem.PrivateKeyB.Address)];
-        FrameTxSignatureValidator.RecoverSigners(tx, _ethereumEcdsa, p256Precompile: null, spec: null);
+        FrameTxSignatureValidator.RecoverSigners(tx, _ethereumEcdsa, p256Precompile: null, _spec);
 
         tx.BlobVersionedHashes = [BlobVersionedHash(0x02)];
 
@@ -453,7 +453,7 @@ public class FrameTxSignatureValidatorTests
         highS.AsSpan(33).Fill(0xFF);
         tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, TestItem.AddressB, default, highS)];
 
-        FrameTxSignatureValidator.RecoverSigners(tx, _ethereumEcdsa, p256Precompile: null, spec: null);
+        FrameTxSignatureValidator.RecoverSigners(tx, _ethereumEcdsa, p256Precompile: null, _spec);
 
         Assert.That(tx.FrameSignatures[0].Recovered, Is.Null);
     }
