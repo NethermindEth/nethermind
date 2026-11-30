@@ -150,9 +150,8 @@ public class SocketRlpxConnectionTests
 
     [Test]
     public async Task Stops_decoding_after_a_frame_fails_authentication(
-        [Values] bool header,
-        [Values] bool privileged,
-        [Values] bool split)
+        [Values] FrameCorruption corruption,
+        [Values] bool privileged)
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(privileged: privileged);
         // Frames are encoded in the order they are sent, since each one advances the peer's cipher and MAC.
@@ -160,17 +159,20 @@ public class SocketRlpxConnectionTests
         byte[] corrupted = test.Peer.Encode(0x11, Content(100, 2), EncodingMode.Framed);
         byte[] last = test.Peer.Encode(0x12, Content(100, 3), EncodingMode.Framed);
         // A header MAC byte, or the payload MAC's last byte.
-        corrupted[header ? Frame.HeaderSize : ^1] ^= 0xFF;
+        corrupted[corruption == FrameCorruption.HeaderMac ? Frame.HeaderSize : ^1] ^= 0xFF;
 
-        if (split)
+        if (corruption == FrameCorruption.SplitFramePayloadMac)
         {
             // The corrupted frame's header arrives alone, so its payload MAC is checked after the payload is decrypted
             // across reads rather than in the whole-frame path.
             int headerLength = Frame.HeaderSize + Frame.MacSize;
+            int frameSize = corrupted.Length - headerLength - Frame.MacSize;
             await test.Peer.SendAsync(first);
             await test.WaitForEventsAsync(1);
+            int rentals = test.Pool.Rented.Length;
             await test.Peer.SendAsync(corrupted[..headerLength]);
-            await Task.Delay(200);
+            // The frame buffer is rented once the header is authenticated, so the rest can't join the header's read.
+            Assert.That(() => test.Pool.Rented[rentals..], Does.Contain(Frame.HeaderSize + frameSize).After(5000, 10));
             await test.Peer.SendAsync([.. corrupted[headerLength..], .. last]);
         }
         else
@@ -798,6 +800,14 @@ public class SocketRlpxConnectionTests
         byte[] content = new byte[length];
         new Random(seed).NextBytes(content);
         return content;
+    }
+
+    public enum FrameCorruption
+    {
+        HeaderMac,
+        PayloadMac,
+        /// <summary>The payload MAC of a frame whose header arrives in an earlier read.</summary>
+        SplitFramePayloadMac,
     }
 
     private sealed class PayloadMessage(byte[] payload, Action? onSerialize = null) : P2PMessage
