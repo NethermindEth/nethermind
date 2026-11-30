@@ -4,6 +4,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
@@ -72,7 +73,7 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         IReadOnlyList<SingleAttestation> submitted = [];
         _api.SubmitAttestations(Arg.Do<IReadOnlyList<SingleAttestation>>(attestations => submitted = attestations), Arg.Any<CancellationToken>())
             .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>(refused ? [new SubmissionFailure(1, "The signature is invalid.")] : []));
-        string attestation = $$$"""{"committee_index":"3","attester_index":"9","data":{"slot":"7","index":"0","beacon_block_root":"{{{Root}}}","source":{"epoch":"1","root":"{{{Root}}}"},"target":{"epoch":"2","root":"{{{OtherRoot}}}"}},"signature":"{{{Signature}}}"}""";
+        string attestation = AttestationJson();
 
         using HttpResponseMessage response = await Send(HttpMethod.Post, "/eth/v2/beacon/pool/attestations", $"[{attestation},{attestation}]", consensusVersion: "fulu");
 
@@ -84,6 +85,83 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         Assert.That(submitted.Select(SingleAttestation.Encode), Is.EqualTo(new[] { expected, expected }));
     }
 
+    [Test]
+    public async Task Pool_attestations_submit_valid_items_and_report_original_failure_indices([Values] bool refused)
+    {
+        IReadOnlyList<SingleAttestation> submitted = [];
+        _api.SubmitAttestations(Arg.Do<IReadOnlyList<SingleAttestation>>(attestations => submitted = attestations), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>(refused ? [new SubmissionFailure(1, "The signature is invalid.")] : []));
+        string attestation = AttestationJson();
+
+        using HttpResponseMessage response = await Send(HttpMethod.Post, "/eth/v2/beacon/pool/attestations", $"[null,{attestation},{{}},{AttestationJson(10)},{AttestationJson(11)}]", consensusVersion: "fulu");
+
+        string submissionFailure = refused ? """,{"index":3,"message":"The signature is invalid."}""" : "";
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That((response.StatusCode, await response.Content.ReadAsStringAsync()), Is.EqualTo((HttpStatusCode.BadRequest,
+            $$"""{"code":400,"message":"Some attestations were not published.","failures":[{"index":0,"message":"Attestation 0 is malformed."},{"index":2,"message":"Attestation 2 is malformed."}{{submissionFailure}}]}""")));
+        Assert.That(submitted.Select(item => (item.CommitteeIndex, item.AttesterIndex, item.Data!.Slot)), Is.EqualTo(new[] { (3UL, 9UL, 7UL), (3UL, 10UL, 7UL), (3UL, 11UL, 7UL) }));
+    }
+
+    [Test]
+    public async Task Oversized_attestation_batches_are_rejected_before_parsing_or_submission()
+    {
+        string attestation = AttestationJson();
+        string body = "[" + string.Join(",", Enumerable.Range(0, 129).Select(i => i % 2 == 0 ? "null" : attestation)) + "]";
+
+        using HttpResponseMessage response = await Send(HttpMethod.Post, "/eth/v2/beacon/pool/attestations", body, consensusVersion: "fulu");
+
+        await AssertErrorAsync(response, HttpStatusCode.BadRequest);
+        Assert.That(_api.ReceivedCalls(), Is.Empty);
+    }
+
+    [Test]
+    public async Task Attestation_batch_at_the_item_limit_is_submitted()
+    {
+        int submittedCount = 0;
+        _api.SubmitAttestations(Arg.Do<IReadOnlyList<SingleAttestation>>(items => submittedCount = items.Count), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IReadOnlyList<SubmissionFailure>>([]));
+        string body = "[" + string.Join(",", Enumerable.Repeat(AttestationJson(), 128)) + "]";
+
+        using HttpResponseMessage response = await Send(HttpMethod.Post, "/eth/v2/beacon/pool/attestations", body, consensusVersion: "fulu");
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        Assert.That(submittedCount, Is.EqualTo(128));
+    }
+
+    [Test]
+    public async Task Attestation_data_can_be_requested_as_ssz()
+    {
+        _api.ProduceAttestationData(7, 0, Arg.Any<CancellationToken>()).Returns(new ValueTask<AttestationData>(Data()));
+        using HttpRequestMessage request = new(HttpMethod.Get, "/eth/v1/validator/attestation_data?slot=7");
+        request.Headers.Accept.ParseAdd(ContentNegotiation.OctetStream);
+
+        using HttpResponseMessage response = await _host.Client.SendAsync(request);
+
+        byte[] expected = new byte[128];
+        expected[0] = 7;
+        expected.AsSpan(16, 32).Fill(0xcd);
+        expected[48] = 1;
+        expected.AsSpan(56, 32).Fill(0xcd);
+        expected[88] = 2;
+        expected.AsSpan(96, 32).Fill(0xce);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        Assert.That(response.Content.Headers.ContentType?.MediaType, Is.EqualTo(ContentNegotiation.OctetStream));
+        Assert.That(await response.Content.ReadAsByteArrayAsync(), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task Legacy_proposer_duties_are_not_aliased_to_the_v2_dependent_root()
+    {
+        using HttpResponseMessage response = await _host.Client.GetAsync("/eth/v1/validator/duties/proposer/5");
+
+        await AssertErrorAsync(response, HttpStatusCode.NotImplemented);
+        Assert.That(_api.ReceivedCalls(), Is.Empty);
+    }
+
+    [TestCase("POST", "/eth/v1/validator/duties/attester/5", "[]", null, TestName = "Attester duties without validator indices")]
+    [TestCase("POST", "/eth/v1/validator/duties/sync/5", "[]", null, TestName = "Sync duties without validator indices")]
     [TestCase("POST", "/eth/v1/validator/duties/attester/x", """["1"]""", null, TestName = "An epoch that is not a uint64")]
     [TestCase("POST", "/eth/v1/validator/duties/attester/5", """["-1"]""", null, TestName = "A validator index that is not a uint64")]
     [TestCase("POST", "/eth/v1/validator/duties/attester/5", """["18446744073709551616"]""", null, TestName = "A validator index that overflows uint64")]
@@ -113,6 +191,9 @@ public class ValidatorEndpointsTests : BeaconApiFixture
 
         Assert.That((response.StatusCode, await response.Content.ReadAsStringAsync()), Is.EqualTo((expected, $$"""{"code":{{(int)expected}},"message":"refused for the test"}""")));
     }
+
+    private static string AttestationJson(ulong attesterIndex = 9) =>
+        $$$"""{"committee_index":"3","attester_index":"{{{attesterIndex}}}","data":{"slot":"7","index":"0","beacon_block_root":"{{{Root}}}","source":{"epoch":"1","root":"{{{Root}}}"},"target":{"epoch":"2","root":"{{{OtherRoot}}}"}},"signature":"{{{Signature}}}"}""";
 
     private static AttestationData Data() => new()
     {

@@ -71,7 +71,7 @@ public class BeaconApiHostTests : BeaconApiFixture
         "GET /eth/v1/node/peers/{peerId} json",
         "GET /eth/v1/node/syncing json",
         "GET /eth/v1/node/version json",
-        "GET /eth/v1/validator/attestation_data json",
+        "GET /eth/v1/validator/attestation_data ssz+json",
         "GET /eth/v1/validator/{**path} none",
         "GET /eth/v2/beacon/blocks/{blockId} ssz+json",
         "GET /eth/v2/beacon/blocks/{blockId}/attestations json",
