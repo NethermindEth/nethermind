@@ -270,5 +270,5 @@ jobs:
           runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
 
       - name: Explain a preemption
-        if: always() && steps.destroy.outputs.preempted == 'true'
-        run: echo "::notice title=Sync PR Gate::The SPOT VM was reclaimed by GCE, not a sync failure. Re-run this entry's 'Create runner' job to retry on a new VM."
+        if: always() && steps.destroy.outputs.preempted == 'true' && needs.sync-hoodi.result != 'success'
+        run: echo "::notice title=Sync PR Gate::GCE reclaimed the SPOT VM during this entry. If the sync failed because of it, re-run this entry's 'Create runner' job to retry on a new VM."
