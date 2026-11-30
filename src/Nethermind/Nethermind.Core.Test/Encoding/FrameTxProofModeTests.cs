@@ -9,7 +9,6 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
-using Nethermind.Serialization.Rlp.TxDecoders;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
