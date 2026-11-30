@@ -568,7 +568,7 @@ public partial class EthRpcModuleTests
 
     [Test]
     public async Task Eth_new_filter_over_client_limit_returns_limit_exceeded_only_to_that_client(
-        [Values("eth_newBlockFilter", "eth_newPendingTransactionFilter")] string method)
+        [Values("eth_newFilter", "eth_newBlockFilter", "eth_newPendingTransactionFilter")] string method)
     {
         using Context ctx = await Context.Create(configurer: builder => builder.AddDecorator<IJsonRpcConfig>((_, config) =>
         {
@@ -578,9 +578,11 @@ public partial class EthRpcModuleTests
         JsonRpcContext client = new(RpcEndpoint.Http) { RemoteAddress = IPAddress.Parse("10.0.0.1") };
         JsonRpcContext otherClient = new(RpcEndpoint.Http) { RemoteAddress = IPAddress.Parse("10.0.0.2") };
 
-        string first = await RpcTest.TestSerializedRequest(ctx.Test.EthRpcModule, client, method);
-        string overLimit = await RpcTest.TestSerializedRequest(ctx.Test.EthRpcModule, client, method);
-        string other = await RpcTest.TestSerializedRequest(ctx.Test.EthRpcModule, otherClient, method);
+        object[] parameters = method == "eth_newFilter" ? [new { fromBlock = "latest" }] : [];
+
+        string first = await RpcTest.TestSerializedRequest(ctx.Test.EthRpcModule, client, method, parameters);
+        string overLimit = await RpcTest.TestSerializedRequest(ctx.Test.EthRpcModule, client, method, parameters);
+        string other = await RpcTest.TestSerializedRequest(ctx.Test.EthRpcModule, otherClient, method, parameters);
 
         using (Assert.EnterMultipleScope())
         {
