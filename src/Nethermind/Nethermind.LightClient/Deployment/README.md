@@ -270,16 +270,16 @@ Run from the repository root. The build context must contain the source tree:
 
 ```sh
 docker build --file src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile \
-  --build-arg VERSION=1.0.1 \
-  --tag nethermindeth/nethermind:light-client-1.0.1 .
+  --build-arg VERSION=1.0.2 \
+  --tag nethermindeth/nethermind:light-client-1.0.2 .
 ```
 
 For both supported architectures with a configured Buildx builder:
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 \
-  --file src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile --build-arg VERSION=1.0.1 \
-  --tag your-registry/light-client:1.0.1 --push .
+  --file src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile --build-arg VERSION=1.0.2 \
+  --tag your-registry/light-client:1.0.2 --push .
 ```
 
 The image copies Microsoft's `libmsquic` and its `libnuma` dependency into the chiseled runtime for beacon QUIC; without them beacon P2P falls back to TCP.
@@ -300,7 +300,7 @@ docker run --rm --name nethermind-lc \
   -p 30303:30303/tcp -p 30303:30303/udp \
   -p 9050:9050/tcp -p 9050:9050/udp -p 9051:9051/udp \
   -v nethermind-light-client_light-client-data:/data \
-  nethermindeth/nethermind:light-client-1.0.1 \
+  nethermindeth/nethermind:light-client-1.0.2 \
   --network mainnet --checkpoint-url https://mainnet.checkpoint.sigp.io
 ```
 
@@ -317,13 +317,13 @@ publishes the release using these inputs:
 
 ```sh
 gh workflow run publish-docker.yml --ref YOUR_RELEASE_REF \
-  -f image-name=nethermind -f tag=light-client-1.0.1 \
+  -f image-name=nethermind -f tag=light-client-1.0.2 \
   -f dockerfile=src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile \
   -f version-file=src/Nethermind/Nethermind.LightClient/Nethermind.LightClient.csproj
 ```
 
 The selected ref must contain the deployment and independent LC version. The
-workflow publishes `nethermindeth/nethermind:light-client-1.0.1` using the repository's
+workflow publishes `nethermindeth/nethermind:light-client-1.0.2` using the repository's
 configured registry credentials. The action couples this Dockerfile to its
 independent project version and requires `light-client-<version>`; omitting the
 version-file input derives the LC project automatically. It rejects EL version
