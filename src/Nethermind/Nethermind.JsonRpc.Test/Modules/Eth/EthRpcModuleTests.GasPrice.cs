@@ -3,8 +3,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -12,6 +16,8 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Modules.Eth;
+using Nethermind.JsonRpc.Modules.Eth.FeeHistory;
 using Nethermind.JsonRpc.Modules.Eth.GasPrice;
 using Nethermind.Logging;
 using Nethermind.Specs;
@@ -52,6 +58,32 @@ public partial class EthRpcModuleTests
         ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(specProvider);
 
         return await ctx.Test.TestEthRpc("eth_blobBaseFee");
+    }
+
+    [Test]
+    public async Task Eth_blobBaseFee_at_bpo_boundary_matches_last_fee_history_entry()
+    {
+        TestSpecProvider specProvider = new(Osaka.Instance) { ForkOnBlockNumber = 1, NextForkSpec = BPO1.Instance };
+        using Context ctx = await Context.Create(specProvider);
+        Block head = Build.A.Block.WithNumber(0)
+            .WithExcessBlobGas(Osaka.Instance.GasCosts.MaxBlobGasPerBlock * 42)
+            .WithBlobGasUsed(Osaka.Instance.GasCosts.MaxBlobGasPerBlock).TestObject;
+        BlockTree blockTree = Build.A.BlockTree(head).WithBlocks([head]).TestObject;
+        ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(specProvider);
+
+        string blobBaseFee = JsonDocument.Parse(await ctx.Test.TestEthRpc("eth_blobBaseFee")).RootElement.GetProperty("result").GetString()!;
+        FeeHistoryOracle oracle = new(blockTree, NullReceiptStorage.Instance, specProvider, new JsonRpcConfig());
+        using ResultWrapper<FeeHistoryResults> feeHistory = oracle.GetFeeHistory(1, new BlockParameter(0ul), []);
+        string lastFeeHistoryBlobFee = feeHistory.Data.BaseFeePerBlobGas.Last().ToHexString(true);
+
+        ulong nextExcess = BlobGasCalculator.CalculateExcessBlobGas(head.Header, BPO1.Instance) ?? 0;
+        BlobGasCalculator.TryCalculateFeePerBlobGas(nextExcess, BPO1.Instance.BlobBaseFeeUpdateFraction, out UInt256 nextSlotParamsFee);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blobBaseFee, Is.EqualTo(lastFeeHistoryBlobFee));
+            Assert.That(blobBaseFee, Is.Not.EqualTo(nextSlotParamsFee.ToHexString(true)), "the head's blob parameters are used, not the next slot's");
+        }
     }
 
     [TestCaseSource(nameof(GetBaseFeeTestCases))]
