@@ -199,8 +199,19 @@ public class FlatTreeSyncStore(
         {
             _removedLeaves[path] = leaf;
             _removedLeafOrder.Enqueue(new(path, leaf));
-            // Drops the entry only when it is still this leaf, not one removed at the path later.
-            while (_removedLeafOrder.Count > MaxRemovedLeaves) _removedLeaves.TryRemove(_removedLeafOrder.Dequeue());
+            // A record whose leaf was saved, forgotten or removed again at the path drops nothing, so only kept leaves
+            // count toward the bound.
+            while (_removedLeaves.Count > MaxRemovedLeaves) _removedLeaves.TryRemove(_removedLeafOrder.Dequeue());
+
+            if (_removedLeafOrder.Count > 2 * MaxRemovedLeaves)
+            {
+                for (int count = _removedLeafOrder.Count; count > 0; count--)
+                {
+                    KeyValuePair<TreePath, TrieNode> record = _removedLeafOrder.Dequeue();
+                    if (_removedLeaves.TryGetValue(record.Key, out TrieNode? kept) && ReferenceEquals(kept, record.Value))
+                        _removedLeafOrder.Enqueue(record);
+                }
+            }
         }
     }
 

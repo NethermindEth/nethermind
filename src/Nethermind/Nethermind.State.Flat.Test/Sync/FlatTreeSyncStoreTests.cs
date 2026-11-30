@@ -620,43 +620,67 @@ public class FlatTreeSyncStoreTests
     public void SaveNode_deletes_the_whole_range_of_a_state_leaf_whose_removed_leaf_was_dropped_past_the_bound(int maxRemovedLeaves, bool oldestDropped)
     {
         UseRlpSlotEncoding();
-        Hash256[] accounts =
-        [
-            new("0xa000000000000000000000000000000000000000000000000000000000000001"),
-            new("0xb000000000000000000000000000000000000000000000000000000000000001"),
-        ];
         FakeWriteBatch batch = new();
         BatchRecordingPersistence persistence = new(_persistence, batch) { Recording = false };
         FlatTreeSyncStore store = new(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance) { MaxReplacedNodes = 0, MaxRemovedLeaves = maxRemovedLeaves };
-        byte[][] newLeaves = new byte[accounts.Length][];
-        for (int i = 0; i < accounts.Length; i++)
-        {
-            (TreePath path, byte[] storedLeaf) = LeafAt(accounts[i], depth: 1, Rlp.Encode(new Account(1, 1)));
-            using (IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
-            {
-                writeBatch.SetStateTrieNode(path, storedLeaf);
-            }
-
-            (_, newLeaves[i]) = LeafAt(accounts[i], depth: 1, Rlp.Encode(new Account(1, 2)));
-            Invalidate(store, null, LeafPaths[i], newLeaves[i]);
-        }
+        byte[] oldest = InvalidateStoredLeaf(store, 0);
+        byte[] newest = InvalidateStoredLeaf(store, 1);
 
         // A later round receives both leaves again, with nothing stored at their paths.
-        for (int i = 0; i < accounts.Length; i++)
-        {
-            Invalidate(store, null, LeafPaths[i], newLeaves[i]);
-        }
-
+        Invalidate(store, null, LeafPaths[0], oldest);
+        Invalidate(store, null, LeafPaths[1], newest);
         persistence.Recording = true;
-        Save(store, null, LeafPaths[0], newLeaves[0]);
+        Save(store, null, LeafPaths[0], oldest);
         Assert.That(batch.SelfDestructRangeCalls, oldestDropped ? Is.Not.Empty : Is.Empty, "the oldest removed leaf");
         int callsAfterOldest = batch.SelfDestructRangeCalls.Count;
 
-        Save(store, null, LeafPaths[1], newLeaves[1]);
+        Save(store, null, LeafPaths[1], newest);
         Assert.That(batch.SelfDestructRangeCalls, Has.Count.EqualTo(callsAfterOldest), "the newest removed leaf");
     }
 
-    private static readonly string[] LeafPaths = ["a", "b"];
+    [Test]
+    public void SaveNode_compares_a_state_leaf_with_its_removed_leaf_when_a_leaf_removed_after_it_was_saved_before_the_bound_was_reached()
+    {
+        UseRlpSlotEncoding();
+        FakeWriteBatch batch = new();
+        BatchRecordingPersistence persistence = new(_persistence, batch) { Recording = false };
+        FlatTreeSyncStore store = new(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance) { MaxReplacedNodes = 0, MaxRemovedLeaves = 2 };
+        byte[] first = InvalidateStoredLeaf(store, 0);
+        byte[] saved = InvalidateStoredLeaf(store, 1);
+        Save(store, null, LeafPaths[1], saved);
+        InvalidateStoredLeaf(store, 2);
+
+        // A later round receives the first leaf again, with nothing stored at its path.
+        Invalidate(store, null, LeafPaths[0], first);
+        persistence.Recording = true;
+        Save(store, null, LeafPaths[0], first);
+
+        Assert.That(batch.SelfDestructRangeCalls, Is.Empty);
+    }
+
+    private static readonly string[] LeafPaths = ["a", "b", "c"];
+
+    private static readonly Hash256[] LeafAccounts =
+    [
+        new("0xa000000000000000000000000000000000000000000000000000000000000001"),
+        new("0xb000000000000000000000000000000000000000000000000000000000000001"),
+        new("0xc000000000000000000000000000000000000000000000000000000000000001"),
+    ];
+
+    /// <summary>Stores a leaf of <see cref="LeafAccounts"/>[<paramref name="index"/>] at its path and invalidates it with a new one.</summary>
+    /// <returns>The RLP of the new leaf.</returns>
+    private byte[] InvalidateStoredLeaf(FlatTreeSyncStore store, int index)
+    {
+        (TreePath path, byte[] storedLeaf) = LeafAt(LeafAccounts[index], depth: 1, Rlp.Encode(new Account(1, 1)));
+        using (IPersistence.IWriteBatch writeBatch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync))
+        {
+            writeBatch.SetStateTrieNode(path, storedLeaf);
+        }
+
+        (_, byte[] newLeaf) = LeafAt(LeafAccounts[index], depth: 1, Rlp.Encode(new Account(1, 2)));
+        Invalidate(store, null, LeafPaths[index], newLeaf);
+        return newLeaf;
+    }
 
     private static void SaveAccountLeaf(FlatTreeSyncStore store, Hash256 account, int depth)
     {
