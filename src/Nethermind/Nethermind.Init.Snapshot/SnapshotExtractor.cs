@@ -82,6 +82,7 @@ internal sealed class SnapshotExtractor(ILogManager logManager)
         string[] entryPaths = new string[entries.Count];
         for (int i = 0; i < entries.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ZipArchiveEntry entry = entries[i];
             string entryPath = Path.GetFullPath(Path.Combine(destinationRoot, SanitizeZipEntryName(entry.FullName)));
             // As the runtime does, an entry whose path ends with a separator is taken for a directory.
