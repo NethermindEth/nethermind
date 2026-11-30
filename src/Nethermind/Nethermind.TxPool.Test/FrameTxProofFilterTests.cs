@@ -287,6 +287,27 @@ internal class FrameTxProofFilterTests
         Assert.That(starved.ToString(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
     }
 
+    // Without EIP-2929 the verifier's access is free, so a frame limit of exactly the precompile's cost holds only before
+    // the head moves to a spec that charges the access.
+    [Test]
+    public void Accept_HeldClaimAfterTheVerificationCostRises_IsVerifiedAgain()
+    {
+        IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
+        specProvider.GetCurrentHeadSpec().Returns(new FreeAccessSpec(Eip8141Prototype.Instance), Eip8141Prototype.Instance);
+        FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>());
+        static Transaction Tx() => FrameTx(TestItem.AddressA, DigestProof(TestItem.PrivateKeyB, 1, Eip8141Constants.Secp256k1VerifierGasCost), SelfVerify(PrefixFrameGas));
+        Assert.That(Accept(filter, Tx()), Is.EqualTo(AcceptTxResult.Accepted));
+
+        AcceptTxResult result = Accept(filter, Tx());
+
+        Assert.That(result.ToString(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
+    }
+
+    private sealed class FreeAccessSpec(IReleaseSpec spec) : ReleaseSpecDecorator(spec)
+    {
+        public override bool IsEip2929Enabled => false;
+    }
+
     private sealed class CountingPrecompile(IPrecompile inner) : IPrecompile
     {
         public int Runs { get; private set; }

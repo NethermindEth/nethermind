@@ -30,8 +30,8 @@ namespace Nethermind.TxPool.Filters;
 /// A gossiped transaction's verification yields between claims to block processing and to this node's block
 /// building, and is deferred, as <see cref="FrameTxSimulationFilter"/> defers its simulation. A verifier this node cannot
 /// run, such as a missing native leanSPHINCS backend, defers the transaction without a verdict.
-/// Claims that held are remembered by verifier, gas limit and resolved input, so resubmitting the same proofs beside one
-/// altered frame costs only the altered frame's verification.
+/// Verifier runs that succeeded are remembered by verifier and resolved input, so resubmitting the same proofs beside one
+/// altered frame costs only the altered frame's verification. The gas each claim needs is checked at the current head.
 /// </remarks>
 /// <param name="verifierPrecompiles">Resolves a verifier precompile; the node's own by default.</param>
 internal sealed class FrameTxProofFilter(
