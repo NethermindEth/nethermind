@@ -176,24 +176,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             tx.FrameCalldataStats = FrameTxNonceCalldata.Measure(tx);
         }
 
-        // Fails only on a frame gas sum past 2^64 - 1, which IsWellFormed above already rejects; a larger budget saturates.
-        if (!FrameTxValidation.TryCalculateGasBudget(tx, spec, out ulong intrinsicGas, out ulong floorGas, out ulong txGasLimit, estimateSignatureBytes: allowEmptySignatures))
-        {
-            WorldState.Restore(txSnapshot);
-            return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction gas limit overflows");
-        }
-
-        // The blob gas is priced at the block's blob_base_fee and paid from the max_fee budget: there is no per-blob-gas cap.
-        UInt256 blobFee = UInt256.Zero;
-        if (tx.BlobVersionedHashes is { Length: > 0 }
-            && !_blobBaseFeeCalculator.TryCalculateBlobFees(header, tx, spec.BlobBaseFeeUpdateFraction, out _, out blobFee))
-        {
-            TraceLogInvalidTx(tx, "BLOB_BASE_FEE_OVERFLOW");
-            WorldState.Restore(txSnapshot);
-            return RequiredBalanceExceeds256Bits(tx);
-        }
-
-        TransactionResult budgetResult = PriceFeeBudget(tx, opts, header, txGasLimit, in blobFee, out UInt256 maxCost, out UInt256 effectiveGasPrice);
+        TransactionResult budgetResult = PriceAtBlockBaseFee(tx, opts, header, spec, estimateSignatureBytes: allowEmptySignatures,
+            out ulong intrinsicGas, out ulong floorGas, out UInt256 blobFee, out UInt256 maxCost, out UInt256 effectiveGasPrice);
         if (!budgetResult)
         {
             WorldState.Restore(txSnapshot);
@@ -438,21 +422,24 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             assertReverted: assertReverted);
     }
 
-    /// <summary>Prices a prefix simulation's payer bound at <paramref name="header"/>'s base fees, as execution does.</summary>
-    private TransactionResult PricePrefixAtBlockBaseFee(Transaction tx, ExecutionOptions opts, BlockHeader header, IReleaseSpec spec,
-        out UInt256 maxCost, out UInt256 effectiveGasPrice)
+    /// <summary>Prices a frame transaction at <paramref name="header"/>'s base fees: its gas budget, blob fee, escrow and gas price.</summary>
+    private TransactionResult PriceAtBlockBaseFee(Transaction tx, ExecutionOptions opts, BlockHeader header, IReleaseSpec spec, bool estimateSignatureBytes,
+        out ulong intrinsicGas, out ulong floorGas, out UInt256 blobFee, out UInt256 maxCost, out UInt256 effectiveGasPrice)
     {
+        blobFee = default;
         maxCost = default;
         effectiveGasPrice = default;
-        if (!FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out ulong maxGas))
+        // Fails only on a frame gas sum past 2^64 - 1, which IsWellFormed already rejects; a larger budget saturates.
+        if (!FrameTxValidation.TryCalculateGasBudget(tx, spec, out intrinsicGas, out floorGas, out ulong maxGas, estimateSignatureBytes))
         {
-            return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction maximum cost cannot be priced");
+            return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction gas limit overflows");
         }
 
-        UInt256 blobFee = UInt256.Zero;
+        // The blob gas is priced at the block's blob_base_fee and paid from the max_fee budget: there is no per-blob-gas cap.
         if (tx.BlobVersionedHashes is { Length: > 0 }
             && !_blobBaseFeeCalculator.TryCalculateBlobFees(header, tx, spec.BlobBaseFeeUpdateFraction, out _, out blobFee))
         {
+            TraceLogInvalidTx(tx, "BLOB_BASE_FEE_OVERFLOW");
             return RequiredBalanceExceeds256Bits(tx);
         }
 
@@ -809,7 +796,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         UInt256 maxCost;
         if (opts.HasFlag(ExecutionOptions.FramePrefixAtBlockBaseFee))
         {
-            TransactionResult budgetResult = PricePrefixAtBlockBaseFee(tx, opts, header, spec, out maxCost, out effectiveGasPrice);
+            TransactionResult budgetResult = PriceAtBlockBaseFee(tx, opts, header, spec, estimateSignatureBytes: false,
+                out _, out _, out _, out maxCost, out effectiveGasPrice);
             if (!budgetResult) return budgetResult;
         }
         else
