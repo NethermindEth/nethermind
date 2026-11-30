@@ -527,8 +527,12 @@ the requested target, backfill activity and errors. A cold old-history request
 can exceed the HTTP deadline while backfill continues; retry after coverage
 reaches the requested range. Shutdown cancels and joins the worker before
 closing its database.
-`safe` and `earliest` return `-32001`. The beacon light-client protocol supplies
-optimistic and finalized heads. Genesis falls outside the bounded history.
+The beacon light-client protocol supplies optimistic and finalized heads.
+`safe` returns `-32001` by default. Set `--safe-as-finalized true` to resolve it
+to the authenticated `finalized` head in RPC selectors that accept `finalized`.
+This compatibility option advances with finality and can lag a full node's
+`safe` head. `earliest` returns `-32001` because genesis falls outside the
+bounded history.
 `eth_call`, `eth_estimateGas`, `eth_createAccessList`, and `eth_simulateV1` use
 the same fresh authenticated optimistic head for `"pending"` and `"latest"`.
 `debug_traceCall` rejects `"pending"` as full Nethermind does. The light client

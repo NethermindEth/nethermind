@@ -28,7 +28,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
     Func<VerifiedHead, bool>? isLatestHeadFresh = null, Func<VerifiedHead, bool>? isFinalizedHeadFresh = null,
     Func<CancellationToken, Task<VerifiedHead>>? waitForLatestHead = null, IBlockForRpcFactory? blockForRpcFactory = null,
     SendPolicyRelay? sendPolicy = null, Func<int>? getExecutionPeerCount = null, IForkInfo? forkInfo = null,
-    Func<Task>? getNextHeadChange = null, TimeProvider? timeProvider = null)
+    Func<Task>? getNextHeadChange = null, TimeProvider? timeProvider = null, bool safeAsFinalized = false)
     : IDisposable
 {
     private const ulong HistoricalStateDepth = 128;
@@ -345,7 +345,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
         { throw new RpcException(-32000, "Verified execution data request exceeded the 90-second deadline."); }
     }
 
-    private static JsonElement ParseBlockSelector(JsonElement selector, bool hashOnly, out bool requireCanonical, out bool byHash)
+    private JsonElement ParseBlockSelector(JsonElement selector, bool hashOnly, out bool requireCanonical, out bool byHash)
     {
         requireCanonical = false;
         bool byNumber = false;
@@ -422,7 +422,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
             : header.Number >= (First ?? 0) && header.Number <= (Last ?? ulong.MaxValue);
     }
 
-    internal static LogQuery ParseLogQuery(JsonElement filter)
+    internal LogQuery ParseLogQuery(JsonElement filter)
     {
         if (filter.ValueKind != JsonValueKind.Object) throw InvalidParameters();
         HashSet<Address>? addresses = null;
@@ -566,13 +566,13 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
         return head;
     }
 
-    private static bool IsFinalizedTag(JsonElement selector) =>
-        selector.ValueKind == JsonValueKind.String && selector.ValueEquals("finalized"u8);
+    private bool IsFinalizedTag(JsonElement selector) => selector.ValueKind == JsonValueKind.String &&
+        (selector.ValueEquals("finalized"u8) || safeAsFinalized && selector.ValueEquals("safe"u8));
 
     private static bool IsPendingTag(JsonElement selector) =>
         selector.ValueKind == JsonValueKind.String && selector.ValueEquals("pending"u8);
 
-    private static ulong? ParseLogBlockNumber(JsonElement selector)
+    private ulong? ParseLogBlockNumber(JsonElement selector)
     {
         if (selector.ValueKind == JsonValueKind.Undefined) return null;
         if (selector.ValueKind == JsonValueKind.String)

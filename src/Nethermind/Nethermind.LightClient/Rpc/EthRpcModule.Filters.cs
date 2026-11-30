@@ -11,7 +11,7 @@ namespace Nethermind.LightClient.Rpc;
 internal sealed partial class EthRpcModule
 {
     public Task<ResultWrapper<UInt256>> eth_newFilter(JsonElement filter) =>
-        Execute((rpc, _) => Task.FromResult(rpc.Filters.Install(RpcBackend.ParseLogQuery(filter))));
+        Execute((rpc, _) => Task.FromResult(rpc.Filters.Install(rpc.ParseLogQuery(filter))));
 
     public Task<ResultWrapper<UInt256>> eth_newBlockFilter() =>
         Execute(static (rpc, _) => Task.FromResult(rpc.Filters.Install()));
