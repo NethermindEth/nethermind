@@ -100,6 +100,8 @@ public class Eth72ProtocolHandler(
     private readonly Dictionary<long, SentCellRequest> _sentCellRequestIds = [];
     private readonly PooledTransactionRequests _sentPooledTransactionRequests = new(MaxSentCellRequests);
     private readonly ClockCache<ValueHash256, byte> _countedBlobAnnouncements = new(MaxCountedBlobAnnouncements, lockPartition: 1);
+    // EIP-8437: a frame transaction's cells are retrieved only once its witnesses validate, whatever its providers announced.
+    private readonly ClockCache<ValueHash256, byte> _frameCellAnnouncements = new(MaxCountedBlobAnnouncements, lockPartition: 1);
     // Only transactions in our own blob pool are announced, so remembering more hashes than the pool holds buys nothing.
     private readonly Lazy<ClockCache<ValueHash256, BlobCellMask>> _announcedBlobTransactionMasks = new(
         () => new(Math.Min(txPoolConfig.BlobsSupport.IsPersistentStorage() ? txPoolConfig.PersistentBlobStorageSize : txPoolConfig.InMemoryBlobPoolSize, MemoryAllowance.TxHashCacheSize), lockPartition: 1));
@@ -455,6 +457,7 @@ public class Eth72ProtocolHandler(
             bool tracksCells = _blobSupportEnabled && supportsBlobs && !cellAnnouncementBackedOff;
             if (tracksCells)
             {
+                if (txType == TxType.FrameTx) _frameCellAnnouncements.Set(hash, 1);
                 bool recorded = _sparseBlobPoolPeerRegistry.RecordAnnouncement(this, hash, announcementMask);
                 if (!recorded
                     && (!_txPool.TryGetPendingBlobCellMask(hash, out BlobCellMask localMask) || !localMask.IsFull))
@@ -1903,13 +1906,17 @@ public class Eth72ProtocolHandler(
 
     private bool CanRequestCellsNow(in ValueHash256 hash, BlobCellMask requestMask)
     {
+        bool hasValidatedTransaction = HasValidatedTransaction(hash);
+        if (!hasValidatedTransaction && _frameCellAnnouncements.Contains(hash))
+        {
+            return false;
+        }
+
         if (IsSupernode || requestMask.IsFull)
         {
             return true;
         }
 
-        bool hasValidatedTransaction = _sparseBlobPoolPeerRegistry.HasRecordedTransaction(hash)
-            || _txPool.TryGetPendingBlobCellMask(hash, out _);
         return hasValidatedTransaction
             && _sparseBlobPoolPeerRegistry.GetFullProviderAnnouncementCount(hash) >= SparseBlobPoolPeerRegistry.MinSamplerFullProviderAnnouncements;
     }
@@ -1933,6 +1940,7 @@ public class Eth72ProtocolHandler(
             // With two providers only the transaction body is missing, and a slow validation must not cost a full fetch.
             if (!retryDue
                 || !pendingRequestState.FullFetchWhenDue
+                || (_frameCellAnnouncements.Contains(hash) && !HasValidatedTransaction(hash))
                 || _sparseBlobPoolPeerRegistry.GetFullProviderAnnouncementCount(hash) is 0 or >= SparseBlobPoolPeerRegistry.MinSamplerFullProviderAnnouncements)
             {
                 return false;
@@ -1951,6 +1959,9 @@ public class Eth72ProtocolHandler(
     }
 
     private bool IsSupernode => SparseBlobPoolPeerRegistry.HasSupernodeCustody(_blobCustodyTracker.CurrentMask);
+
+    private bool HasValidatedTransaction(in ValueHash256 hash) =>
+        _sparseBlobPoolPeerRegistry.HasRecordedTransaction(hash) || _txPool.TryGetPendingBlobCellMask(hash, out _);
 
     private BlobCellMask GetAnnouncementMask(Transaction tx)
     {

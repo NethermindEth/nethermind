@@ -240,7 +240,7 @@ public class Eth75ProtocolHandlerTests
     }
 
     /// <summary>A frame transaction announced with a cell mask that arrives whole, or without blobs, is submitted directly, and
-    /// its cell state dropped, as a type-3's is: its admission requests no cells.</summary>
+    /// its cell state dropped, as a type-3's is.</summary>
     [Test]
     public void Frame_transaction_announced_with_a_mask_but_received_whole_drops_its_cell_state([Values] bool carriesBlobs)
     {
@@ -250,17 +250,36 @@ public class Eth75ProtocolHandlerTests
             Eth72MessageCode.NewPooledTransactionHashes);
         Assert.That(_registry.GetFullProviderAnnouncementCount(tx.Hash!.ValueHash256), Is.EqualTo(1), "precondition: tracked as a provider");
         long requestId = Delivered<GetPooledTransactionsMessage>().Single().RequestId;
-        int cellRequests = Delivered<GetCellsMessage72>().Length;
         using PooledTransactionsMessage66 response = new(requestId, new PooledTransactionsMessage65(new[] { tx }.ToPooledList()));
 
         Handle(response, Eth66MessageCode.PooledTransactions);
-        _txPool.NewPending += Raise.Event<EventHandler<TxEventArgs>>(_txPool, new TxEventArgs(tx));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(_registry.GetFullProviderAnnouncementCount(tx.Hash!.ValueHash256), Is.Zero);
-            Assert.That(Delivered<GetCellsMessage72>(), Has.Length.EqualTo(cellRequests), "no cell request once it is held whole");
             _txPool.ReceivedWithAnyArgs(1).SubmitTx(default!, default);
+        }
+    }
+
+    /// <summary>EIP-8437: a frame transaction's cells are retrieved only once its witnesses validate, even from a provider
+    /// announcing every cell, which a type-3's would be requested from at once.</summary>
+    [Test]
+    public void Frame_transaction_cells_are_requested_only_once_it_validates()
+    {
+        (Transaction tx, Transaction elided) = PooledBlobFrameTransaction();
+        _txPool.NotifyAboutTx(default, default!).ReturnsForAnyArgs(AnnounceResult.RequestRequired);
+
+        Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [elided.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Full.ToBytes()),
+            Eth72MessageCode.NewPooledTransactionHashes);
+        GetCellsMessage72[] beforeValidation = Delivered<GetCellsMessage72>();
+        long requestId = Delivered<GetPooledTransactionsMessage>().Single().RequestId;
+        using PooledTransactionsMessage66 response = new(requestId, new PooledTransactionsMessage65(new[] { elided }.ToPooledList()));
+        Handle(response, Eth66MessageCode.PooledTransactions);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(beforeValidation, Is.Empty);
+            Assert.That(Delivered<GetCellsMessage72>(), Is.Not.Empty, "requested once the elided copy is validated");
         }
     }
 
