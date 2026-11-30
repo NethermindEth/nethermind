@@ -650,6 +650,69 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         }
     }
 
+    [Test]
+    public async Task ValidateBlockAndProcess_times_out_while_queue_admission_is_blocked_and_keeps_the_copy_for_a_resend()
+    {
+        Block block = PostMergeBlock();
+        using ManualResetEventSlim finishAdmission = new();
+        TaskCompletionSource admissionEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        HeldVerdict copy = new(null);
+        IBlockProcessingQueue processingQueue = Substitute.For<IBlockProcessingQueue>();
+        processingQueue.EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>()).Returns(_ =>
+        {
+            admissionEntered.TrySetResult();
+            if (!finishAdmission.Wait(TimeSpan.FromSeconds(45))) throw new TimeoutException("Queue admission was not released");
+            return copy.Verdict;
+        });
+        int suggests = 0;
+        NewPayloadHandler handler = CreateHandler(
+            block,
+            suggestBlockResult: AddBlockResult.Added,
+            wasProcessed: false,
+            validateSuggestedBlock: true,
+            processingQueue: processingQueue,
+            timeoutMs: TimedOutRequestBudgetMs,
+            configure: (blockTree, _) => blockTree
+                .SuggestBlockAsync(Arg.Any<Block>(), Arg.Any<BlockTreeSuggestOptions>())
+                .Returns(_ => ValueTask.FromResult(Interlocked.Increment(ref suggests) == 1
+                    ? AddBlockResult.Added : AddBlockResult.AlreadyKnown)));
+
+        Task<ResultWrapper<PayloadStatusV1>> request = Task.Run(() => handler.HandleAsync(ExecutionPayload.Create(block)));
+        try
+        {
+            await admissionEntered.Task.WaitAsync(AnswerWait);
+            ResultWrapper<PayloadStatusV1> timedOut = await request.WaitAsync(AnswerWait);
+            Assert.That(timedOut.Data.Status, Is.EqualTo(PayloadStatus.Syncing), "the request budget includes queue admission");
+            TimeoutField!.SetValue(handler, TimeSpan.FromMilliseconds(LongRequestBudgetMs));
+
+            Task<ResultWrapper<PayloadStatusV1>> resent = handler.HandleAsync(ExecutionPayload.Create(block));
+            Task removed = WaitForEarlierCopies(handler, block.Hash!);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(resent.IsCompleted, Is.False, "the resend waits for the first copy's verdict");
+                Assert.That(removed.IsCompleted, Is.False, "the copy remains tracked while admission is pending");
+            }
+
+            finishAdmission.Set();
+            copy.Executed();
+            ResultWrapper<PayloadStatusV1> result = await resent.WaitAsync(AnswerWait);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Valid));
+                Assert.That(removed.IsCompleted, Is.False, "the copy remains tracked after its verdict until removal");
+            }
+            copy.Removed();
+            await removed.WaitAsync(AnswerWait);
+            await processingQueue.Received(1).EnqueueAndWaitForVerdictAsync(Arg.Any<Block>(), Arg.Any<ProcessingOptions>());
+        }
+        finally
+        {
+            finishAdmission.Set();
+            copy.Removed();
+            await request.WaitAsync(AnswerWait);
+        }
+    }
+
     /// <summary>
     /// A queue that cannot take the block fails its verdict, and the request fails with it at once instead of waiting
     /// out its budget while holding the engine API's lock.

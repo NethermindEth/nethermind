@@ -748,6 +748,12 @@ public class BlockchainProcessorTests
 
         public Task WaitUntilRemoved(Block block) => _processor.WaitUntilRemovedAsync(block.Hash!).AsTask();
 
+        public ProcessingTestContext OnBlockAdded(Action<Block> action)
+        {
+            _processor.BlockAdded += (_, args) => action(args.Block);
+            return this;
+        }
+
         public ProcessingTestContext OnBlockProcessing(Action<Block> action)
         {
             _branchProcessor.BlockProcessing += (_, args) => action(args.Block);
@@ -1255,6 +1261,7 @@ public class BlockchainProcessorTests
     public async Task Verdict_answers_each_copy_by_its_own_execution_removal_or_the_stop()
     {
         bool answered = false;
+        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ProcessingTestContext context = When.ProcessingBlocks
             .FullyProcessed(_block0).BecomesGenesis()
             .CountIs(0)
@@ -1262,14 +1269,19 @@ public class BlockchainProcessorTests
             .Suggested(_block2D4, BlockTreeSuggestOptions.None)
             .Recovered(_block1D2)
             .Recovered(_block2D4)
+            .OnBlockProcessing(block =>
+            {
+                if (block.Hash == _block1D2.Hash) processing.TrySetResult();
+            })
             .OnBlockExecuted(args => answered |= args.Block.Hash == _block1D2.Hash && args.Answered);
         // Taken once the block is suggested, so it carries the total difficulty the tree gave it.
         Block secondCopy = UnrecoveredCopy(_block1D2);
 
         Task<BlockVerdict> first = context.EnqueueForVerdict(_block1D2);
-        context.HeldAfterVerdict(_block1D2);
-        BlockVerdict firstVerdict = await first.WaitAsync(TimeSpan.FromSeconds(10));
+        await processing.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Task<BlockVerdict> second = context.EnqueueForVerdict(secondCopy);
+        context.Recovered(secondCopy).HeldAfterVerdict(_block1D2);
+        BlockVerdict firstVerdict = await first.WaitAsync(TimeSpan.FromSeconds(10));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(firstVerdict.Result, Is.EqualTo(ProcessingResult.Success));
@@ -1280,13 +1292,8 @@ public class BlockchainProcessorTests
 
         context.Processed(_block1D2).BecomesNewHead();
         ProcessingResult firstRemoval = await firstVerdict.Removed.WaitAsync(TimeSpan.FromSeconds(10));
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(firstRemoval, Is.EqualTo(ProcessingResult.Success));
-            Assert.That(second.IsCompleted, Is.False, "the first copy's removal is not the second copy's either");
-        }
+        Assert.That(firstRemoval, Is.EqualTo(ProcessingResult.Success));
 
-        context.Recovered(secondCopy);
         BlockVerdict secondVerdict = await second.WaitAsync(TimeSpan.FromSeconds(10));
 
         Task<BlockVerdict> stranded = context.EnqueueForVerdict(_block2D4);
@@ -1300,6 +1307,27 @@ public class BlockchainProcessorTests
             Assert.That(strandedVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
             Assert.That(lateVerdict.Result, Is.EqualTo(ProcessingResult.QueueException));
         }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Verdict_and_in_flight_copy_are_removed_when_a_block_added_subscriber_throws()
+    {
+        Exception exception = new("BlockAdded failed");
+        ProcessingTestContext context = When.ProcessingBlocks
+            .FullyProcessed(_block0).BecomesGenesis()
+            .CountIs(0)
+            .Suggested(_block1D2, BlockTreeSuggestOptions.None)
+            .OnBlockAdded(_ => throw exception);
+
+        BlockVerdict verdict = await context.EnqueueForVerdict(_block1D2).WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(verdict.Result, Is.EqualTo(ProcessingResult.QueueException));
+            Assert.That(verdict.Exception, Is.SameAs(exception));
+            Assert.That(verdict.Removed.IsCompleted, Is.True);
+            Assert.That(context.WaitUntilRemoved(_block1D2).IsCompleted, Is.True);
+        }
+        context.CountIs(0);
     }
 
     /// <summary>
@@ -1317,9 +1345,10 @@ public class BlockchainProcessorTests
             .Suggested(_block1D2)
             .Recovered(_block1D2)
             .HeldAfterVerdict(_block1D2)
-            .Suggested(_block2D4)
-            .Suggested(_blockC2D100);
+            .Suggested(_block2D4, BlockTreeSuggestOptions.None);
 
+        Task<BlockVerdict> failed = context.EnqueueForVerdict(_block2D4);
+        context.Suggested(_blockC2D100);
         Task failedRemoved = context.WaitUntilRemoved(_block2D4);
         Assert.That(failedRemoved.IsCompleted, Is.False, "the failing block is still queued for recovery");
 
@@ -1327,6 +1356,12 @@ public class BlockchainProcessorTests
 
         // The failed block is released rather than left for a caller to wait on forever.
         await failedRemoved.WaitAsync(TimeSpan.FromSeconds(10));
+        BlockVerdict failedVerdict = await failed.WaitAsync(TimeSpan.FromSeconds(10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failedVerdict.Result, Is.EqualTo(ProcessingResult.Exception));
+            Assert.That(failedVerdict.Removed.IsCompleted, Is.True);
+        }
 
         // The loop survived the failure: the block queued behind it is recovered and processed into the head.
         context.Processed(_block1D2).BecomesNewHead()

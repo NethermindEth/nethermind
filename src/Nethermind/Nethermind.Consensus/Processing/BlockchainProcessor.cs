@@ -438,11 +438,10 @@ public sealed class BlockchainProcessor : IBlockchainProcessor, IBlockProcessing
         {
             Interlocked.Increment(ref _queueCount);
             TrackInFlight(blockHash);
-            BlockAdded?.Invoke(this, new BlockEventArgs(block));
-
             _lastProcessedBlock = DateTime.UtcNow;
             try
             {
+                BlockAdded?.Invoke(this, new BlockEventArgs(block));
                 if (blockRef.Resolve(_blockTree))
                 {
                     if (_logger.IsTrace) _logger.Trace($"A new block {block.ToString(Block.Format.Short)} enqueued for processing.");

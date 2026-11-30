@@ -951,18 +951,25 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             return;
         }
 
-        Task<BlockVerdict> verdict;
-        using (workers.Enter()) verdict = _processingQueue.EnqueueAndWaitForVerdictAsync(block, processingOptions);
-        await CopyLeftAsync(verdict);
+        await CopyLeftAsync(EnqueueForVerdict(block, processingOptions, workers));
     }
 
     private Task<BlockVerdict> Enqueue(Block block, ValueHash256? inclusionListDigest, ProcessingOptions processingOptions, ParallelUnbalancedWork.WorkerGroup workers)
     {
-        Task<BlockVerdict> verdict;
-        using (workers.Enter()) verdict = _processingQueue.EnqueueAndWaitForVerdictAsync(block, processingOptions);
+        Task<BlockVerdict> verdict = EnqueueForVerdict(block, processingOptions, workers);
         TrackQueuedCopy(block.Hash!, inclusionListDigest, verdict, CopyLeftAsync(verdict));
         return verdict;
     }
+
+    /// <remarks>
+    /// Off the request thread: admission can read the block back from storage when the recovery backlog keeps only
+    /// its hash, and the request's budget has to cover that.
+    /// </remarks>
+    private Task<BlockVerdict> EnqueueForVerdict(Block block, ProcessingOptions processingOptions, ParallelUnbalancedWork.WorkerGroup workers) =>
+        Task.Run(() =>
+        {
+            using (workers.Enter()) return _processingQueue.EnqueueAndWaitForVerdictAsync(block, processingOptions);
+        });
 
     /// <summary>Completes once the copy <paramref name="verdict"/> is for has left the queue, or never got into it.</summary>
     private static async Task CopyLeftAsync(Task<BlockVerdict> verdict)
