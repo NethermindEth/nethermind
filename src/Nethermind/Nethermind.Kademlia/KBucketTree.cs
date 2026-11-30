@@ -102,9 +102,14 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
             if (current.IsLeaf)
             {
                 if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Reached leaf node at depth {depth}");
+                // Membership and fullness are shared by both guards below; evaluate them once per leaf.
+                bool containsNode = current.Bucket.ContainsNode(nodeHash);
+                bool isFull = current.Bucket.Count >= _k;
+                bool shouldSplit = !containsNode && isFull && ShouldSplit(depth, logDistance);
+
                 // A new key that would overflow a splittable leaf belongs in a post-split child:
                 // split first so the limiter only ever sees the final bucket, which may be empty.
-                if (!current.Bucket.ContainsNode(nodeHash) && current.Bucket.Count >= _k && ShouldSplit(depth, logDistance))
+                if (shouldSplit)
                 {
                     if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Splitting bucket at depth {depth}");
                     SplitBucket(depth, current);
@@ -115,10 +120,7 @@ public class KBucketTree<TNode, TKadKey> : IRoutingTable<TNode, TKadKey>
                 // holds no charge until promotion. Probe without charging so a transient charge never
                 // becomes visible to the limiter-lock-only WouldAdmit consumer between TryAdmit and
                 // the Full release. Promotion via TryAdmit charges on a free slot.
-                if (_limiter is not null
-                    && !current.Bucket.ContainsNode(nodeHash)
-                    && current.Bucket.Count >= _k
-                    && !ShouldSplit(depth, logDistance))
+                if (_limiter is not null && !containsNode && isFull)
                 {
                     if (!_limiter.ProbeAdmit(node, current.Bucket.GetAllCached()))
                     {
