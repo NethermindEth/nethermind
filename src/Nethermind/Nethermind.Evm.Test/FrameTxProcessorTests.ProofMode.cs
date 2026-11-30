@@ -1,47 +1,34 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System;
-using NSubstitute;
 using NUnit.Framework;
-using Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Prestate;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.StateGas;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain;
-using Nethermind.Consensus.Tracing;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
-using Nethermind.Core.Messages;
 using Nethermind.Core.Precompiles;
-using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Core.Test;
 using Nethermind.Core;
 using Nethermind.Crypto;
-using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
-using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
-using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.Facade.Simulate;
 using Nethermind.Int256;
-using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.Specs;
-using Nethermind.State.OverridableEnv;
 
 namespace Nethermind.Evm.Test;
 
@@ -135,7 +122,7 @@ public partial class FrameTxProcessorTests
         Transaction tx = ProofTx(proof, ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
 
-        Assert.That(Process(tx).ErrorDescription, Does.Contain("MAX_VERIFY_GAS"));
+        Assert.That(SimulateValidationPrefix(tx).ErrorDescription, Does.Contain("MAX_VERIFY_GAS"));
     }
 
     [Test]

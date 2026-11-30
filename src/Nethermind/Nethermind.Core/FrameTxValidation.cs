@@ -73,15 +73,11 @@ public static class FrameTxValidation
     /// resolved <see cref="Transaction.SenderAddress"/>; both are reported as failures rather than thrown on.</param>
     /// <param name="assertEnabled">Whether EIP-7906 is active, which decides only whether
     /// <see cref="FrameMode.Assert"/> frames are admitted at all.</param>
+    /// <param name="proofEnabled">Whether EIP-8141 PROOF mode is active, which admits <see cref="FrameMode.Proof"/>
+    /// frames and removes the signature list.</param>
     /// <param name="error">On failure, the first violated constraint, always one of this type's message constants;
     /// <see langword="null"/> on success.</param>
     /// <returns><see langword="true"/> if every stateless constraint holds.</returns>
-    public static bool IsWellFormed(Transaction transaction, bool assertEnabled, out string? error) =>
-        IsWellFormed(transaction, assertEnabled, proofEnabled: false, out error);
-
-    /// <inheritdoc cref="IsWellFormed(Transaction, bool, out string?)"/>
-    /// <param name="proofEnabled">Whether EIP-8141 PROOF mode is active, which admits <see cref="FrameMode.Proof"/>
-    /// frames and removes the signature list.</param>
     public static bool IsWellFormed(Transaction transaction, bool assertEnabled, bool proofEnabled, out string? error)
     {
         error = null;

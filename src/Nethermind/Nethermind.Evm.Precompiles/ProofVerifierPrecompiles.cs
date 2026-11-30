@@ -28,6 +28,9 @@ public sealed class Secp256k1VerifierPrecompile : IPrecompile<Secp256k1VerifierP
 
     public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
 
+    public ReadOnlyMemory<byte> NormalizeInput(ReadOnlyMemory<byte> inputData) =>
+        inputData.Length == InputLength ? inputData : ReadOnlyMemory<byte>.Empty;
+
     public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) =>
         Verify(inputData.Span) ? VerifiedWord : Errors.Failed;
 
@@ -67,6 +70,9 @@ public sealed class P256VerifierPrecompile : IPrecompile<P256VerifierPrecompile>
     public ulong BaseGasCost(IReleaseSpec releaseSpec) => 6900UL;
 
     public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
+
+    public ReadOnlyMemory<byte> NormalizeInput(ReadOnlyMemory<byte> inputData) =>
+        inputData.Length == InputLength ? inputData : ReadOnlyMemory<byte>.Empty;
 
     public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) =>
         Verify(inputData) ? VerifiedWord : Errors.Failed;

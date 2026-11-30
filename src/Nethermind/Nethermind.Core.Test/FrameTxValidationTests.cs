@@ -20,7 +20,7 @@ public class FrameTxValidationTests
     {
         Transaction tx = CreateValidFrameTx(mutate);
 
-        bool wellFormed = FrameTxValidation.IsWellFormed(tx, assertEnabled: true, out string? error);
+        bool wellFormed = FrameTxValidation.IsWellFormed(tx, assertEnabled: true, proofEnabled: false, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
@@ -36,7 +36,7 @@ public class FrameTxValidationTests
         Transaction tx = CreateValidFrameTx(static tx =>
             tx.Frames = [SelfVerifyFrame(), Frame(mode: FrameMode.Assert)]);
 
-        bool wellFormed = FrameTxValidation.IsWellFormed(tx, assertEnabled, out string? error);
+        bool wellFormed = FrameTxValidation.IsWellFormed(tx, assertEnabled, proofEnabled: false, out string? error);
 
         using (Assert.EnterMultipleScope())
         {
@@ -305,7 +305,7 @@ public class FrameTxValidationTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(FrameTxValidation.IsWellFormed(tx, assertEnabled: true, out string? error), Is.True, error);
+            Assert.That(FrameTxValidation.IsWellFormed(tx, assertEnabled: true, proofEnabled: false, out string? error), Is.True, error);
             Assert.That(FrameTxValidation.HasVerifyFrameAfterPrefix(probed), Is.EqualTo(boundaryFound));
             Assert.That(FrameTxValidation.GetPrefixPaymaster(tx), Is.EqualTo(paymaster));
             Assert.That(FrameTxValidation.ValidationWorkGas(tx), Is.EqualTo(workGas));
