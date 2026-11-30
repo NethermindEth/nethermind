@@ -6935,15 +6935,14 @@ namespace Nethermind.TxPool.Test
         [NonParallelizable]
         public void Blob_carrying_frame_tx_releases_its_payer_exposure_when_it_leaves_the_persistent_pool()
         {
-            // The prefix ceiling has to clear the verify frame plus its signature, or no payer resolves natively.
+            // The prefix ceiling has to clear the verify frame plus its proof frame, or no payer resolves natively.
             TxPoolConfig txPoolConfig = new() { BlobsSupport = BlobsSupportMode.StorageWithReorgs, FrameTxMaxVerifyGas = 200_000 };
             _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider());
 
             Transaction SignedBlobFrameTx(ulong? deadline)
             {
                 Transaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, deadline: deadline, withSidecar: true);
-                tx.FrameSignatures = [FrameSignature(tx, FrameSignatureDefect.None)];
-                tx.Hash = tx.CalculateHash();
+                SignFrameTx(tx);
                 return tx;
             }
 
@@ -7063,8 +7062,7 @@ namespace Nethermind.TxPool.Test
             Transaction SignedBlobFrameTx(ulong deadline)
             {
                 Transaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, deadline: deadline, withSidecar: true);
-                tx.FrameSignatures = [FrameSignature(tx, FrameSignatureDefect.None)];
-                tx.Hash = tx.CalculateHash();
+                SignFrameTx(tx);
                 return tx;
             }
 
@@ -7371,7 +7369,6 @@ namespace Nethermind.TxPool.Test
                 MaxFee = maxFee ?? (UInt256)(1_000_000 + Eip4844Constants.GasPerBlob * (ulong)blobCount) * 1.GWei,
                 DecodedMaxFeePerGas = 1.GWei,
                 Frames = [.. frames],
-                FrameSignatures = [],
                 BlobVersionedHashes = versionedHashes,
                 NetworkWrapper = wrapper,
                 NonceKeys = nonceKeys,

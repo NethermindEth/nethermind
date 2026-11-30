@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using Autofac;
@@ -17,6 +18,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Evm;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
@@ -41,6 +43,8 @@ public class FrameTxBlockProductionTests
     private static readonly Address Observer = TestItem.AddressB;
     private static readonly Address SecondObserver = TestItem.AddressC;
     private static readonly Address NeverApproves = TestItem.AddressD;
+    /// <summary>A funded account without code, so its VERIFY frames run the default code.</summary>
+    private static readonly PrivateKey DefaultCodeSigner = TestItem.PrivateKeyE;
 
     private static readonly Hash256 FirstTopic = TestItem.KeccakA;
     private static readonly Hash256 SecondTopic = TestItem.KeccakB;
@@ -208,6 +212,72 @@ public class FrameTxBlockProductionTests
         }
     }
 
+    /// <summary>A default-code frame transaction approved on a leading secp256k1 proof frame is sealed by the producer
+    /// and replays under validation; one whose proof does not prove its claim is dropped, and a block carrying it is
+    /// invalid.</summary>
+    [Test]
+    public void A_default_code_frame_transaction_proven_by_a_secp256k1_proof_frame_is_produced_and_replays([Values] bool tampered)
+    {
+        Address signer = DefaultCodeSigner.Address;
+        Transaction frameTx = FrameTx(signer,
+            FrameTxTestFrames.Secp256k1Proof(signer),
+            FrameTxTestFrames.DefaultSelfVerify(),
+            new TxFrame(FrameMode.Sender, 0, Observer, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default));
+        FrameTxTestFrames.SignSecp256k1(frameTx, DefaultCodeSigner);
+        if (tampered)
+        {
+            TxFrame proof = frameTx.Frames![0];
+            byte[] data = proof.Data.ToArray();
+            data[^1] ^= 1;
+            frameTx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
+        }
+        frameTx.Hash = frameTx.CalculateHash();
+
+        Produced produced = Produce([frameTx], (Observer, EmitFirstTopic));
+
+        if (tampered)
+        {
+            Assert.That(produced.Block.Transactions, Is.Empty, "the producer sealed a transaction whose proof does not hold");
+            Produced offered = produced with { Block = new Block(ProductionHeader(), [frameTx], []) };
+            Assert.That(() => Validate(offered), Throws.InstanceOf<InvalidTransactionException>()
+                .With.Message.Contains(FrameTxValidation.ProofClaimDoesNotHold));
+            return;
+        }
+
+        Assert.That(produced.Block.Transactions, Has.Length.EqualTo(1), "the producer skipped the proven frame transaction");
+        (TxReceipt[] validated, _) = Validate(produced);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(produced.Receipts[0].StatusCode, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(produced.Receipts[0].Payer, Is.EqualTo(signer));
+            Assert.That(produced.Receipts[0].FrameReceipts, Has.Length.EqualTo(3));
+            Assert.That(produced.Receipts[0].FrameReceipts!.All(static r => r.Status == TxFrameReceipt.StatusSuccess), Is.True);
+            Assert.That(ReceiptsRoot(validated), Is.EqualTo(ReceiptsRoot(produced.Receipts)));
+        }
+    }
+
+    /// <summary>The node's leanSPHINCS verifier precompile accepts a real witness and rejects a tampered one.</summary>
+    /// <remarks>Uses the Nethermind.Crypto.Lean package vectors, which ship only where its native library does.</remarks>
+    [Test]
+    public void LeanSphincs_claim_is_verified_by_the_native_verifier([Values] bool tampered)
+    {
+        string vectors = Path.Combine(AppContext.BaseDirectory, "lean-vectors");
+        if (!Directory.Exists(vectors)) Assert.Ignore("Nethermind.Crypto.Lean ships its native library and vectors for Linux only");
+        byte[] publicKey = File.ReadAllBytes(Path.Combine(vectors, "sphincs-key.bin"));
+        byte[] message = File.ReadAllBytes(Path.Combine(vectors, "sphincs-message.bin"));
+        // The vector is a native witness: the public key ahead of the signature.
+        byte[] signature = File.ReadAllBytes(Path.Combine(vectors, "sphincs-signature.bin"))[publicKey.Length..];
+        if (tampered) signature[^1] ^= 1;
+
+        Result<byte[]> result = LeanSphincsVerifierPrecompile.Instance.Run((byte[])[.. publicKey, .. message, .. signature], Eip8141Prototype.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
+            if (!tampered) Assert.That(result.Data, Is.EqualTo(UInt256.One.ToBigEndian()));
+        }
+    }
+
     private static TxReceipt[] ProcessBlock(Chain chain, ulong slot, params Transaction[] transactions)
     {
         IBlockProcessor.IBlockTransactionsExecutor executor = chain.ValidationExecutor;
@@ -317,6 +387,7 @@ public class FrameTxBlockProductionTests
             Deploy(Sender, Prepare.EvmCode
                 .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done, 100.Ether);
             Deploy(NeverApproves, SpinForever, 100.Ether);
+            State.CreateAccount(DefaultCodeSigner.Address, 100.Ether);
             foreach ((Address address, byte[] code) in contracts) Deploy(address, code);
             State.Commit(Spec);
             State.CommitTree(0);
@@ -356,7 +427,6 @@ public class FrameTxBlockProductionTests
             Nonce = 0,
             SenderAddress = sender,
             Frames = frames,
-            FrameSignatures = [],
             GasPrice = 1,
             DecodedMaxFeePerGas = 1,
         };

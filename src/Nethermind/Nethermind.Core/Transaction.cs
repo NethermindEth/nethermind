@@ -247,12 +247,6 @@ namespace Nethermind.Core
         public TxFrame[]? Frames { get; set; }
 
         /// <summary>
-        /// List of protocol-validated signatures available to a frame transaction.
-        /// https://eips.ethereum.org/EIPS/eip-8141
-        /// </summary>
-        public TxFrameSignature[]? FrameSignatures { get; set; }
-
-        /// <summary>
         /// Fee-payer resolved at mempool admission for an EIP-8141 frame transaction; <c>null</c> until
         /// resolved or when it cannot be resolved natively. In-memory only (not encoded).
         /// </summary>
@@ -414,7 +408,6 @@ namespace Nethermind.Core
                 obj._size = default;
                 obj.AuthorizationList = default;
                 obj.Frames = default;
-                obj.FrameSignatures = default;
                 obj.PayerAddress = default;
                 obj.PayerExposure = default;
                 obj.NonceKeys = default;
@@ -471,7 +464,6 @@ namespace Nethermind.Core
             tx._size = _size;
             tx.AuthorizationList = AuthorizationList;
             tx.Frames = Frames;
-            tx.FrameSignatures = FrameSignatures;
             tx.PayerAddress = PayerAddress;
             tx.PayerExposure = PayerExposure;
             tx.NonceKeys = NonceKeys;

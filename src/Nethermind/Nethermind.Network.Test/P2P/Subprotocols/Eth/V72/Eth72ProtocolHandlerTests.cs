@@ -8091,7 +8091,6 @@ public class Eth72ProtocolHandlerTests
             .TestObject;
         tx.Type = TxType.FrameTx;
         tx.Frames = [];
-        tx.FrameSignatures = [];
         tx.Hash = tx.CalculateHash();
         return tx;
     }

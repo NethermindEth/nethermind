@@ -25,6 +25,9 @@ namespace Nethermind.Evm
         /// <summary>EIP-8279 block access list byte meter; <see langword="null"/> when the transaction is not metered.</summary>
         internal BalDataMeter? BalDataMeter { get; init; }
 
+        /// <summary>Whether the frame is an EIP-8141 proof frame, whose verifier runs in the pure context.</summary>
+        internal bool IsPureContext { get; init; }
+
         internal bool SuppressLogs { get; init; }
         internal bool MaterializeLogMemory { get; init; }
     }

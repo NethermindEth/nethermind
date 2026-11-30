@@ -21,6 +21,7 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Serialization.Rlp;
 using Autofac;
+using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Test;
 
@@ -108,26 +109,31 @@ public class RecoverSignaturesTest
         return new RecoverSignatures(_ecdsa, specProvider, Substitute.For<ILogManager>());
     }
 
-    [Test]
-    public void RecoverData_FrameTxOnlyBlock_RecoversSecp256k1Signer()
+    /// <summary>A canonical secp256k1 proof frame has its signer recovered ahead of execution, over the canonical
+    /// signature hash for a zero msg and over its own msg otherwise; a proof that is not a canonical signature is left
+    /// to the precompile.</summary>
+    [TestCase(false, false, true)]
+    [TestCase(true, false, true)]
+    [TestCase(false, true, false)]
+    public void RecoverData_FrameTxOnlyBlock_RecoversSecp256k1ProofSigners(bool explicitMsg, bool highS, bool recovered)
     {
         PrivateKey signer = TestItem.PrivateKeyB;
-        Transaction tx = new()
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
+            explicitMsg ? FrameTxTestFrames.DigestProof(signer, 7) : FrameTxTestFrames.Secp256k1Proof(signer.Address),
+            FrameTxTestFrames.DefaultSelfVerify());
+        tx.ChainId = BlockchainIds.GenericNonRealNetwork;
+        tx.DecodedMaxFeePerGas = 100;
+        if (!explicitMsg) FrameTxTestFrames.SignSecp256k1(tx, signer);
+        if (highS)
         {
-            Type = TxType.FrameTx,
-            ChainId = BlockchainIds.GenericNonRealNetwork,
-            SenderAddress = TestItem.AddressA,
-            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, default, default)],
-            FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer.Address, default, new byte[TxFrameSignature.Secp256k1SignatureLength])],
-            DecodedMaxFeePerGas = 100,
-        };
-        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
-        Signature signature = new Ecdsa().Sign(signer, in sigHash);
-        byte[] vrs = new byte[TxFrameSignature.Secp256k1SignatureLength];
-        vrs[0] = signature.RecoveryId;
-        signature.Bytes.CopyTo(vrs.AsSpan(1));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer.Address, default, vrs)];
+            TxFrame proof = tx.Frames![0];
+            byte[] data = proof.Data.ToArray();
+            UInt256 s = new(data.AsSpan(TxFrame.ClaimLength + 33, 32), isBigEndian: true);
+            (SecP256k1Curve.N - s).ToBigEndian(data.AsSpan(TxFrame.ClaimLength + 33, 32));
+            tx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
+        }
 
+        ValueHash256 message = explicitMsg ? new ValueHash256(tx.Frames![0].GetProofMsg()) : FrameTxSigHash.ComputeValue(tx);
         Block block = Build.A.Block.WithTransactions([tx]).TestObject;
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
@@ -136,11 +142,8 @@ public class RecoverSignaturesTest
 
         sut.RecoverData(block);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(tx.FrameSignatures[0].Recovered?.Signer, Is.EqualTo(signer.Address));
-            Assert.That(tx.FrameSignatures[0].Recovered?.Message, Is.EqualTo(sigHash));
-        }
+        Assert.That(tx.Frames![0].TryGetSecp256k1Recovery(in message, out Address recoveredSigner), Is.EqualTo(recovered));
+        if (recovered) Assert.That(recoveredSigner, Is.EqualTo(signer.Address));
     }
 
     [Test]
