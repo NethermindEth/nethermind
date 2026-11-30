@@ -658,14 +658,39 @@ public class FlatTreeSyncStoreTests
         Assert.That(batch.SelfDestructRangeCalls, Is.Empty);
     }
 
-    private static readonly string[] LeafPaths = ["a", "b", "c"];
+    [Test]
+    public void InvalidateNode_compacts_the_removed_leaf_order_past_twice_the_bound_keeping_the_kept_leaves_in_order()
+    {
+        UseRlpSlotEncoding();
+        FakeWriteBatch batch = new();
+        BatchRecordingPersistence persistence = new(_persistence, batch) { Recording = false };
+        FlatTreeSyncStore store = new(persistence, Substitute.For<IPersistenceManager>(), LimboLogs.Instance) { MaxReplacedNodes = 0, MaxRemovedLeaves = 2 };
+        byte[] oldest = InvalidateStoredLeaf(store, 0);
+        for (int i = 1; i <= 3; i++)
+        {
+            Save(store, null, LeafPaths[i], InvalidateStoredLeaf(store, i));
+        }
 
-    private static readonly Hash256[] LeafAccounts =
-    [
-        new("0xa000000000000000000000000000000000000000000000000000000000000001"),
-        new("0xb000000000000000000000000000000000000000000000000000000000000001"),
-        new("0xc000000000000000000000000000000000000000000000000000000000000001"),
-    ];
+        Assert.That(store.RemovedLeafRecordCount, Is.EqualTo(4), "one record kept and three no longer kept");
+        byte[] newer = InvalidateStoredLeaf(store, 4);
+        Assert.That(store.RemovedLeafRecordCount, Is.EqualTo(2), "only the records of the two kept leaves");
+
+        // Past the bound, the oldest kept leaf is dropped first, so the compacted order kept it ahead of the newer one.
+        InvalidateStoredLeaf(store, 5);
+        Invalidate(store, null, LeafPaths[0], oldest);
+        Invalidate(store, null, LeafPaths[4], newer);
+        persistence.Recording = true;
+        Save(store, null, LeafPaths[0], oldest);
+        Assert.That(batch.SelfDestructRangeCalls, Is.Not.Empty, "the dropped oldest leaf");
+        int callsAfterOldest = batch.SelfDestructRangeCalls.Count;
+
+        Save(store, null, LeafPaths[4], newer);
+        Assert.That(batch.SelfDestructRangeCalls, Has.Count.EqualTo(callsAfterOldest), "the kept newer leaf");
+    }
+
+    private static readonly string[] LeafPaths = ["a", "b", "c", "d", "e", "f"];
+
+    private static readonly Hash256[] LeafAccounts = LeafPaths.Select(static path => new Hash256($"0x{path}{new string('0', 62)}1")).ToArray();
 
     /// <summary>Stores a leaf of <see cref="LeafAccounts"/>[<paramref name="index"/>] at its path and invalidates it with a new one.</summary>
     /// <returns>The RLP of the new leaf.</returns>

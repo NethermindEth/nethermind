@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Concurrent;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -34,9 +33,10 @@ public class FlatTreeSyncStore(
 
     // The state leaves that InvalidateNode took out, by path, which SaveNode compares a new node at the path with.
     // Without one, SaveNode deletes the whole range of the new node, which for a leaf reads all storage of its account.
-    // Unlike the replaced nodes, a leaf stays here over rounds, up to its own bound.
-    private readonly ConcurrentDictionary<TreePath, TrieNode> _removedLeaves = new();
+    // Unlike the replaced nodes, a leaf stays here over rounds, up to its own bound. Both are guarded by the lock, and
+    // the order holds a record per leaf kept, plus the records of leaves no longer kept until they are dropped.
     private readonly Lock _removedLeavesLock = new();
+    private readonly Dictionary<TreePath, TrieNode> _removedLeaves = [];
     private readonly Queue<KeyValuePair<TreePath, TrieNode>> _removedLeafOrder = new();
 
     /// <summary>
@@ -58,6 +58,17 @@ public class FlatTreeSyncStore(
             lock (_replacedNodesLock)
             {
                 return _replacedNodes.Count;
+            }
+        }
+    }
+
+    internal int RemovedLeafRecordCount
+    {
+        get
+        {
+            lock (_removedLeavesLock)
+            {
+                return _removedLeafOrder.Count;
             }
         }
     }
@@ -103,7 +114,12 @@ public class FlatTreeSyncStore(
 
         if (address is null)
         {
-            if (_removedLeaves.TryRemove(path, out TrieNode? removedLeaf)) existingNode ??= removedLeaf;
+            TrieNode? removedLeaf;
+            lock (_removedLeavesLock)
+            {
+                _removedLeaves.Remove(path, out removedLeaf);
+            }
+            existingNode ??= removedLeaf;
             // A leaf writes its account at its full path, which can be under a removed leaf below the node.
             TreePath written = node.IsLeaf ? path.Append(node.Key) : path;
             ForgetRemovedLeavesAbove(written, savedNodeLength: path.Length, writtenAccount: node.IsLeaf ? written.Path : null);
@@ -137,13 +153,16 @@ public class FlatTreeSyncStore(
     /// <param name="writtenAccount">The account written, if any.</param>
     private void ForgetRemovedLeavesAbove(in TreePath written, int savedNodeLength, ValueHash256? writtenAccount)
     {
-        if (_removedLeaves.IsEmpty) return;
-        for (int length = 0; length < written.Length; length++)
+        lock (_removedLeavesLock)
         {
-            TreePath ancestor = written.Truncate(length);
-            if (_removedLeaves.TryGetValue(ancestor, out TrieNode? leaf)
-                && (length < savedNodeLength || ancestor.Append(leaf.Key).ToLowerBoundPath() != writtenAccount))
-                _removedLeaves.TryRemove(ancestor, out _);
+            if (_removedLeaves.Count == 0) return;
+            for (int length = 0; length < written.Length; length++)
+            {
+                TreePath ancestor = written.Truncate(length);
+                if (_removedLeaves.TryGetValue(ancestor, out TrieNode? leaf)
+                    && (length < savedNodeLength || ancestor.Append(leaf.Key).ToLowerBoundPath() != writtenAccount))
+                    _removedLeaves.Remove(ancestor);
+            }
         }
     }
 
@@ -201,19 +220,25 @@ public class FlatTreeSyncStore(
             _removedLeafOrder.Enqueue(new(path, leaf));
             // A record whose leaf was saved, forgotten or removed again at the path drops nothing, so only kept leaves
             // count toward the bound.
-            while (_removedLeaves.Count > MaxRemovedLeaves) _removedLeaves.TryRemove(_removedLeafOrder.Dequeue());
+            while (_removedLeaves.Count > MaxRemovedLeaves)
+            {
+                KeyValuePair<TreePath, TrieNode> record = _removedLeafOrder.Dequeue();
+                if (IsKept(record)) _removedLeaves.Remove(record.Key);
+            }
 
             if (_removedLeafOrder.Count > 2 * MaxRemovedLeaves)
             {
                 for (int count = _removedLeafOrder.Count; count > 0; count--)
                 {
                     KeyValuePair<TreePath, TrieNode> record = _removedLeafOrder.Dequeue();
-                    if (_removedLeaves.TryGetValue(record.Key, out TrieNode? kept) && ReferenceEquals(kept, record.Value))
-                        _removedLeafOrder.Enqueue(record);
+                    if (IsKept(record)) _removedLeafOrder.Enqueue(record);
                 }
             }
         }
     }
+
+    private bool IsKept(in KeyValuePair<TreePath, TrieNode> record) =>
+        _removedLeaves.TryGetValue(record.Key, out TrieNode? kept) && ReferenceEquals(kept, record.Value);
 
     private static ValueHash256 AddressKey(Hash256? address) => address?.ValueHash256 ?? default;
 
