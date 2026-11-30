@@ -423,8 +423,8 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Ends a request: each of its hashes still waiting on <paramref name="peer"/> goes to its next announcer, or
     /// is forgotten when none is left, so a later announcement fetches it again.</summary>
     /// <param name="failed">Whether the request went unanswered, which counts against the peer as an invalid proof does.</param>
-    /// <param name="deferred">Hashes refused only because the global verification budget is spent: they keep their
-    /// announcers and wait for the window to roll.</param>
+    /// <param name="deferred">Hashes refused only because the global verification budget is spent, or whose retained-proof
+    /// check yielded to block work: they keep their announcers and wait for the window to roll, or about a second.</param>
     private void Finish(IProofWrapperPeer peer, NodeBudget budget, List<ValueHash256> hashes, bool failed, HashSet<ValueHash256> deferred)
     {
         lock (_lock)
@@ -1382,8 +1382,8 @@ public sealed class ProofWrapperRelay : IDisposable
         /// <summary>Whether it is being fetched from a peer out of verification budget, for its proven statement only.</summary>
         public bool Exempted { get; set; }
 
-        /// <summary>When the spent global verification budget last deferred the fetch, in timestamp ticks; it is scheduled
-        /// again a verification window later.</summary>
+        /// <summary>When the fetch was last deferred, by the spent global verification budget or by block work, in timestamp
+        /// ticks; it is scheduled again a verification window after it.</summary>
         public long DeferredAt { get; set; }
 
         /// <summary>How often its retained proof checks yielded to block work.</summary>

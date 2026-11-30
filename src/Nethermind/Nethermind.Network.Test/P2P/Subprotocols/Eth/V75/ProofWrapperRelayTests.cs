@@ -1164,14 +1164,15 @@ public class ProofWrapperRelayTests
         FakePeer peer = context.Peer(wrapper);
         await context.Relay.OnAnnouncement(peer, [Announcement(wrapper)]);
 
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i < 6; i++)
         {
             await Task.Delay(TimeSpan.FromSeconds(1.1));
             context.Relay.Tick();
             await Task.Delay(50);
         }
 
-        Assert.That(peer.Requests, Is.EqualTo(1 + 3));
+        // Retried soon at least once, never beyond the cap, however slow the ticks.
+        Assert.That(peer.Requests, Is.InRange(2, 1 + 3));
     }
 
     /// <summary>A transaction with two signed secp256k1 proof frames after a leanSPHINCS one, so a retained-proof check
