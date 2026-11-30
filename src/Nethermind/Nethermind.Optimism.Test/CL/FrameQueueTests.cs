@@ -3,7 +3,6 @@
 
 using System;
 using System.IO;
-using System.IO.Compression;
 using Nethermind.Logging;
 using Nethermind.Optimism.CL.Decoding;
 using NUnit.Framework;
@@ -32,7 +31,7 @@ public class FrameQueueTests
 
         // Build a self-contained brotli-encoded channel: marker byte `0x01` followed by a
         // brotli stream of an empty RLP byte array (`0x80`).
-        byte[] brotli = BrotliCompress([0x80]);
+        byte[] brotli = ChannelDecoderTests.BrotliCompress([0x80]);
         byte[] channelPayload = new byte[brotli.Length + 1];
         channelPayload[0] = 0x01;
         brotli.CopyTo(channelPayload, 1);
@@ -62,7 +61,7 @@ public class FrameQueueTests
     {
         FrameQueue queue = new(LimboLogs.Instance);
 
-        byte[] brotli = BrotliCompress([0x80]);
+        byte[] brotli = ChannelDecoderTests.BrotliCompress([0x80]);
         byte[] validChannel = new byte[brotli.Length + 1];
         validChannel[0] = 0x01;
         brotli.CopyTo(validChannel, 1);
@@ -93,15 +92,5 @@ public class FrameQueueTests
             Assert.That(consume, Throws.Nothing);
             Assert.That(result, Is.Not.Null);
         }
-    }
-
-    private static byte[] BrotliCompress(ReadOnlySpan<byte> data)
-    {
-        using MemoryStream output = new();
-        using (BrotliStream brotli = new(output, CompressionLevel.Optimal, leaveOpen: true))
-        {
-            brotli.Write(data);
-        }
-        return output.ToArray();
     }
 }

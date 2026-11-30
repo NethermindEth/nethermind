@@ -49,7 +49,7 @@ public class ChannelDecoderTests
     public void UnsupportedAlgorithm_Throws() =>
         Assert.That(() => ChannelDecoder.DecodeChannel([0x77, 0x00]), Throws.Exception.With.Message.Contains("Unsupported compression algorithm"));
 
-    private static byte[] BrotliCompress(ReadOnlySpan<byte> data)
+    internal static byte[] BrotliCompress(ReadOnlySpan<byte> data)
     {
         using MemoryStream output = new();
         using (BrotliStream brotli = new(output, CompressionLevel.Optimal, leaveOpen: true))
