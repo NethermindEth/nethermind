@@ -765,7 +765,8 @@ public sealed class ProofWrapperRelay : IDisposable
 
         _sampledEncodings.Set(txHash, encodingHash);
         AcceptTxResult? result = _sparseBlobPoolPeerRegistry.RecordTransaction(peer, transaction);
-        if (result is { } value) return (value ? Admission.Admitted : Admission.Rejected, value);
+        // A copy the pool already holds is pending, so it counts as known rather than rejected.
+        if (result is { } value) return (value ? Admission.Admitted : value == AcceptTxResult.AlreadyKnown ? Admission.Known : Admission.Rejected, value);
         // Pending only when this wrapper started its sampling, which passed the pool's checks.
         return _sparseBlobPoolPeerRegistry.HasRecordedTransaction(txHash) ? (Admission.Pending, AcceptTxResult.Accepted) : (Admission.Skipped, AcceptTxResult.Accepted);
     }

@@ -594,6 +594,23 @@ public class ProofWrapperRelayTests
         }
     }
 
+    /// <summary>A blob-carrying transaction the pool already holds counts as known, so a wrapper of pending transactions is
+    /// announced rather than counted against.</summary>
+    [Test]
+    public async Task Relay_BlobTransactionAlreadyPending_IsKnown()
+    {
+        using Context context = new();
+        context.TxPool.ValidateTxForBlobSampling(default!).ReturnsForAnyArgs(AcceptTxResult.AlreadyKnown);
+        context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.AlreadyKnown);
+        // Counted as rejected, the two blob copies would outnumber the one pending plain transaction and stop the relay.
+        ProofWrapper wrapper = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0), FrameTxTestFrames.LeanSphincsBlobTx(1), Tx(2, TestItem.KeccakC));
+        FakePeer other = context.Peer();
+
+        await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
+
+        Assert.That(other.Announced.Select(static a => a.Hash), Contains.Item(wrapper.Hash.ValueHash256));
+    }
+
     /// <summary>A blob-carrying transaction an earlier wrapper already sent to sampling counts as known, so a second wrapper
     /// whose transactions are all pending is announced as a useful aggregate.</summary>
     [Test]
