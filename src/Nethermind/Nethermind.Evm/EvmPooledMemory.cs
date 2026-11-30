@@ -6,8 +6,6 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
@@ -469,20 +467,6 @@ public partial struct EvmPooledMemory
     internal void StoreByteAfterGas(in UInt256 location, byte value)
     {
         Debug.Assert(location.IsUint64);
-        if (Avx2.IsSupported)
-        {
-            // A 32-byte load is forwarded only from one store that covers it, so a byte store makes a following
-            // MLOAD wait. Rewriting the aligned word keeps that load, and the next byte store into the word, forwardable.
-            ulong wordStart = location.u0 & ~(WordSize - 1UL);
-            if (wordStart + WordSize <= _initializedSize)
-            {
-                ref byte word = ref Unsafe.Add(ref GetBackingReference(), TruncateToInt32(wordStart));
-                Vector256<byte> isTarget = Vector256.Equals(Vector256<byte>.Indices, Vector256.Create((byte)(location.u0 & (WordSize - 1UL))));
-                Vector256.ConditionalSelect(isTarget, Vector256.Create(value), Vector256.LoadUnsafe(ref word)).StoreUnsafe(ref word);
-                return;
-            }
-        }
-
         int offset = TruncateToInt32(location.u0);
         ulong overwriteEnd = location.u0 + 1;
         if (IsSwizzled)
@@ -569,6 +553,28 @@ public partial struct EvmPooledMemory
     {
         Debug.Assert(offset <= uint.MaxValue);
         ulong end = offset + WordSize;
+        if (end > Size || end > _initializedSize) return ref Unsafe.NullRef<byte>();
+        return ref Unsafe.Add(ref GetBackingReference(), (nint)offset);
+    }
+
+    /// <summary>
+    /// Returns the byte at <paramref name="offset"/> when it lies inside both the active and the initialized memory,
+    /// or a null reference when it does not.
+    /// </summary>
+    /// <param name="offset">
+    /// The byte offset, which the caller must keep at most <see cref="uint.MaxValue"/>: the bound is asserted only
+    /// in debug builds, and a larger offset wraps the bounds check and reaches outside the memory.
+    /// </param>
+    /// <remarks>
+    /// A byte there needs no expansion gas and no initialization, so writing it in place is the whole access.
+    /// The same caveat as <see cref="Load32BytesAfterGas"/> applies to the returned ref.
+    /// </remarks>
+    [Experimental("NMEVM0001")]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ref byte GetActiveInitializedByte(ulong offset)
+    {
+        Debug.Assert(offset <= uint.MaxValue);
+        ulong end = offset + 1;
         if (end > Size || end > _initializedSize) return ref Unsafe.NullRef<byte>();
         return ref Unsafe.Add(ref GetBackingReference(), (nint)offset);
     }

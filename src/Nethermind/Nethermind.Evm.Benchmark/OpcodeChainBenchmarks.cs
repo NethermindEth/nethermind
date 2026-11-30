@@ -250,7 +250,7 @@ public class OpcodeChainBenchmarks
                     (byte)Instruction.PUSH1, 48, (byte)Instruction.MLOAD, (byte)Instruction.POP,
                     (byte)Instruction.DUP1, (byte)Instruction.PUSH1, 64, (byte)Instruction.MSTORE8,
                     (byte)Instruction.PUSH1, 48, (byte)Instruction.MLOAD, (byte)Instruction.POP], 12),
-                // Same opcodes as MemoryByte; the load reads a word the byte store did not touch.
+                // Same shape as MemoryByte, with PUSH1 32 in place of the second PUSH0.
                 "MemoryByteDisjoint" => ([(byte)Instruction.DUP1, (byte)Instruction.PUSH0, (byte)Instruction.MSTORE8,
                     (byte)Instruction.PUSH1, 32, (byte)Instruction.MLOAD, (byte)Instruction.POP], 6),
                 // The loaded word supplies the next stored byte, so a load that waits for the store delays the chain.

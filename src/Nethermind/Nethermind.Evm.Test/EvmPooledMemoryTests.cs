@@ -1323,6 +1323,37 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         }
     }
 
+    [TestCase(0, 5)]
+    [TestCase(0, 31)]
+    [TestCase(40, 50)]
+    public void Byte_store_into_partly_initialized_word_keeps_both_bytes(int first, int second)
+    {
+        using EvmFrameMemory owner = new();
+        owner.GetSpan().Fill(0xa7);
+        EvmPooledMemory memory = new(owner, isFresh: false);
+        try
+        {
+            UInt256 firstLocation = (UInt256)first;
+            memory.CalculateMemoryCost(in firstLocation, 1, out bool outOfGas);
+            Assert.That(outOfGas, Is.False);
+            memory.StoreByteAfterGas(in firstLocation, 0x11);
+
+            UInt256 secondLocation = (UInt256)second;
+            memory.CalculateMemoryCost(in secondLocation, 1, out outOfGas);
+            Assert.That(outOfGas, Is.False);
+            memory.StoreByteAfterGas(in secondLocation, 0x22);
+
+            byte[] expected = new byte[AlignToWord(second + 1)];
+            expected[first] = 0x11;
+            expected[second] = 0x22;
+            Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
     [TestCase(0, TestName = "SaveAfterGas_contiguous_overwrite_leaves_later_memory_lazy")]
     [TestCase(5000, TestName = "SaveAfterGas_jump_clears_only_the_gap")]
     public void Full_overwrite_materializes_only_gap_and_written_range_on_dirty_reuse(int offset)
