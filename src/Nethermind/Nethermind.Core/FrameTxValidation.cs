@@ -450,19 +450,20 @@ public static class FrameTxValidation
     }
 
     /// <summary>
-    /// True if <paramref name="transaction"/> carries an expiry-verifier frame anywhere but at the head of
-    /// its frame list, the only placement EIP-8141 permits.
+    /// True if <paramref name="transaction"/> carries an expiry-verifier frame anywhere but directly behind its
+    /// leading proof frames, the only placement EIP-8141 permits.
     /// </summary>
     /// <remarks>
     /// A public-mempool rule, not a validity rule: position is never validated for consensus, but
-    /// <see cref="TryGetExpiryDeadline"/> reads the deadline from the leading frame alone.
+    /// <see cref="TryGetExpiryDeadline"/> reads the deadline from that one frame alone.
     /// </remarks>
     public static bool HasMisplacedExpiryFrame(Transaction transaction)
     {
         TxFrame[] frames = transaction.Frames ?? [];
-        for (int i = 1; i < frames.Length; i++)
+        int permitted = LeadingProofFrameCount(frames);
+        for (int i = 0; i < frames.Length; i++)
         {
-            if (IsExpiryVerifyFrame(frames[i]))
+            if (i != permitted && IsExpiryVerifyFrame(frames[i]))
             {
                 return true;
             }
@@ -513,8 +514,8 @@ public static class FrameTxValidation
         return next;
     }
 
-    /// <summary>The number of optional leading protocol verifier frames, an <c>expiry_verify</c> frame and then an
-    /// EIP-8272 <c>recent_root_verify</c> frame, which EIP-8141 prefix-shape matching skips.</summary>
+    /// <summary>The number of leading frames EIP-8141 prefix-shape matching skips: the proof frames, then the optional
+    /// protocol verifier frames, an <c>expiry_verify</c> frame and then an EIP-8272 <c>recent_root_verify</c> frame.</summary>
     public static int ProtocolVerifierFrameCount(TxFrame[] frames)
     {
         int next = RecentRootVerifyFrameIndex(frames);
@@ -523,9 +524,20 @@ public static class FrameTxValidation
     }
 
     /// <summary>The only index the public mempool admits a <c>recent_root_verify</c> frame at: directly behind the
-    /// optional leading <c>expiry_verify</c> frame.</summary>
-    private static int RecentRootVerifyFrameIndex(TxFrame[] frames) =>
-        frames.Length > 0 && IsExpiryVerifyFrame(frames[0]) ? 1 : 0;
+    /// leading proof frames and the optional <c>expiry_verify</c> frame that follows them.</summary>
+    private static int RecentRootVerifyFrameIndex(TxFrame[] frames)
+    {
+        int next = LeadingProofFrameCount(frames);
+        return next < frames.Length && IsExpiryVerifyFrame(frames[next]) ? next + 1 : next;
+    }
+
+    /// <summary>The number of proof frames leading <paramref name="frames"/>, which prefix-shape matching skips.</summary>
+    public static int LeadingProofFrameCount(TxFrame[] frames)
+    {
+        int count = 0;
+        while (count < frames.Length && frames[count].Mode == FrameMode.Proof) count++;
+        return count;
+    }
 
     /// <summary>
     /// True if <paramref name="transaction"/> carries a <c>VERIFY</c> frame targeting <c>RECENT_ROOT_ADDRESS</c> that
@@ -570,7 +582,7 @@ public static class FrameTxValidation
     /// The number of leading frames forming a validation prefix EIP-8141 recognizes for the public
     /// mempool, or <c>null</c> when the layout matches none of them.
     /// </summary>
-    private static int? RecognizedPrefixLength(TxFrame[] frames, Address? sender)
+    internal static int? RecognizedPrefixLength(TxFrame[] frames, Address? sender)
     {
         int next = ApprovalSearchStart(frames);
 
@@ -930,8 +942,8 @@ public static class FrameTxValidation
     /// <see cref="Transaction.PersistedExpiryDeadline"/> for a transaction reloaded without its frames.
     /// </summary>
     /// <remarks>
-    /// The deadline is the big-endian <c>uint64</c> in that frame's 8-byte data; only the leading frame is read, the
-    /// sole placement EIP-8141 permits.
+    /// The deadline is the big-endian <c>uint64</c> in that frame's 8-byte data; only the first frame behind the
+    /// leading proof frames is read, the sole placement EIP-8141 permits.
     /// </remarks>
     public static bool TryGetExpiryDeadline(Transaction transaction, out ulong deadline)
     {
@@ -945,12 +957,13 @@ public static class FrameTxValidation
             return transaction.PersistedExpiryDeadline is not null;
         }
 
-        if (frames.Length == 0 || !IsExpiryVerifyFrame(frames[0]))
+        int index = LeadingProofFrameCount(frames);
+        if (index >= frames.Length || !IsExpiryVerifyFrame(frames[index]))
         {
             return false;
         }
 
-        deadline = BinaryPrimitives.ReadUInt64BigEndian(frames[0].Data.Span);
+        deadline = BinaryPrimitives.ReadUInt64BigEndian(frames[index].Data.Span);
         return true;
     }
 }
