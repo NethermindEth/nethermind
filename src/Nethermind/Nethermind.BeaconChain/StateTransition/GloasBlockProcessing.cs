@@ -389,20 +389,30 @@ public static partial class GloasBlockProcessing
         if (SszRoots.HashTreeRoot(envelope.ExecutionRequests!) != bid.ExecutionRequestsRoot)
             throw new BeaconStateException("Envelope execution requests do not match the committed bid's execution requests root");
 
-        if (payload.SlotNumber != state.Slot)
-            throw new BeaconStateException($"Envelope payload slot number {payload.SlotNumber} does not match state slot {state.Slot}");
-        if (payload.ParentHash != state.LatestBlockHash)
-            throw new BeaconStateException("Envelope payload parent hash does not match the state's latest block hash");
-        if (payload.Timestamp != state.ComputeTimeAtSlot(state.Slot))
-            throw new BeaconStateException($"Envelope payload timestamp {payload.Timestamp} does not match slot {state.Slot}");
-        if (!WithdrawalsEqual(payload.Withdrawals, state.PayloadExpectedWithdrawals))
-            throw new BeaconStateException("Envelope payload withdrawals do not match state.payload_expected_withdrawals");
+        if (PayloadMismatchWithState(state, payload) is { } mismatch)
+            throw new BeaconStateException(mismatch);
 
         Hash256?[] versionedHashes = PayloadConverter.ToBlobVersionedHashes(bid.BlobKzgCommitments);
         // Irrelevant is default(ExecutionStatus): a notifier that returns no verdict must not admit the envelope.
         ExecutionStatus executionStatus = notifier.NotifyNewPayload(payload, versionedHashes, envelope.ParentBeaconBlockRoot!, envelope.ExecutionRequests!);
         if (executionStatus is ExecutionStatus.Invalid or ExecutionStatus.Irrelevant)
             throw new BeaconStateException($"Execution payload envelope was rejected by the execution layer ({executionStatus})");
+    }
+
+    /// <summary>Checks the payload against the post-state of the block it belongs to, without the engine.</summary>
+    /// <remarks>These are also <c>execution_payload</c> gossip rules (specs/gloas/p2p-interface.md), so gossip runs them before it accepts an envelope.</remarks>
+    /// <returns>The first mismatch, or <c>null</c> when the slot, parent hash, timestamp and withdrawals all agree with the state.</returns>
+    internal static string? PayloadMismatchWithState(BeaconStateGloas state, ExecutionPayloadGloas payload)
+    {
+        if (payload.SlotNumber != state.Slot)
+            return $"Envelope payload slot number {payload.SlotNumber} does not match state slot {state.Slot}";
+        if (payload.ParentHash != state.LatestBlockHash)
+            return "Envelope payload parent hash does not match the state's latest block hash";
+        if (payload.Timestamp != state.ComputeTimeAtSlot(state.Slot))
+            return $"Envelope payload timestamp {payload.Timestamp} does not match slot {state.Slot}";
+        if (!WithdrawalsEqual(payload.Withdrawals, state.PayloadExpectedWithdrawals))
+            return "Envelope payload withdrawals do not match state.payload_expected_withdrawals";
+        return null;
     }
 
     /// <summary>Whether the envelope's builder, or the self-building proposer, signed it under <c>DOMAIN_BEACON_BUILDER</c>; a builder index outside the registry fails.</summary>
