@@ -584,9 +584,9 @@ public class Eth72ProtocolHandler(
             return false;
         }
 
-        // A type-6 is announced at its full network size and never joins the type-3 cell protocol, so the
-        // requester can neither size-match nor refill the elided record: its sidecar must travel with it. On a
-        // connection that samples its cells, EIP-8437 serves it elided instead.
+        // Before eth/75 a type-6 is announced at its full network size and never joins the type-3 cell protocol, so
+        // the requester can neither size-match nor refill the elided record: its sidecar must travel with it. On
+        // eth/75, which samples its cells, EIP-8437 serves it elided instead.
         if (!IsBlobCarryingFrameTransaction(tx) || SamplesFrameTxCells)
         {
             return true;
@@ -949,6 +949,14 @@ public class Eth72ProtocolHandler(
                 }
                 else if (!tx.SupportsBlobs)
                 {
+                    // A frame transaction announced with a cell mask that arrives whole, or without blobs, needs no sampling:
+                    // its cell state is dropped before submission, so admission does not request cells it already has.
+                    if (SamplesFrameTxCells && tx is { Type: TxType.FrameTx, Hash: { } frameHash })
+                    {
+                        RemoveCellState(frameHash.ValueHash256);
+                        _sparseBlobPoolPeerRegistry.Clear(frameHash);
+                    }
+
                     PrepareAndSubmitTransaction(tx, isTrace);
                 }
                 else if (tx.NetworkWrapper is ShardBlobNetworkWrapper { Version: ProofVersion.V0 } wrapper)
@@ -2000,7 +2008,19 @@ public class Eth72ProtocolHandler(
         // witnesses and elided blob data, whose layout the type-3 size derivation below does not describe.
         if (SamplesFrameTxCells && IsBlobCarryingFrameTransaction(tx))
         {
-            return _txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Transaction? elided) ? elided.GetLength() : 0;
+            // A light record lacks the witnesses, so only it needs the pool's copy.
+            if (tx is not LightTransaction && tx.ClaimWitnesses is not null && tx.NetworkWrapper is ShardBlobNetworkWrapper)
+            {
+                return BlobTransactionPayload.Elide(tx).GetLength();
+            }
+
+            if (_txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Transaction? elided))
+            {
+                return elided.GetLength();
+            }
+
+            if (Logger.IsTrace) Logger.Trace($"{Node?.ToString("c"):hide} not announcing frame tx {tx.Hash}: it is no longer pending.");
+            return 0;
         }
 
         if (!tx.SupportsBlobs)

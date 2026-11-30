@@ -239,6 +239,28 @@ public class Eth75ProtocolHandlerTests
         }
     }
 
+    /// <summary>A frame transaction announced with a cell mask that arrives whole is submitted directly, and its cell state
+    /// dropped, as a type-3's is.</summary>
+    [Test]
+    public void Blob_carrying_frame_transaction_announced_with_a_mask_but_received_whole_drops_its_cell_state()
+    {
+        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        _txPool.NotifyAboutTx(default, default!).ReturnsForAnyArgs(AnnounceResult.RequestRequired);
+        Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [tx.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Full.ToBytes()),
+            Eth72MessageCode.NewPooledTransactionHashes);
+        Assert.That(_registry.GetFullProviderAnnouncementCount(tx.Hash!.ValueHash256), Is.EqualTo(1), "precondition: tracked as a provider");
+        long requestId = Delivered<GetPooledTransactionsMessage>().Single().RequestId;
+        using PooledTransactionsMessage66 response = new(requestId, new PooledTransactionsMessage65(new[] { tx }.ToPooledList()));
+
+        Handle(response, Eth66MessageCode.PooledTransactions);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_registry.GetFullProviderAnnouncementCount(tx.Hash!.ValueHash256), Is.Zero);
+            _txPool.ReceivedWithAnyArgs(1).SubmitTx(default!, default);
+        }
+    }
+
     /// <summary>A blob-carrying frame transaction the pool holds, with its elided pooled form.</summary>
     private (Transaction Tx, Transaction Elided) PooledBlobFrameTransaction()
     {
