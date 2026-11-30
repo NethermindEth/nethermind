@@ -98,27 +98,11 @@ internal sealed class MethodConcurrencyLimit(int limit, int timeout, RpcLimits l
         }
     }
 
-    private ValueTask<IRpcModule> RentInSlot(Func<bool, CancellationToken, ValueTask<IRpcModule>> rent, bool canBeShared, CancellationToken cancellationToken)
-    {
-        ValueTask<IRpcModule> rental;
-        try
-        {
-            rental = rent(canBeShared, cancellationToken);
-        }
-        catch
-        {
-            Exit();
-            throw;
-        }
-
-        return rental.IsCompletedSuccessfully ? rental : AwaitRental(rental);
-    }
-
-    private async ValueTask<IRpcModule> AwaitRental(ValueTask<IRpcModule> rental)
+    private async ValueTask<IRpcModule> RentInSlot(Func<bool, CancellationToken, ValueTask<IRpcModule>> rent, bool canBeShared, CancellationToken cancellationToken)
     {
         try
         {
-            return await rental;
+            return await rent(canBeShared, cancellationToken);
         }
         catch
         {

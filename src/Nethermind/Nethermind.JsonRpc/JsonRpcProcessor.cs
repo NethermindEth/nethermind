@@ -55,7 +55,7 @@ public sealed class JsonRpcProcessor : IJsonRpcProcessor
 
     public CancellationToken ProcessExit => _processExitSource?.Token ?? default;
 
-    public ValueTask ProcessAsync(
+    public async ValueTask ProcessAsync(
         PipeReader reader,
         JsonRpcContext context,
         IJsonRpcResponseSink sink,
@@ -64,26 +64,15 @@ public sealed class JsonRpcProcessor : IJsonRpcProcessor
     {
         CancellationTokenSource? timeoutSource = RentTimeout(context);
 
-        return ProcessCoreAsync(reader, context, sink, options, timeoutSource, timeoutSource?.Token ?? CancellationToken.None, cancellationToken);
+        await ProcessCoreAsync(reader, context, sink, options, timeoutSource, timeoutSource?.Token ?? CancellationToken.None, cancellationToken);
     }
 
-    public ValueTask ProcessAsync(
+    public async ValueTask ProcessAsync(
         ReadOnlyMemory<byte> requestBody,
         JsonRpcContext context,
         IJsonRpcResponseSink sink,
         JsonRpcProcessingOptions options,
-        CancellationToken cancellationToken = default) =>
-        ProcessMemoryCoreAsync(requestBody, context, sink, options, cancellationToken);
-
-    private CancellationTokenSource? RentTimeout(JsonRpcContext context) =>
-        context.IsAuthenticated ? null : _jsonRpcConfig.BuildTimeoutCancellationToken();
-
-    private async ValueTask ProcessMemoryCoreAsync(
-        ReadOnlyMemory<byte> requestBody,
-        JsonRpcContext context,
-        IJsonRpcResponseSink sink,
-        JsonRpcProcessingOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         if (ProcessExit.IsCancellationRequested)
         {
@@ -101,6 +90,9 @@ public sealed class JsonRpcProcessor : IJsonRpcProcessor
 
         await ProcessSingleDocumentMemoryToSink(requestBody, context, sink, options, cancellationToken);
     }
+
+    private CancellationTokenSource? RentTimeout(JsonRpcContext context) =>
+        context.IsAuthenticated ? null : _jsonRpcConfig.BuildTimeoutCancellationToken();
 
     private async ValueTask ProcessCompleteMessageToSink(ReadOnlyMemory<byte> message, JsonRpcContext context, IJsonRpcResponseSink sink, CancellationToken cancellationToken)
     {
@@ -906,43 +898,28 @@ public sealed class JsonRpcProcessor : IJsonRpcProcessor
     private ValueTask WriteBatchEntryAsync(JsonRpcResult.Entry entry, IJsonRpcResponseSink sink, CancellationToken cancellationToken) =>
         WriteEntryAsync(entry, sink, isBatch: true, cancellationToken);
 
-    private ValueTask WriteEntryAsync(
+    private async ValueTask WriteEntryAsync(
         JsonRpcResult.Entry entry,
         IJsonRpcResponseSink sink,
         bool isBatch,
         CancellationToken cancellationToken)
     {
+        JsonRpcResponse? response = entry.Response;
         try
         {
             JsonRpcResult.Entry recorded = _diagnostics.RecordResponse(entry);
-            ValueTask writeTask = isBatch
-                ? sink.WriteBatchItemAsync(recorded.Response, recorded.Report, cancellationToken)
-                : sink.WriteSingleAsync(recorded.Response, recorded.Report, cancellationToken);
-            if (writeTask.IsCompletedSuccessfully)
+            if (isBatch)
             {
-                writeTask.GetAwaiter().GetResult();
-                entry.Dispose();
-                return ValueTask.CompletedTask;
+                await sink.WriteBatchItemAsync(recorded.Response, recorded.Report, cancellationToken);
             }
-
-            return AwaitAndDisposeAsync(writeTask, entry);
-        }
-        catch
-        {
-            entry.Dispose();
-            throw;
-        }
-    }
-
-    private static async ValueTask AwaitAndDisposeAsync(ValueTask writeTask, JsonRpcResult.Entry entry)
-    {
-        try
-        {
-            await writeTask;
+            else
+            {
+                await sink.WriteSingleAsync(recorded.Response, recorded.Report, cancellationToken);
+            }
         }
         finally
         {
-            entry.Dispose();
+            response?.Dispose();
         }
     }
 
@@ -984,37 +961,24 @@ public sealed class JsonRpcProcessor : IJsonRpcProcessor
     }
 
     /// <remarks><paramref name="cancellationToken"/> is the transport's abort signal; a request it abandons in the module queue throws instead of answering.</remarks>
-    private ValueTask<JsonRpcResult.Entry> HandleSingleRequest(JsonRpcRequest request, JsonRpcContext context, CancellationToken cancellationToken)
+    private async ValueTask<JsonRpcResult.Entry> HandleSingleRequest(JsonRpcRequest request, JsonRpcContext context, CancellationToken cancellationToken)
     {
         Metrics.JsonRpcRequests++;
         long startTime = Stopwatch.GetTimestamp();
 
-        ValueTask<JsonRpcResponse> responseTask = _jsonRpcService.SendRequestAsync(request, context, cancellationToken);
-        return responseTask.IsCompletedSuccessfully
-            ? ValueTask.FromResult(CreateSingleRequestEntry(request, responseTask.Result, context, startTime))
-            : AwaitAndCreateEntryAsync(responseTask, request, context, startTime, cancellationToken);
-
-        async ValueTask<JsonRpcResult.Entry> AwaitAndCreateEntryAsync(
-            ValueTask<JsonRpcResponse> responseTask,
-            JsonRpcRequest request,
-            JsonRpcContext context,
-            long startTime,
-            CancellationToken cancellationToken)
+        JsonRpcResponse response;
+        try
         {
-            JsonRpcResponse response;
-            try
-            {
-                response = await responseTask;
-            }
-            catch (OperationCanceledException exception) when (IsTransportCancellation(exception, cancellationToken))
-            {
-                // Counted as requested but never answered, so it is neither a success nor an error.
-                Metrics.IncrementJsonRpcAbandonedRequests();
-                throw;
-            }
-
-            return CreateSingleRequestEntry(request, response, context, startTime);
+            response = await _jsonRpcService.SendRequestAsync(request, context, cancellationToken);
         }
+        catch (OperationCanceledException exception) when (IsTransportCancellation(exception, cancellationToken))
+        {
+            // Counted as requested but never answered, so it is neither a success nor an error.
+            Metrics.IncrementJsonRpcAbandonedRequests();
+            throw;
+        }
+
+        return CreateSingleRequestEntry(request, response, context, startTime);
     }
 
     /// <summary>Whether <paramref name="exception"/> is the transport abandoning a queued request, the one cancellation <see cref="IJsonRpcService"/> lets escape.</summary>
