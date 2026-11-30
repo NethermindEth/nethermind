@@ -1286,7 +1286,7 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     }
 
     [Test]
-    public void StoreByteAfterGas_changes_only_its_byte_in_initialized_words(
+    public void GetActiveInitializedByte_changes_only_its_byte_and_rejects_past_size(
         [Values("array", "inline", "freshInline")] string backing, [Values(0, 512, 2048)] int start)
     {
         const int length = 3 * EvmPooledMemory.WordSize;
@@ -1308,12 +1308,15 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
                 StoreWord(ref memory, in wordLocation, pattern[i..(i + EvmPooledMemory.WordSize)], nativeWord: false);
             }
 
+            Assert.That(Unsafe.IsNullRef(ref memory.GetActiveInitializedByte((ulong)(start + length))), Is.True);
+
             for (int i = 0; i < length; i++)
             {
-                UInt256 location = (UInt256)(start + i);
                 byte value = (byte)~expected[start + i];
                 expected[start + i] = value;
-                memory.StoreByteAfterGas(in location, value);
+                ref byte target = ref memory.GetActiveInitializedByte((ulong)(start + i));
+                Assert.That(Unsafe.IsNullRef(ref target), Is.False, $"byte {i}");
+                target = value;
                 Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected), $"byte {i}");
             }
         }
@@ -1338,15 +1341,24 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             Assert.That(outOfGas, Is.False);
             memory.StoreByteAfterGas(in firstLocation, 0x11);
 
+            Assert.That(Unsafe.IsNullRef(ref memory.GetActiveInitializedByte((ulong)second)), Is.True);
+
             UInt256 secondLocation = (UInt256)second;
             memory.CalculateMemoryCost(in secondLocation, 1, out outOfGas);
             Assert.That(outOfGas, Is.False);
             memory.StoreByteAfterGas(in secondLocation, 0x22);
 
+            ref byte firstByte = ref memory.GetActiveInitializedByte((ulong)first);
+            ref byte secondByte = ref memory.GetActiveInitializedByte((ulong)second);
             byte[] expected = new byte[AlignToWord(second + 1)];
             expected[first] = 0x11;
             expected[second] = 0x22;
-            Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Unsafe.IsNullRef(ref firstByte), Is.False);
+                Assert.That(Unsafe.IsNullRef(ref secondByte), Is.False);
+                Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+            }
         }
         finally
         {
