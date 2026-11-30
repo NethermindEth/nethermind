@@ -8,7 +8,7 @@ using Nethermind.Core.Crypto;
 namespace Nethermind.Trie.PruningTrieStore;
 
 [StructLayout(LayoutKind.Auto)]
-internal readonly struct HashAndTinyPath(Hash256? hash, in TinyTreePath path) : IEquatable<HashAndTinyPath>
+public readonly struct HashAndTinyPath(Hash256? hash, in TinyTreePath path) : IEquatable<HashAndTinyPath>
 {
     public readonly Hash256? addr = hash;
     public readonly TinyTreePath path = path;

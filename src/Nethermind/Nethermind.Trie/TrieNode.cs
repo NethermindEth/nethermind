@@ -121,7 +121,7 @@ namespace Nethermind.Trie
             void ThrowAlreadySealed() => throw new InvalidOperationException($"{nameof(TrieNode)} {this} is already sealed.");
         }
 
-        public Hash256? Keccak { get; internal set; }
+        public Hash256? Keccak { get; set; }
 
         public bool HasRlp => ReadRlpArray() is not null;
 

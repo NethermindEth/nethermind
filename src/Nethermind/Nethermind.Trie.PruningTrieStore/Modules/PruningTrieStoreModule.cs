@@ -11,13 +11,11 @@ using Nethermind.Api;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Db;
-using Nethermind.JsonRpc.Modules.Admin;
 using Nethermind.Logging;
 using Nethermind.State;
 using Nethermind.State.Flat;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Healing;
-using Nethermind.State.SnapServer;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
@@ -107,7 +105,6 @@ public class PruningTrieStoreModule : Module
             .AddSingleton<CompositePruningTrigger>()
             .AddSingleton<IFullPrunerFactory, FullPrunerFactory>()
             .AddSingleton<PruningTrieStateFactory>()
-            .AddSingleton<PruningTrieStateFactoryOutput>()
 
             // The trie backend's IStateBoundary. Registered here (not off IWorldStateManager) so it
             // can be injected into the block tree, whose constructor runs before the manager graph.
@@ -223,20 +220,4 @@ public class PruningTrieStoreModule : Module
     }
 
     private static string GetTitleDbName(string dbName) => char.ToUpper(dbName[0]) + dbName[1..];
-
-    // Just a wrapper to easily extract the output of `PruningTrieStateFactory` which do the actual initializations.
-    internal class PruningTrieStateFactoryOutput
-    {
-        public IWorldStateManager WorldStateManager { get; }
-        public IPruningTrieStateAdminRpcModule AdminRpcModule { get; }
-        public ISnapStateServer SnapStateServer { get; }
-
-        public PruningTrieStateFactoryOutput(PruningTrieStateFactory factory)
-        {
-            (IWorldStateManager worldStateManager, IPruningTrieStateAdminRpcModule adminRpc, ISnapStateServer snapStateServer) = factory.Build();
-            WorldStateManager = worldStateManager;
-            AdminRpcModule = adminRpc;
-            SnapStateServer = snapStateServer;
-        }
-    }
 }

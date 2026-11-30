@@ -20,12 +20,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Nethermind.Init" />
     <InternalsVisibleTo Include="Nethermind.Trie.Test" />
     <InternalsVisibleTo Include="Nethermind.Trie.PruningTrieStore.Test" />
     <InternalsVisibleTo Include="Nethermind.Runner.Test" />
     <InternalsVisibleTo Include="Nethermind.Core.Test" />
-    <InternalsVisibleTo Include="Nethermind.Benchmark" />
   </ItemGroup>
 
 </Project>
