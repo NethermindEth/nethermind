@@ -642,8 +642,7 @@ public class InitDatabaseSnapshotTests
                 File.CreateSymbolicLink(MarkerPath, Path.Combine(_tempDir.Path, "missing"));
                 break;
             case "fifo":
-                using (Process mkfifo = Process.Start("mkfifo", MarkerPath)!)
-                    mkfifo.WaitForExit();
+                Fifo.Make(MarkerPath);
                 break;
             default:
                 File.WriteAllText(MarkerPath, marker == "empty" ? "" : "not a marker");
