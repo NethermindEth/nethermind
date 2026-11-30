@@ -835,7 +835,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
             {
                 Task removed = WaitForEarlierCopiesAsync(block.Hash!, ilDigest);
                 // Compared against `removed`: a spent budget and a queue with nothing in flight can both be Task.CompletedTask.
-                if (await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(removed, timeoutTask)) != removed) throw new TimeoutException();
+                if (!removed.IsCompleted && await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(removed, timeoutTask)) != removed) throw new TimeoutException();
                 // The first copy's own verdict and removal land on whatever completion is registered for the hash,
                 // so if they consumed this one it must not stand in for the answer to this request. A fault is that
                 // copy's failure, and stands: the CL's next retry re-processes.
