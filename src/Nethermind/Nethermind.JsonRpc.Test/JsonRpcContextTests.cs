@@ -3,6 +3,7 @@
 
 using System.Net;
 using Nethermind.JsonRpc.Modules;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test;
@@ -20,6 +21,15 @@ public class JsonRpcContextTests
 
         Assert.That(firstKey, Is.Not.Null);
         Assert.That(firstKey!.Equals(secondKey), Is.EqualTo(sameClient));
+    }
+
+    [Test]
+    public void ClientKey_of_duplex_client_is_its_id()
+    {
+        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
+        client.Id.Returns("connection-1");
+
+        Assert.That(new JsonRpcContext(RpcEndpoint.Ws, client).ClientKey, Is.EqualTo("connection-1"));
     }
 
     private static JsonRpcContext HttpContext(string address) => new(RpcEndpoint.Http) { RemoteAddress = IPAddress.Parse(address) };

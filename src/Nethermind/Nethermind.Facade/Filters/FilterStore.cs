@@ -60,6 +60,11 @@ namespace Nethermind.Facade.Filters
         // https://github.com/dotnet/runtime/pull/38296
         private IEnumerator<KeyValuePair<int, FilterBase>>? _enumerator;
 
+        public FilterStore(ITimerFactory timerFactory, int timeout, int cleanupInterval)
+            : this(timerFactory, timeout, cleanupInterval, maxFiltersPerOwner: 0, ownerResolver: null)
+        {
+        }
+
         /// <param name="maxFiltersPerOwner">The max number of filters one owner can have saved at once, <c>0</c> for no limit.</param>
         /// <param name="ownerResolver">Returns the owner of the filter being saved, or <see langword="null"/> when it has none and is not limited.</param>
         public FilterStore(ITimerFactory timerFactory, int timeout = 15 * 60 * 1000, int cleanupInterval = 5 * 60 * 1000,

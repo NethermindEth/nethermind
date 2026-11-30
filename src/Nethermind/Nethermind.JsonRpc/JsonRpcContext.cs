@@ -48,12 +48,13 @@ namespace Nethermind.JsonRpc
         /// <summary>Address of the remote caller, or <see langword="null"/> when the transport has none (IPC).</summary>
         public IPAddress? RemoteAddress { get; init; }
 
-        /// <summary>Identifies the client for per-client limits: the connection for WebSocket and IPC, the remote address for HTTP.</summary>
+        /// <summary>Identifies the client for per-client limits: the connection ID for WebSocket and IPC, the remote address for HTTP.</summary>
         /// <remarks>
         /// <see langword="null"/> when the transport gives no way to tell clients apart.
+        /// Uses the connection ID rather than the connection, so a closed connection is not kept alive by the key.
         /// IPv6 addresses are grouped by /64, since one host usually controls a whole /64 and could otherwise rotate addresses to dodge a limit.
         /// </remarks>
-        public object? ClientKey => (object?)DuplexClient ?? GetAddressKey(RemoteAddress);
+        public object? ClientKey => (object?)DuplexClient?.Id ?? GetAddressKey(RemoteAddress);
 
         private static IPAddress? GetAddressKey(IPAddress? address)
         {
