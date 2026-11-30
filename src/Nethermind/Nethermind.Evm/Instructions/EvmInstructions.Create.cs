@@ -182,19 +182,35 @@ public static partial class EvmInstructions
         if (!TGasPolicy.UpdateMemoryCost(ref gas, in memoryPositionOfInitCode, in initCodeLength, ref vm.VmState.Memory))
             goto OutOfGas;
 
+        ReadOnlyMemory<byte> precheckInitCode = default;
+        byte[]? precheckInitCodeSnapshot = null;
+        Address? precheckAddress = null;
+        ulong precheckNonce = 0;
+
         // A machine with opcode hooks sees a value-bearing creation, with the address it derives, before the depth,
         // balance and nonce checks, so its init code is loaded and its address derived ahead of them. A zero-value
         // creation raises no precheck and keeps those rejections ahead of the load and the address hashing.
         if (TOpCreate.HasOpcodeHooks && !value.IsZero)
         {
-            if (!vm.VmState.Memory.TryLoadOwned(in memoryPositionOfInitCode, in initCodeLength, out ReadOnlyMemory<byte> precheckInitCode))
+            bool loadedPrecheckInitCode = TOpCreate.IsSalted
+                ? vm.VmState.Memory.TryLoad(in memoryPositionOfInitCode, in initCodeLength, out precheckInitCode)
+                : vm.VmState.Memory.TryLoadOwned(in memoryPositionOfInitCode, in initCodeLength, out precheckInitCode);
+            if (!loadedPrecheckInitCode)
                 goto OutOfGas;
 
-            Address precheckAddress = GetContractAddress<TOpCreate>(env.ExecutingAccount, state.GetNonce(env.ExecutingAccount), salt, precheckInitCode.Span);
-            if (vm.OnValueTransferCreatePrecheck(env.ExecutingAccount, precheckAddress, in value) is { } precheckRevert)
+            precheckNonce = state.GetNonce(env.ExecutingAccount);
+            Address derivedPrecheckAddress = GetContractAddress<TOpCreate>(env.ExecutingAccount, precheckNonce, salt, precheckInitCode.Span);
+            precheckAddress = derivedPrecheckAddress;
+            if (TOpCreate.IsSalted)
+            {
+                precheckInitCodeSnapshot = precheckInitCode.ToArray();
+                precheckInitCode = precheckInitCodeSnapshot;
+            }
+
+            if (vm.OnValueTransferCreatePrecheck(env.ExecutingAccount, derivedPrecheckAddress, in value) is { } precheckRevert)
             {
                 if (!TEip8037.IsActive && vm.IsTracingActions)
-                    TraceRevertedCreatePrecheck<TGasPolicy, TOpCreate, TSpec>(vm, gas, in value, precheckAddress, precheckInitCode, precheckRevert);
+                    TraceRevertedCreatePrecheck<TGasPolicy, TOpCreate, TSpec>(vm, gas, in value, derivedPrecheckAddress, precheckInitCode, precheckRevert);
 
                 vm.ReturnDataBuffer = precheckRevert;
                 return stack.PushZero<TTracingInst, OnFlag>();
@@ -212,9 +228,22 @@ public static partial class EvmInstructions
             return stack.PushZero<TTracingInst, OnFlag>();
         }
 
-        // Load the initialization code from memory based on the specified position and length.
-        if (!CodeInfo.TryLoadInitCode(ref vm.VmState.Memory, in memoryPositionOfInitCode, in initCodeLength, env.CallDepth + 1, out ReadOnlyMemory<byte> initCode))
+        // Load the initialization code from memory based on the specified position and length. A value-bearing hooked
+        // CREATE2/TCREATE already loaded and hashed it for the precheck. Keep that work when the hook left memory
+        // unchanged, but retain the normal loader for a hook that changed the input.
+        ReadOnlyMemory<byte> initCode;
+        bool reusedPrecheckInitCode = false;
+        if (TOpCreate.HasOpcodeHooks && precheckInitCodeSnapshot is not null
+            && vm.VmState.Memory.TryLoadSpan(in memoryPositionOfInitCode, in initCodeLength, out Span<byte> currentInitCode)
+            && currentInitCode.SequenceEqual(precheckInitCodeSnapshot))
+        {
+            initCode = precheckInitCodeSnapshot;
+            reusedPrecheckInitCode = true;
+        }
+        else if (!CodeInfo.TryLoadInitCode(ref vm.VmState.Memory, in memoryPositionOfInitCode, in initCodeLength, env.CallDepth + 1, out initCode))
+        {
             goto OutOfGas;
+        }
 
         // Check that the executing account has sufficient balance to transfer the specified value.
         UInt256 balance = state.GetBalance(env.ExecutingAccount);
@@ -243,7 +272,9 @@ public static partial class EvmInstructions
         // - For CREATE: based on the executing account and its current nonce.
         // - For CREATE2: based on the executing account, the provided salt, and the init code.
         // - For TCREATE: as CREATE2 with the EIP-8360 0xfe prefix.
-        Address contractAddress = GetContractAddress<TOpCreate>(env.ExecutingAccount, accountNonce, salt, initCode.Span);
+        Address contractAddress = reusedPrecheckInitCode && accountNonce == precheckNonce
+            ? precheckAddress!
+            : GetContractAddress<TOpCreate>(env.ExecutingAccount, accountNonce, salt, initCode.Span);
 
         if (isTransientCreate)
         {

@@ -721,8 +721,9 @@ public partial class VirtualMachine<TGasPolicy>(
     /// the hook reports no consumed gas: it runs before any gas is reserved for the creation, so a rejection has no
     /// reservation to charge and costs the caller the operation's own gas only. State and access-list changes made by
     /// the hook persist whether the creation is then rejected, fails a later check or proceeds. The hook must not
-    /// change the creator's nonce: the address it is given is derived from the nonce read before the hook, and the creation
-    /// derives it again afterwards. The default continues.
+    /// change the creator's nonce: the address it is given is derived from the nonce read before the hook. If the hook
+    /// leaves the nonce and salted init-code bytes unchanged, the creation reuses that address; otherwise it reloads
+    /// and rehashes the changed input before it proceeds. The default continues.
     /// </remarks>
     protected internal virtual byte[]? OnValueTransferCreatePrecheck(Address creator, Address contractAddress, in UInt256 value) => null;
 

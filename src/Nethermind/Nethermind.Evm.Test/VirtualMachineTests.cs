@@ -4267,6 +4267,79 @@ public sealed class VirtualMachineExtensionHooksTests
     }
 
     [Test]
+    public void Value_transfer_create_precheck_allowed_creation_reuses_init_code_and_address([Values] bool transient)
+    {
+        if (transient)
+            ((OverridableReleaseSpec)_specProvider.GetSpec(Activation)).IsEip8360Enabled = true;
+
+        byte[] initCode = [(byte)Instruction.STOP];
+        byte[] salt = new UInt256(7).ToBigEndian();
+        Address creator = SenderRecipientAndMiner.Default.Recipient;
+        Address contractAddress = transient
+            ? ContractAddress.FromTransientCreate(creator, salt, initCode)
+            : ContractAddress.From(creator, salt, initCode);
+        Prepare code = Prepare.EvmCode.StoreDataInMemory(0, initCode);
+        AppendMeasuredOperation(code, (p, operand) => transient
+            ? p.PushData(salt).PushSequence((UInt256)initCode.Length, 0, operand).Op(Instruction.TCREATE)
+            : p.PushData(salt).CREATEx(2, operand, 0, (UInt256)initCode.Length), 7, 64);
+
+        TestAllTracerWithOutput result = Execute(code.RETURN(64, 224).Done, transactionValue: 0);
+        byte[] output = result.ReturnValue!;
+        UInt256 createGas = (transient ? GasCostOf.TCreate : GasCostOf.Create)
+            + GasCostOf.InitCodeWord + GasCostOf.Sha3Word + GasCostOf.VeryLow * 4 + GasCostOf.Base
+            + (transient ? GasCostOf.ColdAccountAccess : 0);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(ReadWord(output, 0), Is.EqualTo(new UInt256(contractAddress.Bytes, isBigEndian: true)), "returned address");
+            Assert.That(ReadWord(output, 1), Is.EqualTo(createGas), "creation gas");
+            Assert.That(ReadWord(output, 2), Is.EqualTo(UInt256.Zero), "RETURNDATASIZE");
+            Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Is.EqualTo([(creator, contractAddress, (UInt256)7)]));
+            Assert.That(_worldState.GetBalance(contractAddress), Is.EqualTo((UInt256)7), "created balance");
+            Assert.That(_worldState.GetNonce(creator), Is.EqualTo(transient ? 0UL : 1UL), "creator nonce");
+        }
+    }
+
+    [Test]
+    public void Value_transfer_create_precheck_reloads_changed_init_code([Values] bool transient)
+    {
+        if (transient)
+            ((OverridableReleaseSpec)_specProvider.GetSpec(Activation)).IsEip8360Enabled = true;
+
+        byte[] initCode = new byte[1025];
+        initCode[0] = (byte)Instruction.STOP;
+        byte[] changedInitCode = (byte[])initCode.Clone();
+        changedInitCode[^1] = (byte)Instruction.ADD;
+        byte[] salt = new UInt256(8).ToBigEndian();
+        Address creator = SenderRecipientAndMiner.Default.Recipient;
+        Address originalAddress = transient
+            ? ContractAddress.FromTransientCreate(creator, salt, initCode)
+            : ContractAddress.From(creator, salt, initCode);
+        Address changedAddress = transient
+            ? ContractAddress.FromTransientCreate(creator, salt, changedInitCode)
+            : ContractAddress.From(creator, salt, changedInitCode);
+        _hookedMachine.CreateInitCodeMutation = ((UInt256)(initCode.Length - 1), changedInitCode[^1]);
+
+        Prepare code = Prepare.EvmCode.StoreDataInMemory(0, initCode);
+        AppendMeasuredOperation(code, (p, operand) => transient
+            ? p.PushData(salt).PushSequence((UInt256)initCode.Length, 0, operand).Op(Instruction.TCREATE)
+            : p.PushData(salt).CREATEx(2, operand, 0, (UInt256)initCode.Length), 7, 64);
+        TestAllTracerWithOutput result = Execute(code.RETURN(64, 224).Done, transactionValue: 0);
+        byte[] output = result.ReturnValue!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(ReadWord(output, 0), Is.EqualTo(new UInt256(changedAddress.Bytes, isBigEndian: true)), "address reflects hook memory mutation");
+            Assert.That(ReadWord(output, 0), Is.Not.EqualTo(new UInt256(originalAddress.Bytes, isBigEndian: true)), "stale precheck address is not reused");
+            Assert.That(_worldState.GetBalance(changedAddress), Is.EqualTo((UInt256)7), "changed target balance");
+            Assert.That(_worldState.GetBalance(originalAddress), Is.EqualTo(UInt256.Zero), "original target remains untouched");
+            Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Is.EqualTo([(creator, originalAddress, (UInt256)7)]));
+        }
+    }
+
+    [Test]
     public void Creation_rejected_at_the_nonce_limit_has_the_same_outcome_with_and_without_value([Values] bool salted, [Values(0, 7)] int value)
     {
         byte[] initCode = [(byte)Instruction.STOP];
@@ -4687,6 +4760,7 @@ public sealed class VirtualMachineExtensionHooksTests
         public byte[] ValueTransferRevertData { get; set; } = [];
         public ulong ValueTransferRevertGas { get; set; }
         public List<(Address Creator, Address ContractAddress, UInt256 Value)> ValueTransferCreatePrechecks { get; } = [];
+        public (UInt256 Location, byte Value)? CreateInitCodeMutation { get; set; }
         public bool ClearTopLevelAccessList { get; set; }
 
         /// <summary>Whether the machine opts in to its opcode hooks; set before the first transaction, which resolves its dispatch table.</summary>
@@ -4762,6 +4836,12 @@ public sealed class VirtualMachineExtensionHooksTests
         protected internal override byte[]? OnValueTransferCreatePrecheck(Address creator, Address contractAddress, in UInt256 value)
         {
             ValueTransferCreatePrechecks.Add((creator, contractAddress, value));
+            if (CreateInitCodeMutation is { } mutation)
+            {
+                UInt256 location = mutation.Location;
+                VmState.Memory.TrySaveByte(in location, mutation.Value);
+            }
+
             return ObserveValueTransferPrecheck(contractAddress);
         }
 
