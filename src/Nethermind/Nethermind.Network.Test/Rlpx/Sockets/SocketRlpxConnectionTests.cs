@@ -249,7 +249,8 @@ public class SocketRlpxConnectionTests
             readTimeout: readTimeout,
             maxQueuedReceiveBytes: 4 * 1024,
             onReceive: _ => handling.Task.Wait());
-        byte[][] contents = [.. Enumerable.Range(1, 20).Select(static seed => Content(1024, seed))];
+        // The largest packets that fit one frame each, so each holds its frame buffer, which is larger than its content.
+        byte[][] contents = [.. Enumerable.Range(1, 20).Select(static seed => Content(1023, seed))];
         byte[] frames = [.. contents.SelectMany(content => test.Peer.Encode(0x10, content, EncodingMode.Framed))];
         long received = test.Socket.Received;
 
@@ -257,7 +258,8 @@ public class SocketRlpxConnectionTests
         Assert.That(() => test.Socket.Received, Is.EqualTo(received + frames.Length).After(5000, 10), "the packets are in the pipe");
         // The pause outlasts the read timeout and ends halfway between two checks of the idle timer.
         await Task.Delay(readTimeout * 1.5);
-        int heldPackets = test.Pool.Outstanding.Length;
+        int[] heldBuffers = test.Pool.Outstanding;
+        long queuedBytes = test.Connection.QueuedReceiveBytes;
         bool closedWhilePaused = test.Connection.Closed.IsCompleted;
         handling.SetResult();
         await test.WaitForEventsAsync(contents.Length);
@@ -265,7 +267,8 @@ public class SocketRlpxConnectionTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(heldPackets, Is.EqualTo(4), "the packets up to 4 KiB, one of them being handled");
+            Assert.That(heldBuffers, Has.Length.EqualTo(4), "the packets up to 4 KiB, one of them being handled");
+            Assert.That(queuedBytes, Is.EqualTo(heldBuffers.Sum()), "the bound counts the buffers the packets hold, not their content");
             Assert.That(closedWhilePaused, Is.False, "a pause isn't a read timeout");
             Assert.That(test.Connection.Closed.IsCompleted, Is.False, "the read timeout restarts when the pause ends");
             Assert.That(test.Packets, Is.EqualTo(contents.Select(static content => ((byte)0x10, content)).ToArray()));

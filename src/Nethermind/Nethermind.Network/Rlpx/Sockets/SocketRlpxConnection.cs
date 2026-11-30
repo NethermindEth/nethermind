@@ -69,8 +69,10 @@ internal sealed class SocketRlpxConnection(
     internal const int SendBatchSize = 64 * 1024;
 
     /// <summary>
-    /// The bytes of received packets queued for the processing thread and not yet handled at which the frame loop pauses.
+    /// The size of the buffers held by received packets queued for the processing thread and not yet handled at which the
+    /// frame loop pauses.
     /// </summary>
+    /// <remarks>Whole buffers count rather than the content in them, since the pool rounds buffer sizes up.</remarks>
     internal const long DefaultMaxQueuedReceiveBytes = 16 * 1024 * 1024;
 
     /// <summary>
@@ -166,14 +168,14 @@ internal sealed class SocketRlpxConnection(
     /// <summary>Runs after each batch of received bytes is decoded; a test frees queue capacity there to race the frame loop.</summary>
     internal Action? AfterDecoding { get; init; }
 
-    /// <summary>Gets or sets the bytes of received packets not yet handled at which the frame loop pauses.</summary>
+    /// <summary>Gets or sets the size of the buffers held by received packets not yet handled at which the frame loop pauses.</summary>
     /// <remarks>
     /// While paused, the pipe fills and the receive loop stops reading, so TCP slows the peer down: a slow processing
     /// thread then holds a bounded amount of memory per connection. A packet larger than the bound still passes alone.
     /// </remarks>
     internal long MaxQueuedReceiveBytes { get; init; } = DefaultMaxQueuedReceiveBytes;
 
-    /// <summary>Gets the bytes of received packets queued for the processing thread or being handled there.</summary>
+    /// <summary>Gets the size of the buffers held by received packets queued for the processing thread or being handled there.</summary>
     internal long QueuedReceiveBytes => Volatile.Read(ref _queuedReceiveBytes);
 
     /// <summary>Starts the handshake and the loops of a connection whose session has been created.</summary>
@@ -796,7 +798,7 @@ internal sealed class SocketRlpxConnection(
         }
     }
 
-    private static int GetQueuedCharge(PooledPacket packet) => Math.Max(packet.Content.Length, MinQueuedItemCharge);
+    private static int GetQueuedCharge(PooledPacket packet) => Math.Max(packet.Buffer.Length, MinQueuedItemCharge);
 
     private void ReleaseFrame()
     {
