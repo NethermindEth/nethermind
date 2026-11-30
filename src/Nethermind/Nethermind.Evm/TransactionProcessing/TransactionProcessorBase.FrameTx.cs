@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -1030,6 +1031,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.InvalidCode, isTracingInstructions);
         }
 
+        // The guest's dispatch does not enforce the pure context, so it refuses a contract verifier rather than
+        // prove a claim a node would reject.
+        if (ZkEvmFlag.IsActive && !isPrecompile) ThrowContractVerifierUnsupportedInGuest();
+
         ReadOnlyMemory<byte> inputData = frame.Data;
         if (frame.ProvesSigHash)
         {
@@ -1091,6 +1096,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
         return substate;
     }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowContractVerifierUnsupportedInGuest() =>
+        throw new NotSupportedException("EIP-8141 proof frames with a contract verifier are not supported in the zkEVM guest.");
 
     /// <summary>
     /// EIP-8141 default code of a <c>VERIFY</c> frame whose target has no code: require a one-byte <c>proof_index</c> naming
