@@ -366,6 +366,53 @@ public class RecoverSignaturesTest
         Assert.That(txs.Select(static tx => tx.SenderAddress), Has.Some.Null);
     }
 
+    /// <summary>
+    /// A block that reaches processing with a large unclaimed backlog widens its recovery past the cap, since
+    /// execution would only wait on senders; one within the backlog keeps the cap that leaves cores to warming and
+    /// execution.
+    /// </summary>
+    [Test]
+    public void RecoverDataForQueuedProcessing_WidensRecoveryOnlyWhenFarBehind([Values] bool farBehind)
+    {
+        int capped = Math.Max(1, Environment.ProcessorCount / 2);
+        Assume.That(Environment.ProcessorCount, Is.GreaterThan(capped), "a single core has nothing to widen to");
+        using ManualResetEventSlim gate = new();
+        int backlog = capped * RecoverSignatures.WidenBacklogPerWorker;
+        Transaction[] txs = SignedTransactions(farBehind ? backlog + capped + 1 : backlog);
+        Block block = new(Build.A.BlockHeader.TestObject, txs, []);
+        // Every recovery parks, so the parked count is the number of workers recovering.
+        GatedEcdsa ecdsa = new(_ecdsa, gate, static _ => true);
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        RecoverSignatures sut = new(ecdsa, specProvider, Substitute.For<ILogManager>());
+
+        sut.StartRecovery(block.Hash!, txs, spec);
+        try
+        {
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(capped).After(DrainTimeoutMs, PollMs), "the capped workers start");
+
+            sut.RecoverDataForQueuedProcessing(block);
+
+            if (farBehind)
+            {
+                Assert.That(() => ecdsa.Parked, Is.GreaterThan(capped).After(DrainTimeoutMs, PollMs));
+            }
+            else
+            {
+                // Nothing to wait for when the recovery stays capped; a widening would park a joined worker well within this.
+                Thread.Sleep(200);
+                Assert.That(ecdsa.Parked, Is.EqualTo(capped));
+            }
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
+        }
+
+        Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+    }
+
     [Test]
     public void StartRecovery_ResentPayload_DoesNotStartASecondRecovery()
     {
@@ -474,7 +521,8 @@ public class RecoverSignaturesTest
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
-        GatedEcdsa ecdsa = new(_ecdsa, gate, parked.Select(static tx => tx.Signature!).ToArray());
+        Signature[] signatures = parked.Select(static tx => tx.Signature!).ToArray();
+        GatedEcdsa ecdsa = new(_ecdsa, gate, signature => signatures.Any(candidate => ReferenceEquals(candidate, signature)));
         return new RecoverSignatures(ecdsa, specProvider, Substitute.For<ILogManager>());
     }
 
@@ -486,20 +534,22 @@ public class RecoverSignaturesTest
         Assert.That(() => sut.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
     }
 
-    /// <summary>Delegates to a real ecdsa, parking the recoveries of the given signatures on a gate.</summary>
-    private sealed class GatedEcdsa(IEthereumEcdsa inner, ManualResetEventSlim gate, Signature[] parked) : IEthereumEcdsa
+    /// <summary>Delegates to a real ecdsa, parking on a gate the recoveries <paramref name="parks"/> selects.</summary>
+    private sealed class GatedEcdsa(IEthereumEcdsa inner, ManualResetEventSlim gate, Func<Signature, bool> parks) : IEthereumEcdsa
     {
+        private int _parked;
+
+        /// <summary>Recoveries that have reached the gate, whether still parked or since released.</summary>
+        public int Parked => Volatile.Read(ref _parked);
+
         public ulong ChainId => inner.ChainId;
 
         public Address? RecoverAddress(Signature signature, in ValueHash256 message)
         {
-            foreach (Signature candidate in parked)
+            if (parks(signature))
             {
-                if (ReferenceEquals(candidate, signature))
-                {
-                    gate.Wait();
-                    break;
-                }
+                Interlocked.Increment(ref _parked);
+                gate.Wait();
             }
 
             return inner.RecoverAddress(signature, in message);
