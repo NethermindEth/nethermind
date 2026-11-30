@@ -39,12 +39,14 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     private readonly bool _isMutable;
     private readonly LaneStore _lanes;
     private ulong[] _hasAccountWords;
+#if !ZK_EVM
     // Generated index only: ordinals below this are frozen (declared by the suggested BAL) and live in the
     // pre-sized _hasAccountWords, which concurrent slice writers set atomically; ordinals added during
     // validation live in _extraAccountWords, which only the in-order validator touches.
     private readonly int _sharedAccountBits;
     private ulong[] _extraAccountWords = [];
     private readonly Lock _overflowLock = new();
+#endif
     private bool _disposed;
     private bool _hasOutOfRangeChange;
     // Generated-side accumulators (mutable index only). Flat (ordinal, slot) lists sorted
@@ -56,8 +58,13 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     private bool _generatedStorageWritesSorted = true;
     // First (row, lane) where Add overflowed: row capacity is sized to the suggested side,
     // so an overflow is itself a structural mismatch — HasAt would otherwise drop it.
+#if ZK_EVM
+    private Address? _generatedOverflowAddress;
+    private uint _generatedOverflowIndex;
+#else
     // One immutable object, so the validator never pairs an address with another object's index.
     private GeneratedOverflow? _generatedOverflow;
+#endif
 
     public BlockAccessListValidationIndex(int txCount, AddressIndex addressIndex, BlockAccessListValidationIndex suggested, int storageReadsCapacity, int storageWritesCapacity, bool trackStorageReads = true)
     {
@@ -71,12 +78,16 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         // generated past suggested before lane overflow trips.
         _generatedStorageReads = trackStorageReads ? new(WithSlack(storageReadsCapacity)) : null;
         _generatedStorageWrites = trackStorageReads ? new(WithSlack(storageWritesCapacity)) : null;
+#if !ZK_EVM
         // Addresses known now are the suggested ones; freezing lets concurrent slice writers look them up while
         // the in-order validator still adds undeclared ones. The shared bitmap covers exactly those ordinals.
         addressIndex.Freeze();
         _sharedAccountBits = addressIndex.Count;
         int sharedWords = WordCount(_sharedAccountBits);
         _hasAccountWords = sharedWords == 0 ? [] : RentBitmap(sharedWords);
+#else
+        _hasAccountWords = [];
+#endif
     }
 
     /// <summary>Capacity hint plus headroom so the lists don't immediately resize on the first
@@ -189,6 +200,14 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         _lanes.SortTouchedRows();
     }
 
+#if ZK_EVM
+    private void RecordIfOverflow(bool added, uint index, Address address)
+    {
+        if (added || _generatedOverflowAddress is not null) return;
+        _generatedOverflowAddress = address;
+        _generatedOverflowIndex = index;
+    }
+#else
     private void RecordIfOverflow(bool added, uint index, Address address)
     {
         if (added) return;
@@ -206,7 +225,9 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         public Address Address { get; } = address;
         public uint Index { get; } = index;
     }
+#endif
 
+#if !ZK_EVM
     /// <summary>
     /// Indexes <paramref name="slice"/> from the worker that produced it, concurrently with other workers and with
     /// the in-order validator's <see cref="Add(BlockAccessListAtIndex)"/>.
@@ -253,13 +274,16 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         _lanes.SortScalarRow(row);
         return true;
     }
+#endif
 
+#if !ZK_EVM
     /// <summary>
     /// <see cref="HasAccount(Address)"/> restricted to frozen addresses, for concurrent callers. On a suggested index it
     /// answers the same: every suggested account is frozen.
     /// </summary>
     public bool HasFrozenAccount(Address address) =>
         _addressIndex.TryGetFrozen(address, out int accountOrdinal) && HasAccountOrdinal(accountOrdinal);
+#endif
 
     /// <summary>
     /// If a lane Add overflowed during a prior <see cref="Add(BlockAccessListAtIndex)"/> call,
@@ -269,6 +293,17 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     /// </summary>
     public bool TryGetGeneratedOverflow(out Address address, out uint index)
     {
+#if ZK_EVM
+        if (_generatedOverflowAddress is null)
+        {
+            address = default!;
+            index = 0;
+            return false;
+        }
+        address = _generatedOverflowAddress;
+        index = _generatedOverflowIndex;
+        return true;
+#else
         if (Volatile.Read(ref _generatedOverflow) is not { } overflow)
         {
             address = default!;
@@ -278,6 +313,7 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         address = overflow.Address;
         index = overflow.Index;
         return true;
+#endif
     }
 
     public bool HasAccount(Address address) =>
@@ -295,8 +331,10 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
             int count = 0;
             ReadOnlySpan<ulong> words = _hasAccountWords;
             for (int i = 0; i < words.Length; i++) count += BitOperations.PopCount(words[i]);
+#if !ZK_EVM
             words = _extraAccountWords;
             for (int i = 0; i < words.Length; i++) count += BitOperations.PopCount(words[i]);
+#endif
             return count;
         }
     }
@@ -489,6 +527,18 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     /// </summary>
     public IEnumerable<int> EnumerateMarkedOrdinals()
     {
+#if ZK_EVM
+        for (int wordIdx = 0; wordIdx < _hasAccountWords.Length; wordIdx++)
+        {
+            ulong word = _hasAccountWords[wordIdx];
+            while (word != 0)
+            {
+                int bitOffset = BitOperations.TrailingZeroCount(word);
+                yield return (wordIdx << WordShift) + bitOffset;
+                word &= word - 1;
+            }
+        }
+#else
         // Extra ordinals are all at or above the shared ones, so the shared words first keeps the order ascending.
         foreach (ulong[] words in (ulong[][])[_hasAccountWords, _extraAccountWords])
         {
@@ -503,6 +553,7 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
                 }
             }
         }
+#endif
     }
 
     public bool HasAccount(int ordinal) => HasAccountOrdinal(ordinal);
@@ -540,11 +591,16 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     private static void ThrowIndexOutOfRange(BlockHeader header, uint index, uint lastIndex) =>
         throw new InvalidBlockException(header, BlockErrorMessages.BlockLevelAccessListIndexOutOfRange(index, lastIndex));
 
+#if ZK_EVM
+    private bool HasAccountOrdinal(int accountOrdinal) => TestBit(_hasAccountWords, accountOrdinal);
+#else
     private bool HasAccountOrdinal(int accountOrdinal) =>
         _isMutable && accountOrdinal >= _sharedAccountBits
             ? TestBit(_extraAccountWords, accountOrdinal)
             : TestBit(_hasAccountWords, accountOrdinal);
+#endif
 
+#if !ZK_EVM
     /// <summary>Sets an account's bit in the bitmap part shared with concurrent slice writers.</summary>
     /// <remarks>
     /// Atomic on the 32-bit half of the word that holds the bit: 64-bit <see cref="Interlocked.Or(ref ulong, ulong)"/>
@@ -557,9 +613,15 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         uint mask = 1u << (accountOrdinal & 31);
         if ((Volatile.Read(ref word) & mask) == 0) Interlocked.Or(ref word, mask);
     }
+#endif
 
     private void MarkAccount(int accountOrdinal)
     {
+#if ZK_EVM
+        int word = accountOrdinal >> WordShift;
+        if ((uint)word >= (uint)_hasAccountWords.Length) PooledArrays.Grow(ref _hasAccountWords, word + 1);
+        _hasAccountWords[word] |= 1UL << (accountOrdinal & BitMask);
+#else
         int word = accountOrdinal >> WordShift;
         if (accountOrdinal < _sharedAccountBits)
         {
@@ -569,6 +631,7 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
 
         if ((uint)word >= (uint)_extraAccountWords.Length) PooledArrays.Grow(ref _extraAccountWords, word + 1);
         _extraAccountWords[word] |= 1UL << (accountOrdinal & BitMask);
+#endif
     }
 
     /// <summary>
@@ -616,21 +679,28 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     internal sealed class AddressIndex
     {
         private readonly Dictionary<AddressAsKey, int> _ordinals = [with(AddressAsKey.EqualityComparer)];
+#if !ZK_EVM
         // Addresses added after Freeze. Kept apart so _ordinals is never written once frozen and concurrent
         // TryGetFrozen readers need no lock; only the single writer reads or writes this one.
         private Dictionary<AddressAsKey, int>? _added;
+#endif
         // Reverse lookup for slow-path diagnostics that need to translate an ordinal back to an
         // Address (e.g. "incorrect changes for {addr} at index N"). Appended in GetOrAdd.
         private readonly List<Address> _addresses = [];
+#if !ZK_EVM
         private bool _frozen;
+#endif
 
         public int Count => _addresses.Count;
 
+#if !ZK_EVM
         /// <summary>Stops writes to the current addresses so <see cref="TryGetFrozen"/> may run concurrently.</summary>
         public void Freeze() => _frozen = true;
+#endif
 
         public int GetOrAdd(Address address)
         {
+#if !ZK_EVM
             if (_frozen)
             {
                 if (_ordinals.TryGetValue(address, out int frozenOrdinal)) return frozenOrdinal;
@@ -643,6 +713,7 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
                 }
                 return added;
             }
+#endif
 
             ref int ordinal = ref CollectionsMarshal.GetValueRefOrAddDefault(_ordinals, address, out bool exists);
             if (!exists)
@@ -653,12 +724,19 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
             return ordinal;
         }
 
+#if !ZK_EVM
         public bool TryGet(Address address, out int ordinal) =>
             _ordinals.TryGetValue(address, out ordinal) || (_added is not null && _added.TryGetValue(address, out ordinal));
+#else
+        public bool TryGet(Address address, out int ordinal) =>
+            _ordinals.TryGetValue(address, out ordinal);
+#endif
 
+#if !ZK_EVM
         /// <summary>Looks up an address added before <see cref="Freeze"/>; safe concurrently with <see cref="GetOrAdd"/>.</summary>
         public bool TryGetFrozen(Address address, out int ordinal) =>
             _ordinals.TryGetValue(address, out ordinal);
+#endif
 
         public Address GetAddress(int ordinal) => _addresses[ordinal];
     }
@@ -670,7 +748,9 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         _lanes.Dispose();
         if (_hasAccountWords.Length > 0) PooledArrays.Return(_hasAccountWords);
         _hasAccountWords = [];
+#if !ZK_EVM
         if (_extraAccountWords.Length > 0) PooledArrays.Return(_extraAccountWords);
         _extraAccountWords = [];
+#endif
     }
 }
