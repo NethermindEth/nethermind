@@ -48,6 +48,12 @@ public sealed class BeaconNodeValidatorApi(
     /// <summary>phase0/p2p-interface.md <c>ATTESTATION_SUBNET_COUNT</c>.</summary>
     private const ulong AttestationSubnetCount = 64;
 
+    // This is an API work budget, not the block's MAX_ATTESTATIONS_ELECTRA limit of aggregated attestations.
+    internal const int MaxAttestationsPerRequest = 128;
+
+    private readonly Lock _submissionLock = new();
+    private readonly HashSet<(ulong Epoch, ulong Attester)> _acceptedAttestations = [];
+    private ulong _acceptedEpoch;
     private readonly ConditionalWeakTable<BeaconStateFulu, Lazy<Checkpoint>> _unrealizedJustification = [];
 
     /// <summary>Publishes a gossip message on a topic, subscribed or not; tests script it, otherwise <see cref="BeaconP2P.Publish"/>.</summary>
@@ -179,6 +185,7 @@ public sealed class BeaconNodeValidatorApi(
         if (slot < earliestSlot || slot > latestSlot) throw InvalidRequest($"Slot {slot} is not the current slot {slotClock.CurrentSlot}.");
         (HeadSnapshot head, BeaconStateFulu state) = RequireHeadState();
         if (!head.ExecutionInSync) throw NotReady("The head's execution payload is not yet verified.");
+        if (Status(head).SyncDistance > spec.SlotsPerEpoch) throw NotReady("The consensus head is more than an epoch behind the current slot.");
         if (slot < head.Status.HeadSlot) throw InvalidRequest($"Slot {slot} is before the head at slot {head.Status.HeadSlot}.");
 
         ulong headEpoch = state.GetCurrentEpoch();
@@ -197,36 +204,61 @@ public sealed class BeaconNodeValidatorApi(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Applies the electra/p2p-interface.md <c>beacon_attestation_{subnet_id}</c> checks against the head snapshot, except the
-    /// per-validator "already seen" IGNORE, which guards relays rather than a node's own validators. Fork choice checks the vote
-    /// again on the worker against its target state, so a vote whose committee differs there is not counted.
+    /// Applies the electra/p2p-interface.md <c>beacon_attestation_{subnet_id}</c> checks against the head snapshot, including
+    /// suppression of accepted attester/epoch pairs. Fork choice checks the vote again on the worker against its target state,
+    /// so a vote whose committee differs there is not counted.
     /// </remarks>
     public ValueTask<IReadOnlyList<SubmissionFailure>> SubmitAttestations(IReadOnlyList<SingleAttestation> attestations, CancellationToken cancellationToken)
     {
-        foreach (SingleAttestation attestation in attestations)
+        if (attestations.Count > MaxAttestationsPerRequest) throw InvalidRequest($"At most {MaxAttestationsPerRequest} attestations may be submitted at once.");
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_submissionLock.TryEnter()) throw NotReady("The node is already verifying an attestation submission. Retry later.");
+        try
         {
-            if (attestation.Data is { } data) RefuseGloas(spec.GetEpoch(data.Slot));
+            foreach (SingleAttestation attestation in attestations)
+            {
+                if (attestation.Data is { } data) RefuseGloas(spec.GetEpoch(data.Slot));
+            }
+
+            (HeadSnapshot head, BeaconStateFulu state) = RequireHeadState();
+            ForkChoiceSnapshot forkChoice = head.ForkChoice ?? throw NotReady("The node has no fork-choice view yet.");
+            Dictionary<Hash256, ForkChoiceSnapshotNode> nodes = [with(forkChoice.Nodes.Count)];
+            foreach (ForkChoiceSnapshotNode node in forkChoice.Nodes) nodes[node.Root] = node;
+
+            (ulong earliestSlot, ulong latestSlot) = CurrentSlots();
+            ulong earliestEpoch = spec.GetEpoch(earliestSlot);
+            if (_acceptedEpoch != earliestEpoch)
+            {
+                _acceptedAttestations.RemoveWhere(pair => pair.Epoch + 1 < earliestEpoch);
+                _acceptedEpoch = earliestEpoch;
+            }
+
+            List<SubmissionFailure> failures = [];
+            for (int i = 0; i < attestations.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                SingleAttestation attestation = attestations[i];
+                string? refusal = PrepareVote(attestation, state, forkChoice, nodes, earliestSlot, latestSlot, out ulong subnet, out Attestation? vote);
+                if (refusal is null)
+                {
+                    (ulong Epoch, ulong Attester) pair = (attestation.Data!.Target!.Epoch, attestation.AttesterIndex);
+                    if (_acceptedAttestations.Contains(pair)) continue;
+                    if (!IsSignatureValid(state, attestation.AttesterIndex, attestation.Data, attestation.Signature))
+                        refusal = "The signature is invalid.";
+                    else if (!orchestrator.QueueGossipAttestation(vote!))
+                        refusal = "The local attestation queue is full. Retry later.";
+                    else if ((refusal = Publish(attestation, subnet)) is null)
+                        _acceptedAttestations.Add(pair);
+                }
+                if (refusal is not null) failures.Add(new SubmissionFailure(i, refusal));
+            }
+
+            return new(failures);
         }
-
-        (HeadSnapshot head, BeaconStateFulu state) = RequireHeadState();
-        ForkChoiceSnapshot forkChoice = head.ForkChoice ?? throw NotReady("The node has no fork-choice view yet.");
-        Dictionary<Hash256, ForkChoiceSnapshotNode> nodes = [with(forkChoice.Nodes.Count)];
-        foreach (ForkChoiceSnapshotNode node in forkChoice.Nodes) nodes[node.Root] = node;
-
-        (ulong earliestSlot, ulong latestSlot) = CurrentSlots();
-        List<SubmissionFailure> failures = [];
-        for (int i = 0; i < attestations.Count; i++)
+        finally
         {
-            SingleAttestation attestation = attestations[i];
-            string? refusal = Validate(attestation, state, forkChoice.FinalizedCheckpoint, nodes, earliestSlot, latestSlot, out ulong subnet, out Attestation? vote)
-                ?? Publish(attestation, subnet);
-            if (refusal is null)
-                orchestrator.QueueGossipAttestation(vote!);
-            else
-                failures.Add(new SubmissionFailure(i, refusal));
+            _submissionLock.Exit();
         }
-
-        return new(failures);
     }
 
     /// <inheritdoc/>
@@ -316,9 +348,9 @@ public sealed class BeaconNodeValidatorApi(
         return (earliest, latest);
     }
 
-    /// <summary>The electra/p2p-interface.md <c>beacon_attestation_{subnet_id}</c> checks of a locally submitted attestation.</summary>
+    /// <summary>Checks a submitted vote's structure and ancestry before signature verification.</summary>
     /// <returns>Why the attestation is refused, or <c>null</c> with its subnet and its fork-choice form.</returns>
-    private string? Validate(SingleAttestation attestation, BeaconStateFulu state, CheckpointRef finalized, Dictionary<Hash256, ForkChoiceSnapshotNode> nodes,
+    private string? PrepareVote(SingleAttestation attestation, BeaconStateFulu state, ForkChoiceSnapshot forkChoice, Dictionary<Hash256, ForkChoiceSnapshotNode> nodes,
         ulong earliestSlot, ulong latestSlot, out ulong subnet, out Attestation? vote)
     {
         subnet = 0;
@@ -329,7 +361,8 @@ public sealed class BeaconNodeValidatorApi(
         ulong epoch = spec.GetEpoch(data.Slot);
         if (epoch + 1 < spec.GetEpoch(earliestSlot)) return $"Epoch {epoch} is neither the current nor the previous epoch.";
         if (target.Epoch != epoch) return $"Target epoch {target.Epoch} is not the epoch {epoch} of the slot.";
-        if (!nodes.ContainsKey(blockRoot)) return $"Block {blockRoot} is not known.";
+        if (!nodes.TryGetValue(blockRoot, out ForkChoiceSnapshotNode? block)) return $"Block {blockRoot} is not known.";
+        if (block.ExecutionStatus == ExecutionStatus.Invalid) return $"Block {blockRoot}'s execution payload is invalid.";
         ulong headEpoch = state.GetCurrentEpoch();
         if (epoch > headEpoch + 1) return $"The head at epoch {headEpoch} is too far behind to know the committees of epoch {epoch}.";
 
@@ -339,8 +372,9 @@ public sealed class BeaconNodeValidatorApi(
         int position = attestation.AttesterIndex < int.MaxValue ? committee.IndexOf((int)attestation.AttesterIndex) : -1;
         if (position < 0) return $"Validator {attestation.AttesterIndex} is not in committee {attestation.CommitteeIndex} at slot {data.Slot}.";
         if (CheckpointBlock(nodes, blockRoot, epoch) != targetRoot) return $"Target {targetRoot} is not the checkpoint block of {blockRoot}.";
-        if (CheckpointBlock(nodes, blockRoot, finalized.Epoch) != finalized.Root) return $"Block {blockRoot} does not descend from the finalized checkpoint {finalized}.";
-        if (!IsSignatureValid(state, attestation.AttesterIndex, data, attestation.Signature)) return "The signature is invalid.";
+        CheckpointRef finalized = forkChoice.FinalizedCheckpoint;
+        CheckpointRef? trusted = finalized == forkChoice.BootstrapCheckpoint ? forkChoice.BootstrapCheckpoint : null;
+        if (CheckpointBlock(nodes, blockRoot, finalized.Epoch, trusted) != finalized.Root) return $"Block {blockRoot} does not descend from the finalized checkpoint {finalized}.";
 
         // phase0/validator.md compute_subnet_for_attestation.
         subnet = ((ulong)committees.CommitteesPerSlot * (data.Slot % Presets.SlotsPerEpoch) + attestation.CommitteeIndex) % AttestationSubnetCount;
@@ -358,7 +392,7 @@ public sealed class BeaconNodeValidatorApi(
     {
         if (!SignatureSets.TryGetValidatorKey(pubkeys, state.ReadOnlyValidators, validatorIndex, out G1Affine key)) return false;
         Hash256 domain = state.GetDomain(DomainType.BeaconAttester, data.Target!.Epoch);
-        return BlockSignatureBatch.Verify(key, signature, Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(data), domain), null);
+        return BlockSignatureBatch.Verify(pubkeys.SignatureVerifier, key, signature, Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(data), domain), null);
     }
 
     /// <returns>Why the attestation was not published, or <c>null</c>.</returns>
@@ -378,12 +412,14 @@ public sealed class BeaconNodeValidatorApi(
 
     /// <summary>fork-choice.md <c>get_checkpoint_block</c> over the snapshot: the latest block of <paramref name="blockRoot"/>'s chain at or before the first slot of <paramref name="epoch"/>.</summary>
     /// <returns><c>null</c> when that block is below the snapshot.</returns>
-    private static Hash256? CheckpointBlock(Dictionary<Hash256, ForkChoiceSnapshotNode> nodes, Hash256 blockRoot, ulong epoch)
+    private static Hash256? CheckpointBlock(Dictionary<Hash256, ForkChoiceSnapshotNode> nodes, Hash256 blockRoot, ulong epoch, CheckpointRef? trusted = null)
     {
         ulong startSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch);
         for (ForkChoiceSnapshotNode? node = nodes.GetValueOrDefault(blockRoot); node is not null; node = node.ParentRoot is { } parent ? nodes.GetValueOrDefault(parent) : null)
         {
             if (node.Slot <= startSlot) return node.Root;
+            if (node.ParentRoot is null && trusted is { } checkpoint && node.Root == checkpoint.Root && epoch == checkpoint.Epoch)
+                return node.Root;
         }
 
         return null;

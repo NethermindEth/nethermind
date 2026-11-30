@@ -396,7 +396,10 @@ public sealed class ForkChoiceRunner
                 node.IsGloas ? _validPayloadHashes.Contains(node.ExecutionBlockHash!) : node.ExecutionStatus == ExecutionStatus.Valid);
         }
 
-        return new ForkChoiceSnapshot(_store.JustifiedCheckpoint, _store.FinalizedCheckpoint, _store.ProposerBoostRoot, copy);
+        return new ForkChoiceSnapshot(_store.JustifiedCheckpoint, _store.FinalizedCheckpoint, _store.ProposerBoostRoot, copy)
+        {
+            BootstrapCheckpoint = _bootstrapCheckpoint,
+        };
     }
 
     /// <summary>Rebuilds the hashes of Gloas payloads known VALID from the retained blocks and their own payload verdicts.</summary>
