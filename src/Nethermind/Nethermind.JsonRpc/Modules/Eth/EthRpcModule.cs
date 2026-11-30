@@ -140,14 +140,18 @@ public partial class EthRpcModule(
 
         // The next block's blob fee, from the head's blob parameters as in eth_feeHistory, also across a BPO fork (ethereum/execution-apis#1004)
         IReleaseSpec spec = _specProvider.GetSpec(head);
-        ulong nextExcessBlobGas = BlobGasCalculator.CalculateExcessBlobGas(head, spec) ?? 0;
+        ulong nextExcessBlobGas = GetNextExcessBlobGas(head, spec) ?? 0;
         if (!BlobGasCalculator.TryCalculateFeePerBlobGas(nextExcessBlobGas,
                 spec.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas))
         {
-            return ResultWrapper<UInt256?>.Fail("Unable to calculate the current blob base fee");
+            return ResultWrapper<UInt256?>.Fail("Unable to calculate the next blob base fee");
         }
         return ResultWrapper<UInt256?>.Success(feePerBlobGas);
     }
+
+    /// <summary>The excess blob gas of the block after <paramref name="head"/>.</summary>
+    protected virtual ulong? GetNextExcessBlobGas(BlockHeader head, IReleaseSpec spec) =>
+        BlobGasCalculator.CalculateExcessBlobGas(head, spec);
 
     public ResultWrapper<UInt256?> eth_baseFee()
     {

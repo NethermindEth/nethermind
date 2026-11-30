@@ -64,17 +64,11 @@ public partial class EthRpcModuleTests
     public async Task Eth_blobBaseFee_at_bpo_boundary_matches_last_fee_history_entry()
     {
         TestSpecProvider specProvider = new(Osaka.Instance) { ForkOnBlockNumber = 1, NextForkSpec = BPO1.Instance };
-        using Context ctx = await Context.Create(specProvider);
         Block head = Build.A.Block.WithNumber(0)
             .WithExcessBlobGas(Osaka.Instance.GasCosts.MaxBlobGasPerBlock * 42)
             .WithBlobGasUsed(Osaka.Instance.GasCosts.MaxBlobGasPerBlock).TestObject;
-        BlockTree blockTree = Build.A.BlockTree(head).WithBlocks([head]).TestObject;
-        ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(specProvider);
 
-        string blobBaseFee = JsonDocument.Parse(await ctx.Test.TestEthRpc("eth_blobBaseFee")).RootElement.GetProperty("result").GetString()!;
-        FeeHistoryOracle oracle = new(blockTree, NullReceiptStorage.Instance, specProvider, new JsonRpcConfig());
-        using ResultWrapper<FeeHistoryResults> feeHistory = oracle.GetFeeHistory(1, new BlockParameter(0ul), []);
-        string lastFeeHistoryBlobFee = feeHistory.Data.BaseFeePerBlobGas.Last().ToHexString(true);
+        (string blobBaseFee, string lastFeeHistoryBlobFee) = await GetBlobBaseFeeAndLastFeeHistoryEntry(specProvider, head);
 
         ulong nextExcess = BlobGasCalculator.CalculateExcessBlobGas(head.Header, BPO1.Instance) ?? 0;
         BlobGasCalculator.TryCalculateFeePerBlobGas(nextExcess, BPO1.Instance.BlobBaseFeeUpdateFraction, out UInt256 nextSlotParamsFee);
@@ -84,6 +78,36 @@ public partial class EthRpcModuleTests
             Assert.That(blobBaseFee, Is.EqualTo(lastFeeHistoryBlobFee));
             Assert.That(blobBaseFee, Is.Not.EqualTo(nextSlotParamsFee.ToHexString(true)), "the head's blob parameters are used, not the next slot's");
         }
+    }
+
+    [Test]
+    public async Task Eth_blobBaseFee_applies_the_eip7918_reserve_price()
+    {
+        TestSpecProvider specProvider = new(Osaka.Instance);
+        Block head = Build.A.Block.WithNumber(0)
+            .WithBaseFeePerGas(1_000_000_000)
+            .WithExcessBlobGas(Osaka.Instance.GasCosts.MaxBlobGasPerBlock * 42)
+            .WithBlobGasUsed(Osaka.Instance.GasCosts.TargetBlobGasPerBlock).TestObject;
+
+        (string blobBaseFee, string lastFeeHistoryBlobFee) = await GetBlobBaseFeeAndLastFeeHistoryEntry(specProvider, head);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blobBaseFee, Is.EqualTo("0x5187"));
+            Assert.That(blobBaseFee, Is.EqualTo(lastFeeHistoryBlobFee));
+        }
+    }
+
+    private static async Task<(string BlobBaseFee, string LastFeeHistoryBlobFee)> GetBlobBaseFeeAndLastFeeHistoryEntry(ISpecProvider specProvider, Block head)
+    {
+        using Context ctx = await Context.Create(specProvider);
+        BlockTree blockTree = Build.A.BlockTree(head).WithBlocks([head]).TestObject;
+        ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(specProvider);
+
+        string blobBaseFee = JsonDocument.Parse(await ctx.Test.TestEthRpc("eth_blobBaseFee")).RootElement.GetProperty("result").GetString()!;
+        FeeHistoryOracle oracle = new(blockTree, NullReceiptStorage.Instance, specProvider, new JsonRpcConfig());
+        using ResultWrapper<FeeHistoryResults> feeHistory = oracle.GetFeeHistory(1, new BlockParameter(0ul), []);
+        return (blobBaseFee, feeHistory.Data.BaseFeePerBlobGas.Last().ToHexString(true));
     }
 
     [TestCaseSource(nameof(GetBaseFeeTestCases))]
@@ -216,7 +240,7 @@ public partial class EthRpcModuleTests
         get
         {
             static string Success(UInt256 result) => $"{{\"jsonrpc\":\"2.0\",\"result\":\"{result.ToHexString(true)}\",\"id\":67}}";
-            static string Fail() => $"{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32603,\"message\":\"Unable to calculate the current blob base fee\"}},\"id\":67}}";
+            static string Fail() => $"{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32603,\"message\":\"Unable to calculate the next blob base fee\"}},\"id\":67}}";
             const string NullResult = "{\"jsonrpc\":\"2.0\",\"result\":null,\"id\":67}";
             ulong target = Cancun.Instance.GasCosts.TargetBlobGasPerBlock;
             ulong spikeExcess = Cancun.Instance.GasCosts.MaxBlobGasPerBlock * 42;
