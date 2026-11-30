@@ -148,8 +148,70 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <remarks>Shorter when the data is, which only a malformed frame allows.</remarks>
     public ReadOnlySpan<byte> GetProofMsg() => Data.Span[Math.Min(Data.Length, 32)..Math.Min(Data.Length, ClaimLength)];
 
-    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim.</summary>
+    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim; empty while <see cref="IsProofElided"/>.</summary>
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
+
+    private int _elidedProofLength = -1;
+    private ValueHash256? _elidedProofDigest;
+
+    /// <summary>Whether the frame carries only its claim, its proof having been elided from the transaction as a
+    /// block carries it, the proof travelling in the block's <c>dependency_proof</c>.</summary>
+    /// <remarks>Then <see cref="Data"/> holds the claim alone, and <see cref="ProofLength"/> and
+    /// <see cref="ElidedProofDigest"/> keep what the elided form commits to, so <see cref="WithProof"/> can re-join it.</remarks>
+    public bool IsProofElided => _elidedProofLength >= 0;
+
+    /// <summary>The length of <see cref="Proof"/>, also while it is elided.</summary>
+    public int ProofLength => IsProofElided ? _elidedProofLength : Proof.Length;
+
+    /// <summary>The length of the frame's full <c>data</c>, <c>claim || proof</c> for a proof frame, also while its proof is elided.</summary>
+    public int DataLength => IsProofElided ? Data.Length + _elidedProofLength : Data.Length;
+
+    /// <summary>The keccak256 digest an elided committed proof must hash to; <see langword="null"/> otherwise.</summary>
+    public ValueHash256? ElidedProofDigest => _elidedProofDigest;
+
+    /// <summary>Whether a block carries this frame's proof apart from the transaction: a proof frame without
+    /// <see cref="FrameFlags.ProofRead"/>, whose proof no frame of the transaction can read.</summary>
+    public bool IsProofSegregated => IsProof && (Flags & FrameFlags.ProofRead) == 0;
+
+    /// <summary>A proof frame that carries only <paramref name="claim"/>, its proof elided.</summary>
+    /// <param name="proofLength">The length of the elided proof.</param>
+    /// <param name="proofDigest">The keccak256 digest of the elided proof, for a frame with <see cref="FrameFlags.ProofCommit"/>.</param>
+    public static TxFrame CreateElided(FrameFlags flags, Address? target, ulong executionGasLimit, ulong stateGasLimit, UInt256 value,
+        ReadOnlyMemory<byte> claim, int proofLength, ValueHash256? proofDigest)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(proofLength);
+        return new(FrameMode.Proof, flags, target, executionGasLimit, stateGasLimit, value, claim)
+        {
+            _elidedProofLength = proofLength,
+            _elidedProofDigest = proofDigest,
+        };
+    }
+
+    /// <summary>This proof frame with its proof elided, keeping what the elided form commits to.</summary>
+    public TxFrame Elide()
+    {
+        if (!IsProof) throw new InvalidOperationException("Only a proof frame has a proof to elide.");
+        if (IsProofElided) return this;
+
+        ReadOnlyMemory<byte> proof = Proof;
+        return CreateElided(Flags, Target, ExecutionGasLimit, StateGasLimit, Value, Data[..(Data.Length - proof.Length)], proof.Length,
+            (Flags & FrameFlags.ProofCommit) != 0 ? ValueKeccak.Compute(proof.Span) : (ValueHash256?)null);
+    }
+
+    /// <summary>This elided frame with <paramref name="proof"/> re-joined to its claim.</summary>
+    /// <returns><see langword="null"/> when <paramref name="proof"/> does not have the elided length or, for a committed
+    /// proof, does not hash to the elided digest.</returns>
+    public TxFrame? WithProof(ReadOnlySpan<byte> proof)
+    {
+        if (!IsProofElided) throw new InvalidOperationException("The frame's proof is not elided.");
+        if (proof.Length != _elidedProofLength) return null;
+        if (_elidedProofDigest is { } digest && ValueKeccak.Compute(proof) != digest) return null;
+
+        byte[] data = new byte[Data.Length + proof.Length];
+        Data.Span.CopyTo(data);
+        proof.CopyTo(data.AsSpan(Data.Length));
+        return new TxFrame(Mode, Flags, Target, ExecutionGasLimit, StateGasLimit, Value, data);
+    }
 
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;

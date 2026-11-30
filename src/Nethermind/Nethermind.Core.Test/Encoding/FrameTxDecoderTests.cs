@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using CkzgLib;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Int256;
@@ -57,7 +58,8 @@ public class FrameTxDecoderTests
             Assert.That(decoded.BlobVersionedHashes ?? [], Is.EqualTo(tx.BlobVersionedHashes ?? []));
         }
 
-        AssertFramesEqual(decoded.Frames!, tx.Frames!);
+        // The plain form is the block form, which carries the segregated proofs elided.
+        AssertFramesEqual(decoded.Frames!, Array.ConvertAll(tx.Frames!, static frame => frame.IsProofSegregated ? frame.Elide() : frame));
     }
 
     [Test]
@@ -286,10 +288,225 @@ public class FrameTxDecoderTests
 
         byte[] buffer = new byte[expected.Length];
         RlpWriter writer = RlpWriter.ContentWriter(buffer);
-        TxFrameDecoder.Instance.Encode(ref writer, frame, elideProof: true);
+        TxFrameDecoder.Instance.Encode(ref writer, frame, FrameProofForm.Elided);
 
         Assert.That(buffer.AsSpan(0, writer.Length).ToArray(), Is.EqualTo(expected));
     }
+
+    /// <summary>A block carries each proof frame without <c>PROOF_READ_FLAG</c> elided, keeping the claim, the proof's
+    /// length and, for a committed proof, its digest; a readable proof stays inline.</summary>
+    [Test]
+    public void Decode_BlockForm_ElidesOnlyUnreadableProofs()
+    {
+        byte[] committedProof = FilledBytes(65, 0x33);
+        Transaction tx = CreateSegregatedFrameTx(committedProof);
+
+        Transaction decoded = EncodeDecode(tx);
+
+        TxFrame[] frames = decoded.Frames!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frames[0].IsProofElided, Is.True);
+            Assert.That(frames[0].ProofLength, Is.EqualTo(65));
+            Assert.That(frames[0].DataLength, Is.EqualTo(tx.Frames![0].Data.Length));
+            Assert.That(frames[0].Data, Is.SequenceEqualTo(tx.Frames![0].Data[..TxFrame.ClaimLength]));
+            Assert.That(frames[0].ElidedProofDigest, Is.Null);
+            Assert.That(frames[1].IsProofElided, Is.False);
+            Assert.That(frames[1].Data, Is.SequenceEqualTo(tx.Frames![1].Data));
+            Assert.That(frames[2].IsProofElided, Is.True);
+            Assert.That(frames[2].ElidedProofDigest, Is.EqualTo(ValueKeccak.Compute(committedProof)));
+            Assert.That(frames[3].IsProofElided, Is.False);
+        }
+    }
+
+    /// <summary>The transaction id is the hash of the block form, so it holds whether or not the proofs travel with
+    /// the transaction, while the inline hash tells apart copies carrying different proofs.</summary>
+    [Test]
+    public void TransactionId_IsStableWhenProofsAreStripped_InlineHashIsNot()
+    {
+        Transaction tx = CreateSegregatedFrameTx(FilledBytes(65, 0x33));
+        Transaction otherProof = CreateSegregatedFrameTx(FilledBytes(65, 0x33));
+        otherProof.Frames![0] = ProofFrame(0x00, FilledBytes(65, 0x55));
+
+        Transaction stripped = EncodeDecode(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stripped.Hash, Is.EqualTo(tx.CalculateHash()));
+            Assert.That(otherProof.CalculateHash(), Is.EqualTo(tx.CalculateHash()));
+            Assert.That(FrameTxSigHash.ComputeInlineHash(otherProof), Is.Not.EqualTo(FrameTxSigHash.ComputeInlineHash(tx)));
+            Assert.That(FrameTxSigHash.ComputeInlineHash(tx), Is.Not.EqualTo(tx.CalculateHash().ValueHash256));
+            Assert.That(() => FrameTxSigHash.ComputeInlineHash(stripped), Throws.InvalidOperationException);
+        }
+    }
+
+    [Test]
+    public void ElidedProof_KeepsTheIntrinsicGasOfTheFullTransaction()
+    {
+        Transaction tx = CreateSegregatedFrameTx(FilledBytes(65, 0x33));
+        Transaction stripped = EncodeDecode(tx);
+
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        bool computed = FrameTxValidation.TryCalculateGasBudget(tx, spec, out ulong intrinsic, out ulong floor, out ulong maxGas);
+        bool strippedComputed = FrameTxValidation.TryCalculateGasBudget(stripped, spec, out ulong strippedIntrinsic, out ulong strippedFloor, out ulong strippedMaxGas);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(computed && strippedComputed, Is.True);
+            Assert.That((strippedIntrinsic, strippedFloor, strippedMaxGas), Is.EqualTo((intrinsic, floor, maxGas)));
+        }
+    }
+
+    /// <summary>The pooled wrapper <c>[tx_payload, wrapper_version, proofs, blob_sidecar...]</c> carries the segregated
+    /// proofs, which the decoder re-joins to their frames.</summary>
+    [Test]
+    public void Roundtrip_PooledWrapper_RejoinsTheSegregatedProofs([Values] bool withBlobs)
+    {
+        Transaction tx = CreateSegregatedFrameTx(FilledBytes(65, 0x33));
+        if (withBlobs)
+        {
+            Transaction blobCarrying = CreateBlobCarryingFrameTx(ProofVersion.V1, blobCount: 1);
+            tx.BlobVersionedHashes = blobCarrying.BlobVersionedHashes;
+            tx.NetworkWrapper = blobCarrying.NetworkWrapper;
+        }
+
+        Transaction decoded = EncodeDecode(tx, RlpBehaviors.InMempoolForm);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FrameTxValidation.HasElidedProof(decoded), Is.False);
+            Assert.That(decoded.Hash, Is.EqualTo(tx.CalculateHash()));
+            Assert.That((decoded.NetworkWrapper as ShardBlobNetworkWrapper)?.Blobs, Is.EqualTo((tx.NetworkWrapper as ShardBlobNetworkWrapper)?.Blobs));
+            Assert.That((decoded.NetworkWrapper as ShardBlobNetworkWrapper)?.Proofs, Is.EqualTo((tx.NetworkWrapper as ShardBlobNetworkWrapper)?.Proofs));
+            Assert.That(_txDecoder.GetLength(decoded, RlpBehaviors.InMempoolForm), Is.EqualTo(_txDecoder.GetLength(tx, RlpBehaviors.InMempoolForm)));
+        }
+
+        AssertFramesEqual(decoded.Frames!, tx.Frames!);
+    }
+
+    /// <summary>A transaction whose proofs were elided, as one read back from a block, has no proofs to wrap and keeps
+    /// its plain form, which the mempool form refuses.</summary>
+    [Test]
+    public void Decode_InMempoolForm_PlainFormWithSegregatedProof_Throws()
+    {
+        Transaction stripped = EncodeDecode(CreateSegregatedFrameTx(FilledBytes(65, 0x33)));
+        byte[] bytes = new byte[_txDecoder.GetLength(stripped, RlpBehaviors.InMempoolForm)];
+        RlpWriter writer = RlpWriter.ContentWriter(bytes);
+        _txDecoder.Encode(ref writer, stripped, RlpBehaviors.InMempoolForm);
+
+        Assert.That(bytes, Is.EqualTo(_txDecoder.EncodeTx(stripped)));
+        Assert.That(() =>
+        {
+            RlpReader reader = new(bytes);
+            _txDecoder.Decode(ref reader, RlpBehaviors.InMempoolForm);
+        }, Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [TestCase(0, TestName = "Decode_PooledWrapper_MissingProof_Throws")]
+    [TestCase(1, TestName = "Decode_PooledWrapper_ShortProof_Throws")]
+    [TestCase(2, TestName = "Decode_PooledWrapper_ProofNotMatchingItsDigest_Throws")]
+    [TestCase(3, TestName = "Decode_PooledWrapper_SurplusProof_Throws")]
+    [TestCase(4, TestName = "Decode_PooledWrapper_UnknownVersion_Throws")]
+    public void Decode_PooledWrapper_NotMatchingTheElidedFrames_Throws(int tamper)
+    {
+        byte[] committedProof = FilledBytes(65, 0x33);
+        Transaction tx = CreateSegregatedFrameTx(committedProof);
+        byte[] firstProof = tx.Frames![0].Proof.ToArray();
+        byte[][] proofs = tamper switch
+        {
+            0 => [Rlp.Encode(firstProof)],
+            1 => [Rlp.Encode(firstProof[..64]), Rlp.Encode(committedProof)],
+            2 => [Rlp.Encode(firstProof), Rlp.Encode(FilledBytes(65, 0x34))],
+            3 => [Rlp.Encode(firstProof), Rlp.Encode(committedProof), Rlp.Encode(firstProof)],
+            _ => [Rlp.Encode(firstProof), Rlp.Encode(committedProof)],
+        };
+        byte[] payload = EncodeConsensusPayload(tx)[1..];
+        byte[] wrapper = TypedPayload(RlpTestHelper.EncodeSequence(payload, Rlp.Encode(tamper == 4 ? 1 : 0), RlpTestHelper.EncodeSequence(proofs)));
+
+        Assert.That(() =>
+        {
+            RlpReader reader = new(wrapper);
+            _txDecoder.Decode(ref reader, RlpBehaviors.InMempoolForm | RlpBehaviors.SkipTypedWrapping);
+        }, Throws.InstanceOf<RlpReaderException>());
+    }
+
+    /// <summary>The block form has one encoding per transaction, so its hash, the transaction id, is unique.</summary>
+    [TestCase(FrameFlags.None, false, TestName = "Decode_BlockForm_UnreadableProofInline_Throws")]
+    [TestCase(FrameFlags.ProofRead, true, TestName = "Decode_BlockForm_ReadableProofElided_Throws")]
+    public void Decode_BlockForm_ProofNotInItsSegregatedForm_Throws(FrameFlags flags, bool elide)
+    {
+        TxFrame frame = ProofFrame(0x00, FilledBytes(65, 0x33), flags);
+        Transaction tx = CreateFrameTx(frames: [frame, Frame()]);
+        byte[] encodedFrame = EncodeFrame(frame, elide ? FrameProofForm.Elided : FrameProofForm.Inline);
+        byte[] encodedFrames = RlpTestHelper.EncodeSequence(encodedFrame, EncodeFrame(tx.Frames![1], FrameProofForm.Inline));
+        byte[] body = TypedPayload(FrameTxBody(nonce: Rlp.Encode(tx.Nonce), frames: encodedFrames));
+
+        Assert.That(() =>
+        {
+            RlpReader reader = new(body);
+            _txDecoder.Decode(ref reader, RlpBehaviors.SkipTypedWrapping);
+        }, Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [TestCase(FrameMode.Default, FrameFlags.None, false, TestName = "Decode_ElidedDataOnANonProofFrame_Throws")]
+    [TestCase(FrameMode.Proof, FrameFlags.ProofCommit, false, TestName = "Decode_ElidedCommittedProofWithoutDigest_Throws")]
+    [TestCase(FrameMode.Proof, FrameFlags.None, true, TestName = "Decode_ElidedUncommittedProofWithDigest_Throws")]
+    public void Decode_MalformedElidedData_Throws(FrameMode mode, FrameFlags flags, bool withDigest)
+    {
+        byte[][] elided = withDigest
+            ? [Rlp.Encode(new byte[TxFrame.ClaimLength]), Rlp.Encode(65UL), Rlp.Encode(new byte[32])]
+            : [Rlp.Encode(new byte[TxFrame.ClaimLength]), Rlp.Encode(65UL)];
+        byte[] frame = RlpTestHelper.EncodeSequence(
+            Rlp.Encode((byte)mode),
+            Rlp.Encode((byte)flags),
+            Rlp.Encode(Eip8141Constants.Secp256k1VerifierAddress.Bytes),
+            RlpTestHelper.EncodeSequence(Rlp.Encode(3_100L), Rlp.Encode(0L)),
+            Rlp.Encode(0L),
+            RlpTestHelper.EncodeSequence(elided));
+
+        Assert.That(() => TxFrameDecoder.Instance.Decode(frame), Throws.InstanceOf<RlpReaderException>());
+    }
+
+    [Test]
+    public void Encode_ElidedProofInline_Throws()
+    {
+        TxFrame elided = ProofFrame(0x00, FilledBytes(65, 0x33)).Elide();
+
+        Assert.That(() => EncodeFrame(elided, FrameProofForm.Inline), Throws.InvalidOperationException);
+    }
+
+    [Test]
+    public void WithProof_ChecksTheElidedLengthAndDigest()
+    {
+        byte[] proof = FilledBytes(65, 0x33);
+        TxFrame full = ProofFrame(0xab, proof, FrameFlags.ProofCommit);
+        TxFrame elided = full.Elide();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(elided.WithProof(proof)!.Data, Is.SequenceEqualTo(full.Data));
+            Assert.That(elided.WithProof(proof.AsSpan(1)), Is.Null);
+            Assert.That(elided.WithProof(FilledBytes(65, 0x34)), Is.Null);
+        }
+    }
+
+    private static byte[] EncodeFrame(TxFrame frame, FrameProofForm form)
+    {
+        byte[] buffer = new byte[1024];
+        RlpWriter writer = RlpWriter.ContentWriter(buffer);
+        TxFrameDecoder.Instance.Encode(ref writer, frame, form);
+        return buffer[..writer.Length];
+    }
+
+    /// <summary>An uncommitted and a committed segregated proof frame around a readable one, then a default frame.</summary>
+    private static Transaction CreateSegregatedFrameTx(byte[] committedProof) =>
+        CreateFrameTx(frames:
+        [
+            ProofFrame(0x00, FilledBytes(65, 0x11)),
+            ProofFrame(0x00, FilledBytes(40, 0x22), FrameFlags.ProofRead, key: 0x02),
+            ProofFrame(0xab, committedProof, FrameFlags.ProofCommit, key: 0x03),
+            Frame(),
+        ]);
 
     /// <summary>The canonical signature hash is <c>keccak(0x06 || rlp(tx))</c> over the elided frame list.</summary>
     [Test]
@@ -298,7 +515,6 @@ public class FrameTxDecoderTests
         byte[] proof = FilledBytes(65, 0x44);
         Transaction tx = CreateFrameTx(frames: [ProofFrame(0x00, proof), Frame()]);
         Transaction elided = CreateFrameTx(frames: [ProofFrame(0x00, []), Frame()]);
-        byte[] encoded = EncodeConsensusPayload(tx);
         FrameTxDecoder decoder = new();
         byte[] elidedEncoded = new byte[decoder.GetLength(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true)];
         RlpWriter writer = RlpWriter.ContentWriter(elidedEncoded);
@@ -307,7 +523,7 @@ public class FrameTxDecoderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(FrameTxSigHash.ComputeValue(tx), Is.EqualTo(ValueKeccak.Compute(elidedEncoded)));
-            Assert.That(FrameTxSigHash.ComputeValue(tx), Is.Not.EqualTo(ValueKeccak.Compute(encoded)));
+            Assert.That(FrameTxSigHash.ComputeValue(tx), Is.Not.EqualTo(FrameTxSigHash.ComputeInlineHash(tx)));
             Assert.That(FrameTxSigHash.ComputeValue(tx), Is.Not.EqualTo(FrameTxSigHash.ComputeValue(elided)), "the proof length is committed");
         }
     }
@@ -795,6 +1011,9 @@ public class FrameTxDecoderTests
                 Assert.That(actual[i].StateGasLimit, Is.EqualTo(expected[i].StateGasLimit), $"frame {i} state gas limit");
                 Assert.That(actual[i].Value, Is.EqualTo(expected[i].Value), $"frame {i} value");
                 Assert.That(actual[i].Data, Is.SequenceEqualTo(expected[i].Data), $"frame {i} data");
+                Assert.That(actual[i].IsProofElided, Is.EqualTo(expected[i].IsProofElided), $"frame {i} elision");
+                Assert.That(actual[i].ProofLength, Is.EqualTo(expected[i].ProofLength), $"frame {i} proof length");
+                Assert.That(actual[i].ElidedProofDigest, Is.EqualTo(expected[i].ElidedProofDigest), $"frame {i} proof digest");
             }
         }
     }

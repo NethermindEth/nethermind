@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 
@@ -13,6 +14,21 @@ namespace Nethermind.Core;
 public static class Eip8141Constants
 {
     public const int MaxFrames = 64;
+
+    /// <summary><c>MAX_DEPENDENCY_PROOF_BYTES</c>: the largest dependency proof a block may carry.</summary>
+    public const int MaxDependencyProofBytes = 8_388_608;
+
+    /// <summary>The version byte of a dependency proof that lists the segregated proofs raw.</summary>
+    public const byte DependencyProofVersionRaw = 0x00;
+
+    /// <summary>The dependency proof of a block with no segregated proof, <c>0x00 || rlp([])</c>.</summary>
+    public static ReadOnlySpan<byte> EmptyDependencyProof => [DependencyProofVersionRaw, 0xc0];
+
+    /// <summary>The Keccak-256 of <see cref="EmptyDependencyProof"/>, which a genesis header commits to.</summary>
+    public static readonly Hash256 EmptyDependencyProofHash = Keccak.Compute(EmptyDependencyProof);
+
+    /// <summary>The version of the pooled wrapper that carries a frame transaction's segregated proofs and blob sidecar.</summary>
+    public const byte PooledWrapperVersion = 0;
     public const long IntrinsicGasCost = 12_000;
     public const long PerFrameGasCost = 475;
     public const ulong Secp256k1VerifierGasCost = 3_000;

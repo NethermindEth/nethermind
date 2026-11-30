@@ -49,6 +49,8 @@ public static class FrameTxValidation
     /// <summary>The claim of a proof frame does not hold, which invalidates the transaction.</summary>
     /// <remarks>Raised where the claim is checked, by execution and by the pool, not by <see cref="IsWellFormed"/>.</remarks>
     public const string ProofClaimDoesNotHold = "PROOF frame claim does not hold";
+    /// <summary>A proof frame's proof is elided and was never re-joined from the block's dependency proof.</summary>
+    public const string ProofNotAvailable = "PROOF frame proof is not available";
     public const string KeyedNoncesNotEnabled = "keyed nonces are not enabled";
     public const string LegacyNonceNotAllowed = "legacy nonce is not allowed";
     public const string MalformedNonceKeySet = "malformed nonce key set";
@@ -239,6 +241,29 @@ public static class FrameTxValidation
             : (frame.Flags & FrameFlags.ProofCommit) != 0 && frame.ProvesSigHash ? CommittedProofOverSigHash
             : null;
         return error is null;
+    }
+
+    /// <summary>Whether a proof frame of <paramref name="transaction"/> carries only its claim, its proof elided.</summary>
+    public static bool HasElidedProof(Transaction transaction)
+    {
+        foreach (TxFrame frame in transaction.Frames ?? [])
+        {
+            if (frame.IsProofElided) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="transaction"/> has a proof frame whose proof a block carries apart from it,
+    /// see <see cref="TxFrame.IsProofSegregated"/>.</summary>
+    public static bool HasSegregatedProof(Transaction transaction)
+    {
+        foreach (TxFrame frame in transaction.Frames ?? [])
+        {
+            if (frame.IsProofSegregated) return true;
+        }
+
+        return false;
     }
 
     /// <summary>The number of leading proof frames of <paramref name="frames"/>, <c>TXPARAM_PROOF_COUNT</c>.</summary>
@@ -694,9 +719,9 @@ public static class FrameTxValidation
             // as if every byte were non-zero.
             tokens += frame.IsProof
                 ? CountCalldataTokens(frame.Data.Span[..Math.Min(frame.Data.Length, TxFrame.ClaimLength)], spec)
-                  + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
+                  + (ulong)frame.ProofLength * spec.GasCosts.TxDataNonZeroMultiplier
                 : CountCalldataTokens(frame.Data.Span, spec);
-            dataLength += (ulong)frame.Data.Length;
+            dataLength += (ulong)frame.DataLength;
 
             ulong frameGas = frame.ExecutionGasLimit + frame.StateGasLimit;
             ulong accumulated = totalFrameGas + frameGas;
