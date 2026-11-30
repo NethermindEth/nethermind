@@ -10,6 +10,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
@@ -69,7 +70,7 @@ namespace Nethermind.Consensus.Processing
             Transaction[] txs = block.Transactions;
             if (txs.Length != 0
                 && !(mayDeferToRecoveryInFlight && IsRecoveryInFlight(txs))
-                && !AllSendersRecovered(txs, checkAuthorities: releaseSpec.IsAuthorizationListEnabled))
+                && !AllSendersRecovered(txs, releaseSpec))
             {
                 RecoverData(txs, AlignedEncodings(txs, block.EncodedTransactions), releaseSpec, skipErrors: false, 0, txs.Length);
             }
@@ -80,11 +81,13 @@ namespace Nethermind.Consensus.Processing
             }
         }
 
-        private static bool AllSendersRecovered(ReadOnlySpan<Transaction> txs, bool checkAuthorities)
+        private static bool AllSendersRecovered(ReadOnlySpan<Transaction> txs, IReleaseSpec releaseSpec)
         {
+            bool checkAuthorities = releaseSpec.IsAuthorizationListEnabled;
+            bool? checkP256 = null;
             foreach (Transaction tx in txs)
             {
-                if (tx.SupportsFrames && !FrameTxSignatureValidator.Secp256k1SignersRecovered(tx))
+                if (tx.SupportsFrames && !FrameTxSignatureValidator.SignersRecovered(tx, releaseSpec, ref checkP256))
                     return false;
 
                 if (!tx.IsSigned)
@@ -134,7 +137,7 @@ namespace Nethermind.Consensus.Processing
         {
             ParallelUnbalancedWork.WorkerGroup? group = ParallelUnbalancedWork.GetCurrentGroup();
             if (group?.Concurrency == 1) return;
-            if (txs.Length == 0 || AllSendersRecovered(txs, checkAuthorities: releaseSpec.IsAuthorizationListEnabled))
+            if (txs.Length == 0 || AllSendersRecovered(txs, releaseSpec))
                 return;
 
             // A resent newPayload decodes its own transaction objects, so nothing else deduplicates this.
@@ -199,7 +202,7 @@ namespace Nethermind.Consensus.Processing
             if (start >= end)
                 return;
 
-            if (AllSendersRecovered(txs.AsSpan(start, end - start), checkAuthorities: releaseSpec.IsAuthorizationListEnabled))
+            if (AllSendersRecovered(txs.AsSpan(start, end - start), releaseSpec))
                 return;
 
             using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
@@ -255,7 +258,14 @@ namespace Nethermind.Consensus.Processing
             _ = tx.Hash;
             tx.SenderAddress ??= _ecdsa.RecoverAddress(tx, encoded, !releaseSpec.ValidateChainId);
             RecoverAuthorities(tx, releaseSpec);
-            if (tx.SupportsFrames) FrameTxSignatureValidator.RecoverSecp256k1Signers(tx, _ecdsa);
+            if (tx.SupportsFrames)
+            {
+                IPrecompile? p256Precompile = FrameTxSignatureValidator.HasP256Signature(tx)
+                    && releaseSpec.IsPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress)
+                    ? SecP256r1Precompile.Instance
+                    : null;
+                FrameTxSignatureValidator.RecoverSigners(tx, _ecdsa, p256Precompile, releaseSpec);
+            }
             if (_logger.IsTrace) _logger.Trace($"Recovered {tx.SenderAddress} sender for {tx.Hash}");
         }
 

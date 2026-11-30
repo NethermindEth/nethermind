@@ -3,10 +3,14 @@
 
 using System;
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Precompiles;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Int256;
@@ -31,6 +35,27 @@ public static class FrameTxSignatureValidator
 
     /// <summary>Address of the secp256r1 (P256VERIFY) precompile — EIP-7951 / RIP-7212.</summary>
     public static readonly Address P256VerifyPrecompileAddress = PrecompiledAddresses.P256Verify;
+
+    private const int P256InputLength = Hash256.Size + TxFrameSignature.P256SignatureLength;
+
+    /// <summary>
+    /// Positive-only bounded cache of verified P256 <c>(msg || r || s || qx || qy)</c> tuples.
+    /// </summary>
+    /// <remarks>
+    /// Held in a nested type so the cache allocates nothing until P256 verification executes, and so the zkEVM
+    /// guest trims it out completely behind <see cref="ZkEvmFlag.IsActive"/>. Callers must always run
+    /// <see cref="P256ShapeError"/> (length, low-s canonicality, signer derivation, and fork availability) first.
+    /// </remarks>
+    private static class P256Cache
+    {
+        private const int Capacity = 1 << 15;
+        private static readonly object Verified = new();
+        private static readonly AssociativeCache<ValueHash256, object> Cache = new(Capacity);
+
+        public static bool TryGet(in ValueHash256 key) => Cache.TryGet(in key, out _);
+
+        public static void Set(in ValueHash256 key) => Cache.Set(in key, Verified);
+    }
 
     /// <summary>Validation for callers without a sig hash: computed lazily, so a transaction whose
     /// entries all carry an explicit digest never pays for it.</summary>
@@ -128,44 +153,172 @@ public static class FrameTxSignatureValidator
     /// <summary>Recovers the signer of every well-formed SECP256K1 entry into <see cref="TxFrameSignature.Recovered"/>,
     /// so a later validation of the same transaction skips the recovery.</summary>
     /// <remarks>Never decides validity: an entry is still fully checked when the transaction executes.</remarks>
-    public static void RecoverSecp256k1Signers(Transaction tx, IEthereumEcdsa ecdsa)
+    public static void RecoverSecp256k1Signers(Transaction tx, IEthereumEcdsa ecdsa) =>
+        RecoverSigners(tx, ecdsa, p256Precompile: null, spec: null);
+
+    /// <summary>Recovers every well-formed SECP256K1 entry and pre-verifies every well-formed P256 entry
+    /// into <see cref="TxFrameSignature.Recovered"/> and the process-wide caches, parallelizing across entries
+    /// when a transaction carries more than three signatures.</summary>
+    /// <remarks>Never decides validity: every entry is still fully checked when the transaction executes.</remarks>
+    internal static void RecoverSigners(Transaction tx, IEthereumEcdsa ecdsa, IPrecompile? p256Precompile, IReleaseSpec? spec)
     {
         TxFrameSignature[]? signatures = tx.FrameSignatures;
-        if (signatures is null) return;
+        if (signatures is null || signatures.Length == 0) return;
 
-        ValueHash256 sigHash = default;
-        bool sigHashComputed = false;
+        bool verifyP256 = p256Precompile is not null && spec is not null;
+        Address? sender = tx.SenderAddress;
+        if (signatures.Length > 3)
+        {
+            bool hasWork = false;
+            bool needsSigHash = false;
+            for (int i = 0; i < signatures.Length; i++)
+            {
+                TxFrameSignature signature = signatures[i];
+                if (signature.Scheme == TxFrameSignature.SchemeSecp256k1
+                    || (verifyP256 && signature.Scheme == TxFrameSignature.SchemeP256))
+                {
+                    hasWork = true;
+                    if (signature.Msg.IsEmpty)
+                    {
+                        needsSigHash = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!hasWork) return;
+
+            ValueHash256 sigHash = needsSigHash ? FrameTxSigHash.ComputeValue(tx) : default;
+            ParallelUnbalancedWork.For(
+                0,
+                signatures.Length,
+                (signatures, sender, sigHash, ecdsa, p256Precompile, spec),
+                static (i, state) =>
+                {
+                    PreVerifyEntry(state.signatures[i], state.sender, in state.sigHash, state.ecdsa, state.p256Precompile, state.spec);
+                    return state;
+                });
+            return;
+        }
+
+        ValueHash256? lazySigHash = null;
         foreach (TxFrameSignature signature in signatures)
         {
-            ReadOnlySpan<byte> raw = signature.Signature.Span;
-            if (signature.Scheme != TxFrameSignature.SchemeSecp256k1
-                || (!signature.Msg.IsEmpty && signature.Msg.Length != Hash256.Size)
-                || raw.Length != TxFrameSignature.Secp256k1SignatureLength
-                || raw[0] > 1
-                || !HasCanonicalSecp256k1RS(raw))
+            if (signature.Scheme == TxFrameSignature.SchemeSecp256k1)
             {
-                continue;
+                if (!TryPrepareSecp256k1(signature, out ReadOnlySpan<byte> raw)) continue;
+                ValueHash256 message = signature.Msg.IsEmpty ? lazySigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(signature.Msg.Span);
+                RecoverSecp256k1(signature, raw, in message, ecdsa);
             }
-
-            if (signature.Msg.IsEmpty && !sigHashComputed)
+            else if (verifyP256 && signature.Scheme == TxFrameSignature.SchemeP256)
             {
-                sigHash = FrameTxSigHash.ComputeValue(tx);
-                sigHashComputed = true;
+                if (!TryPrepareP256(signature, sender, p256Precompile, out ReadOnlySpan<byte> raw, out Address? resolvedSigner)) continue;
+                ValueHash256 message = signature.Msg.IsEmpty ? lazySigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(signature.Msg.Span);
+                VerifyP256(signature, raw, resolvedSigner, in message, p256Precompile!, spec!);
             }
-
-            RecoverSecp256k1(signature, raw, signature.Msg.IsEmpty ? sigHash : new ValueHash256(signature.Msg.Span), ecdsa);
         }
     }
 
     /// <summary>Whether every SECP256K1 entry carries a recovered signer.</summary>
-    public static bool Secp256k1SignersRecovered(Transaction tx)
+    public static bool Secp256k1SignersRecovered(Transaction tx) =>
+        SignersRecovered(tx, checkP256: false);
+
+    /// <summary>Whether every protocol-verified entry (SECP256K1, and P256 when <paramref name="checkP256"/> is set)
+    /// carries a cached recovery or verification result.</summary>
+    internal static bool SignersRecovered(Transaction tx, bool checkP256)
     {
         foreach (TxFrameSignature signature in tx.FrameSignatures ?? [])
         {
-            if (signature.Scheme == TxFrameSignature.SchemeSecp256k1 && signature.Recovered is null) return false;
+            if ((signature.Scheme == TxFrameSignature.SchemeSecp256k1
+                    || (checkP256 && signature.Scheme == TxFrameSignature.SchemeP256))
+                && signature.Recovered is null)
+            {
+                return false;
+            }
         }
 
         return true;
+    }
+
+    /// <summary>Whether every protocol-verified entry (SECP256K1, and P256 when active on <paramref name="spec"/>)
+    /// carries a cached recovery or verification result, querying <paramref name="spec"/> lazily only when an
+    /// unverified P256 entry is encountered.</summary>
+    internal static bool SignersRecovered(Transaction tx, IReleaseSpec spec, ref bool? p256Active)
+    {
+        foreach (TxFrameSignature signature in tx.FrameSignatures ?? [])
+        {
+            if (signature.Recovered is not null) continue;
+
+            if (signature.Scheme == TxFrameSignature.SchemeSecp256k1)
+            {
+                return false;
+            }
+
+            if (signature.Scheme == TxFrameSignature.SchemeP256
+                && (p256Active ??= spec.IsPrecompile(P256VerifyPrecompileAddress)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>Whether <paramref name="tx"/> carries at least one <see cref="TxFrameSignature.SchemeP256"/> entry.</summary>
+    internal static bool HasP256Signature(Transaction tx)
+    {
+        foreach (TxFrameSignature signature in tx.FrameSignatures ?? [])
+        {
+            if (signature.Scheme == TxFrameSignature.SchemeP256) return true;
+        }
+
+        return false;
+    }
+
+    private static void PreVerifyEntry(
+        TxFrameSignature signature,
+        Address? sender,
+        in ValueHash256 sigHash,
+        IEthereumEcdsa ecdsa,
+        IPrecompile? p256Precompile,
+        IReleaseSpec? spec)
+    {
+        if (signature.Scheme == TxFrameSignature.SchemeSecp256k1)
+        {
+            if (!TryPrepareSecp256k1(signature, out ReadOnlySpan<byte> raw)) return;
+            ValueHash256 message = signature.Msg.IsEmpty ? sigHash : new ValueHash256(signature.Msg.Span);
+            RecoverSecp256k1(signature, raw, in message, ecdsa);
+        }
+        else if (p256Precompile is not null && spec is not null && signature.Scheme == TxFrameSignature.SchemeP256)
+        {
+            if (!TryPrepareP256(signature, sender, p256Precompile, out ReadOnlySpan<byte> raw, out Address? resolvedSigner)) return;
+            ValueHash256 message = signature.Msg.IsEmpty ? sigHash : new ValueHash256(signature.Msg.Span);
+            VerifyP256(signature, raw, resolvedSigner, in message, p256Precompile, spec);
+        }
+    }
+
+    private static bool TryPrepareSecp256k1(TxFrameSignature signature, out ReadOnlySpan<byte> raw)
+    {
+        raw = signature.Signature.Span;
+        return (signature.Msg.IsEmpty || signature.Msg.Length == Hash256.Size)
+            && raw.Length == TxFrameSignature.Secp256k1SignatureLength
+            && raw[0] <= 1
+            && HasCanonicalSecp256k1RS(raw);
+    }
+
+    private static bool TryPrepareP256(
+        TxFrameSignature signature,
+        Address? sender,
+        IPrecompile? p256Precompile,
+        out ReadOnlySpan<byte> raw,
+        [NotNullWhen(true)] out Address? resolvedSigner)
+    {
+        raw = signature.Signature.Span;
+        resolvedSigner = signature.Signer ?? sender;
+        return p256Precompile is not null
+            && resolvedSigner is not null
+            && (signature.Msg.IsEmpty || signature.Msg.Length == Hash256.Size)
+            && P256ShapeError(raw, resolvedSigner, p256Precompile, skipVerification: false) is null;
     }
 
     private static bool HasCanonicalSecp256k1RS(ReadOnlySpan<byte> raw)
@@ -179,7 +332,7 @@ public static class FrameTxSignatureValidator
     {
         if (signature.Recovered is { } cached && cached.Message == message) return cached.Signer;
 
-        Address? recovered = ecdsa.RecoverAddress(new Signature(raw[1..33], raw[33..65], (ulong)raw[0] + Signature.VOffset), in message);
+        Address? recovered = ecdsa.RecoverAddressCached(raw[1..], raw[0], in message);
         if (recovered is not null) signature.Recovered = new TxFrameSignature.SignerRecovery(message, recovered);
         return recovered;
     }
@@ -233,15 +386,57 @@ public static class FrameTxSignatureValidator
         if (error is not null) return false;
         if (skipVerification) return true;
 
+        return VerifyP256(signature, raw, resolvedSigner, in message, p256Precompile!, spec) // the shape check required it
+            || Fail(InvalidSignature, out error);
+    }
+
+    private static bool VerifyP256(TxFrameSignature signature, ReadOnlySpan<byte> raw, Address resolvedSigner, in ValueHash256 message, IPrecompile p256Precompile, IReleaseSpec spec)
+    {
+        if (signature.Recovered is { } cached && cached.Message == message && cached.Signer == resolvedSigner)
+        {
+            return true;
+        }
+
+        ValueHash256 cacheKey = default;
+        if (!ZkEvmFlag.IsActive)
+        {
+            cacheKey = CalculateP256CacheKey(in message, raw);
+            if (P256Cache.TryGet(in cacheKey))
+            {
+                signature.Recovered = new TxFrameSignature.SignerRecovery(message, resolvedSigner);
+                return true;
+            }
+        }
+
         // Input layout: message || r || s || qx || qy.
-        const int InputLength = Hash256.Size + TxFrameSignature.P256SignatureLength;
-        byte[] input = ArrayPool<byte>.Shared.Rent(InputLength);
+        byte[] input = ArrayPool<byte>.Shared.Rent(P256InputLength);
         message.Bytes.CopyTo(input);
         raw.CopyTo(input.AsSpan(Hash256.Size));
 
-        Result<byte[]> result = p256Precompile!.Run(input.AsMemory(0, InputLength), spec); // the shape check required it
+        Result<byte[]> result = p256Precompile.Run(input.AsMemory(0, P256InputLength), spec);
         ArrayPool<byte>.Shared.Return(input);
-        return result && result.Data is { Length: > 0 } || Fail(InvalidSignature, out error);
+        if (!result || result.Data is not { Length: > 0 })
+        {
+            return false;
+        }
+
+        if (!ZkEvmFlag.IsActive)
+        {
+            P256Cache.Set(in cacheKey);
+        }
+
+        signature.Recovered = new TxFrameSignature.SignerRecovery(message, resolvedSigner);
+        return true;
+    }
+
+    /// <summary>The P256 cache key: keccak(message || r || s || qx || qy).</summary>
+    [SkipLocalsInit]
+    private static ValueHash256 CalculateP256CacheKey(in ValueHash256 message, ReadOnlySpan<byte> raw)
+    {
+        Span<byte> input = stackalloc byte[P256InputLength];
+        message.Bytes.CopyTo(input);
+        raw.CopyTo(input[Hash256.Size..]);
+        return ValueKeccak.Compute(input);
     }
 
     private static bool CheckShapes(Transaction tx, TxFrameSignature[] signatures, IPrecompile? p256Precompile, out string? error)
