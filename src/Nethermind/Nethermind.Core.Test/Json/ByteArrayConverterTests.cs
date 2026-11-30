@@ -248,6 +248,60 @@ public class ByteArrayConverterTests : ConverterTestBase<byte[]>
     }
 
     [Test]
+    public void Write_StreamingPayloads_MatchReferenceHex(
+        [Values(1023, 1024, 1025, 2048, 4097, 131_072)] int length,
+        [Values] bool skipLeadingZeros,
+        [Values] bool addHexPrefix,
+        [Values(0, 1, 3)] int leadingZeroNibbles)
+    {
+        byte[] input = new byte[length];
+        for (int i = 0; i < input.Length; i++) input[i] = (byte)((i & 0xFF) | 0x10);
+        for (int i = 0; i < leadingZeroNibbles / 2; i++) input[i] = 0;
+        if ((leadingZeroNibbles & 1) != 0) input[leadingZeroNibbles / 2] = 0x0a;
+
+        using System.IO.MemoryStream ms = new();
+        using Utf8JsonWriter writer = new(ms);
+        ByteArrayConverter.Convert(writer, input, skipLeadingZeros, addHexPrefix);
+        writer.Flush();
+
+        string hex = System.Convert.ToHexStringLower(input);
+        if (skipLeadingZeros)
+        {
+            hex = hex[leadingZeroNibbles..];
+        }
+        string expected = addHexPrefix ? $"\"0x{hex}\"" : $"\"{hex}\"";
+        Assert.That(Encoding.UTF8.GetString(ms.ToArray()), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Write_StreamingPayload_InObjectAndArray_WorksWithWriterOptions(
+        [Values] bool skipValidation,
+        [Values] bool indented)
+    {
+        byte[] input = new byte[2050];
+        for (int i = 0; i < input.Length; i++) input[i] = (byte)(i & 0xFF);
+
+        using System.IO.MemoryStream ms = new();
+        using Utf8JsonWriter writer = new(ms, new JsonWriterOptions { SkipValidation = skipValidation, Indented = indented });
+        writer.WriteStartObject();
+        writer.WritePropertyName("blob"u8);
+        ByteArrayConverter.Convert(writer, input, skipLeadingZeros: false);
+        writer.WriteStartArray("list"u8);
+        ByteArrayConverter.Convert(writer, input, skipLeadingZeros: false, addHexPrefix: false);
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        writer.Flush();
+
+        using JsonDocument doc = JsonDocument.Parse(ms.ToArray());
+        string expectedHex = System.Convert.ToHexStringLower(input);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(doc.RootElement.GetProperty("blob").GetString(), Is.EqualTo($"0x{expectedHex}"));
+            Assert.That(doc.RootElement.GetProperty("list")[0].GetString(), Is.EqualTo(expectedHex));
+        }
+    }
+
+    [Test]
     public void Write_InputLongerThanHexStringLimit_ThrowsJsonException(
         [Values(1_073_741_794, 1 << 30, 0x7FFFFFC7)] int length,
         [Values] bool withWriteAction)

@@ -323,8 +323,13 @@ public class ByteArrayConverter : JsonConverter<byte[]>
         JsonSerializerOptions options) => Convert(writer, bytes, skipLeadingZeros: false);
 
     /// <summary>
-    /// Writes bytes as a hex string value (e.g. "0xabcd") using WriteRawValue.
+    /// Writes bytes as a hex string value (e.g. "0xabcd").
     /// </summary>
+    /// <remarks>
+    /// Uses stack-allocated inline buffers with <see cref="Utf8JsonWriter.WriteRawValue(ReadOnlySpan{byte}, bool)"/>
+    /// for payloads up to 2 KB, and streams larger payloads in 2 KB stack chunks via
+    /// <see cref="Utf8JsonWriter.WriteStringValueSegment(ReadOnlySpan{byte}, bool)"/> without pool rentals.
+    /// </remarks>
     [SkipLocalsInit]
     public static void Convert(Utf8JsonWriter writer, ReadOnlySpan<byte> bytes, bool skipLeadingZeros = true, bool addHexPrefix = true)
     {
@@ -361,9 +366,43 @@ public class ByteArrayConverter : JsonConverter<byte[]>
             return;
         }
 
-        byte[] array = ArrayPool<byte>.Shared.Rent(rawLength);
-        WriteHexStringValue(writer, bytes, leadingNibbleZeros, addHexPrefix, array.AsSpan(0, rawLength));
-        ArrayPool<byte>.Shared.Return(array);
+        WriteHexStringValueStreaming(writer, bytes, leadingNibbleZeros, addHexPrefix);
+    }
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void WriteHexStringValueStreaming(
+        Utf8JsonWriter writer,
+        ReadOnlySpan<byte> bytes,
+        int leadingNibbleZeros,
+        bool addHexPrefix)
+    {
+        const int chunkBytes = MediumInlineHexBufferLength / 2;
+
+        if (addHexPrefix)
+        {
+            writer.WriteStringValueSegment("0x"u8, isFinalSegment: false);
+        }
+
+        Unsafe.SkipInit(out HexBuffer2048 buffer);
+        Span<byte> hex = MemoryMarshal.CreateSpan(ref Unsafe.As<HexBuffer2048, byte>(ref buffer), MediumInlineHexBufferLength);
+
+        ReadOnlySpan<byte> remaining = bytes[(leadingNibbleZeros >>> 1)..];
+        bool extraNibble = (leadingNibbleZeros & 1) != 0;
+
+        while (remaining.Length > chunkBytes)
+        {
+            Span<byte> chunkHex = extraNibble ? hex[..(MediumInlineHexBufferLength - 1)] : hex;
+            remaining[..chunkBytes].OutputBytesToByteHex(chunkHex, extraNibble);
+            writer.WriteStringValueSegment(chunkHex, isFinalSegment: false);
+            remaining = remaining[chunkBytes..];
+            extraNibble = false;
+        }
+
+        int finalHexLength = (remaining.Length * 2) - (extraNibble ? 1 : 0);
+        Span<byte> last = hex[..finalHexLength];
+        remaining.OutputBytesToByteHex(last, extraNibble);
+        writer.WriteStringValueSegment(last, isFinalSegment: true);
     }
 
     [SkipLocalsInit]
