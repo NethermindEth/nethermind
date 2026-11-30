@@ -410,6 +410,18 @@ public partial class GossipRouterTests
         Assert.That(envelopes, Is.Zero);
     }
 
+    [Test]
+    public void Digest_must_be_four_bytes([Values(0, 3, 5)] int length)
+    {
+        GossipRouter router = CreateRouter();
+        router.Start(_ => new FakeTopic(), ForkDigest.Compute(Spec, 412_672));
+        byte[] invalid = new byte[length];
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(() => router.SubscribeDigest(invalid), Throws.ArgumentException);
+        Assert.That(() => router.UnsubscribeDigest(invalid), Throws.ArgumentException);
+    }
+
     public enum EnvelopeCase
     {
         Valid,
