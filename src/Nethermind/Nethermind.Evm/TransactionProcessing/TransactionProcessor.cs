@@ -32,9 +32,8 @@ namespace Nethermind.Evm.TransactionProcessing
         IVirtualMachine<TGasPolicy>? virtualMachine,
         ICodeInfoRepository? codeInfoRepository,
         ILogManager? logManager,
-        bool parallel = false,
-        ILeanSphincsVerifier? leanSphincsVerifier = null)
-        : TransactionProcessorBase<TGasPolicy>(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager, parallel, leanSphincsVerifier)
+        bool parallel = false)
+        : TransactionProcessorBase<TGasPolicy>(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager, parallel)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
     {
     }
@@ -49,9 +48,8 @@ namespace Nethermind.Evm.TransactionProcessing
         IVirtualMachine? virtualMachine,
         ICodeInfoRepository? codeInfoRepository,
         ILogManager? logManager,
-        bool parallel = false,
-        ILeanSphincsVerifier? leanSphincsVerifier = null)
-        : EthereumTransactionProcessorBase(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager, parallel, leanSphincsVerifier);
+        bool parallel = false)
+        : EthereumTransactionProcessorBase(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager, parallel);
 
     public class BlobBaseFeeCalculator : ITransactionProcessor.IBlobBaseFeeCalculator
     {
@@ -178,7 +176,6 @@ namespace Nethermind.Evm.TransactionProcessing
         private ulong _blockCumulativeStateGas;
         private TracerFlags _tracerFlags;
         private bool _deferSenderDebit;
-        private readonly ILeanSphincsVerifier _leanSphincsVerifier;
         private UInt256 _deferredSenderDebit;
 
         protected TransactionProcessorBase(
@@ -188,8 +185,7 @@ namespace Nethermind.Evm.TransactionProcessing
             IVirtualMachine<TGasPolicy>? virtualMachine,
             ICodeInfoRepository? codeInfoRepository,
             ILogManager? logManager,
-            bool parallel = false,
-            ILeanSphincsVerifier? leanSphincsVerifier = null)
+            bool parallel = false)
         {
             ArgumentNullException.ThrowIfNull(logManager);
             ArgumentNullException.ThrowIfNull(specProvider);
@@ -209,7 +205,6 @@ namespace Nethermind.Evm.TransactionProcessing
             Ecdsa = new EthereumEcdsa(specProvider.ChainId);
             _logManager = logManager;
             _parallel = parallel;
-            _leanSphincsVerifier = leanSphincsVerifier ?? UnavailableLeanSphincsVerifier.Instance;
         }
 
         public void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext)
@@ -2127,9 +2122,8 @@ namespace Nethermind.Evm.TransactionProcessing
         IVirtualMachine? virtualMachine,
         ICodeInfoRepository? codeInfoRepository,
         ILogManager? logManager,
-        bool parallel = false,
-        ILeanSphincsVerifier? leanSphincsVerifier = null)
-        : TransactionProcessorBase<EthereumGasPolicy>(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager, parallel, leanSphincsVerifier);
+        bool parallel = false)
+        : TransactionProcessorBase<EthereumGasPolicy>(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager, parallel);
 
     public readonly struct TransactionResult : IEquatable<TransactionResult>
     {

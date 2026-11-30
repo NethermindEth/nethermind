@@ -32,8 +32,7 @@ namespace Nethermind.Stats
         Bodies,
         Receipts,
         SnapRanges,
-        BlockAccessLists,
-        DependencyProofs
+        BlockAccessLists
     }
 
     public enum RequestType
@@ -42,8 +41,7 @@ namespace Nethermind.Stats
         Bodies,
         Receipts,
         SnapRanges,
-        BlockAccessLists,
-        DependencyProofs
+        BlockAccessLists
     }
 
     public static class NodeStatsManagerExtension

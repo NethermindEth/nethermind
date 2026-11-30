@@ -103,7 +103,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 PrepareFilteredOpcodes(mask, table.GetHandlers<SilentInstructionFlag, TCancelable>(spec));
         }
 
-        if (_txExecutionContext.IsPureVerification)
+        if (_txExecutionContext.IsPureContext)
             PreparePureOpcodes();
     }
 
@@ -112,7 +112,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// transaction, and every opcode the pure context does not admit, halts exceptionally.
     /// </summary>
     /// <remarks>
-    /// Rebuilt for each verification rather than cached: the source table can be a filtered one that is refilled in
+    /// Rebuilt for each proof frame rather than cached: the source table can be a filtered one that is refilled in
     /// place. A <c>STATICCALL</c> stays in the table and refuses a target other than a precompile itself, and the
     /// writes the static context already forbids stay too, so they fail as a static call's do.
     /// </remarks>

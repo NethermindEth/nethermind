@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Threading;
+using Nethermind.Core;
+using Nethermind.Core.Specs;
+using Nethermind.Crypto;
+using Nethermind.Evm.Precompiles;
+using Nethermind.Logging;
+
+namespace Nethermind.TxPool.Filters;
+
+/// <summary>
+/// Rejects an EIP-8141 frame transaction one of whose proof frames targets a verifier precompile and proves a claim
+/// that does not hold.
+/// </summary>
+/// <remarks>
+/// EIP-8141 § Acceptance Algorithm: such a claim depends on no state, so it is evaluated directly, in frame order,
+/// stopping at the first that does not hold. It can never hold at any future head, so pooling and gossiping one only
+/// spends peer work on a payload every conforming client must reject. Proof frames with a contract verifier run in the
+/// validation-prefix simulation instead.
+/// Must run after <see cref="MalformedTxFilter"/>, which guarantees the frame list is structurally well-formed, and
+/// last among the incoming filters: verification costs elliptic-curve or hash work per claim, so the cheap state
+/// filters must reject what they can before any of it is spent on a payload.
+/// Records <see cref="TxFilteringState.FrameProofsVerified"/> so a downstream filter can assert pre-verification
+/// from what ran rather than from this filter's position in the chain.
+/// A gossiped transaction's verification yields between claims to block processing and to this node's block
+/// building, and is deferred, as <see cref="FrameTxSimulationFilter"/> defers its simulation. A verifier this node cannot
+/// run, such as a missing native leanSPHINCS backend, defers the transaction without a verdict.
+/// </remarks>
+/// <param name="verifierPrecompiles">Resolves a verifier precompile; the node's own by default.</param>
+internal sealed class FrameTxProofFilter(
+    IChainHeadSpecProvider specProvider,
+    ILogger logger,
+    IChainHeadInfoProvider? headInfo = null,
+    Func<Address, IPrecompile?>? verifierPrecompiles = null)
+    : IIncomingTxFilter
+{
+    private readonly Func<bool>? _blockWorkInProgress = headInfo is null ? null : () => headInfo.IsProcessingBlock || headInfo.IsBuildingBlock;
+
+    public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
+    {
+        if (!tx.SupportsFrames || tx.Frames is not [{ IsProof: true }, ..])
+        {
+            state.FrameProofsVerified = true; // vacuously: there is no claim to evaluate
+            return AcceptTxResult.Accepted;
+        }
+
+        IReleaseSpec spec = specProvider.GetCurrentHeadSpec();
+        bool local = (txHandlingOptions & TxHandlingOptions.PersistentBroadcast) != 0;
+        bool valid;
+        bool preempted;
+        string? error;
+        try
+        {
+            valid = FrameTxProofVerifier.VerifyPrecompileClaims(tx, spec, local || state.ReAddedFromReorg ? null : _blockWorkInProgress, out preempted, out error, verifierPrecompiles);
+        }
+        catch (NativeLeanBackendException e)
+        {
+            // A fault of this node, not a verdict on the transaction, so it is deferred rather than charged to the peer.
+            Interlocked.Increment(ref Metrics.FrameTxProofVerificationsUnavailable);
+            if (logger.IsDebug) logger.Debug($"Deferred frame transaction {tx.Hash}, its proof verification is unavailable: {e.Message}");
+            return AcceptTxResult.FrameSimulationDeferred.WithMessage(TxPoolErrorMessages.FrameProofVerificationUnavailable);
+        }
+
+        // A verification that yielded to this node's own block work is deferred, not charged to the sending peer.
+        state.FrameValidationRan = !preempted;
+        if (!valid)
+        {
+            if (preempted)
+            {
+                Interlocked.Increment(ref Metrics.FrameTxProofVerificationsPreempted);
+                state.FrameValidationYielded = !tx.CarriesBlobs;
+                if (logger.IsTrace) logger.Trace($"Deferred frame transaction {tx.Hash}, its proof verification yielded to block processing or building.");
+                return AcceptTxResult.FrameSimulationDeferred.WithMessage(TxPoolErrorMessages.FrameProofVerificationDeferred);
+            }
+
+            Metrics.PendingTransactionsFrameTxProofInvalid++;
+            if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {error}.");
+            return AcceptTxResult.Invalid.WithMessage(error!);
+        }
+
+        state.FrameProofsVerified = true;
+        return AcceptTxResult.Accepted;
+    }
+}

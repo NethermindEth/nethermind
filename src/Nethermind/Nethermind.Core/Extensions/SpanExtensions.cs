@@ -124,6 +124,12 @@ namespace Nethermind.Core.Extensions
             {
                 return ToHexStringWithEip55Checksum(bytes, withZeroX, skipLeadingZeros);
             }
+
+            if (!withZeroX && !skipLeadingZeros)
+            {
+                return Convert.ToHexStringLower(bytes);
+            }
+
             if (bytes.Length == 0) return "";
 
             int leadingZeros = skipLeadingZeros ? bytes.CountLeadingNibbleZeros() : 0;

@@ -248,8 +248,6 @@ public partial class BlockProcessor(
 
         TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
 
-        if (hasDependencyProof && isProducing) FrameTxDependencyProof.Build(block);
-
         // Signal that transactions are done — subscribers can cancel background work (e.g. prewarmer)
         // to free the thread pool for blooms, receipts root, state root parallel work below
         TransactionsExecuted?.Invoke(block);

@@ -7,10 +7,7 @@ using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
-using Nethermind.Crypto;
 using Nethermind.Evm.Precompiles;
-using Nethermind.Evm.TransactionProcessing;
-using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 
@@ -19,7 +16,6 @@ namespace Ethereum.Test.Base;
 public abstract class TransactionTestBase
 {
     private static readonly TxValidator s_mainnetTxValidator = new(MainnetSpecProvider.Instance.ChainId);
-    private static readonly EthereumEcdsa _mainnetEcdsa = new(MainnetSpecProvider.Instance.ChainId);
 
     protected static Result RunTest(TransactionTest test)
     {
@@ -75,7 +71,7 @@ public abstract class TransactionTestBase
     /// <remarks>
     /// <see cref="TxValidator.IsWellFormed"/> alone is not that set for EIP-8141: a frame transaction names
     /// its sender explicitly, so it never goes through the sender recovery that rejects a bad signature on
-    /// every other type, and its claim verification lives in the pool's own ingress filter and
+    /// every other type, and its verifier-precompile claims are evaluated by the pool's own ingress filter and
     /// in the processor instead. Running the same static validator those two call keeps this harness's
     /// notion of raw-transaction validity aligned with the client's, without a spec or processor context.
     /// </remarks>
@@ -87,22 +83,9 @@ public abstract class TransactionTestBase
             return error;
         }
 
-        // A canonical payload carries no witnesses, so its claims are checked only when the pooled wrapper was decoded.
-        if (tx.ClaimWitnesses is null)
-        {
-            return null;
-        }
-
-        // Same availability test the pool's ingress filter makes; the processor resolves the same
-        // precompile through its code-info repository instead.
-        IPrecompile? p256Precompile = spec.IsPrecompile(FrameTxClaimVerifier.P256VerifyPrecompileAddress)
-            ? SecP256r1Precompile.Instance
-            : null;
-        return FrameTxClaimVerifier.CheckWitnesses(tx, allowPlaceholders: false, out string? claimError)
-               && FrameTxClaimVerifier.VerifyProtocolClaims(tx, _mainnetEcdsa, p256Precompile, UnavailableLeanSphincsVerifier.Instance, spec,
-                   preempt: null, out _, out _, out claimError)
+        return FrameTxProofVerifier.VerifyPrecompileClaims(tx, spec, preempt: null, out _, out string? proofError)
             ? null
-            : claimError;
+            : proofError;
     }
 
     private static bool TryDecode(string txBytesHex, out Transaction? tx, out string? error)
@@ -119,9 +102,7 @@ public abstract class TransactionTestBase
                 return false;
             }
 
-            // A frame transaction's witnesses travel only in its pooled wrapper, whose payload opens with the body list.
-            RlpBehaviors behaviors = IsPooledFrameTx(bytes) ? RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm : RlpBehaviors.SkipTypedWrapping;
-            tx = Rlp.Decode<Transaction>(bytes, behaviors);
+            tx = Rlp.Decode<Transaction>(bytes, RlpBehaviors.SkipTypedWrapping);
             return tx is not null;
         }
         catch (Exception ex)
@@ -129,14 +110,6 @@ public abstract class TransactionTestBase
             error = ex.Message;
             return false;
         }
-    }
-
-    private static bool IsPooledFrameTx(byte[] bytes)
-    {
-        if (bytes.Length < 2 || bytes[0] != (byte)TxType.FrameTx) return false;
-
-        RlpReader reader = new(bytes.AsSpan(1));
-        return reader.IsNextSequence && reader.EnterSequence(out _).IsNextSequence;
     }
 
     private static bool ExceptionMatches(string expected, string observed)

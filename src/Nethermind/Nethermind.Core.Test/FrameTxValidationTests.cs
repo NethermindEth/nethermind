@@ -3,8 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
@@ -68,8 +66,6 @@ public class FrameTxValidationTests
             static tx => tx.SenderAddress = null, FrameTxValidation.MissingSender);
 
         // assert frame.mode < 4 (EIP-7906 widened it from 3)
-        yield return Case("FrameModeFour_InvalidMode",
-            static tx => tx.Frames = [Frame(mode: (FrameMode)4)], FrameTxValidation.InvalidMode);
 
         // ASSERT frames form a trailing suffix; the approval scope they may carry is enforced at the
         // opcode, so an unexercised permission bit is not an envelope defect.
@@ -168,54 +164,44 @@ public class FrameTxValidationTests
             static tx => tx.Frames = [Frame(gasLimit: ulong.MaxValue - 1), Frame(gasLimit: 1)],
             null);
 
-        // A claim's key is empty, or a non-zero 20-byte or 32-byte value.
-        yield return Case("Secp256k1ClaimKeyedToTheSender_Valid",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress)], null);
-        yield return Case("Secp256k1ClaimWithAddressKey_Valid",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress, key: TestItem.AddressB.Bytes.ToArray())], null);
-        yield return Case("P256ClaimWithLeftPaddedAddressKey_Valid",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.P256VerifierAddress, key: TestItem.AddressB.ToHash().ToByteArray())], null);
-        yield return Case("LeanSphincsClaimWithFullKey_Valid",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.LeanSphincsVerifierAddress, key: NonZeroDigest(0xff))], null);
-        yield return Case("CustomVerifierClaim_Valid",
-            static tx => tx.FrameClaims = [Claim(TestItem.AddressD, gasLimit: 1, witnessLength: (ulong)Eip8141Constants.MaxClaimWitnessBytes)], null);
-        yield return Case("ClaimKeySixteenBytes_InvalidClaimKey",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.LeanSphincsVerifierAddress, key: new byte[16])], FrameTxValidation.InvalidClaimKey);
-        yield return Case("ClaimKeyZeroAddress_InvalidClaimKey",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress, key: new byte[20])], FrameTxValidation.InvalidClaimKey);
-        yield return Case("ClaimKeyZeroWord_InvalidClaimKey",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.LeanSphincsVerifierAddress, key: new byte[32])], FrameTxValidation.InvalidClaimKey);
-        // SECP256K1 and P256 keys are addresses, so a 32-byte key needs its upper 12 bytes zero.
-        yield return Case("Secp256k1ClaimWithFullWordKey_ClaimKeyNotAnAddress",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress, key: NonZeroDigest(0xff))], FrameTxValidation.ClaimKeyNotAnAddress);
-        yield return Case("P256ClaimWithFullWordKey_ClaimKeyNotAnAddress",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.P256VerifierAddress, key: NonZeroDigest(0xff))], FrameTxValidation.ClaimKeyNotAnAddress);
-
-        // msg is empty (canonical hash) or an explicit non-zero 32-byte digest.
-        yield return Case("ClaimMsgSixteenBytes_InvalidMsgLength",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress, msg: new byte[16])], FrameTxValidation.InvalidMsgLength);
-        yield return Case("ClaimMsgThirtyThreeBytes_InvalidMsgLength",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress, msg: new byte[33])], FrameTxValidation.InvalidMsgLength);
-        yield return Case("ClaimMsgZeroDigest_ZeroDigestMsg",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress, msg: new byte[32])], FrameTxValidation.ZeroDigestMsg);
-        yield return Case("ClaimMsgNonZeroDigest_Valid",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress, msg: NonZeroDigest())], null);
-
-        // A protocol verifier fixes its gas and witness length; a custom one names both.
-        yield return Case("ProtocolClaimWithGasLimit_ProtocolClaimWithGasOrWitnessLength",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.P256VerifierAddress, gasLimit: 1)], FrameTxValidation.ProtocolClaimWithGasOrWitnessLength);
-        yield return Case("ProtocolClaimWithWitnessLength_ProtocolClaimWithGasOrWitnessLength",
-            static tx => tx.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress, witnessLength: 65)], FrameTxValidation.ProtocolClaimWithGasOrWitnessLength);
-        yield return Case("CustomClaimWithoutGas_CustomClaimWithoutGas",
-            static tx => tx.FrameClaims = [Claim(TestItem.AddressD)], FrameTxValidation.CustomClaimWithoutGas);
-        yield return Case("CustomClaimWitnessPastTheMaximum_ClaimWitnessTooLong",
-            static tx => tx.FrameClaims = [Claim(TestItem.AddressD, gasLimit: 1, witnessLength: (ulong)Eip8141Constants.MaxClaimWitnessBytes + 1)], FrameTxValidation.ClaimWitnessTooLong);
-        yield return Case("TotalClaimGasOverflows_ClaimGasOverflow",
-            static tx => tx.FrameClaims = [Claim(TestItem.AddressD, gasLimit: ulong.MaxValue), Claim(TestItem.AddressD, gasLimit: 1)], FrameTxValidation.ClaimGasOverflow);
-        yield return Case("TotalClaimGasAtItsMaximum_Valid",
-            static tx => tx.FrameClaims = [Claim(TestItem.AddressD, gasLimit: ulong.MaxValue - 1), Claim(TestItem.AddressD, gasLimit: 1)], null);
-        yield return Case("SixtyFiveClaims_TooManyClaims",
-            static tx => tx.FrameClaims = Enumerable.Repeat(Claim(Eip8141Constants.Secp256k1VerifierAddress), Eip8141Constants.MaxClaims + 1).ToArray(), FrameTxValidation.TooManyClaims);
+        // Proof frames: leading, PROOF flags only, no state gas, a 64-byte claim with a non-zero key, and a committed
+        // proof names an explicit msg.
+        yield return Case("ProofFrameLeading_Valid",
+            static tx => tx.Frames = [ProofFrame(), ProofFrame(flags: FrameFlags.ProofRead), SelfVerifyFrame()], null);
+        yield return Case("ProofFrameAfterAnotherFrame_ProofFrameNotLeading",
+            static tx => tx.Frames = [SelfVerifyFrame(), ProofFrame()], FrameTxValidation.ProofFrameNotLeading);
+        yield return Case("ProofFrameAfterNonProofBehindProof_ProofFrameNotLeading",
+            static tx => tx.Frames = [ProofFrame(), SelfVerifyFrame(), ProofFrame()], FrameTxValidation.ProofFrameNotLeading);
+        yield return Case("ProofFrameWithApprovalScope_InvalidFlags",
+            static tx => tx.Frames = [ProofFrame(flags: FrameFlags.ApprovePayment), SelfVerifyFrame()], FrameTxValidation.InvalidFlags);
+        yield return Case("ProofFrameWithAtomicBatch_InvalidFlags",
+            static tx => tx.Frames = [ProofFrame(flags: FrameFlags.AtomicBatch), SelfVerifyFrame()], FrameTxValidation.InvalidFlags);
+        yield return Case("ProofFrameWithReservedFlag_InvalidFlags",
+            static tx => tx.Frames = [ProofFrame(flags: (FrameFlags)0x20), SelfVerifyFrame()], FrameTxValidation.InvalidFlags);
+        yield return Case("ProofFlagsOnNonProofFrame_InvalidFlags",
+            static tx => tx.Frames = [Frame(flags: FrameFlags.ProofRead)], FrameTxValidation.InvalidFlags);
+        yield return Case("ProofFrameWithStateGas_ProofFrameWithStateGas",
+            static tx => tx.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress, 10_000, 1, UInt256.Zero, ProofData(0x01, 0x00)), SelfVerifyFrame()],
+            FrameTxValidation.ProofFrameWithStateGas);
+        yield return Case("ProofFrameWithValue_ValueOutsideSenderMode",
+            static tx => tx.Frames = [Frame(FrameMode.Proof, target: Eip8141Constants.Secp256k1VerifierAddress, value: 1, data: ProofData(0x01, 0x00)), SelfVerifyFrame()],
+            FrameTxValidation.ValueOutsideSenderMode);
+        yield return Case("ProofFrameDataShorterThanClaim_ProofFrameWithoutClaim",
+            static tx => tx.Frames = [Frame(FrameMode.Proof, target: Eip8141Constants.Secp256k1VerifierAddress, data: new byte[63]), SelfVerifyFrame()],
+            FrameTxValidation.ProofFrameWithoutClaim);
+        yield return Case("ProofFrameDataOnlyClaim_Valid",
+            static tx => tx.Frames = [Frame(FrameMode.Proof, target: Eip8141Constants.Secp256k1VerifierAddress, data: ProofData(0x01, 0x00, proofLength: 0)), SelfVerifyFrame()],
+            null);
+        yield return Case("ProofFrameZeroKey_ProofFrameZeroKey",
+            static tx => tx.Frames = [Frame(FrameMode.Proof, target: Eip8141Constants.Secp256k1VerifierAddress, data: ProofData(0x00, 0x01)), SelfVerifyFrame()],
+            FrameTxValidation.ProofFrameZeroKey);
+        yield return Case("CommittedProofOverSigHash_CommittedProofOverSigHash",
+            static tx => tx.Frames = [ProofFrame(flags: FrameFlags.ProofCommit), SelfVerifyFrame()], FrameTxValidation.CommittedProofOverSigHash);
+        yield return Case("CommittedProofOverExplicitMsg_Valid",
+            static tx => tx.Frames = [Frame(FrameMode.Proof, FrameFlags.ProofCommit | FrameFlags.ProofRead, Eip8141Constants.Secp256k1VerifierAddress, data: ProofData(0x01, 0x01)), SelfVerifyFrame()],
+            null);
+        yield return Case("ProofModeAboveProof_InvalidMode",
+            static tx => tx.Frames = [Frame((FrameMode)5)], FrameTxValidation.InvalidMode);
 
         yield return Case("BlobHashes_Valid",
             static tx => tx.BlobVersionedHashes = [new byte[32]], null);
@@ -337,7 +323,6 @@ public class FrameTxValidationTests
             Type = TxType.FrameTx,
             SenderAddress = TestItem.AddressA,
             Frames = [SelfVerifyFrame()],
-            FrameClaims = [],
         };
         mutate(tx);
         return tx;
@@ -365,21 +350,22 @@ public class FrameTxValidationTests
     private static TxFrame Frame(FrameMode mode = FrameMode.Default, FrameFlags flags = FrameFlags.None, Address? target = null, ulong gasLimit = 50_000, UInt256 value = default, byte[]? data = null) =>
         new(mode, flags, target, gasLimit, value, data ?? Array.Empty<byte>());
 
-    private static byte[] NonZeroDigest(byte fill = 0)
+    /// <summary>A proof frame's data with a one-byte key and msg, each in the low byte of its word.</summary>
+    private static byte[] ProofData(byte key, byte msg, int proofLength = 65)
     {
-        byte[] digest = new byte[32];
-        if (fill != 0) Array.Fill(digest, fill);
-        digest[31] = 1;
-        return digest;
+        byte[] data = new byte[TxFrame.ClaimLength + proofLength];
+        data[31] = key;
+        data[63] = msg;
+        return data;
     }
 
-    private static TxFrameClaim Claim(Address verifier, byte[]? key = null, byte[]? msg = null, ulong gasLimit = 0, ulong witnessLength = 0) =>
-        new(verifier, key ?? default, msg ?? default, gasLimit, witnessLength);
+    private static TxFrame ProofFrame(FrameFlags flags = FrameFlags.None, ulong gasLimit = 3_100) =>
+        new(FrameMode.Proof, flags, Eip8141Constants.Secp256k1VerifierAddress, gasLimit, UInt256.Zero, ProofData(0x01, 0x00));
 
     private static IEnumerable<TestCaseData> ValidationWorkCases()
     {
-        static TestCaseData Work(string name, TxFrame[] frames, TxFrameClaim[] claims, ulong expected) =>
-            new TestCaseData(frames, claims, expected).SetName($"ValidationWorkGas_{name}");
+        static TestCaseData Work(string name, TxFrame[] frames, ulong expected) =>
+            new TestCaseData(frames, expected).SetName($"ValidationWorkGas_{name}");
 
         static TxFrame OnlyVerifyFrame() =>
             Frame(FrameMode.Verify, FrameFlags.ApproveExecution, gasLimit: 40_000);
@@ -391,68 +377,71 @@ public class FrameTxValidationTests
         // the transaction's own gas and is outside the budget.
         yield return Work("SelfVerify_CountsOnlyThePrefix",
             [SelfVerifyFrame(), Frame(FrameMode.Sender, target: TestItem.AddressB, gasLimit: 5_000_000)],
-            [], 100_000);
+            100_000);
 
         // The expiry verifier frame is skipped when matching the shape, but its work is still the
         // node's to do before any gas is paid.
         yield return Work("ExpiryThenSelfVerify_CountsBoth",
-            [ExpiryFrame(), SelfVerifyFrame()], [], 130_000);
+            [ExpiryFrame(), SelfVerifyFrame()], 130_000);
 
         yield return Work("DeployThenSelfVerify_CountsBoth",
-            [DefaultModeFrame(), SelfVerifyFrame()], [], 150_000);
+            [DefaultModeFrame(), SelfVerifyFrame()], 150_000);
 
         yield return Work("OnlyVerifyThenPay_CountsBothPrefixFrames",
             [OnlyVerifyFrame(), PayFrame(), Frame(FrameMode.Sender, target: TestItem.AddressC, gasLimit: 900_000)],
-            [], 70_000);
+            70_000);
 
         yield return Work("DeployThenOnlyVerifyThenPay_CountsAllThree",
-            [DefaultModeFrame(), OnlyVerifyFrame(), PayFrame()], [], 120_000);
+            [DefaultModeFrame(), OnlyVerifyFrame(), PayFrame()], 120_000);
 
-        yield return Work("ClaimVerificationCountsAgainstTheBudget",
-            [SelfVerifyFrame()],
-            [Claim(Eip8141Constants.Secp256k1VerifierAddress), Claim(Eip8141Constants.P256VerifierAddress), Claim(TestItem.AddressD, gasLimit: 7_000)],
-            100_000 + Eip8141Constants.Secp256k1VerificationGasCost + Eip8141Constants.P256VerificationGasCost + 7_000);
+        yield return Work("ProofFramesCountAgainstTheBudget",
+            [ProofFrame(gasLimit: 3_100), ProofFrame(gasLimit: 7_000), SelfVerifyFrame()],
+            100_000 + 3_100 + 7_000);
+
+        yield return Work("ProofFramesThenExpiryThenSelfVerify_CountsAll",
+            [ProofFrame(gasLimit: 3_100), ExpiryFrame(), SelfVerifyFrame()],
+            100_000 + 3_100 + 30_000);
 
         yield return Work("OverflowingPrefixGas_Saturates",
             [DefaultModeFrame(), Frame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, gasLimit: ulong.MaxValue)],
-            [], ulong.MaxValue);
+            ulong.MaxValue);
 
         // Approving flags on a DEFAULT frame do not end a prefix: whether the target approves depends on code the
         // sender controls, so the frames behind it may still run unpaid and the whole list is charged.
         yield return Work("DefaultFrameWithApprovingFlags_ChargesTheWholeList",
             [Frame(flags: FrameFlags.ApproveExecutionAndPayment, gasLimit: 1_000), Frame(gasLimit: 3_000_000)],
-            [], 3_001_000);
+            3_001_000);
 
         // APPROVE rejects a payment approval that no execution approval precedes.
         yield return Work("PayBeforeOnlyVerify_ChargesTheWholeList",
-            [PayFrame(), OnlyVerifyFrame()], [], 70_000);
+            [PayFrame(), OnlyVerifyFrame()], 70_000);
 
         // A verifier the sender does not control is third-party mutable state.
         yield return Work("SelfVerifyTargetingAThirdParty_ChargesTheWholeList",
             [Frame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, TestItem.AddressB), Frame(gasLimit: 900_000)],
-            [], 950_000);
+            950_000);
 
         yield return Work("PrefixFrameInAnAtomicBatch_ChargesTheWholeList",
             [Frame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment | FrameFlags.AtomicBatch), Frame(gasLimit: 900_000)],
-            [], 950_000);
+            950_000);
 
         yield return Work("OnlyVerifyWithoutPay_ChargesTheWholeList",
-            [OnlyVerifyFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], [], 940_000);
+            [OnlyVerifyFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], 940_000);
 
         yield return Work("NoApprovingFrameAtAll_ChargesTheWholeList",
-            [Frame(gasLimit: 10_000), Frame(gasLimit: 20_000)], [], 30_000);
+            [Frame(gasLimit: 10_000), Frame(gasLimit: 20_000)], 30_000);
 
         yield return Work("RecentRootThenSelfVerify_CountsBoth",
-            [RecentRootFrame(), SelfVerifyFrame()], [], 120_000);
+            [RecentRootFrame(), SelfVerifyFrame()], 120_000);
 
         yield return Work("ExpiryThenRecentRootThenOnlyVerifyThenPay_CountsAllFour",
-            [ExpiryFrame(), RecentRootFrame(), OnlyVerifyFrame(), PayFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], [], 120_000);
+            [ExpiryFrame(), RecentRootFrame(), OnlyVerifyFrame(), PayFrame(), Frame(FrameMode.Sender, gasLimit: 900_000)], 120_000);
 
         yield return Work("RecentRootThenDeployThenSelfVerify_CountsAllThree",
-            [RecentRootFrame(), DefaultModeFrame(), SelfVerifyFrame()], [], 170_000);
+            [RecentRootFrame(), DefaultModeFrame(), SelfVerifyFrame()], 170_000);
 
         yield return Work("RecentRootAheadOfTheExpiryFrame_ChargesTheWholeList",
-            [RecentRootFrame(), ExpiryFrame(), SelfVerifyFrame(), Frame(gasLimit: 900_000)], [], 1_050_000);
+            [RecentRootFrame(), ExpiryFrame(), SelfVerifyFrame(), Frame(gasLimit: 900_000)], 1_050_000);
     }
 
     private static TxFrame RecentRootFrame(int tuples = 1, UInt256 value = default, ulong stateGasLimit = 0, FrameFlags flags = FrameFlags.None) =>
@@ -508,13 +497,9 @@ public class FrameTxValidationTests
     }
 
     [TestCaseSource(nameof(ValidationWorkCases))]
-    public void ValidationWorkGas_BoundsThePrefixAndClaims(TxFrame[] frames, TxFrameClaim[] claims, ulong expected)
+    public void ValidationWorkGas_BoundsThePrefixAndItsProofFrames(TxFrame[] frames, ulong expected)
     {
-        Transaction tx = CreateValidFrameTx(candidate =>
-        {
-            candidate.Frames = frames;
-            candidate.FrameClaims = claims;
-        });
+        Transaction tx = CreateValidFrameTx(candidate => candidate.Frames = frames);
 
         Assert.That(FrameTxValidation.ValidationWorkGas(tx), Is.EqualTo(expected));
     }
@@ -677,61 +662,45 @@ public class FrameTxValidationTests
         }
     }
 
-    /// <summary>EIP-8141 <c>frame_tx_intrinsic_gas</c> and <c>calldata_floor_gas</c> of the claims: the metadata as
-    /// calldata, the resolved verification gas, and the resolved witness length as non-zero calldata.</summary>
-    [TestCase(true, 65UL, Eip8141Constants.Secp256k1VerificationGasCost, TestName = "TryCalculateGasBudget_Secp256k1Claim_PricesItsFixedWitnessAndGas")]
-    [TestCase(false, 300UL, 9_000UL, TestName = "TryCalculateGasBudget_CustomClaim_PricesItsDeclaredWitnessAndGas")]
-    public void TryCalculateGasBudget_PricesClaimsFromTheBodyAlone(bool protocol, ulong witnessLength, ulong verificationGas)
+    /// <summary>A proof is priced by its length alone, as if every byte were non-zero, while its claim and every other
+    /// frame's data are priced byte by byte; the floor prices every byte alike.</summary>
+    [TestCase(FrameMode.Proof, true)]
+    [TestCase(FrameMode.Default, false)]
+    public void TryCalculateGasBudget_ProofPricedByLengthOnly(FrameMode mode, bool samePrice)
     {
-        IReleaseSpec spec = FloorPricedSpec();
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        spec.IsEip7623Enabled.Returns(true);
         spec.IsEip7976Enabled.Returns(true);
-        TxFrameClaim claim = protocol
-            ? Claim(Eip8141Constants.Secp256k1VerifierAddress)
-            : Claim(TestItem.AddressD, gasLimit: verificationGas, witnessLength: witnessLength);
-        Transaction claimless = CreateValidFrameTx(static _ => { });
-        Transaction claimed = CreateValidFrameTx(t => t.FrameClaims = [claim]);
+        byte[] zeros = ProofData(0x01, 0x00);
+        byte[] ones = ProofData(0x01, 0x00);
+        Array.Fill(ones, (byte)0xff, TxFrame.ClaimLength, ones.Length - TxFrame.ClaimLength);
+        Transaction zeroProof = CreateValidFrameTx(t => t.Frames = [Frame(mode, target: Eip8141Constants.Secp256k1VerifierAddress, data: zeros), SelfVerifyFrame()]);
+        Transaction oneProof = CreateValidFrameTx(t => t.Frames = [Frame(mode, target: Eip8141Constants.Secp256k1VerifierAddress, data: ones), SelfVerifyFrame()]);
 
-#pragma warning disable NUnit2045 // Later checks and actions require these output variables in the enclosing scope.
-        Assert.That(FrameTxValidation.TryCalculateGasBudget(claimless, spec, out ulong baseIntrinsic, out ulong baseFloor, out _), Is.True);
-#pragma warning restore NUnit2045
-        Assert.That(FrameTxValidation.TryCalculateGasBudget(claimed, spec, out ulong intrinsic, out ulong floor, out _), Is.True);
+        bool zerosBudgeted = FrameTxValidation.TryCalculateGasBudget(zeroProof, spec, out ulong zerosIntrinsic, out ulong zerosFloor, out _);
+        bool onesBudgeted = FrameTxValidation.TryCalculateGasBudget(oneProof, spec, out ulong onesIntrinsic, out ulong onesFloor, out _);
 
-        ulong nonZeroTokens = spec.GasCosts.TxDataNonZeroMultiplier;
-        int verifierZeros = claim.Verifier.Bytes.CountZeros();
-        ulong verifierTokens = (ulong)(Address.Size - verifierZeros) * nonZeroTokens + (ulong)verifierZeros;
         using (Assert.EnterMultipleScope())
         {
-            // Witness bytes are priced as non-zero calldata, by their resolved length.
-            Assert.That(intrinsic - baseIntrinsic, Is.EqualTo(verificationGas + GasCostOf.TxDataZero * (verifierTokens + nonZeroTokens * witnessLength)));
-            // EIP-7976 floors every byte of the verifier and the witness alike.
-            Assert.That(floor - baseFloor, Is.EqualTo(verificationGas + spec.GasCosts.TotalCostFloorPerToken * nonZeroTokens * ((ulong)Address.Size + witnessLength)));
+            Assert.That(zerosBudgeted, Is.True);
+            Assert.That(onesBudgeted, Is.True);
+            Assert.That(zerosIntrinsic == onesIntrinsic, Is.EqualTo(samePrice));
+            Assert.That(zerosFloor, Is.EqualTo(onesFloor));
         }
     }
 
+    /// <summary>A proof frame's claim is priced byte by byte: <c>tokens_in(data[0:64]) + floor_tokens_in(data[64:])</c>.</summary>
     [Test]
-    public void TryCalculateGasBudget_WitnessBytes_DoNotChangeThePrice()
+    public void TryCalculateGasBudget_ProofFrameData_MatchesTheSpecFormula()
     {
-        IReleaseSpec spec = FloorPricedSpec();
-        Transaction zeros = CreateValidFrameTx(static t =>
-        {
-            t.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress)];
-            t.ClaimWitnesses = [new byte[Eip8141Constants.Secp256k1WitnessLength]];
-        });
-        Transaction ones = CreateValidFrameTx(static t =>
-        {
-            t.FrameClaims = [Claim(Eip8141Constants.Secp256k1VerifierAddress)];
-            t.ClaimWitnesses = [Enumerable.Repeat((byte)0xff, Eip8141Constants.Secp256k1WitnessLength).ToArray()];
-        });
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        Transaction tx = CreateValidFrameTx(t => t.Frames = [ProofFrame(), SelfVerifyFrame()]);
 
-#pragma warning disable NUnit2045 // Later checks and actions require these output variables in the enclosing scope.
-        Assert.That(FrameTxValidation.TryCalculateGasBudget(zeros, spec, out ulong zerosIntrinsic, out ulong zerosFloor, out _), Is.True);
-#pragma warning restore NUnit2045
-        Assert.That(FrameTxValidation.TryCalculateGasBudget(ones, spec, out ulong onesIntrinsic, out ulong onesFloor, out _), Is.True);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(onesIntrinsic, Is.EqualTo(zerosIntrinsic));
-            Assert.That(onesFloor, Is.EqualTo(zerosFloor));
-        }
+        Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, spec, out ulong intrinsic, out _, out _), Is.True);
+        // The claim holds one non-zero byte and 63 zero bytes; the 65-byte proof, all zeros, is priced as non-zero bytes.
+        ulong nonZero = spec.GasCosts.TxDataNonZeroMultiplier;
+        ulong tokens = 63 + nonZero + 65 * nonZero;
+        Assert.That(intrinsic, Is.EqualTo((ulong)Eip8141Constants.IntrinsicGasCost + 2 * (ulong)Eip8141Constants.PerFrameGasCost + GasCostOf.TxDataZero * tokens));
     }
 
     // EIP-8141 bounds the frame gas sum by 2^64 - 1, not the intrinsic gas added to it, so these budgets pass
