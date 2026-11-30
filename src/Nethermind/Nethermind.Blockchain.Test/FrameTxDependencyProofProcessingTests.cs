@@ -20,7 +20,6 @@ using Nethermind.Core.Test.Container;
 using Nethermind.Crypto;
 using Nethermind.Evm.State;
 using Nethermind.Init.Modules;
-using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
