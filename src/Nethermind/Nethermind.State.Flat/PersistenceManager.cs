@@ -196,7 +196,9 @@ public class PersistenceManager(
         // depth still fits the count limit.
         bool finalizedPersistPending = !held && finalizedBlockNumber >= nextBoundary
             && latestSnapshot.BlockNumber.SaturatingSub(nextBoundary) < _minReorgDepth
-            && snapshotsDepth <= (ulong)_maxInMemoryBaseSnapshotCount;
+            && snapshotsDepth <= (ulong)_maxInMemoryBaseSnapshotCount
+            && snapshotRepository.GetLastCommittedStateId() is { } committed
+            && committed.BlockNumber.SaturatingSub(nextBoundary) >= _minReorgDepth;
         ConversionCandidate? conversion = _enableLongFinality && !finalizedPersistPending
             && snapshotRepository.SnapshotCount > _maxInMemoryBaseSnapshotCount
             ? TryFindSnapshotToConvert(currentPersistedState) : null;
