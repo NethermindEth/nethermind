@@ -179,10 +179,8 @@ public partial class BlockAccessListManager(
                 _suggestedChargeableStorageReads = (ulong)suggested.TotalStorageReads - SystemContractStorageReads(suggested);
             }
             _gasRemaining = suggestedBlock.GasUsed;
-#if !ZK_EVM
-            if (!ZkEvmFlag.IsActive)
+            if (ParallelExecutionEnabled)
                 PrepareSlicePrecompute(suggestedBlock.Transactions.Length);
-#endif
         }
 
         _balWarmupTask = StartBalReadWarmup(suggestedBlock);
@@ -308,7 +306,6 @@ public partial class BlockAccessListManager(
 
     public void ReturnTxProcessor(uint balIndex)
     {
-#if !ZK_EVM
         if (!ZkEvmFlag.IsActive && Enabled && ParallelExecutionEnabled)
         {
             // Eagerly detach the worker's generated BAL into a per-tx slot and recycle the
@@ -318,7 +315,6 @@ public partial class BlockAccessListManager(
             _parallelTxProcessorWithWorldStateManager!.Value.Return(balIndex);
             PrecomputeSliceValidation(balIndex);
         }
-#endif
     }
 
     public void Dispose()

@@ -282,29 +282,14 @@ public partial class BlockAccessListManager
         ThrowIfStorageReadBudgetExceeded(block, surplusReads, validateStorageReads);
     }
 
-#if !ZK_EVM
-    private bool[] _slicePrecomputed = [];
-
-    private void PrepareSlicePrecompute(int txCount)
-    {
-        int size = txCount + 2;
-        if (_slicePrecomputed.Length < size) _slicePrecomputed = new bool[size];
-        else Array.Clear(_slicePrecomputed, 0, size);
-    }
+    /// <summary>Sizes and clears the per-transaction flags that <see cref="PrecomputeSliceValidation"/> sets.</summary>
+    private partial void PrepareSlicePrecompute(int txCount);
 
     /// <summary>Runs on the worker, after it stashed the slice and before it publishes the transaction's gas result.</summary>
-    private void PrecomputeSliceValidation(uint balIndex)
-    {
-        if (_generatedValidationIndex is not { } generated || balIndex >= (uint)_slicePrecomputed.Length) return;
-        if (_parallelTxProcessorWithWorldStateManager!.Value.GetStashedSlice(balIndex) is not { } slice) return;
-        // The validator looks the record up by the slice's own index; a slice filed under another one must not be
-        // indexed here, or the in-order path would index its row a second time.
-        if (slice.Index != balIndex) return;
-        if (!generated.TryAddConcurrent(slice)) return; // the validator takes the full in-order path for this slice
+    private partial void PrecomputeSliceValidation(uint balIndex);
 
-        _slicePrecomputed[balIndex] = true;
-    }
-#endif
+    /// <summary>Clears and returns whether a worker already indexed the slice at <paramref name="balIndex"/>.</summary>
+    private partial bool TryTakePrecomputedSlice(uint balIndex);
 
     /// <summary>
     /// Hook called by <see cref="ITxProcessorWithWorldStateManager.MergeAndReturnBal"/> after each
@@ -324,16 +309,13 @@ public partial class BlockAccessListManager
             return;
         }
 
-#if !ZK_EVM
-        if (slice.Index < (uint)_slicePrecomputed.Length && _slicePrecomputed[slice.Index])
+        if (ParallelExecutionEnabled && TryTakePrecomputedSlice(slice.Index))
         {
-            _slicePrecomputed[slice.Index] = default;
             _generatedChargeableStorageReads += slice.CoveredStorageReads;
 
             _hasGeneratedValidationIndexUpdates = true;
             return;
         }
-#endif
 
         _generatedValidationIndex.Add(slice);
         _generatedChargeableStorageReads += slice.CoveredStorageReads;
