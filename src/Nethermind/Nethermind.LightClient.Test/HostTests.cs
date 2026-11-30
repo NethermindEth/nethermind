@@ -231,6 +231,24 @@ public class HostTests
         Assert.That(() => LightClientHost.ReadPorts(configuration), Throws.TypeOf<ArgumentOutOfRangeException>());
     }
 
+    [Test]
+    public void Checkpoint_timeout_reads_default_and_valid_boundaries([Values(null, 1, 3600)] int? seconds)
+    {
+        IConfigurationBuilder builder = new ConfigurationBuilder();
+        if (seconds is not null) builder.AddCommandLine(["--checkpoint-timeout", seconds.Value.ToString()]);
+
+        Assert.That(LightClientHost.ReadCheckpointTimeout(builder.Build()), Is.EqualTo(TimeSpan.FromSeconds(seconds ?? 10)));
+    }
+
+    [Test]
+    public void Checkpoint_timeout_rejects_out_of_range_values([Values(0, 3601)] int seconds)
+    {
+        IConfiguration configuration = new ConfigurationBuilder().AddCommandLine(["--checkpoint-timeout", seconds.ToString()]).Build();
+
+        Assert.That(() => LightClientHost.ReadCheckpointTimeout(configuration), Throws.TypeOf<ArgumentOutOfRangeException>()
+            .With.Property(nameof(ArgumentOutOfRangeException.ParamName)).EqualTo("checkpoint-timeout"));
+    }
+
     [TestCase("beacon-port", "30307")]
     [TestCase("beacon-quic-port", "9050")]
     [TestCase("beacon-quic-port", "30307")]
