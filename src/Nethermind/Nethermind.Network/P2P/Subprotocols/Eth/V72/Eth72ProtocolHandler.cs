@@ -100,8 +100,6 @@ public class Eth72ProtocolHandler(
     private readonly Dictionary<long, SentCellRequest> _sentCellRequestIds = [];
     private readonly PooledTransactionRequests _sentPooledTransactionRequests = new(MaxSentCellRequests);
     private readonly ClockCache<ValueHash256, byte> _countedBlobAnnouncements = new(MaxCountedBlobAnnouncements, lockPartition: 1);
-    // EIP-8437: a frame transaction's cells are retrieved only once its witnesses validate, whatever its providers announced.
-    private readonly ClockCache<ValueHash256, byte> _frameCellAnnouncements = new(MaxCountedBlobAnnouncements, lockPartition: 1);
     // Only transactions in our own blob pool are announced, so remembering more hashes than the pool holds buys nothing.
     private readonly Lazy<ClockCache<ValueHash256, BlobCellMask>> _announcedBlobTransactionMasks = new(
         () => new(Math.Min(txPoolConfig.BlobsSupport.IsPersistentStorage() ? txPoolConfig.PersistentBlobStorageSize : txPoolConfig.InMemoryBlobPoolSize, MemoryAllowance.TxHashCacheSize), lockPartition: 1));
@@ -457,7 +455,6 @@ public class Eth72ProtocolHandler(
             bool tracksCells = _blobSupportEnabled && supportsBlobs && !cellAnnouncementBackedOff;
             if (tracksCells)
             {
-                if (txType == TxType.FrameTx) _frameCellAnnouncements.Set(hash, 1);
                 bool recorded = _sparseBlobPoolPeerRegistry.RecordAnnouncement(this, hash, announcementMask);
                 if (!recorded
                     && (!_txPool.TryGetPendingBlobCellMask(hash, out BlobCellMask localMask) || !localMask.IsFull))
@@ -498,7 +495,7 @@ public class Eth72ProtocolHandler(
                 BlobCellMask requestMask = _sparseBlobPoolPeerRegistry.GetRequestMask(hash, announcementMask, _providerProbabilityPercent);
                 if (!requestMask.IsEmpty)
                 {
-                    RequestCellsWhenReady(hash, requestMask);
+                    RequestCellsWhenReady(hash, requestMask, requiresValidation: txType == TxType.FrameTx);
                 }
             }
         }
@@ -1011,8 +1008,16 @@ public class Eth72ProtocolHandler(
         TryRequestPendingCells(tx.Hash);
     }
 
-    private void RequestCellsWhenReady(in ValueHash256 hash, BlobCellMask requestMask)
+    /// <param name="requiresValidation">Whether the cells may be requested only once the transaction is validated, as EIP-8437
+    /// requires of a frame transaction's.</param>
+    private void RequestCellsWhenReady(in ValueHash256 hash, BlobCellMask requestMask, bool requiresValidation = false)
     {
+        if (requiresValidation && !HasValidatedTransaction(hash))
+        {
+            AddPendingCellRequest(hash, requestMask, _timestamper.UtcNowOffset + SamplerProviderWait, fullFetchWhenDue: true, requiresValidation: true);
+            return;
+        }
+
         if (!CanRequestCellsNow(hash, requestMask))
         {
             // A second provider may never announce (small network, or a peer left), so maintenance
@@ -1215,7 +1220,8 @@ public class Eth72ProtocolHandler(
         BlobCellMask requestMask,
         DateTimeOffset? retryAt = null,
         BlobCellMask restoreMask = default,
-        bool fullFetchWhenDue = false)
+        bool fullFetchWhenDue = false,
+        bool requiresValidation = false)
     {
         if (requestMask.IsEmpty && restoreMask.IsEmpty)
         {
@@ -1244,7 +1250,8 @@ public class Eth72ProtocolHandler(
                     RetryAt = combinedRetryAt,
                     RestoreMask = existing.RestoreMask | restoreMask,
                     RestoreEpoch = restoreMask.IsEmpty ? existing.RestoreEpoch : NextCellStateRevision(),
-                    FullFetchWhenDue = existing.FullFetchWhenDue | fullFetchWhenDue
+                    FullFetchWhenDue = existing.FullFetchWhenDue | fullFetchWhenDue,
+                    RequiresValidation = existing.RequiresValidation | requiresValidation
                 };
                 TrimPendingCellRequests();
                 return;
@@ -1259,7 +1266,8 @@ public class Eth72ProtocolHandler(
                 RetryAt: retryAt,
                 RestoreMask: restoreMask,
                 RestoreEpoch: restoreMask.IsEmpty ? NoRestoreEpoch : NextCellStateRevision(),
-                FullFetchWhenDue: fullFetchWhenDue);
+                FullFetchWhenDue: fullFetchWhenDue,
+                RequiresValidation: requiresValidation);
             _pendingCellRequestCount++;
             _pendingCellRequestWork += requestMask.Count;
             _pendingCellRequestOrder.Enqueue(new CellStateKey(hash, revision));
@@ -1906,18 +1914,12 @@ public class Eth72ProtocolHandler(
 
     private bool CanRequestCellsNow(in ValueHash256 hash, BlobCellMask requestMask)
     {
-        bool hasValidatedTransaction = HasValidatedTransaction(hash);
-        if (!hasValidatedTransaction && _frameCellAnnouncements.Contains(hash))
-        {
-            return false;
-        }
-
         if (IsSupernode || requestMask.IsFull)
         {
             return true;
         }
 
-        return hasValidatedTransaction
+        return HasValidatedTransaction(hash)
             && _sparseBlobPoolPeerRegistry.GetFullProviderAnnouncementCount(hash) >= SparseBlobPoolPeerRegistry.MinSamplerFullProviderAnnouncements;
     }
 
@@ -1933,6 +1935,12 @@ public class Eth72ProtocolHandler(
             }
         }
 
+        // EIP-8437: a frame transaction's cells are retrieved only once its witnesses validate, whatever was announced.
+        if (pendingRequestState.RequiresValidation && !HasValidatedTransaction(hash))
+        {
+            return false;
+        }
+
         BlobCellMask requestMask = pendingRequestState.Mask;
         if (!CanRequestCellsNow(hash, requestMask))
         {
@@ -1940,7 +1948,6 @@ public class Eth72ProtocolHandler(
             // With two providers only the transaction body is missing, and a slow validation must not cost a full fetch.
             if (!retryDue
                 || !pendingRequestState.FullFetchWhenDue
-                || (_frameCellAnnouncements.Contains(hash) && !HasValidatedTransaction(hash))
                 || _sparseBlobPoolPeerRegistry.GetFullProviderAnnouncementCount(hash) is 0 or >= SparseBlobPoolPeerRegistry.MinSamplerFullProviderAnnouncements)
             {
                 return false;
@@ -2067,7 +2074,8 @@ public class Eth72ProtocolHandler(
         DateTimeOffset? RetryAt,
         long RestoreEpoch,
         BlobCellMask RestoreMask,
-        bool FullFetchWhenDue = false);
+        bool FullFetchWhenDue = false,
+        bool RequiresValidation = false);
 
     /// <summary>Why an in-flight cell request is being returned to the pending queue.</summary>
     private enum CellRequeueReason
