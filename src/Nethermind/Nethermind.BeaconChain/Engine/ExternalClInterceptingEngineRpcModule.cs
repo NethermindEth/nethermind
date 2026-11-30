@@ -117,7 +117,20 @@ public sealed class ExternalClInterceptingEngineRpcModule : IEngineRpcModule, IE
         => ForwardWitnessCall(() => _engine.engine_newPayloadWithWitnessV6(executionPayload, blobVersionedHashes, parentBeaconBlockRoot, executionRequests, inclusionLists, omissionClaims));
 
     public Task<ResultWrapper<PayloadStatusV1>> NewPayloadV6WithoutInclusionCheck(ExecutionPayloadParams<ExecutionPayloadV4> executionPayloadParams)
-        => ForwardWitnessCall(() => ((IExecutionOnlyNewPayloadV6)_engine).NewPayloadV6WithoutInclusionCheck(executionPayloadParams));
+        => ForwardWitnessCall(async () =>
+        {
+            if (_engine is IExecutionOnlyNewPayloadV6 executionOnly)
+                return await executionOnly.NewPayloadV6WithoutInclusionCheck(executionPayloadParams);
+
+            ResultWrapper<PayloadStatusV2> result = await _engine.engine_newPayloadV6(
+                executionPayloadParams.ExecutionPayload,
+                executionPayloadParams.BlobVersionedHashes!,
+                executionPayloadParams.ParentBeaconBlockRoot,
+                executionPayloadParams.ExecutionRequests,
+                executionPayloadParams.InclusionLists,
+                executionPayloadParams.OmissionClaims);
+            return ResultWrapper<PayloadStatusV1>.From(result);
+        });
 
     public ResultWrapper<IReadOnlyList<string>> engine_exchangeCapabilities(IEnumerable<string> methods)
         => _engine.engine_exchangeCapabilities(methods);
