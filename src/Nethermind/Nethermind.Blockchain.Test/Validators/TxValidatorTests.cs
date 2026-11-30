@@ -1567,6 +1567,7 @@ public class FrameTxAssertFrameModeGateTests
         {
             Type = TxType.FrameTx,
             SenderAddress = TestItem.AddressA,
+            FrameSignatures = [],
             Frames =
             [
                 SelfVerify(PrefixFrameGas),
