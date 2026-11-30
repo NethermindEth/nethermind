@@ -59,7 +59,6 @@ if (Array.Exists(args, static arg => arg is "--help" or "-h"))
         "          --data-dir src/Nethermind/artifacts/lightclient\n" +
         "          --beacon-port 9050 --beacon-quic-port 9051 (0 disables QUIC) --execution-port 30307\n" +
         "          --host-accounts <0xaddress,0xaddress,...> (complete account state retained in RAM)\n" +
-        "          --safe-as-finalized true (use finalized for the safe RPC tag)\n" +
         "          --send-policy-rules <path> (refuse eth_sendRawTransaction that breaks the SendPolicy rule file)\n" +
         "          --log-level Trace|Debug|Info|Warn|Error|Fatal (default Info)\n" +
         "Mainnet needs --checkpoint or --checkpoint-url; Hoodi and Sepolia use EF-operated defaults.\n" +
@@ -89,7 +88,6 @@ async Task RunClientAsync(CancellationToken stoppingToken)
     const ulong FinalizedHeadMaxAgeSeconds = 3600;
     stoppingToken.ThrowIfCancellationRequested();
     WebApplicationBuilder builder = LightClientHost.CreateBuilder(args);
-    bool safeAsFinalized = builder.Configuration.GetValue("safe-as-finalized", false);
     NLog.LogLevel logLevel = NLog.LogLevel.FromString(builder.Configuration["log-level"] ?? "Info");
     LoggingConfiguration loggingConfiguration = new();
     ColoredConsoleTarget consoleTarget = new("console")
@@ -345,7 +343,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
             token => publisher.WaitForFreshLatestAsync(latest => IsHeadFresh(latest, OptimisticHeadMaxAgeSeconds),
                 () => optimisticRequests.Writer.TryWrite(true), token), blockForRpcFactory: execution.BlockForRpcFactory, sendPolicy: sendPolicy,
             getExecutionPeerCount: () => execution.PeerCount, forkInfo: execution.ForkInfo,
-            getNextHeadChange: () => publisher.NextHeadChange, safeAsFinalized: safeAsFinalized);
+            getNextHeadChange: () => publisher.NextHeadChange);
         RpcSubscriptions subscriptions = new(execution, rpc, processor, logger, logManager: logManager, secondsPerSlot: spec.SecondsPerSlot);
         execution.TransactionAnnounced += subscriptions.PublishPendingTransaction;
         ConsensusSync.Processor consensus = new(store, journal, spec, clock, consensusGate,

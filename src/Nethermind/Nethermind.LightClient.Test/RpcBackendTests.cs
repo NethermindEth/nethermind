@@ -757,7 +757,7 @@ public class RpcBackendTests
     }
 
     [Test]
-    public async Task Unverified_selectors_are_rejected_before_network([Values("pending", "safe", "earliest", "0x9", "0x0a")] string selector)
+    public async Task Unverified_selectors_are_rejected_before_network([Values("pending", "earliest", "0x9", "0x0a")] string selector)
     {
         using Provider provider = new(new Account(7, 123));
         RpcException? exception = await Assert.ThrowsAsync<RpcException>(async () => await provider.Rpc.InvokeAsync("eth_getBalance", Parameters(AccountAddress.ToString(), selector), CancellationToken.None));
@@ -786,10 +786,8 @@ public class RpcBackendTests
         }
     }
 
-    [TestCase(false, true)]
-    [TestCase(true, true)]
-    [TestCase(true, false)]
-    public async Task Safe_block_selector_is_opt_in(bool enabled, bool hasLatest)
+    [Test]
+    public async Task Safe_block_selector_uses_finalized([Values] bool hasLatest)
     {
         using Provider provider = new(new Account(7, 123));
         Hash256 optimisticHash = Keccak.Compute("optimistic block");
@@ -797,32 +795,30 @@ public class RpcBackendTests
         provider.LatestHead = hasLatest ? new(101, 11, optimisticHash, provider.Head.StateRoot) : null;
         using RpcBackend rpc = new(provider, () => provider.Head, 1,
             specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.LatestHead,
-            waitForLatestHead: _ => throw new AssertionException("Safe must not wait for an optimistic head."),
-            safeAsFinalized: enabled);
+            waitForLatestHead: _ => throw new AssertionException("Safe must not wait for an optimistic head."));
 
-        if (enabled)
+        JsonElement block = (JsonElement)await rpc.InvokeAsync("eth_getBlockByNumber", Parameters("safe", false), CancellationToken.None);
+        string? blockHash = block.GetProperty("hash").GetString();
+        object balance = await rpc.InvokeAsync("eth_getBalance", Parameters(AccountAddress.ToString(), "safe"), CancellationToken.None);
+        using (Assert.EnterMultipleScope())
         {
-            JsonElement block = (JsonElement)await rpc.InvokeAsync("eth_getBlockByNumber", Parameters("safe", false), CancellationToken.None);
-            string? blockHash = block.GetProperty("hash").GetString();
-            object balance = await rpc.InvokeAsync("eth_getBalance", Parameters(AccountAddress.ToString(), "safe"), CancellationToken.None);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(blockHash, Is.EqualTo(provider.Head.BlockHash.ToString()));
-                Assert.That(balance, Is.EqualTo("0x7b"));
-                Assert.That(provider.LastQueriedHead, Is.EqualTo(provider.Head));
-            }
+            Assert.That(blockHash, Is.EqualTo(provider.Head.BlockHash.ToString()));
+            Assert.That(balance, Is.EqualTo("0x7b"));
+            Assert.That(provider.LastQueriedHead, Is.EqualTo(provider.Head));
         }
-        else
-        {
-            RpcException? error = await Assert.ThrowsAsync<RpcException>(async () =>
-                await rpc.InvokeAsync("eth_getBlockByNumber", Parameters("safe", false), CancellationToken.None));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(error!.Code, Is.EqualTo(-32001));
-                Assert.That(error.Message, Does.Contain("distinct authenticated safe execution head"));
-                AssertNoExecutionRequests(provider);
-            }
-        }
+    }
+
+    [Test]
+    public async Task Safe_evm_calls_use_finalized([Values("eth_call", "debug_traceCall")] string method)
+    {
+        using Provider provider = OptimisticProvider();
+        using EvmExecutor calls = new(provider, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        using RpcBackend rpc = provider.CreateRpc(calls);
+        object call = new { to = AccountAddress.ToString(), gas = "0x186a0" };
+
+        await rpc.InvokeAsync(method, EvmParameters(method, call, "safe"), CancellationToken.None);
+
+        Assert.That(provider.LastQueriedHead, Is.EqualTo(provider.Head));
     }
 
     [Test]
@@ -830,7 +826,7 @@ public class RpcBackendTests
     {
         LogRangeSource source = new(300, 310);
         using RpcBackend rpc = new(source, () => source.Head(305), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(310), safeAsFinalized: true);
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(310));
         ulong first = lowerBound ? 305UL : 304UL;
         ulong last = first + 1;
 
@@ -853,7 +849,7 @@ public class RpcBackendTests
         [Values("eth_getBlockByHash", "eth_getBalance", "eth_newFilter")] string method)
     {
         using Provider provider = new(new Account(7, 123));
-        using RpcBackend rpc = new(provider, () => provider.Head, 1, specProvider: MainnetSpecProvider.Instance, safeAsFinalized: true);
+        using RpcBackend rpc = new(provider, () => provider.Head, 1, specProvider: MainnetSpecProvider.Instance);
         JsonElement parameters = method switch
         {
             "eth_getBlockByHash" => Parameters("safe", false),
@@ -1264,8 +1260,7 @@ public class RpcBackendTests
     {
         using Provider provider = new(new Account(7, 123));
         using RpcBackend rpc = new(provider, () => provider.Head, 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.Head, isFinalizedHeadFresh: _ => false,
-            safeAsFinalized: selector == "safe");
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.Head, isFinalizedHeadFresh: _ => false);
         JsonElement parameters = method switch
         {
             "eth_getBalance" => Parameters(AccountAddress.ToString(), selector),
@@ -1496,7 +1491,6 @@ public class RpcBackendTests
     [TestCase("0x190", "0x191", -32602)]
     [TestCase("0x186", "0x185", -32602)]
     [TestCase("0x10000000000000000", "latest", -32602)]
-    [TestCase("safe", "latest", -32001)]
     [TestCase("pending", "latest", -32001)]
     [TestCase("earliest", "latest", -32001)]
     [TestCase("0x0190", "latest", -32602)]
