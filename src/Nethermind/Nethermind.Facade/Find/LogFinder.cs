@@ -164,7 +164,7 @@ namespace Nethermind.Facade.Find
         {
             Func<ReadOnlySpan<byte>, bool> bloomMatches = CreateBloomMatcher(filter);
             return RunParallelInBatches(blockNumbers,
-                numbers => FindLogsInBlocksIfBloomMatches<TBlockLogs, TLog>(filter, numbers, bloomMatches, consecutive: false, cancellationToken),
+                numbers => FindLogsInBlocksIfBloomMatches<TBlockLogs, TLog>(filter, numbers, bloomMatches, cancellationToken),
                 tryParallel, cancellationToken);
         }
 
@@ -172,7 +172,7 @@ namespace Nethermind.Facade.Find
             RunParallelInBatches(source, _ => worker, tryParallel, cancellationToken);
 
         /// <param name="workerFor">
-        /// Gives the worker of a batch of consecutive items, which it can prepare at once. The batch is pooled, so it must not
+        /// Gives the worker of a batch of items in source order, which it can prepare at once. The batch is pooled, so it must not
         /// be kept after the call.
         /// </param>
         private IEnumerable<TLog> RunParallelInBatches<T, TLog>(IEnumerable<T> source, Func<ReadOnlyMemory<T>, Func<T, IEnumerable<TLog>>> workerFor, bool tryParallel, CancellationToken cancellationToken)
@@ -363,7 +363,7 @@ namespace Nethermind.Facade.Find
             }
 
             return RunParallelInBatches(BlockNumbers(fromBlock.Number, rangeSize),
-                numbers => FindLogsInBlocksIfBloomMatches<TBlockLogs, TLog>(filter, numbers, bloomMatches, consecutive: true, cancellationToken),
+                numbers => FindLogsInBlocksIfBloomMatches<TBlockLogs, TLog>(filter, numbers, bloomMatches, cancellationToken),
                 tryParallel, cancellationToken);
         }
 
@@ -372,7 +372,7 @@ namespace Nethermind.Facade.Find
         /// missing blocks, prefetches their receipts, and returns the worker that finds the logs of one of these blocks.
         /// </summary>
         private Func<ulong, IEnumerable<TLog>> FindLogsInBlocksIfBloomMatches<TBlockLogs, TLog>(LogFilter filter, ReadOnlyMemory<ulong> blockNumbers,
-            Func<ReadOnlySpan<byte>, bool> bloomMatches, bool consecutive, CancellationToken cancellationToken)
+            Func<ReadOnlySpan<byte>, bool> bloomMatches, CancellationToken cancellationToken)
             where TBlockLogs : struct, IBlockLogs<TBlockLogs, TLog>
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -381,14 +381,7 @@ namespace Nethermind.Facade.Find
             using (ArrayPoolSpan<BlockHeader?> headers = new(blockNumbers.Length))
             using (ArrayPoolSpan<bool> found = new(blockNumbers.Length))
             {
-                if (consecutive)
-                {
-                    _blockFinder.FindCanonicalHeadersIfBloomMatches(blockNumbers.Span[0], bloomMatches, headers.AsMemory(), found.AsMemory());
-                }
-                else
-                {
-                    _blockFinder.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers.AsMemory(), found.AsMemory());
-                }
+                _blockFinder.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers.AsMemory(), found.AsMemory());
 
                 ReadOnlySpan<ulong> numbers = blockNumbers.Span;
                 int matchCount = 0;

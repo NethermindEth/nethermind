@@ -1004,20 +1004,29 @@ public class LogFinderTests
     }
 
     [Test]
-    public void IndexedLogFinder_batches_canonical_headers_and_prefetches_receipts()
+    public void LogFinder_batches_canonical_headers_and_prefetches_receipts([Values] bool indexed)
     {
         LogFilter filter = FilterBuilder.New()
             .FromBlock(1UL)
             .ToBlock(4UL)
             .WithAddresses(TestItem.AddressA, TestItem.AddressB)
             .Build();
-        ILogIndexStorage index = CreateLogIndexStorage(1, 4);
-        index.GetEnumerator(TestItem.AddressA, 1, 4).Returns(_ => new[] { 1, 2 }.Cast<int>().GetEnumerator());
-        index.GetEnumerator(TestItem.AddressB, 1, 4).Returns(_ => new[] { 4, 99 }.Cast<int>().GetEnumerator());
 
         RecordingReceiptFinder recordingReceiptFinder = new(_receiptStorage);
-        IndexedLogFinder finder = new(_blockTree, recordingReceiptFinder, _receiptStorage, LimboLogs.Instance,
-            _receiptsRecovery, _specProvider!, index, minBlocksToUseIndex: 1);
+        LogFinder finder;
+        if (indexed)
+        {
+            ILogIndexStorage index = CreateLogIndexStorage(1, 4);
+            index.GetEnumerator(TestItem.AddressA, 1, 4).Returns(_ => new[] { 1, 2 }.Cast<int>().GetEnumerator());
+            index.GetEnumerator(TestItem.AddressB, 1, 4).Returns(_ => new[] { 4, 99 }.Cast<int>().GetEnumerator());
+            finder = new IndexedLogFinder(_blockTree, recordingReceiptFinder, _receiptStorage, LimboLogs.Instance,
+                _receiptsRecovery, _specProvider!, index, minBlocksToUseIndex: 1);
+        }
+        else
+        {
+            finder = new LogFinder(_blockTree, recordingReceiptFinder, _receiptStorage, LimboLogs.Instance,
+                _receiptsRecovery, _specProvider!);
+        }
 
         FilterLog[] expected = CreateLogFinder().FindLogs(filter).ToArray();
         FilterLog[] actual = finder.FindLogs(filter).ToArray();
@@ -1028,7 +1037,7 @@ public class LogFinderTests
                 actual.Select(static log => (log.BlockNumber, log.BlockHash, log.TransactionHash, log.LogIndex, log.Address)),
                 Is.EqualTo(expected.Select(static log => (log.BlockNumber, log.BlockHash, log.TransactionHash, log.LogIndex, log.Address))));
             Assert.That(actual, Is.Not.Empty);
-            Assert.That(recordingReceiptFinder.PrefetchedBatches, Is.Not.Empty, "multi-block index batches must prefetch receipts");
+            Assert.That(recordingReceiptFinder.PrefetchedBatches, Is.Not.Empty, "multi-block match batches must prefetch receipts");
             Assert.That(recordingReceiptFinder.PrefetchedBatches.SelectMany(static b => b.Blocks).Select(static b => b.Number), Is.EqualTo(new ulong[] { 1, 4 }));
             Assert.That(recordingReceiptFinder.PrefetchedBatches.All(static b => !b.PrefetchBodies), Is.True, "log scans must not force body prefetching");
         }
