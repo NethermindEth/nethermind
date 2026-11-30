@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -116,6 +117,20 @@ public static class VirtualMachineStatics
 
     [DoesNotReturn]
     internal static void ThrowOperationCanceledException() => throw new OperationCanceledException("Cancellation Requested");
+
+    /// <summary>Finds the exception, if any, saying that a native library is missing, built for another platform or lacks an export.</summary>
+    /// <remarks>Searches the <see cref="Exception.InnerException"/> chain from the outside in and returns the first match.
+    /// Such a failure says nothing about the input of the call that met it, so it must not become a failed precompile call.</remarks>
+    public static Exception? FindNativeLoadFailure(Exception? exception)
+    {
+        for (; exception is not null; exception = exception.InnerException)
+        {
+            if (exception is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+                return exception;
+        }
+
+        return null;
+    }
 }
 
 /// <summary>Retains nested return scratch and tracks the logical length of the currently staged output.</summary>
@@ -878,13 +893,9 @@ public partial class VirtualMachine<TGasPolicy>(
             {
                 // The deposit failure consumed the gas the frame returned, so it ends with none left.
                 _txTracer.ReportActionRemainingGas(0);
-                if (spec.LimitCodeSize && code.Length > spec.MaxCodeSize)
+                if (!invalidCode)
                 {
-                    TraceCodeDepositError("max code size exceeded");
-                }
-                else if (!hasEnoughGas && !invalidCode && executionDepositCost != ulong.MaxValue)
-                {
-                    TraceCodeDepositError("contract creation code storage out of gas");
+                    TraceCodeDepositError(spec, code.Length, gasAvailableForCodeDeposit, hasEnoughGas);
                 }
                 _txTracer.ReportActionError(invalidCode ? EvmExceptionType.InvalidCode : EvmExceptionType.OutOfGas);
             }
@@ -1350,10 +1361,9 @@ public partial class VirtualMachine<TGasPolicy>(
             output = precompile.Run(callData, spec);
             return true;
         }
-        catch (Exception exception) when (exception is DllNotFoundException or { InnerException: DllNotFoundException })
+        catch (Exception exception) when (GetFatalLoadFailure(exception) is { } loadFailure)
         {
-            if (_logger.IsError) LogMissingDependency(precompile, GetMissingDependencyException(exception));
-            Environment.Exit(ExitCodes.MissingPrecompile);
+            ExitOnMissingDependency(precompile, loadFailure);
             throw; // Unreachable
         }
         catch (Exception exception) when (!IsNodeFault(exception))
@@ -1435,8 +1445,8 @@ public partial class VirtualMachine<TGasPolicy>(
         else if (currentState.ExecutionType.IsAnyCreate())
         {
             ulong gasAvailable = TGasPolicy.GetRemainingGas(currentState.Gas);
-            // EIP-3541 prefix validation precedes deposit gas, but not the EIP-170 size limit.
-            if (CodeDepositHandler.CodeIsInvalid(spec, outputBytes) && codeDepositGasCost != ulong.MaxValue)
+            // EIP-3541 prefix validation precedes the EIP-170 size limit and deposit gas.
+            if (CodeDepositHandler.CodeIsInvalid(spec, outputBytes))
             {
                 _txTracer.ReportActionRemainingGas(0);
                 _txTracer.ReportActionError(EvmExceptionType.InvalidCode);
@@ -1449,14 +1459,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 if (spec.ChargeForTopLevelCreate)
                 {
                     _txTracer.ReportActionRemainingGas(0);
-                    if (spec.LimitCodeSize && outputBytes.Length > spec.MaxCodeSize)
-                    {
-                        TraceCodeDepositError("max code size exceeded");
-                    }
-                    else if (codeDepositGasCost != ulong.MaxValue)
-                    {
-                        TraceCodeDepositError("contract creation code storage out of gas");
-                    }
+                    TraceCodeDepositError(spec, outputBytes.Length, gasAvailable, hasEnoughGas: false);
                     _txTracer.ReportActionError(EvmExceptionType.OutOfGas);
                 }
                 // Otherwise, report a successful action end with the remaining gas.
@@ -1478,8 +1481,27 @@ public partial class VirtualMachine<TGasPolicy>(
         }
     }
 
+    /// <summary>Reports Geth's error for a code deposit that fails its size limit or its deposit gas.</summary>
+    /// <remarks>
+    /// Before EIP-8037, Geth charges the deposit before it checks the EIP-170 size (go-ethereum #33601), so oversized
+    /// code the frame cannot pay for runs out of code storage gas; from EIP-8037 the size is checked first. Every order
+    /// fails the frame alike, so it changes only the reported error. The pre-EIP-8037 price repeats
+    /// <see cref="CodeDepositHandler.CalculateCost(IReleaseSpec, int)"/>, which prices no oversized code.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void TraceCodeDepositError(string error) => _txTracer.ReportCodeDepositError(error);
+    private void TraceCodeDepositError(IReleaseSpec spec, int codeLength, ulong gasAvailable, bool hasEnoughGas)
+    {
+        if (spec.LimitCodeSize && codeLength > spec.MaxCodeSize
+            && (spec.IsEip8037Enabled || gasAvailable >= GasCostOf.CodeDeposit * (ulong)codeLength))
+        {
+            _txTracer.ReportCodeDepositError(string.Create(CultureInfo.InvariantCulture,
+                $"max code size exceeded: code size {codeLength} limit {spec.MaxCodeSize}"));
+        }
+        else if (!hasEnoughGas)
+        {
+            _txTracer.ReportCodeDepositError("contract creation code storage out of gas");
+        }
+    }
 
     private unsafe CallResult RunPrecompile(VmState<TGasPolicy> state) =>
         GetExecutionHandlers().RunPrecompile(this, state);
@@ -1545,8 +1567,11 @@ public partial class VirtualMachine<TGasPolicy>(
     /// gas consumption after execution.
     /// </summary>
     /// <remarks>
-    /// An exception from <see cref="IPrecompile.Run"/> fails the call, except a missing KZG setup and running out of
-    /// memory (even as an inner exception): those are node faults with no counterpart in the execution spec, so they propagate instead.
+    /// An exception from <see cref="IPrecompile.Run"/> is handled in this order. A native library that cannot be used
+    /// (<see cref="GetFatalLoadFailure"/>) ends the process. A missing KZG setup and running out of memory (even as an inner
+    /// exception) are node faults with no counterpart in the execution spec, so they propagate. Any other exception fails
+    /// the call. Within a node fault only a missing library directly in it or one level down ends the process: a KZG setup
+    /// failure caused directly by a missing library exits, one caused directly by a library built for another platform propagates.
     /// </remarks>
     protected virtual CallResult ExecutePrecompileCall(
         VmState<TGasPolicy> state,
@@ -1559,6 +1584,8 @@ public partial class VirtualMachine<TGasPolicy>(
             return new(CopyToPrecompileScratch(callData.Span), precompileSuccess: true);
         }
 
+        CallResult result;
+        string? error;
         try
         {
             Result<byte[]> output = precompile.Run(callData, spec);
@@ -1569,7 +1596,8 @@ public partial class VirtualMachine<TGasPolicy>(
                 return new(default, precompileSuccess: false, shouldRevert: true, EvmExceptionType.OutOfGas);
             }
 
-            return new(
+            error = success ? null : output.Error;
+            result = new(
                 data,
                 precompileSuccess: success,
                 shouldRevert: !success,
@@ -1579,10 +1607,9 @@ public partial class VirtualMachine<TGasPolicy>(
                 SubstateError = success || !state.IsTopLevel ? null : GetErrorString(output.Error)
             };
         }
-        catch (Exception exception) when (exception is DllNotFoundException or { InnerException: DllNotFoundException })
+        catch (Exception exception) when (GetFatalLoadFailure(exception) is { } loadFailure)
         {
-            if (_logger.IsError) LogMissingDependency(precompile, GetMissingDependencyException(exception));
-            Environment.Exit(ExitCodes.MissingPrecompile);
+            ExitOnMissingDependency(precompile, loadFailure);
             throw; // Unreachable
         }
         catch (Exception exception) when (!IsNodeFault(exception))
@@ -1590,7 +1617,20 @@ public partial class VirtualMachine<TGasPolicy>(
             if (_logger.IsError) LogExecutionException(precompile, exception);
             return new(default, precompileSuccess: false, shouldRevert: true);
         }
+
+        // Outside the try, so a tracer's own exception, such as a cancellation, is not taken for a precompile fault.
+        if (error is not null && IsTracingActions)
+        {
+            TracePrecompileError(error);
+        }
+
+        return result;
     }
+
+    /// <remarks>Like Geth, a precompile that rejects its input after charging gas fails its frame with the precompile's
+    /// own error rather than out of gas. Action-only, so struct logs keep the caller's call step unchanged.</remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TracePrecompileError(string error) => _txTracer.ReportActionErrorDetails(error, actionOnly: true);
 
     private bool CanReturnIdentityOutputInScratch(VmState<TGasPolicy> state) =>
         !state.IsTopLevel && !IsTracingActions && !_tracerFlags.IsTracingInstructions;
@@ -1639,14 +1679,30 @@ public partial class VirtualMachine<TGasPolicy>(
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     protected void LogMissingDependency(IPrecompile precompile, DllNotFoundException exception)
-        => _logger.Error($"Failed to load one of the dependencies of {precompile.GetType()} precompile", exception);
+        => LogMissingDependency(precompile, (Exception)exception);
 
-    private static DllNotFoundException GetMissingDependencyException(Exception exception) => exception switch
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LogMissingDependency(IPrecompile precompile, Exception loadFailure)
+        => _logger.Error($"Failed to load one of the dependencies of {precompile.GetType()} precompile", loadFailure);
+
+    /// <summary>Finds the native load failure, if any, that must end the process instead of failing the call.</summary>
+    /// <remarks>A node fault keeps the narrower rule it had before: a missing library, directly or one level down.
+    /// Anything else uses <see cref="VirtualMachineStatics.FindNativeLoadFailure"/>.</remarks>
+    protected static Exception? GetFatalLoadFailure(Exception exception) =>
+        IsNodeFault(exception)
+            ? exception as DllNotFoundException ?? exception.InnerException as DllNotFoundException
+            : FindNativeLoadFailure(exception);
+
+    /// <summary>Logs <paramref name="loadFailure"/> and ends the process with <see cref="ExitCodes.MissingPrecompile"/>.</summary>
+    /// <remarks>The process ends whether or not errors are logged: a node that cannot run the precompile cannot know the
+    /// result of the call.</remarks>
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    protected void ExitOnMissingDependency(IPrecompile precompile, Exception loadFailure)
     {
-        DllNotFoundException missingDependency => missingDependency,
-        { InnerException: DllNotFoundException missingDependency } => missingDependency,
-        _ => throw new ArgumentOutOfRangeException(nameof(exception)),
-    };
+        if (_logger.IsError) LogMissingDependency(precompile, loadFailure);
+        Environment.Exit(ExitCodes.MissingPrecompile);
+    }
 
     private static bool IsNodeFault(Exception exception) =>
         exception is KzgSetupUnavailableException or OutOfMemoryException or { InnerException: OutOfMemoryException };

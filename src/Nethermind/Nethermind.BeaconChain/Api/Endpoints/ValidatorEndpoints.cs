@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
@@ -20,36 +19,36 @@ namespace Nethermind.BeaconChain.Api.Endpoints;
 /// and encodes the result. <see cref="BeaconApiEndpoints"/> turns a <see cref="BeaconNodeApiException"/> into its status, and every
 /// other <c>/eth/v1/validator/*</c> route answers through it as not supported.
 /// </summary>
-internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
+internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi, BeaconChainSpec spec)
 {
     [HttpPost("/eth/v1/validator/duties/attester/{epoch}"), Negotiated]
-    public async Task<IResult> AttesterDuties(string epoch, [FromBody] string[] ids, CancellationToken cancellationToken)
+    public async Task<IResult> AttesterDuties(string epoch, [FromBody] ulong[] indices, CancellationToken cancellationToken)
     {
         if (!TryParseUInt(epoch, out ulong parsedEpoch)) return Invalid($"Invalid epoch '{epoch}'.");
-        if (!TryParseValidatorIndices(ids, out ulong[]? indices, out string? invalidId)) return Invalid($"Invalid validator index '{invalidId}'.");
-        DutiesResult<AttesterDuty> duties = await ctx.ValidatorApi.GetAttesterDuties(parsedEpoch, indices, cancellationToken);
-        return Duties(duties, static duty => new AttesterDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), duty.CommitteeIndex.ToString(),
-            duty.CommitteeLength.ToString(), duty.CommitteesAtSlot.ToString(), duty.ValidatorCommitteeIndex.ToString(), duty.Slot.ToString()));
+        if (indices.Length == 0) return Invalid("At least one validator index is required.");
+        DutiesResult<AttesterDuty> duties = await validatorApi.GetAttesterDuties(parsedEpoch, indices, cancellationToken);
+        return ApiResults.Json(ToDto(duties, static duty => new AttesterDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), duty.CommitteeIndex.ToString(),
+            duty.CommitteeLength.ToString(), duty.CommitteesAtSlot.ToString(), duty.ValidatorCommitteeIndex.ToString(), duty.Slot.ToString())));
     }
 
     [HttpGet("/eth/v2/validator/duties/proposer/{epoch}"), Negotiated]
     public async Task<IResult> ProposerDuties(string epoch, CancellationToken cancellationToken)
     {
         if (!TryParseUInt(epoch, out ulong parsedEpoch)) return Invalid($"Invalid epoch '{epoch}'.");
-        DutiesResult<ProposerDuty> duties = await ctx.ValidatorApi.GetProposerDuties(parsedEpoch, cancellationToken);
-        return Duties(duties, static duty => new ProposerDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), duty.Slot.ToString()));
+        DutiesResult<ProposerDuty> duties = await validatorApi.GetProposerDuties(parsedEpoch, cancellationToken);
+        return ApiResults.Json(ToDto(duties, static duty => new ProposerDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), duty.Slot.ToString())));
     }
 
     [HttpPost("/eth/v1/validator/duties/sync/{epoch}"), Negotiated]
-    public async Task<IResult> SyncDuties(string epoch, [FromBody] string[] ids, CancellationToken cancellationToken)
+    public async Task<IResult> SyncDuties(string epoch, [FromBody] ulong[] indices, CancellationToken cancellationToken)
     {
         if (!TryParseUInt(epoch, out ulong parsedEpoch)) return Invalid($"Invalid epoch '{epoch}'.");
-        if (!TryParseValidatorIndices(ids, out ulong[]? indices, out string? invalidId)) return Invalid($"Invalid validator index '{invalidId}'.");
-        DutiesResult<SyncDuty> duties = await ctx.ValidatorApi.GetSyncDuties(parsedEpoch, indices, cancellationToken);
-        return Duties(duties, static duty => new SyncDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), ToStrings(duty.ValidatorSyncCommitteeIndices)));
+        if (indices.Length == 0) return Invalid("At least one validator index is required.");
+        DutiesResult<SyncDuty> duties = await validatorApi.GetSyncDuties(parsedEpoch, indices, cancellationToken);
+        return ApiResults.Json(ToDto(duties, static duty => new SyncDutyDto(duty.PublicKey.ToString(), duty.ValidatorIndex.ToString(), ToStrings(duty.ValidatorSyncCommitteeIndices))));
     }
 
-    [HttpGet("/eth/v1/validator/attestation_data"), Negotiated]
+    [HttpGet("/eth/v1/validator/attestation_data"), Negotiated(Ssz = true)]
     public async Task<IResult> AttestationData([FromQuery(Name = "slot")] string? slot, [FromQuery(Name = "committee_index")] string? committeeIndex, CancellationToken cancellationToken)
     {
         ulong parsedCommitteeIndex = 0;
@@ -58,8 +57,10 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
             return Invalid($"Invalid slot '{slot}' or committee index '{committeeIndex}'.");
         }
 
-        AttestationData data = await ctx.ValidatorApi.ProduceAttestationData(parsedSlot, parsedCommitteeIndex, cancellationToken);
-        return ApiResults.Data(ToDto(data));
+        AttestationData data = await validatorApi.ProduceAttestationData(parsedSlot, parsedCommitteeIndex, cancellationToken);
+        return ApiResults.SszOrJson(
+            ssz: () => ApiResults.Ssz(Types.AttestationData.Encode(data)),
+            json: () => ApiResults.Data(ToDto(data)));
     }
 
     /// <summary>beacon-APIs <c>submitPoolAttestationsV2</c>: from Electra the body is a list of <c>SingleAttestation</c>.</summary>
@@ -68,15 +69,16 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
         [FromBody] SingleAttestationDto[] items, CancellationToken cancellationToken)
     {
         if (RequireElectraBody(consensusVersion) is { } wrongFork) return wrongFork;
-        if (ConvertItems<SingleAttestationDto, SingleAttestation>(items, "Attestation", FromDto, out SingleAttestation[] attestations) is { } malformed) return malformed;
-        return Failures(await ctx.ValidatorApi.SubmitAttestations(attestations, cancellationToken), "Some attestations were not published.");
+        if (items.Length > BeaconNodeValidatorApi.MaxAttestationsPerRequest)
+            return Invalid($"At most {BeaconNodeValidatorApi.MaxAttestationsPerRequest} attestations may be submitted per request.");
+        return await SubmitWellFormed(items, "Attestation", FromDto, validatorApi.SubmitAttestations, "Some attestations were not published.", cancellationToken);
     }
 
     [HttpPost("/eth/v1/validator/beacon_committee_subscriptions"), Negotiated]
     public async Task<IResult> SubscribeToBeaconCommittees([FromBody] BeaconCommitteeSubscriptionDto[] items, CancellationToken cancellationToken)
     {
         if (ConvertItems<BeaconCommitteeSubscriptionDto, BeaconCommitteeSubscription>(items, "Subscription", FromDto, out BeaconCommitteeSubscription[] subscriptions) is { } malformed) return malformed;
-        await ctx.ValidatorApi.SubscribeToBeaconCommittees(subscriptions, cancellationToken);
+        await validatorApi.SubscribeToBeaconCommittees(subscriptions, cancellationToken);
         return Results.Ok();
     }
 
@@ -90,8 +92,8 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
             return Invalid($"Invalid attestation data root '{root}', slot '{slot}' or committee index '{committeeIndex}'.");
         }
 
-        Attestation aggregate = await ctx.ValidatorApi.GetAggregateAttestation(parsedSlot, parsedRoot!, parsedCommitteeIndex, cancellationToken);
-        BeaconFork fork = ctx.Spec.ForkAtEpoch(ctx.Spec.GetEpoch(parsedSlot));
+        Attestation aggregate = await validatorApi.GetAggregateAttestation(parsedSlot, parsedRoot!, parsedCommitteeIndex, cancellationToken);
+        BeaconFork fork = spec.ForkAtEpoch(spec.GetEpoch(parsedSlot));
         return ApiResults.Json(new VersionedDto<AttestationDto>(ResponseEnvelope.ForkName(fork), ToDto(aggregate))).WithConsensusVersion(fork);
     }
 
@@ -101,24 +103,20 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
         [FromBody] SignedAggregateAndProofDto[] items, CancellationToken cancellationToken)
     {
         if (RequireElectraBody(consensusVersion) is { } wrongFork) return wrongFork;
-        if (ConvertItems<SignedAggregateAndProofDto, SignedAggregateAndProof>(items, "Aggregate", FromDto, out SignedAggregateAndProof[] aggregates) is { } malformed) return malformed;
-        return Failures(await ctx.ValidatorApi.SubmitAggregateAndProofs(aggregates, cancellationToken), "Some aggregates were not published.");
+        return await SubmitWellFormed(items, "Aggregate", FromDto, validatorApi.SubmitAggregateAndProofs, "Some aggregates were not published.", cancellationToken);
     }
 
     [HttpPost("/eth/v1/validator/sync_committee_subscriptions"), Negotiated]
     public async Task<IResult> SubscribeToSyncCommittees([FromBody] SyncCommitteeSubscriptionDto[] items, CancellationToken cancellationToken)
     {
         if (ConvertItems<SyncCommitteeSubscriptionDto, SyncCommitteeSubscription>(items, "Subscription", FromDto, out SyncCommitteeSubscription[] subscriptions) is { } malformed) return malformed;
-        await ctx.ValidatorApi.SubscribeToSyncCommittees(subscriptions, cancellationToken);
+        await validatorApi.SubscribeToSyncCommittees(subscriptions, cancellationToken);
         return Results.Ok();
     }
 
     [HttpPost("/eth/v1/beacon/pool/sync_committees"), Negotiated]
-    public async Task<IResult> SubmitSyncCommitteeMessages([FromBody] SyncCommitteeMessageDto[] items, CancellationToken cancellationToken)
-    {
-        if (ConvertItems<SyncCommitteeMessageDto, SyncCommitteeMessage>(items, "Sync committee message", FromDto, out SyncCommitteeMessage[] messages) is { } malformed) return malformed;
-        return Failures(await ctx.ValidatorApi.SubmitSyncCommitteeMessages(messages, cancellationToken), "Some sync committee messages were not published.");
-    }
+    public Task<IResult> SubmitSyncCommitteeMessages([FromBody] SyncCommitteeMessageDto[] items, CancellationToken cancellationToken) =>
+        SubmitWellFormed(items, "Sync committee message", FromDto, validatorApi.SubmitSyncCommitteeMessages, "Some sync committee messages were not published.", cancellationToken);
 
     [HttpGet("/eth/v1/validator/sync_committee_contribution"), Negotiated]
     public async Task<IResult> ProduceContribution([FromQuery(Name = "slot")] string? slot, [FromQuery(Name = "subcommittee_index")] string? subcommitteeIndex,
@@ -129,16 +127,13 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
             return Invalid($"Invalid slot '{slot}', subcommittee index '{subcommitteeIndex}' or beacon block root '{root}'.");
         }
 
-        SyncCommitteeContribution contribution = await ctx.ValidatorApi.ProduceSyncCommitteeContribution(parsedSlot, parsedSubcommitteeIndex, parsedRoot!, cancellationToken);
+        SyncCommitteeContribution contribution = await validatorApi.ProduceSyncCommitteeContribution(parsedSlot, parsedSubcommitteeIndex, parsedRoot!, cancellationToken);
         return ApiResults.Data(ToDto(contribution));
     }
 
     [HttpPost("/eth/v1/validator/contribution_and_proofs"), Negotiated]
-    public async Task<IResult> SubmitContributionAndProofs([FromBody] SignedContributionAndProofDto[] items, CancellationToken cancellationToken)
-    {
-        if (ConvertItems<SignedContributionAndProofDto, SignedContributionAndProof>(items, "Contribution", FromDto, out SignedContributionAndProof[] contributions) is { } malformed) return malformed;
-        return Failures(await ctx.ValidatorApi.SubmitContributionAndProofs(contributions, cancellationToken), "Some contributions were not published.");
-    }
+    public Task<IResult> SubmitContributionAndProofs([FromBody] SignedContributionAndProofDto[] items, CancellationToken cancellationToken) =>
+        SubmitWellFormed(items, "Contribution", FromDto, validatorApi.SubmitContributionAndProofs, "Some contributions were not published.", cancellationToken);
 
     [HttpGet("/eth/v1/validator/{**path}")]
     [HttpPost("/eth/v1/validator/{**path}")]
@@ -165,13 +160,36 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
         return null;
     }
 
-    /// <summary>An empty 200 when nothing was refused, or a 400 naming each refused item.</summary>
-    private static IResult Failures(IReadOnlyList<SubmissionFailure> failures, string message)
+    /// <summary>Submits the items of a JSON array that convert, so one malformed item does not hold back the others.</summary>
+    /// <returns>An empty 200 when nothing was malformed or refused, or a 400 naming each such item by its index in <paramref name="dtos"/>.</returns>
+    private static async Task<IResult> SubmitWellFormed<TDto, TItem>(TDto[] dtos, string itemName, Func<TDto?, TItem?> fromDto,
+        Func<IReadOnlyList<TItem>, CancellationToken, ValueTask<IReadOnlyList<SubmissionFailure>>> submit, string message, CancellationToken cancellationToken) where TItem : class
     {
+        List<TItem> items = [with(dtos.Length)];
+        List<int> originalIndices = [with(dtos.Length)];
+        List<FailureDto> failures = [];
+        for (int i = 0; i < dtos.Length; i++)
+        {
+            if (fromDto(dtos[i]) is { } item)
+            {
+                items.Add(item);
+                originalIndices.Add(i);
+            }
+            else
+            {
+                failures.Add(new FailureDto(i, $"{itemName} {i} is malformed."));
+            }
+        }
+
+        if (items.Count > 0)
+        {
+            foreach (SubmissionFailure failure in await submit(items, cancellationToken))
+                failures.Add(new FailureDto(originalIndices[failure.Index], failure.Message));
+        }
+
         if (failures.Count == 0) return Results.Ok();
-        FailureDto[] refused = new FailureDto[failures.Count];
-        for (int i = 0; i < refused.Length; i++) refused[i] = new FailureDto(failures[i].Index, failures[i].Message);
-        IResult body = ApiResults.Json(new IndexedErrorDto(StatusCodes.Status400BadRequest, message, refused));
+        failures.Sort(static (left, right) => left.Index.CompareTo(right.Index));
+        IResult body = ApiResults.Json(new IndexedErrorDto(StatusCodes.Status400BadRequest, message, [.. failures]));
         return ApiResults.Write(c =>
         {
             c.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -179,28 +197,11 @@ internal sealed class ValidatorEndpoints(BeaconApiContext ctx)
         });
     }
 
-    private static bool TryParseValidatorIndices(string[] ids, [NotNullWhen(true)] out ulong[]? indices, out string? invalidId)
-    {
-        indices = new ulong[ids.Length];
-        for (int i = 0; i < indices.Length; i++)
-        {
-            if (!TryParseUInt(ids[i], out indices[i]))
-            {
-                invalidId = ids[i];
-                indices = null;
-                return false;
-            }
-        }
-
-        invalidId = null;
-        return true;
-    }
-
-    private static IResult Duties<TDuty, TDto>(DutiesResult<TDuty> duties, Func<TDuty, TDto> toDto)
+    private static DutiesDto<TDto> ToDto<TDuty, TDto>(DutiesResult<TDuty> duties, Func<TDuty, TDto> toDto)
     {
         TDto[] data = new TDto[duties.Duties.Count];
         for (int i = 0; i < data.Length; i++) data[i] = toDto(duties.Duties[i]);
-        return ApiResults.Json(new DutiesDto<TDto>(duties.DependentRoot?.ToString(), duties.ExecutionOptimistic, data));
+        return new DutiesDto<TDto>(duties.DependentRoot?.ToString(), duties.ExecutionOptimistic, data);
     }
 
     private static string[] ToStrings(IReadOnlyList<ulong> values)
