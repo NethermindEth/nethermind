@@ -20,5 +20,7 @@ public sealed class NullSnapshotCatalog : ISnapshotCatalog
 
     public bool Remove(in StateId to, SnapshotTier tier) => false;
 
+    public int Clear() => 0;
+
     public IEnumerable<CatalogEntry> Load() => [];
 }
