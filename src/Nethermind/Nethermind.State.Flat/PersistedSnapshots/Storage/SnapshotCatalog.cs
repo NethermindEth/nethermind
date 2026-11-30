@@ -63,6 +63,18 @@ public sealed class SnapshotCatalog([KeyFilter(DbNames.PersistedSnapshotCatalog)
         return true;
     }
 
+    public int Clear()
+    {
+        int removed = 0;
+        using IWriteBatch batch = _db.StartWriteBatch();
+        foreach (byte[] key in _db.GetAllKeys())
+        {
+            batch.Remove(key);
+            removed++;
+        }
+        return removed;
+    }
+
     /// <summary>
     /// Streams catalog entries lazily (unordered). The catalog carries no version of its own; the on-disk
     /// format is identified by each snapshot's last byte and validated by the loader.

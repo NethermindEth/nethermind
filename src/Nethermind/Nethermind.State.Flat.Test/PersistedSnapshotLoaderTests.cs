@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Core.Test.IO;
@@ -88,15 +89,23 @@ public class PersistedSnapshotLoaderTests
         arena.DidNotReceive().Open(Arg.Any<SnapshotLocation>());
     }
 
+    // The stale row's tier byte does not decode, so reading the catalog throws; a wiped flat DB must drop it undecoded.
     [Test]
     public void Load_DiscardsTheTierOfAFlatDbWipedForASync([Values] bool wiped)
     {
-        CatalogEntry entry = new(default, default, new SnapshotLocation(0, 0, 4096), SnapshotTier.PersistedBase);
+        MemDb catalogDb = new();
+        SnapshotCatalog catalog = new(catalogDb);
+        catalog.Add(new CatalogEntry(default, default, new SnapshotLocation(0, 0, 4096), SnapshotTier.PersistedBase));
+        byte[] key = catalogDb.GetAllKeys().Single();
+        byte[] staleKey = [.. key];
+        staleKey[0] ^= 0xFF;
+        byte[] staleRow = [.. catalogDb.Get(key)!];
+        staleRow[^1] = (byte)SnapshotTier.InMemoryBase;
+        catalogDb.Set(staleKey, staleRow);
+
         int initializedWith = -1;
         IArenaManager arena = Substitute.For<IArenaManager>();
-        arena.Initialize(Arg.Do<IReadOnlyList<CatalogEntry>>(e => initializedWith = e.Count)).Returns(new HashSet<int> { 0 });
-        ISnapshotCatalog catalog = Substitute.For<ISnapshotCatalog>();
-        catalog.Load().Returns(new[] { entry });
+        arena.Initialize(Arg.Do<IReadOnlyList<CatalogEntry>>(e => initializedWith = e.Count)).Returns(new HashSet<int>());
         MemColumnsDb<FlatDbColumns> flatDb = new();
         if (wiped) BasePersistence.MarkWipeStarted(flatDb);
 
@@ -104,13 +113,18 @@ public class PersistedSnapshotLoaderTests
         using PersistedSnapshotLoader loader = new(Substitute.For<ISnapshotRepository>(), arena, blobs, catalog, flatDb,
             new FlatDbConfig { PersistedSnapshotBloomBitsPerKey = 0 }, LimboLogs.Instance);
 
+        if (!wiped)
+        {
+            Assert.That(() => loader.Load(), Throws.InvalidOperationException.With.Message.Contains("non-persisted tier byte"));
+            return;
+        }
+
         loader.Load();
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(initializedWith, Is.EqualTo(wiped ? 0 : 1));
-            if (wiped) catalog.Received(1).Remove(entry.To, entry.Tier);
-            else catalog.DidNotReceiveWithAnyArgs().Remove(default, default);
+            Assert.That(initializedWith, Is.Zero);
+            Assert.That(catalogDb.GetAllKeys(), Is.Empty);
         }
     }
 

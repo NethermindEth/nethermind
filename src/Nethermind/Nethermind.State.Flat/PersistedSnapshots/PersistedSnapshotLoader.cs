@@ -61,10 +61,10 @@ public sealed class PersistedSnapshotLoader(
         blobs.Initialize();
 
         // Can be millions of entries on a long-running node — materialised once and shared by the
-        // arena init and the parallel load below.
-        List<CatalogEntry> entries = [.. _catalog.Load()];
-        if (entries.Count != 0 && BasePersistence.ReadWipedForSync(flatDb.GetColumnDb(FlatDbColumns.Metadata)))
-            DiscardWipedTier(entries);
+        // arena init and the parallel load below. A wiped flat DB's rows are dropped undecoded, as a stale row may not decode.
+        List<CatalogEntry> entries = BasePersistence.ReadWipedForSync(flatDb.GetColumnDb(FlatDbColumns.Metadata))
+            ? DiscardWipedTier()
+            : [.. _catalog.Load()];
 
         IReadOnlySet<int> missingArenas = arena.Initialize(entries);
         if (missingArenas.Count != 0)
@@ -87,11 +87,11 @@ public sealed class PersistedSnapshotLoader(
     /// The rows go before the files, which the blob sweep in <see cref="Load"/> deletes and the arena reuses once no row
     /// references them. The wipe marker stays until the sync persists a state, so a start interrupted here finishes the job.
     /// </remarks>
-    private void DiscardWipedTier(List<CatalogEntry> entries)
+    private List<CatalogEntry> DiscardWipedTier()
     {
-        if (_logger.IsWarn) _logger.Warn($"Discarding the {entries.Count} persisted snapshots kept from before the flat DB was wiped for a state sync.");
-        foreach (CatalogEntry entry in entries) _catalog.Remove(entry.To, entry.Tier);
-        entries.Clear();
+        int removed = _catalog.Clear();
+        if (removed != 0 && _logger.IsWarn) _logger.Warn($"Discarding the {removed} persisted snapshots kept from before the flat DB was wiped for a state sync.");
+        return [];
     }
 
     private void LoadSnapshotsParallel(List<CatalogEntry> entries)
