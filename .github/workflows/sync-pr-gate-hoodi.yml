@@ -11,6 +11,11 @@ on:
       consensus:
         type: string
         required: true
+    secrets:
+      ADMIN_APP_PRIVATE_KEY:
+        required: true
+      APP_PRIVATE_KEY:
+        required: true
 
 env:
   DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION: "1"
@@ -22,6 +27,8 @@ permissions:
 jobs:
   create-runner:
     name: Create runner
+    # Checkout runs the caller's revision with the admin token and cloud credentials, so only master's gate may call this.
+    if: github.event_name == 'pull_request_target' && github.workflow_ref == format('{0}/.github/workflows/sync-pr-gate.yml@refs/heads/master', github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -221,7 +228,7 @@ jobs:
   destroy-runner:
     name: Destroy runner
     needs: [create-runner, sync-hoodi]
-    if: always()
+    if: always() && github.event_name == 'pull_request_target' && github.workflow_ref == format('{0}/.github/workflows/sync-pr-gate.yml@refs/heads/master', github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read

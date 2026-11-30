@@ -69,4 +69,6 @@ jobs:
     with:
       mode: ${{ matrix.mode }}
       consensus: ${{ matrix.consensus }}
-    secrets: inherit
+    secrets:
+      ADMIN_APP_PRIVATE_KEY: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
