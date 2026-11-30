@@ -27,20 +27,29 @@ public class FlatTreeSyncStore(
     private bool _wasFinalized = false;
 
     private const int DefaultMaxReplacedNodes = 16_384;
+    private const int DefaultMaxRemovedLeaves = 131_072;
 
     private readonly Lock _replacedNodesLock = new();
     private readonly Dictionary<(ValueHash256 Address, TreePath Path), ReplacedNode> _replacedNodes = [];
 
     // The state leaves that InvalidateNode took out, by path, which SaveNode compares a new node at the path with.
     // Without one, SaveNode deletes the whole range of the new node, which for a leaf reads all storage of its account.
-    // Unlike the replaced nodes, a leaf stays here over rounds and past the bound of the replaced nodes.
+    // Unlike the replaced nodes, a leaf stays here over rounds, up to its own bound.
     private readonly ConcurrentDictionary<TreePath, TrieNode> _removedLeaves = new();
+    private readonly Lock _removedLeavesLock = new();
+    private readonly Queue<KeyValuePair<TreePath, TrieNode>> _removedLeafOrder = new();
 
     /// <summary>
     /// The most replaced nodes kept. A node invalidated past this bound is not kept, and saving its path then deletes
     /// everything outside the children of the saved node, as when the node before it is not known.
     /// </summary>
     internal int MaxReplacedNodes { get; init; } = DefaultMaxReplacedNodes;
+
+    /// <summary>
+    /// The most removed state leaves kept, the oldest dropped first. Saving the path of a dropped leaf deletes the whole
+    /// range of the saved node, as when no leaf was removed there.
+    /// </summary>
+    internal int MaxRemovedLeaves { get; init; } = DefaultMaxRemovedLeaves;
 
     internal int ReplacedNodeCount
     {
@@ -151,9 +160,9 @@ public class FlatTreeSyncStore(
 
         if (storedRlp is not null && ValueKeccak.Compute(storedRlp) == hash) return;
 
-        // The stored node is deleted below whenever there is one.
-        TrieNode? storedNode = storedRlp is null ? null : ResolveNode(storedRlp, path);
-        if (address is null && storedNode is { IsLeaf: true }) _removedLeaves[path] = storedNode;
+        // Only a state leaf is kept, and only a leaf is compared with the stored node below.
+        TrieNode? storedNode = storedRlp is not null && (address is null || node.IsLeaf) ? ResolveNode(storedRlp, path) : null;
+        if (address is null && storedNode is { IsLeaf: true }) KeepRemovedLeaf(path, storedNode);
 
         lock (_replacedNodesLock)
         {
@@ -182,6 +191,17 @@ public class FlatTreeSyncStore(
             DeleteTrieNode(writeBatch, address, path);
         }
         if (node.IsExtension) DeleteNodesInsideKey(writeBatch, address, path, node);
+    }
+
+    private void KeepRemovedLeaf(in TreePath path, TrieNode leaf)
+    {
+        lock (_removedLeavesLock)
+        {
+            _removedLeaves[path] = leaf;
+            _removedLeafOrder.Enqueue(new(path, leaf));
+            // Drops the entry only when it is still this leaf, not one removed at the path later.
+            while (_removedLeafOrder.Count > MaxRemovedLeaves) _removedLeaves.TryRemove(_removedLeafOrder.Dequeue());
+        }
     }
 
     private static ValueHash256 AddressKey(Hash256? address) => address?.ValueHash256 ?? default;
@@ -400,7 +420,11 @@ public class FlatTreeSyncStore(
         {
             _replacedNodes.Clear();
         }
-        _removedLeaves.Clear();
+        lock (_removedLeavesLock)
+        {
+            _removedLeaves.Clear();
+            _removedLeafOrder.Clear();
+        }
 
         using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
         StateId from = reader.CurrentState;
