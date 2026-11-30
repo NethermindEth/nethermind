@@ -459,7 +459,8 @@ namespace Nethermind.Core.Test
             for (int i = 0; i < length; i++) input[i] = (byte)(i * 37 + (i >> 4) + length);
             if (skipLeadingZeros && length > 0) input[0] = (byte)(length % 3 == 0 ? 0x00 : 0x0a);
 
-            string lower = Convert.ToHexStringLower(input);
+            string lower = string.Concat(input.Select(static b => b.ToString("x2")));
+            string upper = lower.ToUpperInvariant();
             string expected = lower;
             if (skipLeadingZeros)
             {
@@ -480,9 +481,9 @@ namespace Nethermind.Core.Test
                 Assert.That(input.ToHexString(withZeroX, skipLeadingZeros), Is.EqualTo(expectedArray));
                 Assert.That(input.AsSpan().ToHexString(withZeroX, skipLeadingZeros, withEip55Checksum: false), Is.EqualTo(expectedSpan));
                 Assert.That(new string(encodedLower), Is.EqualTo(lower));
-                Assert.That(new string(encodedUpper), Is.EqualTo(Convert.ToHexString(input)));
+                Assert.That(new string(encodedUpper), Is.EqualTo(upper));
                 Assert.That(HexConverter.ToString(input, HexConverter.Casing.Lower), Is.EqualTo(lower));
-                Assert.That(HexConverter.ToString(input, HexConverter.Casing.Upper), Is.EqualTo(Convert.ToHexString(input)));
+                Assert.That(HexConverter.ToString(input, HexConverter.Casing.Upper), Is.EqualTo(upper));
             }
         }
 
