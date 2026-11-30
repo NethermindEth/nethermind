@@ -450,6 +450,44 @@ namespace Nethermind.Core.Test
         }
 
         [Test]
+        public void ToHexString_and_HexConverter_match_reference(
+            [ValueSource(nameof(HexLengths))] int length,
+            [Values] bool withZeroX,
+            [Values] bool skipLeadingZeros)
+        {
+            byte[] input = new byte[length];
+            for (int i = 0; i < length; i++) input[i] = (byte)(i * 37 + (i >> 4) + length);
+            if (skipLeadingZeros && length > 0) input[0] = (byte)(length % 3 == 0 ? 0x00 : 0x0a);
+
+            string lower = string.Concat(input.Select(static b => b.ToString("x2")));
+            string upper = lower.ToUpperInvariant();
+            string expected = lower;
+            if (skipLeadingZeros)
+            {
+                expected = expected.TrimStart('0');
+                if (expected.Length == 0) expected = "0";
+            }
+
+            string expectedArray = withZeroX ? $"0x{expected}" : expected;
+            string expectedSpan = length == 0 ? string.Empty : expectedArray;
+
+            char[] encodedLower = new char[length * 2];
+            char[] encodedUpper = new char[length * 2];
+            HexConverter.EncodeToUtf16(input, encodedLower, HexConverter.Casing.Lower);
+            HexConverter.EncodeToUtf16(input, encodedUpper, HexConverter.Casing.Upper);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(input.ToHexString(withZeroX, skipLeadingZeros), Is.EqualTo(expectedArray));
+                Assert.That(input.AsSpan().ToHexString(withZeroX, skipLeadingZeros, withEip55Checksum: false), Is.EqualTo(expectedSpan));
+                Assert.That(new string(encodedLower), Is.EqualTo(lower));
+                Assert.That(new string(encodedUpper), Is.EqualTo(upper));
+                Assert.That(HexConverter.ToString(input, HexConverter.Casing.Lower), Is.EqualTo(lower));
+                Assert.That(HexConverter.ToString(input, HexConverter.Casing.Upper), Is.EqualTo(upper));
+            }
+        }
+
+        [Test]
         public void FromUtf8HexString_matches_reference([ValueSource(nameof(HexLengths))] int hexLength)
         {
             const string digits = "0123456789abcdefABCDEF";
