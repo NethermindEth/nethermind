@@ -205,7 +205,12 @@ jobs:
         env:
           ALLOWED_IPS: ${{ inputs.allowed_ips }}
           RUNNER_IP: ${{ steps.create.outputs.instance_ip }}
-        run: echo "value=${ALLOWED_IPS:+${ALLOWED_IPS},}${RUNNER_IP}" >> "$GITHUB_OUTPUT"
+        run: |
+          if [ -z "${RUNNER_IP}" ]; then
+            echo "::error::gcp-runner returned no external IP for the rpc_int runner"
+            exit 1
+          fi
+          echo "value=${ALLOWED_IPS:+${ALLOWED_IPS},}${RUNNER_IP}" >> "$GITHUB_OUTPUT"
 
   create_main_node:
     name: Spawn Nethermind from current branch (snap sync)
