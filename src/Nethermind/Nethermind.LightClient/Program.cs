@@ -152,6 +152,10 @@ async Task RunClientAsync(CancellationToken stoppingToken)
     (int beaconPort, int quicPort, int executionPort) = LightClientHost.ReadPorts(builder.Configuration);
     string? checkpointValue = builder.Configuration["checkpoint"];
     string? checkpointCheckUrl = builder.Configuration["checkpoint-check-url"];
+    int checkpointTimeoutSeconds = builder.Configuration.GetValue("checkpoint-timeout", 10);
+    if (checkpointTimeoutSeconds < 1)
+        throw new ArgumentOutOfRangeException("checkpoint-timeout", checkpointTimeoutSeconds, "Checkpoint timeout must be at least 1 second.");
+    TimeSpan checkpointTimeout = TimeSpan.FromSeconds(checkpointTimeoutSeconds);
     string dataDirectory = builder.Configuration["data-dir"] ?? Path.Combine("src", "Nethermind", "artifacts", "lightclient");
     if (!LightClientHost.TryPrepareDataDirectory(dataDirectory, out string? dataDirectoryError))
     {
@@ -220,7 +224,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
             if (checkpointCheckUrl is not null)
             {
                 using HttpClientHandler handler = new() { AllowAutoRedirect = false };
-                using HttpClient client = new(handler) { Timeout = TimeSpan.FromSeconds(10) };
+                using HttpClient client = new(handler) { Timeout = checkpointTimeout };
                 await CheckpointSource.CrossCheckAsync(client, checkpointCheckUrl, checkpoint, spec, startupToken);
             }
         }
@@ -229,7 +233,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
             string checkpointUrl = builder.Configuration["checkpoint-url"] ?? CheckpointSource.DefaultUrl(network)
                 ?? throw new ArgumentException("Mainnet requires --checkpoint or --checkpoint-url; no public EF mainnet checkpoint endpoint is available.");
             using HttpClientHandler handler = new() { AllowAutoRedirect = false };
-            using HttpClient client = new(handler) { Timeout = TimeSpan.FromSeconds(10) };
+            using HttpClient client = new(handler) { Timeout = checkpointTimeout };
             CheckpointSelection selection = await CheckpointSource.ResolveAsync(client, checkpointUrl, network, dataDirectory,
                 spec, CurrentSlot(), checkpointCheckUrl, startupToken);
             checkpoint = selection.Root;

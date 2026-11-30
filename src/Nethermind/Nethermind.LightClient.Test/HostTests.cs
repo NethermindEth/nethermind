@@ -333,7 +333,8 @@ public class HostTests
         {
             "exec", "--runtimeconfig", Path.Combine(application, "Nethermind.LightClient.runtimeconfig.json"),
             "--depsfile", Path.Combine(application, "Nethermind.LightClient.deps.json"), assembly,
-            "--checkpoint-url", $"https://127.0.0.1:{port}", "--urls", "http://0.0.0.0:0", "--data-dir", directory,
+            "--checkpoint-url", $"https://127.0.0.1:{port}", "--checkpoint-timeout", "60",
+            "--urls", "http://0.0.0.0:0", "--data-dir", directory,
         }) start.ArgumentList.Add(argument);
         using Process interrupter = await StartInterruptSenderAsync(token);
         using Process client = Process.Start(start)!;
