@@ -71,10 +71,10 @@ public class StreamingParityLikeBlockTracerRewardTests
         // Nested call so ReportReward must return the prior action tree before attaching the reward.
         using (ITxTracer txTracer = blockTracer.StartNewTxTrace(tx))
         {
-            txTracer.ReportAction(21000, 0, TestItem.AddressA, TestItem.AddressC, [], ExecutionType.CALL);
-            txTracer.ReportAction(10000, 0, TestItem.AddressC, TestItem.AddressD, [], ExecutionType.CALL);
-            txTracer.ReportActionEnd(9000, []);
-            txTracer.ReportActionEnd(20000, []);
+            txTracer.ReportAction(21000, 0, TestItem.AddressA, TestItem.AddressC, default, ExecutionType.CALL);
+            txTracer.ReportAction(10000, 0, TestItem.AddressC, TestItem.AddressD, default, ExecutionType.CALL);
+            txTracer.ReportActionEnd(9000, default);
+            txTracer.ReportActionEnd(20000, default);
         }
         blockTracer.EndTxTrace();
 
@@ -104,6 +104,7 @@ public class StreamingParityLikeBlockTracerRewardTests
 
         IBlockTracer blockTracer = tracer;
         Block block = Build.A.Block.WithBeneficiary(TestItem.AddressE).TestObject;
+        writer.WriteStartArray();
         blockTracer.StartNewBlockTrace(block);
 
         using (ITxTracer _ = blockTracer.StartNewTxTrace(null)) { }
@@ -115,11 +116,11 @@ public class StreamingParityLikeBlockTracerRewardTests
         blockTracer.EndTxTrace();
         blockTracer.ReportReward(TestItem.AddressB, "uncle", 1.Ether);
         blockTracer.EndBlockTrace();
+        writer.WriteEndArray();
         writer.Flush();
 
         string json = Encoding.UTF8.GetString(sink.WrittenSpan);
-        // Two consecutive replay objects concatenated; parse by wrapping as a JSON array.
-        using JsonDocument document = JsonDocument.Parse("[" + json.Replace("}{", "},{") + "]");
+        using JsonDocument document = JsonDocument.Parse(json);
         Assert.That(document.RootElement.GetArrayLength(), Is.EqualTo(2), json);
         using (Assert.EnterMultipleScope())
         {
