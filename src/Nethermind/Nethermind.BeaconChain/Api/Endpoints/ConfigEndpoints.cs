@@ -12,7 +12,7 @@ using Nethermind.Core.Extensions;
 namespace Nethermind.BeaconChain.Api.Endpoints;
 
 /// <summary><c>/eth/v1/config/*</c>: spec constants, fork schedule, deposit contract.</summary>
-internal sealed class ConfigEndpoints(BeaconApiContext ctx)
+internal sealed class ConfigEndpoints(BeaconChainSpec spec)
 {
     /// <summary>The network config's <c>DEPOSIT_CONTRACT_ADDRESS</c>, or <c>null</c> for a chain this driver has no network config for.</summary>
     /// <remarks>
@@ -32,13 +32,13 @@ internal sealed class ConfigEndpoints(BeaconApiContext ctx)
     [HttpGet("/eth/v1/config/deposit_contract"), Negotiated]
     public IResult DepositContract()
     {
-        if (DepositContractAddress(ctx.Spec.ChainId) is not { } address)
+        if (DepositContractAddress(spec.ChainId) is not { } address)
         {
             return ApiResults.Error(StatusCodes.Status500InternalServerError,
-                $"No deposit contract is configured for chain {ctx.Spec.ChainId}.");
+                $"No deposit contract is configured for chain {spec.ChainId}.");
         }
 
-        return ApiResults.Data(new DepositContractDto(ctx.Spec.ChainId.ToString(), address));
+        return ApiResults.Data(new DepositContractDto(spec.ChainId.ToString(), address));
     }
 
     /// <remarks>
@@ -51,7 +51,6 @@ internal sealed class ConfigEndpoints(BeaconApiContext ctx)
     [HttpGet("/eth/v1/config/spec"), Negotiated]
     public IResult Spec()
     {
-        BeaconChainSpec spec = ctx.Spec;
         Dictionary<string, object> data = [with(SpecValues.Mainnet.Count + SpecConstants.All.Count + 4)];
         foreach ((string key, string value) in SpecValues.Mainnet)
         {
@@ -79,7 +78,7 @@ internal sealed class ConfigEndpoints(BeaconApiContext ctx)
         data["FULU_FORK_EPOCH"] = spec.FuluForkEpoch.ToString();
         data["GLOAS_FORK_EPOCH"] = spec.GloasForkEpoch.ToString();
         data["GLOAS_FORK_VERSION"] = spec.GloasForkVersion.ToHexString(withZeroX: true);
-        if (spec.GloasForkEpoch == Presets.FarFutureEpoch && spec.ChainId is BlockchainIds.Gnosis or BlockchainIds.Chiado or BlockchainIds.Hoodi)
+        if (spec.GloasForkEpoch == Presets.FarFutureEpoch && spec.ChainId is BlockchainIds.Gnosis or BlockchainIds.Chiado)
         {
             data.Remove("GLOAS_FORK_EPOCH");
             data.Remove("GLOAS_FORK_VERSION");
@@ -88,8 +87,8 @@ internal sealed class ConfigEndpoints(BeaconApiContext ctx)
         data["BLOB_SCHEDULE"] = spec.BlobSchedule
             .Select(entry => new Dictionary<string, string> { ["EPOCH"] = entry.Epoch.ToString(), ["MAX_BLOBS_PER_BLOCK"] = entry.MaxBlobsPerBlock.ToString() })
             .ToArray();
-        data["GAS_LIMIT_SCHEDULE"] = spec.ChainId == BlockchainIds.Sepolia
-            ? new Dictionary<string, string>[] { new() { ["EPOCH"] = "353024", ["GAS_LIMIT"] = "200000000" } }
+        data["GAS_LIMIT_SCHEDULE"] = spec.ChainId is BlockchainIds.Sepolia or BlockchainIds.Hoodi && spec.GloasForkEpoch != Presets.FarFutureEpoch
+            ? new Dictionary<string, string>[] { new() { ["EPOCH"] = spec.GloasForkEpoch.ToString(), ["GAS_LIMIT"] = "200000000" } }
             : Array.Empty<Dictionary<string, string>>();
 
         return ApiResults.Data(data);
@@ -154,7 +153,7 @@ internal sealed class ConfigEndpoints(BeaconApiContext ctx)
     [HttpGet("/eth/v1/config/fork_schedule"), Negotiated]
     public IResult ForkSchedule()
     {
-        ForkScheduleEntry[] forks = ctx.Spec.Forks;
+        ForkScheduleEntry[] forks = spec.Forks;
         ForkDto[] data = new ForkDto[forks.Length];
         for (int i = 0; i < forks.Length; i++)
         {
