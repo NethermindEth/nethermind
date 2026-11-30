@@ -40,7 +40,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
         // Only a block strips proofs: the mempool form carries every one, which keeps a stripped copy from being
         // rejected under the identity of the complete one.
-        if ((rlpBehaviors & RlpBehaviors.InMempoolForm) != 0 && HasStrippedFrame(transaction!)) ThrowStrippedInMempoolForm();
+        if (!ZkEvmFlag.IsActive && (rlpBehaviors & RlpBehaviors.InMempoolForm) != 0 && HasStrippedFrame(transaction!)) ThrowStrippedInMempoolForm();
         if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxId.Assign(transaction!);
     }
 

@@ -48,7 +48,8 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         fields.ExitSequence(in limits, limitsLength);
 
         UInt256 value = fields.DecodeUInt256<TCanonicalChecks>();
-        bool isStripped = fields.IsNextSequence;
+        // The zkEVM guest verifies no dependency proof, so it reads a stripped proof as malformed.
+        bool isStripped = !ZkEvmFlag.IsActive && fields.IsNextSequence;
         ReadOnlyMemory<byte> data = isStripped
             ? DecodeStrippedData<TCanonicalChecks>(ref fields)
             : fields.DecodeByteArrayMemory<TCanonicalChecks>(source, _dataRlpLimit);
