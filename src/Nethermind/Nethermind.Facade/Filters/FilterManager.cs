@@ -83,8 +83,8 @@ namespace Nethermind.Facade.Filters
             {
                 blockTree.BlockAddedToMain += OnBlockAddedToMain;
                 blockTree.BlockRemovedFromMain += OnBlockRemovedFromMain;
+                mainProcessingContext.BranchProcessor.BlockProcessed += OnBlockProcessed;
             }
-            mainProcessingContext.BranchProcessor.BlockProcessed += OnBlockProcessed;
             _filterStore.FilterSaved += OnFilterSaved;
             _filterStore.FilterRemoved += OnFilterRemoved;
             txPool.NewPending += OnNewPendingTransaction;
@@ -129,10 +129,10 @@ namespace Nethermind.Facade.Filters
 
         private void OnBlockProcessed(object sender, BlockProcessedEventArgs e)
         {
-            if (_unstoredReceipts is { } unstoredReceipts && e.TxReceipts.Length != 0)
+            if (e.TxReceipts.Length != 0)
             {
                 Hash256 blockHash = e.Block.Hash ?? throw new InvalidOperationException("Cannot filter on blocks without calculated hashes");
-                unstoredReceipts.AddPending(blockHash.ValueHash256, e.TxReceipts);
+                _unstoredReceipts!.AddPending(blockHash.ValueHash256, e.TxReceipts);
             }
         }
 
