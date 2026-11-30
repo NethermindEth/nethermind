@@ -104,7 +104,7 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
 
         public int Current { get; private set; }
 
-        object IEnumerator.Current => Current;
+        object? IEnumerator.Current => Current;
 
         public void Dispose()
         {
@@ -221,7 +221,7 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
 
         public int Current { get; private set; }
 
-        object IEnumerator.Current => Current;
+        object? IEnumerator.Current => Current;
 
         public void Dispose()
         {
@@ -323,7 +323,7 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
 
         public int Current { get; private set; }
 
-        object IEnumerator.Current => Current;
+        object? IEnumerator.Current => Current;
 
         public void Dispose()
         {

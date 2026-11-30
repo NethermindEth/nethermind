@@ -351,28 +351,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
-    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values] bool legacyHashKeys)
-    {
-        using PrefetchingTestDb receiptsBlocksDb = new();
-        if (legacyHashKeys) receiptsBlocksDb.Set(Keccak.Zero, [1]);
-        TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
-        receiptsDb.SetColumnDb(ReceiptsColumns.Blocks, receiptsBlocksDb);
-        using PrefetchingTestDb blocksDb = new();
-        PersistentReceiptStorage storage = new(receiptsDb, _specProvider, _receiptsRecovery, _blockTree, new BlockStore(blocksDb), _receiptConfig, _decoder, logManager: _logManager);
-        Block block = Build.A.Block.WithNumber(3).TestObject;
-        byte[] key = Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray());
-
-        storage.Prefetch(new[] { (block.Number, block.Hash!.ValueHash256) });
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(receiptsBlocksDb.Prefetches, legacyHashKeys ? Is.Empty : Is.EqualTo(new[] { new[] { key } }));
-            Assert.That(blocksDb.Prefetches, Is.EqualTo(new[] { new[] { key } }));
-        }
-    }
-
-    [Test]
-    public void PrefetchReceipts_reads_bodies_only_when_compact_without_tx_hashes([Values] bool legacyHashKeys, [Values] bool storeTxHashes)
+    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values] bool legacyHashKeys, [Values] bool prefetchBodies, [Values] bool storeTxHashes)
     {
         using PrefetchingTestDb receiptsBlocksDb = new();
         if (legacyHashKeys) receiptsBlocksDb.Set(Keccak.Zero, [1]);
@@ -384,9 +363,9 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         Block block = Build.A.Block.WithNumber(3).TestObject;
         byte[] key = Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray());
 
-        storage.PrefetchReceipts(new[] { (block.Number, block.Hash!.ValueHash256) });
+        storage.Prefetch(new[] { (block.Number, block.Hash!.ValueHash256) }, prefetchBodies);
 
-        bool expectsBodies = config.CompactReceiptStore && !storeTxHashes;
+        bool expectsBodies = prefetchBodies || (config.CompactReceiptStore && !storeTxHashes);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(receiptsBlocksDb.Prefetches, legacyHashKeys ? Is.Empty : Is.EqualTo(new[] { new[] { key } }));

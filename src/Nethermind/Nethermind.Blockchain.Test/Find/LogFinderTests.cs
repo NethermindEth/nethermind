@@ -1029,7 +1029,8 @@ public class LogFinderTests
                 Is.EqualTo(expected.Select(static log => (log.BlockNumber, log.BlockHash, log.TransactionHash, log.LogIndex, log.Address))));
             Assert.That(actual, Is.Not.Empty);
             Assert.That(recordingReceiptFinder.PrefetchedBatches, Is.Not.Empty, "multi-block index batches must prefetch receipts");
-            Assert.That(recordingReceiptFinder.PrefetchedBatches.SelectMany(static b => b).Select(static b => b.Number), Is.EqualTo(new ulong[] { 1, 4 }));
+            Assert.That(recordingReceiptFinder.PrefetchedBatches.SelectMany(static b => b.Blocks).Select(static b => b.Number), Is.EqualTo(new ulong[] { 1, 4 }));
+            Assert.That(recordingReceiptFinder.PrefetchedBatches.All(static b => !b.PrefetchBodies), Is.True, "log scans must not force body prefetching");
         }
 
         AssertSerializedAsFilterLogs(finder.FindLogs(filter));
@@ -1276,7 +1277,7 @@ public class LogFinderTests
     private sealed class RecordingReceiptFinder(IReceiptFinder inner) : IReceiptFinder
     {
         private readonly Lock _lock = new();
-        public List<(ulong Number, ValueHash256 Hash)[]> PrefetchedBatches { get; } = [];
+        public List<((ulong Number, ValueHash256 Hash)[] Blocks, bool PrefetchBodies)> PrefetchedBatches { get; } = [];
 
         public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
         public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => inner.Get(block, recover, recoverSender);
@@ -1285,10 +1286,10 @@ public class LogFinderTests
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator) =>
             inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
 
-        public void PrefetchReceipts(ReadOnlyMemory<(ulong Number, ValueHash256 Hash)> blocks)
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies = true)
         {
-            lock (_lock) PrefetchedBatches.Add(blocks.ToArray());
-            inner.PrefetchReceipts(blocks);
+            lock (_lock) PrefetchedBatches.Add((blocks.ToArray(), prefetchBodies));
+            inner.Prefetch(blocks, prefetchBodies);
         }
     }
 

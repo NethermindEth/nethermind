@@ -431,7 +431,7 @@ namespace Nethermind.Facade.Find
                 }
             }
 
-            if (count > 1) _receiptFinder.PrefetchReceipts(blocks.AsReadOnlyMemory()[..count]);
+            if (count > 1) _receiptFinder.Prefetch(blocks[..count], prefetchBodies: false);
         }
 
         // Separate from the batch read so that a chunk with no match does not allocate the closure.

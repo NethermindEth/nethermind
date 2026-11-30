@@ -4,7 +4,6 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections;
-using System.Collections.Generic;
 using Nethermind.Core;
 
 namespace Nethermind.Db.LogIndex;
