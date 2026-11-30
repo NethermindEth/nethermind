@@ -36,7 +36,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ThrowOperationCanceledException();
 
         // A runner executes bytecode without the dispatch table, which is what enforces the EIP-8141 pure context.
-        if (TTracingInst.IsActive || _frameCodeRunner is null || _txExecutionContext.IsPureVerification)
+        if (TTracingInst.IsActive || _frameCodeRunner is null || _txExecutionContext.IsPureContext)
             return RunDispatchLoop<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter);
 
         // The out-of-line call takes a copy by reference, so the caller's own counter stays in a register on the

@@ -6,7 +6,6 @@ using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
-using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
@@ -29,7 +28,6 @@ public class TransactionProcessingModule(int initialAccountCapacity = WorldState
             .AddScoped<ITransactionProcessor.IBlobBaseFeeCalculator, BlobBaseFeeCalculator>()
             .AddScoped<EthereumTransactionProcessor>()
             .AddSingleton<ITransactionProcessorFactory, TransactionProcessorFactory<EthereumGasPolicy>>()
-            .AddSingleton<ILeanSphincsVerifier>(NativeLeanSphincsVerifier.Instance)
             .AddScoped<ICodeInfoRepository, CacheCodeInfoRepository>()
                 .AddSingleton<IPrecompileProvider, EthereumPrecompileProvider>()
                 .AddSingleton<ICodeCache>(StaticCodeCache.Instance)

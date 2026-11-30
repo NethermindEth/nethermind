@@ -17,7 +17,7 @@ public static class FrameTxValidation
 {
     public const string MissingFrames = "frame transaction must contain between 1 and 64 frames";
     public const string MissingSender = "frame transaction sender must be set";
-    public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, or ASSERT";
+    public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, ASSERT, or PROOF";
     public const string AssertFrameNotTrailing = "ASSERT frames must form a trailing suffix of the frame list";
     public const string AssertFrameNotEnabled = "ASSERT frames are not enabled";
     public const string InvalidFlags = "frame flags must not use reserved bits";
@@ -40,22 +40,22 @@ public static class FrameTxValidation
         $"frame intrinsic and execution gas ({executionReservation}) exceeds the transaction gas cap of {gasLimitCap}";
     public const string InvalidExpiryFrame = "expiry verifier frame must have zero flags, zero value, and 8-byte data";
     public const string MultipleExpiryFrames = "at most one expiry verifier frame is allowed";
-    public const string TooManyClaims = "frame transaction must not carry more than 64 claims";
-    public const string InvalidClaimKey = "claim key must be empty or a non-zero 20-byte or 32-byte value";
-    public const string ClaimKeyNotAnAddress = "SECP256K1 and P256 claim keys must resolve to an address";
-    public const string InvalidMsgLength = "claim msg must be empty or a 32-byte digest";
-    public const string ZeroDigestMsg = "explicit claim msg must not be the zero digest";
-    public const string ProtocolClaimWithGasOrWitnessLength = "protocol verifier claims must have zero gas_limit and witness_len";
-    public const string CustomClaimWithoutGas = "custom verifier claims must have a non-zero gas_limit";
-    public const string ClaimWitnessTooLong = "custom verifier claim witness_len exceeds MAX_CLAIM_WITNESS_BYTES";
-    public const string ClaimGasOverflow = "total claim gas must not exceed 2^64 - 1";
+    public const string ProofFrameNotLeading = "PROOF frames must precede every other frame";
+    public const string ProofFrameWithStateGas = "PROOF frames must have a zero state gas limit";
+    public const string ProofFrameWithoutClaim = "PROOF frame data must start with a 64-byte claim";
+    public const string ProofFrameZeroKey = "PROOF frame key must not be zero";
+    public const string CommittedProofOverSigHash = "a committed PROOF frame must name an explicit msg";
+
+    /// <summary>The claim of a proof frame does not hold, which invalidates the transaction.</summary>
+    /// <remarks>Raised where the claim is checked, by execution and by the pool, not by <see cref="IsWellFormed"/>.</remarks>
+    public const string ProofClaimDoesNotHold = "PROOF frame claim does not hold";
     public const string KeyedNoncesNotEnabled = "keyed nonces are not enabled";
     public const string LegacyNonceNotAllowed = "legacy nonce is not allowed";
     public const string MalformedNonceKeySet = "malformed nonce key set";
 
     /// <summary>
     /// Runs the EIP-8141 §Constraints checks a frame transaction can be judged on without state, over its frame
-    /// list, its claims and the fields the frame envelope adds.
+    /// list and the fields the frame envelope adds.
     /// </summary>
     /// <remarks>
     /// The decision is a pure function of <paramref name="transaction"/> and <paramref name="assertEnabled"/>: it
@@ -96,7 +96,7 @@ public static class FrameTxValidation
         {
             TxFrame frame = frames[i];
 
-            if (frame.Mode > FrameMode.Assert)
+            if (frame.Mode > FrameMode.Proof)
             {
                 error = InvalidMode;
                 return false;
@@ -126,7 +126,14 @@ public static class FrameTxValidation
                 }
             }
 
-            if (frame.Flags > (TxFrame.ApproveScopeMask | FrameFlags.AtomicBatch))
+            if (frame.IsProof)
+            {
+                if (!IsWellFormedProofFrame(frames, i, out error))
+                {
+                    return false;
+                }
+            }
+            else if (frame.Flags > (TxFrame.ApproveScopeMask | FrameFlags.AtomicBatch))
             {
                 error = InvalidFlags;
                 return false;
@@ -210,34 +217,6 @@ public static class FrameTxValidation
             totalFrameGas = accumulated;
         }
 
-        TxFrameClaim[]? claims = transaction.FrameClaims;
-        if (claims is not null)
-        {
-            if (claims.Length > Eip8141Constants.MaxClaims)
-            {
-                error = TooManyClaims;
-                return false;
-            }
-
-            ulong totalClaimGas = 0;
-            for (int i = 0; i < claims.Length; i++)
-            {
-                if (!IsWellFormedClaim(claims[i], out error))
-                {
-                    return false;
-                }
-
-                ulong accumulated = totalClaimGas + claims[i].ResolvedGas;
-                if (accumulated < totalClaimGas)
-                {
-                    error = ClaimGasOverflow;
-                    return false;
-                }
-
-                totalClaimGas = accumulated;
-            }
-        }
-
         // The EIP-7594 blob-count limit and versioned-hash version byte need the release spec, so they
         // are enforced by FrameTxFieldsTxValidator rather than in this stateless check.
         return true;
@@ -247,58 +226,27 @@ public static class FrameTxValidation
             || (i > 0 && (frames[i - 1].Flags & FrameFlags.AtomicBatch) != 0);
     }
 
-    /// <summary>The per-claim checks of EIP-8141 § Constraints.</summary>
-    private static bool IsWellFormedClaim(TxFrameClaim claim, out string? error)
+    /// <summary>The EIP-8141 § Constraints checks of the proof frame at <paramref name="index"/>.</summary>
+    private static bool IsWellFormedProofFrame(TxFrame[] frames, int index, out string? error)
     {
-        ReadOnlySpan<byte> key = claim.Key.Span;
-        if (key.Length is not (0 or Address.Size or 32) || (key.Length != 0 && key.IsZero()))
-        {
-            error = InvalidClaimKey;
-            return false;
-        }
+        TxFrame frame = frames[index];
+        error = index > 0 && !frames[index - 1].IsProof ? ProofFrameNotLeading
+            : (frame.Flags & ~TxFrame.ProofFlagsMask) != 0 ? InvalidFlags
+            : frame.StateGasLimit != 0 ? ProofFrameWithStateGas
+            : frame.Data.Length < TxFrame.ClaimLength ? ProofFrameWithoutClaim
+            : frame.GetProofKey().IndexOfAnyExcept((byte)0) < 0 ? ProofFrameZeroKey
+            // A proof over the canonical signature hash cannot commit to itself.
+            : (frame.Flags & FrameFlags.ProofCommit) != 0 && frame.ProvesSigHash ? CommittedProofOverSigHash
+            : null;
+        return error is null;
+    }
 
-        bool isAddressScheme = claim.Verifier == Eip8141Constants.Secp256k1VerifierAddress
-                               || claim.Verifier == Eip8141Constants.P256VerifierAddress;
-        if (isAddressScheme && key.Length == 32 && !key[..(32 - Address.Size)].IsZero())
-        {
-            error = ClaimKeyNotAnAddress;
-            return false;
-        }
-
-        int msgLength = claim.Msg.Length;
-        if (msgLength != 0 && msgLength != 32)
-        {
-            error = InvalidMsgLength;
-            return false;
-        }
-
-        if (msgLength == 32 && claim.Msg.Span.IsZero())
-        {
-            error = ZeroDigestMsg;
-            return false;
-        }
-
-        if (claim.IsProtocolVerifier)
-        {
-            if (claim.GasLimit != 0 || claim.WitnessLength != 0)
-            {
-                error = ProtocolClaimWithGasOrWitnessLength;
-                return false;
-            }
-        }
-        else if (claim.GasLimit == 0)
-        {
-            error = CustomClaimWithoutGas;
-            return false;
-        }
-        else if (claim.WitnessLength > Eip8141Constants.MaxClaimWitnessBytes)
-        {
-            error = ClaimWitnessTooLong;
-            return false;
-        }
-
-        error = null;
-        return true;
+    /// <summary>The number of leading proof frames of <paramref name="frames"/>, <c>TXPARAM_PROOF_COUNT</c>.</summary>
+    public static int ProofFrameCount(TxFrame[] frames)
+    {
+        int count = 0;
+        while (count < frames.Length && frames[count].IsProof) count++;
+        return count;
     }
 
     /// <summary>The gas limits of <paramref name="frames"/>, saturating at <see cref="ulong.MaxValue"/>.</summary>
@@ -326,7 +274,7 @@ public static class FrameTxValidation
 
     /// <summary>
     /// Upper bound on the public-mempool validation work of a frame transaction: its validation prefix's
-    /// execution limits (EIP-8141 <c>MAX_VERIFY_GAS</c>) plus claim verification, saturating at
+    /// execution limits, its proof frames' included (EIP-8141 <c>MAX_VERIFY_GAS</c>), saturating at
     /// <see cref="ulong.MaxValue"/>. The prefix's <c>limits.state</c> is bounded separately by <c>MAX_VERIFY_STATE_GAS</c>.
     /// </summary>
     public static ulong ValidationWorkGas(Transaction transaction)
@@ -340,7 +288,7 @@ public static class FrameTxValidation
             total = total.SaturatingAdd(frames[i].ExecutionGasLimit);
         }
 
-        return total.SaturatingAdd(ClaimVerificationGas(transaction));
+        return total;
     }
 
     /// <summary>
@@ -348,9 +296,9 @@ public static class FrameTxValidation
     /// which its width charge scales, saturating at <see cref="ulong.MaxValue"/>.
     /// </summary>
     /// <remarks>
-    /// The transaction's intrinsic gas, which prices its data, claim verification and witnesses, EIP-8250 nonce key access and
-    /// EIP-8272 recent-root references, plus the validation prefix's declared execution limits through payment
-    /// approval. Reading declared limits rather than a first simulation, it also covers
+    /// The transaction's intrinsic gas, which prices its data, EIP-8250 nonce key access and EIP-8272 recent-root
+    /// references, plus the validation prefix's declared execution limits through payment approval, its proof frames'
+    /// included. Reading declared limits rather than a first simulation, it also covers
     /// a later revalidation that runs more work. Application execution past the prefix and the separately bounded state
     /// gas are excluded. A transaction whose gas budget cannot be computed is charged the maximum.
     /// </remarks>
@@ -361,29 +309,7 @@ public static class FrameTxValidation
             return ulong.MaxValue;
         }
 
-        ulong prefixExecutionGas = ValidationWorkGas(transaction) - ClaimVerificationGas(transaction);
-        return intrinsicGas.SaturatingAdd(prefixExecutionGas);
-    }
-
-    /// <summary>
-    /// EIP-8141 <c>claim_verification_cost</c>: the resolved verification gas of a frame transaction's claims,
-    /// saturating at <see cref="ulong.MaxValue"/>.
-    /// </summary>
-    public static ulong ClaimVerificationGas(Transaction transaction)
-        => ClaimVerificationGas(transaction.FrameClaims);
-
-    /// <inheritdoc cref="ClaimVerificationGas(Transaction)"/>
-    /// <remarks>Takes the claims directly, for a caller that holds them before a transaction exists —
-    /// the shape <see cref="TotalGasLimit"/> already has for frames.</remarks>
-    public static ulong ClaimVerificationGas(TxFrameClaim[]? claims)
-    {
-        ulong total = 0;
-        foreach (TxFrameClaim claim in claims ?? [])
-        {
-            total = total.SaturatingAdd(claim.ResolvedGas);
-        }
-
-        return total;
+        return intrinsicGas.SaturatingAdd(ValidationWorkGas(transaction));
     }
 
     /// <summary>
@@ -448,19 +374,20 @@ public static class FrameTxValidation
     }
 
     /// <summary>
-    /// True if <paramref name="transaction"/> carries an expiry-verifier frame anywhere but at the head of
-    /// its frame list, the only placement EIP-8141 permits.
+    /// True if <paramref name="transaction"/> carries an expiry-verifier frame anywhere but directly behind its
+    /// proof frames, the only placement EIP-8141 permits.
     /// </summary>
     /// <remarks>
     /// A public-mempool rule, not a validity rule: position is never validated for consensus, but
-    /// <see cref="TryGetExpiryDeadline"/> reads the deadline from the leading frame alone.
+    /// <see cref="TryGetExpiryDeadline"/> reads the deadline from that frame alone.
     /// </remarks>
     public static bool HasMisplacedExpiryFrame(Transaction transaction)
     {
         TxFrame[] frames = transaction.Frames ?? [];
-        for (int i = 1; i < frames.Length; i++)
+        int permitted = ProofFrameCount(frames);
+        for (int i = 0; i < frames.Length; i++)
         {
-            if (IsExpiryVerifyFrame(frames[i]))
+            if (i != permitted && IsExpiryVerifyFrame(frames[i]))
             {
                 return true;
             }
@@ -500,8 +427,8 @@ public static class FrameTxValidation
         return null;
     }
 
-    /// <summary>Where a search for a validation prefix's approving frame starts: past the optional leading
-    /// protocol verifier and deploy frames, none of which may carry approval scope.</summary>
+    /// <summary>Where a search for a validation prefix's approving frame starts: past the proof frames and the optional
+    /// leading protocol verifier and deploy frames, none of which may carry approval scope.</summary>
     /// <remarks>A lower bound only — the frame at this index need not approve either. Shared by the three walks
     /// that scan for the approving frame; the prefix simulation asks the same rule positionally and keeps its form.</remarks>
     public static int ApprovalSearchStart(TxFrame[] frames)
@@ -511,8 +438,8 @@ public static class FrameTxValidation
         return next;
     }
 
-    /// <summary>The number of optional leading protocol verifier frames, an <c>expiry_verify</c> frame and then an
-    /// EIP-8272 <c>recent_root_verify</c> frame, which EIP-8141 prefix-shape matching skips.</summary>
+    /// <summary>The number of leading frames EIP-8141 prefix-shape matching skips: the proof frames, then optional
+    /// protocol verifier frames, an <c>expiry_verify</c> frame and then an EIP-8272 <c>recent_root_verify</c> frame.</summary>
     public static int ProtocolVerifierFrameCount(TxFrame[] frames)
     {
         int next = RecentRootVerifyFrameIndex(frames);
@@ -521,14 +448,17 @@ public static class FrameTxValidation
     }
 
     /// <summary>The only index the public mempool admits a <c>recent_root_verify</c> frame at: directly behind the
-    /// optional leading <c>expiry_verify</c> frame.</summary>
-    private static int RecentRootVerifyFrameIndex(TxFrame[] frames) =>
-        frames.Length > 0 && IsExpiryVerifyFrame(frames[0]) ? 1 : 0;
+    /// proof frames and the optional <c>expiry_verify</c> frame that follows them.</summary>
+    private static int RecentRootVerifyFrameIndex(TxFrame[] frames)
+    {
+        int expiryIndex = ProofFrameCount(frames);
+        return expiryIndex < frames.Length && IsExpiryVerifyFrame(frames[expiryIndex]) ? expiryIndex + 1 : expiryIndex;
+    }
 
     /// <summary>
     /// True if <paramref name="transaction"/> carries a <c>VERIFY</c> frame targeting <c>RECENT_ROOT_ADDRESS</c> that
-    /// is not a well-formed <c>recent_root_verify</c> frame, or one anywhere but directly behind the optional leading
-    /// <c>expiry_verify</c> frame, which also bars a second one.
+    /// is not a well-formed <c>recent_root_verify</c> frame, or one anywhere but directly behind the proof frames and
+    /// the optional <c>expiry_verify</c> frame, which also bars a second one.
     /// </summary>
     /// <remarks>An EIP-8272 public-mempool rule, decided on the frame list alone before any sender state is read.</remarks>
     public static bool HasMisplacedRecentRootVerifyFrame(Transaction transaction)
@@ -760,7 +690,12 @@ public static class FrameTxValidation
         ulong valueTransferCost = 0;
         foreach (TxFrame frame in frames)
         {
-            tokens += CountCalldataTokens(frame.Data.Span, spec);
+            // A proof is elided from the canonical signature hash, which commits to its length alone, so it is priced
+            // as if every byte were non-zero.
+            tokens += frame.IsProof
+                ? CountCalldataTokens(frame.Data.Span[..Math.Min(frame.Data.Length, TxFrame.ClaimLength)], spec)
+                  + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
+                : CountCalldataTokens(frame.Data.Span, spec);
             dataLength += (ulong)frame.Data.Length;
 
             ulong frameGas = frame.ExecutionGasLimit + frame.StateGasLimit;
@@ -779,19 +714,6 @@ public static class FrameTxValidation
             }
         }
 
-        // Witnesses are priced as calldata whose bytes are all non-zero, by their resolved length, so the budget is
-        // fixed by the transaction body alone.
-        ulong claimVerificationCost = 0;
-        foreach (TxFrameClaim claim in transaction.FrameClaims ?? [])
-        {
-            tokens += CountCalldataTokens(claim.Verifier.Bytes, spec)
-                      + CountCalldataTokens(claim.Key.Span, spec)
-                      + CountCalldataTokens(claim.Msg.Span, spec)
-                      + claim.ResolvedWitnessLength * spec.GasCosts.TxDataNonZeroMultiplier;
-            dataLength += (ulong)Address.Size + (ulong)claim.Key.Length + (ulong)claim.Msg.Length + claim.ResolvedWitnessLength;
-            claimVerificationCost = claimVerificationCost.SaturatingAdd(claim.ResolvedGas);
-        }
-
         ulong keyedNonceAccessCost = 0;
         if (transaction.NonceKeys is { } nonceKeys && spec.IsEip8250Enabled)
         {
@@ -801,13 +723,13 @@ public static class FrameTxValidation
             keyedNonceAccessCost = (ulong)nonceKeys.Length * Eip8250Constants.KeyedNonceAccessCost;
         }
 
-        ulong mandatoryGas = ((ulong)Eip8141Constants.IntrinsicGasCost
-                              + (ulong)frames.Length * (ulong)Eip8141Constants.PerFrameGasCost
-                              + valueTransferCost
-                              + keyedNonceAccessCost).SaturatingAdd(claimVerificationCost);
+        ulong mandatoryGas = (ulong)Eip8141Constants.IntrinsicGasCost
+                             + (ulong)frames.Length * (ulong)Eip8141Constants.PerFrameGasCost
+                             + valueTransferCost
+                             + keyedNonceAccessCost;
         ulong floorTokens = spec.IsEip7976Enabled ? dataLength * spec.GasCosts.TxDataNonZeroMultiplier : tokens;
-        floorGas = spec.IsEip7623Enabled ? mandatoryGas.SaturatingAdd(floorTokens * spec.GasCosts.TotalCostFloorPerToken) : 0;
-        intrinsicGas = mandatoryGas.SaturatingAdd(tokens * GasCostOf.TxDataZero);
+        floorGas = spec.IsEip7623Enabled ? mandatoryGas + floorTokens * spec.GasCosts.TotalCostFloorPerToken : 0;
+        intrinsicGas = mandatoryGas + tokens * GasCostOf.TxDataZero;
 
         ulong standardGas = intrinsicGas.SaturatingAdd(totalFrameGas);
         ulong floorReservation = floorGas.SaturatingAdd(totalStateGas);
@@ -878,8 +800,8 @@ public static class FrameTxValidation
     /// <see cref="Transaction.PersistedExpiryDeadline"/> for a transaction reloaded without its frames.
     /// </summary>
     /// <remarks>
-    /// The deadline is the big-endian <c>uint64</c> in that frame's 8-byte data; only the leading frame is read, the
-    /// sole placement EIP-8141 permits.
+    /// The deadline is the big-endian <c>uint64</c> in that frame's 8-byte data; only the frame directly behind the
+    /// proof frames is read, the sole placement EIP-8141 permits.
     /// </remarks>
     public static bool TryGetExpiryDeadline(Transaction transaction, out ulong deadline)
     {
@@ -893,12 +815,13 @@ public static class FrameTxValidation
             return transaction.PersistedExpiryDeadline is not null;
         }
 
-        if (frames.Length == 0 || !IsExpiryVerifyFrame(frames[0]))
+        int index = ProofFrameCount(frames);
+        if (index >= frames.Length || !IsExpiryVerifyFrame(frames[index]))
         {
             return false;
         }
 
-        deadline = BinaryPrimitives.ReadUInt64BigEndian(frames[0].Data.Span);
+        deadline = BinaryPrimitives.ReadUInt64BigEndian(frames[index].Data.Span);
         return true;
     }
 }

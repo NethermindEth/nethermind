@@ -5,7 +5,6 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Int256;
 
@@ -109,11 +108,12 @@ public static unsafe partial class EvmInstructions
             0x03 => stack.PushUInt256<TTracingInst>(ctx.MaxPriorityFeePerGas),
             0x04 => stack.PushUInt256<TTracingInst>(ctx.MaxFee),
             // 0x05 and 0x06 are undefined: the envelope has no per-gas fee caps, and max_cost depends on the
-            // including block's base fees. 0x0B is undefined: claims are read only through HASCLAIM.
+            // including block's base fees.
             0x07 => stack.PushUInt256<TTracingInst>((UInt256)(blobHashes?.Length ?? 0)),
             0x08 => stack.PushBytes<TTracingInst>(ctx.SigHash.BytesAsSpan),
             0x09 => stack.PushUInt256<TTracingInst>((UInt256)ctx.Frames.Length),
             0x0A => stack.PushUInt256<TTracingInst>((UInt256)ctx.CurrentFrameIndex),
+            0x0B => stack.PushUInt256<TTracingInst>((UInt256)ctx.ProofCount),
             0x0C => stack.PushUInt256<TTracingInst>((UInt256)(ulong)Math.Max(0, TGasPolicy.GetStateReservoir(in gas))),
             0x0D when TEip8250.IsActive => stack.PushUInt256<TTracingInst>(ctx.LegacyNonce),
             0x0E when TEip8250.IsActive => stack.PushUInt256<TTracingInst>((UInt256)(ctx.NonceKeys?.Length ?? 0)),
@@ -136,7 +136,7 @@ public static unsafe partial class EvmInstructions
         if (!TGasPolicy.UpdateGas<VeryLowGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
         // Spec stack order: offset on top, frameIndex second (matching CALLDATALOAD).
         if (!stack.PopUInt256(out UInt256 offset, out UInt256 frameIndex)) return EvmExceptionType.StackUnderflow;
-        if (!frameIndex.IsUint64 || frameIndex.u0 >= (ulong)ctx.Frames.Length) return EvmExceptionType.BadInstruction;
+        if (!frameIndex.IsUint64 || frameIndex.u0 >= (ulong)ctx.Frames.Length || !CanReadFrameData(ctx, (int)frameIndex.u0)) return EvmExceptionType.BadInstruction;
 
         ReadOnlySpan<byte> data = ctx.Frames[(int)frameIndex.u0].Data.Span;
         if (!offset.IsUint64 || offset.u0 >= (uint)data.Length)
@@ -163,9 +163,20 @@ public static unsafe partial class EvmInstructions
         // Spec stack order: memOffset, dataOffset, length, frameIndex (top to bottom, matching CALLDATACOPY).
         if (!stack.PopUInt256(out UInt256 memOffset, out UInt256 dataOffset, out UInt256 length, out UInt256 frameIndex))
             return EvmExceptionType.StackUnderflow;
-        if (frameIndex >= (UInt256)ctx.Frames.Length) return EvmExceptionType.BadInstruction;
+        if (frameIndex >= (UInt256)ctx.Frames.Length || !CanReadFrameData(ctx, (int)frameIndex.u0)) return EvmExceptionType.BadInstruction;
 
         return DataCopyCore<TGasPolicy, TTracingInst>(vm, ref gas, in memOffset, in dataOffset, in length, ctx.Frames[(int)frameIndex.u0].Data.Span);
+    }
+
+    /// <summary>EIP-8141 <c>frame_data</c>: whether the executing frame may read frame <paramref name="index"/>'s data.</summary>
+    /// <remarks>A proof frame reads no frame's data, and a proof frame's data is readable only by a <c>VERIFY</c> frame,
+    /// and only when it sets <c>PROOF_READ_FLAG</c>, so an unreadable proof can leave the transaction.</remarks>
+    private static bool CanReadFrameData(FrameTxContext ctx, int index)
+    {
+        TxFrame current = ctx.CurrentFrame;
+        TxFrame frame = ctx.Frames[index];
+        return !current.IsProof
+               && (!frame.IsProof || (current.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ProofRead) != 0));
     }
 
     /// <summary>FRAMEPARAM (0xb3): read a frame-scoped field.</summary>
@@ -227,22 +238,31 @@ public static unsafe partial class EvmInstructions
         return stack.PushUInt32<TTracingInst, OnFlag>(status);
     }
 
-    /// <summary>HASCLAIM (0xb4): whether the transaction carries a verified claim matching (verifier, key, msg).</summary>
+    /// <summary>PROOFPARAM (0xb4): read the claim of a proof frame.</summary>
+    /// <remarks>A transaction is valid only if every claim holds, so a claim read here is verified.</remarks>
     [SkipLocalsInit]
-    public static EvmExceptionType InstructionHasClaim<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static EvmExceptionType InstructionProofParam<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
     {
         FrameTxContext? ctx = vm.TxExecutionContext.FrameTxContext;
         if (ctx is null) return EvmExceptionType.BadInstruction;
 
-        if (!TGasPolicy.UpdateGas<VeryLowGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
-        // Spec stack order: verifier on top, key second, msg third.
-        if (!stack.PopUInt256(out UInt256 verifier, out UInt256 key, out UInt256 msg)) return EvmExceptionType.StackUnderflow;
+        if (!TGasPolicy.UpdateGas<BaseGasCost>(ref gas)) return EvmExceptionType.OutOfGas;
+        // Spec stack order: frameIndex on top, param second.
+        if (!stack.PopUInt256(out UInt256 frameIndex, out UInt256 param)) return EvmExceptionType.StackUnderflow;
+        // The proof frames lead the frame list, so an index below their count names one.
+        if (!frameIndex.IsUint64 || frameIndex.u0 >= (ulong)ctx.ProofCount) return EvmExceptionType.BadInstruction;
 
-        // A verifier word with any of its upper 12 bytes set names no address, so no claim matches it.
-        bool hasClaim = verifier.u3 == 0 && verifier.u2 >> 32 == 0
-            && ctx.HasClaim(new Address(verifier.ToBigEndian().AsSpan(12)), new ValueHash256(key.ToBigEndian()), new ValueHash256(msg.ToBigEndian()));
-        return hasClaim ? stack.PushOne<TTracingInst>() : stack.PushZero<TTracingInst, OnFlag>();
+        int index = (int)frameIndex.u0;
+        TxFrame frame = ctx.Frames[index];
+        return !param.IsUint64 ? EvmExceptionType.BadInstruction : param.u0 switch
+        {
+            0x00 => stack.PushBytes<TTracingInst>(frame.GetProofKey()),
+            0x01 => stack.PushAddress<TTracingInst>(ctx.ResolvedTarget(index)),
+            0x02 => stack.PushBytes<TTracingInst>(frame.GetProofMsg()),
+            _ => EvmExceptionType.BadInstruction,
+        };
     }
 }

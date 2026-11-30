@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Evm.TransactionProcessing;
 
 namespace Nethermind.TxPool;
 
 /// <summary>Resolves the fee-payer of an EIP-8141 frame transaction from account state alone, without running any code.</summary>
-/// <remarks>A <see cref="FrameTxPayerOutcome.Resolved"/> payer is only trustworthy once <see cref="Filters.FrameTxClaimFilter"/> has run; everything unrecognised defers to simulation.</remarks>
+/// <remarks>A <see cref="FrameTxPayerOutcome.Resolved"/> payer is only trustworthy once <see cref="Filters.FrameTxProofFilter"/> has run; everything unrecognised defers to simulation.</remarks>
 internal static class FrameTxPayerResolver
 {
     /// <param name="senderAccount">The sender's chain-head account, already fetched by the caller.</param>
@@ -40,7 +40,7 @@ internal static class FrameTxPayerResolver
         {
             // A deployed or EIP-7702-delegated sender runs its own account code and must be simulated, as does
             // a prefix ahead of this frame that cannot be priced from the frame list alone.
-            if (senderHasCode || !LeadingFramesProvablyRun(frames, index))
+            if (senderHasCode || !LeadingFramesProvablyRun(frames, sender, index))
             {
                 return Unresolved(FrameTxPayerOutcome.RequiresSimulation);
             }
@@ -59,7 +59,7 @@ internal static class FrameTxPayerResolver
             }
 
             // A non-matching claim shape is not proof of invalidity, so defer rather than drop.
-            return DefaultCodeApproves(verifyFrame, tx.FrameClaims ?? [], sender)
+            return DefaultCodeApproves(verifyFrame, frames, sender)
                 ? new FrameTxPayerResolution(FrameTxPayerOutcome.Resolved, sender)
                 : Unresolved(FrameTxPayerOutcome.RequiresSimulation);
         }
@@ -93,19 +93,29 @@ internal static class FrameTxPayerResolver
     /// <summary>Whether every frame the prologue skipped ahead of <paramref name="index"/> provably runs to
     /// completion, its failure being what would invalidate the transaction the approving frame is named payer of.</summary>
     /// <remarks>
-    /// Only a leading expiry frame is priceable from the frame list, at <see cref="Eip8141Constants.ExpiryFrameExecutionGas"/>.
-    /// Whether its deadline has passed is <see cref="Filters.ExpiredFrameTxFilter"/>'s question.
+    /// A proof frame whose verifier is a verifier precompile provably holds once <see cref="Filters.FrameTxProofFilter"/>
+    /// has evaluated it, its gas included; a contract verifier has to run. Behind the proof frames only an expiry frame is
+    /// priceable from the frame list, at <see cref="Eip8141Constants.ExpiryFrameExecutionGas"/>. Whether its deadline has
+    /// passed is <see cref="Filters.ExpiredFrameTxFilter"/>'s question.
     /// A leading deploy frame defers whatever it budgets: by the time the VERIFY frame runs it has installed code
     /// at tx.sender, so the default-code inference would read the wrong account.
     /// </remarks>
-    private static bool LeadingFramesProvablyRun(TxFrame[] frames, int index) =>
-        index switch
+    private static bool LeadingFramesProvablyRun(TxFrame[] frames, Address sender, int index)
+    {
+        int proofCount = FrameTxValidation.ProofFrameCount(frames);
+        for (int i = 0; i < proofCount; i++)
+        {
+            if (!Eip8141Constants.IsVerifierPrecompile(frames[i].Target ?? sender)) return false;
+        }
+
+        return (index - proofCount) switch
         {
             0 => true,
-            1 => FrameTxValidation.IsExpiryVerifyFrame(frames[0])
-                 && frames[0].ExecutionGasLimit >= Eip8141Constants.ExpiryFrameExecutionGas,
+            1 => FrameTxValidation.IsExpiryVerifyFrame(frames[proofCount])
+                 && frames[proofCount].ExecutionGasLimit >= Eip8141Constants.ExpiryFrameExecutionGas,
             _ => false,
         };
+    }
 
     /// <summary>Whether a default-code <c>VERIFY</c> frame provably affords everything running it charges.</summary>
     /// <remarks>
@@ -134,28 +144,28 @@ internal static class FrameTxPayerResolver
         return worstCase <= verifyFrame.StateGasLimit;
     }
 
-    /// <summary>Structural check that the default code would approve: empty frame data and a canonical-hash (empty
-    /// <c>msg</c>) SECP256K1 claim keyed to the sender.</summary>
+    /// <summary>Structural check that the default code's one-byte <c>proof_index</c> names a proof frame proving the
+    /// sender's secp256k1 signature over the canonical signature hash.</summary>
     /// <remarks>Cryptographic verification is a separate upstream gate.</remarks>
-    private static bool DefaultCodeApproves(TxFrame verifyFrame, TxFrameClaim[] claims, Address sender)
+    private static bool DefaultCodeApproves(TxFrame verifyFrame, TxFrame[] frames, Address sender)
     {
-        if (!verifyFrame.Data.IsEmpty)
+        if (verifyFrame.Data.Length != 1)
         {
             return false;
         }
 
-        ValueHash256 senderKey = sender.ToHash();
-        foreach (TxFrameClaim claim in claims)
+        int proofIndex = verifyFrame.Data.Span[0];
+        if (proofIndex >= FrameTxValidation.ProofFrameCount(frames))
         {
-            if (claim.Verifier == Eip8141Constants.Secp256k1VerifierAddress
-                && claim.SignsCanonicalHash
-                && claim.ResolveKey(sender) == senderKey)
-            {
-                return true;
-            }
+            return false;
         }
 
-        return false;
+        TxFrame proof = frames[proofIndex];
+        ReadOnlySpan<byte> key = proof.GetProofKey();
+        return (proof.Target ?? sender) == Eip8141Constants.Secp256k1VerifierAddress
+               && key[..(32 - Address.Size)].IndexOfAnyExcept((byte)0) < 0
+               && key[(32 - Address.Size)..].SequenceEqual(sender.Bytes)
+               && proof.ProvesSigHash;
     }
 
     private static bool HasFollowingPaymentFrame(TxFrame[] frames, int verifyIndex)

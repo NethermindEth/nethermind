@@ -29,6 +29,8 @@ internal sealed partial record BeaconNetwork
     public required byte[] GloasForkVersion { get; init; }
     /// <summary>Whether <see cref="GloasForkVersion"/> is the network's published version, so it may activate without an override.</summary>
     public bool GloasForkVersionConfirmed { get; init; }
+    /// <summary>Whether this network activated Gloas under the pre-v1.7.0-beta.5 <c>upgrade_to_gloas</c>; see <see cref="BeaconChainSpec.PreBeta5GloasUpgrade"/>.</summary>
+    public bool PreBeta5GloasUpgrade { get; init; }
 
     public static BeaconNetwork Mainnet { get; } = new()
     {
@@ -44,6 +46,7 @@ internal sealed partial record BeaconNetwork
         GloasForkVersion = Bytes.FromHexString("0x07000000"), // specs/gloas/fork.md GLOAS_FORK_VERSION; not yet published for mainnet
     };
 
+    /// <remarks><c>GLOAS_FORK_VERSION</c> 0x80000910 and <c>GLOAS_FORK_EPOCH</c> 143616 are from eth-clients/hoodi PR #35.</remarks>
     public static BeaconNetwork Hoodi { get; } = new()
     {
         ChainId = BlockchainIds.Hoodi,
@@ -55,7 +58,8 @@ internal sealed partial record BeaconNetwork
         ForkVersions = Versions("0x10000910", "0x20000910", "0x30000910", "0x40000910", "0x50000910", "0x60000910", "0x70000910"),
         AltairForkEpoch = 0,
         BellatrixForkEpoch = 0,
-        GloasForkVersion = Bytes.FromHexString("0x07000000"), // eth-clients/hoodi unscheduled Gloas on 2026-10-22
+        GloasForkVersion = Bytes.FromHexString("0x80000910"),
+        GloasForkVersionConfirmed = true,
     };
 
     /// <summary>Values from the <c>eth-clients/sepolia</c> <c>metadata/config.yaml</c> as of 2026-09-22.</summary>
@@ -76,6 +80,8 @@ internal sealed partial record BeaconNetwork
         BellatrixForkEpoch = 100,
         GloasForkVersion = Bytes.FromHexString("0x90000076"),
         GloasForkVersionConfirmed = true,
+        // Gloas activated at epoch 353024 on 2026-10-06, under consensus-specs v1.7.0-beta.3.
+        PreBeta5GloasUpgrade = true,
     };
 
     /// <exception cref="UnsupportedBeaconNetworkException">

@@ -23,7 +23,7 @@ public partial class GasEstimator
 
     /// <summary>Fills omitted frame limits by replaying the complete transaction in the caller's state scope.</summary>
     /// <remarks>Every probe keeps its omitted execution and state limits within the rooms the final limits must fit,
-    /// and its frame limits plus signature verification work within <paramref name="gasCap"/>, the work bound
+    /// and its frame limits within <paramref name="gasCap"/>, the work bound
     /// <c>FrameTransactionForRpc.ToTransaction</c> enforces on explicit limits. Frames are minimised in order: the
     /// frame being searched takes what the others leave, while each later frame holds a reservation measured by a
     /// first probe that splits the rooms evenly. Probes retain the requested fees, or for a call priced per gas a
@@ -368,7 +368,7 @@ public partial class GasEstimator
 
         private ulong FixedGas()
         {
-            ulong fixedGas = FrameTxValidation.ClaimVerificationGas(_tx);
+            ulong fixedGas = 0;
             for (int i = 0; i < _frames.Length; i++)
                 fixedGas = fixedGas.SaturatingAdd(_fillExecution[i] ? 0 : _frames[i].ExecutionGasLimit).SaturatingAdd(_fillState[i] ? 0 : _frames[i].StateGasLimit);
             return fixedGas;

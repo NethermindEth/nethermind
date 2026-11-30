@@ -2,13 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
-using System.Threading.Tasks;
 using Autofac;
-using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
@@ -17,19 +14,16 @@ using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
-using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Core.Test.Container;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Evm;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
-using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
-using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
 using Nethermind.State.Proofs;
@@ -49,6 +43,8 @@ public class FrameTxBlockProductionTests
     private static readonly Address Observer = TestItem.AddressB;
     private static readonly Address SecondObserver = TestItem.AddressC;
     private static readonly Address NeverApproves = TestItem.AddressD;
+    /// <summary>A funded account without code, so its VERIFY frames run the default code.</summary>
+    private static readonly PrivateKey DefaultCodeSigner = TestItem.PrivateKeyE;
 
     private static readonly Hash256 FirstTopic = TestItem.KeccakA;
     private static readonly Hash256 SecondTopic = TestItem.KeccakB;
@@ -216,28 +212,70 @@ public class FrameTxBlockProductionTests
         }
     }
 
-    /// <summary>EIP-8141 verifies dependencies against the block's pre-state, so a producer must not seal a claim on
-    /// a verifier deployed earlier in the same block, however the claim verifies when its transaction runs.</summary>
-    [TestCase(true, TestName = "A claim on a verifier deployed earlier in the block is left out of the produced block")]
-    [TestCase(false, TestName = "A claim on a verifier in the pre-state is produced")]
-    public void Produced_block_verifies_custom_claims_against_the_pre_state(bool deployedInBlock)
+    /// <summary>A default-code frame transaction approved on a leading secp256k1 proof frame is sealed by the producer
+    /// and replays under validation; one whose proof does not prove its claim is dropped, and a block carrying it is
+    /// invalid.</summary>
+    [Test]
+    public void A_default_code_frame_transaction_proven_by_a_secp256k1_proof_frame_is_produced_and_replays([Values] bool tampered)
     {
-        byte[] initCode = Prepare.EvmCode.ForInitOf(Inert).Done;
-        Address verifier = deployedInBlock ? ContractAddress.From(Observer, new byte[32], initCode) : SecondObserver;
-        Transaction deploy = FrameTx(Sender,
-            SelfApprove(),
+        Address signer = DefaultCodeSigner.Address;
+        Transaction frameTx = FrameTx(signer,
+            FrameTxTestFrames.Secp256k1Proof(signer),
+            FrameTxTestFrames.DefaultSelfVerify(),
             new TxFrame(FrameMode.Sender, 0, Observer, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default));
-        Transaction claimant = FrameTx(Sender, SelfApprove());
-        claimant.FrameClaims = [new TxFrameClaim(verifier, default, Keccak.OfAnEmptyString.BytesToArray(), gasLimit: 50_000, witnessLength: 0)];
-        claimant.ClaimWitnesses = [[]];
-        claimant = WithNonce(claimant, 1);
+        FrameTxTestFrames.SignSecp256k1(frameTx, DefaultCodeSigner);
+        if (tampered)
+        {
+            TxFrame proof = frameTx.Frames![0];
+            byte[] data = proof.Data.ToArray();
+            data[^1] ^= 1;
+            frameTx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
+        }
+        frameTx.Hash = frameTx.CalculateHash();
 
-        Produced produced = Produce([deploy, claimant], generateAccessList: true,
-            [(Observer, Prepare.EvmCode.ForCreate2Of(initCode).Op(Instruction.STOP).Done), (SecondObserver, Inert)]);
+        Produced produced = Produce([frameTx], (Observer, EmitFirstTopic));
 
-        Assert.That(produced.Block.Transactions.Select(static tx => tx.Hash),
-            Is.EqualTo(deployedInBlock ? new[] { deploy.Hash } : [deploy.Hash, claimant.Hash]));
-        Assert.That(() => Validate(produced), Throws.Nothing);
+        if (tampered)
+        {
+            Assert.That(produced.Block.Transactions, Is.Empty, "the producer sealed a transaction whose proof does not hold");
+            Produced offered = produced with { Block = new Block(ProductionHeader(), [frameTx], []) };
+            Assert.That(() => Validate(offered), Throws.InstanceOf<InvalidTransactionException>()
+                .With.Message.Contains(FrameTxValidation.ProofClaimDoesNotHold));
+            return;
+        }
+
+        Assert.That(produced.Block.Transactions, Has.Length.EqualTo(1), "the producer skipped the proven frame transaction");
+        (TxReceipt[] validated, _) = Validate(produced);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(produced.Receipts[0].StatusCode, Is.EqualTo(TxFrameReceipt.StatusSuccess));
+            Assert.That(produced.Receipts[0].Payer, Is.EqualTo(signer));
+            Assert.That(produced.Receipts[0].FrameReceipts, Has.Length.EqualTo(3));
+            Assert.That(produced.Receipts[0].FrameReceipts!.All(static r => r.Status == TxFrameReceipt.StatusSuccess), Is.True);
+            Assert.That(ReceiptsRoot(validated), Is.EqualTo(ReceiptsRoot(produced.Receipts)));
+        }
+    }
+
+    /// <summary>The node's leanSPHINCS verifier precompile accepts a real witness and rejects a tampered one.</summary>
+    /// <remarks>Uses the Nethermind.Crypto.Lean package vectors, which ship only where its native library does.</remarks>
+    [Test]
+    public void LeanSphincs_claim_is_verified_by_the_native_verifier([Values] bool tampered)
+    {
+        string vectors = Path.Combine(AppContext.BaseDirectory, "lean-vectors");
+        if (!Directory.Exists(vectors)) Assert.Ignore("Nethermind.Crypto.Lean ships its native library and vectors for Linux only");
+        byte[] publicKey = File.ReadAllBytes(Path.Combine(vectors, "sphincs-key.bin"));
+        byte[] message = File.ReadAllBytes(Path.Combine(vectors, "sphincs-message.bin"));
+        // The vector is a native witness: the public key ahead of the signature.
+        byte[] signature = File.ReadAllBytes(Path.Combine(vectors, "sphincs-signature.bin"))[publicKey.Length..];
+        if (tampered) signature[^1] ^= 1;
+
+        Result<byte[]> result = LeanSphincsVerifierPrecompile.Instance.Run((byte[])[.. publicKey, .. message, .. signature], Eip8141Prototype.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
+            if (!tampered) Assert.That(result.Data, Is.EqualTo(UInt256.One.ToBigEndian()));
+        }
     }
 
     private static TxReceipt[] ProcessBlock(Chain chain, ulong slot, params Transaction[] transactions)
@@ -266,138 +304,6 @@ public class FrameTxBlockProductionTests
     /// and the execution refund it earns.</summary>
     public enum StateScenario { None, FreshSlot, RestoredSlot }
 
-    /// <summary>The processor a block with an access list executes on, built per worker rather than resolved, verifies a
-    /// leanSPHINCS claim with the node's verifier as the resolved processor does.</summary>
-    [Test]
-    public void LeanSphincs_claim_is_verified_with_the_registered_verifier([Values] bool accessListProcessor)
-    {
-        CountingLeanSphincsVerifier leanSphincs = new();
-        using Chain chain = new(leanSphincs);
-        Transaction tx = FrameTx(SelfApprove());
-        tx.FrameClaims = [new TxFrameClaim(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.BytesToArray(), default, 0, 0)];
-        tx.ClaimWitnesses = [new byte[Eip8141Constants.LeanSphincsSignatureSize]];
-        tx.Hash = tx.CalculateHash();
-        (ITransactionProcessor processor, _, IDisposable virtualMachine) = accessListProcessor
-            ? chain.BalTxProcessorFactory.Create(chain.State, parallel: false)
-            : (chain.Processor, null!, null!);
-
-        TransactionResult result = processor.Execute(tx, new BlockExecutionContext(ProductionHeader(), chain.Spec), NullTxTracer.Instance);
-        virtualMachine?.Dispose();
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
-            Assert.That(leanSphincs.Calls, Is.EqualTo(1));
-        }
-    }
-
-    /// <summary>The native leanSPHINCS verifier is registered on every platform: where its library is missing it reaches
-    /// no verdict, where an unavailable verifier would reject a valid claim.</summary>
-    [Test]
-    public void LeanSphincs_verifier_is_the_native_one()
-    {
-        using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule(Eip8141Prototype.Instance)).Build();
-
-        Assert.That(container.Resolve<ILeanSphincsVerifier>(), Is.SameAs(NativeLeanSphincsVerifier.Instance));
-    }
-
-    /// <summary>A block whose leanSPHINCS claim the verifier cannot check, as without the native library, reaches no
-    /// verdict, so the node never caches a valid block as bad; a claim the verifier rejects invalidates the block.</summary>
-    [Test]
-    public async Task LeanSphincs_claim_the_verifier_cannot_check_leaves_the_block_without_a_verdict([Values] bool backendFault)
-    {
-        Address claimant = TestItem.AddressD;
-        using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
-            .AddSingleton<ISpecProvider>(new TestSpecProvider(Eip8141Prototype.Instance) { AllowTestChainOverride = false })
-            .AddSingleton<ILeanSphincsVerifier>(new FaultingLeanSphincsVerifier(backendFault))
-            .WithGenesisPostProcessor((_, state, specProvider) =>
-            {
-                state.CreateAccount(claimant, 100.Ether);
-                state.InsertCode(claimant, Prepare.EvmCode
-                    .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done, specProvider.GenesisSpec);
-            }));
-        // A produced empty child of the head, never suggested, supplies the header the block extends.
-        chain.Timestamper.Add(TimeSpan.FromSeconds(12));
-        Block template = (await chain.BlockProducer.BuildBlock(chain.BlockTree.Head!.Header))!;
-
-        Transaction tx = FrameTx(claimant, SelfApprove());
-        tx.FrameClaims = [new TxFrameClaim(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.BytesToArray(), TestItem.KeccakB.BytesToArray(), 0, 0)];
-        tx.ClaimWitnesses = [new byte[Eip8141Constants.LeanSphincsSignatureSize]];
-        tx.Hash = tx.CalculateHash();
-        BlockHeader header = template.Header.Clone();
-        header.TxRoot = TxTrie.CalculateRoot([tx]);
-        Block block = new(header, new BlockBody([tx], [], template.Withdrawals));
-        FrameTxDependencyProof.Build(block);
-        header.Hash = header.CalculateHash();
-
-        TaskCompletionSource<BlockRemovedEventArgs> removed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        chain.BlockProcessingQueue.BlockRemoved += (_, e) => { if (e.BlockHash == block.Hash) removed.TrySetResult(e); };
-        Assert.That(chain.BlockTree.SuggestBlock(block), Is.EqualTo(AddBlockResult.Added));
-        BlockRemovedEventArgs result = await removed.Task.WaitAsync(TimeSpan.FromSeconds(10));
-
-        IEnumerable<Block> badBlocks = chain.Container.Resolve<IBadBlockStore>().GetAll();
-        using (Assert.EnterMultipleScope())
-        {
-            if (backendFault)
-            {
-                Assert.That(result.ProcessingResult, Is.EqualTo(ProcessingResult.Exception));
-                Assert.That(result.Exception, Is.TypeOf<NativeLeanBackendException>());
-                Assert.That(badBlocks, Is.Empty);
-            }
-            else
-            {
-                Assert.That(result.ProcessingResult, Is.EqualTo(ProcessingResult.ProcessingError), "positive control: a rejected claim invalidates the block");
-                Assert.That(badBlocks.Select(static b => b.Hash), Does.Contain(block.Hash));
-            }
-        }
-    }
-
-    private sealed class FaultingLeanSphincsVerifier(bool backendFault) : ILeanSphincsVerifier
-    {
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) =>
-            backendFault ? throw new NativeLeanBackendException("native Lean backend unavailable") : false;
-    }
-
-    /// <summary>The node's registered leanSPHINCS verifier accepts a real witness and rejects a tampered one, through the
-    /// validation executor DI builds.</summary>
-    [Test]
-    [Platform("Linux", Reason = "Nethermind.Crypto.Lean ships its native library and vectors for Linux only")]
-    public void LeanSphincs_claim_is_verified_by_the_native_verifier([Values] bool tampered)
-    {
-        string vectors = Path.Combine(AppContext.BaseDirectory, "lean-vectors");
-        byte[] publicKey = File.ReadAllBytes(Path.Combine(vectors, "sphincs-key.bin"));
-        byte[] message = File.ReadAllBytes(Path.Combine(vectors, "sphincs-message.bin"));
-        // The vector is a native witness: the public key ahead of the signature.
-        byte[] signature = File.ReadAllBytes(Path.Combine(vectors, "sphincs-signature.bin"))[publicKey.Length..];
-        if (tampered) signature[^1] ^= 1;
-        using Chain chain = new();
-        Transaction tx = FrameTx(SelfApprove());
-        tx.FrameClaims = [new TxFrameClaim(Eip8141Constants.LeanSphincsVerifierAddress, publicKey, message, 0, 0)];
-        tx.ClaimWitnesses = [signature];
-        tx.Hash = tx.CalculateHash();
-
-        if (tampered)
-        {
-            Assert.That(() => ProcessBlock(chain, 1, tx), Throws.InstanceOf<InvalidTransactionException>()
-                .With.Message.Contains(FrameTxClaimVerifier.InvalidClaim));
-        }
-        else
-        {
-            Assert.That(ProcessBlock(chain, 1, tx).Single().StatusCode, Is.EqualTo(TxFrameReceipt.StatusSuccess));
-        }
-    }
-
-    private sealed class CountingLeanSphincsVerifier : ILeanSphincsVerifier
-    {
-        public int Calls { get; private set; }
-
-        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature)
-        {
-            Calls++;
-            return true;
-        }
-    }
-
     /// <summary>What the producer settled on, carrying the pre-state <see cref="Validate"/> must replay over.</summary>
     private readonly record struct Produced(
         Block Block,
@@ -412,34 +318,23 @@ public class FrameTxBlockProductionTests
 
     /// <summary>Offers <paramref name="candidates"/> to the real production executor over a pre-state
     /// carrying <paramref name="contracts"/>, and returns what the producer settled on.</summary>
-    private static Produced Produce(Transaction[] candidates, params (Address Address, byte[] Code)[] contracts) =>
-        Produce(candidates, generateAccessList: false, contracts);
-
-    /// <param name="generateAccessList">Builds the block access list as a producer on an EIP-7928 chain does.</param>
-    private static Produced Produce(Transaction[] candidates, bool generateAccessList, (Address Address, byte[] Code)[] contracts)
+    private static Produced Produce(Transaction[] candidates, params (Address Address, byte[] Code)[] contracts)
     {
         using Chain chain = new(contracts);
 
         BlockToProduce blockToProduce = new(ProductionHeader(), candidates, []);
-        IBlockAccessListManager balManager = NullBlockAccessListManager.Instance;
-        if (generateAccessList)
-        {
-            balManager = chain.AccessListManager;
-            balManager.PrepareForProcessing(blockToProduce, chain.Spec, ProcessingOptions.ProducingBlock);
-        }
 
         BlockProcessor.BlockProductionTransactionsExecutor executor = new(
             new BuildUpTransactionProcessorAdapter(chain.Processor),
             chain.State,
             new BlockProcessor.BlockProductionTransactionPicker(chain.SpecProvider),
             LimboLogs.Instance,
-            balManager,
+            NullBlockAccessListManager.Instance,
             NullTxPool.Instance);
 
         BlockReceiptsTracer receiptsTracer = new();
         receiptsTracer.StartNewBlockTrace(blockToProduce);
         executor.SetBlockExecutionContext(new BlockExecutionContext(blockToProduce.Header, chain.Spec));
-        if (generateAccessList) balManager.Setup(blockToProduce);
         TxReceipt[] receipts = executor.ProcessTransactions(blockToProduce, ProcessingOptions.ProducingBlock, receiptsTracer, CancellationToken.None);
         ulong executionGas = receiptsTracer.CumulativeExecutionGasUsed;
         ulong stateGas = receiptsTracer.BlockStateGasUsed;
@@ -461,7 +356,6 @@ public class FrameTxBlockProductionTests
             chain.State);
 
         Block replayed = new(ProductionHeader(), produced.Block.Transactions, []);
-        FrameTxDependencyProof.CheckVerifiersDeployed(replayed, chain.State, chain.Spec);
 
         BlockReceiptsTracer receiptsTracer = new();
         receiptsTracer.StartNewBlockTrace(replayed);
@@ -479,15 +373,9 @@ public class FrameTxBlockProductionTests
         private readonly ILifetimeScope _lifetime;
         private readonly IDisposable _scope;
 
-        public Chain(params (Address Address, byte[] Code)[] contracts) : this(leanSphincsVerifier: null, contracts)
+        public Chain(params (Address Address, byte[] Code)[] contracts)
         {
-        }
-
-        public Chain(ILeanSphincsVerifier? leanSphincsVerifier, params (Address Address, byte[] Code)[] contracts)
-        {
-            ContainerBuilder builder = new ContainerBuilder().AddModule(new TestNethermindModule(Eip8141Prototype.Instance));
-            if (leanSphincsVerifier is not null) builder.AddSingleton(leanSphincsVerifier);
-            _container = builder.Build();
+            _container = new ContainerBuilder().AddModule(new TestNethermindModule(Eip8141Prototype.Instance)).Build();
             _lifetime = _container.BeginLifetimeScope(builder => builder
                 .AddSingleton<IWorldStateScopeProvider>(_container.Resolve<IWorldStateManager>().GlobalWorldState)
                 .AddModule(_container.Resolve<IBlockValidationModule[]>()));
@@ -499,6 +387,7 @@ public class FrameTxBlockProductionTests
             Deploy(Sender, Prepare.EvmCode
                 .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done, 100.Ether);
             Deploy(NeverApproves, SpinForever, 100.Ether);
+            State.CreateAccount(DefaultCodeSigner.Address, 100.Ether);
             foreach ((Address address, byte[] code) in contracts) Deploy(address, code);
             State.Commit(Spec);
             State.CommitTree(0);
@@ -509,8 +398,6 @@ public class FrameTxBlockProductionTests
         public ITransactionProcessor Processor { get; }
         public IReleaseSpec Spec => SpecProvider.GenesisSpec;
         public IBlockProcessor.IBlockTransactionsExecutor ValidationExecutor => _lifetime.Resolve<IBlockProcessor.IBlockTransactionsExecutor>();
-        public IBlockAccessListManager AccessListManager => _lifetime.Resolve<IBlockAccessListManager>();
-        public BalTxProcessorFactory BalTxProcessorFactory => _lifetime.Resolve<BalTxProcessorFactory>();
 
         private void Deploy(Address address, byte[] code, UInt256 balance = default)
         {
@@ -540,7 +427,6 @@ public class FrameTxBlockProductionTests
             Nonce = 0,
             SenderAddress = sender,
             Frames = frames,
-            FrameClaims = [],
             GasPrice = 1,
             DecodedMaxFeePerGas = 1,
         };
