@@ -765,6 +765,44 @@ public class PersistenceManagerTests
         toPersist?.Dispose();
     }
 
+    // The window floor only applies under long finality. With EnableLongFinality=false the backstop is a
+    // plain memory bound and nothing promises retention past it, so the forced fold must NOT be deferred:
+    // at depth 90017 (just past the effective backstop 90016, inside the overshoot band where the
+    // long-finality case defers — see BackstopRaised_PastBackstop_ChunkOvershoot_Deferred) it force-persists.
+    [Test]
+    public void DetermineSnapshotAction_LongFinalityDisabled_PastBackstop_ForcesWithoutClamp()
+    {
+        FlatDbConfig config = new()
+        {
+            CompactSize = 16,
+            MinReorgDepth = 90000,
+            MaxReorgDepth = 90000,
+            LongFinalityMaxReorgDepth = 90000,
+            EnableLongFinality = false,
+            MaxInMemoryBaseSnapshotCount = 160,
+        };
+        using PersistenceManager pm = new(
+            config,
+            ScheduleHelper.CreateWithOffset(config, 0),
+            _finalizedStateProvider,
+            _persistence,
+            _snapshotRepository,
+            NullStatePersistenceBarrier.Instance,
+            LimboLogs.Instance,
+            _persistedSnapshotCompactor,
+            _tier.Loader,
+            Substitute.For<IProcessExitSource>());
+
+        StateId tierTip = CreateStateId(config.CompactSize);
+        using Snapshot expected = CreateSnapshot(Block0, tierTip, compacted: false);
+        _finalizedStateProvider.SetFinalizedBlockNumber(5);
+
+        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(CreateStateId(90017));
+
+        Assert.That(toPersist, Is.Not.Null, "with long finality off the backstop must bound memory, not defer");
+        toPersist?.Dispose();
+    }
+
     // EIP-8252: under the default long-finality config the force-persist backstop depth IS the
     // REORG_RETENTION_WINDOW. MinReorgDepth + CompactSize (128 + 32) stays far below it, so the effective
     // backstop is the window itself (the strict `>` in DetermineSnapshotAction): a depth equal to the

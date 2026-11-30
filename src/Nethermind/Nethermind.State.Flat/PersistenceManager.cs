@@ -262,8 +262,12 @@ public class PersistenceManager(
     // individually reconstructable, so deferring would pin memory without preserving any reorg target. The
     // byte-pressure path is likewise not clamped (it must relieve memory to avoid OOM; documented on
     // MaxInMemorySnapshotBytes).
+    // Only the EIP-8252 window (long finality) needs this floor. With long finality off the backstop is just
+    // a memory bound and nothing promises retention past it, so deferring would only pin CompactSize-1 extra
+    // blocks for no gain: let the fold through.
     private bool ForcedFoldOvershootsWindowFloor(StateId? from, StateId? to, in StateId latestSnapshot) =>
-        from is { } f && to is { } t
+        _enableLongFinality
+        && from is { } f && to is { } t
         && t.BlockNumber - f.BlockNumber <= _compactSize
         && t.BlockNumber > latestSnapshot.BlockNumber.SaturatingSub(_backstopReorgDepth);
 
