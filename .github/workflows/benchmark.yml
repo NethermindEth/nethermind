@@ -122,8 +122,6 @@ jobs:
             echo "head=${head}"
           } >> "${GITHUB_OUTPUT}"
 
-      # A checkout rather than a worktree: the self-hosted runner keeps its workspace between runs, and
-      # checkout cleans what a previous run left in the directory.
       - name: Check out base
         uses: actions/checkout@v6
         with:
