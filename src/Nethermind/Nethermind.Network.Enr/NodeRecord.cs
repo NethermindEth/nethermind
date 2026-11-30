@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.Buffers.Text;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
@@ -19,6 +20,10 @@ namespace Nethermind.Network.Enr;
 /// </summary>
 public class NodeRecord
 {
+    // EIP-778 limits an encoded ENR to 300 bytes.
+    private const int MaxRecordSize = 300;
+    private const string EnrPrefix = "enr:";
+
     private static readonly IEcdsa DefaultEcdsa = new Ecdsa();
 
     private ulong _enrSequence;
@@ -229,20 +234,25 @@ public class NodeRecord
 
     public static NodeRecord FromEnrString(string enrString)
     {
-        const string prefix = "enr:";
-        if (!enrString.StartsWith(prefix, StringComparison.Ordinal))
+        ArgumentNullException.ThrowIfNull(enrString);
+        if (!enrString.StartsWith(EnrPrefix, StringComparison.Ordinal))
         {
             throw new ArgumentException("ENR must start with the 'enr:' prefix.", nameof(enrString));
         }
 
-        string base64 = enrString[prefix.Length..].Replace('-', '+').Replace('_', '/');
-        int padding = (4 - base64.Length % 4) % 4;
-        if (padding is not 0)
+        Span<byte> rlp = stackalloc byte[MaxRecordSize];
+        OperationStatus status = Base64Url.DecodeFromChars(enrString.AsSpan(EnrPrefix.Length), rlp, out _, out int bytesWritten);
+        if (status == OperationStatus.DestinationTooSmall)
         {
-            base64 = string.Concat(base64, new string('=', padding));
+            throw new RlpReaderException("RLP received for ENR is bigger than 300 bytes");
         }
 
-        NodeRecord nodeRecord = FromBytes(Convert.FromBase64String(base64));
+        if (status != OperationStatus.Done)
+        {
+            throw new FormatException("ENR contains invalid Base64Url data.");
+        }
+
+        NodeRecord nodeRecord = FromBytes(rlp[..bytesWritten]);
         nodeRecord._enrString = enrString;
         return nodeRecord;
     }
@@ -432,17 +442,41 @@ public class NodeRecord
     {
         RequireSignature();
 
-        const string prefix = "enr:";
         if (OriginalRlp is not null)
         {
-            return string.Concat(prefix, Base64Url.EncodeToString(OriginalRlp));
+            return EncodeEnrString(OriginalRlp);
         }
 
-        using ArrayPoolSpan<byte> bytes = new(GetRlpLengthWithSignature());
-        RlpWriter writer = RlpWriter.ContentWriter(bytes);
-        Encode(ref writer);
-        Rlp.CheckLength(in writer, bytes.Length);
-        return string.Concat(prefix, Base64Url.EncodeToString(bytes));
+        int rlpLength = GetRlpLengthWithSignature();
+        byte[]? rented = rlpLength > MaxRecordSize ? ArrayPool<byte>.Shared.Rent(rlpLength) : null;
+        try
+        {
+            Span<byte> rlp = rented is not null ? rented.AsSpan(0, rlpLength) : stackalloc byte[rlpLength];
+            RlpWriter writer = RlpWriter.ContentWriter(rlp);
+            Encode(ref writer);
+            Rlp.CheckLength(in writer, rlpLength);
+            return EncodeEnrString(rlp);
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+    }
+
+    private static string EncodeEnrString(ReadOnlySpan<byte> rlp)
+    {
+        if (rlp.Length <= MaxRecordSize)
+        {
+            Span<char> chars = stackalloc char[EnrPrefix.Length + Base64Url.GetEncodedLength(rlp.Length)];
+            EnrPrefix.CopyTo(chars);
+            Base64Url.EncodeToChars(rlp, chars[EnrPrefix.Length..]);
+            return new string(chars);
+        }
+
+        return string.Concat(EnrPrefix, Base64Url.EncodeToString(rlp));
     }
 
     private void RequireSignature()
