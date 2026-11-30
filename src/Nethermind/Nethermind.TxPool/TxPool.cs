@@ -1885,7 +1885,7 @@ namespace Nethermind.TxPool
                 {
                     if (accepted == AcceptTxResult.IncompleteBlobData && tx.Hash is not null)
                     {
-                        _hashCache.DeleteFromCurrentBlock(tx.Hash);
+                        _hashCache.DeleteFromCurrentBlock(SeenKey(tx, in state));
                     }
                     else if (accepted == AcceptTxResult.NonceGap && tx.CarriesBlobs && tx.Hash is { } hash
                         && tx.SenderAddress is { } sender)
@@ -1895,7 +1895,7 @@ namespace Nethermind.TxPool
                         if (GapNonceFilter.IsNonceInOrder(tx.Nonce, state.SenderAccount.Nonce, _blobTransactions.GetAccountDomainBucketCount(sender)))
                         {
                             _hashCache.DeleteNonceGap(sender, predecessorNonce);
-                            _hashCache.DeleteFromCurrentBlock(hash);
+                            _hashCache.DeleteFromCurrentBlock(SeenKey(tx, in state));
                         }
                     }
                     else if ((accepted == AcceptTxResult.InvalidBlobProofs || state.SidecarRejected) && tx.Hash is not null)
@@ -1942,7 +1942,7 @@ namespace Nethermind.TxPool
 
             if (state.FrameValidationYielded && _retryCache.TryDefer(tx.Hash!))
             {
-                _hashCache.DeleteFromCurrentBlock(tx.Hash!);
+                _hashCache.DeleteFromCurrentBlock(SeenKey(tx, in state));
             }
             // A yielded push stays known, so resends buy no validation, and waits for an announcement to refetch it.
             else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(tx.Hash!))
@@ -1962,6 +1962,10 @@ namespace Nethermind.TxPool
                 _logger.Trace($"Adding transaction {tx.ToString("  ")} - managed nonce: {managedNonce} | persistent broadcast {startBroadcast}");
             }
         }
+
+        /// <summary>The key <see cref="AlreadyKnownTxFilter"/> remembered <paramref name="tx"/> by, or its hash when the filter did not run.</summary>
+        private static ValueHash256 SeenKey(Transaction tx, scoped in TxFilteringState state) =>
+            state.SeenKey == default ? tx.Hash!.ValueHash256 : state.SeenKey;
 
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)
         {

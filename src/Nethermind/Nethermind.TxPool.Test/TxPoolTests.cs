@@ -4880,6 +4880,36 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        /// <summary>The transaction id does not commit to a segregated proof, so a copy rejected for a bad proof is
+        /// remembered by its inline hash and cannot shadow a copy with the valid proof, while a resend of the bad copy
+        /// stays known.</summary>
+        [Test]
+        public void Frame_transaction_rejected_for_its_proof_does_not_shadow_a_copy_with_a_valid_proof()
+        {
+            _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+
+            Transaction valid = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            SignFrameTx(valid);
+            Transaction tampered = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            SignFrameTx(tampered, FrameSignatureDefect.TamperedProof);
+            Transaction tamperedResend = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            SignFrameTx(tamperedResend, FrameSignatureDefect.TamperedProof);
+            Assume.That(tampered.Hash, Is.EqualTo(valid.Hash), "precondition: the copies share a transaction id");
+
+            AcceptTxResult tamperedResult = _txPool.SubmitTx(tampered, TxHandlingOptions.None);
+            AcceptTxResult resendResult = _txPool.SubmitTx(tamperedResend, TxHandlingOptions.None);
+            AcceptTxResult validResult = _txPool.SubmitTx(valid, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tamperedResult.ToString(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
+                Assert.That(resendResult, Is.EqualTo(AcceptTxResult.AlreadyKnown));
+                Assert.That(validResult, Is.EqualTo(AcceptTxResult.Accepted), validResult.ToString());
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1));
+            }
+        }
+
         public enum FrameSignatureDefect { None, HighS, LegacyRecoveryId, ForeignSigner, TamperedProof, FrameEditedAfterSigning }
 
         /// <summary>Leads <paramref name="tx"/> with a secp256k1 proof frame by its sender, points each of the sender's

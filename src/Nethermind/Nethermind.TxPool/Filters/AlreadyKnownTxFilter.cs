@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Logging;
 
 namespace Nethermind.TxPool.Filters
@@ -21,14 +23,20 @@ namespace Nethermind.TxPool.Filters
 
         public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
         {
-            if (_hashCache.Get(tx.Hash!))
+            // EIP-8141: the hash of a frame transaction does not commit to its segregated proofs, so a copy rejected for
+            // a bad proof is remembered by its inline hash, leaving a copy with another proof to be judged on its own.
+            state.SeenKey = tx.SupportsFrames && FrameTxValidation.HasSegregatedProof(tx) && !FrameTxValidation.HasElidedProof(tx)
+                ? FrameTxSigHash.ComputeInlineHash(tx)
+                : tx.Hash!.ValueHash256;
+
+            if (_hashCache.Get(tx.Hash!) || _hashCache.Get(state.SeenKey))
             {
                 if (_logger.IsTrace) _logger.Trace($"Found tx in _hashCache. TxHash: {tx?.Hash}, Tx: {tx}");
                 Metrics.PendingTransactionsKnown++;
                 return AcceptTxResult.AlreadyKnown;
             }
 
-            _hashCache.SetForCurrentBlock(tx.Hash!);
+            _hashCache.SetForCurrentBlock(state.SeenKey);
 
             return AcceptTxResult.Accepted;
         }
