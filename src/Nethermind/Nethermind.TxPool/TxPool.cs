@@ -546,12 +546,11 @@ namespace Nethermind.TxPool
         /// the payload parent's state: the snapshot can predate the parent's block and include an already spent entry
         /// before a ready one, and the producer ends the sender's chain at the first rejected candidate.</remarks>
         private IDictionary<AddressAsKey, Transaction[]> SelectReadySenders(
-            IDictionary<AddressAsKey, Transaction[]> bySender, in UInt256 baseFee, ParentNonces? parent = null)
+            IDictionary<AddressAsKey, Transaction[]> bySender, in UInt256 baseFee, IReleaseSpec spec, ParentNonces? parent = null)
         {
             IAccountStateProvider accounts = parent ?? _accounts;
             IReadOnlyStateProvider? parentState = parent?.State;
             IReadOnlyStateProvider state = parentState ?? _headInfo.ReadOnlyStateProvider;
-            IReleaseSpec spec = _specProvider.GetCurrentHeadSpec();
             Dictionary<AddressAsKey, Transaction[]> ready = [with(bySender.Count)];
             foreach ((AddressAsKey sender, Transaction[] bucket) in bySender)
             {
@@ -3101,6 +3100,7 @@ namespace Nethermind.TxPool
         public PendingTransactionsView GetPendingForProduction(BlockHeader targetBlock, bool filterToReadyTx, UInt256 baseFee)
         {
             long forkStateVersion = Volatile.Read(ref _forkStateVersion);
+            IReleaseSpec spec = _specProvider.GetSpec(targetBlock);
             IDictionary<AddressAsKey, Transaction[]> transactions;
             if (filterToReadyTx)
             {
@@ -3109,11 +3109,11 @@ namespace Nethermind.TxPool
                 // can return membership that predates the parent.
                 if (_headInfo.GetProductionParentState(targetBlock) is { } state)
                 {
-                    transactions = SelectReadySenders(transactions, baseFee, GetParentNonces(targetBlock.ParentHash!, state));
+                    transactions = SelectReadySenders(transactions, baseFee, spec, GetParentNonces(targetBlock.ParentHash!, state));
                 }
                 else if (!preUpdate)
                 {
-                    transactions = SelectReadySenders(transactions, baseFee);
+                    transactions = SelectReadySenders(transactions, baseFee, spec);
                 }
                 // Without parent state, keep candidates for the producer to judge against its own state.
             }
@@ -3124,7 +3124,7 @@ namespace Nethermind.TxPool
 
             // Blob selection reserves slots before execution, so a stale candidate can displace an includable one.
             IDictionary<AddressAsKey, Transaction[]> blobTransactions = _blobTransactions.GetProductionSnapshot();
-            if (filterToReadyTx) blobTransactions = SelectReadySenders(blobTransactions, baseFee);
+            if (filterToReadyTx) blobTransactions = SelectReadySenders(blobTransactions, baseFee, spec);
 
             return new(transactions, blobTransactions, IsRevalidatedFor(targetBlock, forkStateVersion));
         }
