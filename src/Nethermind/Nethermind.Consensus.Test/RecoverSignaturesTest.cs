@@ -367,34 +367,42 @@ public class RecoverSignaturesTest
     }
 
     /// <summary>
-    /// A consumer blocked on the recovery recovers the next senders itself, so a block whose transactions run faster
-    /// than the capped workers recover them is not held to the workers' pace.
+    /// A block that reaches processing with a large unclaimed backlog widens its recovery past the cap, since
+    /// execution would only wait on senders; one within the backlog keeps the cap that leaves cores to warming and
+    /// execution.
     /// </summary>
     [Test]
-    public void WaitForCompletion_RecoversPendingSendersOnTheWaitingThread()
+    public void RecoverDataForQueuedProcessing_WidensRecoveryOnlyWhenFarBehind([Values] bool farBehind)
     {
+        int capped = Math.Max(1, Environment.ProcessorCount / 2);
+        Assume.That(Environment.ProcessorCount, Is.GreaterThan(capped), "a single core has nothing to widen to");
         using ManualResetEventSlim gate = new();
-        // More transactions than workers, so the parked workers cannot have claimed them all.
-        Transaction[] txs = SignedTransactions(Environment.ProcessorCount + 4);
-        int waiter = Environment.CurrentManagedThreadId;
-        // Every worker parks on its first claim, so only the waiting thread can recover the rest.
-        GatedEcdsa ecdsa = new(_ecdsa, gate, _ => Environment.CurrentManagedThreadId != waiter);
-        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+        int backlog = capped * RecoverSignatures.WidenBacklogPerWorker;
+        Transaction[] txs = SignedTransactions(farBehind ? backlog + capped + 1 : backlog);
+        Block block = new(Build.A.BlockHeader.TestObject, txs, []);
+        // Every recovery parks, so the parked count is the number of workers recovering.
+        GatedEcdsa ecdsa = new(_ecdsa, gate, static _ => true);
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        RecoverSignatures sut = new(ecdsa, specProvider, Substitute.For<ILogManager>());
 
-        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
-        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        sut.StartRecovery(block.Hash!, txs, spec);
         try
         {
-            Assert.That(() =>
-            {
-                progress.WaitForCompletion(1);
-                return txs.Count(static tx => tx.SenderAddress is null) == ecdsa.Parked;
-            }, Is.True.After(DrainTimeoutMs, PollMs));
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(capped).After(DrainTimeoutMs, PollMs), "the capped workers start");
 
-            using (Assert.EnterMultipleScope())
+            sut.RecoverDataForQueuedProcessing(block);
+
+            if (farBehind)
             {
-                Assert.That(progress.IsCompleted, Is.False, "the parked workers still hold their claims");
-                Assert.That(progress.Recovered, Is.EqualTo(txs.Length - ecdsa.Parked), "the waiter publishes what it recovered");
+                Assert.That(() => ecdsa.Parked, Is.GreaterThan(capped).After(DrainTimeoutMs, PollMs));
+            }
+            else
+            {
+                // Nothing to wait for when the recovery stays capped; a widening would park a joined worker well within this.
+                Thread.Sleep(200);
+                Assert.That(ecdsa.Parked, Is.EqualTo(capped));
             }
         }
         finally
@@ -402,11 +410,7 @@ public class RecoverSignaturesTest
             ReleaseAndDrain(gate, sut, txs);
         }
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
-            Assert.That(progress.Recovered, Is.EqualTo(txs.Length));
-        }
+        Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
     }
 
     [Test]
