@@ -252,7 +252,7 @@ public class RecoverSignaturesTest
         using (Assert.EnterMultipleScope())
         {
             Assert.That(observedBudgets.Count, Is.InRange(16, 20));
-            int expectedBudget = group?.Concurrency ?? (background ? Math.Max(1, Environment.ProcessorCount / 2) : budget == 0 ? Environment.ProcessorCount : budget);
+            int expectedBudget = group?.Concurrency ?? (background || budget == 0 ? Environment.ProcessorCount : budget);
             Assert.That(observedBudgets, Is.All.EqualTo(expectedBudget));
             Assert.That(txs.Select(tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(txs.SelectMany(tx => tx.AuthorizationList!).Select(auth => auth.Authority), Is.All.EqualTo(TestItem.AddressA));
@@ -367,21 +367,28 @@ public class RecoverSignaturesTest
     }
 
     /// <summary>
-    /// A block that reaches processing with a large unclaimed backlog widens its recovery past the cap, since
-    /// execution would only wait on senders; one within the backlog keeps the cap that leaves cores to warming and
-    /// execution.
+    /// Background recovery starts on every core; a block that reaches processing with little left to recover hands
+    /// half of the workers to warming and execution, and one still far behind keeps them all, since execution would
+    /// only wait on its senders.
     /// </summary>
     [Test]
-    public void RecoverDataForQueuedProcessing_WidensRecoveryOnlyWhenFarBehind([Values] bool farBehind)
+    public void RecoverDataForQueuedProcessing_YieldsHalfTheWorkersOnlyWhenAhead([Values] bool farBehind)
     {
-        int capped = Math.Max(1, Environment.ProcessorCount / 2);
-        Assume.That(Environment.ProcessorCount, Is.GreaterThan(capped), "a single core has nothing to widen to");
+        int all = Environment.ProcessorCount;
+        int yielded = Math.Max(1, all / 2);
+        Assume.That(all, Is.GreaterThan(yielded), "a single core has nothing to yield");
         using ManualResetEventSlim gate = new();
-        int backlog = capped * RecoverSignatures.WidenBacklogPerWorker;
-        Transaction[] txs = SignedTransactions(farBehind ? backlog + capped + 1 : backlog);
+        int backlog = yielded * RecoverSignatures.YieldBacklogPerWorker;
+        Transaction[] txs = SignedTransactions(farBehind ? backlog + all + 1 : backlog);
         Block block = new(Build.A.BlockHeader.TestObject, txs, []);
-        // Every recovery parks, so the parked count is the number of workers recovering.
-        GatedEcdsa ecdsa = new(_ecdsa, gate, static _ => true);
+        ConcurrentDictionary<int, bool> threadsAfterProcessingStarts = new();
+        bool processingStarted = false;
+        // Every recovery parks until the gate opens, so the parked count is the number of workers started.
+        GatedEcdsa ecdsa = new(_ecdsa, gate, _ =>
+        {
+            if (Volatile.Read(ref processingStarted)) threadsAfterProcessingStarts.TryAdd(Environment.CurrentManagedThreadId, true);
+            return true;
+        });
         IReleaseSpec spec = ReleaseSpecSubstitute.Create();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
@@ -390,27 +397,21 @@ public class RecoverSignaturesTest
         sut.StartRecovery(block.Hash!, txs, spec);
         try
         {
-            Assert.That(() => ecdsa.Parked, Is.EqualTo(capped).After(DrainTimeoutMs, PollMs), "the capped workers start");
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(all).After(DrainTimeoutMs, PollMs), "every worker starts");
 
             sut.RecoverDataForQueuedProcessing(block);
-
-            if (farBehind)
-            {
-                Assert.That(() => ecdsa.Parked, Is.GreaterThan(capped).After(DrainTimeoutMs, PollMs));
-            }
-            else
-            {
-                // Nothing to wait for when the recovery stays capped; a widening would park a joined worker well within this.
-                Thread.Sleep(200);
-                Assert.That(ecdsa.Parked, Is.EqualTo(capped));
-            }
+            Volatile.Write(ref processingStarted, true);
         }
         finally
         {
             ReleaseAndDrain(gate, sut, txs);
         }
 
-        Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(threadsAfterProcessingStarts.Count, farBehind ? Is.GreaterThan(yielded) : Is.InRange(1, yielded));
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+        }
     }
 
     [Test]

@@ -33,11 +33,11 @@ namespace Nethermind.Consensus.Processing
         private const int ProgressPublicationsPerWorker = 8;
 
         /// <summary>
-        /// Unclaimed transactions per capped worker above which a block reaching processing widens its background
-        /// recovery to every core. At roughly 50 µs a signature, that is a few milliseconds of recovery still to go,
-        /// which execution would otherwise spend waiting on senders.
+        /// Unclaimed transactions per remaining worker up to which a block reaching processing hands half of its
+        /// recovery workers to warming and execution. Above it, at roughly 50 µs a signature, a few milliseconds of
+        /// recovery are still to go, which execution would otherwise spend waiting on senders, so every worker stays.
         /// </summary>
-        internal const int WidenBacklogPerWorker = 64;
+        internal const int YieldBacklogPerWorker = 64;
 
         private readonly IEthereumEcdsa _ecdsa = ecdsa ?? throw new ArgumentNullException(nameof(ecdsa));
         private readonly ISpecProvider _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
@@ -89,13 +89,13 @@ namespace Nethermind.Consensus.Processing
 
         /// <summary>
         /// Whether a recovery started for <paramref name="txs"/> is still running, so the block can go on to
-        /// processing; one too far behind for the block is widened first.
+        /// processing; one far enough ahead of the block yields half of its workers first.
         /// </summary>
         private bool DeferToRecoveryInFlight(Transaction[] txs)
         {
             if (GetInFlight(txs) is not Recovery recovery) return false;
 
-            recovery.WidenIfBehind();
+            recovery.YieldIfAhead();
             return true;
         }
 
@@ -161,7 +161,7 @@ namespace Nethermind.Consensus.Processing
             if (current is not null && !current.IsCompleted && current.BlockHash == blockHash)
                 return;
 
-            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), group?.Concurrency ?? Environment.ProcessorCount, cancellationToken);
+            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, group?.Concurrency ?? Environment.ProcessorCount, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), cancellationToken);
             Volatile.Write(ref _current, recovery);
             try
             {
@@ -315,19 +315,19 @@ namespace Nethermind.Consensus.Processing
         /// waiters wait on.
         /// </summary>
         /// <remarks>
-        /// The recovery starts on <paramref name="concurrency"/> workers so that, while it stays ahead of execution,
-        /// the other cores are left to warming and execution. Once the block reaches processing with a backlog too
-        /// large for that (see <see cref="WidenIfBehind"/>), execution would only wait on senders, so up to
-        /// <paramref name="widenTo"/> workers join. All of them claim transactions from one ascending cursor.
+        /// Until the block reaches processing nothing else competes for the cores, so the recovery starts on
+        /// <paramref name="concurrency"/> workers. From processing on, warming and execution want cores too: a
+        /// recovery far enough ahead keeps only <paramref name="yieldTo"/> of them (see <see cref="YieldIfAhead"/>),
+        /// one still far behind keeps all, since execution would only wait on its senders. Workers claim transactions
+        /// from one ascending cursor, so the ones over the limit leave after their current transaction.
         /// </remarks>
-        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, int concurrency, int widenTo, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
+        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, int concurrency, int yieldTo, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
         {
             private readonly object _gate = new();
             private readonly int _progressBatch = Math.Max(1, txs.Length / (concurrency * ProgressPublicationsPerWorker));
             private int _recovered;
             private int _nextIndex;
-            private int _joinedWorkers;
-            private int _widened;
+            private int _activeWorkers = int.MaxValue;
             private volatile bool _completed;
 
             public Hash256 BlockHash => blockHash;
@@ -352,8 +352,8 @@ namespace Nethermind.Consensus.Processing
                     // later sender to the processing thread. A null sender still rejects the block.
                     if (txs.Length > 3)
                     {
-                        // One claim loop per worker: workers that join later share the cursor, so For cannot hand
-                        // out the transactions itself.
+                        // One claim loop per worker, indexed so that a yield can stop the workers above its limit;
+                        // For therefore cannot hand out the transactions itself.
                         ParallelUnbalancedWork.For(0, concurrency, ParallelUnbalancedWork.DefaultOptions, StartWorker, RecoverClaimed, FinishWorker);
                     }
                     else
@@ -370,11 +370,6 @@ namespace Nethermind.Consensus.Processing
                 }
                 finally
                 {
-                    // Completion promises that every claimed sender has landed and that the count is exact, so it
-                    // waits out the joined workers; each is at most one recovery away from finding the cursor spent.
-                    SpinWait spinner = default;
-                    while (Volatile.Read(ref _joinedWorkers) != 0) spinner.SpinOnce();
-
                     lock (_gate)
                     {
                         _completed = true;
@@ -392,48 +387,16 @@ namespace Nethermind.Consensus.Processing
             private void Recover(int i) => owner.TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
 
             /// <summary>
-            /// Adds workers up to <c>widenTo</c>, once, when more than <see cref="WidenBacklogPerWorker"/> transactions
-            /// per capped worker are still unclaimed.
+            /// Cuts the workers to <c>yieldTo</c> when no more than <see cref="YieldBacklogPerWorker"/> transactions
+            /// per remaining worker are still unclaimed.
             /// </summary>
-            /// <remarks>Called as the block reaches processing. A normal block's recovery is nearly done by then and
-            /// keeps its cap; a block of cheap transactions from many senders, such as a transfer burst, would
-            /// otherwise execute at the pace of the capped workers.</remarks>
-            public void WidenIfBehind()
+            /// <remarks>Called as the block reaches processing, where warming and execution start to want cores. A
+            /// block of cheap transactions from many senders, such as a transfer burst, keeps every worker: execution
+            /// would otherwise run at the pace of the reduced recovery.</remarks>
+            public void YieldIfAhead()
             {
-                int joining = widenTo - concurrency;
-                if (joining <= 0
-                    || _completed
-                    || txs.Length - Volatile.Read(ref _nextIndex) <= concurrency * WidenBacklogPerWorker
-                    || Interlocked.Exchange(ref _widened, 1) != 0)
-                {
-                    return;
-                }
-
-                for (int i = 0; i < joining; i++)
-                {
-                    ThreadPool.UnsafeQueueUserWorkItem(static recovery => recovery.RecoverAsJoinedWorker(), this, preferLocal: false);
-                }
-            }
-
-            private void RecoverAsJoinedWorker()
-            {
-                Interlocked.Increment(ref _joinedWorkers);
-                try
-                {
-                    using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(widenTo - concurrency);
-                    // Joined after completion, the cursor is spent and this ends at once.
-                    if (!_completed) FinishWorker(RecoverClaimed(0, StartWorker()));
-                }
-                catch (Exception e)
-                {
-                    // As in Execute: the senders left behind fall back to the processing thread, and an escaping
-                    // exception would go unhandled on the pool thread.
-                    if (owner._logger.IsError) owner._logger.Error("Early sender recovery failed.", e);
-                }
-                finally
-                {
-                    Interlocked.Decrement(ref _joinedWorkers);
-                }
+                if (txs.Length - Volatile.Read(ref _nextIndex) <= yieldTo * YieldBacklogPerWorker)
+                    Volatile.Write(ref _activeWorkers, yieldTo);
             }
 
             /// <summary>Recovers the next unclaimed transaction; <c>false</c> once none is left or the recovery is cancelled.</summary>
@@ -449,10 +412,10 @@ namespace Nethermind.Consensus.Processing
                 return true;
             }
 
-            private static Worker RecoverClaimed(int _, Worker worker)
+            private static Worker RecoverClaimed(int slot, Worker worker)
             {
                 Recovery recovery = worker.Recovery;
-                while (recovery.TryRecoverNext())
+                while (slot < Volatile.Read(ref recovery._activeWorkers) && recovery.TryRecoverNext())
                 {
                     if (++worker.Pending == recovery._progressBatch)
                     {
