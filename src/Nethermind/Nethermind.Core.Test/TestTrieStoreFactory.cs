@@ -5,7 +5,6 @@ using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Trie.PruningTrieStore;
 using Nethermind.Trie;
-using Nethermind.Trie.Pruning;
 
 namespace Nethermind.Core.Test;
 

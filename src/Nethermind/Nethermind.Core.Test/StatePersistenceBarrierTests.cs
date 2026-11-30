@@ -3,7 +3,6 @@
 
 using System;
 using NUnit.Framework;
-using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.Core.Test;
 

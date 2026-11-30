@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Api.Steps;
 using Nethermind.Db;
-using Nethermind.Trie.PruningTrieStore.Modules;
 
 namespace Nethermind.Init.Steps;
 

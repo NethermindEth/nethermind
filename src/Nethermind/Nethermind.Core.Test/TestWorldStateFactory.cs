@@ -11,7 +11,6 @@ using Nethermind.Evm.State;
 using Nethermind.State;
 using Nethermind.Trie.PruningTrieStore;
 using Nethermind.Trie;
-using Nethermind.Trie.Pruning;
 
 namespace Nethermind.Core.Test;
 
