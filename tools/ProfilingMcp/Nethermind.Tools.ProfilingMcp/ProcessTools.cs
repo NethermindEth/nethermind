@@ -27,9 +27,7 @@ public sealed class ProcessTools
             {
                 using Process process = Process.GetProcessById(pid);
                 string path = TryGetPath(process);
-                if (filter is not null &&
-                    !process.ProcessName.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
-                    !path.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                if (!Matches(filter, process.ProcessName, path))
                     continue;
 
                 table.Add(pid.ToString(CultureInfo.InvariantCulture), $"{process.WorkingSet64 >> 20:N0} MB", process.ProcessName, path);
@@ -41,7 +39,7 @@ public sealed class ProcessTools
         }
 
         string listing = table.Count == 0 ? "No matching .NET processes." : table.ToString();
-        return Environment.GetEnvironmentVariable(ContainerSidecar.NameVariable) is not null && ContainerSidecar.UnreachableProcesses(published) is { Count: > 0 } unreachable
+        return Environment.GetEnvironmentVariable(ContainerSidecar.NameVariable) is not null && ContainerSidecar.UnreachableProcesses(published, filter) is { Count: > 0 } unreachable
             ? $"{listing}\n\nNot profilable from here:\n{string.Join('\n', unreachable)}"
             : listing;
     }
@@ -75,6 +73,10 @@ public sealed class ProcessTools
 
         return $"{(containers.Count == 0 ? "No matching running containers." : containers.ToString())}\n\nDocker contexts:\n{contexts}";
     }
+
+    /// <summary>Whether a process's name or path contains <paramref name="filter"/> (case-insensitive); true when there is no filter.</summary>
+    internal static bool Matches(string? filter, string name, string path) =>
+        filter is null || name.Contains(filter, StringComparison.OrdinalIgnoreCase) || path.Contains(filter, StringComparison.OrdinalIgnoreCase);
 
     private static string TryGetPath(Process process)
     {

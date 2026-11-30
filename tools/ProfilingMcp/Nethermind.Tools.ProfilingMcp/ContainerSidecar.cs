@@ -227,11 +227,12 @@ internal static class ContainerSidecar
 
     /// <summary>Run inside the sidecar: says why each of the target's .NET processes that publish no diagnostics socket the sidecar sees cannot be profiled.</summary>
     /// <param name="published">The processes whose socket the sidecar sees.</param>
+    /// <param name="filter">Only processes whose name or executable path contains this text (case-insensitive), as in the listing.</param>
     /// <remarks>
     /// The sidecar looks for sockets in the temp folder of the container's configuration, fixed when it starts. A process started by a script that
     /// sets another TMPDIR, or that turns the diagnostics port off, would otherwise be missing from the listing with no reason given.
     /// </remarks>
-    internal static List<string> UnreachableProcesses(IReadOnlySet<int> published)
+    internal static List<string> UnreachableProcesses(IReadOnlySet<int> published, string? filter)
     {
         string? ownMounts = new FileInfo("/proc/self/ns/mnt").LinkTarget;
         string? configured = Environment.GetEnvironmentVariable(TargetTempVariable) is { Length: > 0 } temp ? temp : null;
@@ -246,8 +247,10 @@ internal static class ContainerSidecar
                 if (new FileInfo(Path.Combine(process, "ns", "mnt")).LinkTarget == ownMounts || !File.ReadAllText(Path.Combine(process, "maps")).Contains("/libcoreclr.so", StringComparison.Ordinal))
                     continue;
 
-                if (UnreachableReason(File.ReadAllText(Path.Combine(process, "environ")), configured) is { } reason)
-                    unreachable.Add($"PID {pid} ({File.ReadAllText(Path.Combine(process, "comm")).TrimEnd()}) {reason}.");
+                string name = File.ReadAllText(Path.Combine(process, "comm")).TrimEnd();
+                if (ProcessTools.Matches(filter, name, new FileInfo(Path.Combine(process, "exe")).LinkTarget ?? "") &&
+                    UnreachableReason(File.ReadAllText(Path.Combine(process, "environ")), configured) is { } reason)
+                    unreachable.Add($"PID {pid} ({name}) {reason}.");
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
