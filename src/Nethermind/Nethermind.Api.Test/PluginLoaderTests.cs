@@ -179,22 +179,22 @@ public class PluginLoaderTests
     public void Null_order_sorts_like_no_order()
     {
         PluginLoader loader = new(string.Empty, Substitute.For<IFileSystem>(), new TestLogManager().GetClassLogger<PluginLoaderTests>(),
-            typeof(HivePlugin), typeof(EthashPlugin), typeof(CliquePlugin));
+            typeof(HivePlugin), typeof(EthashPlugin), typeof(AuRaPlugin));
         loader.Load();
 
         // The text "null" parses to a null order.
         loader.OrderPlugins(new PluginConfig { PluginOrder = null });
 
-        Assert.That(loader.PluginTypes, Is.EqualTo(new[] { typeof(CliquePlugin), typeof(EthashPlugin), typeof(HivePlugin) }).AsCollection);
+        Assert.That(loader.PluginTypes, Is.EqualTo(new[] { typeof(AuRaPlugin), typeof(EthashPlugin), typeof(HivePlugin) }).AsCollection);
     }
 
-    [TestCase("Hive", "Clique", "Hive")]
-    [TestCase("Hive", "Clique", "hive")]
+    [TestCase("Hive", "AuRa", "Hive")]
+    [TestCase("Hive", "AuRa", "hive")]
     [TestCase("Absent", "Hive", "ABSENT")] // a plugin that is not loaded
     public void Plugin_named_twice_in_order_is_a_configuration_error(params string[] pluginOrder)
     {
         PluginLoader loader = new(string.Empty, Substitute.For<IFileSystem>(), new TestLogManager().GetClassLogger<PluginLoaderTests>(),
-            typeof(CliquePlugin), typeof(HivePlugin));
+            typeof(AuRaPlugin), typeof(HivePlugin));
         loader.Load();
 
         Assert.That(() => loader.OrderPlugins(new PluginConfig { PluginOrder = pluginOrder }),
