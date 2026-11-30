@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -46,14 +48,38 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         fields.ExitSequence(in limits, limitsLength);
 
         UInt256 value = fields.DecodeUInt256<TCanonicalChecks>();
-        ReadOnlyMemory<byte> data = fields.DecodeByteArrayMemory<TCanonicalChecks>(source, _dataRlpLimit);
+        bool isStripped = fields.IsNextSequence;
+        ReadOnlyMemory<byte> data = isStripped
+            ? DecodeStrippedData<TCanonicalChecks>(ref fields)
+            : fields.DecodeByteArrayMemory<TCanonicalChecks>(source, _dataRlpLimit);
 
         reader.ExitSequence(in fields, itemLength, rlpBehaviors);
 
         // Unchecked on purpose: an out-of-range mode or a reserved flag bit from a peer is rejected by
         // FrameTxValidation.IsWellFormed, not here, so the decode stays a pure structural read.
-        return new TxFrame((FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value, data);
+        TxFrame frame = new((FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value, data) { IsProofStripped = isStripped };
+        if (isStripped && !Eip8288Dependencies.IsAggregatable(frame)) ThrowNotStrippable();
+        return frame;
     }
+
+    /// <summary>Reads a stripped proof frame's <c>[claim, len(proof)]</c> into the claim followed by zeros of that length.</summary>
+    /// <remarks>Only a leanSPHINCS proof is stripped, so the length is that of its signature, which also bounds the allocation.</remarks>
+    private static byte[] DecodeStrippedData<TCanonicalChecks>(ref RlpReader reader) where TCanonicalChecks : struct, IFlag
+    {
+        RlpReader elided = reader.EnterSequence<TCanonicalChecks>(out int elidedLength);
+        ReadOnlySpan<byte> claim = elided.ReadBytes();
+        ulong proofLength = elided.DecodeULong<TCanonicalChecks>();
+        if (claim.Length != TxFrame.ClaimLength || proofLength != Eip8141Constants.LeanSphincsSignatureSize) ThrowNotStrippable();
+
+        byte[] data = new byte[TxFrame.ClaimLength + Eip8141Constants.LeanSphincsSignatureSize];
+        claim.CopyTo(data);
+        reader.ExitSequence(in elided, elidedLength);
+        return data;
+    }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowNotStrippable() =>
+        throw new RlpReaderException("Only an aggregatable proof frame may be stripped to [claim, len(proof)]");
 
     public override void Encode(ref RlpWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) =>
         Encode(ref writer, item, elideProof: false);
@@ -64,7 +90,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void Encode(ref RlpWriter writer, TxFrame item, bool elideProof)
     {
-        bool elide = elideProof && item.IsProof;
+        bool elide = item.IsProofStripped || (elideProof && item.IsProof);
         RlpSequence sequence = writer.StartSequence(GetContentLength(item, elide));
         writer.Encode((ulong)item.Mode);
         writer.Encode((ulong)item.Flags);
@@ -113,7 +139,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         writer.EndSequence(sequence);
     }
 
-    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item, elideProof: false));
+    public override int GetLength(TxFrame item, RlpBehaviors rlpBehaviors) => Rlp.LengthOfSequence(GetContentLength(item, elideProof: item.IsProofStripped));
 
     /// <param name="elideProof">See <see cref="Encode(ref RlpWriter, TxFrame, bool)"/>.</param>
     public int GetArrayLength(TxFrame[]? items, bool elideProof = false) => items is null ? 1 : Rlp.LengthOfSequence(GetArrayContentLength(items, elideProof));
@@ -123,7 +149,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         int length = 0;
         for (int i = 0; i < items.Length; i++)
         {
-            length += Rlp.LengthOfSequence(GetContentLength(items[i], elideProof && items[i].IsProof));
+            length += Rlp.LengthOfSequence(GetContentLength(items[i], items[i].IsProofStripped || (elideProof && items[i].IsProof)));
         }
 
         return length;

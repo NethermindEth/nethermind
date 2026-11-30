@@ -204,10 +204,14 @@ public static class Metrics
     public static long LeanVerificationCacheHits;
 
     [CounterMetric]
-    [Description("Number of produced blocks whose leanSPHINCS witnesses were replaced by an EIP-8288 aggregated dependency proof.")]
+    [Description("Number of produced blocks whose leanSPHINCS proofs were stripped and proven by an EIP-8288 dependency proof.")]
     public static long LeanAggregatedBlocks;
 
     [CounterMetric]
-    [Description("Number of produced blocks that kept raw leanSPHINCS witnesses because their EIP-8288 proof was not ready or not smaller.")]
+    [Description("Number of produced blocks that kept their leanSPHINCS proofs inline because their EIP-8288 proof was not ready or not smaller.")]
     public static long LeanRawFallbacks;
+
+    [CounterMetric]
+    [Description("Number of scheduled EIP-8288 production proofs skipped because the prover was busy.")]
+    public static long LeanBackgroundProofsSkipped;
 }

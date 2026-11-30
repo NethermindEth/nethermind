@@ -25,18 +25,67 @@ public readonly record struct AggregatedDependency(ValueHash256 Message, ValueHa
 /// <summary>EIP-8288 dependency-list operations shared by aggregation and block validation.</summary>
 public static class Eip8288Dependencies
 {
-    /// <summary>Whether EIP-8288 aggregates the claims of <paramref name="verifier"/>, whose witnesses an aggregated
-    /// dependency proof then replaces.</summary>
-    /// <remarks>Only <c>LEANSPHINCS_VERIFIER</c>, the one protocol verifier whose scheme the recursive guest verifies. Other
-    /// protocol verifiers and custom contract verifiers keep their raw witnesses: a contract verifier's semantics are its
-    /// code, which the guest does not run.</remarks>
-    public static bool IsAggregatable(Address verifier) => verifier == Eip8141Constants.LeanSphincsVerifierAddress;
+    /// <summary>The execution gas a stripped proof frame's limit must cover: the warm access of the
+    /// <c>LEANSPHINCS_VERIFIER</c> precompile and its fixed cost, which the aggregate stands in for.</summary>
+    public const ulong StrippedFrameMinGas = Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost;
 
-    /// <summary>Maps an aggregatable claim's EIP-8141 resolved dependency to its EIP-8288 dependency.</summary>
-    /// <remarks><c>(LEANSPHINCS_VERIFIER, resolved_key, resolved_msg, gas, witness_len)</c> maps to
-    /// <c>(LEANSPHINCS_SCHEME, data_hash = resolved_msg, verification_key_hash = resolved_key)</c>; the gas and witness
-    /// length are fixed by the verifier, so the mapping is one to one.</remarks>
-    public static AggregatedDependency Map(in ValueHash256 resolvedKey, in ValueHash256 resolvedMsg) => new(resolvedMsg, resolvedKey);
+    /// <summary>Whether EIP-8288 aggregates <paramref name="frame"/>'s claim, so a block may strip its proof.</summary>
+    /// <remarks>Only a proof frame targeting <c>LEANSPHINCS_VERIFIER</c>, the one verifier the recursive guest checks, with a
+    /// proof of the signature's length and a limit that covers the verifier. <c>PROOF_READ_FLAG</c> keeps the bytes for
+    /// <c>VERIFY</c> code, and the guest does not show that a proof hashes to a <c>PROOF_COMMIT_FLAG</c> digest, so either
+    /// flag keeps the proof inline.</remarks>
+    public static bool IsAggregatable(TxFrame frame) =>
+        frame.IsProof
+        && (frame.Flags & TxFrame.ProofFlagsMask) == 0
+        && frame.Target == Eip8141Constants.LeanSphincsVerifierAddress
+        && frame.Data.Length == TxFrame.ClaimLength + Eip8141Constants.LeanSphincsSignatureSize
+        && frame.ExecutionGasLimit >= StrippedFrameMinGas;
+
+    /// <summary>Whether <paramref name="tx"/> has an aggregatable proof frame that still carries its proof.</summary>
+    public static bool HasStrippableFrame(Transaction tx)
+    {
+        foreach (TxFrame frame in tx.Frames ?? [])
+        {
+            if (!frame.IsProofStripped && IsAggregatable(frame)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>A copy of <paramref name="tx"/>, with its hash, whose aggregatable proof frames are stripped; the
+    /// transaction itself when it has none left to strip.</summary>
+    public static Transaction Strip(Transaction tx)
+    {
+        if (!HasStrippableFrame(tx)) return tx;
+
+        TxFrame[] frames = (TxFrame[])tx.Frames!.Clone();
+        for (int i = 0; i < frames.Length; i++)
+        {
+            if (!frames[i].IsProofStripped && IsAggregatable(frames[i])) frames[i] = Strip(frames[i]);
+        }
+
+        Transaction stripped = new();
+        tx.CopyTo(stripped, copyHash: true);
+        stripped.Frames = frames;
+        stripped.ClearLengthCache();
+        return stripped;
+    }
+
+    /// <summary>The stripped form of <paramref name="frame"/>, see <see cref="TxFrame.IsProofStripped"/>.</summary>
+    public static TxFrame Strip(TxFrame frame)
+    {
+        byte[] data = new byte[frame.Data.Length];
+        frame.Data.Span[..TxFrame.ClaimLength].CopyTo(data);
+        return new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value, data)
+        {
+            IsProofStripped = true
+        };
+    }
+
+    /// <summary>Maps an aggregatable proof frame's claim, its key and resolved message, to its EIP-8288 dependency.</summary>
+    /// <remarks>A proof frame's <c>(verifier, msg, key)</c> is EIP-8288's <c>(scheme, data_hash, verification_key_hash)</c>,
+    /// a zero <c>msg</c> resolving to the canonical signature hash.</remarks>
+    public static AggregatedDependency Map(in ValueHash256 key, in ValueHash256 resolvedMsg) => new(resolvedMsg, key);
 
     /// <summary>Spec <c>get_deps_hash</c>: <c>DEPS_HASH</c> over the canonical dependencies' 96-byte triples.</summary>
     /// <remarks>EIP-8288 leaves <c>DEPS_HASH</c> TBD; this uses Keccak-256 over the triples, as the pinned recursive guest

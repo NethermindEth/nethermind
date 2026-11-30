@@ -103,7 +103,9 @@ public struct ReceiptRecoveryBlock
         Hash256? transactionHash = transaction.Hash;
         if (transactionHash is null)
         {
-            transaction.Hash = transactionHash = TxDecoder.Instance.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
+            transaction.Hash = transactionHash = transaction.Type == TxType.FrameTx
+                ? FrameTxId.Compute(transaction)
+                : TxDecoder.Instance.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
         }
 
         return transactionHash;
@@ -119,7 +121,7 @@ public struct ReceiptRecoveryBlock
         }
 
         ReadOnlySpan<byte> hashInput = ReadNextTransactionHashInput(out int encodedLength);
-        ValueHash256 hash = ValueKeccak.Compute(hashInput);
+        ValueHash256 hash = hashInput is [(byte)TxType.FrameTx, ..] ? FrameTxId.Compute(hashInput, _inputMode) : ValueKeccak.Compute(hashInput);
         _currentTransactionPosition += encodedLength;
         _currentTransactionIndex++;
         return hash;

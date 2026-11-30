@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Config;
-using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -19,7 +18,7 @@ namespace Nethermind.Consensus.ProofAggregation;
 
 /// <summary>Rebuilds a payload under <see cref="DependencyProofAggregation.BuilderOnly"/> once the EIP-8288 proof its
 /// build scheduled is ready, so the payload can carry the aggregated proof.</summary>
-/// <remarks>A build under a deadline ships raw witnesses and leaves the proof to a later build, but the payload service
+/// <remarks>A build under a deadline keeps the proofs inline and leaves the aggregate to a later build, but the payload service
 /// rebuilds only when transactions arrive, so a payload over a quiet pool would otherwise never use its proof.</remarks>
 public sealed class AggregatingBlockImprovementContextFactory(
     IBlockImprovementContextFactory inner,
@@ -100,15 +99,16 @@ public sealed class AggregatingBlockImprovementContextFactory(
             second?.Dispose();
         }
 
-        /// <summary>Awaits the statement of the first build's raw leanSPHINCS witnesses, rebuilding at once if it is proven already.</summary>
+        /// <summary>Awaits the statement of the leanSPHINCS claims the first build left unstripped, rebuilding at once if it
+        /// is proven already.</summary>
         private void OnFirstBuilt()
         {
-            if (_first.Best.CurrentBestBlock is not { DependencyProof: [Eip8141Constants.DependencyProofVersionRaw, ..] } block) return;
+            if (_first.Best.CurrentBestBlock is not { } block) return;
 
-            List<AggregatedDependency> dependencies = AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(block));
+            List<AggregatedDependency> dependencies = AggregatedDependencyProof.Strippable(block.Transactions, out _);
             if (dependencies.Count == 0) return;
 
-            ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(dependencies);
+            ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(Eip8288Dependencies.Canonicalize(dependencies));
             lock (_lock) _awaited = depsHash;
             if (_proofCache.TryGetProof(depsHash, out _)) Rebuild();
         }

@@ -178,6 +178,7 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         }
         catch (LeanProverBusyException)
         {
+            Interlocked.Increment(ref Metrics.LeanBackgroundProofsSkipped);
             if (_logger.IsDebug) _logger.Debug("Scheduled EIP-8288 production proof skipped: the prover is busy");
         }
         catch (Exception exception)

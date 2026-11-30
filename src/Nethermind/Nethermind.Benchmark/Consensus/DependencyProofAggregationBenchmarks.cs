@@ -12,7 +12,6 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -51,7 +50,7 @@ public class DependencyProofAggregationBenchmarks
 
     private AggregationInput _input = null!;
     private ValueHash256 _depsHash;
-    private byte[] _rawProof = [];
+    private int _strippedProofBytes;
     private CountingVerifier _verifier = null!;
     private byte[] _lastProof = [];
     private readonly Stopwatch _wall = new();
@@ -68,7 +67,6 @@ public class DependencyProofAggregationBenchmarks
 
         List<AggregatedDependency> deps = [];
         Dictionary<AggregatedDependency, ReadOnlyMemory<byte>> witnessOf = [];
-        List<byte[]> rawWitnesses = [];
         foreach ((ValueHash256 message, byte[] signature) in claims)
         {
             AggregatedDependency dependency = Eip8288Dependencies.Map(key, message);
@@ -77,13 +75,12 @@ public class DependencyProofAggregationBenchmarks
             signature.CopyTo(witness.AsSpan(ValueHash256.MemorySize));
             deps.Add(dependency);
             witnessOf[dependency] = witness;
-            rawWitnesses.Add(signature);
+            _strippedProofBytes += signature.Length;
         }
 
         List<AggregatedDependency> canonical = Eip8288Dependencies.Canonicalize(deps);
         _input = new AggregationInput { Deps = canonical, Witnesses = [.. canonical.Select(d => witnessOf[d])] };
         _depsHash = Eip8288Dependencies.ComputeDepsHash(canonical);
-        _rawProof = FrameTxDependencyProof.Encode(rawWitnesses);
         _verifier = new CountingVerifier(NativeLeanProofVerifier.Instance);
     }
 
@@ -126,7 +123,7 @@ public class DependencyProofAggregationBenchmarks
             verifyMs[i] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         }
 
-        byte[] aggregatedProof = AggregatedDependencyProof.Encode(_lastProof, []);
+        byte[] aggregatedProof = AggregatedDependencyProof.Encode(_lastProof);
         string? directory = Environment.GetEnvironmentVariable("EIP8288_BENCH_RESULTS");
         if (string.IsNullOrEmpty(directory)) return;
 
@@ -145,9 +142,9 @@ public class DependencyProofAggregationBenchmarks
             nativeCallsPerProof = _verifier.Calls / (double)Math.Max(1, _verifier.Proofs),
             starkBytes = _lastProof.Length,
             aggregatedProofBytes = aggregatedProof.Length,
-            rawProofBytes = _rawProof.Length,
+            strippedProofBytes = _strippedProofBytes,
             aggregatedBroadcastMs = BroadcastMs(aggregatedProof.Length),
-            rawBroadcastMs = BroadcastMs(_rawProof.Length),
+            strippedBroadcastMs = BroadcastMs(_strippedProofBytes),
             verifyMs = Median(verifyMs),
         });
         File.AppendAllLines(Path.Combine(directory, "builder.jsonl"), [line]);

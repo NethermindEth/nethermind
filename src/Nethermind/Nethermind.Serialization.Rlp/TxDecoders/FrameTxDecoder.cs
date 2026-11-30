@@ -37,7 +37,26 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         {
             throw new RlpReaderException("RLP data is truncated: frame transaction payload is incomplete.", e);
         }
+
+        // Only a block strips proofs: the mempool form carries every one, which keeps a stripped copy from being
+        // rejected under the identity of the complete one.
+        if ((rlpBehaviors & RlpBehaviors.InMempoolForm) != 0 && HasStrippedFrame(transaction!)) ThrowStrippedInMempoolForm();
+        if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxId.Assign(transaction!);
     }
+
+    private static bool HasStrippedFrame(Transaction transaction)
+    {
+        foreach (TxFrame frame in transaction.Frames!)
+        {
+            if (frame.IsProofStripped) return true;
+        }
+
+        return false;
+    }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowStrippedInMempoolForm() =>
+        throw new RlpReaderException($"{nameof(TxType.FrameTx)} in mempool form must not strip a proof");
 
     private void DecodeFrameTransaction(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
         ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)

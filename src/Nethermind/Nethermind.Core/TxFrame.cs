@@ -154,6 +154,15 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
 
+    /// <summary>Whether a block carries this proof frame stripped: in the form <c>compute_sig_hash</c> elides it to, the
+    /// claim and the proof's length, with the block's EIP-8288 <c>dependency_proof</c> standing in for the proof.</summary>
+    /// <remarks><see cref="Data"/> then holds the claim followed by zeros of the proof's length, so whatever reads only the
+    /// length, the charge included, sees the complete frame, and the proof never verifies by itself.</remarks>
+    public bool IsProofStripped { get; init; }
+
+    /// <summary>Whether the verified dependency proof of the block carrying this stripped proof frame proves its claim.</summary>
+    public bool IsProofAggregated { get; set; }
+
     private Secp256k1Recovery? _secp256k1Recovery;
 
     /// <summary>Records the signer a <c>SECP256K1_VERIFIER</c> proof frame's proof recovers to over

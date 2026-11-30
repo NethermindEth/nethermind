@@ -1020,6 +1020,15 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         }
 
         WorldState.AddAccountRead(verifier);
+
+        // EIP-8288: the block's dependency proof, verified before the block executes, stands in for a stripped proof.
+        if (frame.IsProofStripped)
+        {
+            return frame.IsProofAggregated
+                ? new TransactionSubstate(ReadOnlyMemory<byte>.Empty, refund: 0, destroyList: null, logs: null, shouldRevert: false)
+                : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+        }
+
         if (!isPrecompile && WorldState.GetCodeHash(verifier) == Keccak.OfAnEmptyString)
         {
             return new TransactionSubstate(EvmExceptionType.Revert, isTracingInstructions);
