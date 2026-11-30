@@ -589,6 +589,19 @@ public class InclusionListValidatorTests
     }
 
     [Test]
+    public void Entry_is_excused_when_the_block_size_limit_is_below_the_payload_size_margin()
+    {
+        Block block = Build.A.Block
+            .WithGasLimit(30_000_000)
+            .WithGasUsed(1_000_000)
+            .TestObject;
+        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { Eip7934MaxRlpBlockSize = 1_024 };
+
+        Assert.That(InclusionListValidator.IsSatisfied(block, AtPositions([_validTx]), StateWith(TestItem.AddressA, 10.Ether, 0), spec,
+            _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims: null, payloadSize: 0UL), Is.True);
+    }
+
+    [Test]
     public void Payload_size_counts_transactions_block_access_list_and_non_empty_requests()
     {
         Block block = Build.A.Block.TestObject;

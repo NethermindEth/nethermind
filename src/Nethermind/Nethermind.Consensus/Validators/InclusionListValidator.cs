@@ -255,7 +255,7 @@ public static class InclusionListValidator
     /// <summary>EIP-7805 appendability step 5: whether the entry's bytes fit under <c>IL_PAYLOAD_SIZE_LIMIT</c>.</summary>
     private static bool FitsRemainingPayloadSize(Transaction tx, IReleaseSpec spec, ulong payloadSize) =>
         !spec.IsEip7934Enabled
-        || payloadSize + EncodedLength(tx) + Eip7805Constants.TxFramingBytes <= (ulong)spec.Eip7934MaxRlpBlockSize - Eip7805Constants.PayloadSizeMargin;
+        || payloadSize + EncodedLength(tx) + Eip7805Constants.TxFramingBytes + Eip7805Constants.PayloadSizeMargin <= (ulong)spec.Eip7934MaxRlpBlockSize;
 
     private static ulong EncodedLength(Transaction tx) => (ulong)TxDecoder.Instance.GetLength(tx, RlpBehaviors.SkipTypedWrapping);
 
