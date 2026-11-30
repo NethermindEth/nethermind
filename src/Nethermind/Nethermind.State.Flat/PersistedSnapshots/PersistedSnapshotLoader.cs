@@ -25,6 +25,7 @@ public sealed class PersistedSnapshotLoader(
     IArenaManager arena,
     BlobArenaManager blobs,
     ISnapshotCatalog catalog,
+    IColumnsDb<FlatDbColumns> flatDb,
     IFlatDbConfig config,
     ILogManager logManager) : IPersistedSnapshotLoader
 {
@@ -60,8 +61,11 @@ public sealed class PersistedSnapshotLoader(
         blobs.Initialize();
 
         // Can be millions of entries on a long-running node — materialised once and shared by the
-        // arena init and the parallel load below.
-        List<CatalogEntry> entries = [.. _catalog.Load()];
+        // arena init and the parallel load below. A wiped flat DB's rows are dropped undecoded, as a stale row may not decode.
+        List<CatalogEntry> entries = BasePersistence.ReadWipedForSync(flatDb.GetColumnDb(FlatDbColumns.Metadata))
+            ? DiscardWipedTier()
+            : [.. _catalog.Load()];
+
         IReadOnlySet<int> missingArenas = arena.Initialize(entries);
         if (missingArenas.Count != 0)
             entries.RemoveAll(e => missingArenas.Contains(e.Location.ArenaId));
@@ -73,6 +77,21 @@ public sealed class PersistedSnapshotLoader(
         blobs.SweepUnreferenced();
 
         ReconstructBloom(entries);
+    }
+
+    /// <summary>
+    /// Drops the tier of a flat DB wiped for a state sync, as <c>FlatDb.OnRepair=Resync</c> does. Its snapshots sit on the
+    /// state the wipe deleted, so none of them can be read, yet loading them would report their blocks' state as available.
+    /// </summary>
+    /// <remarks>
+    /// The rows go before the files, which the blob sweep in <see cref="Load"/> deletes and the arena reuses once no row
+    /// references them. The wipe marker stays until the sync persists a state, so a start interrupted here finishes the job.
+    /// </remarks>
+    private List<CatalogEntry> DiscardWipedTier()
+    {
+        int removed = _catalog.Clear();
+        if (removed != 0 && _logger.IsWarn) _logger.Warn($"Discarding the {removed} persisted snapshots kept from before the flat DB was wiped for a state sync.");
+        return [];
     }
 
     private void LoadSnapshotsParallel(List<CatalogEntry> entries)

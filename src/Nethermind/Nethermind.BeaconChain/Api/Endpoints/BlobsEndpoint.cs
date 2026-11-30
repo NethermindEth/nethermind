@@ -131,8 +131,10 @@ internal sealed class BlobsEndpoint(BeaconChainSpec spec, BeaconChainStore store
         wanted = [];
         foreach (string value in values)
         {
-            foreach (string part in value.Split(','))
+            ReadOnlySpan<char> span = value.AsSpan();
+            foreach (Range range in span.Split(','))
             {
+                ReadOnlySpan<char> part = span[range];
                 if (!HexConvert.TryParseHash(part.Trim(), out Hash256? hash))
                 {
                     error = $"Invalid versioned_hashes entry '{part}': expected a 0x-prefixed 32-byte hash.";
