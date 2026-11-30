@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Serialization.Rlp;
@@ -30,9 +32,11 @@ public static class FrameTxProofVerifier
     /// <param name="preempted">Set when evaluation stopped early. No verdict was reached then, so the result is
     /// <see langword="false"/> and <paramref name="error"/> is <see langword="null"/>.</param>
     /// <param name="verifierPrecompiles">Resolves a verifier precompile; <see cref="GetVerifierPrecompile"/> by default.</param>
+    /// <param name="heldClaims">Claims already known to hold, keyed by verifier, gas limit and resolved input. A claim found
+    /// here is not evaluated again, and one that holds is added.</param>
     /// <exception cref="Crypto.NativeLeanBackendException">The leanSPHINCS verifier could not reach a verdict.</exception>
     public static bool VerifyPrecompileClaims(Transaction tx, IReleaseSpec spec, Func<bool>? preempt, out bool preempted, out string? error,
-        Func<Address, IPrecompile?>? verifierPrecompiles = null)
+        Func<Address, IPrecompile?>? verifierPrecompiles = null, LruKeyCache<ValueHash256>? heldClaims = null)
     {
         preempted = false;
         error = null;
@@ -45,32 +49,48 @@ public static class FrameTxProofVerifier
             Address verifier = frame.Target ?? tx.SenderAddress!;
             if (!spec.IsPrecompile(verifier) || (verifierPrecompiles ?? GetVerifierPrecompile)(verifier) is not { } precompile) continue;
 
+            ReadOnlyMemory<byte> input = ResolveInput(frame, ref sigHash, tx);
+            ValueHash256 claimKey = default;
+            if (heldClaims is not null && heldClaims.Get(claimKey = HeldClaimKey(verifier, frame.ExecutionGasLimit, input.Span))) continue;
+
             if (evaluated++ > 0 && preempt?.Invoke() == true)
             {
                 preempted = true;
                 return false;
             }
 
-            if (!Holds(frame, precompile, spec, ref sigHash, tx))
+            if (!Holds(frame, precompile, spec, input))
             {
                 error = FrameTxValidation.ProofClaimDoesNotHold;
                 return false;
             }
+
+            heldClaims?.Set(claimKey);
         }
 
         return true;
     }
 
-    private static bool Holds(TxFrame frame, IPrecompile precompile, IReleaseSpec spec, ref ValueHash256? sigHash, Transaction tx)
+    private static ReadOnlyMemory<byte> ResolveInput(TxFrame frame, ref ValueHash256? sigHash, Transaction tx)
     {
-        ReadOnlyMemory<byte> input = frame.Data;
-        if (frame.ProvesSigHash)
-        {
-            byte[] resolved = frame.Data.ToArray();
-            (sigHash ??= FrameTxSigHash.ComputeValue(tx)).Bytes.CopyTo(resolved.AsSpan(Hash256.Size));
-            input = resolved;
-        }
+        if (!frame.ProvesSigHash) return frame.Data;
 
+        byte[] resolved = frame.Data.ToArray();
+        (sigHash ??= FrameTxSigHash.ComputeValue(tx)).Bytes.CopyTo(resolved.AsSpan(Hash256.Size));
+        return resolved;
+    }
+
+    private static ValueHash256 HeldClaimKey(Address verifier, ulong gasLimit, ReadOnlySpan<byte> input)
+    {
+        byte[] preimage = new byte[Address.Size + sizeof(ulong) + input.Length];
+        verifier.Bytes.CopyTo(preimage.AsSpan());
+        BinaryPrimitives.WriteUInt64BigEndian(preimage.AsSpan(Address.Size), gasLimit);
+        input.CopyTo(preimage.AsSpan(Address.Size + sizeof(ulong)));
+        return ValueKeccak.Compute(preimage);
+    }
+
+    private static bool Holds(TxFrame frame, IPrecompile precompile, IReleaseSpec spec, ReadOnlyMemory<byte> input)
+    {
         ulong access = spec.UseHotAndColdStorage ? Eip8038Constants.WarmAccess : 0;
         ulong gas = access + precompile.BaseGasCost(spec) + precompile.DataGasCost(input, spec);
         return gas <= frame.ExecutionGasLimit && precompile.Run(input, spec);
