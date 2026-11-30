@@ -292,7 +292,7 @@ public class Eth72ProtocolHandler(
 
     protected override void SendNewTransactionCore(Transaction tx)
     {
-        if (!tx.SupportsBlobs)
+        if (!SamplesCellsOf(tx))
         {
             if (tx.CanBeBroadcast())
             {
@@ -314,7 +314,7 @@ public class Eth72ProtocolHandler(
 
     protected override bool ShouldNotifyTransactionCore(Transaction tx)
     {
-        if (!tx.SupportsBlobs || tx.Hash is null)
+        if (!SamplesCellsOf(tx) || tx.Hash is null)
         {
             return base.ShouldNotifyTransactionCore(tx);
         }
@@ -357,8 +357,9 @@ public class Eth72ProtocolHandler(
         BlobCellMask? pendingMask = null;
         foreach (Transaction tx in txs)
         {
-            BlobCellMask mask = tx.SupportsBlobs ? GetAnnouncementMask(tx) : BlobCellMask.Empty;
-            if (tx.SupportsBlobs && mask.IsEmpty)
+            bool samplesCells = SamplesCellsOf(tx);
+            BlobCellMask mask = samplesCells ? GetAnnouncementMask(tx) : BlobCellMask.Empty;
+            if (samplesCells && mask.IsEmpty)
             {
                 continue;
             }
@@ -449,7 +450,7 @@ public class Eth72ProtocolHandler(
                 continue;
             }
 
-            bool supportsBlobs = SamplesCells(txType, hash);
+            bool supportsBlobs = SamplesCells(txType, hash, announcementMask);
             bool cellAnnouncementBackedOff = supportsBlobs && IsCellAnnouncementBackedOff(hash);
             bool tracksCells = _blobSupportEnabled && supportsBlobs && !cellAnnouncementBackedOff;
             if (tracksCells)
@@ -584,8 +585,9 @@ public class Eth72ProtocolHandler(
         }
 
         // A type-6 is announced at its full network size and never joins the type-3 cell protocol, so the
-        // requester can neither size-match nor refill the elided record: its sidecar must travel with it.
-        if (!IsBlobCarryingFrameTransaction(tx))
+        // requester can neither size-match nor refill the elided record: its sidecar must travel with it. On a
+        // connection that samples its cells, EIP-8437 serves it elided instead.
+        if (!IsBlobCarryingFrameTransaction(tx) || SamplesFrameTxCells)
         {
             return true;
         }
@@ -941,7 +943,11 @@ public class Eth72ProtocolHandler(
 
                 // Both submission and sparse-blob assembly may retain the transaction, even on failure.
                 currentIdx++;
-                if (!tx.SupportsBlobs)
+                if (IsElidedFrameBlobTransaction(tx))
+                {
+                    PrepareAndMaybeSubmitSparseBlobTransaction(tx, isTrace);
+                }
+                else if (!tx.SupportsBlobs)
                 {
                     PrepareAndSubmitTransaction(tx, isTrace);
                 }
@@ -986,7 +992,7 @@ public class Eth72ProtocolHandler(
     private void OnNewPending(object? sender, TxEventArgs e)
     {
         Transaction tx = e.Transaction;
-        if (!tx.SupportsBlobs || tx.Hash is null)
+        if (!SamplesCellsOf(tx) || tx.Hash is null)
         {
             return;
         }
@@ -1706,9 +1712,23 @@ public class Eth72ProtocolHandler(
     }
 
     /// <summary>Whether an announced transaction's cells are sampled: a blob transaction's, and a blob-carrying frame
-    /// transaction's only while an EIP-8437 wrapper's elided copy of it awaits them.</summary>
-    private bool SamplesCells(TxType txType, in ValueHash256 hash) =>
-        txType.SupportsBlobs() || (txType == TxType.FrameTx && _sparseBlobPoolPeerRegistry.HasRecordedTransaction(hash));
+    /// transaction's while an EIP-8437 wrapper's elided copy of it awaits them, or, on a connection that samples frame
+    /// transactions' cells, whenever its announcement promises cells.</summary>
+    /// <remarks>A frame transaction's type does not tell whether it carries blobs, so only a nonempty mask counts.</remarks>
+    private bool SamplesCells(TxType txType, in ValueHash256 hash, BlobCellMask announcementMask) =>
+        txType.SupportsBlobs()
+        || (txType == TxType.FrameTx
+            && ((SamplesFrameTxCells && !announcementMask.IsEmpty) || _sparseBlobPoolPeerRegistry.HasRecordedTransaction(hash)));
+
+    /// <summary>Whether blob-carrying frame transactions use the sparse blobpool on this connection: announced with a cell
+    /// mask, served and received with elided blob data, and sampled, as EIP-8437 specifies for <c>eth/75</c>.</summary>
+    private protected virtual bool SamplesFrameTxCells => false;
+
+    /// <summary>Whether <paramref name="tx"/>'s blob availability is sampled through cells on this connection.</summary>
+    private bool SamplesCellsOf(Transaction tx) => tx.SupportsBlobs || (SamplesFrameTxCells && IsBlobCarryingFrameTransaction(tx));
+
+    private bool IsElidedFrameBlobTransaction(Transaction tx) =>
+        SamplesFrameTxCells && IsBlobCarryingFrameTransaction(tx) && tx.NetworkWrapper is ShardBlobNetworkWrapper { Blobs.Length: 0 };
 
     private BlobCellMask ExtractAnnouncementMask(NewPooledTransactionHashesMessage72 message, ReadOnlySpan<byte> types)
     {
@@ -1784,8 +1804,9 @@ public class Eth72ProtocolHandler(
 
         if (!tx.Type.SupportsBlobs())
         {
-            // A type-6 sidecar is verified here because it arrives whole; the sparse cell protocol that
-            // defers type-3 verification to a later Cells response does not cover it.
+            // A type-6 sidecar is verified here when it arrives whole; an elided one's cells are verified as they
+            // arrive, as a type-3's are.
+            if (IsElidedFrameBlobTransaction(tx)) return ValidateSparsePooledBlobTransaction(tx);
             return !IsBlobCarryingFrameTransaction(tx) || ValidateFullPooledBlobSidecar(tx);
         }
 
@@ -1973,8 +1994,15 @@ public class Eth72ProtocolHandler(
         }
     }
 
-    private static int GetAnnouncementSize(Transaction tx)
+    private int GetAnnouncementSize(Transaction tx)
     {
+        // EIP-8437: a blob-carrying type-6 is announced at the size of the pooled form it is served in, with complete
+        // witnesses and elided blob data, whose layout the type-3 size derivation below does not describe.
+        if (SamplesFrameTxCells && IsBlobCarryingFrameTransaction(tx))
+        {
+            return _txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Transaction? elided) ? elided.GetLength() : 0;
+        }
+
         if (!tx.SupportsBlobs)
         {
             return tx.GetLength();

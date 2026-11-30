@@ -14,6 +14,7 @@ using Nethermind.Consensus;
 using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -22,6 +23,8 @@ using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
+using Nethermind.Network.P2P.Subprotocols.Eth.V66;
+using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72.Messages;
@@ -38,6 +41,8 @@ using Nethermind.Synchronization;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
+using PooledTransactionsMessage65 = Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages.PooledTransactionsMessage;
+using PooledTransactionsMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages.PooledTransactionsMessage;
 
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V75;
 
@@ -164,26 +169,88 @@ public class Eth75ProtocolHandlerTests
         }
     }
 
-    /// <summary>A blob-carrying frame transaction's cell announcement is tracked only while an EIP-8437 wrapper's elided copy
-    /// of it awaits cells; other frame transactions keep travelling whole.</summary>
+    /// <summary>On <c>eth/75</c>, EIP-8437 extends cell announcements to blob-carrying frame transactions: one announced with a
+    /// cell mask is tracked as a provider, whether or not a wrapper's elided copy of it awaits cells, and one announced without
+    /// a mask is a whole-transaction announcement.</summary>
     [TestCase(true, 1)]
     [TestCase(false, 0)]
-    public void Tracks_frame_cell_announcements_only_for_an_aggregated_copy_awaiting_cells(bool awaiting, int providers)
+    public void Tracks_frame_cell_announcements_that_promise_cells(bool withMask, int providers)
     {
         Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
-        if (awaiting)
-        {
-            byte[] encoded = ProofWrapperCodec.Normalize(tx)!;
-            Transaction elided = TxDecoder.Instance.DecodeCompleteNotNull(encoded, ProofWrapperCodec.TransactionBehaviors);
-            elided.ClaimWitnesses![0] = Nethermind.Evm.TransactionProcessing.FrameTxClaimVerifier.AggregatedWitness;
-            AcceptTxResult? recorded = _registry.RecordTransaction(_handler, elided);
-            Assert.That(_registry.HasRecordedTransaction(tx.Hash!.ValueHash256), Is.True, recorded?.ToString() ?? "null");
-        }
 
-        Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [tx.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Full.ToBytes()),
-            Eth72MessageCode.NewPooledTransactionHashes);
+        Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [tx.GetLength()], [tx.Hash!.ValueHash256],
+            (withMask ? BlobCellMask.Full : BlobCellMask.Empty).ToBytes()), Eth72MessageCode.NewPooledTransactionHashes);
 
         Assert.That(_registry.GetFullProviderAnnouncementCount(tx.Hash!.ValueHash256), Is.EqualTo(providers));
+    }
+
+    /// <summary>EIP-8437: on <c>eth/75</c> a blob-carrying type-6 is announced with its cell mask, at the size of its pooled
+    /// form with complete witnesses and elided blob data.</summary>
+    [Test]
+    public void Blob_carrying_frame_transaction_is_announced_with_its_cell_mask_at_its_elided_size()
+    {
+        (Transaction tx, Transaction elided) = PooledBlobFrameTransaction();
+
+        _handler.SendNewTransaction(tx);
+
+        NewPooledTransactionHashesMessage72 announcement = Delivered<NewPooledTransactionHashesMessage72>().Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(announcement.Sizes, Is.EqualTo(new[] { elided.GetLength() }));
+            Assert.That(announcement.CellMask, Is.EqualTo(BlobCellMask.Full.ToBytes()));
+        }
+    }
+
+    [Test]
+    public void Blob_carrying_frame_transaction_is_served_with_complete_witnesses_and_elided_blob_data()
+    {
+        (Transaction tx, _) = PooledBlobFrameTransaction();
+        using GetPooledTransactionsMessage request = new(new[] { tx.Hash!.ValueHash256 }.ToPooledList());
+
+        Handle(request, Eth66MessageCode.GetPooledTransactions);
+
+        Transaction served = Delivered<PooledTransactionsMessage66>().Single().EthMessage.Transactions.Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(served.Hash, Is.EqualTo(tx.Hash));
+            Assert.That(served.ClaimWitnesses, Is.EqualTo(tx.ClaimWitnesses));
+            Assert.That(((ShardBlobNetworkWrapper)served.NetworkWrapper!).Blobs, Is.Empty);
+        }
+    }
+
+    /// <summary>An elided blob-carrying type-6 received in pooled exchange goes to cell sampling, which submits it once its
+    /// blobs are available, rather than straight to the pool.</summary>
+    [Test]
+    public void Elided_blob_carrying_frame_transaction_received_is_sampled()
+    {
+        (Transaction tx, Transaction elided) = PooledBlobFrameTransaction();
+        _txPool.NotifyAboutTx(default, default!).ReturnsForAnyArgs(AnnounceResult.RequestRequired);
+        Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [elided.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Full.ToBytes()),
+            Eth72MessageCode.NewPooledTransactionHashes);
+        long requestId = Delivered<GetPooledTransactionsMessage>().Single().RequestId;
+        using PooledTransactionsMessage66 response = new(requestId, new PooledTransactionsMessage65(new[] { elided }.ToPooledList()));
+
+        Handle(response, Eth66MessageCode.PooledTransactions);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_registry.HasRecordedTransaction(tx.Hash!.ValueHash256), Is.True);
+            _txPool.DidNotReceiveWithAnyArgs().SubmitTx(default!, default);
+        }
+    }
+
+    /// <summary>A blob-carrying frame transaction the pool holds, with its elided pooled form.</summary>
+    private (Transaction Tx, Transaction Elided) PooledBlobFrameTransaction()
+    {
+        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        Transaction elided = BlobTransactionPayload.Elide(tx);
+        _txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Arg.Any<Transaction?>())
+            .Returns(call =>
+            {
+                call[1] = elided;
+                return true;
+            });
+        return (tx, elided);
     }
 
     /// <summary>Whether a cell mask is required depends on the announced types alone: a frame transaction announced without

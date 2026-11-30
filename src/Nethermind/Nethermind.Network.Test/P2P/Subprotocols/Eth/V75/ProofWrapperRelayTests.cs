@@ -925,22 +925,22 @@ public class ProofWrapperRelayTests
         Assert.That(context.Registry.HasRecordedTransaction(tx.Hash!.ValueHash256), Is.False);
     }
 
-    /// <summary>An elided blob-carrying frame transaction is sampled only when a verified wrapper covered it: one without
-    /// aggregated witnesses goes to the pool as before.</summary>
+    /// <summary>A blob-carrying frame transaction whose blob data arrives elided, from a wrapper or from <c>eth/75</c> pooled
+    /// exchange, is sampled; one with its blobs whole is admitted directly.</summary>
     [Test]
-    public void Registry_SamplesOnlyAggregatedBlobFrameTransactions()
+    public void Registry_SamplesAnElidedBlobFrameTransaction_AndAdmitsAWholeOne([Values] bool elided)
     {
         using Context context = new();
         FakePeer peer = context.Peer();
-        Transaction raw = FrameTxTestFrames.LeanSphincsBlobTx(0);
-        raw.NetworkWrapper = ((ShardBlobNetworkWrapper)raw.NetworkWrapper!) with { Blobs = [] };
+        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        if (elided) tx.NetworkWrapper = ((ShardBlobNetworkWrapper)tx.NetworkWrapper!) with { Blobs = [] };
 
-        context.Registry.RecordTransaction(peer, raw);
+        context.Registry.RecordTransaction(peer, tx);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(context.Registry.HasRecordedTransaction(raw.Hash!.ValueHash256), Is.False);
-            context.TxPool.ReceivedWithAnyArgs(1).SubmitTx(default!, default);
+            Assert.That(context.Registry.HasRecordedTransaction(tx.Hash!.ValueHash256), Is.EqualTo(elided));
+            context.TxPool.ReceivedWithAnyArgs(elided ? 0 : 1).SubmitTx(default!, default);
         }
     }
 

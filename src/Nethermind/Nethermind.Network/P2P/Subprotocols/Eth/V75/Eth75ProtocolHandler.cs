@@ -69,6 +69,10 @@ public class Eth75ProtocolHandler(
     public override byte ProtocolVersion => Version;
     public override int MessageIdSpaceSize => Eth75Protocol.MessageIdSpaceSize;
 
+    /// <inheritdoc/>
+    /// <remarks>EIP-8437 extends the sparse blobpool to blob-carrying type-6 transactions on <c>eth/75</c>.</remarks>
+    private protected override bool SamplesFrameTxCells => true;
+
     public override void Init()
     {
         base.Init();
