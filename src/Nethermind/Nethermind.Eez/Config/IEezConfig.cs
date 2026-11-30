@@ -126,6 +126,17 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "How many blocks the sequencer may build above what L1 settled before it waits; 0 for no limit.", DefaultValue = "64")]
     ulong MaxSpeculativeDepth { get; set; }
 
+    [ConfigItem(Description = "Whether to settle a RollupX chain the upstream sequencer produces: compose batches from the blocks the follower " +
+        "takes from `Eez.SequencerRpcUrl` and post them with the proofs of `Eez.Provers`. Requires `Eez.FollowerEnabled`.", DefaultValue = "false")]
+    bool ComposerEnabled { get; set; }
+
+    [ConfigItem(Description = "The JSON-RPC URL serving `eez_executionWitnessByBlockHash` for the sequencer's blocks. Required when " +
+        "`Eez.ComposerEnabled` is set.", DefaultValue = "null")]
+    string? WitnessRpcUrl { get; set; }
+
+    [ConfigItem(Description = "How many blocks above what L1 settled the composer waits for before it settles them.", DefaultValue = "150")]
+    ulong ComposerSettleBlocks { get; set; }
+
     [ConfigItem(Description = "The beneficiary of the blocks the sequencer produces; the batch's DA carries it. The zero address when not set.",
         DefaultValue = "null")]
     string? SequencerFeeRecipient { get; set; }

@@ -105,7 +105,7 @@ public partial class EezModule(IEezConfig config, EezChainRules rules) : Module
             .AddSingleton<IUnsafeHeadSource>(NullUnsafeHeadSource.Instance)
             .AddSingleton<EezFollower>()
             .AddSingleton<EezDriver>(static ctx => new EezDriver(ctx.Resolve<EezFollower>(),
-                ctx.Resolve<IEezConfig>().SequencerEnabled ? ctx.Resolve<IEezSequencer>() : null, ctx.Resolve<IEezConfig>(), ctx.Resolve<ITimestamper>(),
+                ctx.Resolve<IEezConfig>() is { SequencerEnabled: true } or { ComposerEnabled: true } ? ctx.Resolve<IEezSequencer>() : null, ctx.Resolve<IEezConfig>(), ctx.Resolve<ITimestamper>(),
                 ctx.Resolve<IProcessExitSource>(), ctx.Resolve<ILogManager>(),
                 ctx.Resolve<IEezConfig>().PeerSyncEnabled ? ctx.Resolve<EezPeerNetwork>() : null));
 
@@ -138,6 +138,11 @@ public partial class EezModule(IEezConfig config, EezChainRules rules) : Module
         if (config.SequencerEnabled)
         {
             LoadSequencer(builder);
+        }
+
+        if (config.ComposerEnabled)
+        {
+            LoadRollupXComposer(builder);
         }
 
         if (config.PeerSyncEnabled)
@@ -188,6 +193,7 @@ public partial class EezModule(IEezConfig config, EezChainRules rules) : Module
     private void LoadSequencer(ContainerBuilder builder)
     {
         RollupTiming timing = RollupTiming.From(config);
+        LoadPosting(builder, timing, Attesters);
         Address beneficiary = string.IsNullOrEmpty(config.SequencerFeeRecipient) ? Address.Zero : new Address(config.SequencerFeeRecipient);
         builder
             .AddDatabase(WitnessStore.DbName, WitnessStore.DbName, "eezWitnesses")
@@ -199,23 +205,6 @@ public partial class EezModule(IEezConfig config, EezChainRules rules) : Module
             .AddSingleton<ISequencedBlocks, ILiveBlockProducer, IDerivedBlockExecutor, IEezL2Engine, IWitnessRecorder, ILogManager>(
                 (live, derived, engine, witnesses, logManager) => new SequencedBlocks(live, derived, engine, witnesses, beneficiary, logManager))
             .AddSingleton<OptimisticLedger>()
-            .AddSingleton<AttestationQuorum, ITimestamper, ILogManager>((clock, logManager) =>
-                new AttestationQuorum(Attesters(), new ProveRetry(timing, clock), TimeSpan.FromMilliseconds(config.AttestationGraceMs), logManager))
-            .AddSingleton<IQuorumRegistrationReader, IEezL1Api, ILogManager>((l1, logManager) =>
-                new QuorumRegistrationReader(l1, new Address(config.RegistryAddress!), config.RollupId, logManager))
-            .AddKeyedSingleton<IJsonRpcClient>(BuilderRpcClientKey, static ctx =>
-            {
-                IEezConfig eez = ctx.Resolve<IEezConfig>();
-                return string.IsNullOrEmpty(eez.L1BuilderRpcUrl)
-                    ? ctx.ResolveKeyed<IJsonRpcClient>(L1RpcClientKey)
-                    : new BasicJsonRpcClient(new Uri(eez.L1BuilderRpcUrl), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>());
-            })
-            .AddSingleton<IL1PostingApi>(static ctx => new L1PostingApi(ctx.ResolveKeyed<IJsonRpcClient>(L1RpcClientKey),
-                ctx.ResolveKeyed<IJsonRpcClient>(BuilderRpcClientKey), ctx.Resolve<IJsonSerializer>()))
-            .AddSingleton<IPostBatchPoster, IL1PostingApi, IEezL1Api, IKeyStore, ILogManager>((posting, l1, keyStore, logManager) =>
-                new PostBatchPoster(posting, l1, PosterSigner(keyStore, logManager),
-                    new PostingSettings(config.L1ChainId, new Address(config.RegistryAddress!), config.RollupId, new Address(config.PosterAddress!),
-                        config.PostBatchPriorityFee, config.MaxPostBatchGas, !string.IsNullOrEmpty(config.L1BuilderRpcUrl)), logManager))
             .AddSingleton<IBatchCheck, LocalSettlementCheck>()
             .AddSingleton<ISyncSlotComposer>(ctx => new SyncSlotComposer(ctx.Resolve<IBlockTree>(), ctx.Resolve<ISequencedBlocks>(), ctx.Resolve<IWitnessRecorder>(),
                 ctx.Resolve<OptimisticLedger>(), ctx.Resolve<AttestationQuorum>(), ctx.Resolve<IQuorumRegistrationReader>(), ctx.Resolve<IPostBatchPoster>(),
@@ -224,6 +213,26 @@ public partial class EezModule(IEezConfig config, EezChainRules rules) : Module
             .AddSingleton<IEezSequencer>(ctx => new EezSequencer(timing, ctx.Resolve<IBlockTree>(), ctx.Resolve<ISequencedBlocks>(),
                 ctx.Resolve<ISyncSlotComposer>(), ctx.Resolve<ITimestamper>(), config.MaxSpeculativeDepth, ctx.Resolve<ILogManager>()));
     }
+
+    /// <summary>The attesters' quorum and the poster that submits what they sign.</summary>
+    private void LoadPosting(ContainerBuilder builder, RollupTiming timing, Func<IAttester[]> attesters) => builder
+        .AddSingleton<AttestationQuorum, ITimestamper, ILogManager>((clock, logManager) =>
+            new AttestationQuorum(attesters(), new ProveRetry(timing, clock), TimeSpan.FromMilliseconds(config.AttestationGraceMs), logManager))
+        .AddSingleton<IQuorumRegistrationReader, IEezL1Api, ILogManager>((l1, logManager) =>
+            new QuorumRegistrationReader(l1, new Address(config.RegistryAddress!), config.RollupId, logManager))
+        .AddKeyedSingleton<IJsonRpcClient>(BuilderRpcClientKey, static ctx =>
+        {
+            IEezConfig eez = ctx.Resolve<IEezConfig>();
+            return string.IsNullOrEmpty(eez.L1BuilderRpcUrl)
+                ? ctx.ResolveKeyed<IJsonRpcClient>(L1RpcClientKey)
+                : new BasicJsonRpcClient(new Uri(eez.L1BuilderRpcUrl), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>());
+        })
+        .AddSingleton<IL1PostingApi>(static ctx => new L1PostingApi(ctx.ResolveKeyed<IJsonRpcClient>(L1RpcClientKey),
+            ctx.ResolveKeyed<IJsonRpcClient>(BuilderRpcClientKey), ctx.Resolve<IJsonSerializer>()))
+        .AddSingleton<IPostBatchPoster, IL1PostingApi, IEezL1Api, IKeyStore, ILogManager>((posting, l1, keyStore, logManager) =>
+            new PostBatchPoster(posting, l1, PosterSigner(keyStore, logManager),
+                new PostingSettings(config.L1ChainId, new Address(config.RegistryAddress!), config.RollupId, new Address(config.PosterAddress!),
+                    config.PostBatchPriorityFee, config.MaxPostBatchGas, !string.IsNullOrEmpty(config.L1BuilderRpcUrl)), logManager));
 
     /// <summary>
     /// The poster key, read from the keystore with its own password file into a signer only the sequencer holds, so no

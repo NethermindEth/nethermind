@@ -194,6 +194,57 @@ public class EezPluginTests
         }
     }
 
+    [Test]
+    public void EnsureComposerConfig_Complete_Starts() =>
+        Assert.That(() => EezPlugin.EnsureComposerConfig(ComposerConfig(), NativeRollupX, new KeyStoreConfig()), Throws.Nothing, "every field the composer needs is set");
+
+    [Test]
+    public void EnsureComposerConfig_UpstreamSubmissionLead_Starts()
+    {
+        EezConfig config = ComposerConfig();
+        (config.ProofTimeMs, config.SubmissionSlackMs) = (2_500, 7_500);
+
+        Assert.That(() => EezPlugin.EnsureComposerConfig(config, NativeRollupX, new KeyStoreConfig()), Throws.Nothing,
+            "a composer produces no blocks, so only the proof and the submission lead must fit the slot");
+    }
+
+    [TestCase("chain", "native RollupX", TestName = "EnsureComposerConfig_Rollup0Chain_RefusesToStart")]
+    [TestCase("follower", nameof(IEezConfig.FollowerEnabled), TestName = "EnsureComposerConfig_WithoutTheFollower_RefusesToStart")]
+    [TestCase("sequencer", nameof(IEezConfig.SequencerEnabled), TestName = "EnsureComposerConfig_AlsoSequencing_RefusesToStart")]
+    [TestCase("source", nameof(IEezConfig.SequencerRpcUrl), TestName = "EnsureComposerConfig_NoBlockSource_RefusesToStart")]
+    [TestCase("witness", nameof(IEezConfig.WitnessRpcUrl), TestName = "EnsureComposerConfig_NoWitnessSource_RefusesToStart")]
+    [TestCase("settle", nameof(IEezConfig.ComposerSettleBlocks), TestName = "EnsureComposerConfig_NeverDue_RefusesToStart")]
+    [TestCase("poster", nameof(IEezConfig.PosterAddress), TestName = "EnsureComposerConfig_NoPoster_RefusesToStart")]
+    [TestCase("slot", nameof(IEezConfig.SubmissionSlackMs), TestName = "EnsureComposerConfig_ProofAndSlackFillTheSlot_RefusesToStart")]
+    public void EnsureComposerConfig_FieldMissingOrInvalid(string spoil, string field)
+    {
+        EezConfig config = ComposerConfig();
+        switch (spoil)
+        {
+            case "follower": config.FollowerEnabled = false; break;
+            case "sequencer": config.SequencerEnabled = true; break;
+            case "source": config.SequencerRpcUrl = null; break;
+            case "witness": config.WitnessRpcUrl = "not a url"; break;
+            case "settle": config.ComposerSettleBlocks = 0; break;
+            case "poster": config.PosterAddress = null; break;
+            case "slot": (config.ProofTimeMs, config.SubmissionSlackMs) = (4_500, 7_500); break;
+        }
+
+        Assert.That(() => EezPlugin.EnsureComposerConfig(config, spoil == "chain" ? RollupX : NativeRollupX, new KeyStoreConfig()),
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(field));
+    }
+
+    private static readonly EezChainRules NativeRollupX = EezChainRules.NativeRollupX(RollupX.Schedule!, TestItem.AddressD, NativeSystemTxFormat.ContractV7);
+
+    private static EezConfig ComposerConfig()
+    {
+        EezConfig config = SequencerConfig();
+        (config.SequencerEnabled, config.ComposerEnabled) = (false, true);
+        config.SequencerRpcUrl = "http://127.0.0.1:18688";
+        config.WitnessRpcUrl = "http://127.0.0.1:18998";
+        return config;
+    }
+
     private static EezConfig FollowerConfig() => new()
     {
         FollowerEnabled = true,

@@ -5,9 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Net.Http;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -81,8 +78,7 @@ public class RollupXDevnetTests
 
     private sealed record Config(Uri L1Rpc, Uri L2Rpc, Uri L2Front, Uri Builder, Address Registry, string PosterKey, ProverConfig[] Provers);
 
-    /// <param name="ComposerPfx">With <paramref name="ServerPem"/>, connects over mutual TLS and pins the server certificate.</param>
-    private sealed record ProverConfig(Uri Url, Address ProofSystem, Address Signer, Hash256 VerificationKey, string? ComposerPfx = null, string? ServerPem = null);
+    private sealed record ProverConfig(Uri Url, Address ProofSystem, Address Signer, Hash256 VerificationKey);
 
     private sealed class Devnet : IAsyncDisposable
     {
@@ -201,24 +197,8 @@ public class RollupXDevnetTests
             return (Rlp.Decode<Block>(rlp)!, rlp);
         }
 
-        private static GrpcChannel Channel(ProverConfig prover)
-        {
-            GrpcChannelOptions options = new() { MaxSendMessageSize = 1 << 30 };
-            if (prover is { ComposerPfx: { } pfx, ServerPem: { } pem })
-            {
-                string server = X509CertificateLoader.LoadCertificateFromFile(pem).GetCertHashString(HashAlgorithmName.SHA256);
-                options.HttpHandler = new SocketsHttpHandler
-                {
-                    SslOptions =
-                    {
-                        ClientCertificates = [X509CertificateLoader.LoadPkcs12FromFile(pfx, null)],
-                        RemoteCertificateValidationCallback = (_, certificate, _, _) => certificate?.GetCertHashString(HashAlgorithmName.SHA256) == server,
-                    },
-                };
-            }
-
-            return GrpcChannel.ForAddress(prover.Url, options);
-        }
+        private static GrpcChannel Channel(ProverConfig prover) =>
+            GrpcChannel.ForAddress(prover.Url, new GrpcChannelOptions { MaxSendMessageSize = 1 << 30 });
 
         private static ulong Number(string? hex) => Convert.ToUInt64(hex, 16);
 
