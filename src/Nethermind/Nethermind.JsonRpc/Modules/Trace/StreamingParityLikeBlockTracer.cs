@@ -198,6 +198,14 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
     {
         if (_pendingRewardTrace is null) return;
 
+        // Filtered trace+rewards held the transaction action tree on this shell. Return it before
+        // attaching the reward so pooled subtraces are not leaked.
+        if (_pendingRewardTrace.Action is not null)
+        {
+            _reusableTxTracer?.ReturnBuiltActionTree(_pendingRewardTrace.Action);
+            _pendingRewardTrace.Action = null;
+        }
+
         _pendingRewardTrace.Action = new ParityTraceAction
         {
             RewardType = rewardType,

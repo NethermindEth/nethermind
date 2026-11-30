@@ -9,6 +9,7 @@ using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.JsonRpc.Modules.Trace;
 using NUnit.Framework;
@@ -60,14 +61,21 @@ public class StreamingParityLikeBlockTracerRewardTests
         ArrayBufferWriter<byte> sink = new();
         using Utf8JsonWriter writer = new(sink);
         using StreamingParityLikeBlockTracer tracer = new(
-            tx.Hash!, ParityTraceTypes.Rewards, ParityTraceStreamMode.Replay, includeTxHash: true,
+            tx.Hash!, ParityTraceTypes.Trace | ParityTraceTypes.Rewards, ParityTraceStreamMode.Replay, includeTxHash: true,
             writer, pipeWriter: null, CancellationToken.None);
 
         IBlockTracer blockTracer = tracer;
         Block block = Build.A.Block.WithTransactions(tx).WithBeneficiary(TestItem.AddressE).TestObject;
         blockTracer.StartNewBlockTrace(block);
 
-        using (ITxTracer ignored = blockTracer.StartNewTxTrace(tx)) { }
+        // Nested call so ReportReward must return the prior action tree before attaching the reward.
+        using (ITxTracer txTracer = blockTracer.StartNewTxTrace(tx))
+        {
+            txTracer.ReportAction(21000, 0, TestItem.AddressA, TestItem.AddressC, [], ExecutionType.CALL);
+            txTracer.ReportAction(10000, 0, TestItem.AddressC, TestItem.AddressD, [], ExecutionType.CALL);
+            txTracer.ReportActionEnd(9000, []);
+            txTracer.ReportActionEnd(20000, []);
+        }
         blockTracer.EndTxTrace();
 
         // Filtered replays skip the null reward shell; ReportReward mutates the held tx trace.
@@ -82,6 +90,41 @@ public class StreamingParityLikeBlockTracerRewardTests
             Assert.That(document.RootElement.GetProperty("vmTrace").ValueKind, Is.EqualTo(JsonValueKind.Null), json);
             Assert.That(document.RootElement.GetProperty("trace")[0].GetProperty("type").GetString(), Is.EqualTo("reward"), json);
             Assert.That(document.RootElement.GetProperty("transactionHash").GetString(), Is.EqualTo(tx.Hash!.ToString()), json);
+        }
+    }
+
+    [Test]
+    public void Replay_block_emits_miner_then_ommer_reward_envelopes()
+    {
+        ArrayBufferWriter<byte> sink = new();
+        using Utf8JsonWriter writer = new(sink);
+        using StreamingParityLikeBlockTracer tracer = new(
+            ParityTraceTypes.Trace | ParityTraceTypes.Rewards, ParityTraceStreamMode.Replay, includeTxHash: true,
+            writer, pipeWriter: null, CancellationToken.None);
+
+        IBlockTracer blockTracer = tracer;
+        Block block = Build.A.Block.WithBeneficiary(TestItem.AddressE).TestObject;
+        blockTracer.StartNewBlockTrace(block);
+
+        using (ITxTracer _ = blockTracer.StartNewTxTrace(null)) { }
+        blockTracer.EndTxTrace();
+        blockTracer.ReportReward(TestItem.AddressE, "block", 2.Ether);
+
+        // Next reward shell must flush the miner envelope before opening the ommer one.
+        using (ITxTracer _ = blockTracer.StartNewTxTrace(null)) { }
+        blockTracer.EndTxTrace();
+        blockTracer.ReportReward(TestItem.AddressB, "uncle", 1.Ether);
+        blockTracer.EndBlockTrace();
+        writer.Flush();
+
+        string json = Encoding.UTF8.GetString(sink.WrittenSpan);
+        // Two consecutive replay objects concatenated; parse by wrapping as a JSON array.
+        using JsonDocument document = JsonDocument.Parse("[" + json.Replace("}{", "},{") + "]");
+        Assert.That(document.RootElement.GetArrayLength(), Is.EqualTo(2), json);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(document.RootElement[0].GetProperty("trace")[0].GetProperty("action").GetProperty("rewardType").GetString(), Is.EqualTo("block"), json);
+            Assert.That(document.RootElement[1].GetProperty("trace")[0].GetProperty("action").GetProperty("rewardType").GetString(), Is.EqualTo("uncle"), json);
         }
     }
 }

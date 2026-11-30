@@ -262,6 +262,10 @@ public class StreamingParityLikeTxTracer : ParityLikeTxTracer
 
     protected override void ReturnExcludedAction(ParityTraceAction action) => ReturnActionTree(action);
 
+    /// <summary>Returns an action tree that left this tracer via <see cref="BuildResult"/> so a later
+    /// replacement (for example attaching a reward) does not leak pooled nodes.</summary>
+    internal void ReturnBuiltActionTree(ParityTraceAction action) => ReturnActionTree(action);
+
     private void ReturnActionTree(ParityTraceAction action)
     {
         List<ParityTraceAction> subtraces = action.Subtraces;
