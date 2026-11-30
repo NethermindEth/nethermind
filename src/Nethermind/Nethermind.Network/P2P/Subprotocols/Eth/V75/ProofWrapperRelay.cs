@@ -97,6 +97,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
     private readonly ITxPool _txPool;
     private readonly ISparseBlobPoolPeerRegistry? _sparseBlobPoolPeerRegistry;
+    private readonly Func<bool>? _blockWorkInProgress;
     private readonly DependencyProofCache _proofCache;
     private readonly ISpecProvider _specProvider;
     private readonly IBlockTree _blockTree;
@@ -130,8 +131,9 @@ public sealed class ProofWrapperRelay : IDisposable
 
     public ProofWrapperRelay(ITxPool txPool, DependencyProofCache proofCache, ISpecProvider specProvider, IBlockTree blockTree,
         ITimestamper timestamper, IBlocksConfig blocksConfig, ILogManager logManager,
-        ISparseBlobPoolPeerRegistry? sparseBlobPoolPeerRegistry = null)
+        ISparseBlobPoolPeerRegistry? sparseBlobPoolPeerRegistry = null, IChainHeadInfoProvider? chainHeadInfo = null)
     {
+        _blockWorkInProgress = chainHeadInfo is null ? null : () => chainHeadInfo.IsProcessingBlock || chainHeadInfo.IsBuildingBlock;
         _txPool = txPool;
         _sparseBlobPoolPeerRegistry = sparseBlobPoolPeerRegistry;
         _proofCache = proofCache;
@@ -644,18 +646,18 @@ public sealed class ProofWrapperRelay : IDisposable
             throw new ProtocolViolation("wrapper does not match its announcement");
         }
 
-        if (!CheckRetainedProofs(wrapper, served.Hash)) return;
+        if (!TryMeasureRetainedProofs(wrapper, out bool hasRetainedProofs)) return;
 
-        // A proof verified before costs nothing; any other takes from the sender's verification budget, and one beyond it is
-        // left to another announcer, as no fault of the sender.
+        // A proof verified before costs nothing, but retained proofs still need verifying; any other takes from the sender's
+        // verification budget, and one beyond it is left to another announcer, as no fault of the sender.
         bool verified = _proofCache.IsVerified(wrapper.DepsHash, Eip8288Constants.AggregatedVk, wrapper.Proof);
-        if (!verified)
+        if (!verified || hasRetainedProofs)
         {
             lock (_lock)
             {
                 // A hash fetched only for its proven statement, from a peer out of budget, that comes with another proof is
                 // the peer's fault; any other refusal is not, and waits or goes to the next announcer.
-                if (_fetches.TryGetValue(served.Hash, out Fetch? fetch) && fetch.Fetcher == peer && fetch.Exempted)
+                if (!verified && _fetches.TryGetValue(served.Hash, out Fetch? fetch) && fetch.Fetcher == peer && fetch.Exempted)
                 {
                     CountFailure(peer, state.Budget);
                     return;
@@ -669,6 +671,15 @@ public sealed class ProofWrapperRelay : IDisposable
                     return;
                 }
             }
+        }
+
+        switch (CheckRetainedProofs(wrapper, served.Hash))
+        {
+            case RetainedProofs.Deferred:
+                deferred.Add(served.Hash);
+                return;
+            case RetainedProofs.Refused:
+                return;
         }
 
         if (!verified && !ProofWrapperCodec.VerifyProof(wrapper, _proofCache))
@@ -687,29 +698,44 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
-    /// <summary>Checks a wrapper's retained precompile proofs before its aggregate, as EIP-8437 asks of cheap ones, within
-    /// <see cref="MaxRetainedProofGas"/> per transaction and <see cref="MaxRetainedProofGasPerWrapper"/> in all.</summary>
-    /// <returns>Whether the aggregate may be verified next. A failed proof discards the wrapper, without blame; a refusal
-    /// under the budgets or a verifier this node cannot run only leaves it to another announcer.</returns>
-    private bool CheckRetainedProofs(ProofWrapper wrapper, in ValueHash256 hash)
+    /// <summary>Measures a wrapper's retained proof work against <see cref="MaxRetainedProofGas"/> per transaction and
+    /// <see cref="MaxRetainedProofGasPerWrapper"/> in all, refusing it, as a policy decision, once either is exceeded.</summary>
+    /// <param name="hasRetainedProofs">Whether some proof frame keeps its proof, so verification work remains.</param>
+    /// <returns>Whether the wrapper is within both bounds.</returns>
+    private static bool TryMeasureRetainedProofs(ProofWrapper wrapper, out bool hasRetainedProofs)
     {
+        hasRetainedProofs = false;
         ulong total = 0;
         foreach (Transaction transaction in wrapper.Transactions)
         {
             ulong retained = 0;
             foreach (TxFrame frame in transaction.Frames!)
             {
-                if (frame.IsProof && !frame.IsProofStripped) retained += frame.ExecutionGasLimit;
-            }
+                if (!frame.IsProof || frame.IsProofStripped) continue;
+                hasRetainedProofs = true;
+                // Compared by subtraction, so that no limit, however large, wraps the sums past the bounds.
+                if (frame.ExecutionGasLimit > MaxRetainedProofGas - retained || frame.ExecutionGasLimit > MaxRetainedProofGasPerWrapper - total)
+                {
+                    ProofWrapperMetrics.Record(ProofWrapperMetrics.RetainedProofsRefused);
+                    return false;
+                }
 
-            total += retained;
-            if (retained > MaxRetainedProofGas || total > MaxRetainedProofGasPerWrapper)
-            {
-                ProofWrapperMetrics.Record(ProofWrapperMetrics.RetainedProofsRefused);
-                return false;
+                retained += frame.ExecutionGasLimit;
+                total += frame.ExecutionGasLimit;
             }
         }
 
+        return true;
+    }
+
+    private enum RetainedProofs { Valid, Deferred, Refused }
+
+    /// <summary>Checks a wrapper's retained precompile proofs before its aggregate, as EIP-8437 asks of cheap ones.</summary>
+    /// <returns><see cref="RetainedProofs.Valid"/> when the aggregate may be verified next. A failed proof discards the wrapper
+    /// without blame; verification that yielded to this node's block work is deferred, and a verifier this node cannot run
+    /// leaves the wrapper to another announcer.</returns>
+    private RetainedProofs CheckRetainedProofs(ProofWrapper wrapper, in ValueHash256 hash)
+    {
         // The stripped frames are marked proven only so that their siblings' proofs are checked here; the transactions are
         // dropped with the wrapper if its aggregate then fails.
         ProofWrapperCodec.MarkCovered(wrapper);
@@ -718,18 +744,19 @@ public sealed class ProofWrapperRelay : IDisposable
         {
             foreach (Transaction transaction in wrapper.Transactions)
             {
-                if (FrameTxProofVerifier.VerifyPrecompileClaims(transaction, spec, preempt: null, out _, out string? error)) continue;
+                if (FrameTxProofVerifier.VerifyPrecompileClaims(transaction, spec, _blockWorkInProgress, out bool preempted, out string? error)) continue;
+                if (preempted) return RetainedProofs.Deferred;
                 Discard(hash, $"retained proof of {transaction.Hash} failed: {error}");
-                return false;
+                return RetainedProofs.Refused;
             }
         }
         catch (NativeLeanBackendException exception)
         {
             if (_logger.IsDebug) _logger.Debug($"Proof wrapper {hash} left to another announcer, its retained proofs cannot be verified here: {exception.Message}");
-            return false;
+            return RetainedProofs.Refused;
         }
 
-        return true;
+        return RetainedProofs.Valid;
     }
 
     /// <summary>Admits a verified wrapper's transactions, and holds and relays it unless a retained proof fails.</summary>

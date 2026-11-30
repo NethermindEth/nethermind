@@ -1048,6 +1048,80 @@ public class ProofWrapperRelayTests
         }
     }
 
+    /// <summary>Retained proof work beyond <c>MAX_VERIFY_GAS</c> is refused as a policy decision, before any proof runs, even
+    /// when the limits would wrap a 64-bit sum: the wrapper is neither verified nor discarded, so another announcer may serve it.</summary>
+    [Test]
+    public async Task Fetch_RetainedProofWorkBeyondTheBound_IsRefusedWithoutWrapping()
+    {
+        using Context context = new();
+        TxFrame lean = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes);
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, lean,
+            FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA, ulong.MaxValue), FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA, 2), FrameTxTestFrames.SelfVerify());
+        tx.ChainId = TestBlockchainIds.ChainId;
+        tx.Hash = tx.CalculateHash();
+        ProofWrapper wrapper = context.Wrapper(tx);
+        int verifications = context.Verifier.Verifications;
+
+        await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
+        FakePeer next = context.Peer(wrapper);
+        await context.Relay.OnAnnouncement(next, [Announcement(wrapper)]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.Verifier.Verifications, Is.EqualTo(verifications), "the aggregate is not verified");
+            Assert.That(next.Requests, Is.EqualTo(1), "not discarded, so the next announcer is asked");
+            context.TxPool.DidNotReceiveWithAnyArgs().SubmitTx(default!, default);
+        }
+    }
+
+    /// <summary>Retained proofs cost verification even under an aggregate verified before, so a node out of verification
+    /// budget has them left to another announcer rather than checked.</summary>
+    [Test]
+    public async Task Fetch_RetainedProofsUnderAVerifiedAggregate_AreChargedToTheSender()
+    {
+        using Context context = new();
+        FakePeer spent = await SpentBudgetPeer(context);
+        Transaction tx = Tx(300, TestItem.KeccakE, withSecp256k1Claim: true);
+        ProofWrapper wrapper = context.Wrapper(tx);
+        context.ProofCache.Remember(wrapper.Deps, wrapper.DepsHash, wrapper.Proof);
+        Assert.That(context.ProofCache.VerifyDependencyProof(wrapper.DepsHash, Eip8288Constants.AggregatedVk, wrapper.Proof), Is.True, "precondition");
+        spent.Served = wrapper;
+
+        await context.Relay.OnAnnouncement(spent, [Announcement(wrapper)]);
+        FakePeer next = context.Peer(wrapper);
+        await context.Relay.OnAnnouncement(next, [Announcement(wrapper)]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spent.Disconnected, Is.False);
+            Assert.That(next.Requests, Is.EqualTo(1), "its placeholder proof was not checked on the spent budget, so it was not discarded");
+        }
+    }
+
+    /// <summary>Retained proof verification yields to this node's block work, deferring the fetch without a verdict.</summary>
+    [Test]
+    public async Task Fetch_RetainedProofsDuringBlockWork_AreDeferred()
+    {
+        using Context context = new();
+        context.HeadInfo.IsProcessingBlock.Returns(true);
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes),
+            FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.SelfVerify());
+        tx.ChainId = TestBlockchainIds.ChainId;
+        // The first retained proof holds, so verification reaches the second, where it yields.
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 1);
+        tx.Hash = tx.CalculateHash();
+        ProofWrapper wrapper = context.Wrapper(tx);
+
+        await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.False);
+            Assert.That(context.Relay.FetchCount, Is.EqualTo(1), "kept for a later window, not discarded");
+            context.TxPool.DidNotReceiveWithAnyArgs().SubmitTx(default!, default);
+        }
+    }
+
     /// <summary>A pool refusal of a retained proof after the aggregate verified still discards the wrapper.</summary>
     [Test]
     public async Task Fetch_RetainedProofRefusedByThePool_DiscardsTheWrapper()
@@ -1329,8 +1403,10 @@ public class ProofWrapperRelayTests
             Registry = new SparseBlobPoolPeerRegistry(TxPool, new BlobCustodyTracker(), RunImmediatelyScheduler.Instance, LimboLogs.Instance);
             Relay = new ProofWrapperRelay(TxPool, ProofCache, new TestSingleReleaseSpecProvider(spec ?? Eip8288Prototype.Instance),
                 BlockTree, Timestamper.Default, new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool },
-                LimboLogs.Instance, samplesBlobs ? registry ?? Registry : null);
+                LimboLogs.Instance, samplesBlobs ? registry ?? Registry : null, HeadInfo);
         }
+
+        public IChainHeadInfoProvider HeadInfo { get; } = Substitute.For<IChainHeadInfoProvider>();
 
         public SparseBlobPoolPeerRegistry Registry { get; }
 
