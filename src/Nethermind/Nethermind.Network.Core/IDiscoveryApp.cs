@@ -10,7 +10,7 @@ namespace Nethermind.Network
     public interface IDiscoveryApp : INodeSource, IStoppableService
     {
         Task StartAsync();
-        /// <returns>True when the node was admitted and should count against feeder budgets; false when it was refused or skipped.</returns>
+        /// <returns>True when the node was admitted to the discovery table the DNS feeder budgets for — the discv4 table when discv4 runs, otherwise any table; false when it was refused or skipped.</returns>
         bool AddNodeToDiscovery(Node node);
     }
 }

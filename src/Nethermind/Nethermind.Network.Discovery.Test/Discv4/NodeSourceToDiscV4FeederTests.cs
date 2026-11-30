@@ -189,6 +189,40 @@ public class NodeSourceToDiscV4FeederTests
     }
 
     [Test]
+    [CancelAfter(5000)]
+    public async Task Test_ShouldNotCountDiscv5OnlyAdmissionAgainstTheDiscv4Budget(CancellationToken token)
+    {
+        TestNodeSource source = new();
+        IProcessExitSource processExitSource = Substitute.For<IProcessExitSource>();
+        processExitSource.Token.Returns(token);
+        // A mixed-version composite: discv4 refuses the seed, discv5 alone admits it.
+        Node refusedSeed = new(TestItem.PublicKeyA, TestItem.IPEndPointA);
+        Node admittedSeed = new(TestItem.PublicKeyB, TestItem.IPEndPointB);
+        VerdictDiscoveryApp discv4 = new(node => !ReferenceEquals(node, refusedSeed));
+        VerdictDiscoveryApp discv5 = new(_ => true);
+        CompositeDiscoveryApp discoveryApp = new(
+            new NetworkConfig(),
+            new DiscoveryConfig(),
+            LimboLogs.Instance,
+            CreateListenerState(),
+            [discv4, discv5],
+            budgetAppIndex: 0);
+        NodeSourceToDiscV4Feeder feeder = new(source, discoveryApp, processExitSource, CreateListenerState(), LimboLogs.Instance, 1);
+
+        Task feederTask = feeder.Run();
+        source.AddNode(refusedSeed);
+        source.AddNode(admittedSeed);
+        await feederTask.WaitAsync(token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            // Both seeds still feed both protocol versions; only the discv4 verdict spends the budget.
+            Assert.That(discv4.AddNodeToDiscoveryCalls, Is.EqualTo(2));
+            Assert.That(discv5.AddNodeToDiscoveryCalls, Is.EqualTo(2));
+        }
+    }
+
+    [Test]
     public async Task Test_ShouldNotFeedNodesWithoutBoundDiscoveryListener()
     {
         TestNodeSource source = new();
