@@ -26,10 +26,10 @@ public class Eip8369Profile2Tests
             static tx => tx.Frames = [SelfVerify()], Profile2Exclusion.None);
         yield return Case("DeployThenSelfVerify_IsCandidate",
             static tx => tx.Frames = [Deploy(), SelfVerify()], Profile2Exclusion.None);
-        yield return Case("OnlyVerifyThenPay_UnrecognizedPrefix",
-            static tx => tx.Frames = [OnlyVerify(), Pay()], Profile2Exclusion.UnrecognizedPrefix);
-        yield return Case("DeployThenOnlyVerifyThenPay_UnrecognizedPrefix",
-            static tx => tx.Frames = [Deploy(), OnlyVerify(), Pay()], Profile2Exclusion.UnrecognizedPrefix);
+        yield return Case("OnlyVerifyThenPay_IsCandidate",
+            static tx => tx.Frames = [OnlyVerify(), Pay()], Profile2Exclusion.None);
+        yield return Case("DeployThenOnlyVerifyThenPay_IsCandidate",
+            static tx => tx.Frames = [Deploy(), OnlyVerify(), Pay()], Profile2Exclusion.None);
         // A body frame behind the prefix is outside the prefix, so it does not affect the shape.
         yield return Case("SelfVerifyThenBodyFrame_IsCandidate",
             static tx => tx.Frames = [SelfVerify(), Body()], Profile2Exclusion.None);

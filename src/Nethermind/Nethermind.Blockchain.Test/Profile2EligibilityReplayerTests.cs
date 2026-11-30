@@ -75,6 +75,27 @@ public class Profile2EligibilityReplayerTests
         Assert.That(IsEligible(replayer, block, FrameTx(), index), Is.EqualTo(eligible));
     }
 
+    [TestCase(true, TestName = "Sponsored prefix whose pay frame target reads its own low slot and holds the escrow is eligible")]
+    [TestCase(false, TestName = "Sponsored prefix whose pay frame target is unfunded is ineligible")]
+    public async Task Sponsored_prefix_is_judged_on_the_pay_frames_target(bool funded)
+    {
+        Address sponsor = TestItem.AddressE;
+        using BasicTestBlockchain chain = await CreateChain(Approve(FrameFlags.ApproveExecution), worldState =>
+        {
+            worldState.CreateAccount(sponsor, funded ? 10.Ether : UInt256.Zero);
+            worldState.InsertCode(sponsor, ApproveWhileSlotIsZero(0, FrameFlags.ApprovePayment), Spec);
+        });
+        IProfile2EligibilityReplayer replayer = chain.Container.Resolve<IProfile2EligibilityReplayer>();
+        Transaction tx = FrameTx();
+        tx.Frames =
+        [
+            new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, gasLimit: 100_000, UInt256.Zero, default),
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, gasLimit: 100_000, UInt256.Zero, default),
+        ];
+
+        Assert.That(IsEligible(replayer, ChildOfHead(chain, new ReadOnlyBlockAccessList([Changes()], 1)), tx, 0), Is.EqualTo(funded));
+    }
+
     /// <summary>The payer is held to the <c>max_cost</c> execution escrows at the block's base fee, not to <c>max_fee</c>,
     /// so a candidate the block could have included at this index is never judged ineligible.</summary>
     [TestCase(0, true, TestName = "Payer holding exactly the escrow at the block's base fee is eligible")]
@@ -314,15 +335,18 @@ public class Profile2EligibilityReplayerTests
         new(Sender, storage ?? [], [], balances ?? [], nonces ?? [], []);
 
     // SLOAD(slot); nonzero jumps to a revert, zero approves execution and payment.
-    private static byte[] ApproveWhileSlotIsZero(byte slot) =>
+    private static byte[] ApproveWhileSlotIsZero(byte slot, FrameFlags scope = FrameFlags.ApproveExecutionAndPayment) =>
     [
         (byte)Instruction.PUSH1, slot, (byte)Instruction.SLOAD,
         (byte)Instruction.PUSH1, 0x0e, (byte)Instruction.JUMPI,
-        (byte)Instruction.PUSH1, (byte)FrameFlags.ApproveExecutionAndPayment,
+        (byte)Instruction.PUSH1, (byte)scope,
         (byte)Instruction.PUSH1, 0, (byte)Instruction.PUSH1, 0, (byte)Instruction.APPROVE,
         (byte)Instruction.STOP,
         (byte)Instruction.JUMPDEST, (byte)Instruction.PUSH1, 0, (byte)Instruction.PUSH1, 0, (byte)Instruction.REVERT,
     ];
+
+    private static byte[] Approve(FrameFlags scope) =>
+        [(byte)Instruction.PUSH1, (byte)scope, (byte)Instruction.PUSH1, 0, (byte)Instruction.PUSH1, 0, (byte)Instruction.APPROVE, (byte)Instruction.STOP];
 
     // Expands memory to the given number of words with one MLOAD, then approves execution and payment.
     private static byte[] ExpandMemoryThenApprove(ulong words)

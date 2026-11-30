@@ -18,8 +18,8 @@ public enum Profile2Exclusion : byte
     /// <summary>It carries blob hashes: blob gas has its own budget, over which EIP-8369 defines no omission check.</summary>
     CarriesBlobs,
 
-    /// <summary>Its validation prefix is not self-paid (<c>self_verify</c> or <c>deploy | self_verify</c>), or a prefix
-    /// frame carries <c>ATOMIC_BATCH_FLAG</c>.</summary>
+    /// <summary>Its validation prefix is none of <c>self_verify</c>, <c>deploy | self_verify</c>, <c>only_verify | pay</c>
+    /// and <c>deploy | only_verify | pay</c>, or a prefix frame carries <c>ATOMIC_BATCH_FLAG</c>.</summary>
     UnrecognizedPrefix,
 
     /// <summary>A frame behind the validation prefix has mode <c>VERIFY</c>.</summary>
@@ -65,7 +65,7 @@ public static class Eip8369Profile2
     {
         if (transaction.CarriesBlobs) return Profile2Exclusion.CarriesBlobs;
 
-        if (!HasSelfPaidPrefix(transaction)) return Profile2Exclusion.UnrecognizedPrefix;
+        if (!FrameTxValidation.HasRecognizedValidationPrefix(transaction)) return Profile2Exclusion.UnrecognizedPrefix;
 
         if (FrameTxValidation.HasVerifyFrameAfterPrefix(transaction)) return Profile2Exclusion.VerifyFrameAfterPrefix;
 
@@ -74,12 +74,12 @@ public static class Eip8369Profile2
             : Profile2Exclusion.None;
     }
 
-    private static bool HasSelfPaidPrefix(Transaction transaction)
-    {
-        TxFrame[] frames = transaction.Frames ?? [];
-        int approval = FrameTxValidation.ApprovalSearchStart(frames);
-        return approval < frames.Length && FrameTxValidation.IsSelfVerifyFrame(frames[approval], transaction.SenderAddress);
-    }
+    /// <summary>EIP-7805 <c>payer</c> of a declared prefix: <c>sender</c> for a <c>self_verify</c> shape, the
+    /// <c>pay</c> frame's resolved target otherwise; <c>null</c> when the prefix matches no admitted shape.</summary>
+    public static Address? DeclaredPayer(Transaction transaction) =>
+        transaction.Frames is { } frames && FrameTxValidation.RecognizedPrefixLength(frames, transaction.SenderAddress) is { } length
+            ? frames[length - 1].Target ?? transaction.SenderAddress
+            : null;
 
     /// <summary>
     /// EIP-7805 <c>verify_cost(T)</c>: "the EIP-8141 <c>signature_verification_cost</c> of <c>T</c> plus the
