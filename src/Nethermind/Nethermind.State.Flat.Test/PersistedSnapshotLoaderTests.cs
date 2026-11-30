@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Core;
 using Nethermind.Core.Test.IO;
 using Nethermind.Db;
 using Nethermind.Logging;
@@ -125,6 +127,39 @@ public class PersistedSnapshotLoaderTests
         {
             Assert.That(initializedWith, Is.Zero);
             Assert.That(catalogDb.GetAllKeys(), Is.Empty);
+        }
+    }
+
+    [Test]
+    public void Clear_EmptiesACatalogLargerThanOneBatch()
+    {
+        const int rows = 25_001;
+        BatchCountingMemDb catalogDb = new();
+        for (int i = 0; i < rows; i++)
+        {
+            byte[] key = new byte[41];
+            BinaryPrimitives.WriteInt32BigEndian(key, i);
+            catalogDb.Set(key, [1]);
+        }
+
+        int removed = new SnapshotCatalog(catalogDb).Clear();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removed, Is.EqualTo(rows));
+            Assert.That(catalogDb.GetAllKeys(), Is.Empty);
+            Assert.That(catalogDb.Batches, Is.EqualTo(3), "a batch per 10,000 keys");
+        }
+    }
+
+    private sealed class BatchCountingMemDb : MemDb
+    {
+        public int Batches { get; private set; }
+
+        public override IWriteBatch StartWriteBatch()
+        {
+            Batches++;
+            return base.StartWriteBatch();
         }
     }
 
