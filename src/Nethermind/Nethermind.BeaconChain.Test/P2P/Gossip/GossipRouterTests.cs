@@ -441,11 +441,16 @@ public partial class GossipRouterTests
         BlockBeforeFinalizedForLaterPayload,
         AtFinalizedStartSlot,
         SlotMismatch,
+        ParentRootMismatch,
         BuilderIndexMismatch,
+        PrevRandaoMismatch,
+        GasLimitMismatch,
         BlockHashMismatch,
         ExecutionRequestsRootMismatch,
         TooManyWithdrawals,
         MaxWithdrawals,
+        EmptyTransaction,
+        NonEmptyTransactions,
     }
 
     // validate_execution_payload_envelope_gossip (gloas/p2p-interface.md), in the router's order; an envelope that passes, or whose
@@ -466,11 +471,16 @@ public partial class GossipRouterTests
     [TestCase(EnvelopeCase.BlockBeforeFinalizedForLaterPayload, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.AtFinalizedStartSlot, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.SlotMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
+    [TestCase(EnvelopeCase.ParentRootMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.BuilderIndexMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
+    [TestCase(EnvelopeCase.PrevRandaoMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
+    [TestCase(EnvelopeCase.GasLimitMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.BlockHashMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.ExecutionRequestsRootMismatch, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
     [TestCase(EnvelopeCase.TooManyWithdrawals, MessageValidity.Rejected, GossipDropReason.LimitExceeded, false)]
     [TestCase(EnvelopeCase.MaxWithdrawals, MessageValidity.Ignored, null, true)]
+    [TestCase(EnvelopeCase.EmptyTransaction, MessageValidity.Rejected, GossipDropReason.InvalidField, false)]
+    [TestCase(EnvelopeCase.NonEmptyTransactions, MessageValidity.Ignored, null, true)]
     [TestCase(EnvelopeCase.Valid, MessageValidity.Ignored, null, true)]
     public void Envelope_verdict_and_consumption_follow_the_gossip_rules(EnvelopeCase testCase, MessageValidity expected, GossipDropReason? reason, bool raised)
     {
@@ -530,8 +540,17 @@ public partial class GossipRouterTests
             case EnvelopeCase.SlotMismatch:
                 message.Payload!.SlotNumber = EnvelopeFixture.WallSlot - 1;
                 break;
+            case EnvelopeCase.ParentRootMismatch:
+                message.ParentBeaconBlockRoot = Keccak.OfAnEmptyString;
+                break;
             case EnvelopeCase.BuilderIndexMismatch:
                 message.BuilderIndex = EnvelopeFixture.BuilderIndex + 1;
+                break;
+            case EnvelopeCase.PrevRandaoMismatch:
+                message.Payload!.PrevRandao = Keccak.OfAnEmptyString;
+                break;
+            case EnvelopeCase.GasLimitMismatch:
+                message.Payload!.GasLimit = 1;
                 break;
             case EnvelopeCase.BlockHashMismatch:
                 message.Payload!.BlockHash = Keccak.OfAnEmptyString;
@@ -545,6 +564,9 @@ public partial class GossipRouterTests
             case EnvelopeCase.TooManyWithdrawals or EnvelopeCase.MaxWithdrawals:
                 int withdrawals = Presets.MaxWithdrawalsPerPayload + (testCase == EnvelopeCase.TooManyWithdrawals ? 1 : 0);
                 message.Payload!.Withdrawals = [.. Enumerable.Range(0, withdrawals).Select(static i => new Nethermind.Merge.Plugin.SszRest.SszWithdrawal { Index = (ulong)i, Address = Address.Zero })];
+                break;
+            case EnvelopeCase.EmptyTransaction or EnvelopeCase.NonEmptyTransactions:
+                message.Payload!.Transactions = [new TransactionGloas { Bytes = [0x02] }, new TransactionGloas { Bytes = testCase == EnvelopeCase.EmptyTransaction ? [] : [0x02] }];
                 break;
         }
 
@@ -706,6 +728,7 @@ public partial class GossipRouterTests
     private sealed class EnvelopeFixture
     {
         public const ulong BuilderIndex = 5;
+        public const ulong GasLimit = 60_000_000;
         public static readonly ulong WallSlot = FirstGloasSlot + 3 * Sepolia.SlotsPerEpoch + 1;
         public static readonly ulong FinalizedBlockSlot = FirstGloasSlot + Sepolia.SlotsPerEpoch;
         private static readonly ulong FinalizedEpoch = Sepolia.GloasForkEpoch + 2;
@@ -749,6 +772,7 @@ public partial class GossipRouterTests
             SignedBeaconBlockGloas block = CreateMinimalGloasBlock(slot, parentRoot);
             ExecutionPayloadBid bid = block.Message!.Body!.SignedExecutionPayloadBid!.Message!;
             bid.BuilderIndex = BuilderIndex;
+            bid.GasLimit = GasLimit;
             bid.BlockHash = BlockHash;
             bid.ExecutionRequestsRoot = SszRoots.HashTreeRoot(new ExecutionRequestsGloas());
             Hash256 root = SszRoots.HashTreeRoot(block.Message);
@@ -764,7 +788,7 @@ public partial class GossipRouterTests
         {
             Message = new ExecutionPayloadEnvelope
             {
-                Payload = new ExecutionPayloadGloas { SlotNumber = WallSlot, BlockHash = BlockHash, Withdrawals = [] },
+                Payload = new ExecutionPayloadGloas { SlotNumber = WallSlot, BlockHash = BlockHash, GasLimit = GasLimit, Withdrawals = [] },
                 ExecutionRequests = new ExecutionRequestsGloas(),
                 BuilderIndex = builderIndex,
                 BeaconBlockRoot = blockRoot ?? BlockRoot,

@@ -1462,7 +1462,7 @@ public class DeferredBlockColumnFetchTests
         }
 
         public ExecutionPayloadEnvelopeImportResult ImportEnvelope(SignedExecutionPayloadEnvelope envelope) => inner.ImportEnvelope(envelope);
-        public bool? VerifyEnvelopeSignature(SignedExecutionPayloadEnvelope envelope) => inner.VerifyEnvelopeSignature(envelope);
+        public bool? VerifyGossipEnvelope(SignedExecutionPayloadEnvelope envelope) => inner.VerifyGossipEnvelope(envelope);
         public void OnSlotTick(ulong slot) => inner.OnSlotTick(slot);
         public HeadView ComputeHead() => inner.ComputeHead();
         public void OnForkchoiceUpdated(Hash256 headRoot, Hash256 headExecutionHash, PayloadStatusV1 status) => inner.OnForkchoiceUpdated(headRoot, headExecutionHash, status);
