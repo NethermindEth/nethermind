@@ -4816,7 +4816,7 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void ClearStaleMarkersAbove_WhenRaiseAtOrBelowHighWaterMarkOverlapsSweep_DoesNotClampBeforeNextFcuClearsIt()
+    public void ClearStaleMarkersAbove_WhenInsertOverlapsSweep_OnlyCanonicalRaiseInvalidatesClamp([Values] bool setAsMain)
     {
         BatchReadMemDb blockInfoDb = new();
         ChainLevelInfoRepository innerRepo = new(blockInfoDb);
@@ -4850,17 +4850,29 @@ public class BlockTreeTests
         // Drop cache so MultiLoadLevel decodes fresh instances from DB before the overlapping Insert runs.
         ((IClearableCache)innerRepo).ClearCache();
 
-        BlockHeader concurrentCanonical5 = Build.A.BlockHeader
-            .WithNumber(5)
-            .WithParent(nonCanonicalAbove[2])
-            .WithDifficulty(0)
-            .WithTotalDifficulty(0)
-            .WithExtraData([0x55])
-            .TestObject;
+        // For setAsMain=true, insert a canonical marker at level 5 (<= high-water mark 10) right after MultiLoadLevel
+        // already read level 5 as non-canonical. For setAsMain=false, add a non-canonical sibling at already-canonical
+        // level 1 to verify that persisting an existing canonical level without setting it canonical does not bump the generation.
+        BlockHeader overlapping = setAsMain
+            ? Build.A.BlockHeader
+                .WithNumber(5)
+                .WithParent(nonCanonicalAbove[2])
+                .WithDifficulty(0)
+                .WithTotalDifficulty(0)
+                .WithExtraData([0x55])
+                .TestObject
+            : Build.A.BlockHeader
+                .WithNumber(1)
+                .WithParent(genesis.Header)
+                .WithDifficulty(0)
+                .WithTotalDifficulty(0)
+                .WithExtraData([0x55])
+                .TestObject;
+        BlockTreeInsertHeaderOptions insertOptions = setAsMain
+            ? BlockTreeInsertHeaderOptions.None
+            : BlockTreeInsertHeaderOptions.NotOnMainChain;
 
-        // Simulate a concurrent Insert(NotOnMainChain: false) at level 5 (<= high-water mark 10) right after
-        // MultiLoadLevel already read level 5 as non-canonical.
-        repo.OnAfterMultiLoadLevel = () => tree.Insert(concurrentCanonical5, BlockTreeInsertHeaderOptions.None);
+        repo.OnAfterMultiLoadLevel = () => tree.Insert(overlapping, insertOptions);
 
         Block block1B = Build.A.Block.WithNumber(1).WithParent(genesis).WithExtraData([0xBB]).TestObject;
         tree.SuggestBlock(block1B);
@@ -4869,28 +4881,33 @@ public class BlockTreeTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tree.IsMainChain(canonical10), Is.False, "level 10 must be cleared by the first sweep");
-            Assert.That(tree.IsMainChain(concurrentCanonical5), Is.True, "precondition: overlapping insert landed after MultiLoadLevel read level 5");
+            Assert.That(tree.IsMainChain(overlapping), Is.EqualTo(setAsMain), "overlapping canonical insert landed after MultiLoadLevel read level 5");
         }
 
-        // The overlapping raise must have invalidated the first sweep's clamp, so the next forced FCU still sweeps and clears level 5.
+        // A canonical raise must invalidate the first sweep's clamp so the next FCU sweeps and clears level 5;
+        // a non-canonical insert must leave the clamp intact so the next FCU skips scanning immediately.
         Block block2B = Build.A.Block.WithNumber(2).WithParent(block1B).WithExtraData([0xBB]).TestObject;
         tree.SuggestBlock(block2B);
+        int batchReadsBeforeSecondFcu = blockInfoDb.BatchReads;
         bool updated2 = tree.TryUpdateMainChain(block2B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block2B]);
+        int batchReadsDuringSecondFcu = blockInfoDb.BatchReads - batchReadsBeforeSecondFcu;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(updated2, Is.True);
-            Assert.That(tree.IsMainChain(concurrentCanonical5), Is.False, "next forced FCU must sweep and clear the overlapping canonical marker");
+            Assert.That(tree.IsMainChain(overlapping), Is.False, "overlapping marker must not remain canonical");
+            Assert.That(batchReadsDuringSecondFcu, setAsMain ? Is.GreaterThan(0) : Is.Zero,
+                setAsMain ? "canonical raise must invalidate clamp" : "non-canonical insert must not invalidate clamp");
         }
 
-        // Now that the second sweep completed cleanly, the high-water mark is clamped and subsequent FCUs skip scanning.
+        // After the clean sweep, subsequent FCUs must skip scanning in both cases.
         Block block3B = Build.A.Block.WithNumber(3).WithParent(block2B).WithExtraData([0xBB]).TestObject;
         tree.SuggestBlock(block3B);
-        int batchReadsBefore = blockInfoDb.BatchReads;
-        bool updated = tree.TryUpdateMainChain(block3B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block3B]);
+        int batchReadsBeforeThirdFcu = blockInfoDb.BatchReads;
+        bool updated3 = tree.TryUpdateMainChain(block3B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block3B]);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(updated, Is.True);
-            Assert.That(blockInfoDb.BatchReads - batchReadsBefore, Is.Zero, "clean sweep must clamp high-water mark");
+            Assert.That(updated3, Is.True);
+            Assert.That(blockInfoDb.BatchReads - batchReadsBeforeThirdFcu, Is.Zero, "clean sweep must clamp high-water mark");
         }
     }
 

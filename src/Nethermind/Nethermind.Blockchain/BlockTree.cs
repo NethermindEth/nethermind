@@ -1802,7 +1802,7 @@ namespace Nethermind.Blockchain
 
             _chainLevelInfoRepository.PersistLevel(number, level, batch);
 
-            if (level.HasBlockOnMainChain)
+            if (setAsMain)
             {
                 RaiseHighestCanonicalLevel(number);
             }
@@ -1820,6 +1820,7 @@ namespace Nethermind.Blockchain
             using IOwnedReadOnlyList<ChainLevelInfo?> levels = _chainLevelInfoRepository.MultiLoadLevel(blockNumbers);
             ReadOnlySpan<ChainLevelInfo?> levelsSpan = levels.AsSpan();
 
+            ulong highestCanonical = 0;
             for (int i = 0; i < blockInfos.Count; i++)
             {
                 (ulong number, BlockInfo blockInfo) = blockInfos[i];
@@ -1843,14 +1844,18 @@ namespace Nethermind.Blockchain
                 if (setAsMain)
                 {
                     level.HasBlockOnMainChain = true;
+                    if (number > highestCanonical)
+                    {
+                        highestCanonical = number;
+                    }
                 }
 
                 _chainLevelInfoRepository.PersistLevel(number, level, batch);
+            }
 
-                if (level.HasBlockOnMainChain)
-                {
-                    RaiseHighestCanonicalLevel(number);
-                }
+            if (setAsMain && blockInfos.Count > 0)
+            {
+                RaiseHighestCanonicalLevel(highestCanonical);
             }
         }
 

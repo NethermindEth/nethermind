@@ -197,6 +197,7 @@ namespace Nethermind.Blockchain
             long repairedCount = 0L;
             long blocksWalked = 0L;
             BlockHeader current = start;
+            ulong? highestCanonical = null;
 
             while (blocksWalked <= maxBlockDepth)
             {
@@ -223,7 +224,10 @@ namespace Nethermind.Blockchain
                         repairedCount++;
                     }
 
-                    RaiseHighestCanonicalLevel(current.Number);
+                    if (highestCanonical is null || current.Number > highestCanonical.Value)
+                    {
+                        highestCanonical = current.Number;
+                    }
                 }
 
                 if (current.IsGenesis) break;
@@ -237,6 +241,11 @@ namespace Nethermind.Blockchain
 
                 current = parent;
                 blocksWalked++;
+            }
+
+            if (highestCanonical is not null)
+            {
+                RaiseHighestCanonicalLevel(highestCanonical.Value);
             }
 
             return repairedCount;
