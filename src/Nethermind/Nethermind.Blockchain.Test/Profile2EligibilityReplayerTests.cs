@@ -19,11 +19,14 @@ using Nethermind.Core.Test.Container;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
+using Nethermind.Trie;
 using NUnit.Framework;
 
 namespace Nethermind.Blockchain.Test;
@@ -273,6 +276,53 @@ public class Profile2EligibilityReplayerTests
             // Slot 0 is set by transaction 1 and cleared by transaction 2, so only index 2 sees it set.
             Assert.That(eligible, Is.EqualTo(new bool?[] { false, true, true, true, false, true, true }));
             Assert.That(envFactory.ScopesBuilt, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task A_state_fault_mid_batch_keeps_the_verdicts_reached_and_leaves_the_rest_undecided()
+    {
+        using BasicTestBlockchain chain = await CreateChain(slot: 0);
+        FaultingOnSecondReplayEnvFactory envFactory = new(chain.Container.Resolve<IReadOnlyTxProcessingEnvFactory>());
+        using Profile2EligibilityReplayer replayer = new(envFactory, chain.Container.Resolve<IEthereumEcdsa>(), LimboLogs.Instance);
+        Block block = ChildOfHead(chain, new ReadOnlyBlockAccessList([Changes()], 1));
+
+        bool?[] eligible = replayer.AreEligible(block, [(FrameTx(), 1), (FrameTx(), 0)], Spec);
+
+        Assert.That(eligible, Is.EqualTo(new bool?[] { null, true }));
+    }
+
+    /// <summary>Fails the second replay of a batch with the fault a trie node pruned mid-batch raises.</summary>
+    private sealed class FaultingOnSecondReplayEnvFactory(IReadOnlyTxProcessingEnvFactory inner) : IReadOnlyTxProcessingEnvFactory
+    {
+        public IReadOnlyTxProcessorSource Create() => new Source(inner.Create());
+
+        private sealed class Source(IReadOnlyTxProcessorSource inner) : IReadOnlyTxProcessorSource
+        {
+            public bool TryBuild(BlockHeader? baseBlock, [NotNullWhen(true)] out IReadOnlyTxProcessingScope? scope) => inner.TryBuild(baseBlock, out scope);
+
+            public bool TryBuildAtTarget(BlockHeader targetBlock, [NotNullWhen(true)] out IReadOnlyTxProcessingScope? scope)
+            {
+                scope = inner.TryBuildAtTarget(targetBlock, out IReadOnlyTxProcessingScope? built) ? new Scope(built) : null;
+                return scope is not null;
+            }
+
+            public void Dispose() => inner.Dispose();
+        }
+
+        private sealed class Scope(IReadOnlyTxProcessingScope inner) : IReadOnlyTxProcessingScope, ITransactionProcessor
+        {
+            private int _replays;
+
+            public ITransactionProcessor TransactionProcessor => this;
+            public IWorldState WorldState => inner.WorldState;
+
+            public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions options) =>
+                ++_replays == 2 ? throw new TrieException("node pruned") : inner.TransactionProcessor.Process(transaction, txTracer, options);
+
+            public void SetBlockExecutionContext(BlockHeader blockHeader) => inner.TransactionProcessor.SetBlockExecutionContext(blockHeader);
+            public void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext) => inner.TransactionProcessor.SetBlockExecutionContext(in blockExecutionContext);
+            public void Dispose() => inner.Dispose();
         }
     }
 
