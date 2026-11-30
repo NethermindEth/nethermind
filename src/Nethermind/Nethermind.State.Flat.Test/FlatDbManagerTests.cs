@@ -656,6 +656,31 @@ public class FlatDbManagerTests
         }
     }
 
+    // A flat DB wiped for a state sync keeps the reader and the pointer at PreGenesis, while snapshots that sat on the wiped
+    // state still report the head as present. No persist can have removed the path, so retrying until the 5 s timeout
+    // only turns a missing state into an internal error.
+    [Test]
+    public async Task GatherReadOnlySnapshotBundle_snapshots_above_an_empty_database_fail_fast_with_state_not_retained()
+    {
+        StateId head = CreateStateId(10, rootByte: 10);
+        IPersistence.IPersistenceReader reader = Substitute.For<IPersistence.IPersistenceReader>();
+        reader.CurrentState.Returns(StateId.PreGenesis);
+        _persistenceManager.LeaseReader().Returns(reader);
+        _persistenceManager.GetCurrentPersistedStateId().Returns(StateId.PreGenesis);
+        _snapshotRepository.AssembleSnapshots(head, StateId.PreGenesis, Arg.Any<int>())
+            .Returns(_ => new AssembledSnapshotResult(new SnapshotPooledList(0), PersistedSnapshotList.Empty()));
+        _snapshotRepository.HasState(head).Returns(true);
+
+        await using FlatDbManager manager = CreateManager();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => manager.GatherReadOnlySnapshotBundle(head),
+                Throws.TypeOf<StateNotRetainedException>().With.Message.StartsWith("No state available for block 10"));
+            _persistenceManager.Received(2).LeaseReader();
+        }
+    }
+
     [Test]
     public async Task HasStateForBlock_requires_the_current_state_or_a_newer_snapshot()
     {
