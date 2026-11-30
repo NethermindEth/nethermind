@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Core.Test;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
@@ -289,6 +291,28 @@ public class FrameTxDependencyProofTests
         {
             Assert.That(() => FrameTxDependencyProof.CheckInline(block),
                 Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(expectedError));
+        }
+    }
+
+    /// <summary>A stored block re-joined with its proof leaves the block store's cached instance without it, so cached
+    /// blocks stay small.</summary>
+    [Test]
+    public void Attach_StoredBlockWithItsProof_LeavesTheCachedInstanceStripped()
+    {
+        Block produced = ProducedBlock();
+        Block cached = ReceivedCopy(produced);
+        cached.DependencyProof = null;
+        cached.Header.Hash = cached.Header.CalculateHash();
+        DependencyProofStore store = new(new TestMemDb());
+        store.Insert(cached.Number, cached.Hash!, produced.DependencyProof!);
+
+        Block withProof = store.WithProof(cached);
+        FrameTxDependencyProof.Attach(withProof);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(withProof.Transactions[0].Frames![0].IsProofElided, Is.False, "the copy is re-joined");
+            Assert.That(cached.Transactions[0].Frames![0].IsProofElided, Is.True, "the cached block keeps no proof");
         }
     }
 

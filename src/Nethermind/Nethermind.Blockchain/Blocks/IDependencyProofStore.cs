@@ -39,10 +39,26 @@ public static class DependencyProofStoreExtensions
             return block;
         }
 
-        Block withProof = block.WithReplacedBody(block.Body);
+        // Its frame transactions are copies, so re-joining their proofs leaves the cached instance without them too.
+        Block withProof = block.WithReplacedBody(block.Body.WithChangedTransactions(CopyFrameTransactions(block.Transactions)));
         withProof.DependencyProof = proof;
         // The proof is not part of the block's encoding, so the stored size stands.
         withProof.EncodedSize = block.EncodedSize;
         return withProof;
+    }
+
+    private static Transaction[] CopyFrameTransactions(Transaction[] transactions)
+    {
+        Transaction[] copies = (Transaction[])transactions.Clone();
+        for (int i = 0; i < copies.Length; i++)
+        {
+            if (!copies[i].SupportsFrames) continue;
+
+            Transaction copy = new();
+            copies[i].CopyTo(copy, copyHash: true);
+            copies[i] = copy;
+        }
+
+        return copies;
     }
 }
