@@ -994,6 +994,7 @@ namespace Nethermind.Blockchain
             ChainLevelInfo? nextLevel = null;
 
             using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
+            ulong observedHighWater = Volatile.Read(ref _highestCanonicalLevel);
             while (true)
             {
                 ChainLevelInfo? currentLevel = nextLevel ?? LoadLevel(currentNumber);
@@ -1048,6 +1049,11 @@ namespace Nethermind.Blockchain
             if (BestKnownNumber <= currentNumber)
             {
                 BestKnownNumber = Math.Min(BestKnownNumber, highestRemainingLevel);
+            }
+
+            if (observedHighWater <= currentNumber)
+            {
+                ClampHighestCanonicalLevel(highestRemainingLevel, observedHighWater);
             }
         }
 
@@ -1262,7 +1268,17 @@ namespace Nethermind.Blockchain
                 // (BlockDownloader) and forward processing (BlockchainProcessor), the markers above
                 // are either not yet set or belong to the same chain and must not be cleared.
                 if (forceUpdateHeadBlock && ClearStaleMarkersOnForcedHeadUpdate)
-                    ClearStaleMarkersAbove(Math.Max(previousHeadNumber, lastNumber), batch);
+                {
+                    ClearStaleMarkersAbove(Math.Max(previousHeadNumber, lastNumber), batch, clampTo: lastNumber);
+                }
+                else if (previousHeadNumber > lastNumber)
+                {
+                    ulong observedHighWater = Volatile.Read(ref _highestCanonicalLevel);
+                    if (observedHighWater <= previousHeadNumber)
+                    {
+                        ClampHighestCanonicalLevel(lastNumber, observedHighWater);
+                    }
+                }
 
                 for (int i = 0; i < headers.Count; i++)
                 {
@@ -1566,6 +1582,7 @@ namespace Nethermind.Blockchain
             }
 
             level.HasBlockOnMainChain = true;
+            RaiseHighestCanonicalLevel(header.Number);
             _chainLevelInfoRepository.PersistLevel(header.Number, level, batch);
 
             if (header.Number == _genesisBlockNumber)
@@ -1780,6 +1797,11 @@ namespace Nethermind.Blockchain
                 level.HasBlockOnMainChain = true;
             }
 
+            if (level.HasBlockOnMainChain)
+            {
+                RaiseHighestCanonicalLevel(number);
+            }
+
             _chainLevelInfoRepository.PersistLevel(number, level, batch);
 
             return level;
@@ -1818,6 +1840,11 @@ namespace Nethermind.Blockchain
                 if (setAsMain)
                 {
                     level.HasBlockOnMainChain = true;
+                }
+
+                if (level.HasBlockOnMainChain)
+                {
+                    RaiseHighestCanonicalLevel(number);
                 }
 
                 _chainLevelInfoRepository.PersistLevel(number, level, batch);
@@ -2140,8 +2167,18 @@ namespace Nethermind.Blockchain
 
             using (BatchWrite batch = _chainLevelInfoRepository.StartBatch())
             {
+                ulong observedHighWater = Volatile.Read(ref _highestCanonicalLevel);
+                bool sweptAboveNewHead = false;
                 if (newHeadBlock is not null)
-                    ClearStaleMarkersAbove(newHeadBlock.Number, batch, (startNumber, endNumber.Value), scanThrough: Head!.Number);
+                {
+                    ClearStaleMarkersAbove(
+                        newHeadBlock.Number,
+                        batch,
+                        out sweptAboveNewHead,
+                        (startNumber, endNumber.Value),
+                        scanThrough: Head!.Number,
+                        bypassHighWaterMark: true);
+                }
 
                 for (ulong i = endNumber.Value; i >= startNumber;)
                 {
@@ -2166,6 +2203,18 @@ namespace Nethermind.Blockchain
                             _balStore.Delete(i, blockHash);
                         }
                     }
+                }
+
+                if (newHeadBlock is not null)
+                {
+                    if (sweptAboveNewHead)
+                    {
+                        ClampHighestCanonicalLevel(newHeadBlock.Number, observedHighWater);
+                    }
+                }
+                else if (endNumber.Value >= observedHighWater)
+                {
+                    ClampHighestCanonicalLevel(startNumber - 1, observedHighWater);
                 }
             }
 

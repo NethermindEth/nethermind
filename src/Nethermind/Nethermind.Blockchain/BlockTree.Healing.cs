@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.State.Repositories;
 
@@ -12,6 +14,15 @@ namespace Nethermind.Blockchain
     {
         // Cap per-flush memory of the upward scan at a few MB (~50-200 B per entry).
         private const int ClearStaleMarkersFlushThreshold = 65_536;
+
+        // Start small so a scan that hits an immediate gap above head avoids reading a full LevelReadChunk
+        // of missing keys, while matching DbOnTheRocks.MinPrefetchedBatch so long sweeps prefetch from chunk 1.
+        private const int InitialClearStaleMarkersChunk = 16;
+
+        // High-water mark of the highest level that may hold HasBlockOnMainChain = true.
+        // Conservative upper bound: initialized to Max(BestKnownNumber, BestKnownBeaconNumber) at startup,
+        // raised whenever HasBlockOnMainChain = true is persisted, and clamped after clean sweeps.
+        private ulong _highestCanonicalLevel;
 
         /// <summary>
         /// Whether a forced head update (FCU reorg) clears canonical markers left above the new head.
@@ -30,47 +41,151 @@ namespace Nethermind.Blockchain
 
             using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
 
-            long repairedAbove = ClearStaleMarkersAbove(start.Number, batch);
+            long repairedAbove = ClearStaleMarkersAbove(start.Number, batch, bypassHighWaterMark: true);
             long repairedBelow = RepairMarkersBelow(start, maxBlockDepth, batch);
 
             if (Logger.IsInfo) Logger.Info($"Canonical chain heal complete: {repairedAbove + repairedBelow} level(s) repaired ({repairedAbove} stale above head cleared, {repairedBelow} incorrect markers fixed).");
         }
 
-        private long ClearStaleMarkersAbove(ulong fromExclusive, BatchWrite batch, (ulong Start, ulong End)? deletedRange = null, ulong? scanThrough = null)
+        private void RaiseHighestCanonicalLevel(ulong levelNumber)
+        {
+            ulong current = Volatile.Read(ref _highestCanonicalLevel);
+            while (levelNumber > current)
+            {
+                ulong previous = Interlocked.CompareExchange(ref _highestCanonicalLevel, levelNumber, current);
+                if (previous == current) return;
+                current = previous;
+            }
+        }
+
+        private void ClampHighestCanonicalLevel(ulong maxCanonicalLevel, ulong expectedCurrent)
+        {
+            if (maxCanonicalLevel < expectedCurrent)
+            {
+                Interlocked.CompareExchange(ref _highestCanonicalLevel, maxCanonicalLevel, expectedCurrent);
+            }
+        }
+
+        private long ClearStaleMarkersAbove(
+            ulong fromExclusive,
+            BatchWrite batch,
+            ulong? clampTo = null,
+            bool bypassHighWaterMark = false) =>
+            ClearStaleMarkersAbove(
+                fromExclusive,
+                batch,
+                out _,
+                deletedRange: null,
+                scanThrough: null,
+                clampTo: clampTo,
+                bypassHighWaterMark: bypassHighWaterMark);
+
+        private long ClearStaleMarkersAbove(
+            ulong fromExclusive,
+            BatchWrite batch,
+            out bool completedSweep,
+            (ulong Start, ulong End)? deletedRange = null,
+            ulong? scanThrough = null,
+            ulong? clampTo = null,
+            bool bypassHighWaterMark = false)
         {
             // Cap at the highest level we could have written — a corrupted DB must not drive an unbounded scan.
-            ulong upperBound = Math.Max(BestKnownNumber, BestKnownBeaconNumber);
+            ulong bestKnown = Math.Max(BestKnownNumber, BestKnownBeaconNumber);
+            ulong observedHighWater = Volatile.Read(ref _highestCanonicalLevel);
+            ulong upperBound = bypassHighWaterMark ? bestKnown : Math.Min(bestKnown, observedHighWater);
+            ulong clampTarget = clampTo ?? fromExclusive;
+
+            if (fromExclusive >= upperBound)
+            {
+                completedSweep = observedHighWater <= fromExclusive;
+                if (completedSweep && deletedRange is null)
+                {
+                    ClampHighestCanonicalLevel(clampTarget, observedHighWater);
+                }
+
+                return 0L;
+            }
+
             long cleared = 0L;
             int writesSinceFlush = 0;
-            for (ulong levelNumber = fromExclusive + 1; levelNumber <= upperBound; levelNumber++)
+            bool stoppedAtGap = false;
+            ulong levelNumber = fromExclusive + 1;
+            int chunkSize = InitialClearStaleMarkersChunk;
+            int initialCapacity = (int)Math.Min((ulong)LevelReadChunk, upperBound - fromExclusive);
+            using ArrayPoolListRef<ulong> chunkNumbers = new(initialCapacity);
+
+            while (levelNumber <= upperBound)
             {
                 // Jump over deleted levels: they need no marker writes and may already contain gaps.
                 if (deletedRange is { } range && levelNumber >= range.Start && levelNumber <= range.End)
                 {
                     if (range.End >= upperBound) break;
-                    levelNumber = range.End;
+                    levelNumber = range.End + 1;
                     continue;
                 }
-                ChainLevelInfo? level = LoadLevel(levelNumber);
-                if (level is null)
-                {
-                    // Recovery must reach the old head even when earlier levels are missing.
-                    if (levelNumber < scanThrough) continue;
-                    break;
-                }
-                if (level.HasBlockOnMainChain)
-                {
-                    level.HasBlockOnMainChain = false;
-                    _chainLevelInfoRepository.PersistLevel(levelNumber, level, batch);
-                    cleared++;
 
-                    if (++writesSinceFlush >= ClearStaleMarkersFlushThreshold)
+                ulong segmentEnd = upperBound;
+                if (deletedRange is { } upcoming && levelNumber < upcoming.Start && upcoming.Start - 1 < segmentEnd)
+                {
+                    segmentEnd = upcoming.Start - 1;
+                }
+
+                int count = (int)Math.Min((ulong)chunkSize, segmentEnd - levelNumber + 1);
+                chunkNumbers.Clear();
+                for (int i = 0; i < count; i++)
+                {
+                    chunkNumbers.Add(levelNumber + (ulong)i);
+                }
+
+                bool stopScan = false;
+                using (IOwnedReadOnlyList<ChainLevelInfo?> levels = _chainLevelInfoRepository.MultiLoadLevel(chunkNumbers))
+                {
+                    for (int i = 0; i < count; i++)
                     {
-                        batch.Flush();
-                        writesSinceFlush = 0;
+                        ulong currentNumber = levelNumber + (ulong)i;
+                        ChainLevelInfo? level = levels[i];
+                        if (level is null)
+                        {
+                            // Recovery must reach the old head even when earlier levels are missing.
+                            if (currentNumber < scanThrough) continue;
+                            if (currentNumber < upperBound) stoppedAtGap = true;
+                            stopScan = true;
+                            break;
+                        }
+
+                        if (level.HasBlockOnMainChain)
+                        {
+                            level.HasBlockOnMainChain = false;
+                            _chainLevelInfoRepository.PersistLevel(currentNumber, level, batch);
+                            cleared++;
+
+                            if (++writesSinceFlush >= ClearStaleMarkersFlushThreshold)
+                            {
+                                batch.Flush();
+                                writesSinceFlush = 0;
+                            }
+                        }
                     }
                 }
+
+                if (stopScan) break;
+
+                ulong chunkEnd = levelNumber + (ulong)(count - 1);
+                if (chunkEnd == upperBound) break;
+                levelNumber = chunkEnd + 1;
+
+                if (chunkSize < LevelReadChunk)
+                {
+                    chunkSize = Math.Min(chunkSize * 4, LevelReadChunk);
+                }
             }
+
+            completedSweep = !stoppedAtGap && upperBound >= observedHighWater;
+            if (completedSweep && deletedRange is null)
+            {
+                ClampHighestCanonicalLevel(clampTarget, observedHighWater);
+            }
+
             return cleared;
         }
 
@@ -98,6 +213,7 @@ namespace Nethermind.Blockchain
                         level.SwapToMain(index.Value);
 
                     level.HasBlockOnMainChain = true;
+                    RaiseHighestCanonicalLevel(current.Number);
 
                     if (needsRepair)
                     {

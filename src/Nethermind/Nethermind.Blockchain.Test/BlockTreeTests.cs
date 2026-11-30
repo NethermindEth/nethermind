@@ -13,6 +13,7 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.Test.Blocks;
 using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -4496,6 +4497,322 @@ public class BlockTreeTests
         ChainLevelInfo? afterHeal = new ChainLevelInfoRepository(_blocksInfosDb).LoadLevel(strayHeight);
         Assert.That(afterHeal, Is.Not.Null, "stray level must remain in DB — bounded scan must not reach it");
         Assert.That(afterHeal!.HasBlockOnMainChain, Is.True, "scan must not have cleared markers beyond BestKnownNumber");
+    }
+
+    public enum LevelsAboveHeadScenario
+    {
+        Rewind,
+        ShorterForkReorg,
+        BeaconSyncCatchUp
+    }
+
+    private static (BlockTreeBuilder Builder, BlockTree Tree, Block Genesis, Block[] Chain) BuildPostMergeTreeWithCanonicalPrefix(
+        BatchReadMemDb blockInfoDb, int prefixLength)
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree(PostMergeSpecProvider())
+            .WithBlockInfoDb(blockInfoDb)
+            .WithoutSettingHead;
+        BlockTree tree = builder.TestObject;
+
+        Block genesis = Build.A.Block.WithNumber(0).WithDifficulty(0).TestObject;
+        tree.SuggestBlock(genesis);
+        tree.TryUpdateMainChain(genesis.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [genesis]);
+
+        Block[] chain = BuildAndSuggestChain(tree, genesis, prefixLength);
+        if (chain.Length > 0)
+        {
+            tree.TryUpdateMainChain(chain[^1].Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: chain);
+        }
+
+        return (builder, tree, genesis, chain);
+    }
+
+    private static BlockHeader[] BuildBeaconHeaders(BlockHeader parent, int count)
+    {
+        BlockHeader[] headers = new BlockHeader[count];
+        BlockHeader previous = parent;
+        for (int i = 0; i < count; i++)
+        {
+            previous = Build.A.BlockHeader
+                .WithNumber(previous.Number + 1)
+                .WithParent(previous)
+                .WithDifficulty(0)
+                .WithTotalDifficulty(0)
+                .TestObject;
+            headers[i] = previous;
+        }
+
+        return headers;
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void TryUpdateMainChain_ForcedHeadUpdatesAfterRewindReorgOrBeaconSync_SkipScanningLevelsAboveHead(
+        [Values] LevelsAboveHeadScenario scenario)
+    {
+        const int headHeight = 5;
+        const int levelsAboveHead = 64;
+        const int catchUpSteps = 5;
+
+        BatchReadMemDb blockInfoDb = new();
+        int initialLength = scenario == LevelsAboveHeadScenario.BeaconSyncCatchUp ? headHeight : headHeight + levelsAboveHead;
+        (_, BlockTree tree, Block genesis, Block[] initialChain) = BuildPostMergeTreeWithCanonicalPrefix(blockInfoDb, initialLength);
+
+        Block parentForCatchUp;
+        if (scenario == LevelsAboveHeadScenario.BeaconSyncCatchUp)
+        {
+            parentForCatchUp = initialChain[^1];
+            tree.BulkInsertHeader(BuildBeaconHeaders(parentForCatchUp.Header, levelsAboveHead), BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
+        }
+        else if (scenario == LevelsAboveHeadScenario.Rewind)
+        {
+            Assert.That(tree.TryRewindHead(initialChain[headHeight - 1].Hash!), Is.True);
+            parentForCatchUp = initialChain[headHeight - 1];
+        }
+        else
+        {
+            Block[] shorterFork = new Block[headHeight];
+            Block parent = genesis;
+            for (int i = 0; i < headHeight; i++)
+            {
+                shorterFork[i] = Build.A.Block
+                    .WithNumber((ulong)(i + 1))
+                    .WithParent(parent)
+                    .WithExtraData([0xBB])
+                    .TestObject;
+                tree.SuggestBlock(shorterFork[i]);
+                parent = shorterFork[i];
+            }
+
+            Assert.That(tree.TryUpdateMainChain(shorterFork[^1].Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: shorterFork), Is.True);
+            parentForCatchUp = shorterFork[^1];
+        }
+
+        Assert.That(Math.Max(tree.BestKnownNumber, tree.BestKnownBeaconNumber), Is.EqualTo((ulong)(headHeight + levelsAboveHead)), "precondition: levels exist above head");
+
+        long readsBefore = blockInfoDb.ReadsCount;
+        int batchReadsBefore = blockInfoDb.BatchReads;
+
+        Block current = parentForCatchUp;
+        for (int i = 0; i < catchUpSteps; i++)
+        {
+            current = Build.A.Block
+                .WithNumber(current.Number + 1)
+                .WithParent(current)
+                .WithExtraData([0xCC])
+                .TestObject;
+            tree.SuggestBlock(current);
+            Assert.That(tree.TryUpdateMainChain(current.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [current]), Is.True);
+        }
+
+        long readsDuringCatchUp = blockInfoDb.ReadsCount - readsBefore;
+        int batchReadsDuringCatchUp = blockInfoDb.BatchReads - batchReadsBefore;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.Head!.Hash, Is.EqualTo(current.Hash));
+            Assert.That(batchReadsDuringCatchUp, Is.Zero, "steady-state forced FCUs must not run upward scans");
+            // Each SuggestBlock reads at most its own level when evicted/uncached, never all levels above head.
+            Assert.That(readsDuringCatchUp, Is.LessThanOrEqualTo(catchUpSteps * 2), "must not rescan remaining levels above head on each FCU");
+            Assert.That(tree.FindCanonicalBlockInfo((ulong)(headHeight + levelsAboveHead)), Is.Null, "highest level above head must remain non-canonical");
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void ClearStaleMarkersAbove_AfterRestartWithLevelsAboveHead_SweepsOnceInBatchesWithoutPollutingCache()
+    {
+        const int headHeight = 16;
+        const int levelsAboveHead = 600; // Exceeds the 512-entry ChainLevelInfoRepository cache.
+
+        BatchReadMemDb blockInfoDb = new();
+        (BlockTreeBuilder builder, _, _, Block[] canonicalPrefix) = BuildPostMergeTreeWithCanonicalPrefix(blockInfoDb, headHeight);
+
+        ChainLevelInfoRepository seedRepo = new(blockInfoDb);
+        ulong firstStaleHeight = (ulong)(headHeight + 10);
+        ulong lastStaleHeight = (ulong)(headHeight + levelsAboveHead);
+        for (ulong number = (ulong)(headHeight + 1); number <= lastStaleHeight; number++)
+        {
+            bool staleCanonical = number == firstStaleHeight || number == lastStaleHeight;
+            seedRepo.PersistLevel(number, new ChainLevelInfo(staleCanonical, new BlockInfo(TestItem.KeccakA, UInt256.Zero)));
+        }
+
+        // Simulate restart: new BlockTree with fresh cache initializes _highestCanonicalLevel to Max(BestKnownNumber, BestKnownBeaconNumber).
+        BlockTree reloaded = Build.A.BlockTree(PostMergeSpecProvider())
+            .WithDatabaseFrom(builder)
+            .WithoutSettingHead
+            .TestObject;
+
+        // Warm recent levels around head in the repository cache.
+        for (ulong number = 0; number <= (ulong)headHeight; number++)
+        {
+            Assert.That(reloaded.FindLevel(number), Is.Not.Null);
+        }
+
+        Block next1 = Build.A.Block.WithNumber((ulong)(headHeight + 1)).WithParent(canonicalPrefix[^1]).WithExtraData([0x11]).TestObject;
+        reloaded.SuggestBlock(next1);
+
+        int batchReadsBeforeFirstFcu = blockInfoDb.BatchReads;
+        Assert.That(reloaded.TryUpdateMainChain(next1.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [next1]), Is.True);
+        int batchReadsDuringFirstFcu = blockInfoDb.BatchReads - batchReadsBeforeFirstFcu;
+
+        // Verify the 600-level sweep did not evict the cached head window.
+        long readsBeforeCacheCheck = blockInfoDb.ReadsCount;
+        for (ulong number = 0; number < (ulong)headHeight; number++)
+        {
+            Assert.That(reloaded.FindLevel(number), Is.Not.Null);
+        }
+        long cacheCheckReads = blockInfoDb.ReadsCount - readsBeforeCacheCheck;
+
+        // Second FCU after the clean sweep must do zero upward scan reads.
+        Block next2 = Build.A.Block.WithNumber((ulong)(headHeight + 2)).WithParent(next1).WithExtraData([0x22]).TestObject;
+        reloaded.SuggestBlock(next2);
+        int batchReadsBeforeSecondFcu = blockInfoDb.BatchReads;
+        long readsBeforeSecondFcu = blockInfoDb.ReadsCount;
+        Assert.That(reloaded.TryUpdateMainChain(next2.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [next2]), Is.True);
+        int batchReadsDuringSecondFcu = blockInfoDb.BatchReads - batchReadsBeforeSecondFcu;
+        long readsDuringSecondFcu = blockInfoDb.ReadsCount - readsBeforeSecondFcu;
+
+        ChainLevelInfoRepository verifier = new(blockInfoDb);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(batchReadsDuringFirstFcu, Is.GreaterThan(0).And.LessThan(16), "first startup sweep must use chunked batched reads");
+            Assert.That(cacheCheckReads, Is.Zero, "batched sweep must not pollute the level cache");
+            Assert.That(batchReadsDuringSecondFcu, Is.Zero, "high-water mark must clamp after a clean sweep");
+            Assert.That(readsDuringSecondFcu, Is.Zero, "subsequent FCU must do zero DB reads");
+            Assert.That(verifier.LoadLevel(firstStaleHeight)!.HasBlockOnMainChain, Is.False, "stale marker near head must be cleared");
+            Assert.That(verifier.LoadLevel(lastStaleHeight)!.HasBlockOnMainChain, Is.False, "stale marker at tip must be cleared");
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void HealCanonicalChain_BypassesHighWaterMarkAndUsesBatchedReadsWithoutPollutingCache()
+    {
+        const int headHeight = 16;
+        const int levelsAboveHead = 600; // Exceeds the 512-entry ChainLevelInfoRepository cache.
+
+        BatchReadMemDb blockInfoDb = new();
+        (BlockTreeBuilder builder, BlockTree tree, _, Block[] canonicalPrefix) = BuildPostMergeTreeWithCanonicalPrefix(blockInfoDb, headHeight);
+
+        // Insert beacon headers with NotOnMainChain so _highestCanonicalLevel stays at headHeight while BestKnownBeaconNumber advances.
+        BlockHeader[] beaconHeaders = BuildBeaconHeaders(canonicalPrefix[^1].Header, levelsAboveHead);
+        tree.BulkInsertHeader(beaconHeaders, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
+
+        // Simulate external/corrupt canonical marker above _highestCanonicalLevel and drop any cached copy of it.
+        ulong corruptedHeight = (ulong)(headHeight + levelsAboveHead - 5);
+        new ChainLevelInfoRepository(blockInfoDb).PersistLevel(
+            corruptedHeight,
+            new ChainLevelInfo(true, new BlockInfo(beaconHeaders[^6].Hash!, UInt256.Zero)));
+        ((IClearableCache)builder.ChainLevelInfoRepository).ClearCache();
+
+        // Warm recent levels around head in the repository cache.
+        for (ulong number = 0; number <= (ulong)headHeight; number++)
+        {
+            Assert.That(tree.FindLevel(number), Is.Not.Null);
+        }
+
+        int batchReadsBefore = blockInfoDb.BatchReads;
+        tree.HealCanonicalChain(canonicalPrefix[^1].Hash!, maxBlockDepth: 5);
+        int batchReadsDuringHeal = blockInfoDb.BatchReads - batchReadsBefore;
+
+        long readsBeforeCacheCheck = blockInfoDb.ReadsCount;
+        for (ulong number = 0; number < (ulong)headHeight; number++)
+        {
+            Assert.That(tree.FindLevel(number), Is.Not.Null);
+        }
+        long cacheCheckReads = blockInfoDb.ReadsCount - readsBeforeCacheCheck;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(batchReadsDuringHeal, Is.GreaterThan(0).And.LessThan(16), "explicit heal must use chunked batched reads");
+            Assert.That(cacheCheckReads, Is.Zero, "explicit heal must not pollute the level cache");
+            Assert.That(new ChainLevelInfoRepository(blockInfoDb).LoadLevel(corruptedHeight)!.HasBlockOnMainChain, Is.False, "explicit heal must bypass high-water mark and clear corrupted marker");
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void ClearStaleMarkersAbove_WhenGapStopsSweepEarly_DoesNotPrematurelyClampHighWaterMark()
+    {
+        BatchReadMemDb blockInfoDb = new();
+        (_, BlockTree tree, Block genesis, _) = BuildPostMergeTreeWithCanonicalPrefix(blockInfoDb, prefixLength: 1);
+
+        // Leave level 2 missing (gap), and insert canonical headers at levels 3 and 4 via BulkInsertHeader.
+        BlockHeader isolated3 = Build.A.BlockHeader.WithNumber(3).WithDifficulty(0).WithTotalDifficulty(0).TestObject;
+        BlockHeader isolated4 = Build.A.BlockHeader.WithNumber(4).WithParent(isolated3).WithDifficulty(0).WithTotalDifficulty(0).TestObject;
+        tree.BulkInsertHeader([isolated3, isolated4], BlockTreeInsertHeaderOptions.None);
+
+        // First forced FCU at height 1 hits the missing level 2 and must stop early without clamping _highestCanonicalLevel.
+        Block block1B = Build.A.Block.WithNumber(1).WithParent(genesis).WithExtraData([0xBB]).TestObject;
+        tree.SuggestBlock(block1B);
+        Assert.That(tree.TryUpdateMainChain(block1B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block1B]), Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.IsMainChain(isolated3), Is.True, "isolated marker beyond gap survives the stopped sweep");
+            Assert.That(tree.IsMainChain(isolated4), Is.True, "isolated marker beyond gap survives the stopped sweep");
+        }
+
+        // Fill the gap at level 2 and advance head via FCU: sweep must now reach and clear levels 3 and 4, then clamp.
+        Block block2B = Build.A.Block.WithNumber(2).WithParent(block1B).WithExtraData([0xBB]).TestObject;
+        tree.SuggestBlock(block2B);
+        Assert.That(tree.TryUpdateMainChain(block2B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block2B]), Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.IsMainChain(isolated3), Is.False, "marker above filled gap must be cleared");
+            Assert.That(tree.IsMainChain(isolated4), Is.False, "marker above filled gap must be cleared");
+        }
+
+        // Once the sweep completes cleanly, the next FCU must skip scanning.
+        Block block3B = Build.A.Block.WithNumber(3).WithParent(block2B).WithExtraData([0xBB]).TestObject;
+        tree.SuggestBlock(block3B);
+        int batchReadsBefore = blockInfoDb.BatchReads;
+        bool updated = tree.TryUpdateMainChain(block3B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block3B]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(updated, Is.True);
+            Assert.That(blockInfoDb.BatchReads - batchReadsBefore, Is.Zero, "clean sweep must clamp high-water mark");
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void DeleteChainSlice_AcrossChunkBoundaries_ClearsSurvivingMarkersAndClampsHighWaterMark()
+    {
+        const int chainLength = 60;
+        const ulong deleteStart = 20;
+        const ulong deleteEnd = 25;
+
+        BatchReadMemDb blockInfoDb = new();
+        BlockTreeBuilder builder = Build.A.BlockTree(PostMergeSpecProvider())
+            .WithBlockInfoDb(blockInfoDb)
+            .OfChainLength(chainLength);
+        BlockTree tree = builder.TestObject;
+
+        // Make predecessor canonical explicitly false so newHead falls back to genesis and ClearStaleMarkersAbove scans both
+        // before and after deletedRange across the 16-level initial chunk boundary.
+        ChainLevelInfo predecessorLevel = tree.FindLevel(deleteStart - 1)!;
+        builder.ChainLevelInfoRepository.PersistLevel(deleteStart - 1, new ChainLevelInfo(false, predecessorLevel.BlockInfos));
+
+        int deleted = tree.DeleteChainSlice(deleteStart, deleteEnd);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(deleted, Is.EqualTo((int)(deleteEnd - deleteStart + 1)));
+            Assert.That(tree.Head!.Number, Is.EqualTo(0UL));
+            Assert.That(tree.FindCanonicalBlockInfo(1), Is.Null, "markers before deleted range must be cleared");
+            Assert.That(tree.FindCanonicalBlockInfo(deleteStart - 2), Is.Null, "markers immediately before deleted range must be cleared");
+            Assert.That(tree.FindCanonicalBlockInfo(deleteEnd + 1), Is.Null, "markers after deleted range must be cleared");
+            Assert.That(tree.FindCanonicalBlockInfo((ulong)(chainLength - 1)), Is.Null, "markers at tip must be cleared");
+        }
+
+        // After a clean slice deletion, advancing from genesis must not rescan the cleared levels above head.
+        Block next = Build.A.Block.WithNumber(1).WithParent(tree.Head!).WithExtraData([0xEE]).TestObject;
+        tree.SuggestBlock(next);
+        int batchReadsBefore = blockInfoDb.BatchReads;
+        bool updated = tree.TryUpdateMainChain(next.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [next]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(updated, Is.True);
+            Assert.That(blockInfoDb.BatchReads - batchReadsBefore, Is.Zero, "clean DeleteChainSlice sweep must clamp high-water mark");
+        }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
