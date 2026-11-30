@@ -545,17 +545,26 @@ public class FilterManagerTests
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void block_filter_first_poll_after_rewind_reports_the_new_tip([Values] bool storeReceipts)
     {
+        BlockFilter earlyFilter = new(_currentFilterId++);
+        _filterStore.SaveFilter(earlyFilter);
         CreateFilterManager(storeReceipts);
         (Block parent, TxReceipt[] parentReceipts) = RaiseChainBlockProcessed(null);
         (Block child, TxReceipt[] childReceipts) = RaiseChainBlockProcessed(parent);
         RaiseAddedToMain(storeReceipts, parent, parentReceipts);
         RaiseAddedToMain(storeReceipts, child, childReceipts);
+        Drain(_filterManager.PollBlockHashes(earlyFilter.Id));
 
+        // A real rewind removes the child and then re-announces the parent as the new head
         RaiseRemovedFromMain(storeReceipts, child, childReceipts);
+        RaiseAddedToMain(storeReceipts, parent, parentReceipts);
         BlockFilter blockFilter = new(_currentFilterId++);
         _filterStore.SaveFilter(blockFilter);
 
-        Assert.That(Drain(_filterManager.PollBlockHashes(blockFilter.Id)), Is.EqualTo(new[] { parent.Hash }), "the removed tip is not reported");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Drain(_filterManager.PollBlockHashes(earlyFilter.Id)), Is.Empty, "the re-announced parent is not reported again");
+            Assert.That(Drain(_filterManager.PollBlockHashes(blockFilter.Id)), Is.EqualTo(new[] { parent.Hash }), "the removed tip is not reported");
+        }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]

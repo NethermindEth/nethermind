@@ -171,7 +171,8 @@ namespace Nethermind.Facade.Filters
             if (removed)
             {
                 _canonicalTip = header.ParentHash;
-                // A rewind does not re-announce the parent, so the first-poll fallback moves to it here
+                // A rewind re-announces only its new head, and the check below drops that as a duplicate,
+                // so the first-poll fallback moves to the parent here
                 if (_lastBlockHash is not null && _lastBlockHash == header.Hash) _lastBlockHash = header.ParentHash;
                 return true;
             }
