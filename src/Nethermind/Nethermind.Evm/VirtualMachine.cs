@@ -508,6 +508,7 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
+                    if (!callResult.ShouldRevert) WritePendingCodeHashes(_currentState);
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
                     substate = PrepareTopLevelSubstate(in callResult);
                     if (IsTracingActions)
@@ -769,11 +770,19 @@ public partial class VirtualMachine<TGasPolicy>(
         ref bool previousStateSucceeded)
     {
         IReleaseSpec spec = BlockExecutionContext.Spec;
-        if (CodeDepositHandler.HasAdoptedCode(spec, _worldState, previousState.Env.ExecutingAccount))
+        Address createdAccount = previousState.Env.ExecutingAccount;
+        if (spec.IsEip8298Enabled && previousState.AccessTracker.TryGetPendingCodeHash(createdAccount, out PendingCodeHash pending))
         {
+            if (!callResult.Output.IsEmpty)
+            {
+                TryChargeAndDepositCode(previousState, gasAvailableForCodeDeposit, ref previousStateSucceeded,
+                    executionDepositCost: 0, stateDepositCost: 0, invalidCode: true, callResult.Output);
+                return;
+            }
+
+            WritePendingCodeHash(spec, in pending);
             if (IsTracingActions)
             {
-                Address createdAccount = previousState.Env.ExecutingAccount;
                 _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(previousState.Gas), createdAccount, _worldState.GetCode(createdAccount));
             }
             return;
@@ -794,6 +803,38 @@ public partial class VirtualMachine<TGasPolicy>(
         bool invalidCode = CodeDepositHandler.CodeIsInvalid(spec, callResult.Output);
         TryChargeAndDepositCode(previousState, gasAvailableForCodeDeposit, ref previousStateSucceeded,
             executionDepositCost, stateDepositCost, invalidCode, callResult.Output);
+    }
+
+    /// <summary>EIP-8298: writes the latest pending code hash of every account, as the top-level frame ends successfully.</summary>
+    private void WritePendingCodeHashes(VmState<TGasPolicy> topLevelState)
+    {
+        ReadOnlySpan<PendingCodeHash> recorded = topLevelState.AccessTracker.PendingCodeHashes.AsSpan();
+        if (recorded.IsEmpty) return;
+
+        IReleaseSpec spec = BlockExecutionContext.Spec;
+        for (int i = 0; i < recorded.Length; i++)
+        {
+            if (!IsReplacedLater(recorded, i)) WritePendingCodeHash(spec, in recorded[i]);
+        }
+
+        static bool IsReplacedLater(ReadOnlySpan<PendingCodeHash> recorded, int index)
+        {
+            Address address = recorded[index].Address;
+            for (int i = index + 1; i < recorded.Length; i++)
+            {
+                if (recorded[i].Address == address) return true;
+            }
+
+            return false;
+        }
+    }
+
+    private void WritePendingCodeHash(IReleaseSpec spec, in PendingCodeHash pending)
+    {
+        if (_worldState.GetCodeHash(pending.Address) != pending.CodeHash)
+        {
+            _worldState.AdoptCode(pending.Address, pending.CodeHash, pending.Code, spec);
+        }
     }
 
     [SkipLocalsInit]
@@ -1446,7 +1487,7 @@ public partial class VirtualMachine<TGasPolicy>(
         {
             ulong gasAvailable = TGasPolicy.GetRemainingGas(currentState.Gas);
             // EIP-3541 prefix validation precedes the EIP-170 size limit and deposit gas.
-            if (CodeDepositHandler.CodeIsInvalid(spec, outputBytes))
+            if ((hasAdoptedCode && !callResult.Output.IsEmpty) || CodeDepositHandler.CodeIsInvalid(spec, outputBytes))
             {
                 _txTracer.ReportActionRemainingGas(0);
                 _txTracer.ReportActionError(EvmExceptionType.InvalidCode);

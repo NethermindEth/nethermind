@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
@@ -22,6 +23,9 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly JournalSet<Address> DestroyList => _trackingState.DestroyList;
     public readonly HashSet<AddressAsKey> CreateList => _trackingState.CreateList;
 
+    /// <summary>EIP-8298 <c>SETCODEFROM</c> recordings not yet written, oldest first; a later one for an account replaces an earlier one.</summary>
+    public readonly JournalCollection<PendingCodeHash> PendingCodeHashes => _trackingState.PendingCodeHashes;
+
     private bool _isTracingAccess = isTracingAccess;
     private TrackingState _trackingState = TrackingState.RentState();
 
@@ -30,6 +34,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     private nint _storageKeysSnapshots;
     private nint _destroyListSnapshots;
     private nint _logsSnapshots;
+    private nint _pendingCodeHashesSnapshots;
 
     public readonly bool IsCold(Address? address) => address is null || !_trackingState.AccessedAddresses.Contains(address);
 
@@ -60,6 +65,25 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly void ToBeDestroyed(Address address) => _trackingState.DestroyList.Add(address);
 
     public readonly void WasCreated(Address address) => _trackingState.CreateList.Add(address);
+
+    public readonly void RecordPendingCodeHash(Address address, in ValueHash256 codeHash, ReadOnlyMemory<byte> code)
+        => _trackingState.PendingCodeHashes.Add(new PendingCodeHash(address, codeHash, code));
+
+    public readonly bool TryGetPendingCodeHash(Address address, out PendingCodeHash pending)
+    {
+        ReadOnlySpan<PendingCodeHash> recorded = _trackingState.PendingCodeHashes.AsSpan();
+        for (int i = recorded.Length - 1; i >= 0; i--)
+        {
+            if (recorded[i].Address == address)
+            {
+                pending = recorded[i];
+                return true;
+            }
+        }
+
+        pending = default;
+        return false;
+    }
 
     /// <summary>
     /// EIP-8360 <c>TCREATE</c> accounts of the current transaction, with the balance each had at the start of the transaction,
@@ -110,6 +134,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         _storageKeysSnapshots = _trackingState.AccessedStorageCells.TakeSnapshot();
         _destroyListSnapshots = _trackingState.DestroyList.TakeSnapshot();
         _logsSnapshots = _trackingState.Logs.TakeSnapshot();
+        _pendingCodeHashesSnapshots = _trackingState.PendingCodeHashes.TakeSnapshot();
     }
 
     public readonly void Restore()
@@ -124,6 +149,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         }
         _trackingState.DestroyList.Restore((int)_destroyListSnapshots);
         _trackingState.Logs.Restore((int)_logsSnapshots);
+        _trackingState.PendingCodeHashes.Restore((int)_pendingCodeHashesSnapshots);
     }
 
     public void Dispose()
@@ -153,6 +179,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public JournalCollection<LogEntry> Logs { get; } = [];
         public JournalSet<Address> DestroyList { get; } = new(Address.EqualityComparer);
         public HashSet<AddressAsKey> CreateList { get; } = [with(AddressAsKey.EqualityComparer)];
+        public JournalCollection<PendingCodeHash> PendingCodeHashes { get; } = [];
         public Dictionary<AddressAsKey, UInt256>? TransientCreates;
 
         private StorageCell _lastWarmCell;
@@ -204,7 +231,11 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
             Logs.Clear();
             DestroyList.Clear();
             CreateList.Clear();
+            PendingCodeHashes.Clear();
             TransientCreates = null;
         }
     }
 }
+
+/// <summary>An EIP-8298 pending code hash and the code behind it, kept so the hash resolves when it is written.</summary>
+public readonly record struct PendingCodeHash(Address Address, ValueHash256 CodeHash, ReadOnlyMemory<byte> Code);
