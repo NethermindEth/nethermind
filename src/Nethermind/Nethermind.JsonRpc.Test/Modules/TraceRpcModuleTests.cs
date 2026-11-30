@@ -3947,9 +3947,8 @@ public class TraceRpcModuleTests
     {
         using Context context = new();
         await context.Build();
-        using TestRpcBlockchain blockchain = context.Blockchain;
-        IJsonRpcConfig config = blockchain.Container.Resolve<IJsonRpcConfig>();
-        Hash256 txHash = blockchain.BlockTree.Head!.Transactions[0].Hash!;
+        IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
+        Hash256 txHash = context.Blockchain.BlockTree.Head!.Transactions[0].Hash!;
 
         config.EnableTracingStreamMode = false;
         string buffered = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayTransaction", txHash, new[] { "rewards" });
