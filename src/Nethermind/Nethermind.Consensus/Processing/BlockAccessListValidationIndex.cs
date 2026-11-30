@@ -56,7 +56,7 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     private bool _generatedStorageWritesSorted = true;
     // First (row, lane) where Add overflowed: row capacity is sized to the suggested side,
     // so an overflow is itself a structural mismatch — HasAt would otherwise drop it.
-    // One immutable record, so the validator never pairs an address with another record's index.
+    // One immutable object, so the validator never pairs an address with another object's index.
     private GeneratedOverflow? _generatedOverflow;
 
     public BlockAccessListValidationIndex(int txCount, AddressIndex addressIndex, BlockAccessListValidationIndex suggested, int storageReadsCapacity, int storageWritesCapacity, bool trackStorageReads = true)
@@ -201,7 +201,11 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
         }
     }
 
-    private sealed record GeneratedOverflow(Address Address, uint Index);
+    private sealed class GeneratedOverflow(Address address, uint index)
+    {
+        public Address Address { get; } = address;
+        public uint Index { get; } = index;
+    }
 
     /// <summary>
     /// Indexes <paramref name="slice"/> from the worker that produced it, concurrently with other workers and with

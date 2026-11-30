@@ -282,6 +282,7 @@ public partial class BlockAccessListManager
         ThrowIfStorageReadBudgetExceeded(block, surplusReads, validateStorageReads);
     }
 
+#if !ZK_EVM
     private bool[] _slicePrecomputed = [];
 
     private void PrepareSlicePrecompute(int txCount)
@@ -303,6 +304,7 @@ public partial class BlockAccessListManager
 
         _slicePrecomputed[balIndex] = true;
     }
+#endif
 
     /// <summary>
     /// Hook called by <see cref="ITxProcessorWithWorldStateManager.MergeAndReturnBal"/> after each
@@ -322,7 +324,8 @@ public partial class BlockAccessListManager
             return;
         }
 
-        if (!ZkEvmFlag.IsActive && slice.Index < (uint)_slicePrecomputed.Length && _slicePrecomputed[slice.Index])
+#if !ZK_EVM
+        if (slice.Index < (uint)_slicePrecomputed.Length && _slicePrecomputed[slice.Index])
         {
             _slicePrecomputed[slice.Index] = default;
             _generatedChargeableStorageReads += slice.CoveredStorageReads;
@@ -330,6 +333,7 @@ public partial class BlockAccessListManager
             _hasGeneratedValidationIndexUpdates = true;
             return;
         }
+#endif
 
         _generatedValidationIndex.Add(slice);
         _generatedChargeableStorageReads += slice.CoveredStorageReads;
