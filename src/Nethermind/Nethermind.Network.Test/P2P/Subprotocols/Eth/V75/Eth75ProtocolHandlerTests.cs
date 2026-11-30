@@ -283,10 +283,10 @@ public class Eth75ProtocolHandlerTests
         }
     }
 
-    /// <summary>The fallback full fetch from a lone provider, once the sampler's wait for a second one ends, also waits for a
-    /// frame transaction to validate.</summary>
+    /// <summary>A pending cell request retried by maintenance, once the sampler's wait for a second provider ends, still waits
+    /// for a frame transaction to validate: the gate precedes every request it could make, the full-fetch fallback included.</summary>
     [Test]
-    public void Frame_transaction_full_fetch_fallback_waits_for_validation()
+    public void Frame_transaction_pending_cell_request_retried_by_maintenance_waits_for_validation()
     {
         (Transaction tx, Transaction elided) = PooledBlobFrameTransaction();
         _txPool.NotifyAboutTx(default, default!).ReturnsForAnyArgs(AnnounceResult.RequestRequired);
