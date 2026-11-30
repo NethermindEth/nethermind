@@ -524,6 +524,56 @@ public class InitDatabaseSnapshotTests
         }
     }
 
+    [Test]
+    public async Task Execute_PopulatedAtARelativePathThatStopsResolving_TheWarningNamesNoArchive()
+    {
+        // The archive note resolves the database path too. With an existing archive at an absolute path, a relative database
+        // path whose working directory is removed after admission, here while the unrecognized checkpoint is reported, reaches
+        // the note's exception handler, which leaves the note out.
+        if (!OperatingSystem.IsLinux())
+            Assert.Ignore("Only Linux lets a process keep a removed directory as its working directory.");
+        string work = Path.Combine(_tempDir.Path, "work");
+        Directory.CreateDirectory(work);
+        string synced = Path.Combine(_dbPath, "state", "000001.sst");
+        Directory.CreateDirectory(Path.GetDirectoryName(synced)!);
+        File.WriteAllBytes(synced, [1, 2, 3]);
+        File.WriteAllBytes(_snapshotPath, [7, 8, 9]);
+        File.WriteAllText(Path.Combine(_snapshotConfig.SnapshotDirectory, $"checkpoint_{_snapshotConfig.SnapshotFileName}"), "NotAStage");
+        _api.Config<IInitConfig>().Returns(new InitConfig { BaseDbPath = Path.Combine("..", Path.GetFileName(_dbPath)) });
+        List<string> warnings = [];
+        InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+        logger.IsWarn.Returns(true);
+        logger.When(l => l.Warn(Arg.Any<string>())).Do(call =>
+        {
+            string line = call.Arg<string>();
+            warnings.Add(line);
+            if (line.Contains("Treating the checkpoint as Started"))
+                Directory.Delete(work);
+        });
+        // Made first: the logger reads the levels of the substitute, which must not happen inside Returns.
+        OneLoggerLogManager logManager = new(new(logger));
+        _api.LogManager.Returns(logManager);
+        string workingDirectory = Environment.CurrentDirectory;
+        try
+        {
+            Environment.CurrentDirectory = work;
+            await new InitDatabaseSnapshot(_api, DrivesWithFreeSpace(long.MaxValue)).Execute(CancellationToken.None);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = workingDirectory;
+        }
+
+        string warning = warnings.Single(static line => line.Contains("holds content and no snapshot extraction marker"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Directory.Exists(work), Is.False, "precondition: the working directory is removed before the archive note");
+            Assert.That(warning, Does.Not.Contain("snapshot archive").And.Not.Contain("delete it by hand").And.Not.Contain(_snapshotPath), "a database path that cannot be resolved must leave the note and the archive path out");
+            Assert.That(File.ReadAllBytes(synced), Is.EqualTo(new byte[] { 1, 2, 3 }), "the database must be kept");
+            Assert.That(File.ReadAllBytes(_snapshotPath), Is.EqualTo(new byte[] { 7, 8, 9 }), "the archive must be kept");
+        }
+    }
+
     [TestCase(nameof(SnapshotStage.Verified), TestName = "Execute_InterruptedExtraction_StopsAndDeletesNothing")]
     [TestCase(nameof(SnapshotStage.Extracted), TestName = "Execute_ExtractionStoppedBeforeRemovingItsMarker_StopsAndDeletesNothing")]
     [TestCase(nameof(SnapshotStage.Completed), TestName = "Execute_ExtractionCompletedBeforeRemovingItsMarker_StopsAndDeletesNothing")]
