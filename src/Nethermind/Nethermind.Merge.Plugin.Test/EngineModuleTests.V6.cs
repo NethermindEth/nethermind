@@ -32,6 +32,7 @@ using System.Text.Json.Nodes;
 using System.Reflection;
 using Nethermind.Facade.Eth;
 using Nethermind.State;
+using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Test;
@@ -937,6 +938,35 @@ public partial class EngineModuleTests
             Assert.That(blobsAndProofs[1], Is.Null);
             AssertBlobCellsAndProofs(blobsAndProofs[0]!, requestedMask, expectedCells, 0, BlobCellsHelper.SelectProofs(wrapper, 0, requestedMask));
             AssertBlobCellsAndProofs(blobsAndProofs[2]!, requestedMask, expectedCells, cellsPerBlob, BlobCellsHelper.SelectProofs(wrapper, 1, requestedMask));
+        }
+    }
+
+    [Test]
+    public async Task GetBlobsV4_should_return_null_only_while_behind_head(
+        [ValueSource(nameof(GetBlobsSyncStates))] (SyncMode SyncMode, bool IsSyncing, bool Serves) state)
+    {
+        IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
+        syncingInfo.SyncMode.Returns(state.SyncMode);
+        syncingInfo.IsSyncing().Returns(state.IsSyncing);
+        using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Amsterdam.Instance, configurer: builder => builder.AddSingleton(syncingInfo));
+        IEngineRpcModule rpcModule = chain.EngineRpcModule;
+
+        Transaction blobTx = Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(1, spec: Amsterdam.Instance)
+            .WithMaxFeePerGas(1.GWei)
+            .WithMaxPriorityFeePerGas(1.GWei)
+            .WithMaxFeePerBlobGas(1000.Wei)
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
+        Assert.That(chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+        using ResultWrapper<IReadOnlyList<BlobCellsAndProofs?>?> result =
+            await rpcModule.engine_getBlobsV4([blobTx.BlobVersionedHashes![0]!], ToBitArray(BlobCellMask.FromIndices([0])));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data, state.Serves ? Is.Not.Null : Is.Null);
+            Assert.That(result.Data?[0], state.Serves ? Is.Not.Null : Is.Null, "the first entry");
         }
     }
 
