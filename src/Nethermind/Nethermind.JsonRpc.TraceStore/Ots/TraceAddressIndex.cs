@@ -12,20 +12,25 @@ using Nethermind.Db;
 using Nethermind.Db.LogIndex;
 using Nethermind.Logging;
 using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.Modules.Trace;
 
 namespace Nethermind.JsonRpc.TraceStore.Ots;
 
-/// <summary>Maintains a separately persisted, consecutive index of stored transaction call involvement.</summary>
+/// <summary>Maintains a separately persisted, consecutive index of stored transaction call and reward involvement.</summary>
 /// <remarks>Invalid checkpoints disable acceleration until an operator resets this index. Traces remain authoritative.</remarks>
 public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
 {
     internal const string DbName = "TraceAddressIndex";
-    internal static readonly byte[] CheckpointKey = "trace-address-checkpoint-v3"u8.ToArray();
-    private const int CheckpointSize = 8 + 2 * Hash256.Size;
+    internal static readonly byte[] CheckpointKey = "trace-address-checkpoint-v4"u8.ToArray();
+    private const int CheckpointSize = 9 + 2 * Hash256.Size;
+    private const byte CheckpointFlagRewardsIndexed = 1;
+    private const int RewardAuthorTopicIndex = 0;
+    private const int MaxConcurrentIterators = 32;
     private readonly IDb _traces;
     private readonly ITraceSerializer<ParityLikeTxTrace> _serializer;
     private readonly IBlockFinder _blocks;
     private readonly ITraceStoreConfig _config;
+    private readonly bool _rewardsIndexed;
     private readonly ILogger _logger;
     private readonly LogIndexStorage _storage;
     private readonly IColumnsDb<LogIndexColumns> _db;
@@ -68,6 +73,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         _serializer = serializer;
         _blocks = blocks;
         _config = config;
+        _rewardsIndexed = (config.TraceTypes & ParityTraceTypes.Rewards) != 0;
         _logger = logManager.GetClassLogger<TraceAddressIndex>();
         IndexDbFactory factory = new(dbFactory);
         _storage = new LogIndexStorage(factory, logManager, new LogIndexConfig
@@ -99,15 +105,28 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         {
             int from = BinaryPrimitives.ReadInt32LittleEndian(checkpoint);
             int to = BinaryPrimitives.ReadInt32LittleEndian(checkpoint.AsSpan(4));
-            if (from != _config.AddressIndexFromBlock || from > to || from != _storage.MinBlockNumber || to != _storage.MaxBlockNumber)
+            byte flags = checkpoint[8];
+            byte expectedFlags = _rewardsIndexed ? CheckpointFlagRewardsIndexed : (byte)0;
+            if (from != _config.AddressIndexFromBlock || from > to || from != _storage.MinBlockNumber || to != _storage.MaxBlockNumber || flags != expectedFlags)
                 Invalidate("checkpoint does not match postings coverage or configured start");
             else
-                _checkpoint = new(from, to, new Hash256(checkpoint.AsSpan(8, Hash256.Size)), new Hash256(checkpoint.AsSpan(8 + Hash256.Size)));
+                _checkpoint = new(from, to, new Hash256(checkpoint.AsSpan(9, Hash256.Size)), new Hash256(checkpoint.AsSpan(9 + Hash256.Size)), (flags & CheckpointFlagRewardsIndexed) != 0);
         }
     }
 
-    internal sealed record Checkpoint(int From, int To, Hash256 Genesis, Hash256 Hash);
+    internal sealed record Checkpoint(int From, int To, Hash256 Genesis, Hash256 Hash, bool IncludesRewards = true);
     internal sealed record Candidates(Checkpoint Coverage, int[] Blocks, Hash256[] Hashes, Hash256 FirstParent);
+    internal readonly record struct CanonicalCoverage(Checkpoint Coverage, Hash256 FirstParent);
+    internal readonly record struct CandidateBatch(int[] Blocks, Hash256[] Hashes, bool HasMore);
+    internal readonly record struct PostingSource(Address Address, bool IsReward);
+
+    internal readonly record struct TraceFilterQuery(
+        PostingSource[] Sources,
+        PostingSource[]? IntersectionToSources,
+        bool NeedsRewards)
+    {
+        public bool IsIntersection => IntersectionToSources is not null;
+    }
 
     internal void Start()
     {
@@ -171,7 +190,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
             return false;
         }
         LogIndexAggregate aggregate = new((int)next, (int)next, false);
-        if (block.Transactions.Length != 0)
+        if (block.Transactions.Length != 0 || _rewardsIndexed)
         {
             SearchResult<List<ParityLikeTxTrace>> read = OtsTraceReader.Read(_traces, _serializer, _config, block.Header);
             if (read.IsError) return Pause(read.Error!);
@@ -179,7 +198,11 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
             if (OtsTraceReader.Validate(block, traces, ct) is { } error) return Pause(error);
             foreach (ParityLikeTxTrace trace in traces)
             {
-                if (trace.TransactionHash is null) continue;
+                if (trace.TransactionHash is null)
+                {
+                    if (_rewardsIndexed && trace.Action is { Type: "reward", Author: { } author }) AddReward(author);
+                    continue;
+                }
                 Stack<ParityTraceAction> stack = new();
                 stack.Push(trace.Action!);
                 while (stack.TryPop(out ParityTraceAction? action))
@@ -194,7 +217,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
             }
         }
         ct.ThrowIfCancellationRequested();
-        Checkpoint checkpoint = new(_config.AddressIndexFromBlock, (int)next, _blocks.GenesisHash, block.Hash!);
+        Checkpoint checkpoint = new(_config.AddressIndexFromBlock, (int)next, _blocks.GenesisHash, block.Hash!, _rewardsIndexed);
         if (!IsCanonical(checkpoint)) return Pause("Canonical chain changed before index write");
         try
         {
@@ -214,8 +237,9 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
             byte[] value = new byte[CheckpointSize];
             BinaryPrimitives.WriteInt32LittleEndian(value, checkpoint.From);
             BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(4), checkpoint.To);
-            checkpoint.Genesis.Bytes.CopyTo(value.AsSpan(8));
-            checkpoint.Hash.Bytes.CopyTo(value.AsSpan(8 + Hash256.Size));
+            value[8] = checkpoint.IncludesRewards ? CheckpointFlagRewardsIndexed : (byte)0;
+            checkpoint.Genesis.Bytes.CopyTo(value.AsSpan(9));
+            checkpoint.Hash.Bytes.CopyTo(value.AsSpan(9 + Hash256.Size));
             _meta.Set(CheckpointKey, value);
             _db.SyncWal();
             _checkpoint = checkpoint;
@@ -233,6 +257,14 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         void Add(Address? address)
         {
             if (address is not null && !aggregate.Address.ContainsKey(address)) aggregate.Address.Add(address, [(int)next]);
+        }
+
+        void AddReward(Address author)
+        {
+            // Stored in Topics0 separately from call postings so OTS search keeps excluding reward-only blocks.
+            ValueHash256 key = ToRewardTopic(author);
+            Dictionary<ValueHash256, List<int>> rewards = aggregate.Topic[RewardAuthorTopicIndex];
+            if (!rewards.ContainsKey(key)) rewards.Add(key, [(int)next]);
         }
     }
 
@@ -316,6 +348,485 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
             return new(checkpoint, result, hashes, new Hash256(first.AsSpan(Hash256.Size)));
         }
         finally { ExitRead(); }
+    }
+
+    internal static bool TryCreateTraceFilterQuery(
+        Address[]? fromAddresses,
+        Address[]? toAddresses,
+        TraceFilterMode mode,
+        out TraceFilterQuery query)
+    {
+        query = default;
+        bool hasFrom = fromAddresses is { Length: > 0 };
+        bool hasTo = toAddresses is { Length: > 0 };
+        if (!hasFrom && !hasTo) return false;
+
+        bool fromIndexable = hasFrom && !ContainsNull(fromAddresses!);
+        bool toIndexable = hasTo && !ContainsNull(toAddresses!);
+
+        if (mode == TraceFilterMode.Union && hasFrom && hasTo)
+        {
+            if (!fromIndexable || !toIndexable) return false;
+
+            query = new(BuildUnionSources(fromAddresses, toAddresses!, includeToRewards: true), IntersectionToSources: null, NeedsRewards: true);
+            return true;
+        }
+
+        if (hasFrom && hasTo)
+        {
+            if (fromIndexable && toIndexable)
+            {
+                PostingSource[] fromSources = BuildCallSources(fromAddresses!);
+                PostingSource[] toSources = BuildCallSources(toAddresses!);
+                if (fromSources.Length == 1 && toSources.Length == 1 && fromSources[0].Address == toSources[0].Address)
+                {
+                    query = new(fromSources, IntersectionToSources: null, NeedsRewards: false);
+                    return true;
+                }
+
+                query = new(fromSources, IntersectionToSources: toSources, NeedsRewards: false);
+                return true;
+            }
+
+            if (fromIndexable)
+            {
+                query = new(BuildCallSources(fromAddresses!), IntersectionToSources: null, NeedsRewards: false);
+                return true;
+            }
+
+            if (toIndexable)
+            {
+                query = new(BuildUnionSources(null, toAddresses!, includeToRewards: true), IntersectionToSources: null, NeedsRewards: true);
+                return true;
+            }
+
+            return false;
+        }
+
+        if (hasFrom)
+        {
+            if (!fromIndexable) return false;
+            query = new(BuildCallSources(fromAddresses!), IntersectionToSources: null, NeedsRewards: false);
+            return true;
+        }
+
+        if (!toIndexable) return false;
+        query = new(BuildUnionSources(null, toAddresses!, includeToRewards: true), IntersectionToSources: null, NeedsRewards: true);
+        return true;
+    }
+
+    internal CanonicalCoverage? TryGetCanonicalCoverage(bool needsRewards, ulong from, ulong to, CancellationToken ct)
+    {
+        if (!TryEnterRead(ct)) return null;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_stopped || _invalid || _storage.HasBackgroundError) return null;
+            LoadCheckpoint();
+            if (_invalid || _checkpoint is not { } checkpoint) return null;
+            if (needsRewards && !checkpoint.IncludesRewards) return null;
+            if (!IsCanonical(checkpoint))
+            {
+                Invalidate("canonical checkpoint changed");
+                return null;
+            }
+            if (from > (ulong)checkpoint.To || to < (ulong)checkpoint.From) return null;
+            byte[]? first = ReadIdentity(checkpoint.From);
+            if (first is null) return null;
+            return new(checkpoint, new Hash256(first.AsSpan(Hash256.Size)));
+        }
+        finally { ExitRead(); }
+    }
+
+    internal CandidateBatch? TryFindTraceFilterCandidateBatch(
+        in TraceFilterQuery query, Checkpoint expectedCoverage, int from, int to, int limit, CancellationToken ct)
+    {
+        if (!TryEnterRead(ct)) return null;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_stopped || _invalid || _storage.HasBackgroundError) return null;
+            if (query.NeedsRewards && !expectedCoverage.IncludesRewards) return null;
+            if (_checkpoint is not { } current || current.From != expectedCoverage.From || current.Genesis != expectedCoverage.Genesis
+                || current.To < expectedCoverage.To)
+                return null;
+            if (!IsCanonical(expectedCoverage))
+            {
+                if (current == expectedCoverage || !IsCanonical(current)) Invalidate("canonical checkpoint changed");
+                return null;
+            }
+            if (from > to || from < expectedCoverage.From || to > expectedCoverage.To) return null;
+
+            (int[] Blocks, bool HasMore)? enumerated = query.IsIntersection
+                ? EnumerateIntersection(query.Sources, query.IntersectionToSources!, from, to, limit, ct)
+                : EnumerateUnion(query.Sources, from, to, limit, ct);
+            if (enumerated is not { } batch) return null;
+
+            Hash256[] hashes = new Hash256[batch.Blocks.Length];
+            for (int i = 0; i < batch.Blocks.Length; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                byte[]? identity = ReadIdentity(batch.Blocks[i]);
+                if (identity is null) return null;
+                hashes[i] = new Hash256(identity.AsSpan(0, Hash256.Size));
+            }
+            return new(batch.Blocks, hashes, batch.HasMore);
+        }
+        finally { ExitRead(); }
+    }
+
+    private (int[] Blocks, bool HasMore)? EnumerateUnion(PostingSource[] sources, int lower, int upper, int limit, CancellationToken ct)
+    {
+        if (sources.Length > MaxConcurrentIterators)
+        {
+            return EnumerateUnionLarge(sources, lower, upper, limit, ct);
+        }
+
+        if (!SortedUnionStream.TryCreate(this, sources, lower, upper, ct, out SortedUnionStream stream))
+        {
+            return null;
+        }
+
+        using (stream)
+        {
+            List<int> blocks = [];
+            bool hasMore = false;
+            while (stream.TryMoveNext(this, out int block, ct))
+            {
+                if (blocks.Count == limit)
+                {
+                    hasMore = true;
+                    break;
+                }
+                blocks.Add(block);
+            }
+
+            if (_stopped) return null;
+            return (blocks.ToArray(), hasMore);
+        }
+    }
+
+    private (int[] Blocks, bool HasMore)? EnumerateUnionLarge(PostingSource[] sources, int lower, int upper, int limit, CancellationToken ct)
+    {
+        SortedSet<int> top = [];
+        int currentUpper = upper;
+        bool hasMore = false;
+        for (int i = 0; i < sources.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_stopped) return null;
+            using IEnumerator<int> e = OpenEnumerator(sources[i], lower, currentUpper);
+            while (e.MoveNext())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_stopped) return null;
+                int block = e.Current;
+                if (block > currentUpper) break;
+                if (top.Add(block) && top.Count > limit)
+                {
+                    top.Remove(top.Max);
+                    hasMore = true;
+                    currentUpper = top.Max;
+                }
+            }
+        }
+
+        int[] result = new int[top.Count];
+        top.CopyTo(result);
+        return (result, hasMore);
+    }
+
+    private (int[] Blocks, bool HasMore)? EnumerateIntersection(
+        PostingSource[] fromSources, PostingSource[] toSources, int lower, int upper, int limit, CancellationToken ct)
+    {
+        if (fromSources.Length + toSources.Length > MaxConcurrentIterators)
+        {
+            return EnumerateIntersectionLarge(fromSources, toSources, lower, upper, limit, ct);
+        }
+
+        if (!SortedUnionStream.TryCreate(this, fromSources, lower, upper, ct, out SortedUnionStream fromStream))
+        {
+            return null;
+        }
+
+        using (fromStream)
+        {
+            bool hasFrom = fromStream.TryMoveNext(this, out int f, ct);
+            if (_stopped) return null;
+            if (!hasFrom) return ([], false);
+
+            if (!SortedUnionStream.TryCreate(this, toSources, lower, upper, ct, out SortedUnionStream toStream))
+            {
+                return null;
+            }
+
+            using (toStream)
+            {
+                List<int> blocks = [];
+                bool hasMore = false;
+                bool hasTo = toStream.TryMoveNext(this, out int t, ct);
+                while (hasFrom && hasTo)
+                {
+                    if (_stopped) return null;
+                    if (f == t)
+                    {
+                        if (blocks.Count == limit)
+                        {
+                            hasMore = true;
+                            break;
+                        }
+                        blocks.Add(f);
+                        hasFrom = fromStream.TryMoveNext(this, out f, ct);
+                        hasTo = hasFrom && toStream.TryMoveNext(this, out t, ct);
+                    }
+                    else if (f < t)
+                    {
+                        hasFrom = fromStream.TryMoveNext(this, out f, ct);
+                    }
+                    else
+                    {
+                        hasTo = toStream.TryMoveNext(this, out t, ct);
+                    }
+                }
+
+                if (_stopped) return null;
+                return (blocks.ToArray(), hasMore);
+            }
+        }
+    }
+
+    private (int[] Blocks, bool HasMore)? EnumerateIntersectionLarge(
+        PostingSource[] fromSources, PostingSource[] toSources, int lower, int upper, int limit, CancellationToken ct)
+    {
+        PostingSource[] smaller = fromSources.Length <= toSources.Length ? fromSources : toSources;
+        PostingSource[] larger = ReferenceEquals(smaller, fromSources) ? toSources : fromSources;
+
+        HashSet<int> filterSet = [];
+        for (int i = 0; i < smaller.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_stopped) return null;
+            using IEnumerator<int> e = OpenEnumerator(smaller[i], lower, upper);
+            while (e.MoveNext())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_stopped) return null;
+                filterSet.Add(e.Current);
+            }
+        }
+
+        if (filterSet.Count == 0) return ([], false);
+
+        SortedSet<int> top = [];
+        int currentUpper = upper;
+        bool hasMore = false;
+        for (int i = 0; i < larger.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_stopped) return null;
+            using IEnumerator<int> e = OpenEnumerator(larger[i], lower, currentUpper);
+            while (e.MoveNext())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_stopped) return null;
+                int block = e.Current;
+                if (block > currentUpper) break;
+                if (filterSet.Contains(block) && top.Add(block) && top.Count > limit)
+                {
+                    top.Remove(top.Max);
+                    hasMore = true;
+                    currentUpper = top.Max;
+                }
+            }
+        }
+
+        int[] result = new int[top.Count];
+        top.CopyTo(result);
+        return (result, hasMore);
+    }
+
+    private IEnumerator<int> OpenEnumerator(PostingSource source, int lower, int upper) =>
+        source.IsReward
+            ? _storage.GetEnumerator(RewardAuthorTopicIndex, ToRewardTopicKey(source.Address), lower, upper)
+            : _storage.GetEnumerator(source.Address, lower, upper);
+
+    private static bool ContainsNull(Address[] addresses)
+    {
+        for (int i = 0; i < addresses.Length; i++)
+        {
+            if (addresses[i] is null) return true;
+        }
+        return false;
+    }
+
+    private static PostingSource[] BuildCallSources(Address[] addresses)
+    {
+        if (addresses.Length == 1) return [new(addresses[0], false)];
+        HashSet<AddressAsKey> seen = [with(addresses.Length, AddressAsKeyComparer.Instance)];
+        List<PostingSource> sources = [with(addresses.Length)];
+        for (int i = 0; i < addresses.Length; i++)
+        {
+            Address address = addresses[i];
+            if (seen.Add(address)) sources.Add(new(address, false));
+        }
+        return sources.ToArray();
+    }
+
+    private static PostingSource[] BuildUnionSources(Address[]? fromAddresses, Address[] toAddresses, bool includeToRewards)
+    {
+        if (fromAddresses is null && toAddresses.Length == 1)
+        {
+            return includeToRewards
+                ? [new(toAddresses[0], false), new(toAddresses[0], true)]
+                : [new(toAddresses[0], false)];
+        }
+
+        int capacity = (fromAddresses?.Length ?? 0) + toAddresses.Length;
+        HashSet<AddressAsKey> seenCalls = [with(capacity, AddressAsKeyComparer.Instance)];
+        List<PostingSource> sources = [with(capacity + (includeToRewards ? toAddresses.Length : 0))];
+        if (fromAddresses is not null)
+        {
+            for (int i = 0; i < fromAddresses.Length; i++)
+            {
+                Address address = fromAddresses[i];
+                if (seenCalls.Add(address)) sources.Add(new(address, false));
+            }
+        }
+
+        HashSet<AddressAsKey>? seenRewards = includeToRewards
+            ? new(toAddresses.Length, AddressAsKeyComparer.Instance)
+            : null;
+        for (int i = 0; i < toAddresses.Length; i++)
+        {
+            Address address = toAddresses[i];
+            if (seenCalls.Add(address)) sources.Add(new(address, false));
+            if (seenRewards is not null && seenRewards.Add(address)) sources.Add(new(address, true));
+        }
+
+        return sources.ToArray();
+    }
+
+    private static ValueHash256 ToRewardTopic(Address author)
+    {
+        Span<byte> key = stackalloc byte[Hash256.Size];
+        key.Clear();
+        author.Bytes.CopyTo(key);
+        return new ValueHash256(key);
+    }
+
+    private static byte[] ToRewardTopicKey(Address author)
+    {
+        byte[] key = new byte[Hash256.Size];
+        author.Bytes.CopyTo(key);
+        return key;
+    }
+
+    private struct SortedUnionStream : IDisposable
+    {
+        private IEnumerator<int>? _single;
+        private IEnumerator<int>[]? _enumerators;
+        private PriorityQueue<int, int>? _heap;
+        private int _last;
+
+        public static bool TryCreate(TraceAddressIndex index, PostingSource[] sources, int lower, int upper, CancellationToken ct, out SortedUnionStream stream)
+        {
+            stream = default;
+            stream._last = -1;
+            if (sources.Length == 1)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (index._stopped) return false;
+                stream._single = index.OpenEnumerator(sources[0], lower, upper);
+                return true;
+            }
+
+            IEnumerator<int>[] enumerators = new IEnumerator<int>[sources.Length];
+            PriorityQueue<int, int> heap = new(sources.Length);
+            try
+            {
+                for (int i = 0; i < sources.Length; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (index._stopped)
+                    {
+                        DisposeEnumerators(enumerators);
+                        return false;
+                    }
+                    IEnumerator<int> e = index.OpenEnumerator(sources[i], lower, upper);
+                    enumerators[i] = e;
+                    if (e.MoveNext()) heap.Enqueue(i, e.Current);
+                }
+            }
+            catch
+            {
+                DisposeEnumerators(enumerators);
+                throw;
+            }
+
+            stream._enumerators = enumerators;
+            stream._heap = heap;
+            return true;
+        }
+
+        public bool TryMoveNext(TraceAddressIndex index, out int block, CancellationToken ct)
+        {
+            if (_single is not null)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!index._stopped && _single.MoveNext())
+                {
+                    block = _single.Current;
+                    return true;
+                }
+                block = 0;
+                return false;
+            }
+
+            PriorityQueue<int, int> heap = _heap!;
+            IEnumerator<int>[] enumerators = _enumerators!;
+            while (heap.TryDequeue(out int idx, out int current))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (index._stopped)
+                {
+                    block = 0;
+                    return false;
+                }
+                if (enumerators[idx].MoveNext())
+                {
+                    heap.Enqueue(idx, enumerators[idx].Current);
+                }
+                if (current != _last)
+                {
+                    _last = current;
+                    block = current;
+                    return true;
+                }
+            }
+
+            block = 0;
+            return false;
+        }
+
+        public void Dispose()
+        {
+            _single?.Dispose();
+            _single = null;
+            if (_enumerators is not null)
+            {
+                DisposeEnumerators(_enumerators);
+                _enumerators = null;
+            }
+            _heap = null;
+        }
+
+        private static void DisposeEnumerators(IEnumerator<int>[] enumerators)
+        {
+            for (int i = 0; i < enumerators.Length; i++)
+            {
+                enumerators[i]?.Dispose();
+            }
+        }
     }
 
     private bool TryEnterRead(CancellationToken ct)

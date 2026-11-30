@@ -55,7 +55,8 @@ public class TraceStorePlugin(ITraceStoreConfig traceStoreConfig, IJsonRpcConfig
                         ctx.Resolve<ITraceStoreConfig>().TraceTypes,
                         ctx.Resolve<IJsonRpcConfig>(),
                         ctx.Resolve<ILogManager>(),
-                        ctx.Resolve<ITraceStoreConfig>().DeserializationParallelization))
+                        ctx.Resolve<ITraceStoreConfig>().DeserializationParallelization,
+                        ctx.ResolveOptional<TraceAddressIndex>()))
                 .AddSingleton<IMainProcessingModule, TraceStoreMainProcessingModule>()
                 .RegisterBoundedJsonRpcModule<IOtsRpcModule, AutoRpcModuleFactory<IOtsRpcModule>>(int.Max(1, traceStoreConfig.OtsModuleConcurrentInstances), jsonRpcConfig.Timeout)
                 .AddScoped<IOtsRpcModule, OtsRpcModule>();
