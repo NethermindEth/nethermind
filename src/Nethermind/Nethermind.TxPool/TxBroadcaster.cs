@@ -11,6 +11,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Resettables;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Timers;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -292,11 +293,12 @@ namespace Nethermind.TxPool
                 ? _persistentTxs.GetSnapshot()
                 : _persistentTxs.GetFirsts();
 
+            IReleaseSpec spec = _headInfo.SpecProvider.GetCurrentHeadSpec();
             foreach (Transaction tx in txsToPickFrom)
             {
                 if (numberOfPersistentTxsToBroadcast > 0)
                 {
-                    if (!tx.CanPayBaseFee(_headInfo.CurrentBaseFee))
+                    if (!tx.CanPayBaseFee(_headInfo.CurrentBaseFee, spec))
                     {
                         continue;
                     }
