@@ -16,9 +16,9 @@ namespace Nethermind.TxPool.Filters;
 /// A public-mempool DoS bound, not a validity rule: a block carrying such a transaction stays valid. Must run after
 /// <see cref="MalformedTxFilter"/>, which guarantees the frame list is well-formed, and before
 /// <see cref="FrameTxSignatureFilter"/>, so the per-signature elliptic-curve recovery it gates stays bounded. A
-/// configured gas limit of 0 lifts the operator ceiling, matching the other per-sender pool limits; signature
-/// verification then falls back to the default <see cref="TxPoolConfig.DefaultFrameTxMaxVerifyGas"/>, so lifting the ceiling
-/// cannot uncap per-signature recovery.
+/// configured gas limit of 0 lifts the operator ceiling, matching the other per-sender pool limits; proof and
+/// signature verification then fall back to the default <see cref="TxPoolConfig.DefaultFrameTxMaxVerifyGas"/>, so lifting the
+/// ceiling cannot uncap per-proof verification or per-signature recovery.
 /// </remarks>
 internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger logger) : IIncomingTxFilter
 {
@@ -46,11 +46,11 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
         }
         else
         {
-            ulong signatureGas = FrameTxValidation.SignatureVerificationWorkGas(tx);
-            if (signatureGas > TxPoolConfig.DefaultFrameTxMaxVerifyGas)
+            ulong verificationGas = FrameTxValidation.ProofAndSignatureVerificationWorkGas(tx);
+            if (verificationGas > TxPoolConfig.DefaultFrameTxMaxVerifyGas)
             {
                 Metrics.PendingTransactionsFrameTxVerifyGasTooHigh++;
-                if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, signature verification costs {signatureGas} gas (max {TxPoolConfig.DefaultFrameTxMaxVerifyGas}).");
+                if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, proof and signature verification cost {verificationGas} gas (max {TxPoolConfig.DefaultFrameTxMaxVerifyGas}).");
                 return AcceptTxResult.FrameTxVerifyGasTooHigh;
             }
         }

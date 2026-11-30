@@ -366,6 +366,19 @@ public static class FrameTxValidation
         return intrinsicGas.SaturatingAdd(prefixExecutionGas);
     }
 
+    /// <summary>The execution limits of the leading PROOF frames plus signature verification, saturating at <see cref="ulong.MaxValue"/>.</summary>
+    public static ulong ProofAndSignatureVerificationWorkGas(Transaction transaction)
+    {
+        TxFrame[] frames = transaction.Frames ?? [];
+        ulong total = SignatureVerificationWorkGas(transaction);
+        for (int i = 0; i < LeadingProofFrameCount(frames); i++)
+        {
+            total = total.SaturatingAdd(frames[i].ExecutionGasLimit);
+        }
+
+        return total;
+    }
+
     /// <summary>
     /// The gas <c>validate_signature</c> spends verifying a frame transaction's signatures, saturating at
     /// <see cref="ulong.MaxValue"/>. Scheme-weighted, so it reflects the elliptic-curve work each entry costs;

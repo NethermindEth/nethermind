@@ -50,6 +50,10 @@ internal class FrameTxVerifyGasFilterTest
             .SetName("raised headroom accepts its configured limit");
         yield return new TestCaseData(new[] { SelfVerify(500_001) }, AcceptTxResult.FrameTxVerifyGasTooHigh, (ulong?)500_000)
             .SetName("raised headroom rejects one gas above its configured limit");
+        yield return new TestCaseData(new[] { ProofFrame(300_000), SelfVerify(1_000) }, AcceptTxResult.Accepted, (ulong?)0)
+            .SetName("zero keeps the default bound on proof frames and admits proofs at it");
+        yield return new TestCaseData(new[] { ProofFrame(300_001), SelfVerify(1_000) }, AcceptTxResult.FrameTxVerifyGasTooHigh, (ulong?)0)
+            .SetName("zero keeps the default bound on proof frames and rejects proofs above it");
     }
 
     private static TxFrame ProofFrame(ulong gasLimit) =>
