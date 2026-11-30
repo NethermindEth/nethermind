@@ -165,6 +165,22 @@ public class TestMemDb : MemDb, ITunableDb, ISortedKeyValueStore
             return idx < list.Count;
         }
 
+        public bool SeekBefore(ReadOnlySpan<byte> key)
+        {
+            int found = -1;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (Bytes.BytesComparer.Compare(list[i].Item1, key) > 0)
+                {
+                    break;
+                }
+                found = i;
+            }
+
+            idx = found;
+            return idx >= 0;
+        }
+
         public bool MoveNext()
         {
             idx++;

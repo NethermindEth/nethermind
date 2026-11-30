@@ -67,6 +67,24 @@ namespace Nethermind.Blockchain.Find
             }
         }
 
+        /// <summary>
+        /// Finds the canonical headers of <paramref name="blockNumbers"/>, one per element, as
+        /// <see cref="FindCanonicalHeaderIfBloomMatches"/> does each one.
+        /// </summary>
+        /// <param name="blockNumbers">The numbers of the blocks.</param>
+        /// <param name="bloomMatches">Tells whether a bloom is a match.</param>
+        /// <param name="headers">Receives each header whose bloom is a match, else <see langword="null"/>.</param>
+        /// <param name="found">Receives whether a canonical header is stored at each number, whether or not its bloom is a match.</param>
+        /// <remarks>An implementation can read the levels and the headers in batches.</remarks>
+        void FindCanonicalHeadersIfBloomMatches(ReadOnlyMemory<ulong> blockNumbers, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found)
+        {
+            ReadOnlySpan<ulong> numbers = blockNumbers.Span;
+            for (int i = 0; i < numbers.Length; i++)
+            {
+                headers.Span[i] = FindCanonicalHeaderIfBloomMatches(numbers[i], bloomMatches, out found.Span[i]);
+            }
+        }
+
         Hash256? FindBlockHash(ulong blockNumber);
 
         /// <summary>

@@ -29,7 +29,12 @@ internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : I
         if (_started)
             throw new InvalidOperationException($"{nameof(StartBefore)} can only be called before starting iteration.");
 
-        _iterator.SeekForPrev(value);
+        return SeekBefore(value);
+    }
+
+    public bool SeekBefore(ReadOnlySpan<byte> key)
+    {
+        _iterator.SeekForPrev(key);
         return _started = IsValidOrThrow();
     }
 

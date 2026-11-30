@@ -372,6 +372,29 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
+    public void PrefetchReceipts_reads_bodies_only_when_compact_without_tx_hashes([Values] bool legacyHashKeys, [Values] bool storeTxHashes)
+    {
+        using PrefetchingTestDb receiptsBlocksDb = new();
+        if (legacyHashKeys) receiptsBlocksDb.Set(Keccak.Zero, [1]);
+        TestMemColumnsDb<ReceiptsColumns> receiptsDb = new();
+        receiptsDb.SetColumnDb(ReceiptsColumns.Blocks, receiptsBlocksDb);
+        using PrefetchingTestDb blocksDb = new();
+        ReceiptConfig config = new() { CompactReceiptStore = _receiptConfig.CompactReceiptStore, StoreTxHashes = storeTxHashes };
+        PersistentReceiptStorage storage = new(receiptsDb, _specProvider, _receiptsRecovery, _blockTree, new BlockStore(blocksDb), config, _decoder, logManager: _logManager);
+        Block block = Build.A.Block.WithNumber(3).TestObject;
+        byte[] key = Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray());
+
+        storage.PrefetchReceipts(new[] { (block.Number, block.Hash!.ValueHash256) });
+
+        bool expectsBodies = config.CompactReceiptStore && !storeTxHashes;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receiptsBlocksDb.Prefetches, legacyHashKeys ? Is.Empty : Is.EqualTo(new[] { new[] { key } }));
+            Assert.That(blocksDb.Prefetches, expectsBodies ? Is.EqualTo(new[] { new[] { key } }) : Is.Empty);
+        }
+    }
+
+    [Test]
     public void Network_receipts_store_the_same_receipts_and_index_as_decoded_ones([Values] bool eip658, [Values] bool eip7668, [Values] bool inBatch)
     {
         IReleaseSpec spec = eip658 ? Byzantium.Instance : SpuriousDragon.Instance;

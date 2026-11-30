@@ -6,21 +6,24 @@ using System.Collections.Generic;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Db.LogIndex;
 
 namespace Nethermind.Benchmarks.Store;
 
 /// <summary>
-/// Walks the log index postings of one address over warm RocksDB-backed storage, forward and backward.
+/// Walks the log index postings of one address over warm RocksDB-backed storage, forward, backward, and via skewed SkipTo.
 /// Small chunks give many stored values per key, so the per-value decoding cost dominates.
 /// </summary>
 [MemoryDiagnoser]
 public class LogIndexEnumeratorBenchmark
 {
     private const int BlockCount = 65_536;
+    private const int RareStride = 8_192;
 
     private static readonly Address DenseAddress = TestItem.AddressA;
     private static readonly Address MediumAddress = TestItem.AddressB;
     private static readonly Address OtherAddress = TestItem.AddressC;
+    private static readonly Address RareAddress = TestItem.AddressD;
 
     private ChunkedLogIndexStorage _index;
     private Address _address;
@@ -39,7 +42,7 @@ public class LogIndexEnumeratorBenchmark
         Random random = new(42);
         LogEntry[][] logs = new LogEntry[BlockCount][];
         for (int block = 0; block < logs.Length; block++)
-            logs[block] = CreateLogs(random);
+            logs[block] = CreateLogs(random, block);
 
         _index = ChunkedLogIndexStorage.CreateAsync(BlockCount, ChunkBlocks, block => logs[block]).GetAwaiter().GetResult();
         _address = Dense ? DenseAddress : MediumAddress;
@@ -63,6 +66,41 @@ public class LogIndexEnumeratorBenchmark
         return Sum(enumerator);
     }
 
+    [Benchmark]
+    public long SkewedSkipTo()
+    {
+        using ISeekableIntEnumerator rare = (ISeekableIntEnumerator)_index.Storage.GetEnumerator(RareAddress, 0, BlockCount - 1);
+        using ISeekableIntEnumerator dense = (ISeekableIntEnumerator)_index.Storage.GetEnumerator(_address, 0, BlockCount - 1);
+        long sum = 0;
+        if (!rare.MoveNext()) return 0;
+        int c1 = rare.Current;
+        if (!dense.SkipTo(c1)) return 0;
+        int c2 = dense.Current;
+        while (true)
+        {
+            if (c1 == c2)
+            {
+                sum += c1;
+                if (!rare.MoveNext()) break;
+                c1 = rare.Current;
+                if (!dense.SkipTo(c1)) break;
+                c2 = dense.Current;
+            }
+            else if (c1 < c2)
+            {
+                if (!rare.SkipTo(c2)) break;
+                c1 = rare.Current;
+            }
+            else
+            {
+                if (!dense.SkipTo(c1)) break;
+                c2 = dense.Current;
+            }
+        }
+
+        return sum;
+    }
+
     private static long Sum(IEnumerator<int> enumerator)
     {
         long sum = 0;
@@ -72,11 +110,12 @@ public class LogIndexEnumeratorBenchmark
         return sum;
     }
 
-    private static LogEntry[] CreateLogs(Random random)
+    private static LogEntry[] CreateLogs(Random random, int block)
     {
         List<LogEntry> logs = [Build.A.LogEntry.WithAddress(OtherAddress).TestObject];
         if (random.Next(10) != 0) logs.Add(Build.A.LogEntry.WithAddress(DenseAddress).TestObject);
         if (random.Next(10) == 0) logs.Add(Build.A.LogEntry.WithAddress(MediumAddress).TestObject);
+        if (block % RareStride == 0) logs.Add(Build.A.LogEntry.WithAddress(RareAddress).TestObject);
         return [.. logs];
     }
 }

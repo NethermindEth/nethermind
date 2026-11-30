@@ -1001,6 +1001,39 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void FindCanonicalHeadersIfBloomMatches_ForBlockNumbers_finds_what_the_single_lookup_finds([Values] bool bloomMatches)
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(BlockStore.CacheSize + 8);
+        BlockTree blockTree = builder.TestObject;
+        Block branch = Build.A.Block.WithParent(blockTree.Head!).TestObject;
+        blockTree.SuggestBlock(branch, BlockTreeSuggestOptions.None);
+        builder.ChainLevelInfoRepository.PersistLevel(1, new ChainLevelInfo(true, new BlockInfo(Keccak.Zero, 1)));
+        builder.HeaderStore.Delete(blockTree.FindHash(2)!);
+        ((IClearableCache)builder.ChainLevelInfoRepository).ClearCache();
+        ((IClearableCache)builder.HeaderStore).ClearCache();
+
+        ulong[] blockNumbers = [0, 1, 2, 3, 5, (ulong)BlockStore.CacheSize, branch.Number - 1, branch.Number, branch.Number + 1];
+        BlockHeader?[] headers = new BlockHeader?[blockNumbers.Length];
+        bool[] found = new bool[blockNumbers.Length];
+        blockTree.FindCanonicalHeadersIfBloomMatches(blockNumbers, _ => bloomMatches, headers, found);
+
+        for (int i = 0; i < blockNumbers.Length; i++)
+        {
+            ulong number = blockNumbers[i];
+            BlockHeader? expected = blockTree.FindCanonicalHeaderIfBloomMatches(number, _ => bloomMatches, out bool expectedFound);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(found[i], Is.EqualTo(expectedFound), $"found {number}");
+                Assert.That(headers[i]?.Hash, Is.EqualTo(expected?.Hash), $"hash {number}");
+                Assert.That(headers[i]?.TotalDifficulty, Is.EqualTo(expected?.TotalDifficulty), $"total difficulty {number}");
+            }
+        }
+
+        Assert.That(found[1..3], Is.All.False, "a zero-hash level and a missing header are not found");
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void FindCanonicalHeaderIfBloomMatches_does_not_cache_a_historical_level()
     {
         BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(BlockStore.CacheSize + 8);

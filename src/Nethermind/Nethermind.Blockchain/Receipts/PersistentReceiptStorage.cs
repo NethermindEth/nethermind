@@ -737,6 +737,15 @@ namespace Nethermind.Blockchain.Receipts
         }
 
         /// <inheritdoc/>
+        /// <remarks>Prefetches block bodies only when compact receipts are configured without stored transaction hashes. Receipts stored under hash keys are not prefetched.</remarks>
+        public void PrefetchReceipts(ReadOnlyMemory<(ulong Number, ValueHash256 Hash)> blocks)
+        {
+            ReadOnlySpan<(ulong Number, ValueHash256 Hash)> span = blocks.Span;
+            if (!_legacyHashKey) KeyValueStoreExtensions.PrefetchBlockNumPrefixed(_receiptsDb, span);
+            if (_receiptConfig is { CompactReceiptStore: true, StoreTxHashes: false }) _blockStore.Prefetch(span);
+        }
+
+        /// <inheritdoc/>
         /// <remarks>Gives the compact values only; the block's receipts not yet written are left to <see cref="Get(Hash256, bool)"/>.</remarks>
         public bool TryAppendNetworkReceipts(BlockHeader header, bool withBloom, ArrayPoolList<byte> destination)
         {
