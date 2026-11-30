@@ -408,18 +408,19 @@ public class CheckpointSync(
 
     /// <summary>Refuses an anchor state that belongs to another network than <paramref name="spec"/>.</summary>
     /// <param name="resumed">Whether the state is a persisted anchor, which only deleting the database replaces.</param>
-    /// <exception cref="InvalidDataException">The state's <c>genesis_validators_root</c> differs from the network's.</exception>
+    /// <remarks>Both genesis fields are compared: a reset devnet can keep its validators root while moving its genesis time.</remarks>
+    /// <exception cref="InvalidDataException">The state's <c>genesis_time</c> or <c>genesis_validators_root</c> differs from the network's.</exception>
     internal static void ThrowIfWrongNetwork(ForkedBeaconState state, BeaconChainSpec spec, bool resumed)
     {
-        Hash256 genesisValidatorsRoot = state switch
+        (ulong genesisTime, Hash256 genesisValidatorsRoot) = state switch
         {
-            ForkedBeaconState.OfFulu fulu => fulu.State.GenesisValidatorsRoot!,
-            ForkedBeaconState.OfGloas gloas => gloas.State.GenesisValidatorsRoot!,
+            ForkedBeaconState.OfFulu fulu => (fulu.State.GenesisTime, fulu.State.GenesisValidatorsRoot!),
+            ForkedBeaconState.OfGloas gloas => (gloas.State.GenesisTime, gloas.State.GenesisValidatorsRoot!),
             _ => throw new NotSupportedException($"Unhandled beacon state shape {state.GetType().Name}"),
         };
-        if (genesisValidatorsRoot != spec.GenesisValidatorsRoot)
+        if (genesisTime != spec.GenesisTime || genesisValidatorsRoot != spec.GenesisValidatorsRoot)
         {
-            throw new InvalidDataException($"The anchor state at slot {state.Slot} has genesis_validators_root {genesisValidatorsRoot}, but this network's is {spec.GenesisValidatorsRoot}; it belongs to another network. {(resumed ? "Delete the beaconChain database to checkpoint-sync this network again." : "Use a checkpoint source of this network.")}");
+            throw new InvalidDataException($"The anchor state at slot {state.Slot} has genesis_time {genesisTime} and genesis_validators_root {genesisValidatorsRoot}, but this network's are {spec.GenesisTime} and {spec.GenesisValidatorsRoot}; it belongs to another network. {(resumed ? "Delete the beaconChain database to checkpoint-sync this network again." : "Use a checkpoint source of this network.")}");
         }
     }
 

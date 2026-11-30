@@ -179,6 +179,13 @@ public class BeaconChainSpecTests
     [TestCase("ALTAIR_FORK_EPOCH: 0", "ALTAIR_FORK_EPOCH: soon", "ALTAIR_FORK_EPOCH")]
     [TestCase("MAX_BLOBS_PER_BLOCK_ELECTRA: 9", "MAX_BLOBS_PER_BLOCK_ELECTRA: 9\nMAX_REQUEST_PAYLOADS: 64", "MAX_REQUEST_PAYLOADS")]
     [TestCase("  - EPOCH: 0\n    MAX_BLOBS_PER_BLOCK: 21", "  - 21", "not a readable consensus config.yaml")]
+    [TestCase("BLOB_SCHEDULE:", "BLOB_SCHEDULE: 21\nUNUSED_SCHEDULE:", "BLOB_SCHEDULE")]
+    [TestCase("    MAX_BLOBS_PER_BLOCK: 21", "    MAX_BLOBS_PER_BLOCK: 21\n  - EPOCH: 0\n    MAX_BLOBS_PER_BLOCK: 32", "repeats its epoch")]
+    [TestCase("MAX_BLOBS_PER_BLOCK: 21", "MAX_BLOBS_PER_BLOCK: 5000", "MAX_BLOB_COMMITMENTS_PER_BLOCK")]
+    [TestCase("DEPOSIT_CHAIN_ID: 3151908", "DEPOSIT_CHAIN_ID: [3151908]", "DEPOSIT_CHAIN_ID")]
+    [TestCase("DEPOSIT_CONTRACT_ADDRESS: 0x00000000219ab540356cBB839Cbe05303d7705Fa", "DEPOSIT_CONTRACT_ADDRESS: 0x4242424242424242424242424242424242424242", "DEPOSIT_CONTRACT_ADDRESS")]
+    [TestCase("SHARD_COMMITTEE_PERIOD: 256", "SHARD_COMMITTEE_PERIOD: 256\nATTESTATION_SUBNET_COUNT: 32", "ATTESTATION_SUBNET_COUNT")]
+    [TestCase("SHARD_COMMITTEE_PERIOD: 256", "SHARD_COMMITTEE_PERIOD: 256\nMESSAGE_DOMAIN_VALID_SNAPPY: 0x02000000", "MESSAGE_DOMAIN_VALID_SNAPPY")]
     public void A_network_config_file_this_node_cannot_run_fails_startup_naming_the_key(string line, string replacement, string key) =>
         Assert.That(() => ForDevnet(DevnetConfig.Replace(line, replacement), writeGenesisState: true, chainspecGenesisTime: null),
             Throws.InstanceOf<InvalidConfigurationException>().With.Message.Contains(key));
@@ -189,9 +196,11 @@ public class BeaconChainSpecTests
         Assert.That(() => ForDevnet(DevnetConfig, writeGenesisState, chainspecGenesisTime),
             Throws.InstanceOf<InvalidConfigurationException>().With.Message.Contains(reason));
 
-    [Test]
-    public void A_network_config_file_accepts_an_uppercase_hex_prefix() =>
-        Assert.That(ForDevnet(DevnetConfig.Replace("0x", "0X"), writeGenesisState: true, chainspecGenesisTime: null).Forks[0].Version,
+    [TestCase("0x", "0X")]
+    [TestCase("FULU_FORK_EPOCH: 0", "FULU_FORK_EPOCH: 00")]
+    [TestCase("SHARD_COMMITTEE_PERIOD: 256", "SHARD_COMMITTEE_PERIOD: 256\nMIN_PER_EPOCH_CHURN_LIMIT: 2\nMAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT: 4")]
+    public void A_network_config_file_accepts_equivalent_spellings_and_legacy_churn_limits(string text, string replacement) =>
+        Assert.That(ForDevnet(DevnetConfig.Replace(text, replacement), writeGenesisState: true, chainspecGenesisTime: null).Forks[0].Version,
             Is.EqualTo(Bytes.FromHexString("0x10000038")));
 
     [Test]

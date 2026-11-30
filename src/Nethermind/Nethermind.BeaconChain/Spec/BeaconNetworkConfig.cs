@@ -10,9 +10,11 @@ using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.P2P.ReqResp;
 using Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 using Nethermind.Config;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
@@ -25,18 +27,20 @@ namespace Nethermind.BeaconChain.Spec;
 /// the execution chainspec, as for a built-in network, or fixes at compile time, so the file may only repeat it
 /// (<see cref="ThrowIfContradicts"/>). Keys this release does not use are ignored.
 /// </remarks>
-internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string> values, BlobScheduleEntry[] blobSchedule, BeaconNetwork network)
+internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string?> values, BlobScheduleEntry[] blobSchedule, BeaconNetwork network)
 {
     private const string GenesisStateFileName = "genesis.ssz";
 
     public BeaconNetwork Network => network;
 
     /// <summary>Reads <paramref name="path"/> and the <c>genesis.ssz</c> in its directory as the network of <paramref name="chainId"/>.</summary>
-    /// <exception cref="InvalidConfigurationException">Either file is unreadable, or the config lacks a fork version or the Altair or Bellatrix epoch.</exception>
+    /// <exception cref="InvalidConfigurationException">Either file is unreadable, the config lacks a fork version or the Altair or Bellatrix epoch,
+    /// or its <c>BLOB_SCHEDULE</c> repeats an epoch or exceeds <c>MAX_BLOB_COMMITMENTS_PER_BLOCK</c>.</exception>
     public static BeaconNetworkConfig Load(string path, ulong chainId)
     {
-        Dictionary<string, string> values = [];
-        BlobScheduleEntry[] blobSchedule = [];
+        // A sequence or mapping is held as null, so a key this release reads is refused only if it is malformed.
+        Dictionary<string, string?> values = [];
+        List<BlobScheduleEntry> blobSchedule = [];
         try
         {
             YamlStream yaml = [];
@@ -44,13 +48,25 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
             foreach ((YamlNode key, YamlNode value) in ((YamlMappingNode)yaml.Documents[0].RootNode).Children)
             {
                 string name = ((YamlScalarNode)key).Value!;
-                if (value is YamlScalarNode scalar) values[name] = scalar.Value ?? "";
-                else if (name == "BLOB_SCHEDULE")
+                if (name != "BLOB_SCHEDULE")
+                {
+                    values[name] = value is YamlScalarNode scalar ? scalar.Value ?? "" : null;
+                    continue;
+                }
+
+                if (value is not YamlSequenceNode entries)
+                    throw new InvalidConfigurationException($"BeaconChain.NetworkConfigFile {path} sets BLOB_SCHEDULE to something other than a sequence.", ExitCodes.ForbiddenOptionValue);
+                foreach (YamlNode item in entries)
+                {
+                    BlobScheduleEntry entry = new(
+                        Number(path, "BLOB_SCHEDULE EPOCH", ((YamlScalarNode)item["EPOCH"]).Value),
+                        Number(path, "BLOB_SCHEDULE MAX_BLOBS_PER_BLOCK", ((YamlScalarNode)item["MAX_BLOBS_PER_BLOCK"]).Value));
                     // An entry at FAR_FUTURE_EPOCH is a placeholder for an unscheduled fork, which the execution chainspec drops too.
-                    blobSchedule = [.. ((YamlSequenceNode)value).Select(entry => new BlobScheduleEntry(
-                        Number(path, "BLOB_SCHEDULE EPOCH", ((YamlScalarNode)entry["EPOCH"]).Value),
-                        Number(path, "BLOB_SCHEDULE MAX_BLOBS_PER_BLOCK", ((YamlScalarNode)entry["MAX_BLOBS_PER_BLOCK"]).Value)))
-                        .Where(static entry => entry.Epoch != Presets.FarFutureEpoch)];
+                    if (entry.Epoch == Presets.FarFutureEpoch) continue;
+                    if (entry.MaxBlobsPerBlock > Eip7594DasConstants.MaxBlobCommitmentsPerBlock || blobSchedule.Exists(scheduled => scheduled.Epoch == entry.Epoch))
+                        throw new InvalidConfigurationException($"BeaconChain.NetworkConfigFile {path} has a BLOB_SCHEDULE entry at epoch {entry.Epoch} that repeats its epoch or allows more than MAX_BLOB_COMMITMENTS_PER_BLOCK {Eip7594DasConstants.MaxBlobCommitmentsPerBlock} blobs.", ExitCodes.ForbiddenOptionValue);
+                    blobSchedule.Add(entry);
+                }
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or YamlException or InvalidCastException or KeyNotFoundException or ArgumentException)
@@ -71,7 +87,7 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
             throw new InvalidConfigurationException($"BeaconChain.NetworkConfigFile {path} needs the network's genesis state beside it, but {genesisFile} is not readable: {e.Message}", ExitCodes.ForbiddenOptionValue);
         }
 
-        return new BeaconNetworkConfig(path, values, blobSchedule, new BeaconNetwork
+        return new BeaconNetworkConfig(path, values, [.. blobSchedule], new BeaconNetwork
         {
             ChainId = chainId,
             CheckpointSyncUrl = null,
@@ -99,30 +115,42 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
 
     /// <summary>Refuses a file whose value of a key this release uses differs from the value <paramref name="spec"/> runs with.</summary>
     /// <param name="spec">The spec resolved from this file's <see cref="Network"/> and the execution schedule.</param>
-    /// <param name="chainspecGenesisTime">The execution chainspec's <c>beaconChainGenesisTimestamp</c>, if it has one.</param>
-    /// <exception cref="InvalidConfigurationException">A value contradicts the execution chainspec, chain id or a constant of this release; the message names its key.</exception>
-    public void ThrowIfContradicts(BeaconChainSpec spec, ulong? chainspecGenesisTime)
+    /// <param name="execution">The execution-layer fork schedule <paramref name="spec"/> was resolved from.</param>
+    /// <exception cref="InvalidConfigurationException">A value contradicts the execution chainspec, chain id or a constant of this release,
+    /// or a key this release reads holds a sequence or mapping; the message names its key.</exception>
+    public void ThrowIfContradicts(BeaconChainSpec spec, ISpecProvider execution)
     {
-        if (chainspecGenesisTime is { } chainspecTime && chainspecTime != spec.GenesisTime)
+        if (execution.BeaconChainGenesisTimestamp is { } chainspecTime && chainspecTime != spec.GenesisTime)
             throw Contradiction($"The genesis_time {spec.GenesisTime} of the {GenesisStateFileName} beside it is not the execution chainspec's beaconChainGenesisTimestamp {chainspecTime}.");
 
-        foreach ((string key, string expected, string source) in RunValues(spec))
+        IReleaseSpec finalSpec = execution.GetFinalSpec();
+        foreach ((string key, string expected, string source) in RunValues(spec, finalSpec.IsEip6110Enabled ? finalSpec.DepositContractAddress : null))
         {
-            if (values.TryGetValue(key, out string? value) && !string.Equals(value, expected, StringComparison.OrdinalIgnoreCase))
+            if (Optional(path, values, key) is { } value && !Same(value, expected))
                 throw Contradiction($"It sets {key} to {value}, but this node runs {expected} from {source}.");
         }
 
         // Compared by effect, as get_blob_parameters (EIP-7892) and the fork digest see them: a chainspec activating every fork at
         // genesis folds the Electra limit and the genesis BPO entries into the parameters of its genesis spec.
-        foreach (ulong epoch in spec.BlobSchedule.Select(static entry => entry.Epoch).Concat(blobSchedule.Select(static entry => entry.Epoch)).Append(spec.FuluForkEpoch))
-        {
-            if (epoch < spec.FuluForkEpoch) continue;
-            BlobScheduleEntry expected = spec.GetBlobParameters(epoch)!.Value;
-            BlobScheduleEntry configured = BlobParameters(epoch, spec);
-            if (configured != expected)
-                throw Contradiction($"At epoch {epoch} its BLOB_SCHEDULE and MAX_BLOBS_PER_BLOCK_ELECTRA allow {configured.MaxBlobsPerBlock} blobs per block from epoch {configured.Epoch}, but the execution chainspec allows {expected.MaxBlobsPerBlock} from epoch {expected.Epoch}.");
-        }
+        foreach (BlobScheduleEntry entry in spec.BlobSchedule) ThrowIfBlobParametersDiffer(entry.Epoch, spec);
+        foreach (BlobScheduleEntry entry in blobSchedule) ThrowIfBlobParametersDiffer(entry.Epoch, spec);
+        ThrowIfBlobParametersDiffer(spec.FuluForkEpoch, spec);
     }
+
+    private void ThrowIfBlobParametersDiffer(ulong epoch, BeaconChainSpec spec)
+    {
+        if (epoch < spec.FuluForkEpoch) return;
+        BlobScheduleEntry expected = spec.GetBlobParameters(epoch)!.Value;
+        BlobScheduleEntry configured = BlobParameters(epoch, spec);
+        if (configured != expected)
+            throw Contradiction($"At epoch {epoch} its BLOB_SCHEDULE and MAX_BLOBS_PER_BLOCK_ELECTRA allow {configured.MaxBlobsPerBlock} blobs per block from epoch {configured.Epoch}, but the execution chainspec allows {expected.MaxBlobsPerBlock} from epoch {expected.Epoch}.");
+    }
+
+    /// <remarks>YAML reads <c>00</c> and <c>0</c> as the same integer, so numbers compare by value.</remarks>
+    private static bool Same(string value, string expected) =>
+        ulong.TryParse(expected, NumberStyles.None, CultureInfo.InvariantCulture, out ulong expectedNumber)
+            ? ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong number) && number == expectedNumber
+            : string.Equals(value, expected, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The file's <c>get_blob_parameters(epoch)</c> for an epoch from Fulu on.</summary>
     private BlobScheduleEntry BlobParameters(ulong epoch, BeaconChainSpec spec)
@@ -134,11 +162,11 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
         }
 
         return scheduled ?? new BlobScheduleEntry(spec.ElectraForkEpoch,
-            values.TryGetValue("MAX_BLOBS_PER_BLOCK_ELECTRA", out string? max) ? Number(path, "MAX_BLOBS_PER_BLOCK_ELECTRA", max) : spec.MaxBlobsPerBlockElectra);
+            Optional(path, values, "MAX_BLOBS_PER_BLOCK_ELECTRA") is { } max ? Number(path, "MAX_BLOBS_PER_BLOCK_ELECTRA", max) : spec.MaxBlobsPerBlockElectra);
     }
 
     /// <summary>The config keys this release uses with the value <paramref name="spec"/> runs with and where that value comes from.</summary>
-    private static IEnumerable<(string Key, string Value, string Source)> RunValues(BeaconChainSpec spec)
+    private static IEnumerable<(string Key, string Value, string Source)> RunValues(BeaconChainSpec spec, Address? depositContract)
     {
         const string chainspec = "the execution chainspec";
         yield return ("CAPELLA_FORK_EPOCH", spec.Forks[3].Epoch.ToString(), chainspec);
@@ -150,6 +178,10 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
         if (spec.ElectraForkEpoch < spec.FuluForkEpoch)
             yield return ("MAX_BLOBS_PER_BLOCK_ELECTRA", spec.MaxBlobsPerBlockElectra.ToString(), chainspec);
         yield return ("DEPOSIT_CHAIN_ID", spec.ChainId.ToString(), "the execution chain id");
+        if (depositContract is not null)
+            yield return ("DEPOSIT_CONTRACT_ADDRESS", depositContract.ToString(), chainspec);
+        yield return ("MESSAGE_DOMAIN_INVALID_SNAPPY", "0x00000000", "the gossip message id of this release");
+        yield return ("MESSAGE_DOMAIN_VALID_SNAPPY", "0x01000000", "the gossip message id of this release");
         yield return ("PRESET_BASE", Presets.PresetBase, "the preset of this release");
 
         foreach ((string key, ulong value) in Constants())
@@ -170,9 +202,7 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
         ("INACTIVITY_SCORE_BIAS", Presets.InactivityScoreBias),
         ("INACTIVITY_SCORE_RECOVERY_RATE", Presets.InactivityScoreRecoveryRate),
         ("EJECTION_BALANCE", Presets.EjectionBalance),
-        ("MIN_PER_EPOCH_CHURN_LIMIT", Presets.MinPerEpochChurnLimit),
         ("CHURN_LIMIT_QUOTIENT", Presets.ChurnLimitQuotient),
-        ("MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT", Presets.MaxPerEpochActivationChurnLimit),
         ("MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA", Presets.MinPerEpochChurnLimitElectra),
         ("MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT", Presets.MaxPerEpochActivationExitChurnLimit),
         ("CHURN_LIMIT_QUOTIENT_GLOAS", Presets.ChurnLimitQuotientGloas),
@@ -183,6 +213,7 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
         ("REORG_PARENT_WEIGHT_THRESHOLD", ForkChoiceRunner.ReorgParentWeightThresholdPercent),
         ("REORG_MAX_EPOCHS_SINCE_FINALIZATION", ForkChoiceRunner.ReorgMaxEpochsSinceFinalization),
         ("CONFIRMATION_BYZANTINE_THRESHOLD", FastConfirmation.ByzantineThreshold),
+        ("ATTESTATION_SUBNET_COUNT", 64),
         ("MAX_PAYLOAD_SIZE", (ulong)ReqRespFraming.MaxPayloadSize),
         ("MAX_REQUEST_BLOCKS_DENEB", BlocksProtocolBase.MaxRequestBlocks),
         ("MAX_REQUEST_DATA_COLUMN_SIDECARS", DataColumnSidecarsProtocolBase.MaxRequestDataColumnSidecars),
@@ -199,15 +230,18 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
     private InvalidConfigurationException Contradiction(string problem) =>
         new($"BeaconChain.NetworkConfigFile {path} contradicts this node: {problem}", ExitCodes.ConflictingConfigurations);
 
-    private static string Required(string path, Dictionary<string, string> values, string key) =>
-        values.TryGetValue(key, out string? value) ? value
-            : throw new InvalidConfigurationException($"BeaconChain.NetworkConfigFile {path} has no {key}.", ExitCodes.ForbiddenOptionValue);
+    private static string? Optional(string path, Dictionary<string, string?> values, string key) =>
+        !values.TryGetValue(key, out string? value) ? null
+            : value ?? throw new InvalidConfigurationException($"BeaconChain.NetworkConfigFile {path} sets {key} to a sequence or mapping, not a single value.", ExitCodes.ForbiddenOptionValue);
+
+    private static string Required(string path, Dictionary<string, string?> values, string key) =>
+        Optional(path, values, key) ?? throw new InvalidConfigurationException($"BeaconChain.NetworkConfigFile {path} has no {key}.", ExitCodes.ForbiddenOptionValue);
 
     private static ulong Number(string path, string key, string? value) =>
         ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out ulong number) ? number
             : throw new InvalidConfigurationException($"BeaconChain.NetworkConfigFile {path} sets {key} to '{value}', which is not an unsigned integer.", ExitCodes.ForbiddenOptionValue);
 
-    private static byte[] Version(string path, Dictionary<string, string> values, string key)
+    private static byte[] Version(string path, Dictionary<string, string?> values, string key)
     {
         string value = Required(path, values, key);
         return value.Length == 10 && value.StartsWith("0x", StringComparison.OrdinalIgnoreCase) && !value.AsSpan(2).ContainsAnyExcept("0123456789abcdefABCDEF")

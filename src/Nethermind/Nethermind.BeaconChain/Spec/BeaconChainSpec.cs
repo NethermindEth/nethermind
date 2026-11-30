@@ -210,7 +210,7 @@ public partial record BeaconChainSpec
     {
         BeaconNetworkConfig config = BeaconNetworkConfig.Load(networkConfigFile, execution.ChainId);
         BeaconChainSpec spec = ForExecution(config.Network, execution, gloasForkVersion, blobScheduleTimestamps);
-        config.ThrowIfContradicts(spec, execution.BeaconChainGenesisTimestamp);
+        config.ThrowIfContradicts(spec, execution);
         return spec;
     }
 
