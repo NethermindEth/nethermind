@@ -113,7 +113,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
     private static bool IsPureContextOpcode(int opcode) => opcode is
         <= 0x0B or (>= 0x10 and <= 0x1E) or 0x20 or (>= 0x34 and <= 0x39) or 0x3D or 0x3E
-        or (>= 0x50 and <= 0x53) or (>= 0x55 and <= 0x59) or 0x5B or (>= 0x5D and <= 0xA4)
+        or (>= 0x50 and <= 0x53) or (>= 0x55 and <= 0x5A) or 0x5B or (>= 0x5D and <= 0xA4)
         or (>= 0xE6 and <= 0xE8) or 0xF0 or 0xF3 or 0xF5 or 0xFA or 0xFD or 0xFE or 0xFF;
 
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] GetPureContextHandlers(

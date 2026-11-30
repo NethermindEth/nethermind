@@ -856,23 +856,16 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
     private bool TryVerifyProofFrame(TxFrame frame, Address verifier, Transaction tx, in UInt256 effectiveGasPrice, FrameTxContext frameContext, IReleaseSpec spec, out string? error)
     {
         ReadOnlySpan<byte> data = frame.Data.Span;
-        byte[] input = new byte[data.Length - 32];
-        ReadOnlySpan<byte> msg = data.Slice(32, 32);
-        if (msg.IndexOfAnyExcept((byte)0) < 0)
+        byte[] input = data.ToArray();
+        if (data.Slice(32, 32).IndexOfAnyExcept((byte)0) < 0)
         {
-            frameContext.SigHash.Bytes.CopyTo(input);
+            frameContext.SigHash.Bytes.CopyTo(input.AsSpan(32));
         }
-        else
-        {
-            msg.CopyTo(input);
-        }
-
-        data[64..].CopyTo(input.AsSpan(32));
 
         IPrecompile? precompile = _codeInfoRepository.GetPrecompile(verifier, spec);
         if (precompile is not null)
         {
-            return TryRunPrecompileVerifier(precompile, input, data[..32], frame.ExecutionGasLimit, spec, out error);
+            return TryRunPrecompileVerifier(precompile, input, frame.ExecutionGasLimit, spec, out error);
         }
 
         if (WorldState.GetCodeHash(verifier) == Keccak.OfAnEmptyString)
@@ -888,10 +881,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return false;
         }
 
-        return TryRunContractVerifier(frame, verifier, input, data[..32], tx, in effectiveGasPrice, frameContext, spec, out error);
+        return TryRunContractVerifier(frame, verifier, input, tx, in effectiveGasPrice, frameContext, spec, out error);
     }
 
-    private static bool TryRunPrecompileVerifier(IPrecompile precompile, byte[] input, ReadOnlySpan<byte> key, ulong gasLimit, IReleaseSpec spec, out string? error)
+    private static bool TryRunPrecompileVerifier(IPrecompile precompile, byte[] input, ulong gasLimit, IReleaseSpec spec, out string? error)
     {
         ulong cost = GasCostOf.WarmStateRead + precompile.BaseGasCost(spec) + precompile.DataGasCost(input, spec);
         if (cost > gasLimit)
@@ -900,8 +893,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return false;
         }
 
-        Result<byte[]> output = precompile.Run(input, spec);
-        if (!output || !output.Data.AsSpan().SequenceEqual(key))
+        if (!precompile.Run(input, spec))
         {
             error = "PROOF frame claim does not hold";
             return false;
@@ -911,7 +903,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return true;
     }
 
-    private bool TryRunContractVerifier(TxFrame frame, Address verifier, byte[] input, ReadOnlySpan<byte> key, Transaction tx, in UInt256 effectiveGasPrice, FrameTxContext frameContext, IReleaseSpec spec, out string? error)
+    private bool TryRunContractVerifier(TxFrame frame, Address verifier, byte[] input, Transaction tx, in UInt256 effectiveGasPrice, FrameTxContext frameContext, IReleaseSpec spec, out string? error)
     {
         TxFrame pureFrame = new(FrameMode.Default, default, verifier, frame.ExecutionGasLimit, UInt256.Zero, input);
         Snapshot snapshot = WorldState.TakeSnapshot();
@@ -927,7 +919,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         WorldState.Restore(snapshot);
         WorldState.ResetTransient();
 
-        if (substate.IsError || substate.ShouldRevert || !substate.Output.Span.SequenceEqual(key))
+        if (substate.IsError || substate.ShouldRevert)
         {
             error = "PROOF frame claim does not hold";
             return false;
@@ -1120,8 +1112,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.Revert, isTracingInstructions);
         }
 
-        int sigIndex = (allowedScope & FrameFlags.ApproveExecution) != 0 ? 0 : 1;
-        if (frameContext.IsProofFormat
+        bool proofFormat = frameContext.IsProofFormat;
+        int sigIndex = proofFormat ? frame.Data.Length == 1 ? frame.Data.Span[0] : -1 : (allowedScope & FrameFlags.ApproveExecution) != 0 ? 0 : 1;
+        if (proofFormat
             ? !IsDefaultCodeProofClaim(frameContext, sigIndex, resolvedTarget)
             : !IsDefaultCodeSignature(frameContext, sigIndex, resolvedTarget))
         {
@@ -1167,7 +1160,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
     private static bool IsDefaultCodeProofClaim(FrameTxContext frameContext, int proofIndex, Address resolvedTarget)
     {
-        if (proofIndex >= frameContext.ProofFrameCount
+        if (proofIndex < 0 || proofIndex >= frameContext.ProofFrameCount
             || frameContext.ResolvedTarget(proofIndex) != PrecompiledAddresses.Secp256k1Verifier)
         {
             return false;

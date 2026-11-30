@@ -137,7 +137,7 @@ public static unsafe partial class EvmInstructions
         // Spec stack order: offset on top, frameIndex second (matching CALLDATALOAD).
         if (!stack.PopUInt256(out UInt256 offset, out UInt256 frameIndex)) return EvmExceptionType.StackUnderflow;
         if (!frameIndex.IsUint64 || frameIndex.u0 >= (ulong)ctx.Frames.Length) return EvmExceptionType.BadInstruction;
-        if (ctx.Frames[(int)frameIndex.u0].Mode == FrameMode.Proof) return EvmExceptionType.BadInstruction;
+        if (!CanReadFrameData(ctx, (int)frameIndex.u0)) return EvmExceptionType.BadInstruction;
 
         ReadOnlySpan<byte> data = ctx.Frames[(int)frameIndex.u0].Data.Span;
         if (!offset.IsUint64 || offset.u0 >= (uint)data.Length)
@@ -165,7 +165,7 @@ public static unsafe partial class EvmInstructions
         if (!stack.PopUInt256(out UInt256 memOffset, out UInt256 dataOffset, out UInt256 length, out UInt256 frameIndex))
             return EvmExceptionType.StackUnderflow;
         if (frameIndex >= (UInt256)ctx.Frames.Length) return EvmExceptionType.BadInstruction;
-        if (ctx.Frames[(int)frameIndex.u0].Mode == FrameMode.Proof) return EvmExceptionType.BadInstruction;
+        if (!CanReadFrameData(ctx, (int)frameIndex.u0)) return EvmExceptionType.BadInstruction;
 
         return DataCopyCore<TGasPolicy, TTracingInst>(vm, ref gas, in memOffset, in dataOffset, in length, ctx.Frames[(int)frameIndex.u0].Data.Span);
     }
@@ -194,7 +194,7 @@ public static unsafe partial class EvmInstructions
             0x01 => stack.PushUInt256<TTracingInst>((UInt256)frame.ExecutionGasLimit),
             0x02 => stack.PushUInt32<TTracingInst, OnFlag>((byte)frame.Mode),
             0x03 => stack.PushUInt32<TTracingInst, OnFlag>((byte)frame.Flags),
-            0x04 => frame.Mode == FrameMode.Proof ? EvmExceptionType.BadInstruction : stack.PushUInt256<TTracingInst>((UInt256)frame.Data.Length),
+            0x04 => stack.PushUInt256<TTracingInst>((UInt256)frame.Data.Length),
             0x05 => FrameStatus<TTracingInst>(ctx, index, ref stack),
             0x06 => stack.PushUInt32<TTracingInst, OnFlag>((byte)frame.AllowedApproveScope),
             0x07 => stack.PushUInt32<TTracingInst, OnFlag>((uint)(frame.IsAtomicBatch ? 1 : 0)),
@@ -227,6 +227,15 @@ public static unsafe partial class EvmInstructions
         // 0 failure, 1 success, 2 skipped by a failed atomic batch.
         uint status = ctx.WasFrameSkipped(index) ? 2u : ctx.HasFrameSucceeded(index) ? 1u : 0u;
         return stack.PushUInt32<TTracingInst, OnFlag>(status);
+    }
+
+    /// <summary>EIP-8141 <c>frame_data</c>: a proof frame's data is readable only by a VERIFY frame, and only with the read flag.</summary>
+    private static bool CanReadFrameData(FrameTxContext ctx, int targetIndex)
+    {
+        TxFrame current = ctx.Frames[ctx.CurrentFrameIndex];
+        TxFrame target = ctx.Frames[targetIndex];
+        return current.Mode != FrameMode.Proof
+            && (target.Mode != FrameMode.Proof || (current.Mode == FrameMode.Verify && (target.Flags & FrameFlags.ProofRead) != 0));
     }
 
     /// <summary>SIGPARAM (0xb4): read a signature-scoped field; PROOFPARAM once EIP-8141 PROOF mode is enabled.</summary>

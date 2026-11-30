@@ -68,8 +68,11 @@ public partial class FrameTxProcessorTests
         return key;
     }
 
-    private static TxFrame ProofFrame(Address verifier, byte[] key, byte[] msg, byte[] proof, ulong gasLimit = ProofFrameGasLimit) =>
-        new(FrameMode.Proof, FrameFlags.None, verifier, gasLimit, UInt256.Zero, Bytes.Concat(key, msg, proof));
+    private static TxFrame ProofFrame(Address verifier, byte[] key, byte[] msg, byte[] proof, ulong gasLimit = ProofFrameGasLimit, FrameFlags flags = FrameFlags.None) =>
+        new(FrameMode.Proof, flags, verifier, gasLimit, UInt256.Zero, Bytes.Concat(key, msg, proof));
+
+    private static TxFrame ProofSelfVerifyFrame(params byte[] proofIndex) =>
+        new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, proofIndex.Length == 0 ? [0] : proofIndex);
 
     private static TxFrame Secp256k1ProofFrame() =>
         ProofFrame(PrecompiledAddresses.Secp256k1Verifier, PaddedKey(Sender), new byte[32], new byte[65]);
@@ -101,7 +104,7 @@ public partial class FrameTxProcessorTests
         UseProofMode();
         _stateProvider.CreateAccount(Sender, 1.Ether);
         _stateProvider.Commit(Spec);
-        Transaction tx = ProofTx(Secp256k1ProofFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
+        Transaction tx = ProofTx(Secp256k1ProofFrame(), ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
 
         Assert.That(Process(tx).TransactionExecuted, Is.True);
@@ -110,11 +113,41 @@ public partial class FrameTxProcessorTests
     [Test]
     public void ProofMode_SigHashIgnoresProofBytes()
     {
-        Transaction tx = ProofTx(Secp256k1ProofFrame(), SelfVerifyFrame());
+        Transaction tx = ProofTx(Secp256k1ProofFrame(), ProofSelfVerifyFrame());
         ValueHash256 before = FrameTxSigHash.ComputeValue(tx);
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
 
         Assert.That(FrameTxSigHash.ComputeValue(tx), Is.EqualTo(before));
+    }
+
+    private static Transaction CommitProofTx(FrameFlags flags)
+    {
+        TxFrame proofFrame = ProofFrame(PrecompiledAddresses.Secp256k1Verifier, PaddedKey(Sender), Keccak.Compute("msg").Bytes.ToArray(), new byte[65], flags: flags);
+        return ProofTx(proofFrame, ProofSelfVerifyFrame());
+    }
+
+    private static ValueHash256 SigHashAfterFlippingLastProofByte(Transaction tx)
+    {
+        MemoryMarshal.AsMemory(tx.Frames![0].Data).Span[^1] ^= 1;
+        return FrameTxSigHash.ComputeValue(tx);
+    }
+
+    [Test]
+    public void ProofMode_SigHashCommitsToProofOfCommittedFrame()
+    {
+        Transaction tx = CommitProofTx(FrameFlags.ProofCommit);
+        ValueHash256 before = FrameTxSigHash.ComputeValue(tx);
+
+        Assert.That(SigHashAfterFlippingLastProofByte(tx), Is.Not.EqualTo(before));
+    }
+
+    [Test]
+    public void ProofMode_SigHashIgnoresProofOfFrameWithReadFlag()
+    {
+        Transaction tx = CommitProofTx(FrameFlags.ProofRead);
+        ValueHash256 before = FrameTxSigHash.ComputeValue(tx);
+
+        Assert.That(SigHashAfterFlippingLastProofByte(tx), Is.EqualTo(before));
     }
 
     [Test]
@@ -123,7 +156,7 @@ public partial class FrameTxProcessorTests
         UseProofMode();
         _stateProvider.CreateAccount(Sender, 1.Ether);
         _stateProvider.Commit(Spec);
-        Transaction tx = ProofTx(Secp256k1ProofFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
+        Transaction tx = ProofTx(Secp256k1ProofFrame(), ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyB);
 
         Assert.That(Process(tx).TransactionExecuted, Is.False);
@@ -140,7 +173,7 @@ public partial class FrameTxProcessorTests
         byte[] proof = [signature.RecoveryId, .. signature.Bytes];
         TxFrame proofFrame = ProofFrame(PrecompiledAddresses.Secp256k1Verifier, PaddedKey(Sender), msg.Bytes.ToArray(), proof);
 
-        Assert.That(Process(ProofTx(proofFrame, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient))).TransactionExecuted, Is.False);
+        Assert.That(Process(ProofTx(proofFrame, ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient))).TransactionExecuted, Is.False);
     }
 
     [TestCase((byte)0x00)]
@@ -151,7 +184,7 @@ public partial class FrameTxProcessorTests
         UseProofMode();
         _stateProvider.CreateAccount(Sender, 1.Ether);
         DeployObserverReadingProofParam(param);
-        Transaction tx = ProofTx(Secp256k1ProofFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
+        Transaction tx = ProofTx(Secp256k1ProofFrame(), ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
 
         bool executed = Process(tx).TransactionExecuted;
@@ -176,7 +209,7 @@ public partial class FrameTxProcessorTests
         DeployContract(Observer, Prepare.EvmCode
             .PushData(0).PushData(1).Op(ProofParam)
             .PushData(0).Op(Instruction.SSTORE).Done);
-        Transaction tx = ProofTx(Secp256k1ProofFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
+        Transaction tx = ProofTx(Secp256k1ProofFrame(), ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
 
         bool executed = Process(tx).TransactionExecuted;
@@ -196,7 +229,7 @@ public partial class FrameTxProcessorTests
             .PushData(0).PushData(0).Op(Instruction.FRAMEDATALOAD)
             .PushData(0).Op(Instruction.SSTORE)
             .PushData(1).PushData(1).Op(Instruction.SSTORE).Done);
-        Transaction tx = ProofTx(Secp256k1ProofFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
+        Transaction tx = ProofTx(Secp256k1ProofFrame(), ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
 
         bool executed = Process(tx).TransactionExecuted;
@@ -207,26 +240,122 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    [TestCase((byte)0x04, false, TestName = "ProofMode_FrameParamDataLengthOfProofFrame_HaltsSenderFrame")]
-    [TestCase((byte)0x02, true, TestName = "ProofMode_FrameParamModeOfProofFrame_ReturnsProof")]
-    public void ProofMode_FrameParamOfProofFrame(byte param, bool completes)
+    [TestCase((byte)0x04, 129UL, TestName = "ProofMode_FrameParamDataLengthOfProofFrame_ReturnsEncodedLength")]
+    [TestCase((byte)0x02, (ulong)FrameMode.Proof, TestName = "ProofMode_FrameParamModeOfProofFrame_ReturnsProof")]
+    public void ProofMode_FrameParamOfProofFrame(byte param, ulong expected)
     {
         UseProofMode();
         _stateProvider.CreateAccount(Sender, 1.Ether);
         DeployContract(Observer, Prepare.EvmCode
             .PushData(param).PushData(0).Op(Instruction.FRAMEPARAM)
-            .PushData(0).Op(Instruction.SSTORE)
-            .PushData(1).PushData(1).Op(Instruction.SSTORE).Done);
-        Transaction tx = ProofTx(Secp256k1ProofFrame(), SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
+            .PushData(0).Op(Instruction.SSTORE).Done);
+        Transaction tx = ProofTx(Secp256k1ProofFrame(), ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer));
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
 
         bool executed = Process(tx).TransactionExecuted;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(executed, Is.True);
-            Assert.That(StorageAt(new StorageCell(Observer, 1)), Is.EqualTo(completes ? UInt256.One : UInt256.Zero));
-            Assert.That(StorageAt(new StorageCell(Observer, 0)), Is.EqualTo(completes ? (UInt256)(byte)FrameMode.Proof : UInt256.Zero));
+            Assert.That(StorageAt(new StorageCell(Observer, 0)), Is.EqualTo((UInt256)expected));
         }
+    }
+
+    private static byte[] VerifyReadingProofFrameCode(bool copy) =>
+    [
+        .. copy
+            ? Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).Op(Instruction.FRAMEDATACOPY).Done
+            : Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.FRAMEDATALOAD).Op(Instruction.POP).Done,
+        .. ApproveCode(FrameFlags.ApproveExecutionAndPayment),
+    ];
+
+    private static Transaction ProofFrameReaderTx(Address verifier, FrameFlags proofFlags)
+    {
+        TxFrame proofFrame = ContractProofTx(verifier).Frames![0];
+        TxFrame flagged = new(FrameMode.Proof, proofFlags, proofFrame.Target, proofFrame.ExecutionGasLimit, UInt256.Zero, proofFrame.Data);
+        return ProofTx(flagged, Frame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null));
+    }
+
+    [TestCase(FrameFlags.ProofRead, false, true)]
+    [TestCase(FrameFlags.ProofRead, true, true)]
+    [TestCase(FrameFlags.None, false, false)]
+    [TestCase(FrameFlags.None, true, false)]
+    public void ProofMode_VerifyFrameReadsProofFrameData_OnlyWithReadFlag(FrameFlags proofFlags, bool copy, bool executes)
+    {
+        UseProofMode();
+        DeploySmartSender(VerifyReadingProofFrameCode(copy));
+        DeployContract(Recipient, EchoProofVerifierCode());
+
+        Assert.That(Process(ProofFrameReaderTx(Recipient, proofFlags)).TransactionExecuted, Is.EqualTo(executes));
+    }
+
+    [Test]
+    public void ProofMode_ReadFlagDoesNotLetSenderFrameReadProofFrameData()
+    {
+        UseProofMode();
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, EchoProofVerifierCode());
+        DeployContract(Observer, Prepare.EvmCode
+            .PushData(0).PushData(0).Op(Instruction.FRAMEDATALOAD)
+            .PushData(0).Op(Instruction.SSTORE)
+            .PushData(1).PushData(1).Op(Instruction.SSTORE).Done);
+        Transaction proofTx = ProofFrameReaderTx(Recipient, FrameFlags.ProofRead);
+        Transaction tx = ProofTx(proofTx.Frames![0], proofTx.Frames[1], Frame(FrameMode.Sender, target: Observer));
+
+        bool executed = Process(tx).TransactionExecuted;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executed, Is.True);
+            Assert.That(StorageAt(new StorageCell(Observer, 1)), Is.EqualTo(UInt256.Zero));
+        }
+    }
+
+    [TestCase(new byte[0])]
+    [TestCase(new byte[] { 0, 0 })]
+    [TestCase(new byte[] { 1 })]
+    public void ProofMode_DefaultCodeSender_RejectsDataThatIsNotItsProofIndex(byte[] data)
+    {
+        UseProofMode();
+        _stateProvider.CreateAccount(Sender, 1.Ether);
+        _stateProvider.Commit(Spec);
+        TxFrame verify = new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 200_000, UInt256.Zero, data);
+        Transaction tx = ProofTx(Secp256k1ProofFrame(), verify, Frame(FrameMode.Sender, target: Recipient));
+        SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
+
+        Assert.That(Process(tx).TransactionExecuted, Is.False);
+    }
+
+    [Test]
+    public void ProofMode_ContractVerifierReturningNothing_ClaimHolds()
+    {
+        UseProofMode();
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, Prepare.EvmCode.Op(Instruction.STOP).Done);
+
+        Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.True);
+    }
+
+    [Test]
+    public void ProofMode_ContractVerifierThatReverts_InvalidatesTransaction()
+    {
+        UseProofMode();
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        DeployContract(Recipient, Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done);
+
+        Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.False);
+    }
+
+    [TestCase("msg", true)]
+    [TestCase("other", false)]
+    public void ProofMode_ContractVerifier_ReceivesKeyMsgProofAsCalldata(string expectedMsg, bool executes)
+    {
+        UseProofMode();
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        byte[] check = Prepare.EvmCode.PushData(32).Op(Instruction.CALLDATALOAD).PushData(Keccak.Compute(expectedMsg).Bytes.ToArray()).Op(Instruction.EQ).Done;
+        DeployContract(Recipient, BranchOnStackTop(check,
+            Prepare.EvmCode.Op(Instruction.STOP).Done,
+            Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.REVERT).Done));
+
+        Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.EqualTo(executes));
     }
 
     private static byte[] EchoProofVerifierCode(params byte[] prelude) =>
@@ -256,7 +385,6 @@ public partial class FrameTxProcessorTests
     [TestCase(Instruction.CALLER)]
     [TestCase(Instruction.ADDRESS)]
     [TestCase(Instruction.TIMESTAMP)]
-    [TestCase(Instruction.GAS)]
     [TestCase(Instruction.SELFBALANCE)]
     public void ProofMode_PureContractVerifier_ContextOpcodeInvalidates(Instruction opcode)
     {
@@ -286,13 +414,17 @@ public partial class FrameTxProcessorTests
 
     [TestCase(Instruction.CLZ)]
     [TestCase(Instruction.MCOPY)]
+    [TestCase(Instruction.GAS)]
     public void ProofMode_PureContractVerifier_BaseForkOpcodeAllowed(Instruction opcode)
     {
         UseProofMode();
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
-        byte[] prelude = opcode == Instruction.CLZ
-            ? Prepare.EvmCode.PushData(1).Op(Instruction.CLZ).Op(Instruction.POP).Done
-            : Prepare.EvmCode.PushData(0).PushData(0).PushData(0).Op(Instruction.MCOPY).Done;
+        byte[] prelude = opcode switch
+        {
+            Instruction.CLZ => Prepare.EvmCode.PushData(1).Op(Instruction.CLZ).Op(Instruction.POP).Done,
+            Instruction.GAS => Prepare.EvmCode.Op(Instruction.GAS).Op(Instruction.POP).Done,
+            _ => Prepare.EvmCode.PushData(0).PushData(0).PushData(0).Op(Instruction.MCOPY).Done,
+        };
         DeployContract(Recipient, EchoProofVerifierCode(prelude));
 
         Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.True);
@@ -322,11 +454,11 @@ public partial class FrameTxProcessorTests
         Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.EqualTo(toPrecompile));
     }
 
-    [TestCase(0x01, 2999, false)]
-    [TestCase(0x01, 3000, true)]
-    [TestCase(0x02, 59, false)]
-    [TestCase(0x02, 60, true)]
-    public void ProofMode_PureContractVerifier_PrecompileShortOfGasHalts(int precompile, int gas, bool executes)
+    [TestCase(0x01, 2999)]
+    [TestCase(0x01, 3000)]
+    [TestCase(0x02, 59)]
+    [TestCase(0x02, 60)]
+    public void ProofMode_PureContractVerifier_PrecompileCallWithTooLittleGas_DoesNotHaltTheFrame(int precompile, int gas)
     {
         UseProofMode();
         DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
@@ -334,7 +466,7 @@ public partial class FrameTxProcessorTests
             .PushData(precompile).PushData(gas).Op(Instruction.STATICCALL).Op(Instruction.POP).Done;
         DeployContract(Recipient, EchoProofVerifierCode(call));
 
-        Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.EqualTo(executes));
+        Assert.That(Process(ContractProofTx(Recipient)).TransactionExecuted, Is.True);
     }
 
     [Test]
@@ -365,7 +497,7 @@ public partial class FrameTxProcessorTests
         _stateProvider.CreateAccount(Sender, 1.Ether);
         _stateProvider.Commit(Spec);
         TxFrame proofFrame = ProofFrame(PrecompiledAddresses.Secp256k1Verifier, PaddedKey(Sender), new byte[32], new byte[65], gasLimit);
-        Transaction tx = ProofTx(proofFrame, SelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
+        Transaction tx = ProofTx(proofFrame, ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
 
         Assert.That(Process(tx).TransactionExecuted, Is.EqualTo(executes));
@@ -394,9 +526,9 @@ public partial class FrameTxProcessorTests
         }
     }
 
-    [TestCase(1, true, TestName = "ProofMode_DefaultCodePayer_ApprovesWithClaimAtIndexOne")]
-    [TestCase(0, false, TestName = "ProofMode_DefaultCodePayer_RejectsClaimAtIndexZero")]
-    public void ProofMode_DefaultCodePayer_ChecksProofIndexOne(int payerProofIndex, bool executes)
+    [TestCase(1, true, TestName = "ProofMode_DefaultCodePayer_ApprovesWithDataNamingItsClaim")]
+    [TestCase(0, false, TestName = "ProofMode_DefaultCodePayer_RejectsDataNamingAnotherClaim")]
+    public void ProofMode_DefaultCodePayer_ChecksProofIndexInData(int dataProofIndex, bool executes)
     {
         UseProofMode();
         Address sponsor = TestItem.AddressB;
@@ -405,12 +537,11 @@ public partial class FrameTxProcessorTests
         DeployContract(Recipient, EchoProofVerifierCode());
         TxFrame contractProof = ContractProofTx(Recipient).Frames![0];
         TxFrame payerProof = ProofFrame(PrecompiledAddresses.Secp256k1Verifier, PaddedKey(sponsor), new byte[32], new byte[65]);
-        TxFrame[] proofs = payerProofIndex == 1 ? [contractProof, payerProof] : [payerProof, contractProof];
-        Transaction tx = ProofTx([.. proofs,
+        Transaction tx = ProofTx(contractProof, payerProof,
             Frame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null),
-            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, gasLimit: 200_000, UInt256.Zero, default),
-            Frame(FrameMode.Sender, target: Observer)]);
-        SignSecp256k1Proof(tx, payerProofIndex, TestItem.PrivateKeyB);
+            new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, gasLimit: 200_000, UInt256.Zero, new byte[] { (byte)dataProofIndex }),
+            Frame(FrameMode.Sender, target: Observer));
+        SignSecp256k1Proof(tx, 1, TestItem.PrivateKeyB);
 
         Assert.That(Process(tx).TransactionExecuted, Is.EqualTo(executes));
     }

@@ -231,10 +231,6 @@ public static partial class EvmInstructions
         // EIP-150: forward the requested gas to the child frame, capped at 63/64 of remaining.
         if (!TSpec.TryReserveChildGas<TGasPolicy>(ref gas, in gasLimit, spec, out ulong gasLimitUl)) goto OutOfGasTraced;
 
-        if (vm.TxExecutionContext.IsPureContext
-            && !CoversPrecompileGas(codeInfo.Precompile!, vm.VmState.Memory.LoadAfterGas(in dataOffset, in dataLength), spec, gasLimitUl))
-            goto OutOfGas;
-
         if (TTracingInst.IsActive)
         {
             // EIP-8037: as in Geth, the step's cost leaves out the new-account state gas spilled into gas_left.
@@ -333,14 +329,6 @@ public static partial class EvmInstructions
                 in dataOffset, in dataLength, in outputOffset, in outputLength, traceNewAccountCharge);
     OutOfGas:
         return EvmExceptionType.OutOfGas;
-    }
-
-    /// <summary>EIP-8141: in the pure context a precompile call given less gas than its input requires halts the frame.</summary>
-    private static bool CoversPrecompileGas(IPrecompile precompile, ReadOnlyMemory<byte> input, IReleaseSpec spec, ulong gasLimit)
-    {
-        ulong baseGasCost = precompile.BaseGasCost(spec);
-        ulong dataGasCost = precompile.DataGasCost(input, spec);
-        return baseGasCost <= ulong.MaxValue - dataGasCost && baseGasCost + dataGasCost <= gasLimit;
     }
 
     /// <summary>The word in a stack slot, which holds it in limb layout.</summary>

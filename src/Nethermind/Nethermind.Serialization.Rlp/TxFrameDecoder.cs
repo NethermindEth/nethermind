@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -76,6 +77,11 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
             RlpSequence elided = writer.StartSequence(GetElidedDataContentLength(item));
             writer.Encode(item.Data.Span[..FrameTxValidation.ProofClaimLength]);
             writer.Encode((ulong)(item.Data.Length - FrameTxValidation.ProofClaimLength));
+            if (CommitsToProof(item))
+            {
+                writer.Encode(ValueKeccak.Compute(item.Data.Span[FrameTxValidation.ProofClaimLength..]).Bytes);
+            }
+
             writer.EndSequence(elided);
         }
         else
@@ -128,9 +134,12 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
     private static bool ElidesProof(TxFrame item, bool elideProof) =>
         elideProof && item.Mode == FrameMode.Proof && item.Data.Length >= FrameTxValidation.ProofClaimLength;
 
+    private static bool CommitsToProof(TxFrame item) => (item.Flags & FrameFlags.ProofCommit) != 0;
+
     private static int GetElidedDataContentLength(TxFrame item) =>
         Rlp.LengthOf(item.Data.Span[..FrameTxValidation.ProofClaimLength])
-        + Rlp.LengthOf((ulong)(item.Data.Length - FrameTxValidation.ProofClaimLength));
+        + Rlp.LengthOf((ulong)(item.Data.Length - FrameTxValidation.ProofClaimLength))
+        + (CommitsToProof(item) ? Rlp.LengthOfKeccakRlp : 0);
 
     private static int GetContentLength(TxFrame item, bool elideProof) =>
         Rlp.LengthOf((ulong)item.Mode)
