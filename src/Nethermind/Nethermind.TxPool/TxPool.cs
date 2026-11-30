@@ -1902,6 +1902,11 @@ namespace Nethermind.TxPool
                     {
                         _hashCache.SetInvalidBlobProofs(tx.Hash);
                     }
+                    else if (RejectedWhateverItsProofs(tx, accepted, in state))
+                    {
+                        // Remembered under its hash too, so announcements of it are not fetched again within the block.
+                        _hashCache.SetForCurrentBlock(tx.Hash!.ValueHash256);
+                    }
 
                     Metrics.PendingTransactionsDiscarded++;
                     PooledBlobBuffers.Return(tx);
@@ -1962,6 +1967,16 @@ namespace Nethermind.TxPool
                 _logger.Trace($"Adding transaction {tx.ToString("  ")} - managed nonce: {managedNonce} | persistent broadcast {startBroadcast}");
             }
         }
+
+        /// <summary>Whether a frame transaction <see cref="AlreadyKnownTxFilter"/> remembered by its inline hash was rejected
+        /// before any of its proofs was checked, so every copy of it, whatever its proofs, is rejected alike.</summary>
+        private static bool RejectedWhateverItsProofs(Transaction tx, AcceptTxResult accepted, scoped in TxFilteringState state) =>
+            state.SeenKey != default
+            && state.SeenKey != tx.Hash!.ValueHash256
+            && !state.FrameValidationRan
+            && !state.FrameValidationYielded
+            && accepted != AcceptTxResult.AlreadyKnown
+            && accepted != AcceptTxResult.FrameSimulationDeferred;
 
         /// <summary>The key <see cref="AlreadyKnownTxFilter"/> remembered <paramref name="tx"/> by, or its hash when the filter did not run.</summary>
         private static ValueHash256 SeenKey(Transaction tx, scoped in TxFilteringState state) =>

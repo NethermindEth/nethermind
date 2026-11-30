@@ -4910,6 +4910,26 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        /// <summary>A frame transaction rejected before its proofs were checked is rejected alike whatever its proofs, so it
+        /// is remembered by its transaction id too and an announcement of it is not fetched again.</summary>
+        [Test]
+        public void Frame_transaction_rejected_before_its_proofs_were_checked_is_known_by_its_id()
+        {
+            _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            _stateProvider.IncrementNonce(TestItem.PrivateKeyA.Address);
+            Transaction stale = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            SignFrameTx(stale);
+
+            AcceptTxResult result = _txPool.SubmitTx(stale, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(AcceptTxResult.OldNonce), result.ToString());
+                Assert.That(_txPool.IsKnown(stale.Hash!), Is.True);
+            }
+        }
+
         public enum FrameSignatureDefect { None, HighS, LegacyRecoveryId, ForeignSigner, TamperedProof, FrameEditedAfterSigning }
 
         /// <summary>Leads <paramref name="tx"/> with a secp256k1 proof frame by its sender, points each of the sender's
