@@ -120,8 +120,12 @@ public partial class FrameTxProcessorTests
         Transaction tx = ProofTx(Secp256k1ProofFrame(), ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
         SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
 
-        Assert.That(Process(tracedProcessor, tx).TransactionExecuted, Is.True);
-        Assert.That(tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(PrecompiledAddresses.Secp256k1Verifier), Is.Not.Null);
+        bool executed = Process(tracedProcessor, tx).TransactionExecuted;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(executed, Is.True);
+            Assert.That(tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(PrecompiledAddresses.Secp256k1Verifier), Is.Not.Null);
+        }
     }
 
     [Test]
