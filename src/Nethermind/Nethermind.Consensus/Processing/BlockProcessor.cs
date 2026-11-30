@@ -234,7 +234,20 @@ public partial class BlockProcessor(
         _systemContractHandler.ApplyBlockhashStateChanges(header, spec);
         CommitState(spec);
 
+        // EIP-8141: a block being validated re-joins its segregated proof frames with their proofs from the dependency
+        // proof; a block being produced builds the proof from its transactions' proofs once they are chosen. Without
+        // validation, as in tracing, the proof is re-joined only when the block carries it. The zkVM guest's input
+        // carries no proof, so there a segregated proof frame fails for want of its proof.
+        bool isProducing = _blockTransactionsExecutor is IBlockProductionTransactionsExecutor;
+        bool hasDependencyProof = !ZkEvmFlag.IsActive && spec.IsEip8141Enabled;
+        if (hasDependencyProof && !isProducing && (block.DependencyProof is not null || !options.ContainsFlag(ProcessingOptions.NoValidation)))
+        {
+            FrameTxDependencyProof.Attach(block);
+        }
+
         TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
+
+        if (hasDependencyProof && isProducing) FrameTxDependencyProof.Build(block);
 
         // Signal that transactions are done — subscribers can cancel background work (e.g. prewarmer)
         // to free the thread pool for blooms, receipts root, state root parallel work below

@@ -1,0 +1,310 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using Nethermind.Consensus.Processing;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
+using Nethermind.Serialization.Rlp;
+using NUnit.Framework;
+
+namespace Nethermind.Consensus.Test.Processing;
+
+/// <summary>The EIP-8141 block <c>dependency_proof</c>: its encoding, how it re-joins the block's segregated proof frames,
+/// and the checks a block is held to before its transactions run.</summary>
+public class FrameTxDependencyProofTests
+{
+    [Test]
+    public void Encode_NoProofs_IsTheEmptyProof() =>
+        Assert.That(FrameTxDependencyProof.Encode([]), Is.EqualTo(Eip8141Constants.EmptyDependencyProof.ToArray()));
+
+    [Test]
+    public void Encode_IsTheRawVersionByteThenTheProofList()
+    {
+        byte[][] proofs = [[1, 2, 3], [], [0xff]];
+
+        byte[] dependencyProof = FrameTxDependencyProof.Encode(Array.ConvertAll(proofs, static proof => (ReadOnlyMemory<byte>)proof));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(dependencyProof[0], Is.EqualTo(Eip8141Constants.DependencyProofVersionRaw));
+            // [0x010203, 0x, 0xff] as an RLP list: 0x83 010203, 0x80, 0x81 ff.
+            Assert.That(dependencyProof[1..], Is.EqualTo(new byte[] { 0xc7, 0x83, 0x01, 0x02, 0x03, 0x80, 0x81, 0xff }));
+            Assert.That(FrameTxDependencyProof.TryDecode(dependencyProof, out byte[][] decoded), Is.True);
+            Assert.That(decoded, Is.EqualTo(proofs));
+        }
+    }
+
+    [TestCase(new byte[] { }, TestName = "TryDecode_TheEmptyString_IsRefused")]
+    [TestCase(new byte[] { 0x01, 0xc0 }, TestName = "TryDecode_AnUnknownVersion_IsRefused")]
+    [TestCase(new byte[] { 0x00, 0xc1, 0x80, 0x80 }, TestName = "TryDecode_BytesAfterTheList_AreRefused")]
+    [TestCase(new byte[] { 0x00, 0xc2, 0x80 }, TestName = "TryDecode_ATruncatedList_IsRefused")]
+    public void TryDecode_Malformed_IsRefused(byte[] dependencyProof) =>
+        Assert.That(FrameTxDependencyProof.TryDecode(dependencyProof, out _), Is.False);
+
+    /// <summary>The proof lists the segregated proofs in block order, readable proofs staying in their transactions,
+    /// with no deduplication.</summary>
+    [Test]
+    public void Build_CarriesEverySegregatedProofInBlockOrderAndCommitsTheHeaderToIt()
+    {
+        TxFrame digestProof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1);
+        Transaction first = FrameTxWith(TestItem.AddressA, digestProof, Readable(), FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 2));
+        Transaction second = FrameTxWith(TestItem.AddressB, digestProof);
+        Transaction proofless = FrameTxWith(TestItem.AddressC);
+        Block block = Build.A.Block.WithTransactions(first, second, proofless).TestObject;
+
+        FrameTxDependencyProof.Build(block);
+
+        byte[][] expected = [digestProof.Proof.ToArray(), first.Frames![2].Proof.ToArray(), digestProof.Proof.ToArray()];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FrameTxDependencyProof.TryDecode(block.DependencyProof!, out byte[][] proofs), Is.True);
+            Assert.That(proofs, Is.EqualTo(expected));
+            Assert.That(block.Header.DependencyProofHash, Is.EqualTo(Keccak.Compute(block.DependencyProof!)));
+        }
+    }
+
+    [Test]
+    public void Build_BlockWithoutSegregatedProofs_CommitsToTheEmptyProof()
+    {
+        Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
+
+        FrameTxDependencyProof.Build(block);
+
+        Assert.That(block.Header.DependencyProofHash, Is.EqualTo(Eip8141Constants.EmptyDependencyProofHash));
+    }
+
+    [Test]
+    public void Build_TransactionWithoutItsProofs_IsRefused()
+    {
+        Block block = Build.A.Block.WithTransactions(Stripped(FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1)))).TestObject;
+
+        Assert.That(() => FrameTxDependencyProof.Build(block),
+            Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(FrameTxDependencyProof.MissingProof));
+    }
+
+    [Test]
+    public void Attach_RejoinsEachStrippedFrameWithItsProof()
+    {
+        Block produced = ProducedBlock();
+        Block received = ReceivedCopy(produced);
+
+        FrameTxDependencyProof.Attach(received);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (int i = 0; i < received.Transactions.Length; i++)
+            {
+                Transaction expected = produced.Transactions[i];
+                Transaction actual = received.Transactions[i];
+                Assert.That(FrameTxValidation.HasElidedProof(actual), Is.False, $"transaction {i}");
+                Assert.That(actual.Hash, Is.EqualTo(expected.Hash), $"transaction {i} hash");
+                Assert.That(FrameTxSigHash.ComputeInlineHash(actual), Is.EqualTo(FrameTxSigHash.ComputeInlineHash(expected)), $"transaction {i} proofs");
+            }
+        }
+    }
+
+    /// <summary>A frame that still carries its proof, as in a block the node produced, takes the block's proof once its
+    /// length and digest match.</summary>
+    [Test]
+    public void Attach_FrameStillCarryingItsProof_TakesTheBlocksProof()
+    {
+        Block produced = ProducedBlock();
+        string expected = Convert.ToHexString(produced.Transactions[0].Frames![0].Proof.Span);
+
+        FrameTxDependencyProof.Attach(produced);
+
+        Assert.That(Convert.ToHexString(produced.Transactions[0].Frames![0].Proof.Span), Is.EqualTo(expected));
+    }
+
+    public enum ProofDefect { HashMismatch, TooLarge, ProofMissing, ProofExtra, ProofLength, CommittedDigest, NonEmptyWithoutSegregatedProofs, Malformed }
+
+    [TestCase(ProofDefect.HashMismatch, FrameTxDependencyProof.HashMismatch)]
+    [TestCase(ProofDefect.TooLarge, FrameTxDependencyProof.TooLarge)]
+    [TestCase(ProofDefect.ProofMissing, FrameTxDependencyProof.ProofCountMismatch)]
+    [TestCase(ProofDefect.ProofExtra, FrameTxDependencyProof.ProofCountMismatch)]
+    [TestCase(ProofDefect.ProofLength, FrameTxDependencyProof.ProofMismatch)]
+    [TestCase(ProofDefect.CommittedDigest, FrameTxDependencyProof.ProofMismatch)]
+    [TestCase(ProofDefect.NonEmptyWithoutSegregatedProofs, FrameTxDependencyProof.ProofCountMismatch)]
+    [TestCase(ProofDefect.Malformed, FrameTxDependencyProof.Malformed)]
+    public void Attach_ProofThatDoesNotFit_InvalidatesTheBlockAndLeavesItUntouched(ProofDefect defect, string expectedError)
+    {
+        Block received = ReceivedCopy(ProducedBlock());
+        byte[][] proofs = ProofsOf(received.DependencyProof!);
+        byte[] dependencyProof = defect switch
+        {
+            ProofDefect.TooLarge => new byte[Eip8141Constants.MaxDependencyProofBytes + 1],
+            ProofDefect.ProofMissing => Encode(proofs[..^1]),
+            ProofDefect.ProofExtra => Encode([.. proofs, proofs[0]]),
+            ProofDefect.ProofLength => Encode([proofs[0][..^1], .. proofs[1..]]),
+            // The second proof is the committed one.
+            ProofDefect.CommittedDigest => Encode([proofs[0], Flipped(proofs[1]), .. proofs[2..]]),
+            ProofDefect.Malformed => [Eip8141Constants.DependencyProofVersionRaw, 0xc2, 0x80],
+            _ => received.DependencyProof!,
+        };
+
+        if (defect == ProofDefect.NonEmptyWithoutSegregatedProofs)
+        {
+            received = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
+            dependencyProof = Encode([[1]]);
+        }
+
+        received.DependencyProof = dependencyProof;
+        received.Header.DependencyProofHash = defect == ProofDefect.HashMismatch ? Keccak.Zero : Keccak.Compute(dependencyProof);
+
+        Assert.That(() => FrameTxDependencyProof.Attach(received),
+            Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(expectedError));
+        Assert.That(received.Transactions[0].Frames![0].IsProofElided || defect == ProofDefect.NonEmptyWithoutSegregatedProofs, Is.True);
+    }
+
+    /// <summary>The sum of the segregated proof frames' execution limits is bounded by the block gas limit before any
+    /// verifier runs.</summary>
+    [TestCase(0UL, false)]
+    [TestCase(1UL, true)]
+    public void Attach_VerifierGasPastTheBlockGasLimit_InvalidatesTheBlock(ulong excess, bool expectedInvalid)
+    {
+        Block received = ReceivedCopy(ProducedBlock());
+        ulong segregatedGas = 0;
+        foreach (Transaction tx in received.Transactions)
+        {
+            foreach (TxFrame frame in tx.Frames ?? [])
+            {
+                if (frame.IsProofSegregated) segregatedGas += frame.ExecutionGasLimit;
+            }
+        }
+
+        received.Header.GasLimit = segregatedGas - excess;
+
+        if (expectedInvalid)
+        {
+            Assert.That(() => FrameTxDependencyProof.Attach(received),
+                Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(FrameTxDependencyProof.VerifierGasExceedsBlockGasLimit));
+        }
+        else
+        {
+            Assert.That(() => FrameTxDependencyProof.Attach(received), Throws.Nothing);
+        }
+    }
+
+    [Test]
+    public void Attach_UnavailableProof_ReachesNoVerdict()
+    {
+        Block received = ReceivedCopy(ProducedBlock());
+        received.DependencyProof = null;
+
+        Assert.That(() => FrameTxDependencyProof.Attach(received), Throws.InstanceOf<FrameTxDependencyProof.UnavailableException>());
+    }
+
+    [Test]
+    public void Attach_BlockWithoutSegregatedProofsNeedsNoProofToBeCarried()
+    {
+        Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
+        block.Header.DependencyProofHash = Eip8141Constants.EmptyDependencyProofHash;
+
+        Assert.That(() => FrameTxDependencyProof.Attach(block), Throws.Nothing);
+    }
+
+    [Test]
+    public void Attach_HeaderWithoutTheCommitment_IsLeftAlone()
+    {
+        Block block = Build.A.Block.WithTransactions(Stripped(FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1)))).TestObject;
+
+        FrameTxDependencyProof.Attach(block);
+
+        Assert.That(block.Transactions[0].Frames![0].IsProofElided, Is.True);
+    }
+
+    [Test]
+    public void Budget_ChargesEverySegregatedProofAndSkipsReadableOnes()
+    {
+        TxFrame digestProof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1);
+        Transaction tx = FrameTxWith(TestItem.AddressA, digestProof, Readable(), digestProof);
+
+        bool fits = new FrameTxDependencyProof.Budget().TryFit(tx, out int addedLength, out _);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fits, Is.True);
+            Assert.That(addedLength, Is.EqualTo(2 * Rlp.LengthOf(digestProof.Proof.Span)));
+        }
+    }
+
+    /// <summary>A transaction that would leave the proof unbuildable is skipped, so it cannot fail the block build.</summary>
+    [TestCase(false, FrameTxDependencyProof.MissingProof)]
+    [TestCase(true, FrameTxDependencyProof.TooLarge)]
+    public void Budget_RefusesATransactionThatWouldLeaveTheProofUnbuildable(bool overCap, string expectedError)
+    {
+        Transaction tx = overCap
+            ? FrameTxWith(TestItem.AddressA, FrameTxTestFrames.Proof(TestItem.AddressF, TestItem.AddressA.Bytes, default,
+                new byte[Eip8141Constants.MaxDependencyProofBytes], gasLimit: 1))
+            : Stripped(FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1)));
+
+        bool fits = new FrameTxDependencyProof.Budget().TryFit(tx, out _, out string error);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fits, Is.False);
+            Assert.That(error, Is.EqualTo(expectedError));
+        }
+    }
+
+    /// <summary>Two transactions with an uncommitted, a committed, and a readable proof frame between them, plus a
+    /// frame transaction without proofs, built the way a producer builds them.</summary>
+    private static Block ProducedBlock()
+    {
+        Transaction first = FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), Committed(), Readable());
+        Transaction second = FrameTxWith(TestItem.AddressB, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 2));
+        Block produced = Build.A.Block.WithTransactions(first, second, FrameTxWith(TestItem.AddressC)).WithGasLimit(30_000_000).TestObject;
+        FrameTxDependencyProof.Build(produced);
+        return produced;
+    }
+
+    private static TxFrame Committed()
+    {
+        byte[] msg = new byte[Hash256.Size];
+        msg[^1] = 0xab;
+        return FrameTxTestFrames.Proof(TestItem.AddressF, TestItem.AddressA.Bytes, msg, [7, 7, 7], gasLimit: 10_000, FrameFlags.ProofCommit);
+    }
+
+    private static TxFrame Readable() =>
+        FrameTxTestFrames.Proof(TestItem.AddressF, TestItem.AddressA.Bytes, default, [9, 9], gasLimit: 10_000, FrameFlags.ProofRead);
+
+    private static Transaction FrameTxWith(Address sender, params TxFrame[] proofs)
+    {
+        Transaction tx = FrameTxTestFrames.FrameTx(sender, [.. proofs, FrameTxTestFrames.SelfVerify()]);
+        tx.ChainId = TestBlockchainIds.ChainId;
+        tx.Hash = tx.CalculateHash();
+        return tx;
+    }
+
+    /// <summary><paramref name="tx"/> as a block carries it: its segregated proofs elided.</summary>
+    private static Transaction Stripped(Transaction tx) => TxDecoder.Instance.Decode(TxDecoder.Instance.EncodeTx(tx))!;
+
+    /// <summary>The block as a validating node receives it: the same bodies, without their segregated proofs.</summary>
+    private static Block ReceivedCopy(Block produced)
+    {
+        Block received = Build.A.Block.WithTransactions(Array.ConvertAll(produced.Transactions, Stripped)).WithGasLimit(produced.GasLimit).TestObject;
+        received.Header.DependencyProofHash = produced.Header.DependencyProofHash;
+        received.DependencyProof = produced.DependencyProof;
+        return received;
+    }
+
+    private static byte[][] ProofsOf(byte[] dependencyProof)
+    {
+        Assert.That(FrameTxDependencyProof.TryDecode(dependencyProof, out byte[][] proofs), Is.True);
+        return proofs;
+    }
+
+    private static byte[] Encode(byte[][] proofs) =>
+        FrameTxDependencyProof.Encode(Array.ConvertAll(proofs, static proof => (ReadOnlyMemory<byte>)proof));
+
+    private static byte[] Flipped(byte[] proof)
+    {
+        byte[] flipped = (byte[])proof.Clone();
+        flipped[0] ^= 0xff;
+        return flipped;
+    }
+}
