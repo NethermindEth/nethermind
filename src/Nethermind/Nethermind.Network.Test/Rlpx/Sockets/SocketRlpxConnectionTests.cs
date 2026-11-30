@@ -152,9 +152,9 @@ public class SocketRlpxConnectionTests
     public async Task Stops_decoding_after_a_frame_fails_authentication(
         [Values] bool header,
         [Values] bool privileged,
-        [Values(5, int.MaxValue)] int maxReceiveLength)
+        [Values] bool split)
     {
-        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(privileged: privileged, maxReceiveLength: maxReceiveLength);
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(privileged: privileged);
         // Frames are encoded in the order they are sent, since each one advances the peer's cipher and MAC.
         byte[] first = test.Peer.Encode(0x10, Content(100, 1), EncodingMode.Framed);
         byte[] corrupted = test.Peer.Encode(0x11, Content(100, 2), EncodingMode.Framed);
@@ -162,7 +162,22 @@ public class SocketRlpxConnectionTests
         // A header MAC byte, or the payload MAC's last byte.
         corrupted[header ? Frame.HeaderSize : ^1] ^= 0xFF;
 
-        await test.Peer.SendAsync([.. first, .. corrupted, .. last]);
+        if (split)
+        {
+            // The corrupted frame's header arrives alone, so its payload MAC is checked after the payload is decrypted
+            // across reads rather than in the whole-frame path.
+            int headerLength = Frame.HeaderSize + Frame.MacSize;
+            await test.Peer.SendAsync(first);
+            await test.WaitForEventsAsync(1);
+            await test.Peer.SendAsync(corrupted[..headerLength]);
+            await Task.Delay(200);
+            await test.Peer.SendAsync([.. corrupted[headerLength..], .. last]);
+        }
+        else
+        {
+            await test.Peer.SendAsync([.. first, .. corrupted, .. last]);
+        }
+
         string[] expected = privileged ? ["receive 16"] : ["receive 16", "disconnect Exception"];
         await test.WaitForEventsAsync(expected.Length);
         await Task.Delay(200);
@@ -418,15 +433,17 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
-    public async Task Keeps_a_leased_packet_readable_after_the_connection_stops([Values] bool snappy)
+    public async Task Keeps_a_leased_packet_readable_after_later_packets_and_the_connection_stop([Values] bool snappy)
     {
         IMemoryOwner<byte>? lease = null;
-        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(onReceive: packet => lease = packet.LeaseContent());
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(onReceive: packet => lease ??= packet.LeaseContent());
         byte[] content = Content(100, 1);
         if (snappy) test.Connection.EnableSnappy();
+        EncodingMode mode = snappy ? EncodingMode.Snappy : EncodingMode.Framed;
 
-        await test.Peer.SendAsync(test.Peer.Encode(0x10, content, snappy ? EncodingMode.Snappy : EncodingMode.Framed));
-        await test.WaitForEventsAsync(1);
+        // The next packet would be decompressed into the leased buffer if that buffer were kept for reuse.
+        await test.Peer.SendAsync([.. test.Peer.Encode(0x10, content, mode), .. test.Peer.Encode(0x11, Content(100, 2), mode)]);
+        await test.WaitForEventsAsync(2);
         await test.StopAsync();
 
         using (Assert.EnterMultipleScope())
