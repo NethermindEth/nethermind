@@ -1902,7 +1902,7 @@ namespace Nethermind.TxPool
                     {
                         _hashCache.SetInvalidBlobProofs(tx.Hash);
                     }
-                    else if (IsRememberedByItsInlineHashOnly(tx, accepted, in state))
+                    else if (IsAlsoRememberedByItsId(tx, accepted, in state))
                     {
                         // Remembered under its hash too, so announcements of it are not fetched again within the block. A
                         // yielded deferral, no verdict at all, is remembered under its hash alone, which an announcement
@@ -1971,15 +1971,16 @@ namespace Nethermind.TxPool
             }
         }
 
-        /// <summary>Whether a frame transaction <see cref="AlreadyKnownTxFilter"/> remembered by its inline hash only was
-        /// turned away for a reason its segregated proofs do not decide, so every copy of it, whatever its proofs, fares alike.</summary>
-        /// <remarks>Only a claim that does not hold, found directly or by the prefix simulation, depends on the proofs.</remarks>
-        private static bool IsRememberedByItsInlineHashOnly(Transaction tx, AcceptTxResult accepted, scoped in TxFilteringState state) =>
+        /// <summary>Whether a frame transaction <see cref="AlreadyKnownTxFilter"/> remembered by its inline hash is also to be
+        /// remembered by its id, its segregated proofs having decided nothing, so every copy of it, whatever its proofs,
+        /// fares alike.</summary>
+        /// <remarks>An allow-list: a rejection before any proof was evaluated, or a deferral, which is no verdict and is
+        /// remembered by its id as any other transaction's is. Any outcome after proof evaluation stays under the inline hash.</remarks>
+        private static bool IsAlsoRememberedByItsId(Transaction tx, AcceptTxResult accepted, scoped in TxFilteringState state) =>
             state.SeenKey != default
             && state.SeenKey != tx.Hash!.ValueHash256
             && accepted != AcceptTxResult.AlreadyKnown
-            && accepted != AcceptTxResult.FrameSimulationFailed
-            && !(accepted == AcceptTxResult.Invalid && state.FrameValidationRan);
+            && (accepted == AcceptTxResult.FrameSimulationDeferred || !state.FrameValidationRan);
 
         /// <summary>Forgets <paramref name="tx"/> for the current block under every key it was remembered by.</summary>
         private void ForgetSeen(Transaction tx, scoped in TxFilteringState state)

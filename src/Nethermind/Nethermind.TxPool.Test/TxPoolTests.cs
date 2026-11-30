@@ -4930,6 +4930,30 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        /// <summary>An outcome reached after the proofs were evaluated stays keyed by the inline hash, whatever filter
+        /// reached it, so it cannot shadow a copy of the transaction with other proofs.</summary>
+        [Test]
+        public void Frame_transaction_turned_away_after_its_proofs_were_checked_is_not_known_by_its_id()
+        {
+            _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance), incomingTxFilter: new RejectingTxFilter(AcceptTxResult.NonCanonicalPaymasterLimitReached));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            Transaction tx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            SignFrameTx(tx);
+
+            AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(AcceptTxResult.NonCanonicalPaymasterLimitReached), result.ToString());
+                Assert.That(_txPool.IsKnown(tx.Hash!), Is.False);
+            }
+        }
+
+        private sealed class RejectingTxFilter(AcceptTxResult result) : IIncomingTxFilter
+        {
+            public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions) => result;
+        }
+
         public enum FrameSignatureDefect { None, HighS, LegacyRecoveryId, ForeignSigner, TamperedProof, FrameEditedAfterSigning }
 
         /// <summary>Leads <paramref name="tx"/> with a secp256k1 proof frame by its sender, points each of the sender's
