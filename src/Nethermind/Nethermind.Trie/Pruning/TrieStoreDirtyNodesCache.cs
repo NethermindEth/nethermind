@@ -194,9 +194,13 @@ internal class TrieStoreDirtyNodesCache
 
             TrieNode trieNode = new(NodeType.Unknown, keccak);
             NodeRecord created = new(trieNode, NoCommitSentinel);
+            // Sample insertion cost before publishing so a concurrent lookup cannot
+            // change GetMemorySize between TryAdd and the counter update.
+            long memoryUsage = trieNode.GetMemorySize(false) + KeyMemoryUsage;
+            bool isPersisted = trieNode.IsPersisted;
             if (dictionary.TryAdd(key, created))
             {
-                IncrementMemory(trieNode);
+                IncrementMemory(memoryUsage, isPersisted);
                 return created;
             }
         }
@@ -268,17 +272,19 @@ internal class TrieStoreDirtyNodesCache
         return new NodeRecord(node, lastCommit);
     }
 
-    public void IncrementMemory(TrieNode node)
+    public void IncrementMemory(TrieNode node) =>
+        IncrementMemory(node.GetMemorySize(false) + KeyMemoryUsage, node.IsPersisted);
+
+    private void IncrementMemory(long memoryUsage, bool isPersisted)
     {
-        long memoryUsage = node.GetMemorySize(false) + KeyMemoryUsage;
         Interlocked.Increment(ref _count);
         Interlocked.Add(ref _totalMemory, memoryUsage);
-        if (!node.IsPersisted)
+        if (!isPersisted)
         {
             Interlocked.Increment(ref _dirtyCount);
             Interlocked.Add(ref _totalDirtyMemory, memoryUsage);
         }
-        _trieStore.IncrementMemoryUsedByDirtyCache(memoryUsage, node.IsPersisted);
+        _trieStore.IncrementMemoryUsedByDirtyCache(memoryUsage, isPersisted);
     }
 
     internal void DecrementMemory(TrieNode node)
