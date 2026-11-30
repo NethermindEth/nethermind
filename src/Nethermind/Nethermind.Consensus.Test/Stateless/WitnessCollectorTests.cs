@@ -4,7 +4,6 @@
 using System;
 using System.Threading;
 using Nethermind.Blockchain.Headers;
-using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
