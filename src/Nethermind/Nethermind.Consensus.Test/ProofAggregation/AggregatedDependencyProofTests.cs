@@ -50,9 +50,22 @@ namespace Nethermind.Consensus.Test.ProofAggregation;
 
 /// <summary>The EIP-8288 aggregated dependency proof: its encoding, its checks on a received block, and its production
 /// under each <see cref="DependencyProofAggregation"/> mode.</summary>
+[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class AggregatedDependencyProofTests
 {
     private static readonly IReleaseSpec Spec = Eip8288Prototype.Instance;
+
+    private bool _idWasEnabled;
+
+    [SetUp]
+    public void EnableTheEip8288Id()
+    {
+        _idWasEnabled = FrameTxId.IsEnabled;
+        FrameTxId.IsEnabled = true;
+    }
+
+    [TearDown]
+    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
 
     [Test]
     public void Encode_IsTheVersionByteThenTheStark()

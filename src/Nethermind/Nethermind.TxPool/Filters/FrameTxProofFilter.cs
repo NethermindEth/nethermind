@@ -8,6 +8,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.TxPool.Filters;
 
@@ -77,8 +78,9 @@ internal sealed class FrameTxProofFilter(
             }
 
             Metrics.PendingTransactionsFrameTxProofInvalid++;
-            // The EIP-8288 id does not cover a strippable proof, so a valid copy must not be shadowed by this rejection.
-            state.SidecarRejected = Eip8288Dependencies.HasStrippableFrame(tx);
+            // The EIP-8288 id does not cover an aggregatable proof, so a valid copy must not be shadowed by this rejection,
+            // including that of a stripped copy a reorg re-adds.
+            state.SidecarRejected = FrameTxId.OmitsAProof(tx);
             if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {error}.");
             return AcceptTxResult.Invalid.WithMessage(error!);
         }

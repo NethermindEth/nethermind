@@ -456,7 +456,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             // A blob tx hash does not cover the sidecar, nor an EIP-8288 frame tx id its strippable proofs: if a copy
             // with a bad sidecar or proof was rejected first, judge this copy on its own, as the sparse path does. Done
             // before the only submission, since a rejected owned tx has its sidecar buffers returned to the pool.
-            if ((tx.CarriesBlobs || (tx.SupportsFrames && Eip8288Dependencies.HasStrippableFrame(tx))) && tx.Hash is { } hash)
+            if ((tx.CarriesBlobs || (tx.SupportsFrames && FrameTxId.OmitsAProof(tx))) && tx.Hash is { } hash)
             {
                 _txPool.ForgetInvalidBlobProofs(hash);
             }

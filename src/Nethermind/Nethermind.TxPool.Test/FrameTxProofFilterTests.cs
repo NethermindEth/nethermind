@@ -14,6 +14,7 @@ using Nethermind.Crypto;
 using Nethermind.Evm.Precompiles;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using Nethermind.TxPool.Filters;
 using NSubstitute;
@@ -278,6 +279,40 @@ internal class FrameTxProofFilterTests
             Assert.That(Metrics.PendingTransactionsFrameTxProofInvalid, Is.EqualTo(invalid));
             Assert.That(Metrics.FrameTxProofVerificationsUnavailable, Is.EqualTo(unavailable + 1));
         }
+    }
+
+    [Test]
+    public void Accept_RefutedLeanSphincsProof_IsForgettableOnlyUnderTheEip8288Id([Values] bool idEnabled, [Values] bool stripped)
+    {
+        IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
+        specProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
+        LeanSphincsVerifierPrecompile refuting = new(new RefutingLeanSphincsVerifier());
+        FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
+            verifierPrecompiles: address => address == Eip8141Constants.LeanSphincsVerifierAddress ? refuting : FrameTxProofVerifier.GetVerifierPrecompile(address));
+        Transaction tx = SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes));
+        if (stripped) tx = Eip8288Dependencies.Strip(tx);
+        TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
+        bool wasEnabled = FrameTxId.IsEnabled;
+        FrameTxId.IsEnabled = idEnabled;
+        try
+        {
+            AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(AcceptTxResult.Invalid));
+                Assert.That(state.SidecarRejected, Is.EqualTo(idEnabled), "only an id that omits the proof is shared with a valid copy");
+            }
+        }
+        finally
+        {
+            FrameTxId.IsEnabled = wasEnabled;
+        }
+    }
+
+    private sealed class RefutingLeanSphincsVerifier : ILeanSphincsVerifier
+    {
+        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) => false;
     }
 
     private sealed class FaultingLeanSphincsVerifier : ILeanSphincsVerifier

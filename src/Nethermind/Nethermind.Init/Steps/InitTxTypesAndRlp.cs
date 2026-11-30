@@ -11,6 +11,7 @@ using Nethermind.Api.Steps;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
+using Nethermind.Core.Specs;
 using Nethermind.Network;
 using Nethermind.Serialization.Rlp;
 
@@ -44,6 +45,7 @@ namespace Nethermind.Init.Steps
             }
 
             RlpLimit.InitMaxBlockGas(api.Config<IBlocksConfig>().MaxGasLimit);
+            FrameTxId.IsEnabled = api.SpecProvider!.GetFinalSpec().IsEip8288Enabled;
 
             return Task.CompletedTask;
         }

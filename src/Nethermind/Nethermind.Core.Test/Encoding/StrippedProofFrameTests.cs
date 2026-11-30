@@ -13,8 +13,21 @@ using NUnit.Framework;
 namespace Nethermind.Core.Test.Encoding;
 
 /// <summary>EIP-8288 stripped proof frames: their elided encoding and the transaction identity that survives stripping.</summary>
+[NonParallelizable] // Flips the process-wide FrameTxId.IsEnabled.
 public class StrippedProofFrameTests
 {
+    private bool _wasEnabled;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _wasEnabled = FrameTxId.IsEnabled;
+        FrameTxId.IsEnabled = true;
+    }
+
+    [TearDown]
+    public void TearDown() => FrameTxId.IsEnabled = _wasEnabled;
+
     [Test]
     public void Stripping_keeps_the_signature_hash_and_the_id_and_round_trips_in_the_elided_form()
     {
@@ -44,6 +57,23 @@ public class StrippedProofFrameTests
         tx.ChainId = 1;
 
         Assert.That(Decode(Encode(tx)).Hash, Is.EqualTo(Keccak.Compute(Encode(tx))));
+    }
+
+    [Test]
+    public void Id_without_eip8288_is_the_hash_of_the_encoding()
+    {
+        FrameTxId.IsEnabled = false;
+        Transaction tx = MixedTx();
+        byte[] encoded = Encode(tx);
+        Hash256 hash = Keccak.Compute(encoded);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Decode(encoded).Hash, Is.EqualTo(hash));
+            Assert.That(tx.CalculateHash(), Is.EqualTo(hash));
+            Assert.That(FrameTxId.Compute(encoded), Is.EqualTo(hash.ValueHash256));
+            Assert.That(FrameTxId.OmitsAProof(tx), Is.False);
+        }
     }
 
     public enum Defect { ReadFlag, CommitFlag, OtherVerifier, ShortProof, GasBelowVerifierCost }
