@@ -311,23 +311,23 @@ public class FilterManagerTests
         _filterStore.SaveFilter(blockFilter);
         CreateFilterManager();
 
-        Block block = Build.A.Block.TestObject;
-
-        _mainProcessingContext.TestBranchProcessor.RaiseBlockProcessed(new BlockProcessedEventArgs(block, []));
+        RaiseBlockProcessed();
         _filterManager.PollBlockHashes(blockFilter.Id).Dispose();
 
         const int producerCount = 4;
         const int blocksPerProducer = 125;
+        Block[] blocks = [.. Enumerable.Range(1, producerCount * blocksPerProducer).Select(static n => Build.A.Block.WithNumber(n).TestObject)];
         const int blockCount = producerCount * blocksPerProducer;
         int totalPolled = 0;
 
         Task[] producers = new Task[producerCount];
         for (int p = 0; p < producerCount; p++)
         {
+            int producer = p;
             producers[p] = Task.Run(() =>
             {
                 for (int i = 0; i < blocksPerProducer; i++)
-                    _mainProcessingContext.TestBranchProcessor.RaiseBlockProcessed(new BlockProcessedEventArgs(block, []));
+                    RaiseCanonicalReceipts(blocks[producer * blocksPerProducer + i], []);
             }, cancellationToken);
         }
 
@@ -521,6 +521,25 @@ public class FilterManagerTests
         RaiseBlockProcessed(skipped, matched);
 
         Assert.That(Drain(_filterManager.PollLogs(filter.Id)).Select(static l => l.LogIndex), Is.EqualTo(new[] { 1L }));
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void block_filter_reports_blocks_when_they_become_canonical([Values] bool storeReceipts)
+    {
+        BlockFilter blockFilter = new(_currentFilterId++);
+        _filterStore.SaveFilter(blockFilter);
+        CreateFilterManager(storeReceipts);
+
+        (Block original, TxReceipt[] originalReceipts) = RaiseChainBlockProcessed(null);
+        (Block replacement, TxReceipt[] replacementReceipts) = RaiseChainBlockProcessed(null, 1);
+        Assert.That(Drain(_filterManager.PollBlockHashes(blockFilter.Id)), Is.Empty, "processed payloads are not canonical yet");
+
+        RaiseAddedToMain(storeReceipts, original, originalReceipts);
+        Assert.That(Drain(_filterManager.PollBlockHashes(blockFilter.Id)), Is.EqualTo(new[] { original.Hash }));
+
+        RaiseRemovedFromMain(storeReceipts, original, originalReceipts);
+        RaiseAddedToMain(storeReceipts, replacement, replacementReceipts);
+        Assert.That(Drain(_filterManager.PollBlockHashes(blockFilter.Id)), Is.EqualTo(new[] { replacement.Hash }), "a reorg reports only the new canonical block");
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]

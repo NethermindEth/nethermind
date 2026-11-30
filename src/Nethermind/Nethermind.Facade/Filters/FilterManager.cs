@@ -129,12 +129,9 @@ namespace Nethermind.Facade.Filters
 
         private void OnBlockProcessed(object sender, BlockProcessedEventArgs e)
         {
-            Block block = e.Block;
-            Hash256 blockHash = block.Hash ?? throw new InvalidOperationException("Cannot filter on blocks without calculated hashes");
-            _lastBlockHash = blockHash;
-            _blockHashes.Append(blockHash);
             if (_unstoredReceipts is { } unstoredReceipts && e.TxReceipts.Length != 0)
             {
+                Hash256 blockHash = e.Block.Hash ?? throw new InvalidOperationException("Cannot filter on blocks without calculated hashes");
                 unstoredReceipts.AddPending(blockHash.ValueHash256, e.TxReceipts);
             }
         }
@@ -144,6 +141,7 @@ namespace Nethermind.Facade.Filters
             if (e.PreviousBlock is { } previous) OnBlockRemovedFromMain(previous.Header);
             BlockHeader header = e.Block.Header;
             if (!TryMoveCanonicalTip(header, removed: false)) return;
+            AppendCanonicalBlockHash(header);
             if (_unstoredReceipts is { } receiptCache && header.Hash is { } hash
                 && receiptCache.TryTakePending(hash.ValueHash256, out TxReceipt[]? receipts))
             {
@@ -197,7 +195,20 @@ namespace Nethermind.Facade.Filters
 
         private void OnCanonicalReceiptsInserted(object? sender, ReceiptsEventArgs e)
         {
-            if (TryMoveCanonicalTip(e.BlockHeader, e.WasRemoved)) OnReceiptsInserted(sender, e);
+            if (!TryMoveCanonicalTip(e.BlockHeader, e.WasRemoved)) return;
+            if (!e.WasRemoved) AppendCanonicalBlockHash(e.BlockHeader);
+            OnReceiptsInserted(sender, e);
+        }
+
+        /// <remarks>
+        /// Block filters report a block when it becomes canonical, not when it is processed, so payloads that fork
+        /// choice never selects are not reported. Blocks removed by a reorg are not reported again.
+        /// </remarks>
+        private void AppendCanonicalBlockHash(BlockHeader header)
+        {
+            Hash256 blockHash = header.Hash ?? throw new InvalidOperationException("Cannot filter on blocks without calculated hashes");
+            _lastBlockHash = blockHash;
+            _blockHashes.Append(blockHash);
         }
 
         private void OnReceiptsInserted(object? sender, ReceiptsEventArgs e)
