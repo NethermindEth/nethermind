@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Int256;
 using Nethermind.JsonRpc.Client;
 using Nethermind.Serialization.Json;
 
@@ -33,6 +34,8 @@ public interface IL1PostingApi
     /// <returns>How many of <paramref name="sender"/>'s transactions L1 has included, pending ones aside.</returns>
     Task<ulong?> GetNonce(Address sender, CancellationToken token);
 
+    Task<UInt256?> GetBlobBaseFee(CancellationToken token);
+
     Task<RpcAnswer<Hash256>> SendRawTransaction(byte[] transaction, CancellationToken token);
 
     /// <summary>Sends the transactions as one bundle to the builder, to land together in <paramref name="block"/> or not at all.</summary>
@@ -46,6 +49,8 @@ public sealed class L1PostingApi(IJsonRpcClient l1, IJsonRpcClient builder, IJso
 {
     public Task<ulong?> GetNonce(Address sender, CancellationToken token) =>
         l1.Post<ulong?>("eth_getTransactionCount", sender, "latest").WaitAsync(token);
+
+    public Task<UInt256?> GetBlobBaseFee(CancellationToken token) => l1.Post<UInt256?>("eth_blobBaseFee").WaitAsync(token);
 
     public Task<RpcAnswer<Hash256>> SendRawTransaction(byte[] transaction, CancellationToken token) =>
         Answer<Hash256>(l1, "eth_sendRawTransaction", token, transaction.ToHexString(true));

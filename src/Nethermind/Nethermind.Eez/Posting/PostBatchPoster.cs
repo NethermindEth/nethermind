@@ -5,8 +5,10 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using CkzgLib;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Crypto;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Sequencer;
 using Nethermind.Int256;
@@ -38,8 +40,9 @@ public readonly record struct PostResult(PostOutcome Outcome, ulong L1Block);
 public interface IPostBatchPoster
 {
     /// <summary>Signs with the poster's confirmed nonce, so a batch that failed in the mempool is replaced, not queued behind.</summary>
+    /// <param name="blobs">The DA blobs a RollupX batch selects, carried as an EIP-4844 transaction with cell proofs.</param>
     /// <exception cref="L1SourceIncompleteException">L1 does not serve the poster's nonce or the base fee yet.</exception>
-    Task<SignedPostBatch> Sign(byte[] calldata, CancellationToken token);
+    Task<SignedPostBatch> Sign(byte[] calldata, byte[][]? blobs, CancellationToken token);
 
     /// <param name="bundle">The postBatch first, then any L1 transactions that must land with it, in order.</param>
     /// <returns>The L1 block the bundle targets.</returns>
@@ -68,21 +71,27 @@ public sealed class PostBatchPoster(
 
     /// <summary>How much a replacement must pay over the transaction it replaces, above the mempool's 10% minimum.</summary>
     private const ulong ReplacementBumpPercent = 115;
+
+    /// <summary>A blob transaction replaces another only at double its fees, blob fee included.</summary>
+    private const ulong BlobReplacementBumpPercent = 200;
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
 
     private readonly ILogger _logger = logManager.GetClassLogger<PostBatchPoster>();
     private readonly Hash256 _rollupTopic = L1BatchScanner.RollupTopic(settings.RollupId);
     private bool _bundlesUnsupported = !settings.HasBuilder;
-    private (ulong Nonce, UInt256 Tip, UInt256 MaxFee)? _lastSigned;
+    private (ulong Nonce, UInt256 Tip, UInt256 MaxFee, UInt256? BlobFee)? _lastSigned;
 
-    public async Task<SignedPostBatch> Sign(byte[] calldata, CancellationToken token)
+    public async Task<SignedPostBatch> Sign(byte[] calldata, byte[][]? blobs, CancellationToken token)
     {
         Task<ulong?> nonceRead = posting.GetNonce(settings.Poster, token);
         Task<EezL1Block?> latestRead = l1.GetLatestBlock(token);
-        await Task.WhenAll(nonceRead, latestRead);
+        Task<UInt256?> blobFeeRead = blobs is null ? Task.FromResult<UInt256?>(null) : posting.GetBlobBaseFee(token);
+        await Task.WhenAll(nonceRead, latestRead, blobFeeRead);
         ulong nonce = nonceRead.Result ?? throw new L1SourceIncompleteException(0, $"L1 does not serve the nonce of poster {settings.Poster}.");
         UInt256 baseFee = latestRead.Result?.BaseFeePerGas ?? throw new L1SourceIncompleteException(0, "L1 does not serve the latest base fee.");
-        (UInt256 tip, UInt256 maxFee) = Fees(nonce, baseFee * 2 + settings.PriorityFee);
+        UInt256? blobFee = blobs is null ? null
+            : UInt256.Max((blobFeeRead.Result ?? throw new L1SourceIncompleteException(0, "L1 does not serve the blob base fee.")) * 2, UInt256.One);
+        (UInt256 tip, UInt256 maxFee, blobFee) = Fees(nonce, baseFee * 2 + settings.PriorityFee, blobFee);
         Transaction transaction = new()
         {
             Type = TxType.EIP1559,
@@ -96,33 +105,61 @@ public sealed class PostBatchPoster(
             DecodedMaxFeePerGas = maxFee,
             SenderAddress = settings.Poster,
         };
+        if (blobs is not null)
+        {
+            transaction.Type = TxType.Blob;
+            transaction.MaxFeePerBlobGas = blobFee;
+            (transaction.BlobVersionedHashes, transaction.NetworkWrapper) = Sidecar(blobs);
+        }
+
         if (!signer.TrySign(transaction))
         {
             throw new EezSequencerException($"The poster key {settings.Poster} did not sign the batch.");
         }
 
-        _lastSigned = (nonce, tip, maxFee);
-        byte[] raw = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
-        return new SignedPostBatch(raw, Keccak.Compute(raw), nonce);
+        _lastSigned = (nonce, tip, maxFee, blobFee);
+        byte[] raw = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        Hash256 hash = blobs is null ? Keccak.Compute(raw) : Keccak.Compute(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
+        return new SignedPostBatch(raw, hash, nonce);
+    }
+
+    /// <summary>The versioned hashes of <paramref name="blobs"/> and the EIP-7594 sidecar carrying them with their cell proofs.</summary>
+    private static (byte[][] Hashes, ShardBlobNetworkWrapper Sidecar) Sidecar(byte[][] blobs)
+    {
+        const int proofsPerBlob = Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof;
+        byte[][] commitments = new byte[blobs.Length][], hashes = new byte[blobs.Length][];
+        byte[] proofs = new byte[blobs.Length * proofsPerBlob];
+        for (int i = 0; i < blobs.Length; i++)
+        {
+            commitments[i] = new byte[Ckzg.BytesPerCommitment];
+            hashes[i] = new byte[Eip4844Constants.BytesPerBlobVersionedHash];
+            KzgPolynomialCommitments.ComputeCommitment(blobs[i], commitments[i]);
+            KzgPolynomialCommitments.TryComputeCommitmentHashV1(commitments[i], hashes[i]);
+            KzgPolynomialCommitments.ComputeCellProofs(blobs[i], proofs.AsSpan(i * proofsPerBlob, proofsPerBlob));
+        }
+
+        return (hashes, new ShardBlobNetworkWrapper(blobs, commitments, proofs, ProofVersion.V1));
     }
 
     /// <summary>
     /// The fees of a batch at <paramref name="nonce"/>. A batch that failed in the mempool may still be pending at the
     /// same nonce, so a new one there pays enough more to replace it.
     /// </summary>
-    private (UInt256 Tip, UInt256 MaxFee) Fees(ulong nonce, UInt256 maxFee)
+    private (UInt256 Tip, UInt256 MaxFee, UInt256? BlobFee) Fees(ulong nonce, UInt256 maxFee, UInt256? blobFee)
     {
         UInt256 tip = settings.PriorityFee;
         if (_lastSigned is { } last && last.Nonce == nonce)
         {
-            tip = UInt256.Max(tip, Bumped(last.Tip));
-            maxFee = UInt256.Max(maxFee, Bumped(last.MaxFee));
+            ulong bump = last.BlobFee is null ? ReplacementBumpPercent : BlobReplacementBumpPercent;
+            tip = UInt256.Max(tip, Bumped(last.Tip, bump));
+            maxFee = UInt256.Max(maxFee, Bumped(last.MaxFee, bump));
+            if (blobFee is { } fee && last.BlobFee is { } lastBlobFee) blobFee = UInt256.Max(fee, Bumped(lastBlobFee, bump));
         }
 
-        return (tip, UInt256.Max(maxFee, tip));
+        return (tip, UInt256.Max(maxFee, tip), blobFee);
     }
 
-    private static UInt256 Bumped(in UInt256 fee) => fee * ReplacementBumpPercent / 100 + 1;
+    private static UInt256 Bumped(in UInt256 fee, ulong percent) => fee * percent / 100 + 1;
 
     public async Task<ulong> Submit(IReadOnlyList<byte[]> bundle, BundleTarget target, CancellationToken token)
     {

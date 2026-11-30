@@ -56,7 +56,7 @@ public class SyncSlotComposerTests
         _registrations.Read(Arg.Any<IReadOnlyList<IAttester>>(), Arg.Any<CancellationToken>()).Returns(new QuorumRegistration(1, [VerificationKey]));
         _observed = new TaskCompletionSource<PostResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _poster = Substitute.For<IPostBatchPoster>();
-        _poster.Sign(Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns(static call => new SignedPostBatch(call.ArgAt<byte[]>(0), Keccak.Compute(call.ArgAt<byte[]>(0)), 0));
+        _poster.Sign(Arg.Any<byte[]>(), Arg.Any<byte[][]?>(), Arg.Any<CancellationToken>()).Returns(static call => new SignedPostBatch(call.ArgAt<byte[]>(0), Keccak.Compute(call.ArgAt<byte[]>(0)), 0));
         _poster.Submit(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(SettledIn);
         _poster.Observe(Arg.Any<Hash256>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>()).Returns(_ => _observed.Task);
     }
@@ -92,7 +92,7 @@ public class SyncSlotComposerTests
 
         BlockHeader next = await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
 
-        await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<byte[][]?>(), Arg.Any<CancellationToken>());
         Assert.That(_blocks.Empties.Last(), Is.EqualTo(next), "the slot still gets its Sync block; a second batch from the cursor would revert");
     }
 
@@ -107,7 +107,7 @@ public class SyncSlotComposerTests
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, followed), _heads, CancellationToken.None);
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, followed), _heads, CancellationToken.None);
 
-        await _poster.Received(posted).Sign(Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        await _poster.Received(posted).Sign(Arg.Any<byte[]>(), Arg.Any<byte[][]?>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -122,7 +122,7 @@ public class SyncSlotComposerTests
         await _heads.RetreatSafe(_chain.Genesis!);
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
 
-        await _poster.Received(2).Sign(Arg.Any<byte[]>(), Arg.Any<CancellationToken>());
+        await _poster.Received(2).Sign(Arg.Any<byte[]>(), Arg.Any<byte[][]?>(), Arg.Any<CancellationToken>());
     }
 
     [TestCase(SyncSlotMode.Empty, false, TestName = "LateSlot")]

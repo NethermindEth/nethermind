@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
+using Address = Nethermind.Core.Address;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Prove.V2;
 using BlockWitness = Nethermind.Eez.Prove.BlockWitness;
 
@@ -45,11 +48,16 @@ internal sealed class StreamingProver(Prover.ProverClient client)
             await call.RequestStream.CompleteAsync();
             return proof.Proof;
         }
-        catch (RpcException e) when (!(e.StatusCode == StatusCode.Cancelled && token.IsCancellationRequested))
+        catch (RpcException e)
         {
-            throw new ProveException(Kind(e.StatusCode), $"Prove {request.Finalize.FromBlock}-{request.Finalize.ToBlock}: {e.StatusCode} {e.Status.Detail}");
+            throw Failure(e, $"Prove {request.Finalize.FromBlock}-{request.Finalize.ToBlock}", token);
         }
     }
+
+    internal static Exception Failure(RpcException e, string call, CancellationToken token) =>
+        e.StatusCode == StatusCode.Cancelled && token.IsCancellationRequested
+            ? new OperationCanceledException($"{call} was cancelled.", e, token)
+            : new ProveException(Kind(e.StatusCode), $"{call}: {e.StatusCode} {e.Status.Detail}");
 
     private static ProveFailureKind Kind(StatusCode code) =>
         code is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Aborted or StatusCode.ResourceExhausted
@@ -87,5 +95,44 @@ internal sealed class StreamingProver(Prover.ProverClient client)
                 _ => response,
             };
         }
+    }
+}
+
+/// <summary>An attester behind <c>prove.v2</c>, signing RollupX windows.</summary>
+/// <remarks>The validation identity is the one the attester advertises, read once.</remarks>
+internal sealed class StreamingAttester(StreamingProver prover, Address proofSystem, Address signer) : IAttester
+{
+    private ByteString? _identity;
+
+    public Address ProofSystem => proofSystem;
+
+    public Address Signer => signer;
+
+    public async Task<byte[]> Prove(ProveRequest request, CancellationToken token)
+    {
+        RollupXEvidence evidence = request.RollupX ?? throw new ProveException(ProveFailureKind.Backend, "A prove.v2 attester needs RollupX evidence.");
+        try
+        {
+            _identity ??= (await prover.Capabilities(token)).ValidationIdentity;
+        }
+        catch (RpcException e)
+        {
+            throw StreamingProver.Failure(e, "Capabilities", token);
+        }
+
+        Finalize finalize = new()
+        {
+            FromBlock = request.FromBlock,
+            ToBlock = request.ToBlock,
+            TerminalHash = evidence.Blocks[^1].Hash,
+            Settlement = new SettlementInput { AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(request.Batch)), PostingContext = evidence.Posting },
+        };
+        foreach (byte[] blob in evidence.Blobs)
+        {
+            finalize.Settlement.Blobs.Add(UnsafeByteOperations.UnsafeWrap(blob));
+        }
+
+        Proof proof = await prover.Prove(new StreamingProveRequest(evidence.Begin, evidence.Blocks, finalize), _identity, token);
+        return proof.Proof_.ToByteArray();
     }
 }
