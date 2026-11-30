@@ -48,7 +48,7 @@ public class BeaconNodeValidatorApiTests
     public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock }
 
     [TestCase(0UL, true, false, false)]
-    [TestCase(2UL, true, true, false)]
+    [TestCase(2UL, true, false, false)]
     [TestCase(1UL, false, false, true)]
     public async Task Syncing_status_and_head_root_follow_the_published_head(ulong headLag, bool executionInSync, bool syncing, bool optimistic)
     {
@@ -61,6 +61,28 @@ public class BeaconNodeValidatorApiTests
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(status, Is.EqualTo(new SyncingStatus(HeadSlot, headLag, syncing, optimistic, ExecutionLayerOffline: false)));
         Assert.That(headRoot, Is.EqualTo(HeadRoot));
+    }
+
+    [TestCase(0UL, false)]
+    [TestCase(2UL, false)]
+    [TestCase(32UL, false)]
+    [TestCase(33UL, true)]
+    [TestCase(34UL, true)]
+    public async Task Attestation_readiness_and_syncing_status_agree_for_a_verified_published_head(ulong headLag, bool syncing)
+    {
+        ulong headSlot = EpochStart - 4;
+        ulong slot = headSlot + headLag;
+        using ValidatorNode node = new(Presets.FarFutureEpoch, slot, AttestationTimeMs);
+        node.Heads.Current = Head(HeadState(headSlot), HeadRoot, executionInSync: true);
+
+        SyncingStatus status = await node.Api.GetSyncingStatus(CancellationToken.None);
+        BeaconNodeApiError? refusal = await Refusal(() => node.Api.ProduceAttestationData(slot, 0, CancellationToken.None).AsTask());
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(status.IsSyncing, Is.EqualTo(syncing));
+        Assert.That(status.SyncDistance, Is.EqualTo(headLag));
+        Assert.That(status.IsOptimistic, Is.False);
+        Assert.That(refusal, Is.EqualTo(syncing ? BeaconNodeApiError.NotReady : (BeaconNodeApiError?)null));
     }
 
     [Test]

@@ -42,9 +42,6 @@ public sealed class BeaconNodeValidatorApi(
     BeaconSyncOrchestrator orchestrator,
     BeaconP2P p2p) : IBeaconNodeValidatorApi
 {
-    /// <summary>Slots the head may lag the wall clock by and still count as synced, as <c>/eth/v1/node/syncing</c> counts them.</summary>
-    private const ulong ReadySyncDistance = 1;
-
     /// <summary>phase0/p2p-interface.md <c>ATTESTATION_SUBNET_COUNT</c>.</summary>
     private const ulong AttestationSubnetCount = 64;
 
@@ -184,9 +181,10 @@ public sealed class BeaconNodeValidatorApi(
         (ulong earliestSlot, ulong latestSlot) = CurrentSlots();
         if (slot < earliestSlot || slot > latestSlot) throw InvalidRequest($"Slot {slot} is not the current slot {slotClock.CurrentSlot}.");
         (HeadSnapshot head, BeaconStateFulu state) = RequireHeadState();
-        if (!head.ExecutionInSync) throw NotReady("The head's execution payload is not yet verified.");
-        if (Status(head).SyncDistance > spec.SlotsPerEpoch) throw NotReady("The consensus head is more than an epoch behind the current slot.");
-        if (slot < head.Status.HeadSlot) throw InvalidRequest($"Slot {slot} is before the head at slot {head.Status.HeadSlot}.");
+        SyncingStatus status = Status(head);
+        if (status.IsOptimistic) throw NotReady("The head's execution payload is not yet verified.");
+        if (status.IsSyncing) throw NotReady("The consensus head is more than an epoch behind the current slot.");
+        if (slot < status.HeadSlot) throw InvalidRequest($"Slot {slot} is before the head at slot {status.HeadSlot}.");
 
         ulong headEpoch = state.GetCurrentEpoch();
         Checkpoint source = epoch == headEpoch ? state.CurrentJustifiedCheckpoint!
@@ -306,7 +304,7 @@ public sealed class BeaconNodeValidatorApi(
         ulong headSlot = head?.Status.HeadSlot ?? 0;
         ulong wallSlot = slotClock.CurrentSlot;
         ulong distance = wallSlot > headSlot ? wallSlot - headSlot : 0;
-        return new SyncingStatus(headSlot, distance, head is null || distance > ReadySyncDistance, head is not { ExecutionInSync: true }, !engine.IsAvailable);
+        return new SyncingStatus(headSlot, distance, head is null || distance > spec.SlotsPerEpoch, head is not { ExecutionInSync: true }, !engine.IsAvailable);
     }
 
     /// <summary>The published head and its Fulu post-state, frozen for one call.</summary>
