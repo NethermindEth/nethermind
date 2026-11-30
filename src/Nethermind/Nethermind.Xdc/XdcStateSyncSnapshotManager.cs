@@ -8,6 +8,7 @@ using Nethermind.Xdc.Spec;
 using Nethermind.Xdc.Types;
 using Nethermind.Xdc.Contracts;
 using System;
+using System.Collections.Generic;
 
 namespace Nethermind.Xdc;
 
@@ -52,36 +53,27 @@ public class XdcStateSyncSnapshotManager(
             spec.EpochLength
          ) - spec.Gap;
 
-        if (gapBlockNum + spec.Gap == spec.SwitchBlock)
-        {
-            if (_blockTree.FindHeader(spec.SwitchBlock) is not XdcBlockHeader checkpointHeader
-                || _blockTree.FindHeader(gapBlockNum) is not XdcBlockHeader gapBlockHeader)
-                return null;
+        List<XdcBlockHeader> gapBlockHeaders = [];
 
-            Snapshot snapshot = new(gapBlockHeader.Number, gapBlockHeader.Hash, checkpointHeader.ExtraData.ParseV1Masternodes());
-            _snapshotManager.StoreSnapshot(snapshot);
-
-            gapBlockNum += spec.EpochLength;
-        }
-
-        if (gapBlockNum > pivotHeader.Number)
-        {
-            return [];
-        }
-
-        int count = (int)((pivotHeader.Number - gapBlockNum) / spec.EpochLength) + 1;
-        XdcBlockHeader[] gapBlockHeaders = new XdcBlockHeader[count];
-
-        for (int i = 0; i < count; i++)
+        for (; gapBlockNum <= pivotHeader.Number; gapBlockNum += spec.EpochLength)
         {
             if (_blockTree.FindHeader(gapBlockNum) is not XdcBlockHeader gapBlockHeader)
                 return null;
 
-            gapBlockHeaders[i] = gapBlockHeader;
-            gapBlockNum += spec.EpochLength;
+            // The V2 switch gap's snapshot holds the V1 checkpoint's masternodes, not candidates read from state.
+            if (gapBlockNum + spec.Gap == spec.SwitchBlock)
+            {
+                if (_blockTree.FindHeader(spec.SwitchBlock) is not XdcBlockHeader checkpointHeader)
+                    return null;
+
+                _snapshotManager.StoreSnapshot(new Snapshot(gapBlockHeader.Number, gapBlockHeader.Hash, checkpointHeader.ExtraData.ParseV1Masternodes()));
+                continue;
+            }
+
+            gapBlockHeaders.Add(gapBlockHeader);
         }
 
-        return gapBlockHeaders;
+        return [.. gapBlockHeaders];
     }
 
     private XdcBlockHeader? FindEpochSwitchAtOrBelow(XdcBlockHeader header)

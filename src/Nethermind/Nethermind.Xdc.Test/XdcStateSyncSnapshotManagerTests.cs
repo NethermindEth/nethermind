@@ -71,6 +71,7 @@ internal class XdcStateSyncSnapshotManagerTests
     // V1 branch triggers when gapBlockNum + gap == switchBlock
     [TestCase(27UL, 10UL, 10UL, 5UL, new int[] { 10, 19 }, new int[] { 15, 25 })]
     [TestCase(14UL, 10UL, 10UL, 5UL, new int[] { 10 }, new int[] { })]
+    [TestCase(20UL, 20UL, 10UL, 5UL, new int[] { 0, 10, 20 }, new int[] { 5 })]
     public async Task GetGapBlocks_WhenGapLandsOnSwitchBlock_StoresV1Snapshot(
         ulong pivotNumber,
         ulong switchBlock,
