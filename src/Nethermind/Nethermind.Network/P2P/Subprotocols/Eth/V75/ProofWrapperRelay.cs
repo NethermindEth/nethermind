@@ -89,6 +89,9 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Wrappers above this length are first compared with held coverage through their manifests.</summary>
     private const int ManifestThreshold = 256 * 1024;
 
+    /// <summary>The retries about a second apart a fetch gets after yielding to block work, before it waits a whole window.</summary>
+    private const int MaxBlockWorkRetries = 3;
+
     /// <summary>EIP-8141 <c>MAX_VERIFY_GAS</c>: the retained proof work one wrapper transaction may ask of this node.</summary>
     private const ulong MaxRetainedProofGas = Eip8141Constants.MaxVerifyGas;
 
@@ -439,8 +442,9 @@ public sealed class ProofWrapperRelay : IDisposable
                 if (deferred.Contains(hash))
                 {
                     long now = System.Diagnostics.Stopwatch.GetTimestamp();
-                    // One that yielded to block work waits about a second instead of a whole window.
-                    fetch.DeferredAt = yielded ? now - _verificationWindow + System.Diagnostics.Stopwatch.Frequency : now;
+                    // One that yielded to block work waits about a second instead of a whole window, a bounded number of times.
+                    bool retrySoon = yielded && ++fetch.BlockWorkYields <= MaxBlockWorkRetries;
+                    fetch.DeferredAt = retrySoon ? now - _verificationWindow + System.Diagnostics.Stopwatch.Frequency : now;
                     continue;
                 }
 
@@ -515,14 +519,6 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         _global.Roll(System.Diagnostics.Stopwatch.GetTimestamp(), _verificationWindow);
         return WithinGlobalCap(budget, _global.Verifications, MaxVerifications);
-    }
-
-    /// <summary>Returns a verification <see cref="TryTakeVerification"/> took, for work that did not run.</summary>
-    /// <remarks>Called under <see cref="_lock"/>.</remarks>
-    private void ReturnVerification(NodeBudget budget)
-    {
-        if (budget.Verifications > 0) budget.Verifications--;
-        if (_global.Verifications > 0) _global.Verifications--;
     }
 
     /// <summary>Takes one verification from <paramref name="budget"/>'s window, and from the global one.</summary>
@@ -694,14 +690,9 @@ public sealed class ProofWrapperRelay : IDisposable
         switch (CheckRetainedProofs(wrapper, served.Hash))
         {
             case RetainedProofs.Deferred:
-                // Block work ends within seconds, so the slot is returned and the fetch retried at the next round rather
-                // than after a whole verification window.
-                lock (_lock)
-                {
-                    if (!verified || hasRetainedProofs) ReturnVerification(state.Budget);
-                    _yieldedToBlockWork.Add(served.Hash);
-                }
-
+                // A check yields only after verifying at least one proof, so its slot stays spent. Block work ends within
+                // seconds, so the fetch is retried soon, a bounded number of times, rather than after a whole window.
+                lock (_lock) _yieldedToBlockWork.Add(served.Hash);
                 deferred.Add(served.Hash);
                 return;
             case RetainedProofs.Refused:
@@ -1394,6 +1385,9 @@ public sealed class ProofWrapperRelay : IDisposable
         /// <summary>When the spent global verification budget last deferred the fetch, in timestamp ticks; it is scheduled
         /// again a verification window later.</summary>
         public long DeferredAt { get; set; }
+
+        /// <summary>How often its retained proof checks yielded to block work.</summary>
+        public int BlockWorkYields { get; set; }
     }
 
     /// <summary>What one connection has exchanged: bounded records, so old entries may be forgotten.</summary>

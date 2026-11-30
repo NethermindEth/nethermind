@@ -795,10 +795,10 @@ public class ProofWrapperRelayTests
         Assert.That(context.Relay.TryGetHeld(next.Hash.ValueHash256, out _), Is.True, "the peer was not dropped");
     }
 
-    private static async Task<FakePeer> SpentBudgetPeer(Context context)
+    private static async Task<FakePeer> SpentBudgetPeer(Context context, int verifications = 30)
     {
         FakePeer peer = context.Peer();
-        for (int i = 0; i < 30; i++)
+        for (int i = 0; i < verifications; i++)
         {
             ProofWrapper wrapper = context.Wrapper(Tx((ulong)i, Keccak.Compute([(byte)i])));
             peer.Served = wrapper;
@@ -1132,6 +1132,60 @@ public class ProofWrapperRelayTests
         // Admission shows the retry completed; the tick's pruning may release the wrapper again, as the pool here holds nothing.
         Assert.That(() => peer.Requests, Is.EqualTo(2).After(5000, 10));
         Assert.That(() => context.TxPool.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(ITxPool.SubmitTx)), Is.EqualTo(1).After(5000, 10));
+    }
+
+    /// <summary>A retained-proof check that yields to block work has verified a proof already, so its verification stays
+    /// charged to the sender: a node with one slot left cannot have its wrappers checked again for free.</summary>
+    [Test]
+    public async Task Fetch_RetainedProofsYieldingToBlockWork_StayCharged()
+    {
+        using Context context = new();
+        FakePeer peer = await SpentBudgetPeer(context, verifications: 29);
+        context.HeadInfo.IsProcessingBlock.Returns(true);
+        ProofWrapper yielding = context.Wrapper(TwiceSignedTx(400));
+        peer.Served = yielding;
+        await context.Relay.OnAnnouncement(peer, [Announcement(yielding)]);
+        context.HeadInfo.IsProcessingBlock.Returns(false);
+
+        ProofWrapper next = context.Wrapper(Tx(401, TestItem.KeccakF));
+        peer.Served = next;
+        await context.Relay.OnAnnouncement(peer, [Announcement(next)]);
+
+        Assert.That(context.Relay.TryGetHeld(next.Hash.ValueHash256, out _), Is.False, "the yielded check spent the last slot");
+    }
+
+    /// <summary>A fetch whose retained proofs keep yielding to block work is retried soon only a bounded number of times.</summary>
+    [Test]
+    public async Task Fetch_RetainedProofsYieldingRepeatedly_AreRetriedSoonABoundedNumberOfTimes()
+    {
+        using Context context = new();
+        context.HeadInfo.IsProcessingBlock.Returns(true);
+        ProofWrapper wrapper = context.Wrapper(TwiceSignedTx(0));
+        FakePeer peer = context.Peer(wrapper);
+        await context.Relay.OnAnnouncement(peer, [Announcement(wrapper)]);
+
+        for (int i = 0; i < 5; i++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1.1));
+            context.Relay.Tick();
+            await Task.Delay(50);
+        }
+
+        Assert.That(peer.Requests, Is.EqualTo(1 + 3));
+    }
+
+    /// <summary>A transaction with two signed secp256k1 proof frames after a leanSPHINCS one, so a retained-proof check
+    /// verifies one proof before it can yield.</summary>
+    private static Transaction TwiceSignedTx(ulong nonce)
+    {
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, Keccak.Compute([(byte)nonce]).Bytes),
+            FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.SelfVerify());
+        tx.ChainId = TestBlockchainIds.ChainId;
+        tx.Nonce = nonce;
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 1);
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 2);
+        tx.Hash = tx.CalculateHash();
+        return tx;
     }
 
     /// <summary>A pool refusal of a retained proof after the aggregate verified still discards the wrapper.</summary>
