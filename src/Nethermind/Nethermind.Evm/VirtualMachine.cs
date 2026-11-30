@@ -37,7 +37,7 @@ public sealed class EthereumVirtualMachine(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner,
+    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner = null,
     StorageReadCallRegistry? storageReadCallRegistry = null
 ) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner, storageReadCallRegistry), IVirtualMachine
 {
@@ -203,7 +203,7 @@ public partial class VirtualMachine<TGasPolicy>(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<TGasPolicy>? frameCodeRunner,
+    FrameCodeRunner<TGasPolicy>? frameCodeRunner = null,
     StorageReadCallRegistry? storageReadCallRegistry = null) : IVirtualMachine<TGasPolicy>, IDisposable
     where TGasPolicy : struct, IGasPolicy<TGasPolicy>
 {
@@ -2199,7 +2199,7 @@ public sealed class VirtualMachine(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner,
+    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner = null,
     StorageReadCallRegistry? storageReadCallRegistry = null) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner, storageReadCallRegistry), IVirtualMachine
 {
     /// <summary>Constructs a machine with a frame code runner and no storage-read registrations.</summary>

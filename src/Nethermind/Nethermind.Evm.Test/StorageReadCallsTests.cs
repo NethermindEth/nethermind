@@ -8,11 +8,13 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Specs;
+using Nethermind.State;
 using NUnit.Framework;
 
 namespace Nethermind.Evm.Test;
@@ -22,6 +24,14 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
 {
     private const uint Selector = 0x1e2eaeaf;
     private StorageReadCallRegistry _storageReadCalls = null!;
+
+    public enum InvalidRegistration
+    {
+        WrongCode,
+        WrongSelector,
+        WrongSpec,
+        OverflowedBaseGas,
+    }
 
     // Returns its own storage at the word after the selector. Its frame uses 21 gas besides the SLOAD: PUSH1 4 and
     // CALLDATALOAD (6), PUSH1 0 and MSTORE with a one-word expansion (9), and the two pushes before RETURN (6).
@@ -84,7 +94,9 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Unregistered_code_and_other_selectors_run_their_frame()
+    public void Invalid_registrations_run_their_frame(
+        [Values(InvalidRegistration.WrongCode, InvalidRegistration.WrongSelector, InvalidRegistration.WrongSpec, InvalidRegistration.OverflowedBaseGas)]
+        InvalidRegistration invalidRegistration)
     {
         TestState.CreateAccount(TestItem.AddressC, 1.Ether);
         TestState.InsertCode(TestItem.AddressC, ReaderCode, Spec);
@@ -93,37 +105,22 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
         byte[] code = ReadInto(Prepare.EvmCode, 7, 0x100).Return(32, 0x100).Done;
 
         OutputTracer framed = Execute(new OutputTracer(), code);
-        // Registered with a base gas off by one: served, the call would charge one gas less than its frame.
         IReleaseSpec otherSpec = MainnetSpecProvider.Instance.GetSpec((MainnetSpecProvider.LondonBlockNumber, 0));
-        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas - 1, otherSpec));
-        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector + 1, ReaderBaseGas - 1, Spec));
-        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute([0x00]), Selector, ReaderBaseGas - 1, Spec));
+        StorageReadCall invalidCall = invalidRegistration switch
+        {
+            InvalidRegistration.WrongCode => new(ValueKeccak.Compute([0x00]), Selector, ReaderBaseGas - 1, Spec),
+            InvalidRegistration.WrongSelector => new(ValueKeccak.Compute(ReaderCode), Selector + 1, ReaderBaseGas - 1, Spec),
+            InvalidRegistration.WrongSpec => new(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas - 1, otherSpec),
+            InvalidRegistration.OverflowedBaseGas => new(ValueKeccak.Compute(ReaderCode), Selector, ulong.MaxValue, Spec),
+            _ => throw new ArgumentOutOfRangeException(nameof(invalidRegistration), invalidRegistration, null),
+        };
+        _storageReadCalls.Register(invalidCall);
         OutputTracer other = Execute(new OutputTracer(), code);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(other.Output, Is.EqualTo(framed.Output));
             Assert.That(other.GasSpent, Is.EqualTo(framed.GasSpent));
-        }
-    }
-
-    [Test]
-    public void Registered_read_with_overflowed_base_gas_runs_its_frame()
-    {
-        TestState.CreateAccount(TestItem.AddressC, 1.Ether);
-        TestState.InsertCode(TestItem.AddressC, ReaderCode, Spec);
-        TestState.Set(new StorageCell(TestItem.AddressC, 7), new UInt256(0x1234));
-        TestState.Commit(Spec);
-        byte[] code = ReadInto(Prepare.EvmCode, 7, 0x100).Return(32, 0x100).Done;
-
-        OutputTracer framed = Execute(new OutputTracer(), code);
-        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ulong.MaxValue, Spec));
-        OutputTracer served = Execute(new OutputTracer(), code);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(served.Output, Is.EqualTo(framed.Output));
-            Assert.That(served.GasSpent, Is.EqualTo(framed.GasSpent));
         }
     }
 
@@ -144,23 +141,23 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Explicit_registry_registration_is_isolated_between_DI_scopes()
+    public void Explicit_registry_is_injected_only_into_its_DI_scope()
     {
-        using IContainer container = new ContainerBuilder()
-            .AddScoped<StorageReadCallRegistry>()
-            .Build();
-        using ILifetimeScope firstScope = container.BeginLifetimeScope();
-        using ILifetimeScope secondScope = container.BeginLifetimeScope();
+        using IContainer container = new ContainerBuilder().AddModule(new TestNethermindModule()).Build();
+        IWorldStateScopeProvider worldStateScope = container.Resolve<IWorldStateManager>().GlobalWorldState;
+        using ILifetimeScope firstScope = container.BeginLifetimeScope(builder => builder
+            .AddSingleton<IWorldStateScopeProvider>(worldStateScope)
+            .AddScoped<StorageReadCallRegistry>());
+        using ILifetimeScope secondScope = container.BeginLifetimeScope(builder => builder
+            .AddSingleton<IWorldStateScopeProvider>(worldStateScope));
         StorageReadCallRegistry first = firstScope.Resolve<StorageReadCallRegistry>();
-        StorageReadCallRegistry second = secondScope.Resolve<StorageReadCallRegistry>();
-        ValueHash256 codeHash = ValueKeccak.Compute(ReaderCode);
-        first.Register(new StorageReadCall(codeHash, Selector, ReaderBaseGas, Spec));
+        EthereumVirtualMachine firstMachine = (EthereumVirtualMachine)firstScope.Resolve<IVirtualMachine>();
+        EthereumVirtualMachine secondMachine = (EthereumVirtualMachine)secondScope.Resolve<IVirtualMachine>();
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(first, Is.Not.SameAs(second));
-            Assert.That(first.TryGet(codeHash, Selector, Spec, out _), Is.True);
-            Assert.That(second.TryGet(codeHash, Selector, Spec, out _), Is.False);
+            Assert.That(firstMachine.StorageReadCalls, Is.SameAs(first));
+            Assert.That(secondMachine.StorageReadCalls, Is.Null);
         }
     }
 
