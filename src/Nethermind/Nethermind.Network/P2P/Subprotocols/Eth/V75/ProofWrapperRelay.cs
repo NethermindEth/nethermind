@@ -116,6 +116,8 @@ public sealed class ProofWrapperRelay : IDisposable
     private long _heldProofBytes;
 
     private readonly Dictionary<ValueHash256, Fetch> _fetches = [];
+    /// <summary>Fetches deferred because their retained proof checks yielded to block work, retried at the next round.</summary>
+    private readonly HashSet<ValueHash256> _yieldedToBlockWork = [];
     private readonly LruKeyCache<ValueHash256> _discarded = new(PeerRecordCapacity, "discarded proof wrappers");
     private readonly EncodingCache _encodings = new(MaxEncodingBytes);
     private readonly LruCache<ValueHash256, ValueHash256> _sampledEncodings = new(PeerRecordCapacity, "blob transaction encodings awaiting cells");
@@ -430,12 +432,15 @@ public sealed class ProofWrapperRelay : IDisposable
 
             foreach (ValueHash256 hash in hashes)
             {
+                bool yielded = _yieldedToBlockWork.Remove(hash);
                 if (!_fetches.TryGetValue(hash, out Fetch? fetch) || fetch.Fetcher != peer) continue;
                 fetch.Fetcher = null;
                 // A deferral keeps every announcer: the fetch stays bounded by its opener's share and MaxFetches.
                 if (deferred.Contains(hash))
                 {
-                    fetch.DeferredAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                    long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                    // One that yielded to block work waits about a second instead of a whole window.
+                    fetch.DeferredAt = yielded ? now - _verificationWindow + System.Diagnostics.Stopwatch.Frequency : now;
                     continue;
                 }
 
@@ -510,6 +515,14 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         _global.Roll(System.Diagnostics.Stopwatch.GetTimestamp(), _verificationWindow);
         return WithinGlobalCap(budget, _global.Verifications, MaxVerifications);
+    }
+
+    /// <summary>Returns a verification <see cref="TryTakeVerification"/> took, for work that did not run.</summary>
+    /// <remarks>Called under <see cref="_lock"/>.</remarks>
+    private void ReturnVerification(NodeBudget budget)
+    {
+        if (budget.Verifications > 0) budget.Verifications--;
+        if (_global.Verifications > 0) _global.Verifications--;
     }
 
     /// <summary>Takes one verification from <paramref name="budget"/>'s window, and from the global one.</summary>
@@ -646,7 +659,12 @@ public sealed class ProofWrapperRelay : IDisposable
             throw new ProtocolViolation("wrapper does not match its announcement");
         }
 
-        if (!TryMeasureRetainedProofs(wrapper, out bool hasRetainedProofs)) return;
+        // The bounds depend on the wrapper alone, so one beyond them is discarded under its real hash, blaming no peer.
+        if (!TryMeasureRetainedProofs(wrapper, out bool hasRetainedProofs))
+        {
+            Discard(served.Hash, "retained proof work exceeds this node's bounds");
+            return;
+        }
 
         // A proof verified before costs nothing, but retained proofs still need verifying; any other takes from the sender's
         // verification budget, and one beyond it is left to another announcer, as no fault of the sender.
@@ -676,6 +694,14 @@ public sealed class ProofWrapperRelay : IDisposable
         switch (CheckRetainedProofs(wrapper, served.Hash))
         {
             case RetainedProofs.Deferred:
+                // Block work ends within seconds, so the slot is returned and the fetch retried at the next round rather
+                // than after a whole verification window.
+                lock (_lock)
+                {
+                    if (!verified || hasRetainedProofs) ReturnVerification(state.Budget);
+                    _yieldedToBlockWork.Add(served.Hash);
+                }
+
                 deferred.Add(served.Hash);
                 return;
             case RetainedProofs.Refused:

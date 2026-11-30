@@ -1049,7 +1049,7 @@ public class ProofWrapperRelayTests
     }
 
     /// <summary>Retained proof work beyond <c>MAX_VERIFY_GAS</c> is refused as a policy decision, before any proof runs, even
-    /// when the limits would wrap a 64-bit sum: the wrapper is neither verified nor discarded, so another announcer may serve it.</summary>
+    /// when the limits would wrap a 64-bit sum: the wrapper is discarded without blame, as its contents alone decide it.</summary>
     [Test]
     public async Task Fetch_RetainedProofWorkBeyondTheBound_IsRefusedWithoutWrapping()
     {
@@ -1069,7 +1069,8 @@ public class ProofWrapperRelayTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(context.Verifier.Verifications, Is.EqualTo(verifications), "the aggregate is not verified");
-            Assert.That(next.Requests, Is.EqualTo(1), "not discarded, so the next announcer is asked");
+            Assert.That(next.Requests, Is.Zero, "discarded, so not fetched again");
+            Assert.That(next.Disconnected, Is.False);
             context.TxPool.DidNotReceiveWithAnyArgs().SubmitTx(default!, default);
         }
     }
@@ -1098,7 +1099,8 @@ public class ProofWrapperRelayTests
         }
     }
 
-    /// <summary>Retained proof verification yields to this node's block work, deferring the fetch without a verdict.</summary>
+    /// <summary>Retained proof verification yields to this node's block work, deferring the fetch without a verdict, and the
+    /// fetch is retried about a second later rather than after a whole verification window.</summary>
     [Test]
     public async Task Fetch_RetainedProofsDuringBlockWork_AreDeferred()
     {
@@ -1107,19 +1109,29 @@ public class ProofWrapperRelayTests
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes),
             FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.SelfVerify());
         tx.ChainId = TestBlockchainIds.ChainId;
-        // The first retained proof holds, so verification reaches the second, where it yields.
+        // Both retained proofs hold, so verification yields at the second and completes on the retry.
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 1);
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 2);
         tx.Hash = tx.CalculateHash();
         ProofWrapper wrapper = context.Wrapper(tx);
 
-        await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
+        FakePeer peer = context.Peer(wrapper);
+        await context.Relay.OnAnnouncement(peer, [Announcement(wrapper)]);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.False);
-            Assert.That(context.Relay.FetchCount, Is.EqualTo(1), "kept for a later window, not discarded");
+            Assert.That(context.Relay.FetchCount, Is.EqualTo(1), "kept, not discarded");
             context.TxPool.DidNotReceiveWithAnyArgs().SubmitTx(default!, default);
         }
+
+        context.HeadInfo.IsProcessingBlock.Returns(false);
+        await Task.Delay(TimeSpan.FromSeconds(1.2));
+        context.Relay.Tick();
+
+        // Admission shows the retry completed; the tick's pruning may release the wrapper again, as the pool here holds nothing.
+        Assert.That(() => peer.Requests, Is.EqualTo(2).After(5000, 10));
+        Assert.That(() => context.TxPool.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(ITxPool.SubmitTx)), Is.EqualTo(1).After(5000, 10));
     }
 
     /// <summary>A pool refusal of a retained proof after the aggregate verified still discards the wrapper.</summary>
