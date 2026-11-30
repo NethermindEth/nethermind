@@ -32,7 +32,7 @@ internal static class LocalBlobColumns
         {
             ulong columnIndex = sampledColumns[c];
             if (columnIndex >= (ulong)Eip7594DasConstants.NumberOfColumns) return [];
-            if (columnIndex >= (ulong)BlobCellsHelper.SystematicCellCount) needsExtendedCells = true;
+            if (columnIndex >= (ulong)BlobCellsHelper.RequiredCellsForRecovery) needsExtendedCells = true;
         }
 
         DasKzg.EnsureInitialized();
@@ -61,7 +61,7 @@ internal static class LocalBlobColumns
             for (int b = 0; b < blobs.Count; b++)
             {
                 BlobAndProofV2 blobAndProof = blobs[b]!;
-                if (!KzgPolynomialCommitments.IsCanonicalBlob(blobAndProof.Blob)) return [];
+                if (!IsCanonicalBlob(blobAndProof.Blob)) return [];
                 for (int c = 0; c < columns.Length; c++)
                 {
                     int index = (int)columns[c].Index;
@@ -112,6 +112,31 @@ internal static class LocalBlobColumns
             int index = (int)columns[c].Index;
             columns[c].Column![blobIndex] = SszBlobCell.FromSpan(cells.Slice(index * Ckzg.BytesPerCell, Ckzg.BytesPerCell));
             columns[c].KzgProofs![blobIndex] = SszKzgCommitment.FromSpan(blobAndProof.Proofs[index]);
+        }
+
+        return true;
+    }
+
+    private static ReadOnlySpan<byte> BlsModulusBigEndian =>
+    [
+        0x73, 0xed, 0xa7, 0x53, 0x29, 0x9d, 0x7d, 0x48, 0x33, 0x39, 0xd8, 0x08, 0x09, 0xa1, 0xd8, 0x05,
+        0x53, 0xbd, 0xa4, 0x02, 0xff, 0xfe, 0x5b, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01
+    ];
+
+    private static bool IsCanonicalBlob(ReadOnlySpan<byte> blob)
+    {
+        if (blob.Length != Ckzg.BytesPerBlob) return false;
+
+        const byte modulusFirstByte = 0x73;
+        for (int offset = 0; offset < Ckzg.BytesPerBlob; offset += Ckzg.BytesPerFieldElement)
+        {
+            byte firstByte = blob[offset];
+            if (firstByte < modulusFirstByte) continue;
+            if (firstByte > modulusFirstByte
+                || blob.Slice(offset, Ckzg.BytesPerFieldElement).SequenceCompareTo(BlsModulusBigEndian) >= 0)
+            {
+                return false;
+            }
         }
 
         return true;

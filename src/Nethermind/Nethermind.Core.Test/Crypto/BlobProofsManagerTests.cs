@@ -4,8 +4,6 @@
 using System;
 using System.Threading.Tasks;
 using CkzgLib;
-using Nethermind.Core.Caching;
-using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using NUnit.Framework;
 
@@ -60,6 +58,8 @@ public class BlobProofsManagerTests
     }
 
     [TestCase(1, -1, TestName = "V1_single_blob_valid")]
+    [TestCase(2, -1, TestName = "V1_two_blobs_valid_single_batch")]
+    [TestCase(2, 1, TestName = "V1_two_blobs_rejects_tampered_blob")]
     [TestCase(6, -1, TestName = "V1_multi_blob_valid_across_chunks")]
     [TestCase(6, 0, TestName = "V1_multi_blob_rejects_tampered_first_blob")]
     [TestCase(6, 3, TestName = "V1_multi_blob_rejects_tampered_middle_blob")]
@@ -77,12 +77,12 @@ public class BlobProofsManagerTests
         Assert.That(manager.ValidateProofs(wrapper), Is.EqualTo(tamperedBlobIndex < 0));
     }
 
-    [TestCase(-1, TestName = "Multi_blob_sparse_cells_valid_and_recover")]
-    [TestCase(0, TestName = "Multi_blob_sparse_cells_reject_tampered_first_chunk")]
-    [TestCase(383, TestName = "Multi_blob_sparse_cells_reject_tampered_last_chunk")]
-    public void Multi_blob_sparse_cell_validation_and_parallel_recovery(int tamperedCellIndex)
+    [TestCase(4, -1, TestName = "Multi_blob_sparse_cells_single_batch_valid_and_recover")]
+    [TestCase(8, -1, TestName = "Multi_blob_sparse_cells_chunked_valid_and_recover")]
+    [TestCase(8, 0, TestName = "Multi_blob_sparse_cells_reject_tampered_first_chunk")]
+    [TestCase(8, 511, TestName = "Multi_blob_sparse_cells_reject_tampered_last_chunk")]
+    public void Multi_blob_sparse_cell_validation_and_parallel_recovery(int blobCount, int tamperedCellIndex)
     {
-        const int blobCount = 6;
         ShardBlobNetworkWrapper fullWrapper = BuildValidV1Wrapper(blobCount);
 
         int[] evenIndices = new int[BlobCellsHelper.RequiredCellsForRecovery];
@@ -126,28 +126,21 @@ public class BlobProofsManagerTests
         }
     }
 
-    [TestCase(new[] { 0, 1, 31, 63 }, false, TestName = "Systematic_cells_match_compute_cells_without_populating_cache")]
-    [TestCase(new[] { 64, 95, 127 }, true, TestName = "Extended_cells_match_compute_cells_and_populate_cache")]
-    [TestCase(new[] { 0, 63, 64, 127 }, true, TestName = "Mixed_cells_match_compute_cells_and_populate_cache")]
-    public void Flattened_cells_match_native_compute_cells_and_cache_extended_cells_lazily(int[] requestedIndices, bool expectCachePopulated)
+    [TestCase(new[] { 0, 1, 31, 63 }, TestName = "Systematic_cells_match_compute_cells")]
+    [TestCase(new[] { 64, 95, 127 }, TestName = "Extended_cells_match_compute_cells")]
+    [TestCase(new[] { 0, 63, 64, 127 }, TestName = "Mixed_cells_match_compute_cells")]
+    public void Flattened_cells_match_native_compute_cells(int[] requestedIndices)
     {
         const int blobCount = 3;
         ShardBlobNetworkWrapper wrapper = BuildValidV1Wrapper(blobCount);
-        byte[][] versionedHashes = IBlobProofsManager.For(ProofVersion.V1).ComputeHashes(wrapper);
         BlobCellMask mask = BlobCellMask.FromIndices(requestedIndices);
-        LruCache<ValueHash256, byte[]> cache = new(16, 0, "test extended cells");
 
-        bool uncachedOk = BlobCellsHelper.TryGetFlattenedCells(wrapper, mask, out byte[][] uncachedCells);
-        bool firstValidatedOk = BlobCellsHelper.TryGetFlattenedCellsFromValidatedBlobs(wrapper, versionedHashes, mask, cache, out byte[][] firstValidatedCells);
-        bool cachedValidatedOk = BlobCellsHelper.TryGetFlattenedCellsFromValidatedBlobs(wrapper, versionedHashes, mask, cache, out byte[][] cachedValidatedCells);
+        bool ok = BlobCellsHelper.TryGetFlattenedCells(wrapper, mask, out byte[][] actualCells);
 
         byte[] expectedAllCells = new byte[Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(uncachedOk, Is.True);
-            Assert.That(firstValidatedOk, Is.True);
-            Assert.That(cachedValidatedOk, Is.True);
-            Assert.That(cache.Count, Is.EqualTo(expectCachePopulated ? blobCount : 0));
+            Assert.That(ok, Is.True);
             for (int b = 0; b < blobCount; b++)
             {
                 KzgPolynomialCommitments.ComputeCells(wrapper.Blobs[b], expectedAllCells);
@@ -155,9 +148,7 @@ public class BlobProofsManagerTests
                 {
                     int flatIndex = b * requestedIndices.Length + i;
                     byte[] expected = expectedAllCells.AsSpan(requestedIndices[i] * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray();
-                    Assert.That(uncachedCells[flatIndex], Is.EqualTo(expected));
-                    Assert.That(firstValidatedCells[flatIndex], Is.EqualTo(expected));
-                    Assert.That(cachedValidatedCells[flatIndex], Is.EqualTo(expected));
+                    Assert.That(actualCells[flatIndex], Is.EqualTo(expected));
                 }
             }
         }

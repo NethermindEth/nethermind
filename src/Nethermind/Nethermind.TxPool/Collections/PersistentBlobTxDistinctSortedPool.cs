@@ -69,7 +69,11 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
         ILogManager logManager,
         TimeProvider timeProvider,
         Action? onRetainedDeletesFlushed)
-        : base(txPoolConfig.PersistentBlobStorageSize, comparer, logManager)
+        : base(
+            txPoolConfig.PersistentBlobStorageSize,
+            comparer,
+            logManager,
+            Math.Clamp(txPoolConfig.BlobCacheSize, 1, MaxExtendedCellsCacheCapacity))
     {
         _blobTxStorage = blobTxStorage ?? throw new ArgumentNullException(nameof(blobTxStorage));
         _blobTxMetadataStorage = blobTxStorage as IBlobTxMetadataStorage;
@@ -636,7 +640,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
     {
         if (TryGetFullBlobTransactionOutsideLock(hash, out Transaction? blobTx)
             && blobTx.NetworkWrapper is ShardBlobNetworkWrapper wrapper
-            && BlobCellsHelper.TryGetFlattenedCellsFromValidatedBlobs(wrapper, blobTx.BlobVersionedHashes, requestedMask, ExtendedCellsCache, out byte[][] flattenedCells))
+            && TryGetFlattenedCellsFromValidatedBlobs(wrapper, blobTx.BlobVersionedHashes, requestedMask, out byte[][] flattenedCells))
         {
             availableMask = wrapper.GetAvailableCellMask() & requestedMask;
             cells = flattenedCells;
@@ -687,7 +691,7 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
             return 0;
         }
 
-        if (count == 1 || !BlobCellsHelper.HasExtendedCells(requestedMask))
+        if (count == 1 || !HasExtendedCells(requestedMask))
         {
             int found = 0;
             for (int i = 0; i < count; i++)

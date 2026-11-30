@@ -7427,16 +7427,29 @@ namespace Nethermind.TxPool.Test
                 int mixedFound = blobPool.TryGetBlobCellsAndProofsV1(hashes, mixedMask, masks, batchCells, batchProofs);
                 bool mixedGetCells = blobPool.TryGetCells(tx.Hash!.ValueHash256, mixedMask, out BlobCellMask mixedAvail, out byte[][] flattenedMixed);
 
-                Assert.That(BlobCellsHelper.TryGetFlattenedCells(wrapper, mixedMask, out byte[][] expectedMixed), Is.True);
+                BlobCellMask cachedExtendedMask = BlobCellMask.FromIndices([1, 65, 95, 96, 126]);
+                bool cachedGetCells = blobPool.TryGetCells(tx.Hash!.ValueHash256, cachedExtendedMask, out BlobCellMask cachedAvail, out byte[][] flattenedCached);
+
+                bool expectedMixedOk = BlobCellsHelper.TryGetFlattenedCells(wrapper, mixedMask, out byte[][] expectedMixed);
+                bool expectedCachedOk = BlobCellsHelper.TryGetFlattenedCells(wrapper, cachedExtendedMask, out byte[][] expectedCached);
                 using (Assert.EnterMultipleScope())
                 {
+                    Assert.That(expectedMixedOk, Is.True);
+                    Assert.That(expectedCachedOk, Is.True);
                     Assert.That(mixedFound, Is.EqualTo(hashes.Length));
                     Assert.That(mixedGetCells, Is.True);
                     Assert.That(mixedAvail, Is.EqualTo(mixedMask));
+                    Assert.That(cachedGetCells, Is.True);
+                    Assert.That(cachedAvail, Is.EqualTo(cachedExtendedMask));
                     Assert.That(blobPool.ExtendedCellsCache.Count, Is.EqualTo(hashes.Length), "extended requests lazily cache extended cells per versioned hash");
                     Assert.That(flattenedMixed, Is.EqualTo(expectedMixed));
+                    Assert.That(flattenedCached, Is.EqualTo(expectedCached));
                     for (int b = 0; b < hashes.Length; b++)
                     {
+                        Assert.That(blobPool.ExtendedCellsCache.TryGet(new ValueHash256(hashes[b]), out BlobTxDistinctSortedPool.ExtendedBlobCells cachedEntry), Is.True);
+                        Assert.That(cachedEntry.LowHalf.Length, Is.EqualTo(BlobTxDistinctSortedPool.ExtendedBlobCells.HalfByteLength));
+                        Assert.That(cachedEntry.HighHalf.Length, Is.EqualTo(BlobTxDistinctSortedPool.ExtendedBlobCells.HalfByteLength));
+                        Assert.That(cachedEntry.LowHalf.Length, Is.LessThan(85_000), "cached extended halves must stay below the LOH threshold");
                         Assert.That(masks[b], Is.EqualTo(mixedMask));
                         Assert.That(batchProofs[b], Is.EqualTo(BlobCellsHelper.SelectProofs(wrapper, b, mixedMask)));
                         for (int c = 0; c < mixedMask.Count; c++)
@@ -7444,6 +7457,50 @@ namespace Nethermind.TxPool.Test
                             Assert.That(batchCells[b]![c], Is.EqualTo(expectedMixed[b * mixedMask.Count + c]));
                         }
                     }
+                }
+            }
+            finally
+            {
+                (blobPool as IDisposable)?.Dispose();
+            }
+        }
+
+        [Test]
+        public void blob_pool_bounds_extended_cells_cache_capacity_by_pool_config([Values] bool persistent)
+        {
+            const int configuredCacheCapacity = 2;
+            IComparer<Transaction> comparer = new TransactionComparerProvider(GetOsakaSpecProvider(), _blockTree).GetDefaultComparer();
+            BlobTxDistinctSortedPool blobPool = persistent
+                ? new PersistentBlobTxDistinctSortedPool(
+                    new BlobTxStorage(),
+                    new TxPoolConfig
+                    {
+                        BlobsSupport = BlobsSupportMode.Storage,
+                        BlobCacheSize = configuredCacheCapacity,
+                        PersistentBlobStorageSize = 8,
+                        Size = 8
+                    },
+                    comparer,
+                    LimboLogs.Instance)
+                : new BlobTxDistinctSortedPool(configuredCacheCapacity, comparer, LimboLogs.Instance);
+
+            try
+            {
+                Transaction tx = Build.A.Transaction
+                    .WithShardBlobTxTypeAndFields(blobCount: 3, spec: Osaka.Instance)
+                    .WithMaxFeePerGas(1.GWei)
+                    .WithMaxPriorityFeePerGas(1.GWei)
+                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+
+                Assert.That(blobPool.TryInsert(tx.Hash, tx, out _), Is.True);
+
+                BlobCellMask extendedMask = BlobCellMask.FromIndices([64, 127]);
+                bool getCellsOk = blobPool.TryGetCells(tx.Hash!.ValueHash256, extendedMask, out _, out _);
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(getCellsOk, Is.True);
+                    Assert.That(blobPool.ExtendedCellsCache.Count, Is.EqualTo(configuredCacheCapacity));
                 }
             }
             finally

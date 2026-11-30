@@ -8,6 +8,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
+using Nethermind.TxPool.Collections;
 
 namespace Nethermind.TxPool;
 
@@ -45,18 +46,20 @@ internal static class BlobProofsTranslator
         const int proofsPerBlobLength = Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof;
         byte[] cellProofs = new byte[proofsPerBlobLength * blobCount];
 
-        if (blobCount <= 1)
+        if (blobCount <= 1 || !BlobTxDistinctSortedPool.CanParallelizePeerKzg)
         {
-            if (blobCount == 1 && !TryComputeCellProofsForBlob(wrapper.Blobs[0], cellProofs, 0, proofsPerBlobLength))
+            for (int blobIndex = 0; blobIndex < blobCount; blobIndex++)
             {
-                return false;
+                if (!TryComputeCellProofsForBlob(wrapper.Blobs[blobIndex], cellProofs, blobIndex * proofsPerBlobLength, proofsPerBlobLength))
+                {
+                    return false;
+                }
             }
         }
         else
         {
-            _ = KzgPolynomialCommitments.CkzgSetup;
             int failed = 0;
-            ParallelUnbalancedWork.For(0, blobCount, blobIndex =>
+            ParallelUnbalancedWork.For(0, blobCount, BlobTxDistinctSortedPool.PeerKzgParallelOptions, blobIndex =>
             {
                 if (Volatile.Read(ref failed) != 0)
                 {
@@ -98,18 +101,20 @@ internal static class BlobProofsTranslator
         int blobCount = wrapper.Blobs.Length;
         byte[] proofs = new byte[blobCount * Ckzg.BytesPerProof];
 
-        if (blobCount <= 1)
+        if (blobCount <= 1 || !BlobTxDistinctSortedPool.CanParallelizePeerKzg)
         {
-            if (blobCount == 1 && !TryComputeBlobProofForBlob(wrapper.Blobs[0], wrapper.Commitments[0], proofs, 0))
+            for (int i = 0; i < blobCount; i++)
             {
-                return false;
+                if (!TryComputeBlobProofForBlob(wrapper.Blobs[i], wrapper.Commitments[i], proofs, i * Ckzg.BytesPerProof))
+                {
+                    return false;
+                }
             }
         }
         else
         {
-            _ = KzgPolynomialCommitments.CkzgSetup;
             int failed = 0;
-            ParallelUnbalancedWork.For(0, blobCount, i =>
+            ParallelUnbalancedWork.For(0, blobCount, BlobTxDistinctSortedPool.PeerKzgParallelOptions, i =>
             {
                 if (Volatile.Read(ref failed) != 0)
                 {

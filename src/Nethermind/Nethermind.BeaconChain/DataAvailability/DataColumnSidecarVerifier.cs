@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.InteropServices;
+using CkzgLib;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Serialization.Ssz.Merkleization;
@@ -148,15 +150,45 @@ public static class DataColumnSidecarVerifier
 
         DasKzg.EnsureInitialized();
 
+        const int minBatchCells = Ckzg.CellsPerExtBlob;
         const int maxBatchCells = 512;
-        int minColumnsPerBatch = Math.Max(1, (KzgPolynomialCommitments.MinCellsPerVerificationChunk + width - 1) / width);
-        int maxColumnsPerBatch = Math.Max(minColumnsPerBatch, maxBatchCells / width);
+        int minColumnsPerBatch = Math.Max(1, (minBatchCells + width - 1) / width);
+        int maxBatches = columnCount / minColumnsPerBatch;
+        if (maxBatches <= 1)
+        {
+            return VerifyColumnBatch(columns, commitments, getProofs, 0, columnCount);
+        }
 
-        return KzgPolynomialCommitments.VerifyInChunks(
-            columnCount,
-            minColumnsPerBatch,
-            maxColumnsPerBatch,
-            (int start, int length, ref int _) => VerifyColumnBatch(columns, commitments, getProofs, start, length));
+        int maxWorkers = ParallelUnbalancedWork.DefaultOptions.MaxDegreeOfParallelism;
+        int maxColumnsPerBatch = Math.Max(minColumnsPerBatch, maxBatchCells / width);
+        int minBatchesForMemoryCap = (columnCount + maxColumnsPerBatch - 1) / maxColumnsPerBatch;
+        int targetBatches = maxWorkers > 1 ? Math.Max(minBatchesForMemoryCap, maxWorkers) : minBatchesForMemoryCap;
+        int batchCount = Math.Min(maxBatches, targetBatches);
+        if (batchCount <= 1)
+        {
+            return VerifyColumnBatch(columns, commitments, getProofs, 0, columnCount);
+        }
+
+        int baseColumns = columnCount / batchCount;
+        int remainder = columnCount % batchCount;
+        int failed = 0;
+
+        ParallelUnbalancedWork.For(0, batchCount, batchIndex =>
+        {
+            if (Volatile.Read(ref failed) != 0)
+            {
+                return;
+            }
+
+            int start = batchIndex * baseColumns + Math.Min(batchIndex, remainder);
+            int length = baseColumns + (batchIndex < remainder ? 1 : 0);
+            if (!VerifyColumnBatch(columns, commitments, getProofs, start, length))
+            {
+                Volatile.Write(ref failed, 1);
+            }
+        });
+
+        return Volatile.Read(ref failed) == 0;
     }
 
     private static bool VerifyColumnBatch<T>(IReadOnlyList<T> columns, SszKzgCommitment[] commitments, Func<T, ColumnProofs> getProofs, int start, int length)

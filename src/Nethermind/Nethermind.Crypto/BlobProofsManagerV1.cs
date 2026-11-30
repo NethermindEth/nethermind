@@ -6,13 +6,15 @@ using System.Threading;
 using CkzgLib;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Cpu;
 using Nethermind.Core.Threading;
 
 namespace Nethermind.Crypto;
 
 internal class BlobProofsManagerV1 : IBlobProofsManager
 {
-    // Cap per-chunk cells buffer at 4 * 256 KiB = 1 MiB so rentals stay inside ArrayPool TLS buckets.
+    // 2..4 blobs (256..512 cells) amortizes c-kzg's per-batch pairing while keeping the cells buffer <= 1 MiB (ArrayPool TLS bucket).
+    private const int MinBlobsPerVerificationChunk = 2;
     private const int MaxBlobsPerVerificationChunk = 4;
 
     public static BlobProofsManagerV1 Instance { get; } = new BlobProofsManagerV1();
@@ -43,9 +45,12 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
         const int proofsPerBlobLength = Ckzg.BytesPerProof * Ckzg.CellsPerExtBlob;
         nint setup = KzgPolynomialCommitments.CkzgSetup;
 
-        if (blobCount == 1)
+        if (blobCount == 1 || RuntimeInformation.IsSingleProcessor)
         {
-            ComputeProofsAndCommitmentForBlob(wrapper, 0, proofsPerBlobLength, setup);
+            for (int i = 0; i < blobCount; i++)
+            {
+                ComputeProofsAndCommitmentForBlob(wrapper, i, proofsPerBlobLength, setup);
+            }
             return;
         }
 
@@ -146,10 +151,39 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
 
         int blobCount = wrapper.Blobs.Length;
         nint setup = KzgPolynomialCommitments.CkzgSetup;
+
+        // Keep the single-batch native calls in this method body so small bundles avoid closure overhead and
+        // ILC collapses ValidateProofs directly when Ckzg.Bindings is absent (zkVM guests).
+        if (blobCount < MinBlobsPerVerificationChunk * 2 || !KzgPolynomialCommitments.CanParallelizePeerKzg)
+        {
+            const int extBlobBytes = Ckzg.BytesPerCell * Ckzg.CellsPerExtBlob;
+            int cellCount = blobCount * Ckzg.CellsPerExtBlob;
+
+            using ArrayPoolSpan<byte> cells = new(blobCount * extBlobBytes);
+            using ArrayPoolSpan<byte> flatCommitments = new(cellCount * Ckzg.BytesPerCommitment);
+            using ArrayPoolSpan<ulong> indices = new(cellCount);
+
+            try
+            {
+                for (int i = 0; i < blobCount; i++)
+                {
+                    Ckzg.ComputeCells(cells.Slice(i * extBlobBytes, extBlobBytes), wrapper.Blobs[i], setup);
+                    FillBlobMetadata(wrapper.Commitments[i], i, flatCommitments, indices);
+                }
+
+                return Ckzg.VerifyCellKzgProofBatch(flatCommitments, indices, cells, wrapper.Proofs, cellCount, setup);
+            }
+            catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
+            {
+                return false;
+            }
+        }
+
         return KzgPolynomialCommitments.VerifyInChunks(
             blobCount,
-            minItemsPerChunk: 1,
+            MinBlobsPerVerificationChunk,
             MaxBlobsPerVerificationChunk,
+            KzgPolynomialCommitments.PeerParallelOptions,
             (int blobStart, int blobsInChunk, ref int failed) => ValidateBlobChunk(wrapper, blobStart, blobsInChunk, setup, ref failed));
     }
 
@@ -174,15 +208,7 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
 
                 int blobIndex = blobStart + i;
                 Ckzg.ComputeCells(cells.Slice(i * extBlobBytes, extBlobBytes), wrapper.Blobs[blobIndex], setup);
-
-                ReadOnlySpan<byte> commitment = wrapper.Commitments[blobIndex];
-                int baseCellNumber = i * Ckzg.CellsPerExtBlob;
-                for (int j = 0; j < Ckzg.CellsPerExtBlob; j++)
-                {
-                    int cellNumber = baseCellNumber + j;
-                    commitment.CopyTo(flatCommitments.Slice(cellNumber * Ckzg.BytesPerCommitment, Ckzg.BytesPerCommitment));
-                    indices[cellNumber] = (ulong)j;
-                }
+                FillBlobMetadata(wrapper.Commitments[blobIndex], i, flatCommitments, indices);
             }
 
             if (Volatile.Read(ref failed) != 0)
@@ -201,6 +227,17 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
         catch (Exception e) when (e is ArgumentException or ApplicationException or InsufficientMemoryException)
         {
             return false;
+        }
+    }
+
+    private static void FillBlobMetadata(ReadOnlySpan<byte> commitment, int chunkBlobOffset, Span<byte> flatCommitments, Span<ulong> indices)
+    {
+        int baseCellNumber = chunkBlobOffset * Ckzg.CellsPerExtBlob;
+        for (int j = 0; j < Ckzg.CellsPerExtBlob; j++)
+        {
+            int cellNumber = baseCellNumber + j;
+            commitment.CopyTo(flatCommitments.Slice(cellNumber * Ckzg.BytesPerCommitment, Ckzg.BytesPerCommitment));
+            indices[cellNumber] = (ulong)j;
         }
     }
 }

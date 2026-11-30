@@ -8,7 +8,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
-using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.TxPool.Collections;
 using System;
@@ -297,7 +296,7 @@ namespace Nethermind.TxPool
                 return 0;
             }
 
-            if (readCount == 1 || !BlobCellsHelper.HasExtendedCells(requestedMask))
+            if (readCount == 1 || !BlobTxDistinctSortedPool.HasExtendedCells(requestedMask) || !BlobTxDistinctSortedPool.CanParallelizePeerKzg)
             {
                 int filled = 0;
                 foreach (IncludedBlobRead read in reads.AsSpan()[..readCount])
@@ -341,7 +340,7 @@ namespace Nethermind.TxPool
             }
 
             int parallelFilled = 0;
-            ParallelUnbalancedWork.For(0, servableCount, index =>
+            ParallelUnbalancedWork.For(0, servableCount, BlobTxDistinctSortedPool.PeerKzgParallelOptions, index =>
             {
                 ServableIncludedBlob item = servable[index];
                 int i = item.OutputIndex;

@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CkzgLib;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Cpu;
 using Nethermind.Core.Threading;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -27,8 +28,11 @@ public static partial class KzgPolynomialCommitments
         0x53, 0xbd, 0xa4, 0x02, 0xff, 0xfe, 0x5b, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01
     ];
 
-    /// <summary>Minimum number of cells verified per native batch call when splitting across cores.</summary>
-    internal const int MinCellsPerVerificationChunk = Ckzg.CellsPerExtBlob;
+    // Bounded to half the logical cores so peer-triggered KZG work does not starve block processing.
+    // Property rather than const expression so zkEVM builds fold away parallel branches without CS0162.
+    internal static bool CanParallelizePeerKzg => RuntimeInformation.ProcessorCount >= 4;
+    internal static ParallelOptions PeerParallelOptions =>
+        field ??= new() { MaxDegreeOfParallelism = Math.Max(1, RuntimeInformation.ProcessorCount / 2) };
 
     public const byte KzgBlobHashVersionV1 = 1;
 
@@ -203,12 +207,13 @@ public static partial class KzgPolynomialCommitments
     /// <summary>
     /// Splits <paramref name="itemCount"/> items into balanced chunks bounded by
     /// [<paramref name="minItemsPerChunk"/>, <paramref name="maxItemsPerChunk"/>] and runs
-    /// <paramref name="verifyChunk"/> across cores with early exit on the first failure.
+    /// <paramref name="verifyChunk"/> across workers with early exit on the first failure.
     /// </summary>
     internal static bool VerifyInChunks(
         int itemCount,
         int minItemsPerChunk,
         int maxItemsPerChunk,
+        ParallelOptions parallelOptions,
         ChunkVerifier verifyChunk)
     {
         if (itemCount <= 0)
@@ -223,10 +228,12 @@ public static partial class KzgPolynomialCommitments
             return verifyChunk(0, itemCount, ref failed);
         }
 
-        int maxWorkers = ParallelUnbalancedWork.DefaultOptions.MaxDegreeOfParallelism;
+        int maxWorkers = parallelOptions.MaxDegreeOfParallelism > 0
+            ? parallelOptions.MaxDegreeOfParallelism
+            : RuntimeInformation.ProcessorCount;
         int minChunksForMemoryCap = (itemCount + maxItemsPerChunk - 1) / maxItemsPerChunk;
         int targetChunks = maxWorkers > 1
-            ? Math.Max(minChunksForMemoryCap, maxWorkers * 2)
+            ? Math.Max(minChunksForMemoryCap, maxWorkers)
             : minChunksForMemoryCap;
         int chunkCount = Math.Min(maxChunks, targetChunks);
         if (chunkCount <= 1)
@@ -237,7 +244,7 @@ public static partial class KzgPolynomialCommitments
         int baseItems = itemCount / chunkCount;
         int remainder = itemCount % chunkCount;
 
-        ParallelUnbalancedWork.For(0, chunkCount, chunkIndex =>
+        ParallelUnbalancedWork.For(0, chunkCount, parallelOptions, chunkIndex =>
         {
             if (Volatile.Read(ref failed) != 0)
             {
