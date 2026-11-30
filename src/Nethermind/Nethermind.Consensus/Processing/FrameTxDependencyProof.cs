@@ -132,6 +132,31 @@ public static class FrameTxDependencyProof
     /// <exception cref="InvalidBlockException">A transaction lacks a proof, or the proof exceeds <c>MAX_DEPENDENCY_PROOF_BYTES</c>.</exception>
     public static void Build(Block block)
     {
+        byte[] dependencyProof = Encode(CollectProofs(block));
+        if (dependencyProof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, TooLarge);
+
+        block.DependencyProof = dependencyProof;
+        block.Header.DependencyProofHash = Keccak.Compute(dependencyProof);
+    }
+
+    /// <summary>Checks the header's dependency proof commitment against the proofs <paramref name="block"/>'s segregated
+    /// proof frames carry inline, as the zkEVM guest receives them.</summary>
+    /// <remarks>The guest has no dependency proof to re-join, so it rebuilds the one the header commits to and applies the
+    /// checks <see cref="Attach"/> applies, so its verdict matches a node's.</remarks>
+    /// <exception cref="InvalidBlockException">A proof is missing, or the rebuilt proof does not match the header, exceeds
+    /// <c>MAX_DEPENDENCY_PROOF_BYTES</c> or needs more verifier gas than the block gas limit.</exception>
+    public static void CheckInline(Block block)
+    {
+        if (block.Header.DependencyProofHash is not { } proofHash) return;
+
+        byte[] dependencyProof = Encode(CollectProofs(block));
+        if (dependencyProof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, TooLarge);
+        if (proofHash != Keccak.Compute(dependencyProof)) throw new InvalidBlockException(block, HashMismatch);
+        if (ExceedsGasLimit(block)) throw new InvalidBlockException(block, VerifierGasExceedsBlockGasLimit);
+    }
+
+    private static List<ReadOnlyMemory<byte>> CollectProofs(Block block)
+    {
         List<ReadOnlyMemory<byte>> proofs = [];
         foreach (Transaction tx in block.Transactions)
         {
@@ -145,11 +170,7 @@ public static class FrameTxDependencyProof
             }
         }
 
-        byte[] dependencyProof = Encode(proofs);
-        if (dependencyProof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, TooLarge);
-
-        block.DependencyProof = dependencyProof;
-        block.Header.DependencyProofHash = Keccak.Compute(dependencyProof);
+        return proofs;
     }
 
     /// <summary>The dependency proof a block being produced accumulates, so a transaction that would leave it
