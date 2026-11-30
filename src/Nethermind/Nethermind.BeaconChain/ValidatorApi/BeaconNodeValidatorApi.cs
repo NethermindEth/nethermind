@@ -24,7 +24,7 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// <para>
 /// Every call reads one <see cref="HeadSnapshot"/>, whose post-state and fork-choice copy are never mutated after publication,
 /// so no call waits for the import worker. A submitted attestation is checked as gossip against that snapshot on the calling
-/// thread, published, and only then queued to the worker for fork choice.
+/// thread, admitted to the worker's bounded fork-choice queue, and then published.
 /// </para>
 /// <para>
 /// The worker captures head states only while <see cref="HeadSnapshotHolder.CaptureState"/> is set. The first call that needs

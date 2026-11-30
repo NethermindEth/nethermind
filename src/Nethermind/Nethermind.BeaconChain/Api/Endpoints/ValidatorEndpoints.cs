@@ -71,7 +71,8 @@ internal sealed class ValidatorEndpoints(IBeaconNodeValidatorApi validatorApi)
             return Invalid($"The {ResponseEnvelope.ConsensusVersionHeader} header must name electra or a later fork.");
         }
 
-        if (items.Length > 128) return Invalid("At most 128 attestations may be submitted per request.");
+        if (items.Length > BeaconNodeValidatorApi.MaxAttestationsPerRequest)
+            return Invalid($"At most {BeaconNodeValidatorApi.MaxAttestationsPerRequest} attestations may be submitted per request.");
 
         List<SingleAttestation> attestations = [with(items.Length)];
         List<int> originalIndices = [with(items.Length)];
