@@ -166,29 +166,29 @@ public static class FrameTxSignatureValidator
         if (signatures is null || signatures.Length == 0) return;
 
         bool verifyP256 = p256Precompile is not null && spec is not null;
-        Address? sender = tx.SenderAddress;
-        if (signatures.Length > 3)
+        bool hasWork = false;
+        bool needsSigHash = false;
+        for (int i = 0; i < signatures.Length; i++)
         {
-            bool hasWork = false;
-            bool needsSigHash = false;
-            for (int i = 0; i < signatures.Length; i++)
+            TxFrameSignature signature = signatures[i];
+            if (signature.Scheme == TxFrameSignature.SchemeSecp256k1
+                || (verifyP256 && signature.Scheme == TxFrameSignature.SchemeP256))
             {
-                TxFrameSignature signature = signatures[i];
-                if (signature.Scheme == TxFrameSignature.SchemeSecp256k1
-                    || (verifyP256 && signature.Scheme == TxFrameSignature.SchemeP256))
+                hasWork = true;
+                if (signature.Msg.IsEmpty)
                 {
-                    hasWork = true;
-                    if (signature.Msg.IsEmpty)
-                    {
-                        needsSigHash = true;
-                        break;
-                    }
+                    needsSigHash = true;
+                    break;
                 }
             }
+        }
 
-            if (!hasWork) return;
+        if (!hasWork) return;
 
-            ValueHash256 sigHash = needsSigHash ? FrameTxSigHash.ComputeValue(tx) : default;
+        Address? sender = tx.SenderAddress;
+        ValueHash256 sigHash = needsSigHash ? FrameTxSigHash.ComputeValue(tx) : default;
+        if (signatures.Length > 3)
+        {
             ParallelUnbalancedWork.For(
                 0,
                 signatures.Length,
@@ -201,21 +201,9 @@ public static class FrameTxSignatureValidator
             return;
         }
 
-        ValueHash256? lazySigHash = null;
         foreach (TxFrameSignature signature in signatures)
         {
-            if (signature.Scheme == TxFrameSignature.SchemeSecp256k1)
-            {
-                if (!TryPrepareSecp256k1(signature, out ReadOnlySpan<byte> raw)) continue;
-                ValueHash256 message = signature.Msg.IsEmpty ? lazySigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(signature.Msg.Span);
-                RecoverSecp256k1(signature, raw, in message, ecdsa);
-            }
-            else if (verifyP256 && signature.Scheme == TxFrameSignature.SchemeP256)
-            {
-                if (!TryPrepareP256(signature, sender, p256Precompile, out ReadOnlySpan<byte> raw, out Address? resolvedSigner)) continue;
-                ValueHash256 message = signature.Msg.IsEmpty ? lazySigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(signature.Msg.Span);
-                VerifyP256(signature, raw, resolvedSigner, in message, p256Precompile!, spec!);
-            }
+            PreVerifyEntry(signature, sender, in sigHash, ecdsa, p256Precompile, spec);
         }
     }
 
