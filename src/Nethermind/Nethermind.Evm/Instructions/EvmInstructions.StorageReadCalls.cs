@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Int256;
@@ -20,59 +21,56 @@ namespace Nethermind.Evm;
 /// <param name="CodeHash">The code, by hash: no other code is served.</param>
 /// <param name="Selector">The function selector, as the call's first four bytes read big-endian.</param>
 /// <param name="BaseGas">The gas the function's frame uses besides the SLOAD's warm or cold charge.</param>
-/// <param name="Unrecorded">
-/// Whether the read leaves a slot the transaction has not written out of the block's changes
-/// (<see cref="State.IWorldState.GetUnrecorded"/>), which spares a read-only call recording slots it only looks at.
-/// </param>
-public readonly record struct StorageReadCall(ValueHash256 CodeHash, uint Selector, ulong BaseGas, bool Unrecorded = false);
+/// <param name="Spec">The exact release-spec instance for which the registration was verified.</param>
+public readonly record struct StorageReadCall(ValueHash256 CodeHash, uint Selector, ulong BaseGas, IReleaseSpec Spec);
 
 /// <summary>
 /// Codes whose storage-read function a STATICCALL runs as the SLOAD it is, without a child frame: the call charges and
-/// returns what the frame would, and changes nothing else. Plugins register the codes they vouch for at startup.
+/// returns what the frame would, and changes nothing else. Plugins register the codes they vouch for in the execution
+/// scope's registry; a VM without an explicitly supplied registry never serves the shortcut.
 /// </summary>
 /// <remarks>
 /// Whoever registers a code vouches that its function reads only that slot of its own storage, returns it as one word and
-/// uses <see cref="StorageReadCall.BaseGas"/> besides the SLOAD under the specs the node runs; the machine serves the call
-/// only where storage access is priced warm or cold (EIP-2929) and none of EIPs 8038, 8279 or 8360 changes the charges.
+/// uses <see cref="StorageReadCall.BaseGas"/> besides the SLOAD under the exact <see cref="StorageReadCall.Spec"/>
+/// instance in the registration. The machine fails closed for every other spec instance and serves the call only where
+/// storage access is priced warm or cold (EIP-2929) and none of EIPs 8038, 8279 or 8360 changes the charges.
 /// </remarks>
-public static class StorageReadCalls
+public sealed class StorageReadCallRegistry
 {
-    private static readonly Lock _lock = new();
-    private static StorageReadCall[] _calls = [];
+    private readonly Lock _lock = new();
+    private StorageReadCall[] _calls = [];
 
     /// <summary>Whether any code is registered, which every STATICCALL checks first.</summary>
-    public static bool Any
+    internal bool Any
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _calls.Length != 0;
+        get => Volatile.Read(ref _calls).Length != 0;
     }
 
-    /// <summary>Registers <paramref name="call"/>; a code and selector registered already keep their first registration.</summary>
-    public static void Register(in StorageReadCall call)
+    /// <summary>
+    /// Registers <paramref name="call"/> for this execution scope; a code, selector and exact spec instance registered
+    /// already keep their first registration.
+    /// </summary>
+    public void Register(in StorageReadCall call)
     {
+        ArgumentNullException.ThrowIfNull(call.Spec);
         lock (_lock)
         {
             StorageReadCall[] calls = _calls;
             foreach (StorageReadCall known in calls)
             {
-                if (known.CodeHash == call.CodeHash && known.Selector == call.Selector) return;
+                if (known.CodeHash == call.CodeHash && known.Selector == call.Selector && ReferenceEquals(known.Spec, call.Spec)) return;
             }
 
             Volatile.Write(ref _calls, [.. calls, call]);
         }
     }
 
-    /// <summary>Forgets every registration; for tests.</summary>
-    internal static void Clear()
+    internal bool TryGet(in ValueHash256 codeHash, uint selector, IReleaseSpec spec, out StorageReadCall call)
     {
-        lock (_lock) Volatile.Write(ref _calls, []);
-    }
-
-    internal static bool TryGet(in ValueHash256 codeHash, uint selector, out StorageReadCall call)
-    {
-        foreach (StorageReadCall known in _calls)
+        foreach (StorageReadCall known in Volatile.Read(ref _calls))
         {
-            if (known.Selector == selector && known.CodeHash == codeHash)
+            if (known.Selector == selector && known.CodeHash == codeHash && ReferenceEquals(known.Spec, spec))
             {
                 call = known;
                 return true;
@@ -83,21 +81,22 @@ public static class StorageReadCalls
         return false;
     }
 
-    internal static bool HasCode(in ValueHash256 codeHash)
+    internal bool HasCode(in ValueHash256 codeHash, IReleaseSpec spec)
     {
-        foreach (StorageReadCall known in _calls)
+        foreach (StorageReadCall known in Volatile.Read(ref _calls))
         {
-            if (known.CodeHash == codeHash) return true;
+            if (known.CodeHash == codeHash && ReferenceEquals(known.Spec, spec)) return true;
         }
 
         return false;
     }
 }
 
+#if !ZK_EVM
 public static partial class EvmInstructions
 {
     /// <summary>
-    /// Runs a STATICCALL of a registered storage-read function (<see cref="StorageReadCalls"/>) as its SLOAD: charges the
+    /// Runs a STATICCALL of a registered storage-read function (<see cref="StorageReadCallRegistry"/>) as its SLOAD: charges the
     /// frame's base gas and the SLOAD's warm or cold charge from the call's gas, reads the slot, and returns the word as the
     /// frame would, in the return data and the output area; false, with nothing done, for any call it does not serve.
     /// </summary>
@@ -122,12 +121,13 @@ public static partial class EvmInstructions
         // Traced calls run their frame, as do calls that could run out of gas part way: the frame needs at most the base
         // and a cold SLOAD.
         if (TTracingInst.IsActive || vm.IsTracingActions || vm.IsTracingAccess || vm.IsTracingOpLevelStorage ||
-            !(dataLength.IsUint64 && dataLength.u0 == 36) || !StorageReadCalls.HasCode(codeInfo.CodeHash))
+            !(dataLength.IsUint64 && dataLength.u0 == 36) || vm.StorageReadCalls is not { } registry ||
+            !registry.HasCode(codeInfo.CodeHash, vm.Spec))
             return false;
 
         ReadOnlySpan<byte> input = vm.VmState.Memory.LoadSpanAfterGas(in dataOffset, in dataLength);
-        if (!StorageReadCalls.TryGet(codeInfo.CodeHash, BinaryPrimitives.ReadUInt32BigEndian(input), out StorageReadCall call) ||
-            gasLimitUl < call.BaseGas + GasCostOf.ColdSLoad)
+        if (!registry.TryGet(codeInfo.CodeHash, BinaryPrimitives.ReadUInt32BigEndian(input), vm.Spec, out StorageReadCall call) ||
+            gasLimitUl < call.BaseGas || gasLimitUl - call.BaseGas < GasCostOf.ColdSLoad)
             return false;
 
         StorageCell cell = new(target, new UInt256(input.Slice(4, 32), isBigEndian: true));
@@ -135,9 +135,7 @@ public static partial class EvmInstructions
         TGasPolicy.UpdateGas(ref childGas, call.BaseGas);
         TGasPolicy.TryConsumeStorageAccessGas(ref childGas, in vm.VmState.AccessTracker, in cell, StorageAccessType.SLOAD, vm.Spec);
         vm.MetricsCounters.IncrementSLoad();
-        UInt256 value;
-        if (call.Unrecorded) vm.WorldState.GetUnrecorded(in cell, out value);
-        else vm.WorldState.Get(in cell, out value);
+        vm.WorldState.Get(in cell, out UInt256 value);
         TGasPolicy.Refund(ref gas, in childGas);
 
         Span<byte> word = stackalloc byte[32];
@@ -152,3 +150,4 @@ public static partial class EvmInstructions
         return true;
     }
 }
+#endif

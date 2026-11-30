@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
@@ -19,6 +21,7 @@ namespace Nethermind.Evm.Test;
 public class StorageReadCallsTests : VirtualMachineTestsBase
 {
     private const uint Selector = 0x1e2eaeaf;
+    private StorageReadCallRegistry _storageReadCalls = null!;
 
     // Returns its own storage at the word after the selector. Its frame uses 21 gas besides the SLOAD: PUSH1 4 and
     // CALLDATALOAD (6), PUSH1 0 and MSTORE with a one-word expansion (9), and the two pushes before RETURN (6).
@@ -35,12 +38,10 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
     protected override ulong BlockNumber => MainnetSpecProvider.ParisBlockNumber;
     protected override ulong Timestamp => MainnetSpecProvider.CancunBlockTimestamp;
 
-    [TearDown]
-    public void ClearRegistrations() => StorageReadCalls.Clear();
+    protected override StorageReadCallRegistry? CreateStorageReadCallRegistry() => _storageReadCalls = new();
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public void Registered_read_answers_and_charges_as_its_frame(bool unrecorded)
+    [Test]
+    public void Registered_read_answers_and_charges_as_its_frame()
     {
         TestState.CreateAccount(TestItem.AddressC, 1.Ether);
         TestState.InsertCode(TestItem.AddressC, ReaderCode, Spec);
@@ -53,7 +54,7 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
             .Done;
 
         OutputTracer framed = Execute(new OutputTracer(), code);
-        StorageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas, unrecorded));
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas, Spec));
         OutputTracer served = Execute(new OutputTracer(), code);
 
         using (Assert.EnterMultipleScope())
@@ -76,7 +77,7 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
 
         OutputTracer framed = Execute(new OutputTracer(), code);
         // A base gas one below the frame's: served, each of the two calls charges one gas less than its frame would.
-        StorageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas - 1));
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas - 1, Spec));
         OutputTracer served = Execute(new OutputTracer(), code);
 
         Assert.That(served.GasSpent, Is.EqualTo(framed.GasSpent - 2));
@@ -93,14 +94,73 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
 
         OutputTracer framed = Execute(new OutputTracer(), code);
         // Registered with a base gas off by one: served, the call would charge one gas less than its frame.
-        StorageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector + 1, ReaderBaseGas - 1));
-        StorageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute([0x00]), Selector, ReaderBaseGas - 1));
+        IReleaseSpec otherSpec = MainnetSpecProvider.Instance.GetSpec((MainnetSpecProvider.LondonBlockNumber, 0));
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas - 1, otherSpec));
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector + 1, ReaderBaseGas - 1, Spec));
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute([0x00]), Selector, ReaderBaseGas - 1, Spec));
         OutputTracer other = Execute(new OutputTracer(), code);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(other.Output, Is.EqualTo(framed.Output));
             Assert.That(other.GasSpent, Is.EqualTo(framed.GasSpent));
+        }
+    }
+
+    [Test]
+    public void Registered_read_with_overflowed_base_gas_runs_its_frame()
+    {
+        TestState.CreateAccount(TestItem.AddressC, 1.Ether);
+        TestState.InsertCode(TestItem.AddressC, ReaderCode, Spec);
+        TestState.Set(new StorageCell(TestItem.AddressC, 7), new UInt256(0x1234));
+        TestState.Commit(Spec);
+        byte[] code = ReadInto(Prepare.EvmCode, 7, 0x100).Return(32, 0x100).Done;
+
+        OutputTracer framed = Execute(new OutputTracer(), code);
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ulong.MaxValue, Spec));
+        OutputTracer served = Execute(new OutputTracer(), code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(served.Output, Is.EqualTo(framed.Output));
+            Assert.That(served.GasSpent, Is.EqualTo(framed.GasSpent));
+        }
+    }
+
+    [Test]
+    public void Registrations_are_isolated_and_match_the_exact_release_spec_instance()
+    {
+        StorageReadCallRegistry otherRegistry = new();
+        ValueHash256 codeHash = ValueKeccak.Compute(ReaderCode);
+        IReleaseSpec otherSpec = MainnetSpecProvider.Instance.GetSpec((MainnetSpecProvider.LondonBlockNumber, 0));
+        _storageReadCalls.Register(new StorageReadCall(codeHash, Selector, ReaderBaseGas, Spec));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storageReadCalls.TryGet(codeHash, Selector, Spec, out _), Is.True);
+            Assert.That(_storageReadCalls.TryGet(codeHash, Selector, otherSpec, out _), Is.False);
+            Assert.That(otherRegistry.TryGet(codeHash, Selector, Spec, out _), Is.False);
+        }
+    }
+
+    [Test]
+    public void Explicit_registry_registration_is_isolated_between_DI_scopes()
+    {
+        using IContainer container = new ContainerBuilder()
+            .AddScoped<StorageReadCallRegistry>()
+            .Build();
+        using ILifetimeScope firstScope = container.BeginLifetimeScope();
+        using ILifetimeScope secondScope = container.BeginLifetimeScope();
+        StorageReadCallRegistry first = firstScope.Resolve<StorageReadCallRegistry>();
+        StorageReadCallRegistry second = secondScope.Resolve<StorageReadCallRegistry>();
+        ValueHash256 codeHash = ValueKeccak.Compute(ReaderCode);
+        first.Register(new StorageReadCall(codeHash, Selector, ReaderBaseGas, Spec));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.Not.SameAs(second));
+            Assert.That(first.TryGet(codeHash, Selector, Spec, out _), Is.True);
+            Assert.That(second.TryGet(codeHash, Selector, Spec, out _), Is.False);
         }
     }
 

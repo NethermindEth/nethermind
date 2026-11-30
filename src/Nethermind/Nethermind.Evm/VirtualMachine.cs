@@ -37,12 +37,23 @@ public sealed class EthereumVirtualMachine(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner
-) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner), IVirtualMachine
+    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner,
+    StorageReadCallRegistry? storageReadCallRegistry = null
+) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner, storageReadCallRegistry), IVirtualMachine
 {
+    /// <summary>Constructs a machine with a frame code runner and no storage-read registrations.</summary>
+    public EthereumVirtualMachine(
+        IBlockhashProvider? blockHashProvider,
+        ISpecProvider? specProvider,
+        ILogManager? logManager,
+        FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner)
+        : this(blockHashProvider, specProvider, logManager, frameCodeRunner, null)
+    {
+    }
+
     /// <summary>A machine without a frame code runner.</summary>
     public EthereumVirtualMachine(IBlockhashProvider? blockHashProvider, ISpecProvider? specProvider, ILogManager? logManager)
-        : this(blockHashProvider, specProvider, logManager, null)
+        : this(blockHashProvider, specProvider, logManager, null, null)
     {
     }
 }
@@ -192,17 +203,32 @@ public partial class VirtualMachine<TGasPolicy>(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<TGasPolicy>? frameCodeRunner) : IVirtualMachine<TGasPolicy>, IDisposable
+    FrameCodeRunner<TGasPolicy>? frameCodeRunner,
+    StorageReadCallRegistry? storageReadCallRegistry = null) : IVirtualMachine<TGasPolicy>, IDisposable
     where TGasPolicy : struct, IGasPolicy<TGasPolicy>
 {
+    /// <summary>Constructs a machine with a frame code runner and no storage-read registrations.</summary>
+    public VirtualMachine(
+        IBlockhashProvider? blockHashProvider,
+        ISpecProvider? specProvider,
+        ILogManager? logManager,
+        FrameCodeRunner<TGasPolicy>? frameCodeRunner)
+        : this(blockHashProvider, specProvider, logManager, frameCodeRunner, null)
+    {
+    }
+
     /// <summary>A machine without a frame code runner.</summary>
     public VirtualMachine(IBlockhashProvider? blockHashProvider, ISpecProvider? specProvider, ILogManager? logManager)
-        : this(blockHashProvider, specProvider, logManager, null)
+        : this(blockHashProvider, specProvider, logManager, null, null)
     {
     }
 
     /// <summary>Offered every frame the machine runs without an instruction tracer, when set; see <see cref="FrameCodeRunner{TGasPolicy}"/>.</summary>
     private readonly FrameCodeRunner<TGasPolicy>? _frameCodeRunner = frameCodeRunner;
+    private readonly StorageReadCallRegistry? _storageReadCalls = storageReadCallRegistry;
+
+    /// <summary>Storage-read registrations scoped to this machine; absent for machines that do not opt into the shortcut.</summary>
+    internal StorageReadCallRegistry? StorageReadCalls => _storageReadCalls;
 
     private readonly UInt256 _chainId = (specProvider ?? throw new ArgumentNullException(nameof(specProvider))).ChainId;
 
@@ -2173,11 +2199,22 @@ public sealed class VirtualMachine(
     IBlockhashProvider? blockHashProvider,
     ISpecProvider? specProvider,
     ILogManager? logManager,
-    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner), IVirtualMachine
+    FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner,
+    StorageReadCallRegistry? storageReadCallRegistry = null) : VirtualMachine<EthereumGasPolicy>(blockHashProvider, specProvider, logManager, frameCodeRunner, storageReadCallRegistry), IVirtualMachine
 {
+    /// <summary>Constructs a machine with a frame code runner and no storage-read registrations.</summary>
+    public VirtualMachine(
+        IBlockhashProvider? blockHashProvider,
+        ISpecProvider? specProvider,
+        ILogManager? logManager,
+        FrameCodeRunner<EthereumGasPolicy>? frameCodeRunner)
+        : this(blockHashProvider, specProvider, logManager, frameCodeRunner, null)
+    {
+    }
+
     /// <summary>A machine without a frame code runner.</summary>
     public VirtualMachine(IBlockhashProvider? blockHashProvider, ISpecProvider? specProvider, ILogManager? logManager)
-        : this(blockHashProvider, specProvider, logManager, null)
+        : this(blockHashProvider, specProvider, logManager, null, null)
     {
     }
 }
