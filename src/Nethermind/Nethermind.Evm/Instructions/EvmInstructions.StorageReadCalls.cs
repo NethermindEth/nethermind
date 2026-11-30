@@ -57,20 +57,27 @@ public sealed class StorageReadCallRegistry
         lock (_lock)
         {
             StorageReadCall[] calls = _calls;
-            foreach (StorageReadCall known in calls)
+            ReadOnlySpan<StorageReadCall> codeCalls = Find(calls, call.CodeHash, call.Spec, out int start);
+            foreach (StorageReadCall known in codeCalls)
             {
-                if (known.CodeHash == call.CodeHash && known.Selector == call.Selector && ReferenceEquals(known.Spec, call.Spec)) return;
+                if (known.Selector == call.Selector) return;
             }
 
-            Volatile.Write(ref _calls, [.. calls, call]);
+            // Calls of one code and spec stay adjacent, so a lookup returns them as one slice.
+            int insertAt = codeCalls.IsEmpty ? calls.Length : start + codeCalls.Length;
+            Volatile.Write(ref _calls, [.. calls.AsSpan(0, insertAt), call, .. calls.AsSpan(insertAt)]);
         }
     }
 
-    internal bool TryGet(in ValueHash256 codeHash, uint selector, IReleaseSpec spec, out StorageReadCall call)
+    /// <summary>The calls registered for <paramref name="codeHash"/> under exactly <paramref name="spec"/>; empty for none.</summary>
+    internal ReadOnlySpan<StorageReadCall> GetCalls(in ValueHash256 codeHash, IReleaseSpec spec) =>
+        Find(Volatile.Read(ref _calls), codeHash, spec, out _);
+
+    internal static bool TryGet(ReadOnlySpan<StorageReadCall> codeCalls, uint selector, out StorageReadCall call)
     {
-        foreach (StorageReadCall known in Volatile.Read(ref _calls))
+        foreach (StorageReadCall known in codeCalls)
         {
-            if (known.Selector == selector && known.CodeHash == codeHash && ReferenceEquals(known.Spec, spec))
+            if (known.Selector == selector)
             {
                 call = known;
                 return true;
@@ -81,15 +88,23 @@ public sealed class StorageReadCallRegistry
         return false;
     }
 
-    internal bool HasCode(in ValueHash256 codeHash, IReleaseSpec spec)
+    private static ReadOnlySpan<StorageReadCall> Find(StorageReadCall[] calls, in ValueHash256 codeHash, IReleaseSpec spec, out int start)
     {
-        foreach (StorageReadCall known in Volatile.Read(ref _calls))
+        for (start = 0; start < calls.Length; start++)
         {
-            if (known.CodeHash == codeHash && ReferenceEquals(known.Spec, spec)) return true;
+            if (Matches(calls[start], codeHash, spec))
+            {
+                int end = start + 1;
+                while (end < calls.Length && Matches(calls[end], codeHash, spec)) end++;
+                return calls.AsSpan(start, end - start);
+            }
         }
 
-        return false;
+        return [];
     }
+
+    private static bool Matches(in StorageReadCall call, in ValueHash256 codeHash, IReleaseSpec spec) =>
+        call.CodeHash == codeHash && ReferenceEquals(call.Spec, spec);
 }
 
 #if !ZK_EVM
@@ -121,12 +136,15 @@ public static partial class EvmInstructions
         // Traced calls run their frame, as do calls that could run out of gas part way: the frame needs at most the base
         // and a cold SLOAD.
         if (TTracingInst.IsActive || vm.IsTracingActions || vm.IsTracingAccess || vm.IsTracingOpLevelStorage ||
-            !(dataLength.IsUint64 && dataLength.u0 == 36) || vm.StorageReadCalls is not { } registry ||
-            !registry.HasCode(codeInfo.CodeHash, vm.Spec))
+            !(dataLength.IsUint64 && dataLength.u0 == 36) || vm.StorageReadCalls is not { } registry)
+            return false;
+
+        ReadOnlySpan<StorageReadCall> codeCalls = registry.GetCalls(codeInfo.CodeHash, vm.Spec);
+        if (codeCalls.IsEmpty)
             return false;
 
         ReadOnlySpan<byte> input = vm.VmState.Memory.LoadSpanAfterGas(in dataOffset, in dataLength);
-        if (!registry.TryGet(codeInfo.CodeHash, BinaryPrimitives.ReadUInt32BigEndian(input), vm.Spec, out StorageReadCall call) ||
+        if (!StorageReadCallRegistry.TryGet(codeCalls, BinaryPrimitives.ReadUInt32BigEndian(input), out StorageReadCall call) ||
             gasLimitUl < call.BaseGas || gasLimitUl - call.BaseGas < GasCostOf.ColdSLoad)
             return false;
 

@@ -134,10 +134,25 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(_storageReadCalls.TryGet(codeHash, Selector, Spec, out _), Is.True);
-            Assert.That(_storageReadCalls.TryGet(codeHash, Selector, otherSpec, out _), Is.False);
-            Assert.That(otherRegistry.TryGet(codeHash, Selector, Spec, out _), Is.False);
+            Assert.That(StorageReadCallRegistry.TryGet(_storageReadCalls.GetCalls(codeHash, Spec), Selector, out _), Is.True);
+            Assert.That(_storageReadCalls.GetCalls(codeHash, otherSpec).IsEmpty, Is.True);
+            Assert.That(otherRegistry.GetCalls(codeHash, Spec).IsEmpty, Is.True);
         }
+    }
+
+    [Test]
+    public void Calls_of_one_code_are_found_together_whatever_the_registration_order()
+    {
+        ValueHash256 codeHash = ValueKeccak.Compute(ReaderCode);
+        StorageReadCall first = new(codeHash, Selector, ReaderBaseGas, Spec);
+        StorageReadCall other = new(ValueKeccak.Compute([0x00]), Selector, ReaderBaseGas, Spec);
+        StorageReadCall second = new(codeHash, Selector + 1, ReaderBaseGas, Spec);
+        _storageReadCalls.Register(first);
+        _storageReadCalls.Register(other);
+        _storageReadCalls.Register(second);
+        _storageReadCalls.Register(first with { BaseGas = 0 });
+
+        Assert.That(_storageReadCalls.GetCalls(codeHash, Spec).ToArray(), Is.EqualTo(new[] { first, second }));
     }
 
     [Test]
