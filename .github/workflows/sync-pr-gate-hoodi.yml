@@ -182,7 +182,7 @@ jobs:
             ./build/sedge deps install
             for flag in "${flags[@]}"; do args+=(--el-extra-flag "$flag"); done
             ./build/sedge generate --logging none -p "$GITHUB_WORKSPACE/sedge" full-node \
-              -c lodestar:chainsafe/lodestar:latest -e nethermind:nethermind:pr-local \
+              -c lodestar:chainsafe/lodestar:v1.51.0 -e nethermind:nethermind:pr-local \
               --map-all --no-mev-boost --no-validator --network hoodi "${args[@]}" \
               --checkpoint-sync-url=https://checkpoint-sync.hoodi.ethpandaops.io
             # Use docker compose directly instead of `sedge run` because sedge run

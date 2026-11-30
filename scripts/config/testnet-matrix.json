@@ -2,7 +2,7 @@
   {
     "network": "hoodi",
     "cl": "lodestar",
-    "cl_image": "chainsafe/lodestar:latest",
+    "cl_image": "chainsafe/lodestar:v1.51.0",
     "checkpoint-sync-url": "https://checkpoint-sync.hoodi.ethpandaops.io",
     "timeout": 180,
     "machine_type": "c3d-standard-8-lssd",
@@ -12,7 +12,7 @@
   {
     "network": "chiado",
     "cl": "lodestar",
-    "cl_image": "chainsafe/lodestar:latest",
+    "cl_image": "chainsafe/lodestar:v1.51.0",
     "checkpoint-sync-url": "http://139.144.26.89:4000/",
     "timeout": 180,
     "machine_type": "c3d-standard-8-lssd",
@@ -32,7 +32,7 @@
   {
     "network": "gnosis",
     "cl": "lodestar",
-    "cl_image": "chainsafe/lodestar:latest",
+    "cl_image": "chainsafe/lodestar:v1.51.0",
     "checkpoint-sync-url": "https://checkpoint.gnosischain.com",
     "timeout": 180,
     "machine_type": "c2-standard-8",
@@ -42,7 +42,7 @@
   {
     "network": "mainnet",
     "cl": "lodestar",
-    "cl_image": "chainsafe/lodestar:latest",
+    "cl_image": "chainsafe/lodestar:v1.51.0",
     "checkpoint-sync-url": "https://mainnet-checkpoint-sync.attestant.io/",
     "timeout": 360,
     "machine_type": "c2-standard-8",
