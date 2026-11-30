@@ -283,6 +283,21 @@ public class Eth75ProtocolHandlerTests
         }
     }
 
+    /// <summary>The fallback full fetch from a lone provider, once the sampler's wait for a second one ends, also waits for a
+    /// frame transaction to validate.</summary>
+    [Test]
+    public void Frame_transaction_full_fetch_fallback_waits_for_validation()
+    {
+        (Transaction tx, Transaction elided) = PooledBlobFrameTransaction();
+        _txPool.NotifyAboutTx(default, default!).ReturnsForAnyArgs(AnnounceResult.RequestRequired);
+        Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [elided.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Full.ToBytes()),
+            Eth72MessageCode.NewPooledTransactionHashes);
+
+        ((ISparseBlobPoolPeer)_handler).MaintainSparseBlobState(DateTimeOffset.UtcNow + Eth72ProtocolHandler.SamplerProviderWait * 2);
+
+        Assert.That(Delivered<GetCellsMessage72>(), Is.Empty);
+    }
+
     /// <summary>A blob-carrying frame transaction the pool holds, with its elided pooled form.</summary>
     private (Transaction Tx, Transaction Elided) PooledBlobFrameTransaction()
     {
