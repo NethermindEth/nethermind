@@ -45,8 +45,12 @@ public readonly record struct ElidedProof(ValueHash256 DataRoot, ulong Length)
 public static class FrameTxSszHash
 {
     /// <summary>Whether type-6 transaction hashes and signature hashes use this scheme instead of keccak over RLP.</summary>
-    /// <remarks>The prototype's single switch, read by the frame transaction decoder, <c>CalculateHash</c> and
-    /// <c>FrameTxSigHash</c>. Process-wide: set it before any frame transaction is decoded.</remarks>
+    /// <remarks>
+    /// The prototype's single switch, read by the frame transaction decoders, <see cref="Transaction.Hash"/>,
+    /// <c>CalculateHash</c>, receipt recovery and <c>FrameTxSigHash</c>. Process-wide: set it before any frame
+    /// transaction is decoded. Unlike the RLP hash, which snapshots the decoded bytes, the lazy hash reads the
+    /// transaction's fields when first requested, so code that strips a proof in place must read the hash first.
+    /// </remarks>
     public static bool IsEnabled { get; set; }
 
     /// <summary>The domain of the transaction identity.</summary>

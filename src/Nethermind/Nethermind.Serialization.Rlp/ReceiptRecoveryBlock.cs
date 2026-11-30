@@ -112,7 +112,8 @@ public struct ReceiptRecoveryBlock
     }
 
     /// <summary>Returns the hash of the next transaction without decoding its fields or allocating a <see cref="Hash256"/>.</summary>
-    /// <remarks><inheritdoc cref="GetNextTransactionHash" path="/remarks"/></remarks>
+    /// <remarks><inheritdoc cref="GetNextTransactionHash" path="/remarks"/>
+    /// Under <see cref="FrameTxSszHash.IsEnabled"/> a frame transaction is the exception: it is decoded to hash its tree.</remarks>
     public ValueHash256 GetNextTransactionValueHash()
     {
         if (_transactions is not null)
