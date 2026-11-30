@@ -543,6 +543,22 @@ public class FilterManagerTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void block_filter_first_poll_after_rewind_reports_the_new_tip([Values] bool storeReceipts)
+    {
+        CreateFilterManager(storeReceipts);
+        (Block parent, TxReceipt[] parentReceipts) = RaiseChainBlockProcessed(null);
+        (Block child, TxReceipt[] childReceipts) = RaiseChainBlockProcessed(parent);
+        RaiseAddedToMain(storeReceipts, parent, parentReceipts);
+        RaiseAddedToMain(storeReceipts, child, childReceipts);
+
+        RaiseRemovedFromMain(storeReceipts, child, childReceipts);
+        BlockFilter blockFilter = new(_currentFilterId++);
+        _filterStore.SaveFilter(blockFilter);
+
+        Assert.That(Drain(_filterManager.PollBlockHashes(blockFilter.Id)), Is.EqualTo(new[] { parent.Hash }), "the removed tip is not reported");
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void block_filter_polled_before_any_new_block_returns_the_last_processed_block_once()
     {
         CreateFilterManager();
