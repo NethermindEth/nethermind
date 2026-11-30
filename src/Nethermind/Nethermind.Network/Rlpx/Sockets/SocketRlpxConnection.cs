@@ -862,7 +862,7 @@ internal sealed class SocketRlpxConnection(
                 return;
             }
 
-            if (!_inboundSnappy)
+            if (!_inboundSnappy || SnappyDecoder.IsUncompressedDisconnect(input.PacketType, content.Span))
             {
                 ReceiveMessage(input);
                 return;
