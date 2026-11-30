@@ -235,20 +235,19 @@ public partial class BlockProcessor(
         _systemContractHandler.ApplyBlockhashStateChanges(header, spec);
         CommitState(spec);
 
-        // EIP-8141: a block being validated hands its transactions their witnesses from the dependency proof; a block
-        // being produced builds the proof from its transactions' witnesses once they are chosen. The zkVM guest's input
-        // carries no proof, so there a frame transaction with claims fails for want of witnesses.
+        // EIP-8288: a block being validated proves its stripped proof frames before they execute, and one being produced
+        // commits to its proof, empty until aggregation strips proofs. The zkVM guest's input carries no proof, so there
+        // a stripped proof frame fails.
         bool isProducing = _blockTransactionsExecutor is IBlockProductionTransactionsExecutor;
-        bool hasDependencyProof = !ZkEvmFlag.IsActive && spec.IsEip8141Enabled;
-        if (hasDependencyProof && !isProducing && !options.ContainsFlag(ProcessingOptions.NoValidation))
+        bool hasDependencyProof = !ZkEvmFlag.IsActive && spec.IsEip8288Enabled;
+        if (hasDependencyProof && !isProducing)
         {
-            FrameTxDependencyProof.AssignWitnesses(block, spec, leanProofVerifier);
-            FrameTxDependencyProof.CheckVerifiersDeployed(block, _stateProvider, spec);
+            FrameTxDependencyProof.Verify(block, leanProofVerifier, trustBlock: options.ContainsFlag(ProcessingOptions.NoValidation));
         }
 
         TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
 
-        if (hasDependencyProof && isProducing) FrameTxDependencyProof.Build(block);
+        if (hasDependencyProof && isProducing) FrameTxDependencyProof.Commit(block);
 
         // Signal that transactions are done — subscribers can cancel background work (e.g. prewarmer)
         // to free the thread pool for blooms, receipts root, state root parallel work below

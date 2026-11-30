@@ -186,7 +186,6 @@ namespace Ethereum.Test.Base
                 {
                     Transaction decoded = Rlp.Decode<Transaction>(postStateJson.Txbytes, RlpBehaviors.SkipTypedWrapping);
                     decoded.SenderAddress ??= privateKey?.Address ?? new EthereumEcdsa(chainId).RecoverAddress(decoded);
-                    if (isFrameTx) decoded.ClaimWitnesses ??= transactionJson.Witnesses;
                     return decoded;
                 }
                 catch (RlpReaderException)

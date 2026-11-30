@@ -9,17 +9,30 @@ using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Crypto;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
 namespace Nethermind.Consensus.Test.ProofAggregation;
 
-/// <summary>The EIP-8437 proof wrapper encoding and its checks against its transactions' claims.</summary>
+/// <summary>The EIP-8437 proof wrapper encoding and its checks against its transactions' proof frames.</summary>
+[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class ProofWrapperTests
 {
+    private bool _idWasEnabled;
+
+    [SetUp]
+    public void EnableTheId()
+    {
+        _idWasEnabled = FrameTxId.IsEnabled;
+        FrameTxId.IsEnabled = true;
+    }
+
+    [TearDown]
+    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
+
     [Test]
-    public void Normalize_EmptiesOnlyTheAggregatableWitnesses_AndKeepsTheConsensusHash()
+    public void Normalize_StripsOnlyTheAggregatableProofs_AndKeepsTheTxId()
     {
         Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: true, (TestItem.KeccakA, TestItem.KeccakB));
 
@@ -28,19 +41,56 @@ public class ProofWrapperTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(decoded.Hash, Is.EqualTo(tx.Hash));
-            Assert.That(decoded.ClaimWitnesses![0], Is.Empty);
-            Assert.That(decoded.ClaimWitnesses![1], Is.EqualTo(tx.ClaimWitnesses![1]));
+            Assert.That(decoded.Frames![0].IsProofStripped, Is.True);
+            Assert.That(decoded.Frames![1].IsProofStripped, Is.False);
+            Assert.That(decoded.Frames![1].Data.ToArray(), Is.EqualTo(tx.Frames![1].Data.ToArray()));
         }
     }
 
     [Test]
-    public void Normalize_DifferentRawSignatures_EncodeTheSame()
+    public void Normalize_DifferentLeanSphincsProofs_EncodeTheSame()
     {
         Transaction first = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
         Transaction second = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
-        Array.Fill(second.ClaimWitnesses![0], (byte)0x42);
+        second.Frames![0] = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes, fill: 0x42);
 
         Assert.That(ProofWrapperCodec.Normalize(second), Is.EqualTo(ProofWrapperCodec.Normalize(first)));
+    }
+
+    /// <summary>EIP-8437: proof bytes readable by execution, or committed to by a digest the aggregate does not show, are not
+    /// omitted, so such a leanSPHINCS proof frame does not make a transaction aggregatable.</summary>
+    [TestCase(FrameFlags.ProofRead)]
+    [TestCase(FrameFlags.ProofCommit)]
+    public void Normalize_ReadableOrCommittedLeanSphincsProof_IsNull(FrameFlags flags)
+    {
+        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
+        TxFrame proof = tx.Frames![0];
+        tx.Frames[0] = new TxFrame(proof.Mode, flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, proof.Data);
+
+        Assert.That(ProofWrapperCodec.Normalize(tx), Is.Null);
+    }
+
+    /// <summary>EIP-8437: transactions whose signature hashes match but whose execution-observable proof bytes differ do not
+    /// share a <c>tx-id</c>.</summary>
+    [Test]
+    public void TxId_ReadableProofBytesDiffer_DiffersWhileTheSignatureHashMatches()
+    {
+        static Transaction Readable(byte fill)
+        {
+            Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
+            TxFrame proof = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes, fill);
+            tx.Frames![0] = new TxFrame(proof.Mode, FrameFlags.ProofRead, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, proof.Data);
+            return tx;
+        }
+
+        Transaction first = Readable(1);
+        Transaction second = Readable(2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FrameTxSigHash.ComputeValue(second), Is.EqualTo(FrameTxSigHash.ComputeValue(first)), "precondition");
+            Assert.That(second.CalculateHash(), Is.Not.EqualTo(first.CalculateHash()));
+        }
     }
 
     [Test]
@@ -134,7 +184,8 @@ public class ProofWrapperTests
             Assert.That(decoded.Deps, Has.Count.EqualTo(2), "a repeated claim is one dependency");
             Assert.That(decoded.DepsHash, Is.EqualTo(Eip8288Dependencies.ComputeDepsHash(decoded.Deps)));
             Assert.That(decoded.TxsHash, Is.EqualTo(ProofWrapperCodec.ComputeTxsHash(decoded.Manifest)));
-            Assert.That(decoded.Transactions[0].ClaimWitnesses, Has.Length.EqualTo(3), "every claim keeps its witness position");
+            Assert.That(decoded.Transactions[0].Frames![0].IsProofStripped && decoded.Transactions[0].Frames![1].IsProofStripped, Is.True,
+                "a repeated claim's frames are each stripped");
         }
     }
 
@@ -188,11 +239,25 @@ public class ProofWrapperTests
         Assert.That(ProofWrapperCodec.TryDecode(swapped, null, swapped.Length, out _, out _), Is.EqualTo(ProofWrapperCodec.Verdict.Malformed));
     }
 
-    public enum Defect { RetainedCoveredWitness, MissingUncoveredWitness, WrongWitnessCount, DepsMismatch, NoAggregatableClaim }
+    /// <summary>Only an aggregatable proof frame may be stripped, so a wrapper transaction missing another proof is malformed.</summary>
+    [Test]
+    public void TryDecode_StrippedNonAggregatableProof_IsMalformed()
+    {
+        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: true, (TestItem.KeccakA, TestItem.KeccakB));
+        Transaction broken = Decode(ProofWrapperCodec.Normalize(tx)!);
+        TxFrame secp256k1 = broken.Frames![1];
+        broken.Frames[1] = new TxFrame(secp256k1.Mode, secp256k1.Flags, secp256k1.Target, secp256k1.ExecutionGasLimit, secp256k1.StateGasLimit,
+            secp256k1.Value, secp256k1.Data)
+        { IsProofStripped = true };
+        byte[] encoded = ProofWrapperCodec.Encode([TxDecoder.Instance.Encode(broken, ProofWrapperCodec.TransactionBehaviors)],
+            Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx)), [1, 2, 3]);
 
-    [TestCase(Defect.RetainedCoveredWitness, ProofWrapperCodec.CoveredWitnessRetained)]
-    [TestCase(Defect.MissingUncoveredWitness, ProofWrapperCodec.UncoveredWitnessMissing)]
-    [TestCase(Defect.WrongWitnessCount, FrameTxClaimVerifier.WitnessCountMismatch)]
+        Assert.That(ProofWrapperCodec.TryDecode(encoded, null, encoded.Length, out _, out _), Is.EqualTo(ProofWrapperCodec.Verdict.Malformed));
+    }
+
+    public enum Defect { RetainedCoveredProof, DepsMismatch, NoAggregatableClaim }
+
+    [TestCase(Defect.RetainedCoveredProof, ProofWrapperCodec.CoveredProofRetained)]
     [TestCase(Defect.DepsMismatch, ProofWrapperCodec.DepsMismatch)]
     [TestCase(Defect.NoAggregatableClaim, ProofWrapperCodec.NotAggregatable)]
     public void TryDecode_DependencyRuleViolation_IsInvalidWithoutBlame(Defect defect, string expectedError)
@@ -203,14 +268,9 @@ public class ProofWrapperTests
         List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx));
         switch (defect)
         {
-            case Defect.RetainedCoveredWitness:
-                broken.ClaimWitnesses![0] = tx.ClaimWitnesses![0];
-                break;
-            case Defect.MissingUncoveredWitness:
-                broken.ClaimWitnesses![1] = [];
-                break;
-            case Defect.WrongWitnessCount:
-                broken.ClaimWitnesses = [broken.ClaimWitnesses![0]];
+            case Defect.RetainedCoveredProof:
+                // A second aggregatable proof frame, left inline, beside the stripped one.
+                broken.Frames = [broken.Frames![0], FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakC.Bytes, TestItem.KeccakD.Bytes), .. broken.Frames[1..]];
                 break;
             case Defect.DepsMismatch:
                 deps = [new AggregatedDependency(TestItem.KeccakE.ValueHash256, TestItem.KeccakF.ValueHash256)];
@@ -232,7 +292,7 @@ public class ProofWrapperTests
     }
 
     [Test]
-    public void VerifyProof_ChecksTheProofAgainstTheExactDependencyUnion_AndMarkCoveredMarksItsWitnesses()
+    public void VerifyProof_ChecksTheProofAgainstTheExactDependencyUnion_AndMarkCoveredMarksItsStrippedFrames()
     {
         FakeLeanProofVerifier verifier = new();
         Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: true, (TestItem.KeccakA, TestItem.KeccakB));
@@ -246,9 +306,9 @@ public class ProofWrapperTests
         {
             Assert.That(ProofWrapperCodec.VerifyProof(wrapper, verifier), Is.True);
             Assert.That(ProofWrapperCodec.VerifyProof(forged, verifier), Is.False);
-            Assert.That(received!.Transactions[0].ClaimWitnesses![0], Is.SameAs(FrameTxClaimVerifier.AggregatedWitness));
-            Assert.That(FrameTxClaimVerifier.HasAggregatedWitness(received.Transactions[0]), Is.True);
-            Assert.That(received.Transactions[0].ClaimWitnesses![1], Is.EqualTo(tx.ClaimWitnesses![1]));
+            Assert.That(received!.Transactions[0].Frames![0].IsProofAggregated, Is.True);
+            Assert.That(received.Transactions[0].Frames![1].IsProofAggregated, Is.False);
+            Assert.That(received.Transactions[0].Frames![1].Data.ToArray(), Is.EqualTo(tx.Frames![1].Data.ToArray()));
         }
     }
 

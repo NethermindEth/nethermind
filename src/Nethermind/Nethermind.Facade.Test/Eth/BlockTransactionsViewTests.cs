@@ -196,8 +196,8 @@ public class BlockTransactionsViewTests
         Transaction keyedFrame = FrameTx(SelfVerify(PrefixFrameGas), OnlyVerify());
         keyedFrame.NonceKeys = [1, 2];
 
-        Transaction signedFrame = FrameTx(SelfVerify(PrefixFrameGas));
-        signedFrame.FrameClaims = [new TxFrameClaim(TestItem.AddressC, new byte[] { 1 }, new byte[] { 2 }, 3, 4)];
+        Transaction signedFrame = FrameTx(Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.AddressC.Bytes, new byte[] { 1 }, new byte[] { 2, 3 }, Secp256k1ProofGas),
+            DefaultSelfVerify(0, PrefixFrameGas));
         signedFrame.MaxFee = 3;
         signedFrame.BlobVersionedHashes = [TestItem.KeccakE.BytesToArray()];
 
@@ -221,7 +221,7 @@ public class BlockTransactionsViewTests
                 .WithMaxFeePerGas(30).SignedAndResolved().TestObject),
             ("frame", FrameTx(SelfVerify(PrefixFrameGas))),
             ("frame, nonce keys", keyedFrame),
-            ("frame, claims", signedFrame),
+            ("frame, signatures", signedFrame),
         ];
     }
 }

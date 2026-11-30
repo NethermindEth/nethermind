@@ -6,7 +6,7 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Blockchain.Blocks;
 
-/// <summary>Stores EIP-8141 <c>dependency_proof</c>s by block number and hash, apart from the block bodies.</summary>
+/// <summary>Stores EIP-8288 <c>dependency_proof</c>s by block number and hash, apart from the block bodies.</summary>
 /// <remarks>
 /// A proof is kept for as long as its block body: full validation needs it and it cannot be re-derived.
 /// A missing proof for a block whose header commits to one means the data is not available, not that the block is invalid.

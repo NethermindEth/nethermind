@@ -199,7 +199,6 @@ public class FrameTxApproveAuthorizationTests
             Nonce = 0,
             SenderAddress = Account,
             Frames = frames,
-            FrameClaims = [],
             GasPrice = 1,
             MaxFee = 1.Ether,
         };

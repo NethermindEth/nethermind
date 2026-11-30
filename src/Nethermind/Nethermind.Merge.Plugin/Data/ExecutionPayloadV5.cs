@@ -12,7 +12,7 @@ namespace Nethermind.Merge.Plugin.Data;
 
 /// <summary>
 /// Represents an object mapping the <c>ExecutionPayloadV5</c> structure of the Engine API: <c>ExecutionPayloadV4</c>
-/// and the EIP-8141 <c>dependencyProof</c>.
+/// and the EIP-8288 <c>dependencyProof</c>.
 /// </summary>
 public class ExecutionPayloadV5 : ExecutionPayloadV4, IExecutionPayloadFactory<ExecutionPayloadV5>
 {
@@ -34,7 +34,7 @@ public class ExecutionPayloadV5 : ExecutionPayloadV4, IExecutionPayloadFactory<E
     public override Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
     {
         // Checked before anything is hashed, as execution-apis requires of engine_newPayloadV7.
-        if (DependencyProof is { Length: > Eip8141Constants.MaxDependencyProofBytes })
+        if (DependencyProof is { Length: > Eip8288Constants.MaxDependencyProofBytes })
         {
             return Result<Block>.Fail(FrameTxDependencyProof.TooLarge);
         }
@@ -54,12 +54,12 @@ public class ExecutionPayloadV5 : ExecutionPayloadV4, IExecutionPayloadFactory<E
     public override bool ValidateForkOnNewPayload(ISpecProvider specProvider, int newPayloadVersion)
     {
         IReleaseSpec spec = specProvider.GetSpec(BlockNumber, Timestamp);
-        return newPayloadVersion >= EngineApiVersions.NewPayload.V7 && spec.IsEip8141Enabled && spec.IsAmsterdamEnabled;
+        return newPayloadVersion >= EngineApiVersions.NewPayload.V7 && spec.IsEip8288Enabled && spec.IsAmsterdamEnabled;
     }
 
     /// <summary>
     /// Gets or sets <see cref="Block.DependencyProof"/> as defined in
-    /// <see href="https://eips.ethereum.org/EIPS/eip-8141">EIP-8141</see>.
+    /// <see href="https://eips.ethereum.org/EIPS/eip-8288">EIP-8288</see>.
     /// </summary>
     /// <remarks>Neither header nor body: its Keccak-256 becomes the header's <c>dependency_proof_hash</c> before the
     /// block hash is checked.</remarks>

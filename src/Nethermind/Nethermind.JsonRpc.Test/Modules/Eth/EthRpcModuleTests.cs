@@ -284,7 +284,7 @@ public partial class EthRpcModuleTests
     [Test]
     public async Task Eth_pending_transactions_reports_a_frame_transaction_gas_at_the_next_block_spec()
     {
-        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, [], FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
+        Transaction frameTx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify(100_000), FrameTxTestFrames.Pay(100_000));
         frameTx.GasLimit = 200_000;
         frameTx.Hash = TestItem.KeccakA;
         ITxPool txPool = Substitute.For<ITxPool>();
@@ -2767,7 +2767,6 @@ public partial class EthRpcModuleTests
                 new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000, StateGas = 0 },
                 new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000, StateGas = 0 },
             ],
-            Claims = [new FrameClaimForRpc { Verifier = Eip8141Constants.Secp256k1VerifierAddress }],
         };
 
         string serialized = await ctx.Test.TestEthRpc("eth_sendTransaction", request);

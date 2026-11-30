@@ -175,7 +175,7 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
 
     /// <summary>
     /// Gets or sets <see cref="Block.DependencyProof"/> as defined in
-    /// <see href="https://eips.ethereum.org/EIPS/eip-8141">EIP-8141</see>.
+    /// <see href="https://eips.ethereum.org/EIPS/eip-8288">EIP-8288</see>.
     /// </summary>
     /// <remarks>Neither header nor body: its Keccak-256 becomes the header's <c>dependency_proof_hash</c> before the
     /// block hash is checked.</remarks>

@@ -138,7 +138,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             {
                 case Eth62MessageCode.Status:
                     {
-                        using StatusMessage statusMsg = Deserialize<StatusMessage>(message);
+                        using StatusMessage statusMsg = DeserializeStatus<StatusMessage>(message);
                         ReportIn(statusMsg, size);
                         Handle(statusMsg);
                         return true;
@@ -206,6 +206,26 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             if (!_statusReceived && packetType != Eth62MessageCode.Status)
             {
                 throw new SubprotocolException($"No {nameof(StatusMessage)} received prior to communication with {Node:c}.");
+            }
+        }
+
+        /// <summary>Deserializes the peer's Status message.</summary>
+        /// <remarks>
+        /// A first Status that fails to decode can't be validated, so the peer is reported as failing validation, as a
+        /// peer on another network is. Otherwise it is dialed again whenever its disconnect delay runs out. A later Status
+        /// isn't reported, as the peer's first one decoded.
+        /// </remarks>
+        /// <exception cref="RlpReaderException">The Status fails to decode.</exception>
+        private protected T DeserializeStatus<T>(ZeroPacket message) where T : P2PMessage
+        {
+            try
+            {
+                return Deserialize<T>(message);
+            }
+            catch (RlpReaderException) when (!_statusReceived)
+            {
+                StatsManager.ReportFailedValidation(Session.Node, CompatibilityValidationType.InvalidStatus);
+                throw;
             }
         }
 
@@ -433,10 +453,10 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 NotifiedTransactions.Set(tx.Hash.ValueHash256);
             }
 
-            // A blob tx hash does not cover the sidecar, nor a frame tx hash its claim witnesses: if a copy with a bad
-            // sidecar was rejected first, judge this copy on its own, as the sparse path does. Done before the only
-            // submission, since a rejected owned tx has its sidecar buffers returned to the pool.
-            if ((tx.CarriesBlobs || tx.FrameClaims is { Length: > 0 }) && tx.Hash is { } hash)
+            // A blob tx hash does not cover the sidecar, nor an EIP-8288 frame tx id its strippable proofs: if a copy
+            // with a bad sidecar or proof was rejected first, judge this copy on its own, as the sparse path does. Done
+            // before the only submission, since a rejected owned tx has its sidecar buffers returned to the pool.
+            if ((tx.CarriesBlobs || (tx.SupportsFrames && FrameTxId.OmitsAProof(tx))) && tx.Hash is { } hash)
             {
                 _txPool.ForgetInvalidBlobProofs(hash);
             }

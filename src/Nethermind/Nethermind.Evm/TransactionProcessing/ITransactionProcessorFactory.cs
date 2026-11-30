@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core.Specs;
-using Nethermind.Crypto;
 using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Logging;
@@ -28,8 +27,7 @@ public interface ITransactionProcessorFactory
 }
 
 /// <summary>Default factory producing a plain <see cref="TransactionProcessor{TGasPolicy}"/>.</summary>
-/// <param name="leanSphincsVerifier">The node's leanSPHINCS verifier, which the processors it builds verify claims with.</param>
-public class TransactionProcessorFactory<TGasPolicy>(ILeanSphincsVerifier? leanSphincsVerifier = null) : ITransactionProcessorFactory
+public class TransactionProcessorFactory<TGasPolicy> : ITransactionProcessorFactory
     where TGasPolicy : struct, IGasPolicy<TGasPolicy>
 {
     public virtual ITransactionProcessor Create(
@@ -42,5 +40,5 @@ public class TransactionProcessorFactory<TGasPolicy>(ILeanSphincsVerifier? leanS
         bool parallel)
         => new TransactionProcessor<TGasPolicy>(
             blobBaseFeeCalculator, specProvider, worldState, (IVirtualMachine<TGasPolicy>)virtualMachine,
-            codeInfoRepository, logManager, parallel, leanSphincsVerifier);
+            codeInfoRepository, logManager, parallel);
 }

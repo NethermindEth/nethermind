@@ -28,7 +28,7 @@ using IContainer = Autofac.IContainer;
 
 namespace Nethermind.Synchronization.Test;
 
-// EIP-8141 and EIP-8512: neither headers nor bodies carry the dependency proof, so forward sync asks for it in
+// EIP-8288 and EIP-8512: neither headers nor bodies carry the dependency proof, so forward sync asks for it in
 // requests of its own, after the body, through a peer the pool allocates.
 public partial class BlockDownloaderTests
 {

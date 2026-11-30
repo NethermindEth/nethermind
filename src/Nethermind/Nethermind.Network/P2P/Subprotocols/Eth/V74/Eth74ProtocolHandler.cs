@@ -28,7 +28,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V74;
 
-/// <summary>EIP-8512 <c>eth/74</c>: <c>eth/72</c> plus the exchange of the EIP-8141 dependency proofs that neither headers nor bodies carry.</summary>
+/// <summary>EIP-8512 <c>eth/74</c>: <c>eth/72</c> plus the exchange of the EIP-8288 dependency proofs that neither headers nor bodies carry.</summary>
 /// <remarks>EIP-8512 extends EIP-8408's <c>eth/73</c>, whose indexed cell requests this client does not implement, so this
 /// handler is built on <c>eth/72</c> and exchanges cells only in the shared-mask forms.</remarks>
 public class Eth74ProtocolHandler(

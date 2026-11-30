@@ -42,8 +42,21 @@ using NUnit.Framework;
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V75;
 
 /// <summary>EIP-8437 <c>eth/75</c> message handling over a session.</summary>
+[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class Eth75ProtocolHandlerTests
 {
+    private bool _idWasEnabled;
+
+    [OneTimeSetUp]
+    public void EnableTheId()
+    {
+        _idWasEnabled = FrameTxId.IsEnabled;
+        FrameTxId.IsEnabled = true;
+    }
+
+    [OneTimeTearDown]
+    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
+
     private ISession _session = null!;
     private IMessageSerializationService _serializer = null!;
     private List<P2PMessage> _delivered = null!;
@@ -175,7 +188,7 @@ public class Eth75ProtocolHandlerTests
         {
             byte[] encoded = ProofWrapperCodec.Normalize(tx)!;
             Transaction elided = TxDecoder.Instance.DecodeCompleteNotNull(encoded, ProofWrapperCodec.TransactionBehaviors);
-            elided.ClaimWitnesses![0] = Nethermind.Evm.TransactionProcessing.FrameTxClaimVerifier.AggregatedWitness;
+            Eip8288Dependencies.MarkAggregated(elided);
             AcceptTxResult? recorded = _registry.RecordTransaction(_handler, elided);
             Assert.That(_registry.HasRecordedTransaction(tx.Hash!.ValueHash256), Is.True, recorded?.ToString() ?? "null");
         }
@@ -193,7 +206,7 @@ public class Eth75ProtocolHandlerTests
     {
         Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
         Transaction elided = TxDecoder.Instance.DecodeCompleteNotNull(ProofWrapperCodec.Normalize(tx)!, ProofWrapperCodec.TransactionBehaviors);
-        elided.ClaimWitnesses![0] = Nethermind.Evm.TransactionProcessing.FrameTxClaimVerifier.AggregatedWitness;
+        Eip8288Dependencies.MarkAggregated(elided);
         _registry.RecordTransaction(_handler, elided);
 
         Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [tx.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Empty.ToBytes()),

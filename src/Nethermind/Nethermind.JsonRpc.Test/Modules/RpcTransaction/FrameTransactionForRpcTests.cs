@@ -43,7 +43,6 @@ public class FrameTransactionForRpcTests
         [
             SelfVerify(PrefixFrameGas),
         ],
-        FrameClaims = [],
     };
 
     private static readonly EthereumJsonSerializer Serializer = new();
@@ -145,24 +144,6 @@ public class FrameTransactionForRpcTests
     }
 
     [Test]
-    public void FrameClaim_DeserializesItsFields([Values] bool explicitKeyAndMsg)
-    {
-        string keyAndMsg = explicitKeyAndMsg ? $"\"key\":\"{TestItem.AddressB}\",\"msg\":\"{TestItem.KeccakA}\"," : "";
-        string json = $"{{\"verifier\":\"{TestItem.AddressD}\",{keyAndMsg}\"gasLimit\":\"0x10\",\"witnessLen\":\"0x3\"}}";
-
-        TxFrameClaim claim = Serializer.Deserialize<FrameClaimForRpc>(json)!.ToClaim();
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(claim.Verifier, Is.EqualTo(TestItem.AddressD));
-            Assert.That(claim.Key.ToArray(), Is.EqualTo(explicitKeyAndMsg ? TestItem.AddressB.Bytes.ToArray() : Array.Empty<byte>()));
-            Assert.That(claim.Msg.ToArray(), Is.EqualTo(explicitKeyAndMsg ? TestItem.KeccakA.BytesToArray() : Array.Empty<byte>()));
-            Assert.That(claim.GasLimit, Is.EqualTo(16UL));
-            Assert.That(claim.WitnessLength, Is.EqualTo(3UL));
-        }
-    }
-
-    [Test]
     public void Frame_RejectsEmptyTarget() =>
         Assert.That(() => Serializer.Deserialize<FrameForRpc>("""{"target":"0x"}"""), Throws.TypeOf<SafePublicMessageFormatException>());
 
@@ -211,24 +192,32 @@ public class FrameTransactionForRpcTests
         }
     }
 
-    [Test]
-    public void FrameTransactionForRpc_SerializesClaimsButNotWitnesses()
+    /// <summary>A proof frame (mode 4) and its proof flags (0x8, 0x10) survive the RPC form both ways.</summary>
+    [TestCase(FrameFlags.None)]
+    [TestCase(FrameFlags.ProofCommit)]
+    [TestCase(FrameFlags.ProofRead)]
+    [TestCase(FrameFlags.ProofCommit | FrameFlags.ProofRead)]
+    public void FrameTransactionForRpc_RoundTripsProofFrames(FrameFlags flags)
     {
         Transaction tx = BuildMinimalFrameTx();
-        tx.FrameClaims = [new TxFrameClaim(TestItem.AddressD, default, default, 50_000, 3)];
-        tx.ClaimWitnesses = [[1, 2, 3]];
-        TransactionForRpc rpc = TransactionForRpc.FromTransaction(tx);
+        TxFrame proof = FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.AddressA.Bytes, TestItem.KeccakB.Bytes,
+            new byte[Eip8141Constants.Secp256k1ProofLength], Secp256k1ProofGas, flags);
+        tx.Frames = [proof, DefaultSelfVerify(0, PrefixFrameGas)];
 
-        using JsonDocument doc = SerializeToJson(rpc);
-        JsonElement claims = doc.RootElement.GetProperty("claims");
+        using JsonDocument doc = SerializeToJson(TransactionForRpc.FromTransaction(tx));
+        JsonElement frames = doc.RootElement.GetProperty("frames");
+        Transaction roundTripped = Serializer.Deserialize<TransactionForRpc>(doc.RootElement.GetRawText())!.ToTransaction().Data!;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(claims.GetArrayLength(), Is.EqualTo(1));
-            Assert.That(claims[0].GetProperty("verifier").GetString(), Is.EqualTo(TestItem.AddressD.ToString()));
-            Assert.That(claims[0].GetProperty("gasLimit").GetString(), Is.EqualTo("0xc350"));
-            Assert.That(claims[0].GetProperty("witnessLen").GetString(), Is.EqualTo("0x3"));
-            Assert.That(doc.RootElement.TryGetProperty("witnesses", out _), Is.False, "witnesses are not part of the transaction");
+            Assert.That(doc.RootElement.TryGetProperty("signatures", out _), Is.False);
+            Assert.That(frames[0].GetProperty("mode").GetString(), Is.EqualTo("0x4"));
+            Assert.That(frames[0].GetProperty("flags").GetString(), Is.EqualTo($"0x{(byte)flags:x}"));
+            Assert.That(roundTripped.Frames![0].IsProof, Is.True);
+            Assert.That(roundTripped.Frames[0].Flags, Is.EqualTo(flags));
+            Assert.That(roundTripped.Frames[0].Target, Is.EqualTo(Eip8141Constants.Secp256k1VerifierAddress));
+            Assert.That(roundTripped.Frames[0].Data.ToArray(), Is.EqualTo(proof.Data.ToArray()));
+            Assert.That(roundTripped.Frames[1].Data.ToArray(), Is.EqualTo(new byte[] { 0 }));
         }
     }
 
@@ -244,7 +233,6 @@ public class FrameTransactionForRpcTests
         {
             Assert.That(roundTripped.Type, Is.EqualTo(TxType.FrameTx));
             Assert.That(roundTripped.Frames, Is.Not.Null);
-            Assert.That(roundTripped.FrameClaims, Is.Not.Null);
         }
     }
 
@@ -359,8 +347,6 @@ public class FrameTransactionForRpcTests
     /// dereference, so <c>eth_call</c> answered these requests with a <see cref="NullReferenceException"/>.
     /// </remarks>
     [TestCase("""{"type":"0x6","to":"0x0000000000000000000000000000000000000002","frames":[null]}""", "frames", TestName = "ToTransaction_NullFrame_IsRejected")]
-    [TestCase("""{"type":"0x6","to":"0x0000000000000000000000000000000000000002","claims":[null]}""", "claims", TestName = "ToTransaction_NullClaim_IsRejected")]
-    [TestCase("""{"type":"0x6","to":"0x0000000000000000000000000000000000000002","witnesses":[null]}""", "witnesses", TestName = "ToTransaction_NullWitness_IsRejected")]
     public void FrameTransactionForRpc_ToTransaction_RejectsANullListEntry(string json, string field)
     {
         TransactionForRpc rpc = new EthereumJsonSerializer().Deserialize<TransactionForRpc>(json)!;
@@ -455,91 +441,6 @@ public class FrameTransactionForRpcTests
         };
 
         Assert.That(rpc.ToTransaction(validateUserInput: true).IsError, Is.False);
-    }
-
-    private const int Secp256k1EntriesAtTheCap = (int)(GasCap / Eip8141Constants.Secp256k1VerificationGasCost);
-
-    /// <summary><paramref name="count"/> SECP256K1 claims, each costing a full recovery.</summary>
-    /// <remarks>An explicit non-zero digest and a named key, so every claim is structurally acceptable.</remarks>
-    private static FrameClaimForRpc[] Secp256k1Claims(int count)
-    {
-        FrameClaimForRpc[] claims = new FrameClaimForRpc[count];
-        for (int i = 0; i < count; i++)
-        {
-            claims[i] = new FrameClaimForRpc
-            {
-                Verifier = Eip8141Constants.Secp256k1VerifierAddress,
-                Key = TestItem.AddressA.Bytes.ToArray(),
-                Msg = TestItem.KeccakA.BytesToArray(),
-            };
-        }
-
-        return claims;
-    }
-
-    /// <summary>The RPC gas cap also bounds the claim verification a frame transaction asks for.</summary>
-    /// <remarks>
-    /// The processor verifies every claim before it derives any gas budget, so capping the frame limits alone
-    /// leaves the verification work unpriced: a request can keep its frames tiny and repeat a SECP256K1 claim to
-    /// buy arbitrarily many recoveries off one call.
-    /// </remarks>
-    [TestCase(Secp256k1EntriesAtTheCap, false, TestName = "ToTransaction_ClaimWorkAtTheCap_IsAccepted")]
-    [TestCase(Secp256k1EntriesAtTheCap + 1, true, TestName = "ToTransaction_ClaimWorkAboveTheCap_IsRejected")]
-    public void FrameTransactionForRpc_ToTransaction_CountsClaimVerificationAgainstTheCap(int entries, bool expectedError)
-    {
-        FrameTransactionForRpc rpc = new()
-        {
-            To = TestItem.AddressB,
-            // Deliberately free of frame gas, so only the claim list can breach the cap.
-            Frames = [new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment }],
-            Claims = Secp256k1Claims(entries),
-        };
-
-        Result<Transaction> result = rpc.ToTransaction(validateUserInput: true, gasCap: GasCap);
-
-        Assert.That(result.IsError, Is.EqualTo(expectedError), result.Error);
-    }
-
-    /// <remarks>
-    /// The rejection reports the two terms apart, because the common one is a frame transaction carrying no
-    /// claims at all: a single combined figure blames a verification cost that contributed nothing to it.
-    /// </remarks>
-    [TestCase(0, 0UL, TestName = "ToTransaction_AboveTheCapWithoutClaims_ReportsAZeroVerificationTerm")]
-    [TestCase(2, 2 * Eip8141Constants.Secp256k1VerificationGasCost, TestName = "ToTransaction_AboveTheCapWithClaims_ReportsBothTerms")]
-    public void FrameTransactionForRpc_ToTransaction_ReportsTheFrameAndClaimTermsApart(int entries, ulong expectedClaimGas)
-    {
-        FrameTransactionForRpc rpc = new()
-        {
-            To = TestItem.AddressB,
-            Frames = [new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = GasCap + 1 }],
-            Claims = Secp256k1Claims(entries),
-        };
-
-        Result<Transaction> result = rpc.ToTransaction(validateUserInput: true, gasCap: GasCap);
-
-        Assert.That(result.Error, Is.EqualTo(
-            $"frame gas limits ({GasCap + 1}) and claim verification ({expectedClaimGas}) exceed the gas cap ({GasCap})"));
-    }
-
-    /// <summary>Claim work is charged on top of the frame limits, so neither alone hides the other.</summary>
-    /// <remarks>The saturating case also pins that the combined reservation does not wrap to a value under the cap.</remarks>
-    [TestCase(GasCap, TestName = "ToTransaction_ClaimWorkOnTopOfFrameGasAtTheCap_IsRejected")]
-    [TestCase(ulong.MaxValue, TestName = "ToTransaction_ClaimWorkSaturatingTheReservation_IsRejected")]
-    public void FrameTransactionForRpc_ToTransaction_AddsClaimWorkToTheFrameGas(ulong frameGas)
-    {
-        FrameTransactionForRpc rpc = new()
-        {
-            To = TestItem.AddressB,
-            Frames = [new FrameForRpc { Mode = (byte)FrameMode.Verify, ExecutionGas = frameGas }],
-            Claims = Secp256k1Claims(1),
-        };
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(rpc.ToTransaction(validateUserInput: true, gasCap: GasCap).IsError, Is.True);
-            // GasLimit still reports the frame sum alone, matching FrameTxDecoder.
-            Assert.That(rpc.ToTransaction(validateUserInput: true).Data!.GasLimit, Is.EqualTo(frameGas));
-        }
     }
 
     private static Transaction BuildKeyedFrameTx(UInt256[]? nonceKeys, ulong nonceSeq = 3)

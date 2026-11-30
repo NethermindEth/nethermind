@@ -96,50 +96,50 @@ public class InputData
             throw new T8nException("frame transaction requires a sender or a secretKey", T8nErrorCodes.ErrorJson);
         }
 
-        TxFrameClaim[]? claims = transaction.FrameClaims;
-        if (privateKey is null || claims is null)
+        if (privateKey is null || transaction.Frames is null)
         {
             return;
         }
 
-        // The signature hash covers the claims but not their witnesses, so filling one leaves the others valid.
-        byte[][] witnesses = transaction.ClaimWitnesses ?? new byte[claims.Length][];
-        if (witnesses.Length != claims.Length)
+        // A secp256k1 proof frame over the canonical signature hash with no proof yet is filled with the secret key's
+        // signature. The hash commits to the proof's length, so the placeholder is sized before it is taken.
+        TxFrame[] frames = transaction.Frames;
+        bool[] fillable = new bool[frames.Length];
+        for (int i = 0; i < frames.Length && frames[i].IsProof; i++)
         {
-            throw new T8nException("frame transaction must carry one witness per claim", T8nErrorCodes.ErrorJson);
+            TxFrame frame = frames[i];
+            if (frame.Proof.IsEmpty && frame.Data.Length == TxFrame.ClaimLength
+                && (frame.Target ?? transaction.SenderAddress) == Eip8141Constants.Secp256k1VerifierAddress && frame.ProvesSigHash)
+            {
+                if (!frame.GetProofKey()[(32 - Address.Size)..].SequenceEqual(privateKey.Address.Bytes))
+                {
+                    throw new T8nException($"proof frame {i} key does not match secretKey", T8nErrorCodes.ErrorJson);
+                }
+
+                fillable[i] = true;
+                frames[i] = WithProof(frame, new byte[Eip8141Constants.Secp256k1ProofLength]);
+            }
         }
 
         Ecdsa ecdsa = new();
-        ValueHash256? sigHash = null;
-        for (int i = 0; i < claims.Length; i++)
+        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(transaction);
+        for (int i = 0; i < frames.Length; i++)
         {
-            TxFrameClaim claim = claims[i];
-            if (witnesses[i] is { Length: > 0 } || claim.ResolvedWitnessLength == 0)
-            {
-                witnesses[i] ??= [];
-                continue;
-            }
+            if (!fillable[i]) continue;
 
-            if (claim.Verifier != Eip8141Constants.Secp256k1VerifierAddress)
-            {
-                throw new T8nException($"cannot fill frame claim {i}: only secp256k1 claims are fillable", T8nErrorCodes.ErrorJson);
-            }
-
-            if (claim.ResolveKey(transaction.SenderAddress) != privateKey.Address.ToHash())
-            {
-                throw new T8nException(claim.Key.IsEmpty
-                    ? "frame transaction sender does not match secretKey"
-                    : "frame claim key does not match secretKey", T8nErrorCodes.ErrorJson);
-            }
-
-            ValueHash256 msg = claim.ResolveMsg(claim.SignsCanonicalHash ? sigHash ??= FrameTxSigHash.ComputeValue(transaction) : default);
-            Signature signature = ecdsa.Sign(privateKey, in msg);
-            byte[] vrs = new byte[Eip8141Constants.Secp256k1WitnessLength];
-            vrs[0] = signature.RecoveryId;
-            signature.Bytes.CopyTo(vrs.AsSpan(1));
-            witnesses[i] = vrs;
+            Signature ecdsaSignature = ecdsa.Sign(privateKey, in sigHash);
+            byte[] vrs = new byte[Eip8141Constants.Secp256k1ProofLength];
+            vrs[0] = ecdsaSignature.RecoveryId;
+            ecdsaSignature.Bytes.CopyTo(vrs.AsSpan(1));
+            frames[i] = WithProof(frames[i], vrs);
         }
+    }
 
-        transaction.ClaimWitnesses = witnesses;
+    private static TxFrame WithProof(TxFrame frame, byte[] proof)
+    {
+        byte[] data = new byte[TxFrame.ClaimLength + proof.Length];
+        frame.Data.Span[..TxFrame.ClaimLength].CopyTo(data);
+        proof.CopyTo(data, TxFrame.ClaimLength);
+        return new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value, data);
     }
 }

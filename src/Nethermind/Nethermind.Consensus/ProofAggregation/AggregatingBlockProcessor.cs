@@ -11,21 +11,24 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp;
+using Nethermind.State.Proofs;
 using Metrics = Nethermind.Blockchain.Metrics;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
-/// <summary>Replaces the raw leanSPHINCS witnesses of a block being produced with an EIP-8288 aggregated dependency proof
-/// under <see cref="DependencyProofAggregation.BuilderOnly"/> and <see cref="DependencyProofAggregation.Mempool"/>.</summary>
+/// <summary>Strips the aggregatable leanSPHINCS proofs of a block being produced and proves their claims with an EIP-8288
+/// dependency proof under <see cref="DependencyProofAggregation.BuilderOnly"/> and <see cref="DependencyProofAggregation.Mempool"/>.</summary>
 /// <remarks>
-/// Runs on <see cref="IBlockProcessor.TransactionsExecuted"/>, after the raw proof is built and before finalization, so the
-/// header hash covers the replacement. A build under a deadline never waits for the prover: it schedules the block's
-/// statement and keeps the raw witnesses, and a later build of a block with the same leanSPHINCS dependencies uses the proof.
-/// A build without a deadline proves in place. The aggregated proof is used only when smaller than the raw one: a recursive
-/// STARK outweighs a few signatures.
-/// <para>A transaction known only from an EIP-8437 proof wrapper has no raw witness to fall back on, so a block holding one
-/// must carry the aggregated proof, extending the proofs that cover it. When that proof is not ready under a deadline, the
-/// build fails with <see cref="AggregatedProofNotReadyException"/> and is rebuilt without such transactions.</para>
+/// Runs on <see cref="IBlockProcessor.TransactionsExecuted"/>, after the transactions have executed with their proofs and
+/// before finalization, so the header covers the stripped transactions and the proof. Stripping changes no execution: a
+/// stripped frame keeps its claim and proof length, and is charged as before. A build under a deadline never waits for the
+/// prover: it schedules the block's statement and keeps the proofs inline, and a later build of a block with the same
+/// claims uses the proof. A build without a deadline proves in place. The proof is used only when it is smaller than the
+/// proofs it strips: a recursive STARK outweighs a few signatures.
+/// <para>A transaction known only from an EIP-8437 proof wrapper arrives stripped, with no proof to fall back on, so a block
+/// holding one must carry the dependency proof, extending the proofs that cover it. When that proof is not ready under a
+/// deadline, the build fails with <see cref="AggregatedProofNotReadyException"/> and is rebuilt without such transactions.</para>
 /// </remarks>
 /// <param name="blockTransactionsExecutor">The scope's executor; only a production executor aggregates, and a scope that
 /// registers none, such as one supplying its own block processor, never does.</param>
@@ -57,7 +60,7 @@ public sealed class AggregatingBlockProcessor(
         }
 
         bool rebuild = _production.Excludes(suggestedBlock.Header);
-        void Aggregate(Block block) => TryAggregate(block, spec, rebuild, token);
+        void Aggregate(Block block) => TryAggregate(block, rebuild, token);
         inner.TransactionsExecuted += Aggregate;
         try
         {
@@ -72,47 +75,21 @@ public sealed class AggregatingBlockProcessor(
 
     /// <param name="rebuild">Whether the build leaves aggregated transactions out, so the statement covering them, scheduled
     /// by the build it replaces, is not displaced by this one's.</param>
-    private void TryAggregate(Block block, IReleaseSpec spec, bool rebuild, CancellationToken token)
+    private void TryAggregate(Block block, bool rebuild, CancellationToken token)
     {
-        if (block.DependencyProof is not { Length: > 0 } rawProof || !FrameTxDependencyProof.TryDecode(rawProof, out byte[][] witnesses)) return;
-
-        FrameTxDependencyProof.Dependency[] dependencies = FrameTxDependencyProof.BlockDependencies(block);
-        List<AggregatedDependency> aggregated = [];
-        List<ReadOnlyMemory<byte>> aggregatedWitnesses = [];
-        List<AggregatedDependency> unwitnessed = [];
-        List<byte[]> raw = [];
-        for (int j = 0; j < dependencies.Length; j++)
-        {
-            if (!AggregatedDependencyProof.IsAggregated(dependencies[j]))
-            {
-                raw.Add(witnesses[j]);
-                continue;
-            }
-
-            AggregatedDependency dependency = Eip8288Dependencies.Map(dependencies[j].Key, dependencies[j].Msg);
-            // Only a transaction known from a proof wrapper leaves a leanSPHINCS witness empty: a proof covers it instead.
-            if (witnesses[j].Length == 0)
-            {
-                unwitnessed.Add(dependency);
-                continue;
-            }
-
-            aggregated.Add(dependency);
-            byte[] witness = new byte[Eip8288Constants.LeanSphincsWitnessBytes];
-            dependencies[j].Key.Bytes.CopyTo(witness);
-            witnesses[j].CopyTo(witness.AsSpan(ValueHash256.MemorySize));
-            aggregatedWitnesses.Add(witness);
-        }
-
-        if (aggregated.Count == 0 && unwitnessed.Count == 0) return;
+        Transaction[] transactions = block.Transactions;
+        List<AggregatedDependency> dependencies = AggregatedDependencyProof.Strippable(transactions, out List<ReadOnlyMemory<byte>> witnesses);
+        // Only a transaction known from a proof wrapper arrives stripped: an aggregate covers it instead of a proof.
+        List<AggregatedDependency> unwitnessed = AggregatedDependencyProof.StrippedDependencies(transactions);
+        if (unwitnessed.Count != 0) unwitnessed.RemoveAll(new HashSet<AggregatedDependency>(dependencies).Contains);
+        if (dependencies.Count == 0 && unwitnessed.Count == 0) return;
 
         bool mustAggregate = unwitnessed.Count != 0;
-        // The block's dependencies are sorted by key before message, the guest's by message: reorder both together.
-        List<AggregatedDependency> canonical = Eip8288Dependencies.Canonicalize([.. aggregated, .. unwitnessed]);
+        List<AggregatedDependency> canonical = Eip8288Dependencies.Canonicalize([.. dependencies, .. unwitnessed]);
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(canonical);
         if (!proofCache.TryGetProof(depsHash, out byte[] stark))
         {
-            AggregationInput? input = Plan(aggregated, aggregatedWitnesses, unwitnessed, canonical);
+            AggregationInput? input = Plan(dependencies, witnesses, unwitnessed, canonical);
             if (input is null || token.CanBeCanceled)
             {
                 if (input is not null && !rebuild) proofCache.Schedule(canonical, depsHash, input);
@@ -127,8 +104,8 @@ public sealed class AggregatingBlockProcessor(
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                // The raw proof is already valid, so a prover failure costs only the aggregation, not the block.
-                if (_logger.IsWarn) _logger.Warn($"EIP-8288 aggregation of block {block.ToString(Block.Format.Short)} failed, keeping raw witnesses: {exception.Message}");
+                // The block is already valid with its proofs inline, so a prover failure costs only the aggregation.
+                if (_logger.IsWarn) _logger.Warn($"EIP-8288 aggregation of block {block.ToString(Block.Format.Short)} failed, keeping proofs inline: {exception.Message}");
                 Interlocked.Increment(ref Metrics.LeanRawFallbacks);
                 if (mustAggregate) NotReady(block, null);
                 return;
@@ -137,18 +114,32 @@ public sealed class AggregatingBlockProcessor(
             proofCache.Remember(canonical, depsHash, stark);
         }
 
-        byte[] proof = AggregatedDependencyProof.Encode(stark, raw);
-        if (proof.Length >= rawProof.Length && !mustAggregate)
+        byte[] proof = AggregatedDependencyProof.Encode(stark);
+        Transaction[] stripped = new Transaction[transactions.Length];
+        long saved = 0;
+        for (int i = 0; i < transactions.Length; i++)
+        {
+            stripped[i] = Eip8288Dependencies.Strip(transactions[i]);
+            if (ReferenceEquals(stripped[i], transactions[i])) continue;
+
+            stripped[i].Hash = transactions[i].Hash;
+            saved += TxDecoder.Instance.GetLength(transactions[i], RlpBehaviors.None) - TxDecoder.Instance.GetLength(stripped[i], RlpBehaviors.None);
+        }
+
+        if (proof.Length >= saved && !mustAggregate)
         {
             Interlocked.Increment(ref Metrics.LeanRawFallbacks);
             return;
         }
 
         token.ThrowIfCancellationRequested();
+        stripped.CopyTo(transactions);
+        AggregatedDependencyProof.MarkProven(block);
+        block.Header.TxRoot = TxTrie.CalculateRoot(transactions);
         block.DependencyProof = proof;
         block.Header.DependencyProofHash = Keccak.Compute(proof);
         Interlocked.Increment(ref Metrics.LeanAggregatedBlocks);
-        if (_logger.IsDebug) _logger.Debug($"Aggregated {aggregated.Count} leanSPHINCS witnesses of block {block.ToString(Block.Format.Short)}: {rawProof.Length} -> {proof.Length} bytes");
+        if (_logger.IsDebug) _logger.Debug($"Stripped {dependencies.Count} leanSPHINCS proofs of block {block.ToString(Block.Format.Short)}, saving {saved} bytes for a {proof.Length}-byte proof");
     }
 
     /// <summary>Folds every witness, or extends the proven statement sharing the most dependencies, whichever is estimated

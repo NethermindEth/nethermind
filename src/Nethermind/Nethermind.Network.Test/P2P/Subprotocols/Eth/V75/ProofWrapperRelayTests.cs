@@ -16,11 +16,11 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
 using Nethermind.Network.P2P.Subprotocols.Eth.V75;
 using Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Stats.Model;
 using Nethermind.Specs.Forks;
@@ -31,9 +31,21 @@ using NUnit.Framework;
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V75;
 
 /// <summary>EIP-8437 wrapper discovery, retrieval, validation, relay and mempool aggregation.</summary>
-[Parallelizable(ParallelScope.All)]
+[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class ProofWrapperRelayTests
 {
+    private bool _idWasEnabled;
+
+    [OneTimeSetUp]
+    public void EnableTheId()
+    {
+        _idWasEnabled = FrameTxId.IsEnabled;
+        FrameTxId.IsEnabled = true;
+    }
+
+    [OneTimeTearDown]
+    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
+
     [Test]
     public async Task Fetch_ValidWrapper_AdmitsItsTransactions_AndRelaysIt()
     {
@@ -47,7 +59,7 @@ public class ProofWrapperRelayTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
-            context.TxPool.Received(1).SubmitTx(Arg.Is<Transaction>(tx => FrameTxClaimVerifier.HasAggregatedWitness(tx)), TxHandlingOptions.None);
+            context.TxPool.Received(1).SubmitTx(Arg.Is<Transaction>(tx => Eip8288Dependencies.HasStrippedFrame(tx)), TxHandlingOptions.None);
             Assert.That(other.Announced, Has.Count.EqualTo(1));
             Assert.That(sender.Announced, Is.Empty, "the wrapper came from it");
             Assert.That(context.ProofCache.Covers(wrapper.Deps), Is.True, "the builder can cover its transactions");
@@ -943,7 +955,7 @@ public class ProofWrapperRelayTests
     }
 
     /// <summary>An elided blob-carrying frame transaction is sampled only when a verified wrapper covered it: one without
-    /// aggregated witnesses goes to the pool as before.</summary>
+    /// stripped proofs goes to the pool as before.</summary>
     [Test]
     public void Registry_SamplesOnlyAggregatedBlobFrameTransactions()
     {
@@ -1008,10 +1020,10 @@ public class ProofWrapperRelayTests
     }
 
     [Test]
-    public async Task Fetch_RetainedWitnessFails_DiscardsTheWrapper()
+    public async Task Fetch_RetainedProofFails_DiscardsTheWrapper()
     {
         using Context context = new();
-        context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.Invalid.WithMessage(FrameTxClaimVerifier.InvalidClaim));
+        context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.Invalid.WithMessage(FrameTxValidation.ProofClaimDoesNotHold));
         ProofWrapper wrapper = context.Wrapper(Tx(0, TestItem.KeccakA, withSecp256k1Claim: true));
         FakePeer other = context.Peer();
 
@@ -1220,18 +1232,17 @@ public class ProofWrapperRelayTests
         return tx;
     }
 
-    /// <summary>A reorg returns a transaction with aggregated witnesses to the pool; the proof of the block it came from
-    /// covers it, so it is re-aggregated into a wrapper peers can fetch.</summary>
+    /// <summary>A reorg returns a transaction with stripped proofs to the pool; the proof of the block it came from covers
+    /// it, so it is re-aggregated into a wrapper peers can fetch.</summary>
     [Test]
     public void Aggregate_ReorgedAggregatedTransaction_IsReaggregatedFromItsBlocksProof()
     {
         using Context context = new();
-        Transaction reorged = Tx(0, TestItem.KeccakA, withSecp256k1Claim: true);
-        Transaction sibling = Tx(1, TestItem.KeccakB);
+        Transaction reorged = Eip8288Dependencies.Strip(Tx(0, TestItem.KeccakA, withSecp256k1Claim: true));
+        Transaction sibling = Eip8288Dependencies.Strip(Tx(1, TestItem.KeccakB));
         Block block = Build.A.Block.WithTransactions(reorged, sibling).TestObject;
-        List<AggregatedDependency> blockDeps = AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(block));
+        List<AggregatedDependency> blockDeps = AggregatedDependencyProof.StrippedDependencies(block.Transactions);
         context.Relay.RememberBlockProof(block, context.Verifier.Prove(Eip8288Dependencies.ComputeDepsHash(blockDeps)));
-        reorged.ClaimWitnesses![0] = FrameTxClaimVerifier.AggregatedWitness;
         context.TxPool.GetPendingTransactions().Returns([reorged]);
 
         ProofWrapper wrapper = context.Relay.Aggregate()!;
@@ -1245,12 +1256,26 @@ public class ProofWrapperRelayTests
         }
     }
 
+    /// <summary>A transaction whose fee cap stays under the base fee after two blocks of the steepest decrease is not proven
+    /// for: it cannot be included soon.</summary>
+    [TestCase(49UL, true)]
+    [TestCase(48UL, false)]
+    public void Aggregate_LeavesOutATransactionTheBaseFeeExcludesForTwoBlocks(ulong maxFee, bool aggregated)
+    {
+        using Context context = new();
+        context.BlockTree.Head.Returns(Build.A.Block.WithBaseFeePerGas(64).TestObject);
+        Transaction tx = Tx(0, TestItem.KeccakA);
+        tx.DecodedMaxFeePerGas = maxFee;
+        context.TxPool.GetPendingTransactions().Returns([tx]);
+
+        Assert.That(context.Relay.Aggregate() is not null, Is.EqualTo(aggregated));
+    }
+
     [Test]
     public void Aggregate_AggregatedTransactionNoProofCovers_IsLeftOut()
     {
         using Context context = new();
-        Transaction orphan = Tx(0, TestItem.KeccakA);
-        orphan.ClaimWitnesses![0] = FrameTxClaimVerifier.AggregatedWitness;
+        Transaction orphan = Eip8288Dependencies.Strip(Tx(0, TestItem.KeccakA));
         context.TxPool.GetPendingTransactions().Returns([orphan]);
 
         Assert.That(context.Relay.Aggregate(), Is.Null);

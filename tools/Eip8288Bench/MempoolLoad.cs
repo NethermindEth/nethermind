@@ -18,7 +18,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Tools.Eip8288Bench;
 
-/// <summary>Scenario A: a Poisson stream of EIP-8141 frame transactions with leanSPHINCS claims, submitted in their pooled form
+/// <summary>Scenario A: a Poisson stream of EIP-8141 frame transactions with leanSPHINCS proof frames, submitted in their pooled form
 /// to a running network, timed by each node's <c>newPendingTransactions</c> subscription.</summary>
 /// <remarks>Every transaction comes from its own funded account at nonce 0, so admission never waits on nonce order. Latency runs
 /// from a transaction's first submission to its arrival at each other node, whether as a pooled transaction or, under
@@ -128,7 +128,7 @@ internal static class MempoolLoad
             options.Int("sign-parallelism", Environment.ProcessorCount));
 
         List<Item> wrappers = Build(plan, pool, random, rpc.Length, dupFraction, sharedFraction, hotSet, options.Int("accounts", 20_000));
-        Console.Error.WriteLine($"built {wrappers.Count} transactions, {wrappers.Sum(w => w.Deps)} leanSPHINCS claims, " +
+        Console.Error.WriteLine($"built {wrappers.Count} transactions, {wrappers.Sum(w => w.Deps)} leanSPHINCS proof frames, " +
             $"{wrappers.Sum(w => (long)w.Encoded.Length) / 1024} KiB");
 
         Stopwatch clock = Stopwatch.StartNew();
@@ -195,39 +195,50 @@ internal static class MempoolLoad
         return items;
     }
 
-    /// <summary>A frame transaction its sender approves through its secp256k1 claim, carrying one leanSPHINCS claim per pool
-    /// record, each over its pre-signed message, with its witness.</summary>
+    /// <summary>A frame transaction its sender approves through its secp256k1 proof frame, carrying one aggregatable
+    /// leanSPHINCS proof frame per pool record, each over its pre-signed message.</summary>
     private static Transaction Transaction(PrivateKey key, SignaturePool pool, List<int> claims)
     {
-        TxFrame[] frames = [new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, UInt256.Zero, default)];
-        TxFrameClaim[] frameClaims = new TxFrameClaim[claims.Count + 1];
-        frameClaims[0] = new TxFrameClaim(Eip8141Constants.Secp256k1VerifierAddress, default, default, 0, 0);
+        TxFrame[] frames = new TxFrame[claims.Count + 2];
+        frames[0] = Proof(Eip8141Constants.Secp256k1VerifierAddress, key.Address.Bytes, default,
+            new byte[Eip8141Constants.Secp256k1ProofLength], Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost);
+        // The pool's witness is the key followed by the signature; a proof frame's proof is the signature alone.
         for (int i = 0; i < claims.Count; i++)
         {
-            frameClaims[i + 1] = new TxFrameClaim(Eip8141Constants.LeanSphincsVerifierAddress, pool.Key.ToByteArray(),
-                pool.Records[claims[i]].Message.ToByteArray(), 0, 0);
+            frames[i + 1] = Proof(Eip8141Constants.LeanSphincsVerifierAddress, pool.Key.Bytes, pool.Records[claims[i]].Message.Bytes,
+                pool.Records[claims[i]].Witness.AsSpan(ValueHash256.MemorySize), Eip8288Dependencies.StrippedFrameMinGas);
         }
 
+        // Default code approves on the claim of the secp256k1 proof frame at index 0.
+        frames[^1] = new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, UInt256.Zero, new byte[] { 0 });
         Transaction transaction = new()
         {
             Type = TxType.FrameTx,
             ChainId = ChainId,
             SenderAddress = key.Address,
             Frames = frames,
-            FrameClaims = frameClaims,
             GasPrice = 1_000_000_000,
             MaxFee = 1_000_000_000_000_000_000,
         };
-        byte[][] witnesses = new byte[frameClaims.Length][];
+        // compute_sig_hash elides every proof, so the signature is filled in after the hash is taken.
         Signature signature = new Ecdsa().Sign(key, FrameTxSigHash.ComputeValue(transaction));
-        witnesses[0] = new byte[Eip8141Constants.Secp256k1WitnessLength];
-        witnesses[0][0] = signature.RecoveryId;
-        signature.Bytes.CopyTo(witnesses[0].AsSpan(1));
-        // The pool's witness is the key followed by the signature; a claim's witness is the signature alone.
-        for (int i = 0; i < claims.Count; i++) witnesses[i + 1] = pool.Records[claims[i]].Witness[ValueHash256.MemorySize..];
-        transaction.ClaimWitnesses = witnesses;
+        byte[] secp256k1 = new byte[Eip8141Constants.Secp256k1ProofLength];
+        secp256k1[0] = signature.RecoveryId;
+        signature.Bytes.CopyTo(secp256k1.AsSpan(1));
+        frames[0] = Proof(Eip8141Constants.Secp256k1VerifierAddress, key.Address.Bytes, default, secp256k1, frames[0].ExecutionGasLimit);
         transaction.Hash = transaction.CalculateHash();
         return transaction;
+    }
+
+    /// <summary>A proof frame of <paramref name="verifier"/>: <paramref name="claimKey"/> left-padded to a word,
+    /// <paramref name="msg"/> (zero for the canonical signature hash) and <paramref name="proof"/>.</summary>
+    private static TxFrame Proof(Address verifier, ReadOnlySpan<byte> claimKey, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, ulong gasLimit)
+    {
+        byte[] data = new byte[TxFrame.ClaimLength + proof.Length];
+        claimKey.CopyTo(data.AsSpan(32 - claimKey.Length));
+        msg.CopyTo(data.AsSpan(32));
+        proof.CopyTo(data.AsSpan(TxFrame.ClaimLength));
+        return new TxFrame(FrameMode.Proof, FrameFlags.None, verifier, gasLimit, UInt256.Zero, data);
     }
 
     private static async Task DelayedSend(HttpClient http, string url, byte[] wrapper, Submission submission, Stopwatch clock, int delayMs)

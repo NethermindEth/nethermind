@@ -16,7 +16,6 @@ using Nethermind.Core;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Threading;
-using Nethermind.Crypto;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -182,7 +181,6 @@ public class FrameTxPrefixSimulatorTests
         yield return new TestCaseData(new TrieException("trie failure")).SetName("trie error");
         yield return new TestCaseData(new ObjectDisposedException("db")).SetName("disposed db");
         yield return new TestCaseData(new IOException("disk failure")).SetName("disk error");
-        yield return new TestCaseData(new NativeLeanBackendException("native Lean verifier panicked")).SetName("native leanSPHINCS verifier fault");
     }
 
     [TestCaseSource(nameof(NodeFaults))]
@@ -526,12 +524,12 @@ public class FrameTxPrefixSimulatorTests
     }
 
     [TestCase(false, ExecutionOptions.FrameValidationPrefixOnly)]
-    [TestCase(true, ExecutionOptions.FrameValidationPrefixOnly | ExecutionOptions.FrameClaimsPreVerified)]
-    public void Simulate_ForwardsTheCallersSignaturePrecondition(bool preValidated, ExecutionOptions expected)
+    [TestCase(true, ExecutionOptions.FrameValidationPrefixOnly | ExecutionOptions.FrameProofsPreVerified)]
+    public void Simulate_ForwardsTheCallersProofPrecondition(bool preValidated, ExecutionOptions expected)
     {
         using FrameTxPrefixSimulator simulator = CreateOverBuiltEnv(out _, out ITransactionProcessor processor);
 
-        simulator.Simulate(FrameTx(), claimsPreVerified: preValidated);
+        simulator.Simulate(FrameTx(), proofsPreVerified: preValidated);
 
         processor.Received(1).Process(Arg.Any<Transaction>(), Arg.Any<ITxTracer>(), expected);
     }
@@ -630,7 +628,6 @@ public class FrameTxPrefixSimulatorTests
         Type = TxType.FrameTx,
         SenderAddress = TestItem.AddressA,
         Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 50_000, UInt256.Zero, default)],
-        FrameClaims = [],
         DecodedMaxFeePerGas = UInt256.One,
     };
 

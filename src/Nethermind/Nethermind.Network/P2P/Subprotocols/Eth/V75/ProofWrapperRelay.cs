@@ -30,11 +30,11 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V75;
 /// <c>eth/75</c>, and aggregates pending transactions no wrapper covers into new ones.</summary>
 /// <remarks>
 /// <para>A fetched wrapper is checked against its sender's announcement and any manifest before its proof is verified, and
-/// its transactions are then submitted to the pool with their aggregated witnesses marked proven. Its proof is remembered by
+/// its transactions are then submitted to the pool with their stripped proof frames marked proven. Its proof is remembered by
 /// <see cref="DependencyProofCache"/>, from which the block builder covers those transactions. It is relayed when its eligible
 /// transactions, already pending, newly admitted or awaiting cells, are at least one and no fewer than those it rejected, as
 /// EIP-8437 asks.</para>
-/// <para>A block's aggregated proof is remembered too, so a transaction a reorg returns to the pool with aggregated witnesses
+/// <para>A block's dependency proof is remembered too, so a transaction a reorg returns to the pool with stripped proofs
 /// stays buildable and is re-aggregated into a wrapper by the next aggregation round.</para>
 /// <para>Wrappers are exchanged only while EIP-8288 is active at the current time; received messages are ignored otherwise.
 /// A wrapper's blob-carrying transactions, their blob data elided, go to EIP-8070 cell sampling.</para>
@@ -221,6 +221,7 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         if (!IsActive) return Task.CompletedTask;
 
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.AnnouncementReceived, announcements.Count);
         lock (_lock)
         {
             // Looked up under the lock: a peer removed before it records nothing, and one removed after is cleaned up by
@@ -278,6 +279,7 @@ public sealed class ProofWrapperRelay : IDisposable
             state.Exchange(wrapper);
         }
 
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.Served, served.Count);
         return served;
     }
 
@@ -300,6 +302,7 @@ public sealed class ProofWrapperRelay : IDisposable
             size += manifest.Length * ValueHash256.MemorySize;
         }
 
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.ManifestsServed, served.Count);
         return served;
     }
 
@@ -307,6 +310,7 @@ public sealed class ProofWrapperRelay : IDisposable
     internal void AddLocal(ProofWrapper wrapper)
     {
         _proofCache.Remember(wrapper.Deps, wrapper.DepsHash, wrapper.Proof);
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.Built);
         bool held = Hold(wrapper);
         if (held) AnnounceToAll(wrapper);
         if (_logger.IsDebug) _logger.Debug($"Built proof wrapper {wrapper.Hash}: {wrapper.Transactions.Length} transactions, {wrapper.Length} bytes{(held ? ", announced" : ", not held")}");
@@ -383,6 +387,7 @@ public sealed class ProofWrapperRelay : IDisposable
         }
         catch (ProtocolViolation violation)
         {
+            ProofWrapperMetrics.Record(ProofWrapperMetrics.Violation);
             if (_logger.IsDebug) _logger.Debug($"Disconnecting an eth/75 peer: {violation.Message}");
             peer.Disconnect(violation.Message);
         }
@@ -581,6 +586,7 @@ public sealed class ProofWrapperRelay : IDisposable
             // are unavailable from this peer.
             while (pending.Count != 0)
             {
+                ProofWrapperMetrics.Record(ProofWrapperMetrics.Requested, pending.Count);
                 IReadOnlyList<ServedWrapper> served = await peer.GetProofWrappers(pending, compact, _shutdown.Token);
                 if (served.Count == 0) break;
 
@@ -601,6 +607,7 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         // An announcement the bounded record forgot cannot be checked, so the wrapper is left to another announcer.
         if (!state.Announced.TryGet(served.Hash, out WrapperAnnouncement announcement)) return;
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.Received);
         // A served item is never longer than its canonical wrapper, which the announcement gives; checked before decoding.
         if (served.Item.Length > announcement.Length) throw new ProtocolViolation("served wrapper exceeds its announced length");
         ProofWrapperCodec.Verdict verdict = ProofWrapperCodec.TryDecode(served.Item, compact ? ResolveEncoding : null, announcement.Length,
@@ -608,6 +615,7 @@ public sealed class ProofWrapperRelay : IDisposable
         switch (verdict)
         {
             case ProofWrapperCodec.Verdict.CacheMiss when retryFull is not null:
+                ProofWrapperMetrics.Record(ProofWrapperMetrics.CacheMiss);
                 retryFull.Add(served.Hash);
                 return;
             case ProofWrapperCodec.Verdict.Malformed or ProofWrapperCodec.Verdict.CacheMiss:
@@ -646,6 +654,7 @@ public sealed class ProofWrapperRelay : IDisposable
                 if (!CanVerify(state.Budget)) return;
                 if (!TryTakeVerification(state.Budget))
                 {
+                    ProofWrapperMetrics.Record(ProofWrapperMetrics.VerificationDeferred);
                     deferred.Add(served.Hash);
                     return;
                 }
@@ -659,6 +668,7 @@ public sealed class ProofWrapperRelay : IDisposable
             return;
         }
 
+        ProofWrapperMetrics.Record(verified ? ProofWrapperMetrics.ProofReused : ProofWrapperMetrics.ProofVerified);
         state.Exchange(wrapper);
         // Only a proof this node verified itself, which became new coverage, earns a place in the reserved part of the caps.
         if (Accept(wrapper, peer, state) && !verified)
@@ -667,12 +677,12 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
-    /// <summary>Admits a verified wrapper's transactions, and holds and relays it unless a retained witness fails.</summary>
+    /// <summary>Admits a verified wrapper's transactions, and holds and relays it unless a retained proof fails.</summary>
     /// <returns>Whether the wrapper was held and admitted at least one transaction, which credits its sender; a wrapper whose
     /// transactions only await cells may still be relayed.</returns>
     private bool Accept(ProofWrapper wrapper, IProofWrapperPeer peer, PeerState source)
     {
-        // The proof stands for its dependencies whatever the transactions' other witnesses, so the transactions it admits
+        // The proof stands for its dependencies whatever the transactions' other proofs, so the transactions it admits
         // stay buildable even when the wrapper is discarded below.
         _proofCache.Remember(wrapper.Deps, wrapper.DepsHash, wrapper.Proof);
         ProofWrapperCodec.MarkCovered(wrapper);
@@ -693,12 +703,18 @@ public sealed class ProofWrapperRelay : IDisposable
                 // A blob-carrying transaction awaiting its cells is not admitted yet; EIP-8437 lets its wrapper circulate meanwhile.
                 case Admission.Pending: pending++; break;
                 case Admission.Skipped: skipped++; break;
-                case Admission.Rejected when FrameTxClaimVerifier.IsWitnessError(result.Message):
-                    Discard(wrapper.Hash.ValueHash256, $"retained witness of {transaction.Hash} failed: {result.Message}");
+                case Admission.Rejected when result.Message == FrameTxValidation.ProofClaimDoesNotHold:
+                    Discard(wrapper.Hash.ValueHash256, $"retained proof of {transaction.Hash} failed: {result.Message}");
                     return false;
                 default: rejected++; break;
             }
         }
+
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.TxAdmitted, admitted);
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.TxKnown, known);
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.TxAwaitingCells, pending);
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.TxSkipped, skipped);
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.TxRejected, rejected);
 
         if (admitted == 0 && known == 0 && pending == 0)
         {
@@ -835,6 +851,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
         if (announcements.Count == 0) return;
 
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.Announced, announcements.Count);
         announcements.Sort(static (left, right) => left.Hash.CompareTo(right.Hash));
         for (int offset = 0; offset < announcements.Count; offset += Eth75Protocol.MaxAnnouncedWrappers)
         {
@@ -849,6 +866,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
     private void Discard(in ValueHash256 hash, string reason)
     {
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.Discarded);
         if (_logger.IsDebug) _logger.Debug($"Discarded proof wrapper {hash}: {reason}");
         _discarded.Set(hash);
         Complete(hash);
@@ -924,29 +942,25 @@ public sealed class ProofWrapperRelay : IDisposable
     private void OnNewPending(object? sender, TxEventArgs args)
     {
         Transaction tx = args.Transaction;
-        if (tx.Type != TxType.FrameTx || FrameTxClaimVerifier.HasAggregatedWitness(tx)) return;
+        if (tx.Type != TxType.FrameTx || Eip8288Dependencies.HasStrippedFrame(tx)) return;
 
-        // A pooled transaction normalizes to the encoding a compact response refers to.
+        // A complete transaction normalizes to the encoding a compact response refers to.
         if (ProofWrapperCodec.Normalize(tx) is { } encoding) _encodings.Set(ProofWrapperCodec.EncodingHash(encoding), encoding);
     }
 
     private void OnBlockAddedToMain(object? sender, BlockReplacementEventArgs args)
     {
         Block block = args.Block;
-        if (block.DependencyProof is not [Eip8288Constants.DependencyProofVersionAggregated, ..] proof
-            || !AggregatedDependencyProof.TryDecode(proof, out byte[] stark, out _))
-        {
-            return;
-        }
+        if (block.DependencyProof is not { } proof || !AggregatedDependencyProof.TryDecode(proof, out ReadOnlyMemory<byte> stark)) return;
 
-        // The block was validated, so its proof stands for its leanSPHINCS dependencies: a reorg returning its transactions
+        // The block was validated, so its proof stands for its stripped proof frames: a reorg returning its transactions
         // to the pool can then still build and re-aggregate them.
-        Task.Run(() => RememberBlockProof(block, stark));
+        Task.Run(() => RememberBlockProof(block, stark.ToArray()));
     }
 
     internal void RememberBlockProof(Block block, byte[] stark)
     {
-        List<AggregatedDependency> deps = AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(block));
+        List<AggregatedDependency> deps = AggregatedDependencyProof.StrippedDependencies(block.Transactions);
         if (deps.Count != 0) _proofCache.Remember(deps, Eip8288Dependencies.ComputeDepsHash(deps), stark);
     }
 
@@ -954,6 +968,7 @@ public sealed class ProofWrapperRelay : IDisposable
     /// it rolls, and pending transactions are aggregated.</summary>
     internal void Tick()
     {
+        UpdateGauges();
         if (!_peers.IsEmpty) _ = Schedule();
         StartAggregation();
     }
@@ -1003,15 +1018,14 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <summary>Aggregates pending frame transactions no held wrapper covers, blob-carrying ones included, into one wrapper.</summary>
-    /// <remarks>A transaction with raw witnesses contributes them; one known only from a wrapper or a reorged block, which a
-    /// held wrapper no longer covers, is re-aggregated from the proofs that cover it, and is left out when none does. A
+    /// <remarks>A complete transaction contributes its leanSPHINCS proofs; one known only from a wrapper or a reorged block,
+    /// which a held wrapper no longer covers, is re-aggregated from the proofs that cover it, and is left out when none does. A
     /// blob-carrying transaction enters in EIP-8070's elided form, as <see cref="ProofWrapperCodec.Normalize"/> requires.</remarks>
     /// <returns>The wrapper, or <see langword="null"/> when there is nothing to aggregate.</returns>
     internal ProofWrapper? Aggregate()
     {
         List<(Transaction Tx, byte[] Encoding)> chosen = [];
-        List<AggregatedDependency> witnessedDeps = [];
-        List<ReadOnlyMemory<byte>> witnesses = [];
+        List<Transaction> complete = [];
         List<AggregatedDependency> unwitnessed = [];
         int length = 0;
         foreach (Transaction tx in AggregationCandidates())
@@ -1019,7 +1033,7 @@ public sealed class ProofWrapperRelay : IDisposable
             if (chosen.Count == MaxProducedTransactions) break;
             if (tx.Type != TxType.FrameTx || IsCovered(tx.Hash!) || ProofWrapperCodec.Normalize(tx) is not { } encoding) continue;
 
-            bool aggregated = FrameTxClaimVerifier.HasAggregatedWitness(tx);
+            bool aggregated = Eip8288Dependencies.HasStrippedFrame(tx);
             List<AggregatedDependency> deps = ProofWrapperCodec.AggregatedDependencies(tx);
             if (aggregated && !_proofCache.Covers(deps)) continue;
 
@@ -1028,25 +1042,13 @@ public sealed class ProofWrapperRelay : IDisposable
             if (length + added > ProofWrapperCodec.MaxWrapperBytes - Eip8288Constants.MaxAggregateProofBytes - 64 * 1024) continue;
             length += added;
             chosen.Add((tx, encoding));
-            if (aggregated)
-            {
-                unwitnessed.AddRange(deps);
-                continue;
-            }
-
-            FrameTxDependencyProof.Dependency[] resolved = FrameTxDependencyProof.Resolve(tx);
-            for (int i = 0; i < resolved.Length; i++)
-            {
-                if (!AggregatedDependencyProof.IsAggregated(resolved[i])) continue;
-                witnessedDeps.Add(Eip8288Dependencies.Map(resolved[i].Key, resolved[i].Msg));
-                byte[] witness = new byte[Eip8288Constants.LeanSphincsWitnessBytes];
-                resolved[i].Key.Bytes.CopyTo(witness);
-                tx.ClaimWitnesses![i].CopyTo(witness.AsSpan(ValueHash256.MemorySize));
-                witnesses.Add(witness);
-            }
+            if (aggregated) unwitnessed.AddRange(deps);
+            else complete.Add(tx);
         }
 
         if (chosen.Count == 0) return null;
+
+        List<AggregatedDependency> witnessedDeps = AggregatedDependencyProof.Strippable(complete, out List<ReadOnlyMemory<byte>> witnesses);
 
         List<AggregatedDependency> canonical = Eip8288Dependencies.Canonicalize([.. witnessedDeps, .. unwitnessed]);
         List<RecursiveProofInput> covering = [];
@@ -1071,13 +1073,16 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>The uncovered pending frame transactions, the blob pool's included, highest effective tip at the head's base
     /// fee first, as block production picks them; a blob pool light record is read in full, without blob data, only once it is
     /// reached.</summary>
+    /// <remarks>A transaction whose fee cap stays under the base fee after two blocks of the steepest EIP-1559 decrease
+    /// cannot be included soon, so proving it would be wasted (ethereum/EIPs#12628).</remarks>
     private IEnumerable<Transaction> AggregationCandidates()
     {
         UInt256 baseFee = _blockTree.Head?.Header.BaseFeePerGas ?? UInt256.Zero;
+        UInt256 feeFloor = baseFee * 49 / 64;
         List<(Transaction Tx, bool Light, bool Payable, UInt256 Tip)> candidates = [];
         void Add(Transaction tx, bool light)
         {
-            if (tx.Type != TxType.FrameTx || IsCovered(tx.Hash!)) return;
+            if (tx.Type != TxType.FrameTx || tx.MaxFeePerGas < feeFloor || IsCovered(tx.Hash!)) return;
             bool payable = tx.TryCalculatePremiumPerGas(baseFee, out UInt256 tip);
             candidates.Add((tx, light, payable, tip));
         }
@@ -1108,6 +1113,17 @@ public sealed class ProofWrapperRelay : IDisposable
             BlobAlternate alternate = entry.Value;
             _sampledEncodings.Set(entry.Key, alternate.EncodingHash);
             _sparseBlobPoolPeerRegistry.RecordTransaction(alternate.Peer, alternate.Transaction);
+        }
+    }
+
+    private void UpdateGauges()
+    {
+        Metrics.ProofWrapperPeers = _peers.Count;
+        lock (_lock)
+        {
+            Metrics.ProofWrapperHeld = _held.Count;
+            Metrics.ProofWrapperHeldBytes = _heldBytes;
+            Metrics.ProofWrapperFetches = _fetches.Count;
         }
     }
 

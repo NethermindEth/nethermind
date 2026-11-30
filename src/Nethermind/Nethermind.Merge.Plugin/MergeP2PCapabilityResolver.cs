@@ -91,17 +91,17 @@ public class MergeP2PCapabilityResolver : IP2PCapabilityResolver, IDisposable
         // otherwise a chain without EIP-7594 would never exchange dependency proofs.
         if (_txPoolConfig.BlobsSupport.IsEnabled()
             ? IsEip7594Enabled()
-            : IsEip8141Scheduled())
+            : IsEip8288Scheduled())
         {
             capabilities.Add(new Capability(Protocol.Eth, 72));
-            // EIP-8512 eth/74 adds the exchange of the EIP-8141 dependency proofs, which block sync needs as they are in
-            // neither headers nor bodies. It is advertised once EIP-8141 is scheduled, not active: a session keeps its
+            // EIP-8512 eth/74 adds the exchange of the EIP-8288 dependency proofs, which block sync needs as they are in
+            // neither headers nor bodies. It is advertised once EIP-8288 is scheduled, not active: a session keeps its
             // negotiated version, so a peer connected before the fork would otherwise stay on eth/72.
-            if (IsEip8141Scheduled())
+            if (IsEip8288Scheduled())
             {
                 capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth74));
                 // EIP-8437 eth/75 adds proof wrapper exchange, which only a node aggregating its mempool takes part in.
-                if (_aggregatesMempool && IsEip8288Scheduled()) capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth75));
+                if (_aggregatesMempool) capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth75));
             }
         }
     }
@@ -119,8 +119,6 @@ public class MergeP2PCapabilityResolver : IP2PCapabilityResolver, IDisposable
     }
 
     private bool IsEip7594Enabled() => _specProvider?.GetCurrentHeadSpec().IsEip7594Enabled ?? false;
-
-    private bool IsEip8141Scheduled() => _specProvider?.GetFinalSpec().IsEip8141Enabled ?? false;
 
     private bool IsEip8288Scheduled() => _specProvider?.GetFinalSpec().IsEip8288Enabled ?? false;
 

@@ -5,6 +5,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Config;
@@ -15,8 +16,9 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using NSubstitute;
@@ -42,8 +44,14 @@ public class AggregatedTxProductionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
-            Assert.That(() => FrameTxDependencyProof.AssignWitnesses(Received(produced), Spec, verifier), Throws.Nothing);
+            Assert.That(produced.Transactions, Has.All.Matches<Transaction>(static tx => !Eip8288Dependencies.HasStrippableFrame(tx!)),
+                "the raw transaction is stripped too");
         }
+
+        Block received = Received(produced);
+        Assert.That(() => FrameTxDependencyProof.Verify(received, verifier), Throws.Nothing);
+        Assert.That(received.Transactions.SelectMany(static tx => tx.Frames!).Where(static f => f.IsProofStripped),
+            Has.All.Matches<TxFrame>(static f => f!.IsProofAggregated));
     }
 
     [Test]
@@ -73,8 +81,7 @@ public class AggregatedTxProductionTests
     {
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
-        Transaction aggregated = FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB));
-        aggregated.ClaimWitnesses![0] = FrameTxClaimVerifier.AggregatedWitness;
+        Transaction aggregated = Eip8288Dependencies.Strip(FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB)));
 
         Assert.That(() => Produce(cache, new AggregatedTxProduction(), deadline: false, aggregated), Throws.InstanceOf<AggregatedProofNotReadyException>());
     }
@@ -92,8 +99,8 @@ public class AggregatedTxProductionTests
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
         Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB));
-        if (@case != Case.Raw) tx.ClaimWitnesses![0] = FrameTxClaimVerifier.AggregatedWitness;
-        if (@case != Case.NotCovered) Covered(cache, verifier, tx);
+        if (@case != Case.Raw) tx = Eip8288Dependencies.Strip(tx);
+        if (@case != Case.NotCovered) Remember(cache, verifier, tx);
         Block block = Build.A.Block.TestObject;
         BlockProcessor.IBlockProductionTransactionPicker inner = Substitute.For<BlockProcessor.IBlockProductionTransactionPicker>();
         inner.CanAddTransaction(default!, default!, default!, default!, default, default)
@@ -120,28 +127,28 @@ public class AggregatedTxProductionTests
     {
         Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB));
         AggregatedTxGossipPolicy policy = new();
-        bool raw = policy.ShouldGossipTransaction(tx);
-        tx.ClaimWitnesses![0] = FrameTxClaimVerifier.AggregatedWitness;
-
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(raw, Is.True);
-            Assert.That(policy.ShouldGossipTransaction(tx), Is.False);
+            Assert.That(policy.ShouldGossipTransaction(tx), Is.True);
+            Assert.That(policy.ShouldGossipTransaction(Eip8288Dependencies.Strip(tx)), Is.False);
         }
     }
 
-    /// <summary>Marks <paramref name="tx"/>'s leanSPHINCS witnesses as aggregated and remembers a proof covering them.</summary>
+    /// <summary><paramref name="tx"/> stripped, as a proof wrapper hands it, with a proof covering it remembered.</summary>
     internal static Transaction Covered(DependencyProofCache cache, FakeLeanProofVerifier verifier, Transaction tx)
+    {
+        Remember(cache, verifier, tx);
+        Transaction stripped = Eip8288Dependencies.Strip(tx);
+        Eip8288Dependencies.MarkAggregated(stripped);
+        return stripped;
+    }
+
+    /// <summary>Remembers a proof covering <paramref name="tx"/>'s aggregatable proof frames.</summary>
+    private static void Remember(DependencyProofCache cache, FakeLeanProofVerifier verifier, Transaction tx)
     {
         List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx));
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(deps);
         cache.Remember(deps, depsHash, verifier.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput()));
-        for (int i = 0; i < tx.FrameClaims!.Length; i++)
-        {
-            if (Eip8288Dependencies.IsAggregatable(tx.FrameClaims[i].Verifier)) tx.ClaimWitnesses![i] = FrameTxClaimVerifier.AggregatedWitness;
-        }
-
-        return tx;
     }
 
     internal static Block Produce(DependencyProofCache cache, AggregatedTxProduction production, bool deadline, params Transaction[] transactions) =>
@@ -153,7 +160,7 @@ public class AggregatedTxProductionTests
         inner.ProcessOne(default!, default, default!, default!, default).ReturnsForAnyArgs(call =>
         {
             Block processed = call.Arg<Block>();
-            FrameTxDependencyProof.Build(processed);
+            FrameTxDependencyProof.Commit(processed);
             inner.TransactionsExecuted += Raise.Event<Action<Block>>(processed);
             return (processed, Array.Empty<TxReceipt>());
         });
@@ -164,15 +171,14 @@ public class AggregatedTxProductionTests
         return processor.ProcessOne(block, ProcessingOptions.ProducingBlock, NullBlockTracer.Instance, Spec, deadline ? cts.Token : CancellationToken.None).Block;
     }
 
-    /// <summary>The block as a validating node receives it, without the producer's witnesses.</summary>
+    /// <summary>The block as a validating node receives it, its stripped frames not yet proven.</summary>
     private static Block Received(Block produced)
     {
         Transaction[] transactions = new Transaction[produced.Transactions.Length];
         for (int i = 0; i < transactions.Length; i++)
         {
-            transactions[i] = new Transaction();
-            produced.Transactions[i].CopyTo(transactions[i]);
-            transactions[i].ClaimWitnesses = null;
+            RlpReader reader = new(TxDecoder.Instance.Encode(produced.Transactions[i], RlpBehaviors.SkipTypedWrapping));
+            transactions[i] = TxDecoder.Instance.Decode(ref reader, RlpBehaviors.SkipTypedWrapping)!;
         }
 
         Block received = Build.A.Block.WithTransactions(transactions).TestObject;

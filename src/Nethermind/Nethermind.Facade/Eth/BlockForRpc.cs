@@ -76,7 +76,7 @@ public class BlockForRpc
             SlotNumber = block.SlotNumber;
         }
 
-        if (spec.IsEip8141Enabled)
+        if (spec.IsEip8288Enabled)
         {
             DependencyProofHash = block.Header.DependencyProofHash;
         }

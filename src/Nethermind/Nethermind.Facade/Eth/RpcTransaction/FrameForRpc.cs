@@ -14,7 +14,7 @@ namespace Nethermind.Facade.Eth.RpcTransaction;
 public class FrameForRpc
 {
     /// <summary>The frame's kind, one of the <see cref="FrameMode"/> values: <c>0</c> default,
-    /// <c>1</c> verify, <c>2</c> sender, <c>3</c> assert.</summary>
+    /// <c>1</c> verify, <c>2</c> sender, <c>3</c> assert, <c>4</c> proof.</summary>
     /// <remarks>It fixes both the caller the frame runs as and where the frame may appear in the transaction.
     /// Kept as the raw byte the RLP field carries, and written as a quantity.</remarks>
     [JsonConverter(typeof(ByteConverter))]
@@ -22,7 +22,8 @@ public class FrameForRpc
 
     /// <summary>The frame's flag byte: bits 0-1 carry the approval scope
     /// (<see cref="FrameFlags.ApprovePayment"/> | <see cref="FrameFlags.ApproveExecution"/>), bit 2 is
-    /// <see cref="FrameFlags.AtomicBatch"/>.</summary>
+    /// <see cref="FrameFlags.AtomicBatch"/>; on a proof frame, bit 3 is <see cref="FrameFlags.ProofCommit"/> and bit 4
+    /// <see cref="FrameFlags.ProofRead"/>.</summary>
     /// <remarks>Raw for the same reason as <see cref="Mode"/>.</remarks>
     [JsonConverter(typeof(ByteConverter))]
     public byte Flags { get; set; }

@@ -33,7 +33,7 @@ public class EvmExecutorTests
 
     [Test]
     public async Task Frame_submission_verifies_payer_prefix_and_keyed_nonce_before_relay(
-        [Values("valid", "dimension-fits", "blob-valid", "nonce", "prefix", "signature", "execution-fee", "blob-fee",
+        [Values("valid", "dimension-fits", "blob-valid", "nonce", "prefix", "proof", "execution-fee", "blob-fee",
             "execution-reservation", "state-reservation", "verify-gas-below", "verify-gas-limit", "verify-gas-over",
             "verify-state-below", "verify-state-limit", "verify-state-over", "prefix-work", "prefix-opcode", "prefix-opcode-abort")] string scenario)
     {
@@ -68,10 +68,15 @@ public class EvmExecutorTests
         };
         Transaction transaction = CreateFrameSubmission(executionGas, stateGas);
         transaction.Nonce = scenario == "nonce" ? 41UL : 42UL;
-        if (scenario == "signature")
+        if (scenario == "proof")
         {
-            transaction.FrameClaims = [new TxFrameClaim(Eip8141Constants.Secp256k1VerifierAddress, Contract.Bytes.ToArray(), default, 0, 0)];
-            transaction.ClaimWitnesses = [new byte[Eip8141Constants.Secp256k1WitnessLength]];
+            // A secp256k1 claim by the sender over the signature hash, with a zeroed signature that does not prove it.
+            byte[] proof = new byte[TxFrame.ClaimLength + Eip8141Constants.Secp256k1ProofLength];
+            Contract.Bytes.CopyTo(proof.AsSpan(Hash256.Size - Address.Size));
+            transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
+                Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof), .. transaction.Frames!];
+            transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
+            transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
         }
         if (scenario is "blob-valid" or "blob-fee")
         {
@@ -322,7 +327,6 @@ public class EvmExecutorTests
             GasPrice = 1,
             MaxFee = 1_000_000,
             BlobVersionedHashes = [],
-            FrameClaims = [],
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null,
                 executionGas, stateGas, UInt256.Zero, data)],
         };
@@ -388,7 +392,7 @@ public class EvmExecutorTests
             maxFeePerGas = "0x1", maxPriorityFeePerGas = "0x1", maxFeePerBlobGas = "0x0", blobVersionedHashes = Array.Empty<string>(),
             frames = new[] { new { mode = "0x1", flags = "0x3", executionGas = omitLimits ? null : "0x30d40",
                 stateGas = omitLimits ? null : "0x30d40", value = "0x0", data = "0x" } },
-            claims = Array.Empty<object>(),
+            signatures = Array.Empty<object>(),
         }, "finalized" });
         object result = await rpc.InvokeAsync(method, parameters, CancellationToken.None);
         if (method == "eth_call") Assert.That(result, Is.EqualTo("0x"));

@@ -122,8 +122,8 @@ public static partial class EvmInstructions
         ref readonly UInt256 gasLimit = ref Operand(ref deepest, operands, 0);
         Address codeSource = vm.AddressCache.GetOrCreate(in Operand(ref deepest, operands, 1));
 
-        // EIP-8141 pure context: a claim verifier may call nothing but an active precompile.
-        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && vm.TxExecutionContext.IsPureVerification && !vm.Spec.IsPrecompile(codeSource))
+        // EIP-8141 pure context: a proof frame's verifier may call nothing but an active precompile.
+        if (TOpCall.ExecutionType == ExecutionType.STATICCALL && vm.TxExecutionContext.IsPureContext && !vm.Spec.IsPrecompile(codeSource))
         {
             return EvmExceptionType.BadInstruction;
         }

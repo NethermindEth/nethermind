@@ -12,7 +12,7 @@ using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Blockchain.Blocks;
 
-/// <summary>Writes the EIP-8141 <c>dependency_proof</c> a block arrives with to <see cref="IDependencyProofStore"/>, keeping it out of the block cache.</summary>
+/// <summary>Writes the EIP-8288 <c>dependency_proof</c> a block arrives with to <see cref="IDependencyProofStore"/>, keeping it out of the block cache.</summary>
 /// <remarks>
 /// Blocks read back carry no proof, so cached blocks stay small. The proof is written before the body and deleted after it,
 /// so an interrupted write or delete leaves an unread proof without a body rather than a body without its proof.

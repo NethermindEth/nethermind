@@ -4,6 +4,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -14,6 +15,7 @@ using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Transactions;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -27,16 +29,19 @@ using Nethermind.Core.Threading;
 using Nethermind.Core.Timers;
 using Nethermind.Crypto;
 using Nethermind.Evm;
+using Nethermind.Evm.CodeAnalysis;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.BlockProduction;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.State.Proofs;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
@@ -45,104 +50,139 @@ namespace Nethermind.Consensus.Test.ProofAggregation;
 
 /// <summary>The EIP-8288 aggregated dependency proof: its encoding, its checks on a received block, and its production
 /// under each <see cref="DependencyProofAggregation"/> mode.</summary>
+[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class AggregatedDependencyProofTests
 {
     private static readonly IReleaseSpec Spec = Eip8288Prototype.Instance;
 
-    [Test]
-    public void Encode_IsTheAggregatedVersionByteThenTheStarkAndTheRawWitnesses()
+    private bool _idWasEnabled;
+
+    [SetUp]
+    public void EnableTheEip8288Id()
     {
-        byte[] proof = AggregatedDependencyProof.Encode([7, 7], [[1, 2, 3], []]);
+        _idWasEnabled = FrameTxId.IsEnabled;
+        FrameTxId.IsEnabled = true;
+    }
+
+    [TearDown]
+    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
+
+    [Test]
+    public void Encode_IsTheVersionByteThenTheStark()
+    {
+        byte[] proof = AggregatedDependencyProof.Encode([7, 7]);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(proof[0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
-            // [0x0707, [0x010203, 0x]]: 0xc9, 0x82 0707, 0xc5 (0x83 010203, 0x80).
-            Assert.That(proof[1..], Is.EqualTo(new byte[] { 0xc9, 0x82, 0x07, 0x07, 0xc5, 0x83, 0x01, 0x02, 0x03, 0x80 }));
-            Assert.That(AggregatedDependencyProof.TryDecode(proof, out byte[] stark, out byte[][] witnesses), Is.True);
-            Assert.That(stark, Is.EqualTo(new byte[] { 7, 7 }));
-            Assert.That(witnesses, Is.EqualTo(new byte[][] { [1, 2, 3], [] }));
+            Assert.That(proof, Is.EqualTo(new byte[] { Eip8288Constants.DependencyProofVersionAggregated, 7, 7 }));
+            Assert.That(AggregatedDependencyProof.TryDecode(proof, out ReadOnlyMemory<byte> stark), Is.True);
+            Assert.That(stark.ToArray(), Is.EqualTo(new byte[] { 7, 7 }));
         }
     }
 
-    /// <summary>The leanSPHINCS claims take the aggregate's place, and every other claim keeps its raw witness.</summary>
+    /// <summary>The proof stands in for the stripped leanSPHINCS proofs only; every other proof stays inline.</summary>
     [Test]
-    public void AssignWitnesses_AggregatedProof_StandsInForTheLeanSphincsClaimsOnly()
+    public void Verify_ProvesTheStrippedFramesOnly()
     {
         FakeLeanProofVerifier verifier = new();
-        (Block received, Transaction mixed) = ReceivedAggregated(verifier);
+        Block received = ReceivedAggregated();
 
-        FrameTxDependencyProof.AssignWitnesses(received, Spec, verifier);
+        FrameTxDependencyProof.Verify(received, verifier);
 
-        byte[][] witnesses = received.Transactions[0].ClaimWitnesses!;
+        TxFrame[] frames = received.Transactions[0].Frames!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(witnesses[0], Is.SameAs(FrameTxClaimVerifier.AggregatedWitness));
-            Assert.That(witnesses[1], Is.EqualTo(mixed.ClaimWitnesses![1]));
-            Assert.That(witnesses[2], Is.SameAs(FrameTxClaimVerifier.AggregatedWitness));
-            Assert.That(FrameTxClaimVerifier.CheckWitnesses(received.Transactions[0], false, out _, acceptAggregated: true), Is.True);
-            Assert.That(FrameTxClaimVerifier.CheckWitnesses(received.Transactions[0], false, out _), Is.False,
-                "only block execution accepts the aggregate's stand-in, so a reorged transaction is not admitted to the pool on it");
+            Assert.That(frames.Select(static f => f.IsProofStripped), Is.EqualTo(new[] { true, false, true, false }));
+            Assert.That(frames.Select(static f => f.IsProofAggregated), Is.EqualTo(new[] { true, false, true, false }));
         }
     }
 
-    public enum Defect { StarkRejected, ForkWithoutEip8288, WitnessMissing, NothingAggregated, Malformed, EmptyProof }
+    public enum Defect { StarkRejected, StarkOfOtherClaims, Malformed, EmptyProof, NothingStripped, TooLarge, HashMismatch }
 
     [TestCase(Defect.StarkRejected, AggregatedDependencyProof.InvalidStark)]
-    [TestCase(Defect.ForkWithoutEip8288, FrameTxDependencyProof.Malformed)]
-    [TestCase(Defect.WitnessMissing, FrameTxDependencyProof.WitnessCountMismatch)]
-    [TestCase(Defect.NothingAggregated, AggregatedDependencyProof.NothingAggregated)]
+    [TestCase(Defect.StarkOfOtherClaims, AggregatedDependencyProof.InvalidStark)]
     [TestCase(Defect.Malformed, AggregatedDependencyProof.Malformed)]
-    // A header committing to the empty proof over a body with claims, as a synced block defaults to.
-    [TestCase(Defect.EmptyProof, FrameTxDependencyProof.Malformed)]
-    public void AssignWitnesses_AggregatedProofThatDoesNotFit_InvalidatesTheBlock(Defect defect, string expectedError)
+    // A header committing to the empty proof over stripped frames, as a synced block defaults to.
+    [TestCase(Defect.EmptyProof, AggregatedDependencyProof.Malformed)]
+    [TestCase(Defect.NothingStripped, FrameTxDependencyProof.Malformed)]
+    [TestCase(Defect.TooLarge, FrameTxDependencyProof.TooLarge)]
+    [TestCase(Defect.HashMismatch, FrameTxDependencyProof.HashMismatch)]
+    public void Verify_ProofThatDoesNotFit_InvalidatesTheBlock(Defect defect, string expectedError)
     {
-        FakeLeanProofVerifier verifier = new();
-        (Block received, _) = ReceivedAggregated(verifier);
-        IReleaseSpec spec = defect == Defect.ForkWithoutEip8288 ? Eip8141Prototype.Instance : Spec;
-        byte[]? proof = defect switch
+        FakeLeanProofVerifier verifier = new() { Reject = defect == Defect.StarkRejected };
+        Block received = defect == Defect.NothingStripped ? Build.A.Block.WithTransactions(MixedTx()).TestObject : ReceivedAggregated();
+        switch (defect)
         {
-            Defect.WitnessMissing => AggregatedDependencyProof.Encode(Stark(received), []),
-            Defect.NothingAggregated => AggregatedDependencyProof.Encode([1], [new byte[Eip8141Constants.Secp256k1WitnessLength]]),
-            Defect.Malformed => [Eip8288Constants.DependencyProofVersionAggregated, 0xc0],
-            Defect.EmptyProof => [],
-            _ => null
-        };
-        if (defect == Defect.NothingAggregated)
-        {
-            Transaction secpOnly = FrameTxWith(TestItem.AddressA, FrameTxTestFrames.Secp256k1Claim(null));
-            received = Build.A.Block.WithTransactions(secpOnly).TestObject;
+            case Defect.StarkOfOtherClaims:
+                Commit(received, AggregatedDependencyProof.Encode(Stark(Build.A.Block.WithTransactions(Eip8288Dependencies.Strip(OtherTx())).TestObject)));
+                break;
+            case Defect.Malformed:
+                Commit(received, [Eip8288Constants.DependencyProofVersionAggregated + 1, 1]);
+                break;
+            case Defect.EmptyProof:
+                Commit(received, []);
+                break;
+            case Defect.NothingStripped:
+                Commit(received, AggregatedDependencyProof.Encode([1]));
+                break;
+            case Defect.TooLarge:
+                Commit(received, new byte[Eip8288Constants.MaxDependencyProofBytes + 1]);
+                break;
+            case Defect.HashMismatch:
+                received.Header.DependencyProofHash = Keccak.OfAnEmptyString;
+                break;
         }
-
-        if (proof is not null) Commit(received, proof);
-        verifier.Reject = defect == Defect.StarkRejected;
-
-        Assert.That(() => FrameTxDependencyProof.AssignWitnesses(received, spec, verifier),
-            Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(expectedError));
-    }
-
-    /// <summary>A verifier that fails rather than reject reaches no verdict, so the block is not marked invalid.</summary>
-    [Test]
-    public void AssignWitnesses_VerifierFault_ReachesNoVerdict()
-    {
-        FakeLeanProofVerifier verifier = new() { Fault = true };
-        (Block received, _) = ReceivedAggregated(verifier);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(() => FrameTxDependencyProof.AssignWitnesses(received, Spec, verifier), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
-            Assert.That(() => FrameTxDependencyProof.AssignWitnesses(received, Spec, leanProofVerifier: null), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
+            Assert.That(() => FrameTxDependencyProof.Verify(received, verifier),
+                Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(expectedError));
+            Assert.That(received.Transactions[0].Frames!, Has.All.Matches<TxFrame>(static f => !f!.IsProofAggregated));
         }
     }
 
-    /// <summary>A builder's deadline-bound production uses a proof proven off the deadline, and the node's validation processor verifies it
-    /// through the node's verifier, on either access list execution path.</summary>
+    /// <summary>A verifier that fails rather than reject, or none at all, reaches no verdict, so the block is not marked invalid.</summary>
+    [Test]
+    public void Verify_VerifierFault_ReachesNoVerdict()
+    {
+        Block received = ReceivedAggregated();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => FrameTxDependencyProof.Verify(received, new FakeLeanProofVerifier { Fault = true }), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
+            Assert.That(() => FrameTxDependencyProof.Verify(received, leanProofVerifier: null), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
+        }
+    }
+
+    /// <summary>A block read back without its proof reaches no verdict unless it strips nothing and commits to the empty proof,
+    /// and one processed without validation is trusted.</summary>
+    [Test]
+    public void Verify_ProofNotCarried_ReachesNoVerdictUnlessNothingIsStripped()
+    {
+        Block stripped = ReceivedAggregated();
+        stripped.DependencyProof = null;
+        Block plain = Build.A.Block.WithTransactions(MixedTx()).TestObject;
+        plain.Header.DependencyProofHash = Keccak.OfAnEmptyString;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => FrameTxDependencyProof.Verify(stripped, new FakeLeanProofVerifier()), Throws.InstanceOf<FrameTxDependencyProof.UnavailableException>());
+            Assert.That(() => FrameTxDependencyProof.Verify(plain, new FakeLeanProofVerifier()), Throws.Nothing);
+            Assert.That(() => FrameTxDependencyProof.Verify(stripped, leanProofVerifier: null, trustBlock: true), Throws.Nothing);
+            Assert.That(stripped.Transactions[0].Frames![0].IsProofAggregated, Is.True);
+        }
+    }
+
+    /// <summary>A builder's deadline-bound production uses a proof proven off the deadline, and a node receiving the block
+    /// over the wire verifies it through its own processors, on either access list execution path, with the transaction
+    /// keeping its hash.</summary>
     [Test]
     public async Task BlockProcessor_ProducesAndProcessesAnAggregatedBlock([Values] bool parallelExecution, [Values] bool fromProofWrapper)
     {
-        Address claimant = TestItem.AddressD;
+        Address sender = TestItem.AddressD;
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
+        List<Transaction> pending = [];
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
             .AddSingleton<ISpecProvider>(new TestSpecProvider(Spec) { AllowTestChainOverride = false })
             .Intercept<IBlocksConfig>(blocksConfig =>
@@ -151,42 +191,45 @@ public class AggregatedDependencyProofTests
                 blocksConfig.DependencyProofAggregation = fromProofWrapper ? DependencyProofAggregation.Mempool : DependencyProofAggregation.BuilderOnly;
             })
             .AddSingleton(cache)
-            .AddSingleton<ILeanSphincsVerifier>(verifier)
+            .AddDecorator<IPrecompileProvider>((_, inner) => new FakeLeanSphincsPrecompileProvider(inner, verifier))
+            .AddDecorator<IBlockProducerTxSourceFactory>((_, _) => new PendingTxSourceFactory(pending))
             .WithGenesisPostProcessor((_, state, specProvider) =>
             {
-                state.CreateAccount(claimant, 100.Ether);
-                state.InsertCode(claimant, Prepare.EvmCode
+                state.CreateAccount(sender, 100.Ether);
+                state.InsertCode(sender, Prepare.EvmCode
                     .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done, specProvider.GenesisSpec);
             }));
 
-        Transaction tx = FrameTxWith(claimant, LeanSphincsClaim(TestItem.KeccakA, TestItem.KeccakB), LeanSphincsClaim(TestItem.KeccakC, TestItem.KeccakA));
+        Transaction tx = MixedTx(sender, FrameTxTestFrames.SelfVerify(gasLimit: 50_000));
+        tx.ChainId = chain.SpecProvider.ChainId;
         tx.GasPrice = tx.DecodedMaxFeePerGas = 1.GWei;
-        tx.GasLimit = 1_000_000;
-        // A transaction known from an EIP-8437 proof wrapper carries placeholders, so only the proof below covers it.
-        tx.ClaimWitnesses = fromProofWrapper
-            ? [FrameTxClaimVerifier.AggregatedWitness, FrameTxClaimVerifier.AggregatedWitness]
-            : [Filled(Eip8141Constants.LeanSphincsSignatureSize, 1), Filled(Eip8141Constants.LeanSphincsSignatureSize, 3)];
-        tx.Hash = tx.CalculateHash();
+        tx.MaxFee = 1.Ether;
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 1);
+        Transaction secpProven = Decode(Encode(tx));
+        // Proven off the payload deadline, as a scheduled statement is, so the deadline-bound build uses it.
+        List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([secpProven], out _));
+        ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(deps);
         if (fromProofWrapper)
         {
-            // Uncovered, it is unavailable rather than invalid, so it is admitted once a held proof covers it.
-            Assert.That(chain.TxPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AggregateNotCovered));
+            // A transaction known from an EIP-8437 proof wrapper arrives stripped, so only the proof below covers it; uncovered,
+            // it is unavailable rather than invalid.
+            Transaction stripped = Eip8288Dependencies.Strip(secpProven);
+            Assert.That(chain.TxPool.SubmitTx(stripped, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.AggregateNotCovered));
+            Eip8288Dependencies.MarkAggregated(stripped);
+            secpProven = stripped;
         }
 
-        // Proven off the payload deadline, as a scheduled statement is, so the deadline-bound build uses it.
-        List<AggregatedDependency> deps = AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(Build.A.Block.WithTransactions(tx).TestObject));
-        ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(deps);
+        pending.Add(secpProven);
         cache.Remember(deps, depsHash, verifier.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput()));
 
-        Assert.That(chain.TxPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
         BlockHeader parent = chain.BlockTree.Head!.Header;
         chain.Timestamper.Add(TimeSpan.FromSeconds(12));
         using CancellationTokenSource deadline = new();
         Block produced = (await chain.BlockProducer.BuildBlock(parent, cancellationToken: deadline.Token))!;
-        Assert.That(produced.Transactions.Select(static t => t.Hash), Is.EqualTo(new[] { tx.Hash }), "precondition: the claimant is included");
+        Assert.That(produced.Transactions.Select(static t => t.Hash), Is.EqualTo(new[] { secpProven.Hash }), "precondition: the transaction is included");
 
-        // Replayed as received, without the producer's witnesses, on the path the configuration selects.
-        Block received = ReceivedCopy(produced);
+        Block received = Rlp.Decode<Block>(Rlp.Encode(produced))!;
+        received.DependencyProof = produced.DependencyProof;
         received.BlockAccessList = Rlp.Decode<ReadOnlyBlockAccessList>(produced.EncodedBlockAccessList!);
         IBlockAccessListManager balManager = ((MainProcessingContext)chain.MainProcessingContext).LifetimeScope.Resolve<IBlockAccessListManager>();
         TxReceipt[] receipts;
@@ -199,61 +242,68 @@ public class AggregatedDependencyProofTests
         {
             Assert.That(balManager.ParallelExecutionEnabled, Is.EqualTo(parallelExecution), "precondition: the block runs on the path the configuration selects");
             Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
-            Assert.That(received.Transactions[0].ClaimWitnesses, Has.All.SameAs(FrameTxClaimVerifier.AggregatedWitness));
+            Assert.That(received.Hash, Is.EqualTo(produced.Hash));
+            Assert.That(received.Transactions[0].Hash, Is.EqualTo(secpProven.Hash));
+            Assert.That(received.Transactions[0].Frames!.Count(static f => f.IsProofStripped && f.IsProofAggregated), Is.EqualTo(2));
+            Assert.That(receipts.Single().TxHash, Is.EqualTo(secpProven.Hash));
             Assert.That(receipts.Single().StatusCode, Is.EqualTo(TxFrameReceipt.StatusSuccess));
         }
     }
 
     [Test]
-    public void Production_None_KeepsTheRawWitnesses()
+    public void Production_None_KeepsTheProofsInline()
     {
         FakeLeanProofVerifier verifier = new();
-        (Block produced, byte[] raw) = Produce(DependencyProofAggregation.None, verifier, deadline: false);
+        Block produced = Produce(DependencyProofAggregation.None, verifier, deadline: false);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(produced.DependencyProof, Is.EqualTo(raw));
-            Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8141Constants.DependencyProofVersionRaw));
+            Assert.That(produced.DependencyProof, Is.Empty);
+            Assert.That(produced.Transactions[0].Frames!, Has.All.Matches<TxFrame>(static f => !f!.IsProofStripped));
             Assert.That(verifier.ProofCalls, Is.Zero);
         }
     }
 
     [Test]
-    public void Production_BuilderOnly_AggregatesAProofAReceivingNodeAccepts()
+    public void Production_BuilderOnly_StripsTheProofsAReceivingNodeAccepts()
     {
         FakeLeanProofVerifier verifier = new();
-        (Block produced, byte[] raw) = Produce(DependencyProofAggregation.BuilderOnly, verifier, deadline: false);
-        Block received = ReceivedCopy(produced);
+        Transaction complete = MixedTx();
+        Block produced = Produce(DependencyProofAggregation.BuilderOnly, verifier, deadline: false);
+        Block received = Rlp.Decode<Block>(Rlp.Encode(produced))!;
+        received.DependencyProof = produced.DependencyProof;
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
-            Assert.That(produced.DependencyProof, Has.Length.LessThan(raw.Length));
             Assert.That(produced.Header.DependencyProofHash, Is.EqualTo(Keccak.Compute(produced.DependencyProof)));
-            Assert.That(() => FrameTxDependencyProof.AssignWitnesses(received, Spec, verifier), Throws.Nothing);
+            Assert.That(produced.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(produced.Transactions)));
+            Assert.That(produced.Transactions[0].Hash, Is.EqualTo(complete.CalculateHash()));
+            Assert.That(produced.Transactions[0].Frames!.Select(static f => f.IsProofStripped), Is.EqualTo(new[] { true, false, true, false }));
+            Assert.That(() => FrameTxDependencyProof.Verify(received, verifier), Throws.Nothing);
         }
     }
 
-    /// <summary>A build under a deadline never waits for the prover: it ships raw witnesses, and a later build of the same
-    /// dependencies uses the proof proven meanwhile.</summary>
+    /// <summary>A build under a deadline never waits for the prover: it keeps the proofs inline, and a later build of the
+    /// same claims uses the proof proven meanwhile.</summary>
     [Test]
-    public void Production_BuilderOnly_UnderADeadline_ShipsRawUntilTheProofIsReady()
+    public void Production_BuilderOnly_UnderADeadline_KeepsProofsInlineUntilTheProofIsReady()
     {
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
-        (Block first, byte[] raw) = Produce(DependencyProofAggregation.BuilderOnly, verifier, deadline: true, cache);
+        Block first = Produce(DependencyProofAggregation.BuilderOnly, verifier, deadline: true, cache);
         Assert.That(() => !cache.IsScheduled && verifier.ProofCalls > 0, Is.True.After(5000, 10));
-        (Block second, _) = Produce(DependencyProofAggregation.BuilderOnly, verifier, deadline: true, cache);
+        Block second = Produce(DependencyProofAggregation.BuilderOnly, verifier, deadline: true, cache);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(first.DependencyProof, Is.EqualTo(raw));
+            Assert.That(first.DependencyProof, Is.Empty);
             Assert.That(second.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
         }
     }
 
-    /// <summary>A payload built once over a quiet pool ships raw witnesses, and is rebuilt with the aggregated proof
-    /// once the proof its build scheduled is ready, not when an unrelated statement proven before it completes.</summary>
+    /// <summary>A payload built once over a quiet pool keeps its proofs inline, and is rebuilt stripped once the proof its
+    /// build scheduled is ready, not when an unrelated statement proven before it completes.</summary>
     [Test]
     [CancelAfter(30000)]
     public async Task Production_BuilderOnly_QuietPool_GetPayloadCarriesTheProofOnceReady([Values] bool anotherStatementProving)
@@ -265,8 +315,7 @@ public class AggregatedDependencyProofTests
         ValueHash256 otherHash = default;
         if (anotherStatementProving)
         {
-            Transaction other = FrameTxWith(TestItem.AddressB, LeanSphincsClaim(TestItem.KeccakD, TestItem.KeccakE));
-            List<AggregatedDependency> otherDeps = AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(Build.A.Block.WithTransactions(other).TestObject));
+            List<AggregatedDependency> otherDeps = Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([OtherTx()], out _));
             otherHash = Eip8288Dependencies.ComputeDepsHash(otherDeps);
             verifier.ProvingGates[otherHash] = otherGate;
             cache.Schedule(otherDeps, otherHash, new AggregationInput());
@@ -292,19 +341,19 @@ public class AggregatedDependencyProofTests
         }
 
         ownGate.Set();
-        Assert.That(() => factory.Last.Best.CurrentBestBlock!.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated).After(5000, 10));
+        Assert.That(() => factory.Last.Best.CurrentBestBlock!.DependencyProof!.Length, Is.GreaterThan(0).After(5000, 10));
         IBlockProductionContext? payload = await service.GetPayload(payloadId);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(first[0], Is.EqualTo(Eip8141Constants.DependencyProofVersionRaw), "precondition: the first build ships raw witnesses");
+            Assert.That(first, Is.Empty, "precondition: the first build keeps its proofs inline");
             Assert.That(payload!.CurrentBestBlock!.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
             Assert.That(producer.Builds, Is.EqualTo(2), "one build, and one rebuild once the proof is ready");
         }
     }
 
     /// <summary>A payload whose proof-wrapper transaction could not be proven in time is built without it, then rebuilt with
-    /// it and the aggregated proof once the statement that build scheduled is proven, not when an unrelated one completes.</summary>
+    /// it and the dependency proof once the statement that build scheduled is proven, not when an unrelated one completes.</summary>
     [Test]
     [CancelAfter(30000)]
     public async Task Production_Mempool_QuietPool_GetPayloadCarriesTheWrapperTransactionOnceProven([Values] bool anotherStatementProving)
@@ -315,8 +364,7 @@ public class AggregatedDependencyProofTests
         ValueHash256 otherHash = default;
         if (anotherStatementProving)
         {
-            Transaction other = FrameTxWith(TestItem.AddressB, LeanSphincsClaim(TestItem.KeccakD, TestItem.KeccakE));
-            List<AggregatedDependency> otherDeps = AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(Build.A.Block.WithTransactions(other).TestObject));
+            List<AggregatedDependency> otherDeps = Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([OtherTx()], out _));
             otherHash = Eip8288Dependencies.ComputeDepsHash(otherDeps);
             verifier.ProvingGates[otherHash] = otherGate;
             cache.Schedule(otherDeps, otherHash, new AggregationInput());
@@ -348,19 +396,20 @@ public class AggregatedDependencyProofTests
         }
 
         gate.Set();
-        Assert.That(() => factory.Last.Best.CurrentBestBlock!.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated).After(5000, 10));
+        Assert.That(() => factory.Last.Best.CurrentBestBlock!.DependencyProof!.Length, Is.GreaterThan(0).After(5000, 10));
         IBlockProductionContext? payload = await service.GetPayload(payloadId);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(first.Transactions, Is.EqualTo(new[] { raw }), "precondition: the first build leaves the wrapper transaction out");
-            Assert.That(payload!.CurrentBestBlock!.Transactions, Is.EquivalentTo(new[] { aggregated, raw }));
+            Assert.That(first.Transactions.Select(static t => t.Hash), Is.EqualTo(new[] { raw.Hash }), "precondition: the first build leaves the wrapper transaction out");
+            Assert.That(payload!.CurrentBestBlock!.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+            Assert.That(payload.CurrentBestBlock.Transactions.Select(static t => t.Hash), Is.EquivalentTo(new[] { aggregated.Hash, raw.Hash }));
             Assert.That(producer.Builds, Is.EqualTo(2), "one build, and one rebuild once the proof is ready");
         }
     }
 
-    /// <summary>A later context of the same payload whose build already carries the aggregated proof does not rebuild for the
-    /// left-out statement an earlier build recorded.</summary>
+    /// <summary>A later context of the same payload whose build already carries the dependency proof does not rebuild for
+    /// the left-out statement an earlier build recorded.</summary>
     [Test]
     [CancelAfter(30000)]
     public async Task Production_Mempool_LeftOutStatementAlreadyUsed_DoesNotRebuildAnAggregatedPayload()
@@ -393,24 +442,6 @@ public class AggregatedDependencyProofTests
         }
     }
 
-    [Test]
-    public void Production_BuilderOnly_KeepsRawWitnessesWhenTheProverFails()
-    {
-        FakeLeanProofVerifier verifier = new() { Fault = true };
-        (Block produced, byte[] raw) = Produce(DependencyProofAggregation.BuilderOnly, verifier, deadline: false);
-
-        Assert.That(produced.DependencyProof, Is.EqualTo(raw));
-    }
-
-    [Test]
-    public void Production_BuilderOnly_KeepsRawWitnessesWhenTheStarkIsLarger()
-    {
-        FakeLeanProofVerifier verifier = new() { ProofLength = 3 * Eip8141Constants.LeanSphincsSignatureSize };
-        (Block produced, byte[] raw) = Produce(DependencyProofAggregation.BuilderOnly, verifier, deadline: false);
-
-        Assert.That(produced.DependencyProof, Is.EqualTo(raw));
-    }
-
     /// <summary>The builder and the mempool aggregation proving the same pending set back to back run the prover once.</summary>
     [Test]
     public void ProveDependencyProof_SameStatementBackToBack_ReusesTheProof()
@@ -427,6 +458,26 @@ public class AggregatedDependencyProofTests
         {
             Assert.That(second, Is.SameAs(first));
             Assert.That(verifier.ProofCalls, Is.EqualTo(2), "a different statement is still proven");
+        }
+    }
+
+    [Test]
+    public void Production_BuilderOnly_KeepsProofsInlineWhenTheProverFails()
+    {
+        Block produced = Produce(DependencyProofAggregation.BuilderOnly, new FakeLeanProofVerifier { Fault = true }, deadline: false);
+
+        Assert.That(produced.DependencyProof, Is.Empty);
+    }
+
+    [Test]
+    public void Production_BuilderOnly_KeepsProofsInlineWhenTheStarkIsLarger()
+    {
+        Block produced = Produce(DependencyProofAggregation.BuilderOnly, new FakeLeanProofVerifier { ProofLength = 3 * Eip8141Constants.LeanSphincsSignatureSize }, deadline: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(produced.DependencyProof, Is.Empty);
+            Assert.That(produced.Transactions[0].Frames!, Has.All.Matches<TxFrame>(static f => !f!.IsProofStripped));
         }
     }
 
@@ -477,18 +528,16 @@ public class AggregatedDependencyProofTests
         }
     }
 
-    /// <summary>Produces a block of one transaction with two leanSPHINCS claims around a secp256k1 one.</summary>
-    private static (Block Produced, byte[] Raw) Produce(DependencyProofAggregation mode, FakeLeanProofVerifier verifier, bool deadline,
-        DependencyProofCache? cache = null)
+    /// <summary>Produces a block of <see cref="MixedTx()"/> through the aggregating decorator, its inner processor committing
+    /// the header to the empty proof, as production does.</summary>
+    private static Block Produce(DependencyProofAggregation mode, FakeLeanProofVerifier verifier, bool deadline, DependencyProofCache? cache = null)
     {
         Block block = Build.A.Block.WithTransactions(MixedTx()).TestObject;
-        byte[] raw = [];
         IBlockProcessor inner = Substitute.For<IBlockProcessor>();
         inner.ProcessOne(default!, default, default!, default!, default).ReturnsForAnyArgs(call =>
         {
             Block processed = call.Arg<Block>();
-            FrameTxDependencyProof.Build(processed);
-            raw = processed.DependencyProof!;
+            FrameTxDependencyProof.Commit(processed);
             inner.TransactionsExecuted += Raise.Event<Action<Block>>(processed);
             return (processed, Array.Empty<TxReceipt>());
         });
@@ -497,28 +546,24 @@ public class AggregatedDependencyProofTests
             new BlocksConfig { DependencyProofAggregation = mode }, LimboLogs.Instance, Substitute.For<BlockProcessor.IBlockProductionTransactionsExecutor>());
         using CancellationTokenSource cts = new();
         (Block produced, _) = processor.ProcessOne(block, ProcessingOptions.ProducingBlock, NullBlockTracer.Instance, Spec, deadline ? cts.Token : CancellationToken.None);
-        return (produced, raw);
+        return produced;
     }
 
-    private static (Block Received, Transaction Mixed) ReceivedAggregated(FakeLeanProofVerifier verifier)
+    /// <summary>A block of <see cref="MixedTx()"/> stripped and proven, as a validating node receives it.</summary>
+    private static Block ReceivedAggregated()
     {
-        Transaction mixed = MixedTx();
-        Block produced = Build.A.Block.WithTransactions(mixed).TestObject;
-        FrameTxDependencyProof.Build(produced);
-        Block received = ReceivedCopy(produced);
-        Commit(received, AggregatedDependencyProof.Encode(Stark(received), [mixed.ClaimWitnesses![1]]));
-        return (received, mixed);
+        Block stripped = Build.A.Block.WithTransactions(Eip8288Dependencies.Strip(MixedTx())).TestObject;
+        Block received = Rlp.Decode<Block>(Rlp.Encode(stripped))!;
+        Commit(received, AggregatedDependencyProof.Encode(Stark(received)));
+        return received;
     }
 
     private static ValueHash256 DepsHash(Transaction tx) =>
-        Eip8288Dependencies.ComputeDepsHash(AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(Build.A.Block.WithTransactions(tx).TestObject)));
+        Eip8288Dependencies.ComputeDepsHash(Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([tx], out _)));
 
-    private static byte[] Stark(Block block)
-    {
-        List<AggregatedDependency> aggregated = AggregatedDependencyProof.Aggregated(FrameTxDependencyProof.BlockDependencies(block));
-        ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(aggregated);
-        return new FakeLeanProofVerifier().ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput());
-    }
+    private static byte[] Stark(Block block) =>
+        new FakeLeanProofVerifier().ProveDependencyProof(Eip8288Dependencies.ComputeDepsHash(AggregatedDependencyProof.StrippedDependencies(block.Transactions)),
+            Eip8288Constants.AggregatedVk, new AggregationInput());
 
     private static void Commit(Block block, byte[] proof)
     {
@@ -526,39 +571,33 @@ public class AggregatedDependencyProofTests
         block.Header.DependencyProofHash = Keccak.Compute(proof);
     }
 
-    private static Transaction MixedTx()
+    /// <summary>One transaction with two strippable leanSPHINCS proofs, over the signature hash and an explicit message,
+    /// around a secp256k1 one, which stays inline.</summary>
+    private static Transaction MixedTx(Address? sender = null, TxFrame? verify = null)
     {
-        TxFrameClaim first = LeanSphincsClaim(TestItem.KeccakA, TestItem.KeccakB);
-        TxFrameClaim second = LeanSphincsClaim(TestItem.KeccakC, TestItem.KeccakA);
-        Transaction tx = FrameTxWith(TestItem.AddressA, first, FrameTxTestFrames.Secp256k1Claim(null), second);
-        tx.ClaimWitnesses = [Filled(Eip8141Constants.LeanSphincsSignatureSize, 1), Filled(Eip8141Constants.Secp256k1WitnessLength, 2), Filled(Eip8141Constants.LeanSphincsSignatureSize, 3)];
+        Transaction tx = FrameTxTestFrames.FrameTx(sender ?? TestItem.AddressA,
+            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, default),
+            FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA),
+            FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakC.Bytes, TestItem.KeccakD.Bytes),
+            verify ?? FrameTxTestFrames.SelfVerify());
+        tx.ChainId = TestBlockchainIds.ChainId;
+        tx.Hash = tx.CalculateHash();
         return tx;
     }
 
-    private static TxFrameClaim LeanSphincsClaim(Hash256 publicKey, Hash256 message) =>
-        new(Eip8141Constants.LeanSphincsVerifierAddress, publicKey.BytesToArray(), message.BytesToArray(), 0, 0);
-
-    private static Transaction FrameTxWith(Address sender, params TxFrameClaim[] claims)
+    private static Transaction OtherTx()
     {
-        Transaction tx = FrameTxTestFrames.FrameTx(sender, claims, FrameTxTestFrames.SelfVerify());
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressB, FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakE.Bytes, default), FrameTxTestFrames.SelfVerify());
         tx.ChainId = TestBlockchainIds.ChainId;
         return tx;
     }
 
-    /// <summary>The block as a validating node receives it: the same bodies, without the producer's witnesses.</summary>
-    private static Block ReceivedCopy(Block produced)
-    {
-        Transaction[] transactions = new Transaction[produced.Transactions.Length];
-        for (int i = 0; i < transactions.Length; i++)
-        {
-            transactions[i] = new Transaction();
-            produced.Transactions[i].CopyTo(transactions[i]);
-            transactions[i].ClaimWitnesses = null;
-        }
+    private static byte[] Encode(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
 
-        Block received = new(produced.Header.Clone(), new BlockBody(transactions, [], produced.Withdrawals));
-        Commit(received, produced.DependencyProof!);
-        return received;
+    private static Transaction Decode(byte[] encoded)
+    {
+        RlpReader reader = new(encoded);
+        return TxDecoder.Instance.Decode(ref reader, RlpBehaviors.SkipTypedWrapping)!;
     }
 
     /// <summary>Builds every payload as <see cref="Produce"/> does, used enough gas to improve on the empty block.</summary>
@@ -574,13 +613,13 @@ public class AggregatedDependencyProofTests
             if (flags.HasFlag(IBlockProducer.Flags.PrepareEmptyBlock)) return Task.FromResult<Block?>(Build.A.Block.TestObject);
 
             Interlocked.Increment(ref _builds);
-            (Block produced, _) = Produce(DependencyProofAggregation.BuilderOnly, verifier, cancellationToken.CanBeCanceled, cache);
+            Block produced = Produce(DependencyProofAggregation.BuilderOnly, verifier, cancellationToken.CanBeCanceled, cache);
             produced.Header.GasUsed = 21_000;
             return Task.FromResult<Block?>(produced);
         }
     }
 
-    /// <summary>Builds payloads of a proof-wrapper transaction and a raw one, retrying without the former as
+    /// <summary>Builds payloads of a proof-wrapper transaction and a complete one, retrying without the former as
     /// <see cref="BlockProducerBase"/> does when its proof is not ready.</summary>
     private sealed class MempoolProducer(DependencyProofCache cache, AggregatedTxProduction production, Transaction aggregated, Transaction raw) : IBlockProducer
     {
@@ -623,10 +662,25 @@ public class AggregatedDependencyProofTests
             _last = inner.StartBlockImprovementContext(currentBestBlock, parentHeader, payloadAttributes, startDateTime, currentBlockFees, cts);
     }
 
-    private static byte[] Filled(int length, byte fill)
+    /// <summary>Runs the leanSPHINCS verifier precompile on <see cref="FakeLeanProofVerifier"/>, which no platform lacks.</summary>
+    private sealed class FakeLeanSphincsPrecompileProvider(IPrecompileProvider inner, ILeanSphincsVerifier verifier) : IPrecompileProvider
     {
-        byte[] bytes = new byte[length];
-        Array.Fill(bytes, fill);
-        return bytes;
+        private readonly FrozenDictionary<AddressAsKey, CodeInfo> _precompiles = new Dictionary<AddressAsKey, CodeInfo>(inner.GetPrecompiles())
+        {
+            [Eip8141Constants.LeanSphincsVerifierAddress] = new(new LeanSphincsVerifierPrecompile(verifier))
+        }.ToFrozenDictionary();
+
+        public FrozenDictionary<AddressAsKey, CodeInfo> GetPrecompiles() => _precompiles;
+    }
+
+    /// <summary>Hands block production the transactions of a test directly, as a pool would once they are admitted.</summary>
+    private sealed class PendingTxSourceFactory(List<Transaction> pending) : IBlockProducerTxSourceFactory, ITxSource
+    {
+        public ITxSource Create() => this;
+
+        public bool SupportsBlobs => false;
+
+        public IEnumerable<Transaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit,
+            PayloadAttributes? payloadAttributes = null, bool filterSource = false) => pending;
     }
 }

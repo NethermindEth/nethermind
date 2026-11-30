@@ -15,7 +15,7 @@ public class DependencyProofsMessageSerializer : Eth66SerializerBase<DependencyP
         Eth74Protocol.MaxProofsPerRequest, nameof(DependencyProofsMessage.Proofs));
 
     private static readonly RlpLimit ProofLimit = RlpLimit.For<DependencyProofsMessage>(
-        Eip8141Constants.MaxDependencyProofBytes, nameof(DependencyProofsMessage.Proofs));
+        Eip8288Constants.MaxDependencyProofBytes, nameof(DependencyProofsMessage.Proofs));
 
     protected override void SerializeInternal(ref RlpWriter writer, DependencyProofsMessage message)
     {

@@ -146,7 +146,7 @@ public class Eth74ProtocolHandlerTests
     {
         BlockHeader[] headers = [Committed(1, [1]), Committed(2, [2])];
         _proofStore.Insert(headers[0].Number, headers[0].Hash!, new byte[Eth74Protocol.SoftResponseLimit - 5]);
-        _proofStore.Insert(headers[1].Number, headers[1].Hash!, new byte[Eip8141Constants.MaxDependencyProofBytes]);
+        _proofStore.Insert(headers[1].Number, headers[1].Hash!, new byte[Eip8288Constants.MaxDependencyProofBytes]);
 
         using GetDependencyProofsMessage request = new(long.MaxValue, headers.Select(static h => h.Hash!).ToArray().ToPooledList(2));
         Handle(request, Eth74MessageCode.GetDependencyProofs);

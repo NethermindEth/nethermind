@@ -332,7 +332,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
         bool isCancunActive = IsForkActive(config.CancunTime, genesisHeader.Timestamp);
         bool isPragueActive = IsForkActive(config.PragueTime, genesisHeader.Timestamp);
         bool isAmsterdamActive = IsForkActive(config.AmsterdamTime, genesisHeader.Timestamp);
-        bool isEip8141Active = IsForkActive(config.Eip8141PrototypeTime, genesisHeader.Timestamp);
+        bool isEip8288Active = IsForkActive(config.Eip8288PrototypeTime, genesisHeader.Timestamp);
 
         if (isShanghaiActive)
         {
@@ -357,7 +357,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
             genesisHeader.SlotNumber = gethGenesisJson.SlotNumber ?? 0;
         }
 
-        if (isEip8141Active)
+        if (isEip8288Active)
         {
             genesisHeader.DependencyProofHash = Keccak.OfAnEmptyString;
         }

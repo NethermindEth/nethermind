@@ -260,9 +260,9 @@ public class ChainSpecLoaderTests
     }
 
     [Test]
-    public void Genesis_commits_to_the_empty_dependency_proof_when_eip8141_is_active([Values(0ul, 1ul)] ulong transitionTimestamp)
+    public void Genesis_commits_to_the_empty_dependency_proof_when_eip8288_is_active([Values(0ul, 1ul)] ulong transitionTimestamp)
     {
-        ChainSpec chainSpec = LoadChainSpecWithTransition("eip8141TransitionTimestamp", transitionTimestamp);
+        ChainSpec chainSpec = LoadChainSpecWithTransition("eip8288TransitionTimestamp", transitionTimestamp);
 
         Assert.That(chainSpec.Genesis!.Header.DependencyProofHash, Is.EqualTo(transitionTimestamp == 0 ? Keccak.OfAnEmptyString : null));
     }

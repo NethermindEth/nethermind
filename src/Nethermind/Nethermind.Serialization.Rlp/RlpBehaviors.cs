@@ -75,7 +75,13 @@ public enum RlpBehaviors
     /// Decodes a blob sidecar without its blobs and, with <see cref="Storage"/>, without its cell mask and cells. The
     /// commitments and proofs are kept.
     /// </summary>
-    ExcludeBlobs = 8192
+    ExcludeBlobs = 8192,
+
+    /// <summary>
+    /// Accepts EIP-8288 stripped proof frames in <see cref="InMempoolForm"/>, which the pooled form otherwise refuses: an
+    /// EIP-8437 proof wrapper carries its transactions in that form.
+    /// </summary>
+    AllowStrippedProofs = 16384
 }
 
 internal static class RlpBehaviorsExtensions

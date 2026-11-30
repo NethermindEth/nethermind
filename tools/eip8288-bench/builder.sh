@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 # SPDX-License-Identifier: LGPL-3.0-only
 #
-# EIP-8288 builder aggregation benchmark: folds N leanSPHINCS claim witnesses into one 0x01 dependency proof with the
+# EIP-8288 builder aggregation benchmark: proves N leanSPHINCS proof-frame claims with one dependency proof, using the
 # production schedule (wide) and the former one (narrow), each BenchmarkDotNet case in a process
 # of its own so each peak RSS is its own.
 #
@@ -63,9 +63,9 @@ import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if json.loads(l)["profile"] == sys.argv[2]]
 print(f"\nEIP-8288 builder aggregation, profile {sys.argv[2]} ({rows[0]['processors'] if rows else '?'} vCPU), slot 12 s, upload 50 Mbps")
 print(f"{'N':>4} {'schedule':>8} {'prove ms':>9} {'cores':>6} {'peak RSS MiB':>12} {'calls':>5} "
-      f"{'0x01 B':>8} {'0x00 B':>9} {'0x01 ms':>8} {'0x00 ms':>8} {'verify ms':>9}")
+      f"{'proof B':>8} {'strip B':>9} {'proof ms':>8} {'strip ms':>8} {'verify ms':>9}")
 for r in sorted(rows, key=lambda r: (r["claims"], r["schedule"])):
     print(f"{r['claims']:>4} {r['schedule']:>8} {r['proveMs']:>9.0f} {r['cpuCores']:>6.1f} {r['peakRssMiB']:>12.0f} "
-          f"{r['nativeCallsPerProof']:>5.0f} {r['aggregatedProofBytes']:>8} {r['rawProofBytes']:>9} "
-          f"{r['aggregatedBroadcastMs']:>8.1f} {r['rawBroadcastMs']:>8.1f} {r['verifyMs']:>9.1f}")
+          f"{r['nativeCallsPerProof']:>5.0f} {r['aggregatedProofBytes']:>8} {r['strippedProofBytes']:>9} "
+          f"{r['aggregatedBroadcastMs']:>8.1f} {r['strippedBroadcastMs']:>8.1f} {r['verifyMs']:>9.1f}")
 EOF

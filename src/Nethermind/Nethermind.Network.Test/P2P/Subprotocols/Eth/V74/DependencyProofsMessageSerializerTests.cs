@@ -45,9 +45,9 @@ public class DependencyProofsMessageSerializerTests
     [Test]
     public void Rejects_a_proof_over_the_local_bound()
     {
-        using DependencyProofsMessage message = new(1, new ArrayPoolList<byte[]>(1) { new byte[Eip8141Constants.MaxDependencyProofBytes + 1] });
+        using DependencyProofsMessage message = new(1, new ArrayPoolList<byte[]>(1) { new byte[Eip8288Constants.MaxDependencyProofBytes + 1] });
         DependencyProofsMessageSerializer serializer = new();
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(Eip8141Constants.MaxDependencyProofBytes + 16).AsDisposable();
+        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(Eip8288Constants.MaxDependencyProofBytes + 16).AsDisposable();
         serializer.Serialize(buffer, message);
 
         Assert.Throws<RlpLimitException>(() => serializer.Deserialize(buffer));

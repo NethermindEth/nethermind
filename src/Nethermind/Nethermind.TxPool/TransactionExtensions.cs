@@ -145,9 +145,7 @@ namespace Nethermind.TxPool
                 ? tx.CarriesBlobs && (UInt256.MultiplyOverflow((UInt256)tx.GetBlobGas(), currentPricePerBlobGas, out UInt256 blobFee) || tx.MaxFee < blobFee)
                 : tx.MaxFeePerBlobGas < currentPricePerBlobGas;
 
-        /// <remarks>EIP-8141: like a blob transaction, a frame transaction is only announced, so its segregated
-        /// witnesses travel in the pooled wrapper a peer requests.</remarks>
-        public static bool CanBeBroadcast(this Transaction tx) => !tx.CarriesBlobs && !tx.SupportsFrames && tx.GetLength() <= MaxSizeOfTxForBroadcast;
+        public static bool CanBeBroadcast(this Transaction tx) => !tx.CarriesBlobs && tx.GetLength() <= MaxSizeOfTxForBroadcast;
 
         internal static UInt256 CalculateGasPrice(this Transaction tx, bool eip1559Enabled, in UInt256 baseFee)
         {
@@ -306,13 +304,12 @@ namespace Nethermind.TxPool
         internal static bool IsOverflowInTxCostAndValue(this Transaction tx, out UInt256 txCost)
             => IsOverflowWhenAddingTxCostToCumulative(tx, UInt256.Zero, out txCost);
 
-        public static bool IsInMempoolForm(this Transaction tx) => tx.NetworkWrapper is not null || tx.ClaimWitnesses is not null;
+        public static bool IsInMempoolForm(this Transaction tx) => tx.NetworkWrapper is not null;
 
-        /// <summary>Whether <paramref name="tx"/>'s blob availability is established by EIP-8070 cell sampling: a blob
-        /// transaction, or a blob-carrying frame transaction from a verified EIP-8437 proof wrapper, whose blob data the wrapper
-        /// elides.</summary>
-        /// <remarks>Other frame transactions carry their blobs whole.</remarks>
-        public static bool SamplesBlobCells(this Transaction tx) =>
-            tx.SupportsBlobs || (tx.SupportsFrames && tx.CarriesBlobs && FrameTxClaimVerifier.HasAggregatedWitness(tx));
+        /// <summary>Whether <paramref name="tx"/>'s blob availability may be established by EIP-8070 cell sampling: a blob
+        /// transaction, or a blob-carrying frame transaction, whose blob data EIP-8437 elides from proof wrappers and from pooled
+        /// exchange on <c>eth/75</c>.</summary>
+        /// <remarks>A copy that arrives with its blobs whole is admitted directly.</remarks>
+        public static bool SamplesBlobCells(this Transaction tx) => tx.SupportsBlobs || (tx.SupportsFrames && tx.CarriesBlobs);
     }
 }

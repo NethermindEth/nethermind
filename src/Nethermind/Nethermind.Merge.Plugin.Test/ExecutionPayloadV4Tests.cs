@@ -51,7 +51,7 @@ public class ExecutionPayloadV4Tests
     [Test]
     public void TryGetBlock_commits_the_header_to_the_dependency_proof_and_Create_carries_it_back([Values] bool empty)
     {
-        byte[] proof = empty ? [] : [Eip8141Constants.DependencyProofVersionRaw, 0xc1, 0x01];
+        byte[] proof = empty ? [] : [Eip8288Constants.DependencyProofVersionAggregated, 0x01];
         ExecutionPayloadV5 payload = new()
         {
             BlockAccessList = BlockAccessListDecoder.EncodeToBytes(Build.A.BlockAccessList.TestObject),
@@ -85,7 +85,7 @@ public class ExecutionPayloadV4Tests
             GasLimit = 30_000_000,
             ReceiptsRoot = Keccak.EmptyTreeHash,
             StateRoot = Keccak.EmptyTreeHash,
-            DependencyProof = new byte[Eip8141Constants.MaxDependencyProofBytes + 1],
+            DependencyProof = new byte[Eip8288Constants.MaxDependencyProofBytes + 1],
         };
 
         Assert.That(payload.TryGetBlock().Error, Does.Contain("MAX_DEPENDENCY_PROOF_BYTES"));
@@ -235,11 +235,12 @@ public class ExecutionPayloadV4Tests
 
     // Two devnet fixture lines both call their Amsterdam successor Bogota while meaning different
     // things by it, so the label a genesis carries has to decide which newPayload version the node
-    // accepts: inclusion lists move it to V6, frame transactions to V7 and ExecutionPayloadV5.
-    // ExecutionPayloadV5 extends Amsterdam's payload, so frame transactions without Amsterdam take no version at all.
+    // accepts: inclusion lists move it to V6, EIP-8288 dependency proofs to V7 and ExecutionPayloadV5.
+    // ExecutionPayloadV5 extends Amsterdam's payload, so EIP-8288 without Amsterdam takes no version at all.
     [TestCase("bogotaTime", EngineApiVersions.NewPayload.V6, true)]
-    [TestCase("eip8141PrototypeTime", EngineApiVersions.NewPayload.V7, true)]
-    [TestCase("eip8141PrototypeTime", 0, false)]
+    [TestCase("eip8141PrototypeTime", EngineApiVersions.NewPayload.V5, true)]
+    [TestCase("eip8288PrototypeTime", EngineApiVersions.NewPayload.V7, true)]
+    [TestCase("eip8288PrototypeTime", 0, false)]
     public void ValidateForkOnNewPayload_accepts_the_version_the_genesis_fork_label_selects(string label, int accepted, bool amsterdam)
     {
         string genesis = $$"""
@@ -295,7 +296,7 @@ public class ExecutionPayloadV4Tests
     [Test]
     public void NewPayloadV4_refuses_a_frame_fork_without_Amsterdam()
     {
-        TestSpecProvider specProvider = new(new OverridableReleaseSpec(Osaka.Instance) { IsEip8141Enabled = true });
+        TestSpecProvider specProvider = new(new OverridableReleaseSpec(Osaka.Instance) { IsEip8288Enabled = true });
         ExecutionPayloadV3 payload = new() { BlockNumber = 1, Timestamp = 15 };
 
         Assert.That(payload.ValidateForkOnNewPayload(specProvider, EngineApiVersions.NewPayload.V4), Is.False);

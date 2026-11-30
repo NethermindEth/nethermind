@@ -3959,6 +3959,38 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public async Task production_view_excludes_a_blob_removed_while_the_producer_is_waiting()
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.Storage },
+                GetCancunSpecProvider(), txStorage: new BlobTxStorage());
+            Transaction stale = CreateBlobTx(TestItem.PrivateKeyA);
+            Transaction valid = CreateBlobTx(TestItem.PrivateKeyB);
+            foreach (Transaction tx in new[] { stale, valid })
+            {
+                EnsureSenderBalance(tx.SenderAddress, UInt256.MaxValue);
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            PendingTransactionsView Read() => _txPool.GetPendingForProduction(_blockTree.Head.Header, false, UInt256.Zero);
+            Assert.That(Read().BlobTransactions, Has.Count.EqualTo(2));
+
+            Task<PendingTransactionsView> read = new(Read);
+            Thread producer = new(() => read.RunSynchronously(TaskScheduler.Default)) { IsBackground = true };
+            BlobPool().UpdatePool(Substitute.For<IAccountStateProvider>(),
+                (in AccountStruct _, EnhancedSortedSet<Transaction> bucket, ref Transaction last, TxDistinctSortedPool.UpdateTransactionDelegate update) =>
+                {
+                    if (bucket.Min.Hash != stale.Hash) return;
+                    producer.Start();
+                    Assert.That(SpinWait.SpinUntil(() => read.IsCompleted || (producer.ThreadState & ThreadState.WaitSleepJoin) != 0,
+                        TimeSpan.FromSeconds(10)), Is.True);
+                    update(bucket, bucket.Min, changedGasBottleneck: null, last);
+                });
+
+            PendingTransactionsView view = await read.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(view.BlobTransactions.Keys, Is.EquivalentTo(new AddressAsKey[] { valid.SenderAddress }));
+        }
+
+        [Test]
         public void should_filter_unready_blob_senders_from_production_view()
         {
             _txPool = CreatePool(
@@ -6903,15 +6935,14 @@ namespace Nethermind.TxPool.Test
         [NonParallelizable]
         public void Blob_carrying_frame_tx_releases_its_payer_exposure_when_it_leaves_the_persistent_pool()
         {
-            // The prefix ceiling has to clear the verify frame plus its signature, or no payer resolves natively.
+            // The prefix ceiling has to clear the verify frame plus its proof frame, or no payer resolves natively.
             TxPoolConfig txPoolConfig = new() { BlobsSupport = BlobsSupportMode.StorageWithReorgs, FrameTxMaxVerifyGas = 200_000 };
             _txPool = CreatePool(txPoolConfig, GetBogotaSpecProvider());
 
             Transaction SignedBlobFrameTx(ulong? deadline)
             {
                 Transaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, deadline: deadline, withSidecar: true);
-                SignFrame(tx, FrameSignatureDefect.None);
-                tx.Hash = tx.CalculateHash();
+                SignFrameTx(tx);
                 return tx;
             }
 
@@ -7031,8 +7062,7 @@ namespace Nethermind.TxPool.Test
             Transaction SignedBlobFrameTx(ulong deadline)
             {
                 Transaction tx = BuildBlobFrameTx(nonce: 0, blobCount: 1, deadline: deadline, withSidecar: true);
-                SignFrame(tx, FrameSignatureDefect.None);
-                tx.Hash = tx.CalculateHash();
+                SignFrameTx(tx);
                 return tx;
             }
 
@@ -7339,7 +7369,6 @@ namespace Nethermind.TxPool.Test
                 MaxFee = maxFee ?? (UInt256)(1_000_000 + Eip4844Constants.GasPerBlob * (ulong)blobCount) * 1.GWei,
                 DecodedMaxFeePerGas = 1.GWei,
                 Frames = [.. frames],
-                FrameClaims = [],
                 BlobVersionedHashes = versionedHashes,
                 NetworkWrapper = wrapper,
                 NonceKeys = nonceKeys,

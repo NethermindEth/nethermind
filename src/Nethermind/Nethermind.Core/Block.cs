@@ -136,7 +136,7 @@ public class Block
     [JsonIgnore]
     public byte[][]? ExecutionRequests { get; set; }
 
-    /// <summary>The EIP-8141 <c>dependency_proof</c>: <c>null</c> when not available, empty for a block without dependencies.</summary>
+    /// <summary>The EIP-8288 <c>dependency_proof</c>: <c>null</c> when not available, empty for a block without dependencies.</summary>
     /// <remarks>Neither header nor body: the header commits to it by hash, and it travels on the Engine API execution payload.</remarks>
     [JsonIgnore]
     public byte[]? DependencyProof { get; set; }

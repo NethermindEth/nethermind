@@ -39,4 +39,12 @@
       <method signature="System.String ToString()" body="remove" />
     </type>
   </assembly>
+  <assembly fullname="Nethermind.Consensus">
+    <!-- EIP-8288: the guest's input carries no dependency proof and BlockProcessor skips both behind ZkEvmFlag,
+         but the scanner still walks them into the aggregation closure. -->
+    <type fullname="Nethermind.Consensus.Processing.FrameTxDependencyProof">
+      <method signature="System.Void Verify(Nethermind.Core.Block,Nethermind.Core.Crypto.ILeanProofVerifier,System.Boolean)" body="remove" />
+      <method signature="System.Void Commit(Nethermind.Core.Block)" body="remove" />
+    </type>
+  </assembly>
 </linker>

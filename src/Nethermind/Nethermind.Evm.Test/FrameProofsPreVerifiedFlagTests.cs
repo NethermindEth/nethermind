@@ -12,13 +12,13 @@ using NUnit.Framework;
 namespace Nethermind.Evm.Test;
 
 /// <summary>
-/// Guards the blast radius of <see cref="ExecutionOptions.FrameClaimsPreVerified"/>: it asserts a
+/// Guards the blast radius of <see cref="ExecutionOptions.FrameProofsPreVerified"/>: it asserts a
 /// precondition only the transaction pool establishes, so a second production site would be a footgun.
 /// </summary>
 [TestFixture]
-public class FrameClaimsPreVerifiedFlagTests
+public class FrameProofsPreVerifiedFlagTests
 {
-    private const string Flag = nameof(ExecutionOptions.FrameClaimsPreVerified);
+    private const string Flag = nameof(ExecutionOptions.FrameProofsPreVerified);
 
     /// <summary>Where the flag is declared, read, and set — every other production mention is a regression.</summary>
     private static readonly string[] ExpectedSites =
@@ -29,7 +29,7 @@ public class FrameClaimsPreVerifiedFlagTests
     ];
 
     [Test]
-    public void TheFlagIsSetOnlyWhereThePoolHasAlreadyVerifiedTheSignatures()
+    public void TheFlagIsSetOnlyWhereThePoolHasAlreadyVerifiedTheProofs()
     {
         DirectoryInfo root = SourceRoot();
         List<string> found = [];

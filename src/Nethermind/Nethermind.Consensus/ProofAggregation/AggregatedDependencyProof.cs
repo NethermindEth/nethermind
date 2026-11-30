@@ -3,125 +3,121 @@
 
 using System;
 using System.Collections.Generic;
-using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
-using Nethermind.Evm.TransactionProcessing;
-using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
 /// <summary>
-/// The EIP-8288 form of the EIP-8141 block <c>dependency_proof</c>: one recursive STARK in place of the raw witnesses of
-/// the block's <c>LEANSPHINCS_VERIFIER</c> dependencies, beside the raw witnesses of the rest.
+/// The EIP-8288 block <c>dependency_proof</c>: one recursive STARK proving the claims of the block's stripped proof frames.
 /// </summary>
 /// <remarks>
-/// Encoded as <c>DEPENDENCY_PROOF_VERSION_AGGREGATED || rlp([stark_proof, [witness, ...]])</c>, the witnesses those of the
-/// dependencies that are not leanSPHINCS ones, in <c>block_dependencies</c> order. The STARK proves
-/// <c>get_deps_hash</c> of the leanSPHINCS dependencies, as <c>(data_hash, verification_key_hash) = (resolved_msg,
-/// resolved_key)</c>, under the protocol's <c>AGGREGATED_VK</c>. A block without leanSPHINCS dependencies uses the raw form.
+/// Encoded as <c>DEPENDENCY_PROOF_VERSION_AGGREGATED || stark_proof</c>, and as the empty string for a block that strips
+/// no proof. The STARK proves <c>get_deps_hash</c> of the stripped frames' claims, each <c>(verifier, msg, key)</c> as
+/// <c>(LEANSPHINCS_SCHEME, data_hash, verification_key_hash)</c>, under the protocol's <c>AGGREGATED_VK</c>.
 /// </remarks>
 public static class AggregatedDependencyProof
 {
     public const string Malformed = "aggregated dependency proof is malformed";
-    public const string NothingAggregated = "aggregated dependency proof aggregates no leanSPHINCS dependency";
-    public const string StarkTooLarge = "aggregated dependency proof STARK exceeds EIP-8288 MAX_DEPENDENCY_PROOF_BYTES";
     public const string InvalidStark = "aggregated dependency proof STARK does not verify";
 
-    private static readonly RlpLimit WitnessesCountLimit = RlpLimit.For<Block>(Eip8141Constants.MaxDependencyProofBytes, nameof(Block.DependencyProof));
-
-    /// <summary>Whether <paramref name="dependency"/> is one EIP-8288 aggregates.</summary>
-    public static bool IsAggregated(in FrameTxDependencyProof.Dependency dependency) => Eip8288Dependencies.IsAggregatable(dependency.Verifier);
-
-    /// <summary>The leanSPHINCS dependencies among <paramref name="dependencies"/>, in canonical EIP-8288 order.</summary>
-    public static List<AggregatedDependency> Aggregated(IReadOnlyList<FrameTxDependencyProof.Dependency> dependencies)
+    /// <summary>Encodes <paramref name="starkProof"/> as a dependency proof.</summary>
+    public static byte[] Encode(ReadOnlySpan<byte> starkProof)
     {
-        List<AggregatedDependency> aggregated = [];
-        foreach (FrameTxDependencyProof.Dependency dependency in dependencies)
-        {
-            if (IsAggregated(dependency)) aggregated.Add(Eip8288Dependencies.Map(dependency.Key, dependency.Msg));
-        }
-
-        return Eip8288Dependencies.Canonicalize(aggregated);
-    }
-
-    /// <summary>Encodes <paramref name="starkProof"/> and the raw <paramref name="witnesses"/> it sits beside.</summary>
-    public static byte[] Encode(ReadOnlySpan<byte> starkProof, IReadOnlyList<byte[]> witnesses)
-    {
-        int witnessesLength = 0;
-        foreach (byte[] witness in witnesses) witnessesLength += Rlp.LengthOf(witness);
-        int contentLength = Rlp.LengthOf(starkProof) + Rlp.LengthOfSequence(witnessesLength);
-
-        byte[] proof = new byte[1 + Rlp.LengthOfSequence(contentLength)];
+        byte[] proof = new byte[1 + starkProof.Length];
         proof[0] = Eip8288Constants.DependencyProofVersionAggregated;
-        RlpWriter writer = RlpWriter.ContentWriter(proof.AsSpan(1));
-        RlpSequence outer = writer.StartSequence(contentLength);
-        writer.Encode(starkProof);
-        RlpSequence inner = writer.StartSequence(witnessesLength);
-        foreach (byte[] witness in witnesses) writer.Encode(witness);
-        writer.EndSequence(inner);
-        writer.EndSequence(outer);
+        starkProof.CopyTo(proof.AsSpan(1));
         return proof;
     }
 
-    /// <summary>Decodes an aggregated proof into its STARK and raw witnesses.</summary>
-    public static bool TryDecode(byte[] proof, out byte[] starkProof, out byte[][] witnesses)
+    /// <summary>The STARK of a dependency proof, if it is a non-empty aggregated one.</summary>
+    public static bool TryDecode(byte[] proof, out ReadOnlyMemory<byte> starkProof)
     {
-        starkProof = [];
-        witnesses = [];
-        if (proof.Length < 2 || proof[0] != Eip8288Constants.DependencyProofVersionAggregated) return false;
+        bool isAggregated = proof is [Eip8288Constants.DependencyProofVersionAggregated, _, ..];
+        starkProof = isAggregated ? proof.AsMemory(1) : default;
+        return isAggregated;
+    }
 
-        try
+    /// <summary>The canonical dependencies of the stripped proof frames of <paramref name="transactions"/>.</summary>
+    public static List<AggregatedDependency> StrippedDependencies(IReadOnlyList<Transaction> transactions)
+    {
+        List<AggregatedDependency> dependencies = [];
+        foreach (Transaction tx in transactions)
         {
-            RlpReader reader = new(proof.AsSpan(1));
-            RlpReader content = reader.EnterSequence(out int contentLength);
-            starkProof = content.ReadBytes().ToArray();
-            witnesses = content.DecodeByteArrays(WitnessesCountLimit);
-            if (content.HasNext) return false;
-            reader.ExitSequence(content, contentLength);
-            return !reader.HasNext;
+            if (tx.Type != TxType.FrameTx) continue;
+
+            ValueHash256? sigHash = null;
+            foreach (TxFrame frame in tx.Frames!)
+            {
+                if (frame.IsProofStripped) dependencies.Add(Dependency(tx, frame, ref sigHash));
+            }
         }
-        catch (RlpReaderException)
+
+        return Eip8288Dependencies.Canonicalize(dependencies);
+    }
+
+    /// <summary>Collects the claims of <paramref name="transactions"/>'s aggregatable proof frames that still carry their
+    /// proofs, with the witness the prover takes for each, <c>PK.seed || PK.root || signature</c>.</summary>
+    /// <returns>The distinct dependencies, index for index with <paramref name="witnesses"/>.</returns>
+    public static List<AggregatedDependency> Strippable(IReadOnlyList<Transaction> transactions, out List<ReadOnlyMemory<byte>> witnesses)
+    {
+        List<AggregatedDependency> dependencies = [];
+        HashSet<AggregatedDependency> seen = [];
+        witnesses = [];
+        foreach (Transaction tx in transactions)
         {
-            return false;
+            if (tx.Type != TxType.FrameTx) continue;
+
+            ValueHash256? sigHash = null;
+            foreach (TxFrame frame in tx.Frames!)
+            {
+                if (frame.IsProofStripped || !Eip8288Dependencies.IsAggregatable(frame)) continue;
+
+                AggregatedDependency dependency = Dependency(tx, frame, ref sigHash);
+                if (!seen.Add(dependency)) continue;
+
+                byte[] witness = new byte[Eip8288Constants.LeanSphincsWitnessBytes];
+                frame.GetProofKey().CopyTo(witness);
+                frame.Proof.Span.CopyTo(witness.AsSpan(ValueHash256.MemorySize));
+                dependencies.Add(dependency);
+                witnesses.Add(witness);
+            }
+        }
+
+        return dependencies;
+    }
+
+    /// <summary>Checks <paramref name="proof"/>, which must be non-empty, against the stripped proof frames of
+    /// <paramref name="block"/>, and marks each as proven.</summary>
+    /// <exception cref="InvalidBlockException">The proof is malformed or its STARK does not verify.</exception>
+    /// <exception cref="InvalidOperationException">The verifier failed rather than reject the STARK, so no verdict was reached.</exception>
+    public static void Verify(Block block, byte[] proof, ILeanProofVerifier verifier)
+    {
+        if (!TryDecode(proof, out ReadOnlyMemory<byte> starkProof)) throw new InvalidBlockException(block, Malformed);
+
+        ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(StrippedDependencies(block.Transactions));
+        if (!verifier.VerifyDependencyProof(in depsHash, Eip8288Constants.AggregatedVk, starkProof.Span))
+            throw new InvalidBlockException(block, InvalidStark);
+
+        MarkProven(block);
+    }
+
+    /// <summary>Marks the stripped proof frames of <paramref name="block"/> as proven by its dependency proof.</summary>
+    public static void MarkProven(Block block)
+    {
+        foreach (Transaction tx in block.Transactions)
+        {
+            if (tx.Type == TxType.FrameTx) Eip8288Dependencies.MarkAggregated(tx);
         }
     }
 
-    /// <summary>Checks an aggregated proof against <paramref name="dependencies"/>, the block's sorted dependencies, and
-    /// returns their witnesses, <see cref="FrameTxClaimVerifier.AggregatedWitness"/> for each the STARK proves.</summary>
-    /// <exception cref="InvalidBlockException">The proof is malformed, does not fit the dependencies, or its STARK does not verify.</exception>
-    /// <exception cref="InvalidOperationException">The verifier failed rather than reject the STARK, so no verdict was reached.</exception>
-    public static byte[][] Verify(Block block, FrameTxDependencyProof.Dependency[] dependencies, byte[] proof, ILeanProofVerifier verifier)
+    /// <summary>The dependency of an aggregatable proof frame of <paramref name="tx"/>, its zero <c>msg</c> resolved to
+    /// <paramref name="sigHash"/>, which is computed once per transaction.</summary>
+    internal static AggregatedDependency Dependency(Transaction tx, TxFrame frame, ref ValueHash256? sigHash)
     {
-        if (!TryDecode(proof, out byte[] starkProof, out byte[][] raw)) throw new InvalidBlockException(block, Malformed);
-        if (starkProof.Length > Eip8288Constants.MaxAggregateProofBytes) throw new InvalidBlockException(block, StarkTooLarge);
-
-        byte[][] witnesses = new byte[dependencies.Length][];
-        int rawIndex = 0;
-        for (int j = 0; j < dependencies.Length; j++)
-        {
-            if (IsAggregated(dependencies[j]))
-            {
-                witnesses[j] = FrameTxClaimVerifier.AggregatedWitness;
-            }
-            else
-            {
-                if (rawIndex == raw.Length) throw new InvalidBlockException(block, FrameTxDependencyProof.WitnessCountMismatch);
-                witnesses[j] = raw[rawIndex++];
-            }
-        }
-
-        if (rawIndex != raw.Length) throw new InvalidBlockException(block, FrameTxDependencyProof.WitnessCountMismatch);
-
-        List<AggregatedDependency> aggregated = Aggregated(dependencies);
-        if (aggregated.Count == 0) throw new InvalidBlockException(block, NothingAggregated);
-
-        ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(aggregated);
-        if (starkProof.Length == 0 || !verifier.VerifyDependencyProof(in depsHash, Eip8288Constants.AggregatedVk, starkProof))
-            throw new InvalidBlockException(block, InvalidStark);
-
-        return witnesses;
+        ValueHash256 msg = frame.ProvesSigHash ? sigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(frame.GetProofMsg());
+        return Eip8288Dependencies.Map(new ValueHash256(frame.GetProofKey()), msg);
     }
 }

@@ -4,7 +4,7 @@
 namespace Nethermind.Config;
 
 /// <summary>Where this node aggregates the leanSPHINCS witnesses of EIP-8141 claims into EIP-8288 recursive proofs.</summary>
-/// <remarks>Every node accepts and verifies both raw and aggregated dependency proofs in blocks.</remarks>
+/// <remarks>Affects only what the node produces: every node accepts and verifies both raw and aggregated dependency proofs.</remarks>
 public enum DependencyProofAggregation
 {
     /// <summary>No aggregation: produced blocks carry raw witnesses (dependency proof version <c>0x00</c>).</summary>
