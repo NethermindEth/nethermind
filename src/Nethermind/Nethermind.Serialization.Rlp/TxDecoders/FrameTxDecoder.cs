@@ -47,7 +47,8 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     private void DecodeFrameTransaction(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
         ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
     {
-        if ((rlpBehaviors & RlpBehaviors.InMempoolForm) != 0)
+        // The zkEVM guest decodes block bodies only, so it compiles no pooled form.
+        if (!ZkEvmFlag.IsActive && (rlpBehaviors & RlpBehaviors.InMempoolForm) != 0)
         {
             bool isWrapper = rlpBehaviors.IsTrustedInput()
                 ? DecodeIfPooledWrapper<OffFlag>(ref transaction, ref reader, source, rlpBehaviors)
@@ -204,7 +205,8 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     /// <remarks>Only in mempool form, and only with something to carry: a transaction whose proofs were elided, as one
     /// taken out of a block whose dependency proof was not kept, still serialises, to the plain form that Decode refuses.</remarks>
     private static bool UsesPooledWrapper(Transaction transaction, RlpBehaviors rlpBehaviors, FrameProofForm form) =>
-        form == FrameProofForm.Segregated
+        !ZkEvmFlag.IsActive
+        && form == FrameProofForm.Segregated
         && rlpBehaviors.HasFlag(RlpBehaviors.InMempoolForm)
         && !FrameTxValidation.HasElidedProof(transaction)
         && (transaction.NetworkWrapper is ShardBlobNetworkWrapper || FrameTxValidation.HasSegregatedProof(transaction));
