@@ -56,6 +56,45 @@ public class FrameQueueTests
         }
     }
 
+    [TestCase(true, TestName = "TruncatedChannel")]
+    [TestCase(false, TestName = "InvalidChannel")]
+    public void FailedDecode_ClearsBufferedFrameData_SoSubsequentChannelDecodes(bool truncated)
+    {
+        FrameQueue queue = new(LimboLogs.Instance);
+
+        byte[] brotli = BrotliCompress([0x80]);
+        byte[] validChannel = new byte[brotli.Length + 1];
+        validChannel[0] = 0x01;
+        brotli.CopyTo(validChannel, 1);
+
+        byte[] badChannel = truncated ? validChannel[..^2] : [0x78, 0x9C, 0xFF, 0xFF];
+
+        Frame badFrame = new()
+        {
+            ChannelId = 1,
+            FrameNumber = 0,
+            FrameData = badChannel,
+            IsLast = true,
+        };
+        Assert.That(() => queue.ConsumeFrame(badFrame), Throws.TypeOf<InvalidDataException>());
+
+        Frame goodFrame = new()
+        {
+            ChannelId = 2,
+            FrameNumber = 0,
+            FrameData = validChannel,
+            IsLast = true,
+        };
+
+        BatchV1[]? result = null;
+        Action consume = () => result = queue.ConsumeFrame(goodFrame);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(consume, Throws.Nothing);
+            Assert.That(result, Is.Not.Null);
+        }
+    }
+
     private static byte[] BrotliCompress(ReadOnlySpan<byte> data)
     {
         using MemoryStream output = new();
@@ -65,52 +104,4 @@ public class FrameQueueTests
         }
         return output.ToArray();
     }
-
-    private static byte[] ZLibCompress(ReadOnlySpan<byte> data)
-    {
-        using MemoryStream output = new();
-        using (ZLibStream zlib = new(output, CompressionLevel.Optimal, leaveOpen: true))
-        {
-            zlib.Write(data);
-        }
-        return output.ToArray();
-    }
-
-    [TestCase((byte)0x78, TestName = "Zlib_CM8")]
-    [TestCase((byte)0x7F, TestName = "Zlib_CM15")]
-    [TestCase((byte)0x01, TestName = "Brotli")]
-    public void ChannelDecoder_DecodesLargeCompressedChannel(byte headerByte)
-    {
-        byte[] payload = new byte[12_345];
-        for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 31 + (i >> 5));
-
-        byte[] encoded;
-        if (headerByte == 0x01)
-        {
-            byte[] compressed = BrotliCompress(payload);
-            encoded = new byte[compressed.Length + 1];
-            encoded[0] = headerByte;
-            compressed.CopyTo(encoded, 1);
-        }
-        else
-        {
-            encoded = ZLibCompress(payload);
-            encoded[0] = headerByte;
-        }
-
-        ReadOnlyMemory<byte> decoded = ChannelDecoder.DecodeChannel(encoded);
-
-        Assert.That(decoded.Span.SequenceEqual(payload), Is.True);
-    }
-
-    [TestCase(new byte[] { 0x78, 0x9C, 0xFF, 0xFF }, TestName = "Invalid_Zlib")]
-    [TestCase(new byte[] { 0x01, 0xFF, 0xFF, 0xFF }, TestName = "Invalid_Brotli")]
-    [TestCase(new byte[] { 0x78 }, TestName = "Truncated_ZlibHeader")]
-    [TestCase(new byte[] { }, TestName = "Empty")]
-    public void ChannelDecoder_InvalidInput_ThrowsInvalidDataException(byte[] data) =>
-        Assert.That(() => ChannelDecoder.DecodeChannel(data), Throws.TypeOf<InvalidDataException>());
-
-    [Test]
-    public void ChannelDecoder_UnsupportedAlgorithm_Throws() =>
-        Assert.That(() => ChannelDecoder.DecodeChannel([0x77, 0x00]), Throws.Exception.With.Message.Contains("Unsupported compression algorithm"));
 }

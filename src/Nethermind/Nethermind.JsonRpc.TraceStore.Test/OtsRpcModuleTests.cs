@@ -1803,6 +1803,8 @@ public class OtsRpcModuleTests
     [TestCase("compressed-over", true, false)]
     [TestCase("gzip", false, false)]
     [TestCase("json", false, false)]
+    [TestCase("concat", true, true)]
+    [TestCase("truncated", false, false)]
     [TestCase("cancel", false, false)]
     public async Task Position_builder_bounds_and_failures_release_source(
         string state, bool advances, bool hasProof)
@@ -1814,7 +1816,7 @@ public class OtsRpcModuleTests
         TraceAddressIndex.Checkpoint coverage = index.FindCandidates(
             TestItem.AddressA, 1, 3, true, 26, CancellationToken.None)!.Coverage;
         byte[] blob = f.Store.Get(f.Blocks[1].Hash!)!;
-        if (state is "below" or "exact" or "over" or "json")
+        if (state is "below" or "exact" or "over" or "json" or "concat")
         {
             using MemoryStream compressed = new(blob, writable: false);
             using System.IO.Compression.GZipStream inflater = new(compressed, System.IO.Compression.CompressionMode.Decompress);
@@ -1822,7 +1824,7 @@ public class OtsRpcModuleTests
             inflater.CopyTo(json);
             byte[] payload = json.ToArray();
             if (state == "json") payload = "not-json"u8.ToArray();
-            else
+            else if (state != "concat")
             {
                 int length = TracePositionRecord.MaxBlobBytes + (state == "over" ? 1 : state == "below" ? -1 : 0);
                 int originalLength = payload.Length;
@@ -1830,11 +1832,23 @@ public class OtsRpcModuleTests
                 payload.AsSpan(originalLength).Fill((byte)' ');
             }
             using MemoryStream output = new();
-            using (System.IO.Compression.GZipStream deflater = new(output, System.IO.Compression.CompressionMode.Compress, leaveOpen: true))
+            if (state == "concat")
+            {
+                int split = payload.Length / 2;
+                using (System.IO.Compression.GZipStream first = new(output, System.IO.Compression.CompressionMode.Compress, leaveOpen: true))
+                    first.Write(payload.AsSpan(0, split));
+                using System.IO.Compression.GZipStream second = new(output, System.IO.Compression.CompressionMode.Compress, leaveOpen: true);
+                second.Write(payload.AsSpan(split));
+            }
+            else
+            {
+                using System.IO.Compression.GZipStream deflater = new(output, System.IO.Compression.CompressionMode.Compress, leaveOpen: true);
                 deflater.Write(payload);
+            }
             blob = output.ToArray();
         }
         if (state == "gzip") blob = new byte[] { 1, 2, 3, 4 };
+        if (state == "truncated") blob = blob[..^4];
         if (state == "compressed-over") blob = new byte[TracePositionRecord.MaxBlobBytes + 1];
         f.Store.Set(f.Blocks[1].Hash!, blob);
         ObservedDb source = new(f.Store);

@@ -48,8 +48,15 @@ public class FrameQueue(ILogManager logManager) : IFrameQueue
 
         if (frame.IsLast)
         {
-            ReadOnlyMemory<byte> decodedChannel = ChannelDecoder.DecodeChannel(CollectionsMarshal.AsSpan(_frameData));
-            _frameData.Clear();
+            ReadOnlyMemory<byte> decodedChannel;
+            try
+            {
+                decodedChannel = ChannelDecoder.DecodeChannel(CollectionsMarshal.AsSpan(_frameData));
+            }
+            finally
+            {
+                _frameData.Clear();
+            }
 
             RlpReader rlp = new(decodedChannel.Span);
             ReadOnlySpan<byte> batchDataSpan = rlp.DecodeByteArraySpan();
