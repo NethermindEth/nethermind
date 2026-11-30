@@ -3,8 +3,11 @@
 
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.JsonRpc.Modules.Trace;
+using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -26,6 +29,22 @@ public class TraceAdapterExecutionOptionsTests
 
         AssertProcessedOnceWith(viaExtension, transaction, ExecutionOptions.SkipValidationAndCommit);
         AssertProcessedOnceWith(viaAdapter, transaction, ExecutionOptions.SkipValidationAndCommit);
+    }
+
+    // A priced transaction takes the early return, an unpriced one the path that clears the base fee. The overlay module
+    // replays mined transactions through the default, so only the trace module's call scope passes SkipRollupFees.
+    [Test]
+    public void Unpriced_call_trace_adapter_passes_its_extra_options([Values] bool priced, [Values] bool withExtra)
+    {
+        ITransactionProcessor processor = Substitute.For<ITransactionProcessor>();
+        UnpricedCallTraceAdapter adapter = withExtra ? new(processor, ExecutionOptions.SkipRollupFees) : new(processor);
+        adapter.SetBlockExecutionContext(new BlockExecutionContext(Build.A.BlockHeader.WithBaseFee(7).TestObject, Prague.Instance));
+        Transaction transaction = Build.A.Transaction.WithGasPrice(priced ? 7UL : 0UL).TestObject;
+
+        adapter.Execute(transaction, NullTxTracer.Instance);
+
+        AssertProcessedOnceWith(processor, transaction,
+            withExtra ? ExecutionOptions.SkipValidationAndCommit | ExecutionOptions.SkipRollupFees : ExecutionOptions.SkipValidationAndCommit);
     }
 
     private static void AssertProcessedOnceWith(ITransactionProcessor processor, Transaction transaction, ExecutionOptions options)
