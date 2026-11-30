@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain.Find;
@@ -25,7 +26,10 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Data;
+using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.DebugModule;
+using Nethermind.JsonRpc.Modules.Eth.GasPrice;
 using Nethermind.JsonRpc.Modules.Proof;
 using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.Serialization.Rlp;
@@ -81,12 +85,18 @@ public class ReadOnlyQueryModuleTests
         .PushData(32).PushData(0).Op(Instruction.KECCAK256).Op(Instruction.POP)
         .Return(32, 0).Done;
 
-    private static Task<TestRpcBlockchain> Chain(FrameOfferProbe probe, ReadOnlyQueryKind appliesTo, Action<ContainerBuilder>? configure = null) =>
-        Chain([probe.ModuleFor(appliesTo)], configure);
+    private static Task<TestRpcBlockchain> Chain(FrameOfferProbe probe, ReadOnlyQueryKind appliesTo, Action<ContainerBuilder>? configure = null,
+        IGasPriceOracle? gasPriceOracle = null) =>
+        Chain([probe.ModuleFor(appliesTo)], configure, gasPriceOracle);
 
     /// <summary>A Prague chain, whose blocks end with the execution request system calls, with <see cref="Contracts"/> deployed at genesis.</summary>
-    private static Task<TestRpcBlockchain> Chain(IReadOnlyQueryModule[] modules, Action<ContainerBuilder>? configure = null) =>
-        TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder =>
+    private static Task<TestRpcBlockchain> Chain(IReadOnlyQueryModule[] modules, Action<ContainerBuilder>? configure = null,
+        IGasPriceOracle? gasPriceOracle = null)
+    {
+        TestRpcBlockchain.Builder<TestRpcBlockchain> chain = TestRpcBlockchain.ForTest(SealEngineType.NethDev);
+        if (gasPriceOracle is not null) chain.WithGasPriceOracle(gasPriceOracle);
+
+        return chain.Build(builder =>
         {
             builder
                 .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false })
@@ -102,6 +112,7 @@ public class ReadOnlyQueryModuleTests
                 builder.AddSingleton<IReadOnlyQueryModule>(module);
             configure?.Invoke(builder);
         });
+    }
 
     /// <summary>Makes a <see cref="Chain"/> an Amsterdam one, whose blocks carry block-level access lists.</summary>
     /// <remarks>Each contract counts on from one: setting a fresh slot costs more state gas (EIP-8037) than the calls carry.</remarks>
@@ -499,6 +510,80 @@ public class ReadOnlyQueryModuleTests
             Assert.That(requests.SelectMany(static ids => ids), Has.None.EqualTo(ExternalRequest.None));
             Assert.That(requests[1], Is.Not.EqualTo(requests[0]), "the next request reads another id");
         }
+    }
+
+    [Test]
+    public async Task Filled_transaction_frames_keep_request_id_after_pending_fee_oracle()
+    {
+        FrameOfferProbe probe = new();
+        using PendingGasPriceOracle gasPriceOracle = new();
+        using TestRpcBlockchain chain = await Chain(probe, ReadOnlyQueryKind.Call, gasPriceOracle: gasPriceOracle);
+
+        long? firstRequest = null;
+        for (int request = 0; request < 2; request++)
+        {
+            probe.Clear();
+            long originatingRequest = ExternalRequest.NewId();
+            Task<ResultWrapper<FillTransactionResult>> pending;
+            using (ExternalRequest.Enter(originatingRequest))
+            {
+                pending = chain.EthRpcModule.eth_fillTransaction(new LegacyTransactionForRpc
+                {
+                    From = TestItem.AddressB,
+                    To = Contracts[^1],
+                });
+            }
+
+            (TaskCompletionSource<UInt256> gate, long oracleRequest) = await gasPriceOracle.WaitForRequest();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(oracleRequest, Is.EqualTo(originatingRequest), "the pending oracle sees the originating request id");
+                Assert.That(pending.IsCompleted, Is.False, "the fee oracle keeps the RPC request pending");
+            }
+
+            gate.SetResult(1.GWei);
+            using ResultWrapper<FillTransactionResult> response = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(response.Result.ResultType, Is.EqualTo(ResultType.Success), response.Result.Error);
+
+                long[] requests = probe.Requests();
+                Assert.That(requests, Is.EqualTo(new[] { originatingRequest }), "all frames of a fill keep the originating request id");
+                Assert.That(originatingRequest, Is.Not.EqualTo(ExternalRequest.None), "the fill keeps its originating request id");
+                Assert.That(ExternalRequest.Current, Is.EqualTo(ExternalRequest.None), "the completed RPC leaves no request scope");
+                if (firstRequest is { } previousRequest)
+                    Assert.That(originatingRequest, Is.Not.EqualTo(previousRequest), "separate RPC requests get distinct ids");
+            }
+
+            firstRequest = originatingRequest;
+        }
+    }
+
+    private sealed class PendingGasPriceOracle : IGasPriceOracle, IDisposable
+    {
+        private readonly ConcurrentQueue<(TaskCompletionSource<UInt256> Gate, long Request)> _requests = new();
+        private readonly SemaphoreSlim _requestSignal = new(0);
+
+        public async ValueTask<UInt256> GetGasPriceEstimate()
+        {
+            TaskCompletionSource<UInt256> request = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _requests.Enqueue((request, ExternalRequest.Current));
+            _requestSignal.Release();
+            return await request.Task.ConfigureAwait(false);
+        }
+
+        public UInt256 GetMaxPriorityGasFeeEstimate() => 1.GWei;
+
+        public async Task<(TaskCompletionSource<UInt256> Gate, long Request)> WaitForRequest()
+        {
+            if (!await _requestSignal.WaitAsync(TimeSpan.FromSeconds(5)))
+                throw new InvalidOperationException("The gas oracle was not called.");
+            if (!_requests.TryDequeue(out (TaskCompletionSource<UInt256> Gate, long Request) request))
+                throw new InvalidOperationException("A gas oracle request was signaled without a pending gate.");
+            return request;
+        }
+
+        public void Dispose() => _requestSignal.Dispose();
     }
 
     // Blocks with block-level access lists run their transactions and system calls on machines of their own, which must
