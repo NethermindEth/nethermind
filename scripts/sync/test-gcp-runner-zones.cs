@@ -97,24 +97,42 @@ foreach (var removed in new[] { true, false })
         Cases.Equal(!removed, fixture.Commands.Any(command => command.Contains("delete") && command.Contains("instances")));
         Cases.Equal(!removed, fixture.Commands.Any(command => command[0] == "gh" && command.Contains("DELETE")));
     });
-foreach (var (scenario, errors, expected, posts, lookup) in new[]
+var reset = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 90;
+foreach (var (scenario, responses, expected, posts, lookup, delays) in new (string, (int, string, string)[], int, int, bool, int[])[]
 {
-    ("gateway timeout", new[] { "gh: We couldn't respond to your request in time. (HTTP 504)" }, 0, 2, false),
-    ("bare status without a JSON body", new[] { "gh: HTTP 502" }, 0, 2, false),
-    ("server error then name taken", new[] { "gh: Server Error (HTTP 502)", "gh: Already exists (HTTP 409)" }, 0, 3, true),
-    ("server error then bare conflict", new[] { "gh: HTTP 503", "gh: HTTP 409" }, 0, 3, true),
-    ("persistent outage", new[] { "gh: Server Error (HTTP 502)", "gh: Server Error (HTTP 502)", "gh: Server Error (HTTP 502)", "gh: Server Error (HTTP 502)" }, 1, 4, false),
-    ("not retryable", new[] { "gh: Resource not accessible by integration (HTTP 403)" }, 1, 1, false),
-    ("first-attempt conflict", new[] { "gh: Already exists (HTTP 409)" }, 1, 1, false),
+    ("gateway timeout", [(504, "", "gh: We couldn't respond to your request in time. (HTTP 504)")], 0, 2, false, [10]),
+    ("server error with an empty JSON body", [(502, "", "unexpected end of JSON input")], 0, 2, false, [10]),
+    ("no response", [(0, "", "connection reset by peer")], 0, 2, false, [10]),
+    ("server error then name taken", [(502, "", "gh: Server Error (HTTP 502)"), (409, "", "gh: Already exists (HTTP 409)")], 0, 3, true, [10, 20]),
+    ("persistent outage", [(502, "", "gh: Server Error (HTTP 502)"), (502, "", "gh: Server Error (HTTP 502)"), (502, "", "gh: Server Error (HTTP 502)"), (502, "", "gh: Server Error (HTTP 502)")], 1, 4, false, [10, 20, 30]),
+    ("not retryable", [(403, "", "gh: Resource not accessible by integration (HTTP 403)")], 1, 1, false, []),
+    ("first-attempt conflict", [(409, "", "gh: Already exists (HTTP 409)")], 1, 1, false, []),
+    ("rate limited without a deadline", [(429, "", "gh: rate limited (HTTP 429)")], 0, 2, false, [60]),
+    ("rate limited with Retry-After", [(429, "Retry-After: 120\r\n", "gh: rate limited (HTTP 429)")], 0, 2, false, [120]),
+    ("secondary rate limit", [(403, "Retry-After: 30\r\n", "gh: You have exceeded a secondary rate limit (HTTP 403)")], 0, 2, false, [30]),
+    ("primary rate limit", [(403, $"X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n", "gh: API rate limit exceeded (HTTP 403)")], 0, 2, false, [90]),
+    ("rate limited past the wait limit", [(429, "Retry-After: 600\r\n", "gh: rate limited (HTTP 429)")], 1, 1, false, []),
 })
     await Cases.Test($"JIT registration {scenario}", async () =>
     {
         using var fixture = new LifecycleFixture { SucceedZone = "europe-west1-b" };
-        foreach (var error in errors) fixture.RegistrationErrors.Enqueue(error);
+        foreach (var response in responses) fixture.RegistrationErrors.Enqueue(response);
         Cases.Equal(expected, await fixture.Execute());
         Cases.Equal(posts, fixture.Commands.Count(command => command[0] == "gh" && command.Contains("POST")));
-        Cases.Equal(lookup, fixture.Commands.Any(command => command[0] == "gh" && command.Any(argument => argument.EndsWith("/actions/runners", StringComparison.Ordinal))));
+        Cases.Equal(lookup, fixture.Commands.Any(command => command[0] == "gh" && command.Contains("--paginate")));
         Cases.Equal(expected == 0, fixture.Attempts.Count > 0);
+        // The reset is measured from the wall clock, so allow for the time the test takes.
+        Cases.Equal(string.Join(',', delays), string.Join(',', fixture.Delays.Select(wait => (int)Math.Round(wait.TotalSeconds / 5) * 5)));
+    });
+foreach (var (scenario, lookupStatus, deleteStatus, error) in new[] { ("lookup", 1, 0, "looking up the runner registration failed"), ("deletion", 0, 1, "removing runner registration 7 failed") })
+    await Cases.Test($"JIT registration conflict recovery surfaces a failed {scenario}", async () =>
+    {
+        using var fixture = new LifecycleFixture { SucceedZone = "europe-west1-b", RegisteredRunnerId = "7\n", RunnerLookupStatus = lookupStatus, RunnerDeleteStatus = deleteStatus };
+        fixture.RegistrationErrors.Enqueue((502, "", "gh: Server Error (HTTP 502)"));
+        fixture.RegistrationErrors.Enqueue((409, "", "gh: Already exists (HTTP 409)"));
+        Cases.Equal(1, await fixture.Execute());
+        Cases.Equal(2, fixture.Commands.Count(command => command[0] == "gh" && command.Contains("POST")));
+        Cases.True(fixture.Transcript.Contains(error, StringComparison.Ordinal), "cleanup failure reported");
     });
 Cases.Finish();
 

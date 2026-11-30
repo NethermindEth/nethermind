@@ -3,8 +3,10 @@
 The composite action sets up the .NET SDK from `global.json` before running `create.cs` or `destroy.cs`.
 Both programs preserve the action's environment inputs and GitHub output names.
 Runner names include the run attempt so retries can register a new JIT runner.
-Registering the JIT runner is retried on GitHub 429 and 5xx responses; a 409 after such a
-retry means the timed-out request did register the name, so that registration is removed first.
+Registering the JIT runner is retried on GitHub 5xx responses and when no response arrives,
+judged by the HTTP status rather than gh's message. A rate limit is retried once GitHub
+allows it, if that is within five minutes. A 409 after a retry means the timed-out request
+did register the name, so that registration is removed first.
 
 "Re-run failed jobs" does not re-run a create job that succeeded, so a re-run sync job would
 wait for a runner that no longer exists. Callers should create, sync and tear down in one

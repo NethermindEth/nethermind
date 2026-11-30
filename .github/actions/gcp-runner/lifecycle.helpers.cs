@@ -9,11 +9,11 @@ sealed partial class Lifecycle(Func<string, string[], string?, CancellationToken
 {
     [GeneratedRegex("^[0-9]+$")]
     private static partial Regex SsdCountRegex();
-    [GeneratedRegex(@"\bHTTP (429|5[0-9]{2})\b|couldn't respond to your request in time|No server is currently available")]
-    private static partial Regex TransientApiErrorRegex();
-    [GeneratedRegex(@"\bHTTP 409\b")]
-    private static partial Regex ConflictRegex();
+    [GeneratedRegex(@"\AHTTP/\S+ ([0-9]{3})")]
+    private static partial Regex StatusLineRegex();
     private const int RegistrationAttempts = 4;
+    private static readonly TimeSpan RateLimitFallbackWait = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan MaxRateLimitWait = TimeSpan.FromMinutes(5);
 
     private string Env(string key, string fallback = "") => environment(key) ?? fallback;
     private string Name => Gcp.InstanceName(Env("RUNNER_LABEL"), Env("GITHUB_RUN_ATTEMPT", "1"));
@@ -257,27 +257,74 @@ sealed partial class Lifecycle(Func<string, string[], string?, CancellationToken
         }
     }
 
-    private async Task RemoveRegistration(CancellationToken token)
+    /// <returns><see langword="null"/> once no registration holds the name, otherwise the failure.</returns>
+    private async Task<string?> RemoveRegistration(CancellationToken token)
     {
         var result = await run("gh", ["api", "--paginate", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners", "-q", $".runners[] | select(.name == \"{Name}\") | .id"], null, token);
+        if (result.Code != 0) return $"looking up the runner registration failed: {result.Error.Trim()}";
         var id = result.Output.Split('\n')[0].Trim();
-        if (id.Length == 0) return;
+        if (id.Length == 0) return null;
         Console.WriteLine($"removing leftover runner registration {id}");
-        await run("gh", ["api", "--method", "DELETE", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners/{id}"], null, token);
+        var deletion = await run("gh", ["api", "--method", "DELETE", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners/{id}"], null, token);
+        return deletion.Code == 0 ? null : $"removing runner registration {id} failed: {deletion.Error.Trim()}";
     }
 
     private async Task<CommandResult> Register(string request, CancellationToken token)
     {
         for (var attempt = 1; ; attempt++)
         {
-            var result = await run("gh", ["api", "--method", "POST", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners/generate-jitconfig", "-H", "X-GitHub-Api-Version: 2022-11-28", "--input", "-"], request, token);
-            if (result.Code == 0 || attempt == RegistrationAttempts) return result;
-            // A request that timed out on GitHub's side may still have registered the name.
-            if (attempt > 1 && ConflictRegex().IsMatch(result.Error)) await RemoveRegistration(token);
-            else if (!TransientApiErrorRegex().IsMatch(result.Error)) return result;
-            Console.WriteLine($"::notice title=GCP runner::JIT runner registration attempt {attempt} failed, retrying: {result.Error.Trim()}");
-            await delay(TimeSpan.FromSeconds(10 * attempt), token);
+            var result = await run("gh", ["api", "--include", "--method", "POST", $"/repos/{Env("GITHUB_REPOSITORY")}/actions/runners/generate-jitconfig", "-H", "X-GitHub-Api-Version: 2022-11-28", "--input", "-"], request, token);
+            var (status, headers, body) = ParseResponse(result.Output);
+            if (result.Code == 0) return result with { Output = body };
+            if (attempt == RegistrationAttempts) return result;
+            var wait = TimeSpan.FromSeconds(10 * attempt);
+            if (status == 409 && attempt > 1)
+            {
+                // A request that timed out on GitHub's side may still have registered the name.
+                if (await RemoveRegistration(token) is { } failure) return result with { Error = $"{result.Error.Trim()}; {failure}" };
+            }
+            else if (RateLimitWait(status, headers) is { } limit)
+            {
+                if (limit > MaxRateLimitWait) return result with { Error = $"{result.Error.Trim()}; GitHub allows a retry only after {limit.TotalSeconds:0}s" };
+                wait = limit;
+            }
+            // No status means gh got no response at all.
+            else if (status is not (null or >= 500)) return result;
+            Console.WriteLine($"::notice title=GCP runner::JIT runner registration attempt {attempt} failed with {status?.ToString(CultureInfo.InvariantCulture) ?? "no response"}, retrying in {wait.TotalSeconds:0}s: {result.Error.Trim()}");
+            await delay(wait, token);
         }
+    }
+
+    /// <remarks>GitHub signals a rate limit with 429, or with 403 plus rate-limit headers.</remarks>
+    private static TimeSpan? RateLimitWait(int? status, Dictionary<string, string> headers)
+    {
+        if (status is not (403 or 429)) return null;
+        if (int.TryParse(headers.GetValueOrDefault("retry-after"), CultureInfo.InvariantCulture, out var seconds))
+            return TimeSpan.FromSeconds(Math.Max(seconds, 0));
+        if (headers.GetValueOrDefault("x-ratelimit-remaining") == "0" && long.TryParse(headers.GetValueOrDefault("x-ratelimit-reset"), CultureInfo.InvariantCulture, out var reset))
+            return TimeSpan.FromSeconds(Math.Max(reset - DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 0));
+        return status == 429 ? RateLimitFallbackWait : null;
+    }
+
+    /// <summary>Splits <c>gh api --include</c> output into the HTTP status, headers and body.</summary>
+    /// <remarks>The status is <see langword="null"/> when gh printed no response, e.g. on a connection failure.</remarks>
+    private static (int? Status, Dictionary<string, string> Headers, string Body) ParseResponse(string output)
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var match = StatusLineRegex().Match(output);
+        if (!match.Success) return (null, headers, output);
+        var position = output.IndexOf('\n') + 1;
+        while (position > 0 && position < output.Length)
+        {
+            var next = output.IndexOf('\n', position);
+            if (next < 0) next = output.Length;
+            var line = output[position..next].TrimEnd('\r');
+            position = next + 1;
+            if (line.Length == 0) return (int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture), headers, position < output.Length ? output[position..] : "");
+            var colon = line.IndexOf(':');
+            if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+        }
+        return (int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture), headers, "");
     }
 
     private List<string> CreateArguments(string model, string directory, string jit, int count)
