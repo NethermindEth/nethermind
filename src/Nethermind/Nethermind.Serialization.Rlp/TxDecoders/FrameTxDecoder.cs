@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -36,6 +37,11 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         catch (RlpReaderException e) when (e.Message == RlpReader.TruncatedMessage)
         {
             throw new RlpReaderException("RLP data is truncated: frame transaction payload is incomplete.", e);
+        }
+
+        if (FrameTxSszHash.IsEnabled && (rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
+        {
+            transaction!.Hash = new Hash256(FrameTxSszHash.ComputeTxHash(transaction));
         }
     }
 
