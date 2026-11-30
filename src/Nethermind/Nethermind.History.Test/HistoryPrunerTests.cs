@@ -234,7 +234,7 @@ public class HistoryPrunerTests
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         IBlockAccessListStore balStore = Substitute.For<IBlockAccessListStore>();
-        using IContainer container = CreateBalOnlyContainer(blockTree, Substitute.For<IReceiptStorage>(), balStore, balRetentionEpochs: 1, fullSync: fullSync);
+        using IContainer container = CreateBalOnlyContainer(blockTree, Substitute.For<IReceiptPruner>(), balStore, balRetentionEpochs: 1, fullSync: fullSync);
         HistoryPruner pruner = (HistoryPruner)container.Resolve<IHistoryPruner>();
 
         blockTree.SyncPivot.Returns((400_000UL, Keccak.Zero));
@@ -349,7 +349,7 @@ public class HistoryPrunerTests
         IBlockAccessListStore balStore = Substitute.For<IBlockAccessListStore>();
         using IContainer container = CreateBalOnlyContainer(
             blockTree,
-            Substitute.For<IReceiptStorage>(),
+            Substitute.For<IReceiptPruner>(),
             balStore,
             balRetentionEpochs: 1,
             pruningInterval: 1,
@@ -1255,7 +1255,7 @@ public class HistoryPrunerTests
         IBlockAccessListStore balStore = Substitute.For<IBlockAccessListStore>();
         using IContainer container = CreateBalOnlyContainer(
             blockTree,
-            Substitute.For<IReceiptStorage>(),
+            Substitute.For<IReceiptPruner>(),
             balStore,
             balRetentionEpochs: 1,
             fullSync: true);
