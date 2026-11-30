@@ -474,6 +474,7 @@ jobs:
           runner_label: block-processing-benchmark-${{ github.run_id }}
           github_token: ${{ steps.gh-admin-app.outputs.token }}
           expect_instance: ${{ needs.create-runner.result == 'success' }}
+          run_attempt: ${{ needs.create-runner.outputs.attempt || github.run_attempt }}
           zones: ${{ vars.GCP_ZONES }}
           project_id: ${{ vars.GCP_PROJECT_ID }}
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}

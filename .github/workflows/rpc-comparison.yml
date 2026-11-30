@@ -699,6 +699,7 @@ jobs:
           runner_label: rpc-comparison-${{ github.run_id }}
           github_token: ${{ steps.gh-admin-app.outputs.token }}
           expect_instance: ${{ needs.create_rpc_runner.result == 'success' }}
+          run_attempt: ${{ needs.create_rpc_runner.outputs.attempt || github.run_attempt }}
           zones: ${{ vars.GCP_ZONES }}
           project_id: ${{ vars.GCP_PROJECT_ID }}
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
