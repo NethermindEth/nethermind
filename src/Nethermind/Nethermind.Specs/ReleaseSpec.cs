@@ -225,7 +225,6 @@ public class ReleaseSpec : IReleaseSpec
         {
             cache.Add(PrecompiledAddresses.Secp256k1Verifier);
             cache.Add(PrecompiledAddresses.P256Verifier);
-            cache.Add(PrecompiledAddresses.LeanSphincsVerifier);
         }
 
         return cache.ToFrozenSet();

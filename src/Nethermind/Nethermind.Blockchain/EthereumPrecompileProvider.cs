@@ -42,7 +42,6 @@ public class EthereumPrecompileProvider() : IPrecompileProvider
 
             [Secp256k1VerifierPrecompile.Address] = new(Secp256k1VerifierPrecompile.Instance),
             [P256VerifierPrecompile.Address] = new(P256VerifierPrecompile.Instance),
-            [LeanSphincsVerifierPrecompile.Address] = new(LeanSphincsVerifierPrecompile.Instance),
         }.ToFrozenDictionary();
     }
 

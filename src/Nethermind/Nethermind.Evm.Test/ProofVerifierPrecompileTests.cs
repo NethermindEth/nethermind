@@ -180,12 +180,6 @@ public class ProofVerifierPrecompileTests
         Assert.That(P256VerifierPrecompile.Instance.Run(input, Osaka.Instance).IsSuccess, Is.False);
     }
 
-    [TestCase(LeanSphincsVerifierPrecompile.InputLength)]
-    [TestCase(LeanSphincsVerifierPrecompile.InputLength - 1)]
-    [TestCase(LeanSphincsVerifierPrecompile.InputLength + 1)]
-    public void LeanSphincsVerifier_WithoutVerification_FailsEveryInput(int length) =>
-        Assert.That(LeanSphincsVerifierPrecompile.Instance.Run(new byte[length], Osaka.Instance).IsSuccess, Is.False);
-
     [Test]
     public void Verifiers_ChargeSpecGas()
     {
@@ -193,7 +187,6 @@ public class ProofVerifierPrecompileTests
         {
             Assert.That(Secp256k1VerifierPrecompile.Instance.BaseGasCost(Osaka.Instance), Is.EqualTo(3000UL));
             Assert.That(P256VerifierPrecompile.Instance.BaseGasCost(Osaka.Instance), Is.EqualTo(6900UL));
-            Assert.That(LeanSphincsVerifierPrecompile.Instance.BaseGasCost(Osaka.Instance), Is.EqualTo(13200UL));
             Assert.That(Secp256k1VerifierPrecompile.Instance.DataGasCost(new byte[1000], Osaka.Instance), Is.Zero);
         }
     }
@@ -208,7 +201,6 @@ public class ProofVerifierPrecompileTests
             Assert.That(off.IsPrecompile(PrecompiledAddresses.Secp256k1Verifier), Is.False);
             Assert.That(on.IsPrecompile(PrecompiledAddresses.Secp256k1Verifier), Is.True);
             Assert.That(on.IsPrecompile(PrecompiledAddresses.P256Verifier), Is.True);
-            Assert.That(on.IsPrecompile(PrecompiledAddresses.LeanSphincsVerifier), Is.True);
         }
     }
 }

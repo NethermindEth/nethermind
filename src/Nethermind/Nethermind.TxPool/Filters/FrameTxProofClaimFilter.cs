@@ -83,6 +83,5 @@ internal sealed class FrameTxProofClaimFilter(IChainHeadSpecProvider specProvide
     private static IPrecompile? VerifierPrecompile(Address? address) =>
         address == PrecompiledAddresses.Secp256k1Verifier ? Secp256k1VerifierPrecompile.Instance
         : address == PrecompiledAddresses.P256Verifier ? P256VerifierPrecompile.Instance
-        : address == PrecompiledAddresses.LeanSphincsVerifier ? LeanSphincsVerifierPrecompile.Instance
         : null;
 }

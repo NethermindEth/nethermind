@@ -111,6 +111,33 @@ public partial class FrameTxProcessorTests
     }
 
     [Test]
+    public void ProofMode_PrecompileVerifier_RecordsTheVerifierInTheBal()
+    {
+        UseProofMode();
+        _stateProvider.CreateAccount(Sender, 1.Ether);
+        _stateProvider.Commit(Spec);
+        (EthereumTransactionProcessor tracedProcessor, TracedAccessWorldState tracedState) = TracedProcessor();
+        Transaction tx = ProofTx(Secp256k1ProofFrame(), ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
+        SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
+
+        Assert.That(Process(tracedProcessor, tx).TransactionExecuted, Is.True);
+        Assert.That(tracedState.GetGeneratingBlockAccessList()!.GetAccountChanges(PrecompiledAddresses.Secp256k1Verifier), Is.Not.Null);
+    }
+
+    [Test]
+    public void ProofMode_ProofFrameOverVerifyGasBudget_RejectedBeforeVerifying()
+    {
+        UseProofMode();
+        _stateProvider.CreateAccount(Sender, 1.Ether);
+        _stateProvider.Commit(Spec);
+        TxFrame proof = ProofFrame(PrecompiledAddresses.Secp256k1Verifier, PaddedKey(Sender), new byte[32], new byte[65], gasLimit: Eip8141Constants.MaxVerifyGas + 1);
+        Transaction tx = ProofTx(proof, ProofSelfVerifyFrame(), Frame(FrameMode.Sender, target: Recipient));
+        SignSecp256k1Proof(tx, 0, TestItem.PrivateKeyA);
+
+        Assert.That(Process(tx).ErrorDescription, Does.Contain("MAX_VERIFY_GAS"));
+    }
+
+    [Test]
     public void ProofMode_SigHashIgnoresProofBytes()
     {
         Transaction tx = ProofTx(Secp256k1ProofFrame(), ProofSelfVerifyFrame());

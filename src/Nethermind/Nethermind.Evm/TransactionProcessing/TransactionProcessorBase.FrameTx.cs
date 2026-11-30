@@ -680,6 +680,11 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 TxFrame frame = frames[i];
                 if (frame.Mode == FrameMode.Proof)
                 {
+                    if (verifyGasUsed > maxVerifyGas || frame.ExecutionGasLimit > maxVerifyGas - verifyGasUsed)
+                    {
+                        return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction validation prefix exceeds MAX_VERIFY_GAS");
+                    }
+
                     frameContext.CurrentFrameIndex = i;
                     if (!TryVerifyProofFrame(frame, frame.Target ?? sender, tx, in effectiveGasPrice, frameContext, spec, out string? proofError))
                     {
@@ -687,10 +692,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                     }
 
                     verifyGasUsed += frame.ExecutionGasLimit;
-                    if (verifyGasUsed > maxVerifyGas)
-                    {
-                        return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction validation prefix exceeds MAX_VERIFY_GAS");
-                    }
 
                     frameContext.MarkFrameSucceeded(i);
                     frameContext.RecordFrameReceipt(i, frame.ExecutionGasLimit, 0);
@@ -865,6 +866,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         IPrecompile? precompile = _codeInfoRepository.GetPrecompile(verifier, spec);
         if (precompile is not null)
         {
+            WorldState.AddAccountRead(verifier);
             return ProofClaimVerifier.TryVerifyPrecompile(precompile, input, frame.ExecutionGasLimit, spec, out error);
         }
 

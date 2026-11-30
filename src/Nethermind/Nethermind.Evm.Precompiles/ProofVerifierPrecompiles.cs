@@ -88,22 +88,3 @@ public sealed class P256VerifierPrecompile : IPrecompile<P256VerifierPrecompile>
     }
 }
 
-/// <summary>EIP-8141 <c>LEANSPHINCS_VERIFIER</c>: charges its gas and fails every input, since no leanSPHINCS verification is implemented.</summary>
-public sealed class LeanSphincsVerifierPrecompile : IPrecompile<LeanSphincsVerifierPrecompile>
-{
-    public const int InputLength = 7804;
-
-    private LeanSphincsVerifierPrecompile() { }
-
-    public static LeanSphincsVerifierPrecompile Instance { get; } = new();
-
-    public static Address Address { get; } = PrecompiledAddresses.LeanSphincsVerifier;
-
-    public string Name => "LEANSPHINCS_VERIFIER";
-
-    public ulong BaseGasCost(IReleaseSpec releaseSpec) => 13200UL;
-
-    public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0UL;
-
-    public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => Errors.Failed;
-}

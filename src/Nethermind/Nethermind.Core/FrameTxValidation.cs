@@ -547,7 +547,7 @@ public static class FrameTxValidation
     public static int LeadingProofFrameCount(TxFrame[] frames)
     {
         int count = 0;
-        while (count < frames.Length && frames[count].Mode == FrameMode.Proof) count++;
+        while (count < frames.Length && frames[count] is { Mode: FrameMode.Proof }) count++;
         return count;
     }
 

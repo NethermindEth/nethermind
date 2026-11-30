@@ -79,14 +79,7 @@ public sealed class FrameTxContext(
 
     public bool IsProofFormat { get; } = transaction is { FrameSignatures: null };
 
-    public int ProofFrameCount { get; } = CountProofFrames(frames);
-
-    private static int CountProofFrames(TxFrame[] frames)
-    {
-        int count = 0;
-        while (count < frames.Length && frames[count] is { Mode: FrameMode.Proof }) count++;
-        return count;
-    }
+    public int ProofFrameCount { get; } = FrameTxValidation.LeadingProofFrameCount(frames);
 
     private ValueHash256? _sigHash = sigHash;
 
