@@ -22,7 +22,11 @@ namespace Nethermind.Blockchain
         // High-water mark of the highest level that may hold HasBlockOnMainChain = true.
         // Conservative upper bound: initialized to Max(BestKnownNumber, BestKnownBeaconNumber) at startup,
         // raised whenever HasBlockOnMainChain = true is persisted, and clamped after clean sweeps.
+        // Guarded with a generation counter under a leaf lock so a concurrent raise to a level <= current
+        // during a sweep still invalidates that sweep's clamp.
+        private readonly Lock _highestCanonicalLevelLock = new();
         private ulong _highestCanonicalLevel;
+        private long _highestCanonicalGeneration;
 
         /// <summary>
         /// Whether a forced head update (FCU reorg) clears canonical markers left above the new head.
@@ -41,44 +45,42 @@ namespace Nethermind.Blockchain
 
             using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
 
-            long repairedAbove = ClearStaleMarkersAbove(start.Number, batch, bypassHighWaterMark: true);
+            long repairedAbove = ClearStaleMarkersAbove(start.Number, batch, out _, bypassHighWaterMark: true);
             long repairedBelow = RepairMarkersBelow(start, maxBlockDepth, batch);
 
             if (Logger.IsInfo) Logger.Info($"Canonical chain heal complete: {repairedAbove + repairedBelow} level(s) repaired ({repairedAbove} stale above head cleared, {repairedBelow} incorrect markers fixed).");
         }
 
+        private (ulong Level, long Generation) SnapshotHighestCanonicalLevel()
+        {
+            using (_highestCanonicalLevelLock.EnterScope())
+            {
+                return (_highestCanonicalLevel, _highestCanonicalGeneration);
+            }
+        }
+
         private void RaiseHighestCanonicalLevel(ulong levelNumber)
         {
-            ulong current = Volatile.Read(ref _highestCanonicalLevel);
-            while (levelNumber > current)
+            using (_highestCanonicalLevelLock.EnterScope())
             {
-                ulong previous = Interlocked.CompareExchange(ref _highestCanonicalLevel, levelNumber, current);
-                if (previous == current) return;
-                current = previous;
+                _highestCanonicalGeneration++;
+                if (levelNumber > _highestCanonicalLevel)
+                {
+                    _highestCanonicalLevel = levelNumber;
+                }
             }
         }
 
-        private void ClampHighestCanonicalLevel(ulong maxCanonicalLevel, ulong expectedCurrent)
+        private void ClampHighestCanonicalLevel(ulong maxCanonicalLevel, long expectedGeneration)
         {
-            if (maxCanonicalLevel < expectedCurrent)
+            using (_highestCanonicalLevelLock.EnterScope())
             {
-                Interlocked.CompareExchange(ref _highestCanonicalLevel, maxCanonicalLevel, expectedCurrent);
+                if (_highestCanonicalGeneration == expectedGeneration && maxCanonicalLevel < _highestCanonicalLevel)
+                {
+                    _highestCanonicalLevel = maxCanonicalLevel;
+                }
             }
         }
-
-        private long ClearStaleMarkersAbove(
-            ulong fromExclusive,
-            BatchWrite batch,
-            ulong? clampTo = null,
-            bool bypassHighWaterMark = false) =>
-            ClearStaleMarkersAbove(
-                fromExclusive,
-                batch,
-                out _,
-                deletedRange: null,
-                scanThrough: null,
-                clampTo: clampTo,
-                bypassHighWaterMark: bypassHighWaterMark);
 
         private long ClearStaleMarkersAbove(
             ulong fromExclusive,
@@ -87,11 +89,12 @@ namespace Nethermind.Blockchain
             (ulong Start, ulong End)? deletedRange = null,
             ulong? scanThrough = null,
             ulong? clampTo = null,
-            bool bypassHighWaterMark = false)
+            bool bypassHighWaterMark = false,
+            (ulong Level, long Generation)? snapshot = null)
         {
             // Cap at the highest level we could have written — a corrupted DB must not drive an unbounded scan.
             ulong bestKnown = Math.Max(BestKnownNumber, BestKnownBeaconNumber);
-            ulong observedHighWater = Volatile.Read(ref _highestCanonicalLevel);
+            (ulong observedHighWater, long observedGeneration) = snapshot ?? SnapshotHighestCanonicalLevel();
             ulong upperBound = bypassHighWaterMark ? bestKnown : Math.Min(bestKnown, observedHighWater);
             ulong clampTarget = clampTo ?? fromExclusive;
 
@@ -100,7 +103,7 @@ namespace Nethermind.Blockchain
                 completedSweep = observedHighWater <= fromExclusive;
                 if (completedSweep && deletedRange is null)
                 {
-                    ClampHighestCanonicalLevel(clampTarget, observedHighWater);
+                    ClampHighestCanonicalLevel(clampTarget, observedGeneration);
                 }
 
                 return 0L;
@@ -183,7 +186,7 @@ namespace Nethermind.Blockchain
             completedSweep = !stoppedAtGap && upperBound >= observedHighWater;
             if (completedSweep && deletedRange is null)
             {
-                ClampHighestCanonicalLevel(clampTarget, observedHighWater);
+                ClampHighestCanonicalLevel(clampTarget, observedGeneration);
             }
 
             return cleared;
@@ -213,13 +216,14 @@ namespace Nethermind.Blockchain
                         level.SwapToMain(index.Value);
 
                     level.HasBlockOnMainChain = true;
-                    RaiseHighestCanonicalLevel(current.Number);
 
                     if (needsRepair)
                     {
                         _chainLevelInfoRepository.PersistLevel(current.Number, level, batch);
                         repairedCount++;
                     }
+
+                    RaiseHighestCanonicalLevel(current.Number);
                 }
 
                 if (current.IsGenesis) break;

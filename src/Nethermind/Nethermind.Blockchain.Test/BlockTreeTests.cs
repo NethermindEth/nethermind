@@ -4816,6 +4816,118 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void ClearStaleMarkersAbove_WhenRaiseAtOrBelowHighWaterMarkOverlapsSweep_DoesNotClampBeforeNextFcuClearsIt()
+    {
+        BatchReadMemDb blockInfoDb = new();
+        ChainLevelInfoRepository innerRepo = new(blockInfoDb);
+        InterceptingChainLevelInfoRepository repo = new(innerRepo);
+
+        BlockTree tree = Build.A.BlockTree(PostMergeSpecProvider())
+            .WithBlockInfoDb(blockInfoDb)
+            .WithChainLevelInfoRepository(repo)
+            .WithoutSettingHead
+            .TestObject;
+
+        Block genesis = Build.A.Block.WithNumber(0).WithDifficulty(0).TestObject;
+        tree.SuggestBlock(genesis);
+        tree.TryUpdateMainChain(genesis.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [genesis]);
+
+        Block block1A = Build.A.Block.WithNumber(1).WithParent(genesis).WithExtraData([0xAA]).TestObject;
+        tree.SuggestBlock(block1A);
+        tree.TryUpdateMainChain(block1A.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block1A]);
+
+        // Seed non-canonical levels 2..9 and a canonical marker at level 10 so _highestCanonicalLevel == 10.
+        BlockHeader[] nonCanonicalAbove = BuildBeaconHeaders(block1A.Header, 8);
+        tree.BulkInsertHeader(nonCanonicalAbove, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
+        BlockHeader canonical10 = Build.A.BlockHeader
+            .WithNumber(10)
+            .WithParent(nonCanonicalAbove[^1])
+            .WithDifficulty(0)
+            .WithTotalDifficulty(0)
+            .TestObject;
+        tree.Insert(canonical10, BlockTreeInsertHeaderOptions.None);
+
+        // Drop cache so MultiLoadLevel decodes fresh instances from DB before the overlapping Insert runs.
+        ((IClearableCache)innerRepo).ClearCache();
+
+        BlockHeader concurrentCanonical5 = Build.A.BlockHeader
+            .WithNumber(5)
+            .WithParent(nonCanonicalAbove[2])
+            .WithDifficulty(0)
+            .WithTotalDifficulty(0)
+            .WithExtraData([0x55])
+            .TestObject;
+
+        // Simulate a concurrent Insert(NotOnMainChain: false) at level 5 (<= high-water mark 10) right after
+        // MultiLoadLevel already read level 5 as non-canonical.
+        repo.OnAfterMultiLoadLevel = () => tree.Insert(concurrentCanonical5, BlockTreeInsertHeaderOptions.None);
+
+        Block block1B = Build.A.Block.WithNumber(1).WithParent(genesis).WithExtraData([0xBB]).TestObject;
+        tree.SuggestBlock(block1B);
+        Assert.That(tree.TryUpdateMainChain(block1B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block1B]), Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.IsMainChain(canonical10), Is.False, "level 10 must be cleared by the first sweep");
+            Assert.That(tree.IsMainChain(concurrentCanonical5), Is.True, "precondition: overlapping insert landed after MultiLoadLevel read level 5");
+        }
+
+        // The overlapping raise must have invalidated the first sweep's clamp, so the next forced FCU still sweeps and clears level 5.
+        Block block2B = Build.A.Block.WithNumber(2).WithParent(block1B).WithExtraData([0xBB]).TestObject;
+        tree.SuggestBlock(block2B);
+        bool updated2 = tree.TryUpdateMainChain(block2B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block2B]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(updated2, Is.True);
+            Assert.That(tree.IsMainChain(concurrentCanonical5), Is.False, "next forced FCU must sweep and clear the overlapping canonical marker");
+        }
+
+        // Now that the second sweep completed cleanly, the high-water mark is clamped and subsequent FCUs skip scanning.
+        Block block3B = Build.A.Block.WithNumber(3).WithParent(block2B).WithExtraData([0xBB]).TestObject;
+        tree.SuggestBlock(block3B);
+        int batchReadsBefore = blockInfoDb.BatchReads;
+        bool updated = tree.TryUpdateMainChain(block3B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block3B]);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(updated, Is.True);
+            Assert.That(blockInfoDb.BatchReads - batchReadsBefore, Is.Zero, "clean sweep must clamp high-water mark");
+        }
+    }
+
+    private sealed class InterceptingChainLevelInfoRepository(IChainLevelInfoRepository inner) : IChainLevelInfoRepository
+    {
+        public Action? OnAfterMultiLoadLevel { get; set; }
+
+        public void Delete(ulong number, BatchWrite? batch = null) => inner.Delete(number, batch);
+
+        public void PersistLevel(ulong number, ChainLevelInfo level, BatchWrite? batch = null) => inner.PersistLevel(number, level, batch);
+
+        public BatchWrite StartBatch() => inner.StartBatch();
+
+        public ChainLevelInfo? LoadLevel(ulong number) => inner.LoadLevel(number);
+
+        public ChainLevelInfo? LoadLevelWithoutCaching(ulong number) => inner.LoadLevelWithoutCaching(number);
+
+        public bool TryGetMainChainBlockWithoutCaching(ulong number, out ValueHash256 blockHash, out UInt256 totalDifficulty) =>
+            inner.TryGetMainChainBlockWithoutCaching(number, out blockHash, out totalDifficulty);
+
+        public void GetMainChainBlocksWithoutCaching(ReadOnlyMemory<ulong> blockNumbers, Memory<(ValueHash256 BlockHash, UInt256 TotalDifficulty)> blocks) =>
+            inner.GetMainChainBlocksWithoutCaching(blockNumbers, blocks);
+
+        public void GetMainChainBlockHashesWithoutCaching(ReadOnlySpan<ulong> blockNumbers, Span<ValueHash256?> blockHashes) =>
+            inner.GetMainChainBlockHashesWithoutCaching(blockNumbers, blockHashes);
+
+        public IOwnedReadOnlyList<ChainLevelInfo?> MultiLoadLevel(in ArrayPoolListRef<ulong> blockNumbers)
+        {
+            IOwnedReadOnlyList<ChainLevelInfo?> levels = inner.MultiLoadLevel(blockNumbers);
+            Action? callback = OnAfterMultiLoadLevel;
+            OnAfterMultiLoadLevel = null;
+            callback?.Invoke();
+            return levels;
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void HealCanonicalChain_WhenWrongBlockIsMarkedCanonical_FixesMarker()
     {
         // Scenario: A and B are siblings at H=1. B was swapped to index 0 by accident
