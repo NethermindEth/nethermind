@@ -1885,7 +1885,7 @@ namespace Nethermind.TxPool
                 {
                     if (accepted == AcceptTxResult.IncompleteBlobData && tx.Hash is not null)
                     {
-                        _hashCache.DeleteFromCurrentBlock(SeenKey(tx, in state));
+                        ForgetSeen(tx, in state);
                     }
                     else if (accepted == AcceptTxResult.NonceGap && tx.CarriesBlobs && tx.Hash is { } hash
                         && tx.SenderAddress is { } sender)
@@ -1895,17 +1895,20 @@ namespace Nethermind.TxPool
                         if (GapNonceFilter.IsNonceInOrder(tx.Nonce, state.SenderAccount.Nonce, _blobTransactions.GetAccountDomainBucketCount(sender)))
                         {
                             _hashCache.DeleteNonceGap(sender, predecessorNonce);
-                            _hashCache.DeleteFromCurrentBlock(SeenKey(tx, in state));
+                            ForgetSeen(tx, in state);
                         }
                     }
                     else if ((accepted == AcceptTxResult.InvalidBlobProofs || state.SidecarRejected) && tx.Hash is not null)
                     {
                         _hashCache.SetInvalidBlobProofs(tx.Hash);
                     }
-                    else if (RejectedWhateverItsProofs(tx, accepted, in state))
+                    else if (IsRememberedByItsInlineHashOnly(tx, accepted, in state))
                     {
-                        // Remembered under its hash too, so announcements of it are not fetched again within the block.
+                        // Remembered under its hash too, so announcements of it are not fetched again within the block. A
+                        // yielded deferral, no verdict at all, is remembered under its hash alone, which an announcement
+                        // that asks for it again clears.
                         _hashCache.SetForCurrentBlock(tx.Hash!.ValueHash256);
+                        if (state.FrameValidationYielded) _hashCache.DeleteFromCurrentBlock(state.SeenKey);
                     }
 
                     Metrics.PendingTransactionsDiscarded++;
@@ -1947,7 +1950,7 @@ namespace Nethermind.TxPool
 
             if (state.FrameValidationYielded && _retryCache.TryDefer(tx.Hash!))
             {
-                _hashCache.DeleteFromCurrentBlock(SeenKey(tx, in state));
+                ForgetSeen(tx, in state);
             }
             // A yielded push stays known, so resends buy no validation, and waits for an announcement to refetch it.
             else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(tx.Hash!))
@@ -1968,19 +1971,22 @@ namespace Nethermind.TxPool
             }
         }
 
-        /// <summary>Whether a frame transaction <see cref="AlreadyKnownTxFilter"/> remembered by its inline hash was rejected
-        /// before any of its proofs was checked, so every copy of it, whatever its proofs, is rejected alike.</summary>
-        private static bool RejectedWhateverItsProofs(Transaction tx, AcceptTxResult accepted, scoped in TxFilteringState state) =>
+        /// <summary>Whether a frame transaction <see cref="AlreadyKnownTxFilter"/> remembered by its inline hash only was
+        /// turned away for a reason its segregated proofs do not decide, so every copy of it, whatever its proofs, fares alike.</summary>
+        /// <remarks>Only a claim that does not hold, found directly or by the prefix simulation, depends on the proofs.</remarks>
+        private static bool IsRememberedByItsInlineHashOnly(Transaction tx, AcceptTxResult accepted, scoped in TxFilteringState state) =>
             state.SeenKey != default
             && state.SeenKey != tx.Hash!.ValueHash256
-            && !state.FrameValidationRan
-            && !state.FrameValidationYielded
             && accepted != AcceptTxResult.AlreadyKnown
-            && accepted != AcceptTxResult.FrameSimulationDeferred;
+            && accepted != AcceptTxResult.FrameSimulationFailed
+            && !(accepted == AcceptTxResult.Invalid && state.FrameValidationRan);
 
-        /// <summary>The key <see cref="AlreadyKnownTxFilter"/> remembered <paramref name="tx"/> by, or its hash when the filter did not run.</summary>
-        private static ValueHash256 SeenKey(Transaction tx, scoped in TxFilteringState state) =>
-            state.SeenKey == default ? tx.Hash!.ValueHash256 : state.SeenKey;
+        /// <summary>Forgets <paramref name="tx"/> for the current block under every key it was remembered by.</summary>
+        private void ForgetSeen(Transaction tx, scoped in TxFilteringState state)
+        {
+            _hashCache.DeleteFromCurrentBlock(tx.Hash!.ValueHash256);
+            if (state.SeenKey != default) _hashCache.DeleteFromCurrentBlock(state.SeenKey);
+        }
 
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)
         {
