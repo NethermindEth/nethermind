@@ -366,6 +366,49 @@ public class RecoverSignaturesTest
         Assert.That(txs.Select(static tx => tx.SenderAddress), Has.Some.Null);
     }
 
+    /// <summary>
+    /// A consumer blocked on the recovery recovers the next senders itself, so a block whose transactions run faster
+    /// than the capped workers recover them is not held to the workers' pace.
+    /// </summary>
+    [Test]
+    public void WaitForCompletion_RecoversPendingSendersOnTheWaitingThread()
+    {
+        using ManualResetEventSlim gate = new();
+        // More transactions than workers, so the parked workers cannot have claimed them all.
+        Transaction[] txs = SignedTransactions(Environment.ProcessorCount + 4);
+        int waiter = Environment.CurrentManagedThreadId;
+        // Every worker parks on its first claim, so only the waiting thread can recover the rest.
+        GatedEcdsa ecdsa = new(_ecdsa, gate, _ => Environment.CurrentManagedThreadId != waiter);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        try
+        {
+            Assert.That(() =>
+            {
+                progress.WaitForCompletion(1);
+                return txs.Count(static tx => tx.SenderAddress is null) == ecdsa.Parked;
+            }, Is.True.After(DrainTimeoutMs, PollMs));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(progress.IsCompleted, Is.False, "the parked workers still hold their claims");
+                Assert.That(progress.Recovered, Is.EqualTo(txs.Length - ecdsa.Parked), "the waiter publishes what it recovered");
+            }
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+            Assert.That(progress.Recovered, Is.EqualTo(txs.Length));
+        }
+    }
+
     [Test]
     public void StartRecovery_ResentPayload_DoesNotStartASecondRecovery()
     {
@@ -474,7 +517,8 @@ public class RecoverSignaturesTest
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
-        GatedEcdsa ecdsa = new(_ecdsa, gate, parked.Select(static tx => tx.Signature!).ToArray());
+        Signature[] signatures = parked.Select(static tx => tx.Signature!).ToArray();
+        GatedEcdsa ecdsa = new(_ecdsa, gate, signature => signatures.Any(candidate => ReferenceEquals(candidate, signature)));
         return new RecoverSignatures(ecdsa, specProvider, Substitute.For<ILogManager>());
     }
 
@@ -486,20 +530,22 @@ public class RecoverSignaturesTest
         Assert.That(() => sut.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
     }
 
-    /// <summary>Delegates to a real ecdsa, parking the recoveries of the given signatures on a gate.</summary>
-    private sealed class GatedEcdsa(IEthereumEcdsa inner, ManualResetEventSlim gate, Signature[] parked) : IEthereumEcdsa
+    /// <summary>Delegates to a real ecdsa, parking on a gate the recoveries <paramref name="parks"/> selects.</summary>
+    private sealed class GatedEcdsa(IEthereumEcdsa inner, ManualResetEventSlim gate, Func<Signature, bool> parks) : IEthereumEcdsa
     {
+        private int _parked;
+
+        /// <summary>Recoveries that have reached the gate, whether still parked or since released.</summary>
+        public int Parked => Volatile.Read(ref _parked);
+
         public ulong ChainId => inner.ChainId;
 
         public Address? RecoverAddress(Signature signature, in ValueHash256 message)
         {
-            foreach (Signature candidate in parked)
+            if (parks(signature))
             {
-                if (ReferenceEquals(candidate, signature))
-                {
-                    gate.Wait();
-                    break;
-                }
+                Interlocked.Increment(ref _parked);
+                gate.Wait();
             }
 
             return inner.RecoverAddress(signature, in message);

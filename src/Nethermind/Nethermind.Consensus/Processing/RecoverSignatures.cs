@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
@@ -295,11 +296,18 @@ namespace Nethermind.Consensus.Processing
         /// touched a few times per worker rather than once per transaction; completion is pulsed under the gate the
         /// waiters wait on.
         /// </summary>
+        /// <remarks>
+        /// Workers and waiting consumers claim transactions from one ascending cursor. The worker cap leaves cores to
+        /// warming and execution while the recovery stays ahead of them; once a consumer has to wait for a sender, its
+        /// core would idle, so <see cref="WaitForCompletion"/> spends the wait recovering the next senders instead.
+        /// </remarks>
         private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, int concurrency, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
         {
             private readonly object _gate = new();
             private readonly int _progressBatch = Math.Max(1, txs.Length / (concurrency * ProgressPublicationsPerWorker));
             private int _recovered;
+            private int _nextIndex;
+            private int _helpers;
             private volatile bool _completed;
 
             public Hash256 BlockHash => blockHash;
@@ -307,11 +315,47 @@ namespace Nethermind.Consensus.Processing
             public bool IsCompleted => _completed;
             public int Recovered => Volatile.Read(ref _recovered);
 
+            /// <inheritdoc/>
+            /// <remarks>The caller recovers unclaimed senders on its own thread until the timeout elapses, and only then
+            /// blocks for what is left of it.</remarks>
             public bool WaitForCompletion(int millisecondsTimeout)
             {
+                long start = Stopwatch.GetTimestamp();
+                Help(start, millisecondsTimeout);
+                int remaining = millisecondsTimeout < 0
+                    ? Timeout.Infinite
+                    : Math.Max(0, millisecondsTimeout - (int)Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                 lock (_gate)
                 {
-                    return _completed || Monitor.Wait(_gate, millisecondsTimeout);
+                    return _completed || Monitor.Wait(_gate, remaining);
+                }
+            }
+
+            private void Help(long start, int millisecondsTimeout)
+            {
+                if (_completed) return;
+
+                Interlocked.Increment(ref _helpers);
+                int recovered = 0;
+                try
+                {
+                    while (!_completed
+                        && (millisecondsTimeout < 0 || Stopwatch.GetElapsedTime(start).TotalMilliseconds < millisecondsTimeout)
+                        && TryRecoverNext())
+                    {
+                        recovered++;
+                    }
+                }
+                catch (Exception e)
+                {
+                    // As on the pool thread: the senders left behind fall back to the processing thread, and a
+                    // consumer that only waited must not fail for helping.
+                    if (owner._logger.IsError) owner._logger.Error("Sender recovery on a waiting thread failed.", e);
+                }
+                finally
+                {
+                    if (recovered > 0) Interlocked.Add(ref _recovered, recovered);
+                    Interlocked.Decrement(ref _helpers);
                 }
             }
 
@@ -324,17 +368,13 @@ namespace Nethermind.Consensus.Processing
                     // later sender to the processing thread. A null sender still rejects the block.
                     if (txs.Length > 3)
                     {
-                        ParallelUnbalancedWork.For(0, txs.Length, ParallelUnbalancedWork.DefaultOptions, StartWorker, RecoverOne, FinishWorker);
+                        // One claim loop per worker: the cursor is shared with waiting consumers, so For cannot hand
+                        // out the transactions itself.
+                        ParallelUnbalancedWork.For(0, concurrency, ParallelUnbalancedWork.DefaultOptions, StartWorker, RecoverClaimed, FinishWorker);
                     }
                     else
                     {
-                        int recovered = 0;
-                        for (; recovered < txs.Length && !cancellationToken.IsCancellationRequested; recovered++)
-                        {
-                            Recover(recovered);
-                        }
-
-                        Interlocked.Add(ref _recovered, recovered);
+                        FinishWorker(RecoverClaimed(0, StartWorker()));
                     }
                 }
                 catch (Exception e)
@@ -346,6 +386,11 @@ namespace Nethermind.Consensus.Processing
                 }
                 finally
                 {
+                    // Completion promises that every claimed sender has landed and that the count is exact, so it
+                    // waits out the helpers; each is at most one recovery away from finding the cursor spent.
+                    SpinWait spinner = default;
+                    while (Volatile.Read(ref _helpers) != 0) spinner.SpinOnce();
+
                     lock (_gate)
                     {
                         _completed = true;
@@ -362,16 +407,29 @@ namespace Nethermind.Consensus.Processing
 
             private void Recover(int i) => owner.TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec);
 
-            private static Worker RecoverOne(int i, Worker worker)
+            /// <summary>Recovers the next unclaimed transaction; <c>false</c> once none is left or the recovery is cancelled.</summary>
+            private bool TryRecoverNext()
+            {
+                // Cancellation stops claiming instead of passing the token to For, which throws.
+                if (IsCancellationRequested || Volatile.Read(ref _nextIndex) >= txs.Length) return false;
+
+                int i = Interlocked.Increment(ref _nextIndex) - 1;
+                if (i >= txs.Length) return false;
+
+                Recover(i);
+                return true;
+            }
+
+            private static Worker RecoverClaimed(int _, Worker worker)
             {
                 Recovery recovery = worker.Recovery;
-                // Cancellation skips the remaining indices instead of passing the token to For, which throws.
-                if (recovery.IsCancellationRequested) return worker;
-                recovery.Recover(i);
-                if (++worker.Pending == recovery._progressBatch)
+                while (recovery.TryRecoverNext())
                 {
-                    Interlocked.Add(ref recovery._recovered, worker.Pending);
-                    worker.Pending = 0;
+                    if (++worker.Pending == recovery._progressBatch)
+                    {
+                        Interlocked.Add(ref recovery._recovered, worker.Pending);
+                        worker.Pending = 0;
+                    }
                 }
 
                 return worker;
