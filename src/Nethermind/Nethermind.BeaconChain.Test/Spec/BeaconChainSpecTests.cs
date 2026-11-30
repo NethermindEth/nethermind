@@ -195,16 +195,18 @@ public class BeaconChainSpecTests
             Is.EqualTo(Bytes.FromHexString("0x10000038")));
 
     [Test]
-    public void A_network_without_a_Gloas_version_accepts_a_Fulu_checkpoint([Values] bool resumed)
+    public void A_network_without_a_Gloas_version_validates_the_checkpoint_version([Values] bool resumed, [Values] bool genesisVersion)
     {
         BeaconChainSpec spec = ForDevnet(DevnetConfig.Replace("GENESIS_FORK_VERSION: 0x10000038", "GENESIS_FORK_VERSION: 0x00000000")
             .Replace("GLOAS_FORK_VERSION: 0x80000038", ""), writeGenesisState: true, chainspecGenesisTime: null);
         ForkedBeaconState state = new ForkedBeaconState.OfFulu(new BeaconStateFulu
         {
-            Fork = new Fork { CurrentVersion = Bytes.FromHexString("0x70000038") },
+            Fork = new Fork { CurrentVersion = Bytes.FromHexString(genesisVersion ? "0x00000000" : "0x70000038") },
         });
 
-        Assert.That(() => CheckpointSync.ThrowIfUnsupportedFork(state, spec, resumed), Throws.Nothing);
+        Assert.That(() => CheckpointSync.ThrowIfUnsupportedFork(state, spec, resumed), genesisVersion
+            ? Throws.TypeOf<InvalidDataException>().With.Message.Contains("fork version")
+            : Throws.Nothing);
     }
 
     [Test]

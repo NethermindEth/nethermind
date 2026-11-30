@@ -375,6 +375,12 @@ public class CheckpointSync(
                     throw new InvalidDataException($"Checkpoint state at slot {state.Slot} carries the {versionFork} fork version {currentVersion.ToHexString(true)}, but its slot belongs to the {state.Fork} fork. {remedy}");
                 }
 
+                byte[] expectedVersion = spec.VersionForEpoch(spec.GetEpoch(state.Slot));
+                if (!currentVersion.AsSpan().SequenceEqual(expectedVersion))
+                {
+                    throw new InvalidDataException($"Checkpoint state at slot {state.Slot} carries fork version {currentVersion.ToHexString(true)}, but its slot requires {expectedVersion.ToHexString(true)}. {remedy}");
+                }
+
                 return;
             }
         }
