@@ -19,9 +19,12 @@ public static class Eth74Protocol
     /// <summary>Hashes per <c>GetDependencyProofs</c>, an implementation-defined limit.</summary>
     public const int MaxProofsPerRequest = BlocksRequest.MaxDependencyProofsPerRequest;
 
-    /// <summary><c>GetDependencyProofs</c> requests served per second per peer, at most
-    /// <see cref="SoftResponseLimit"/> of proofs each.</summary>
-    public const int MaxServedRequestsPerSecond = 4;
+    /// <summary>The serving budget per peer, in <see cref="ServeBudgetUnit"/>s per second: a request costs one unit and each
+    /// further unit of proofs it is served one more.</summary>
+    public const int MaxServedUnitsPerSecond = 4;
+
+    /// <summary>The proof bytes one unit of the serving budget pays for (1 MiB).</summary>
+    public const int ServeBudgetUnit = 1024 * 1024;
 
     /// <summary>How long a peer's requests may queue before further ones are answered with no proofs.</summary>
     public static readonly TimeSpan MaxServeBacklog = TimeSpan.FromSeconds(1);

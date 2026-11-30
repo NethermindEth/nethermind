@@ -19,7 +19,8 @@ public class ExecutionPayloadV5 : ExecutionPayloadV4, IExecutionPayloadFactory<E
     protected new static TExecutionPayload Create<TExecutionPayload>(Block block) where TExecutionPayload : ExecutionPayloadV5, new()
     {
         TExecutionPayload executionPayload = ExecutionPayloadV4.Create<TExecutionPayload>(block);
-        executionPayload.DependencyProof = block.DependencyProof ?? [];
+        // A produced block always carries the proof its header commits to; one without commits to the empty proof.
+        executionPayload.DependencyProof = block.DependencyProof ?? Eip8141Constants.EmptyDependencyProof.ToArray();
         return executionPayload;
     }
 
