@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -3659,27 +3660,33 @@ public class BlockCachePreWarmerTests
         public void SetBlockExecutionContext(in BlockExecutionContext blockExecutionContext) { }
     }
 
-    /// <summary>Gates scope construction and counts speculative Warmup executions, optionally with the scope each ran in.</summary>
+    /// <summary>Gates scope construction and counts speculative Warmup executions, optionally with the scope and tx each ran in.</summary>
     private sealed class WarmupCountingPolicy(
         PrewarmerEnvFactory factory,
         PreBlockCaches caches,
         ManualResetEventSlim gate,
         Action onWarmup,
-        Action<IReadOnlyTxProcessingScope>? onWarmupIn = null)
+        Action<IReadOnlyTxProcessingScope>? onWarmupIn = null,
+        Action<Transaction, IReadOnlyTxProcessingScope>? onWarmupTx = null)
         : IPooledObjectPolicy<IPrewarmerEnv>
     {
-        public IPrewarmerEnv Create() => new CountingEnv(factory.Create(caches), gate, onWarmup, onWarmupIn);
+        public IPrewarmerEnv Create() => new CountingEnv(factory.Create(caches), gate, onWarmup, onWarmupIn, onWarmupTx);
 
         public bool Return(IPrewarmerEnv obj) => true;
 
-        private sealed class CountingEnv(IPrewarmerEnv inner, ManualResetEventSlim gate, Action onWarmup, Action<IReadOnlyTxProcessingScope>? onWarmupIn) : IPrewarmerEnv
+        private sealed class CountingEnv(
+            IPrewarmerEnv inner,
+            ManualResetEventSlim gate,
+            Action onWarmup,
+            Action<IReadOnlyTxProcessingScope>? onWarmupIn,
+            Action<Transaction, IReadOnlyTxProcessingScope>? onWarmupTx) : IPrewarmerEnv
         {
             public bool TryBuild(BlockHeader? baseBlock, [NotNullWhen(true)] out IReadOnlyTxProcessingScope? scope) => inner.TryBuild(baseBlock, out scope);
 
             public bool TryBuildAtTarget(BlockHeader targetBlock, [NotNullWhen(true)] out IReadOnlyTxProcessingScope? scope)
             {
                 gate.Wait();
-                scope = new CountingScope(inner.BuildAtTarget(targetBlock), onWarmup, onWarmupIn);
+                scope = new CountingScope(inner.BuildAtTarget(targetBlock), onWarmup, onWarmupIn, onWarmupTx);
                 return true;
             }
 
@@ -3693,13 +3700,18 @@ public class BlockCachePreWarmerTests
             private readonly IReadOnlyTxProcessingScope _inner;
             private readonly CountingTxProcessor _processor;
 
-            public CountingScope(IReadOnlyTxProcessingScope inner, Action onWarmup, Action<IReadOnlyTxProcessingScope>? onWarmupIn)
+            public CountingScope(
+                IReadOnlyTxProcessingScope inner,
+                Action onWarmup,
+                Action<IReadOnlyTxProcessingScope>? onWarmupIn,
+                Action<Transaction, IReadOnlyTxProcessingScope>? onWarmupTx)
             {
                 _inner = inner;
-                _processor = new(inner.TransactionProcessor, () =>
+                _processor = new(inner.TransactionProcessor, tx =>
                 {
                     onWarmup();
                     onWarmupIn?.Invoke(this);
+                    onWarmupTx?.Invoke(tx, this);
                 });
             }
 
@@ -3708,12 +3720,12 @@ public class BlockCachePreWarmerTests
             public void Dispose() => _inner.Dispose();
         }
 
-        private sealed class CountingTxProcessor(Nethermind.Evm.TransactionProcessing.ITransactionProcessor inner, Action onWarmup)
+        private sealed class CountingTxProcessor(Nethermind.Evm.TransactionProcessing.ITransactionProcessor inner, Action<Transaction> onWarmup)
             : Nethermind.Evm.TransactionProcessing.ITransactionProcessor
         {
             public Nethermind.Evm.TransactionProcessing.TransactionResult Process(Transaction transaction, Nethermind.Evm.Tracing.ITxTracer txTracer, Nethermind.Evm.TransactionProcessing.ExecutionOptions options)
             {
-                if ((options & Nethermind.Evm.TransactionProcessing.ExecutionOptions.Warmup) != 0) onWarmup();
+                if ((options & Nethermind.Evm.TransactionProcessing.ExecutionOptions.Warmup) != 0) onWarmup(transaction);
                 return inner.Process(transaction, txTracer, options);
             }
 
@@ -3795,7 +3807,10 @@ public class BlockCachePreWarmerTests
         Action? onTxWarmEnvReturn = null,
         Action? onIdleEnvReturn = null,
         Action? beforeCreate = null,
-        bool retain = true)
+        bool retain = true,
+        Action<Transaction>? onWarmupTx = null,
+        Action<Transaction, IReadOnlyTxProcessingScope>? onWarmupTxScope = null,
+        Action? onWarmupAfter = null)
         : IPooledObjectPolicy<IPrewarmerEnv>
     {
         private readonly ManualResetEventSlim _gate = gate;
@@ -3804,6 +3819,9 @@ public class BlockCachePreWarmerTests
         private readonly Action _onWarmup = onWarmup;
         private readonly Action? _onTxWarmEnvReturn = onTxWarmEnvReturn;
         private readonly Action? _onIdleEnvReturn = onIdleEnvReturn;
+        private readonly Action<Transaction>? _onWarmupTx = onWarmupTx;
+        private readonly Action<Transaction, IReadOnlyTxProcessingScope>? _onWarmupTxScope = onWarmupTxScope;
+        private readonly Action? _onWarmupAfter = onWarmupAfter;
 
         public IPrewarmerEnv Create()
         {
@@ -3850,21 +3868,47 @@ public class BlockCachePreWarmerTests
             public void Dispose() => inner.Dispose();
         }
 
-        private sealed class GateScope(IReadOnlyTxProcessingScope inner, TxWarmGatePolicy owner, GateEnv env) : IReadOnlyTxProcessingScope
+        private sealed class GateScope : IReadOnlyTxProcessingScope
         {
-            private readonly GateTxProcessor _processor = new(inner.TransactionProcessor, owner, env);
+            private readonly IReadOnlyTxProcessingScope _inner;
+            private readonly GateTxProcessor _processor;
+
+            public GateScope(IReadOnlyTxProcessingScope inner, TxWarmGatePolicy owner, GateEnv env)
+            {
+                _inner = inner;
+                _processor = new(inner.TransactionProcessor, owner, env, this);
+            }
+
             public Nethermind.Evm.TransactionProcessing.ITransactionProcessor TransactionProcessor => _processor;
-            public IWorldState WorldState => inner.WorldState;
-            public void Dispose() => inner.Dispose();
+            public IWorldState WorldState => _inner.WorldState;
+            public void Dispose() => _inner.Dispose();
         }
 
-        private sealed class GateTxProcessor(Nethermind.Evm.TransactionProcessing.ITransactionProcessor inner, TxWarmGatePolicy owner, GateEnv env)
+        private sealed class GateTxProcessor(
+            Nethermind.Evm.TransactionProcessing.ITransactionProcessor inner,
+            TxWarmGatePolicy owner,
+            GateEnv env,
+            GateScope scope)
             : Nethermind.Evm.TransactionProcessing.ITransactionProcessor
         {
             public Nethermind.Evm.TransactionProcessing.TransactionResult Process(Transaction transaction, Nethermind.Evm.Tracing.ITxTracer txTracer, Nethermind.Evm.TransactionProcessing.ExecutionOptions options)
             {
-                if ((options & Nethermind.Evm.TransactionProcessing.ExecutionOptions.Warmup) != 0) owner._onWarmup();
-                return inner.Process(transaction, txTracer, options);
+                bool warmup = (options & Nethermind.Evm.TransactionProcessing.ExecutionOptions.Warmup) != 0;
+                if (warmup)
+                {
+                    owner._onWarmup();
+                    owner._onWarmupTx?.Invoke(transaction);
+                    owner._onWarmupTxScope?.Invoke(transaction, scope);
+                }
+
+                try
+                {
+                    return inner.Process(transaction, txTracer, options);
+                }
+                finally
+                {
+                    if (warmup) owner._onWarmupAfter?.Invoke();
+                }
             }
 
             public void SetBlockExecutionContext(BlockHeader blockHeader) => inner.SetBlockExecutionContext(blockHeader);
@@ -3902,15 +3946,16 @@ public class BlockCachePreWarmerTests
             GroupingTx(TestItem.PrivateKeyA, nonce: 0, gasLimit: 100_000),
             late,
             GroupingTx(TestItem.PrivateKeyA, nonce: 1, gasLimit: 100_000)).TestObject;
-        int[] claimed = new int[3];
+        ulong[] unclaimed = new ulong[BlockCachePreWarmer.UnclaimedWordCount(3)];
+        BlockCachePreWarmer.InitUnclaimed(unclaimed, 3);
 
-        ArrayPoolList<BlockCachePreWarmer.WarmupJob> firstPass = BlockCachePreWarmer.GroupTransactionsBySender(block, maxWorkers: 4, claimed: claimed);
+        ArrayPoolList<BlockCachePreWarmer.WarmupJob> firstPass = BlockCachePreWarmer.GroupTransactionsBySender(block, maxWorkers: 4, unclaimed: unclaimed);
         try
         {
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(firstPass.Count, Is.EqualTo(1), "the unrecovered tx is left unclaimed for a worker to pick up once its sender lands");
-                Assert.That(claimed, Is.EqualTo(new[] { 1, 0, 1 }));
+                Assert.That(firstPass.Count, Is.EqualTo(1), "the unrecovered tx is left unclaimed for a later wave once its sender lands");
+                Assert.That(unclaimed[0], Is.EqualTo(0b010UL));
             }
         }
         finally
@@ -3919,14 +3964,14 @@ public class BlockCachePreWarmerTests
         }
 
         late.SenderAddress = TestItem.AddressB;
-        ArrayPoolList<BlockCachePreWarmer.WarmupJob> secondPass = BlockCachePreWarmer.GroupTransactionsBySender(block, maxWorkers: 4, claimed: claimed);
+        ArrayPoolList<BlockCachePreWarmer.WarmupJob> secondPass = BlockCachePreWarmer.GroupTransactionsBySender(block, maxWorkers: 4, unclaimed: unclaimed);
         try
         {
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(secondPass.Count, Is.EqualTo(1));
                 Assert.That(FindGroup(secondPass, TestItem.AddressB)[0].Index, Is.EqualTo(1));
-                Assert.That(claimed, Is.All.EqualTo(1));
+                Assert.That(unclaimed[0], Is.Zero);
             }
         }
         finally
@@ -3934,9 +3979,397 @@ public class BlockCachePreWarmerTests
             DisposeGroups(secondPass);
         }
 
-        ArrayPoolList<BlockCachePreWarmer.WarmupJob> thirdPass = BlockCachePreWarmer.GroupTransactionsBySender(block, maxWorkers: 4, claimed: claimed);
+        ArrayPoolList<BlockCachePreWarmer.WarmupJob> thirdPass = BlockCachePreWarmer.GroupTransactionsBySender(block, maxWorkers: 4, unclaimed: unclaimed);
         Assert.That(thirdPass.Count, Is.Zero);
         thirdPass.Dispose();
+    }
+
+    [Test]
+    public void InitUnclaimed_SetsExactTransactionBits([Values(0, 1, 63, 64, 65, 128, 130)] int txCount)
+    {
+        int wordCount = BlockCachePreWarmer.UnclaimedWordCount(txCount);
+        ulong[] unclaimed = new ulong[wordCount];
+        BlockCachePreWarmer.InitUnclaimed(unclaimed, txCount);
+
+        int totalSetBits = 0;
+        foreach (ulong word in unclaimed)
+        {
+            totalSetBits += BitOperations.PopCount(word);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(totalSetBits, Is.EqualTo(txCount));
+            for (int i = 0; i < txCount; i++)
+            {
+                Assert.That((unclaimed[i >> 6] & (1UL << (i & 63))) != 0, Is.True, $"bit {i} must be set");
+            }
+
+            if ((txCount & 63) != 0)
+            {
+                ulong tailUnusedMask = ~((1UL << (txCount & 63)) - 1);
+                Assert.That(unclaimed[wordCount - 1] & tailUnusedMask, Is.Zero, "bits past txCount must stay clear");
+            }
+        }
+    }
+
+    [Test]
+    public void GroupTransactionsBySender_OvertakenAcrossWordBoundary_ClaimsOvertakenBitsEvenWhenUnrecovered()
+    {
+        const int txCount = 135;
+        Transaction[] txs = new Transaction[txCount];
+        for (int i = 0; i < txCount; i++)
+        {
+            txs[i] = Build.A.Transaction.WithNonce(0).WithGasLimit(100_000).WithTo(TestItem.AddressD)
+                .WithSenderAddress(i == 65 || i == 128 ? Address.FromNumber((ulong)(i + 1000)) : null).TestObject;
+        }
+
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(txs).TestObject;
+        ulong[] unclaimed = new ulong[BlockCachePreWarmer.UnclaimedWordCount(txCount)];
+        BlockCachePreWarmer.InitUnclaimed(unclaimed, txCount);
+
+        ArrayPoolList<BlockCachePreWarmer.WarmupJob> jobs = BlockCachePreWarmer.GroupTransactionsBySender(
+            block, maxWorkers: 4, unclaimed: unclaimed, mainThreadTxIndex: 64);
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(jobs.Count, Is.EqualTo(2), "recovered txs past mainThreadTxIndex are grouped");
+                Assert.That(jobs[0].FirstIndex, Is.EqualTo(65));
+                Assert.That(jobs[1].FirstIndex, Is.EqualTo(128));
+                Assert.That(unclaimed[0], Is.Zero, "word 0 (txs 0..63) is overtaken and cleared");
+                Assert.That(unclaimed[1] & 0b11UL, Is.Zero, "tx 64 (overtaken) and tx 65 (grouped) are both cleared in word 1");
+                Assert.That(unclaimed[1] & (1UL << 2), Is.Not.Zero, "tx 66 remains unclaimed");
+                Assert.That(unclaimed[2] & 1UL, Is.Zero, "tx 128 was grouped and cleared");
+                Assert.That(unclaimed[2] & (1UL << 1), Is.Not.Zero, "tx 129 remains unclaimed");
+            }
+        }
+        finally
+        {
+            DisposeGroups(jobs);
+        }
+    }
+
+    /// <summary>
+    /// Multiple staggered late waves across several bitmap words — with tx 0 pinned unrecovered for the entire block —
+    /// warm every recovered transaction exactly once and terminate cleanly once recovery finishes.
+    /// </summary>
+    [Test]
+    [CancelAfter(30_000)]
+    public void PreWarmCaches_LateWavesWithPinnedEarlyUnrecoveredTx_WarmsEveryRecoveredTxExactlyOnce(CancellationToken testToken)
+    {
+        const int txCount = 260;
+        const int concurrency = 4;
+        Transaction[] txs = new Transaction[txCount];
+        Address[] senders = new Address[txCount];
+        for (int i = 0; i < txCount; i++)
+        {
+            senders[i] = Address.FromNumber((ulong)(0x10_000 + (i % 64)));
+            txs[i] = Build.A.Transaction
+                .WithNonce((ulong)(i / 64))
+                .WithGasLimit(100_000)
+                .WithTo(TestItem.AddressD)
+                // Only indices 1..15 are ready at Load; tx 0 stays null for the whole block to pin the head.
+                .WithSenderAddress(i is >= 1 and <= 15 ? senders[i] : null)
+                .TestObject;
+        }
+
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(txs).WithGasLimit(30_000_000).TestObject;
+        PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
+        PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
+        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
+        FakeSenderRecovery recovery = new();
+
+        ConcurrentDictionary<Transaction, int> warmCounts = new(ReferenceEqualityComparer.Instance);
+        using ManualResetEventSlim openGate = new(initialState: true);
+        WarmupCountingPolicy policy = new(envFactory, preBlockCaches, openGate,
+            onWarmup: static () => { },
+            onWarmupTx: (tx, _) => warmCounts.AddOrUpdate(tx, 1, static (_, count) => count + 1));
+
+        using BlockCachePreWarmer preWarmer = new(
+            policy,
+            minPoolSize: concurrency * 2,
+            concurrency: concurrency,
+            parallelExecutionBatchRead: true,
+            nodeStorageCache,
+            preBlockCaches,
+            LimboLogs.Instance,
+            senderRecovery: recovery);
+
+        BlockHeader parent = BuildParentHeader();
+        using (_processingScope.Resolve<IWorldState>().BeginScope(parent))
+        {
+            Task warmTask = StartPrewarming(preWarmer, block, parent, Osaka.Instance);
+
+            int[][] waveBounds = [[16, 70], [70, 140], [140, 200], [200, txCount]];
+            foreach (int[] bounds in waveBounds)
+            {
+                (Transaction Tx, Address Sender)[] wave = new (Transaction, Address)[bounds[1] - bounds[0]];
+                for (int i = bounds[0]; i < bounds[1]; i++)
+                {
+                    wave[i - bounds[0]] = (txs[i], senders[i]);
+                }
+
+                recovery.PublishWave(wave);
+                // Let workers drain part or all of the wave before the next wave lands.
+                SpinWait.SpinUntil(() => testToken.IsCancellationRequested || warmCounts.Count >= bounds[0], TimeSpan.FromSeconds(5));
+            }
+
+            recovery.Complete();
+            warmTask.Wait(TimeSpan.FromSeconds(20), testToken);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warmCounts.ContainsKey(txs[0]), Is.False, "tx 0 stayed unrecovered and must never be warmed");
+            Assert.That(warmCounts.Count, Is.EqualTo(txCount - 1), "every recovered transaction across all waves must be warmed");
+            for (int i = 1; i < txCount; i++)
+            {
+                Assert.That(warmCounts.GetValueOrDefault(txs[i]), Is.EqualTo(1), $"tx[{i}] must be warmed exactly once");
+            }
+        }
+    }
+
+    /// <summary>
+    /// When the initial wave already claims words 0 and 1 (advancing firstUnclaimedWord to 2), a main-thread progress
+    /// update inside word 1 (index 64) must not falsely mark index 128 in word 2 as overtaken during a late wave.
+    /// </summary>
+    [Test]
+    [CancelAfter(15_000)]
+    public void PreWarmCaches_LateWaveInLaterWord_NotFalselyClearedByEarlierWordMainThreadProgress(CancellationToken testToken)
+    {
+        const int txCount = 135;
+        Transaction[] txs = new Transaction[txCount];
+        Address[] lateSenders = new Address[txCount - 128];
+        for (int i = 0; i < txCount; i++)
+        {
+            Address sender = Address.FromNumber((ulong)(0x20_000 + i));
+            if (i >= 128) lateSenders[i - 128] = sender;
+            txs[i] = Build.A.Transaction
+                .WithNonce(0)
+                .WithGasLimit(100_000)
+                .WithTo(TestItem.AddressD)
+                .WithSenderAddress(i < 128 ? sender : null)
+                .TestObject;
+        }
+
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(txs).WithGasLimit(30_000_000).TestObject;
+        PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
+        PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
+        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
+        FakeSenderRecovery recovery = new();
+
+        using ManualResetEventSlim gate = new(initialState: false);
+        using CountdownEvent txScopesInFlight = new(2);
+        ConcurrentDictionary<Transaction, int> warmCounts = new(ReferenceEqualityComparer.Instance);
+        TxWarmGatePolicy policy = new(envFactory, preBlockCaches, gate, txScopesInFlight,
+            onTxScope: static () => { },
+            onWarmup: static () => { },
+            onWarmupTx: tx => warmCounts.AddOrUpdate(tx, 1, static (_, count) => count + 1));
+
+        using BlockCachePreWarmer preWarmer = new(
+            policy,
+            minPoolSize: 4,
+            concurrency: 2,
+            parallelExecutionBatchRead: true,
+            nodeStorageCache,
+            preBlockCaches,
+            LimboLogs.Instance,
+            senderRecovery: recovery);
+
+        BlockHeader parent = BuildParentHeader();
+        using (_processingScope.Resolve<IWorldState>().BeginScope(parent))
+        {
+            Task warmTask = StartPrewarming(preWarmer, block, parent, Osaka.Instance);
+            try
+            {
+                Assert.That(txScopesInFlight.Wait(TimeSpan.FromSeconds(10), testToken), Is.True,
+                    "precondition: both workers must park on initial jobs so words 0 and 1 are claimed");
+
+                // Advance main thread to index 64 (word 1, bit 0) while firstUnclaimedWord is already 2.
+                for (int i = 0; i <= 64; i++) preWarmer.OnBeforeTxExecution();
+
+                (Transaction Tx, Address Sender)[] wave = new (Transaction, Address)[txCount - 128];
+                for (int i = 128; i < txCount; i++) wave[i - 128] = (txs[i], lateSenders[i - 128]);
+                recovery.PublishWave(wave);
+                recovery.Complete();
+            }
+            finally
+            {
+                gate.Set();
+            }
+
+            warmTask.Wait(TimeSpan.FromSeconds(10), testToken);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (int i = 128; i < txCount; i++)
+            {
+                Assert.That(warmCounts.GetValueOrDefault(txs[i]), Is.EqualTo(1), $"late tx[{i}] in word 2 must not be dropped as overtaken");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A sender filled in without bumping <see cref="ISenderRecoveryProgress.Recovered"/> (e.g. lagged batch
+    /// publication or inline recovery) is still picked up by a forced regroup once <see cref="WaitForArrival"/>
+    /// rescans past the spin window, without livelocking.
+    /// </summary>
+    [Test]
+    [CancelAfter(15_000)]
+    public void PreWarmCaches_LateSenderWithoutProgressBump_IsWarmedAfterArrivalWindow(CancellationToken testToken)
+    {
+        Transaction late = GroupingTx(TestItem.PrivateKeyB, nonce: 0, gasLimit: 100_000);
+        late.SenderAddress = null;
+        Block block = Build.A.Block
+            .WithTransactions(
+                GroupingTx(TestItem.PrivateKeyA, nonce: 0, gasLimit: 100_000),
+                late,
+                GroupingTx(TestItem.PrivateKeyC, nonce: 0, gasLimit: 100_000))
+            .WithGasLimit(30_000_000)
+            .TestObject;
+
+        FakeSenderRecovery recovery = new();
+        using ManualResetEventSlim waiterEnteredSleep = new(initialState: false);
+        recovery.OnWait = () =>
+        {
+            // Fill SenderAddress directly without advancing recovery.Recovered or completing recovery.
+            late.SenderAddress = TestItem.AddressB;
+            waiterEnteredSleep.Set();
+        };
+
+        int warmedTxs = RunGatedFanOut(block, testToken, whileParked: static () => { }, recovery: recovery);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(waiterEnteredSleep.IsSet, Is.True, "precondition: waiter must have reached WaitForCompletion");
+            Assert.That(warmedTxs, Is.EqualTo(3), "late tx must be warmed even when recovery.Recovered never moved");
+        }
+    }
+
+    /// <summary>
+    /// Transactions of the same sender arriving together in a late wave stay grouped in ascending block order on one
+    /// worker scope, and a wave larger than the worker degree does not recruit helpers past the degree.
+    /// </summary>
+    [Test]
+    [CancelAfter(15_000)]
+    public void PreWarmCaches_LateWave_GroupsSameSenderInOrderAndBoundsConcurrencyToDegree(CancellationToken testToken)
+    {
+        const int concurrency = 2;
+        Transaction lateA0 = GroupingTx(TestItem.PrivateKeyA, nonce: 0, gasLimit: 100_000);
+        Transaction lateA1 = GroupingTx(TestItem.PrivateKeyA, nonce: 1, gasLimit: 100_000);
+        Transaction lateA2 = GroupingTx(TestItem.PrivateKeyA, nonce: 2, gasLimit: 100_000);
+        Transaction[] lateOthers = new Transaction[12];
+        for (int i = 0; i < lateOthers.Length; i++)
+        {
+            lateOthers[i] = Build.A.Transaction.WithNonce(0).WithGasLimit(100_000).WithTo(TestItem.AddressD)
+                .WithSenderAddress(null).TestObject;
+        }
+        lateA0.SenderAddress = null;
+        lateA1.SenderAddress = null;
+        lateA2.SenderAddress = null;
+
+        // Interleave sender A's late txs with other senders so grouping must gather non-adjacent indices in order.
+        List<Transaction> blockTxs =
+        [
+            GroupingTx(TestItem.PrivateKeyC, nonce: 0, gasLimit: 100_000),
+            GroupingTx(TestItem.PrivateKeyD, nonce: 0, gasLimit: 100_000),
+            lateA0,
+            lateOthers[0],
+            lateA1,
+            lateOthers[1],
+            lateA2,
+        ];
+        blockTxs.AddRange(lateOthers[2..]);
+        Block block = Build.A.Block.WithNumber(1).WithTransactions([.. blockTxs]).WithGasLimit(30_000_000).TestObject;
+
+        PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
+        PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
+        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
+        FakeSenderRecovery recovery = new();
+
+        List<ulong> senderAOrder = [];
+        ConcurrentDictionary<IReadOnlyTxProcessingScope, byte> senderAScopes = new(ReferenceEqualityComparer.Instance);
+        int activeWarmups = 0;
+        int maxActiveWarmups = 0;
+        int totalWarmups = 0;
+
+        using ManualResetEventSlim gate = new(initialState: false);
+        using CountdownEvent txScopesInFlight = new(concurrency);
+        TxWarmGatePolicy policy = new(envFactory, preBlockCaches, gate, txScopesInFlight,
+            onTxScope: static () => { },
+            onWarmup: () =>
+            {
+                Interlocked.Increment(ref totalWarmups);
+                int current = Interlocked.Increment(ref activeWarmups);
+                int prev;
+                while (current > (prev = Volatile.Read(ref maxActiveWarmups)))
+                {
+                    Interlocked.CompareExchange(ref maxActiveWarmups, current, prev);
+                }
+            },
+            onWarmupTx: tx =>
+            {
+                if (tx.SenderAddress == TestItem.AddressA)
+                {
+                    lock (senderAOrder) senderAOrder.Add(tx.Nonce);
+                }
+            },
+            onWarmupTxScope: (tx, scope) =>
+            {
+                if (tx.SenderAddress == TestItem.AddressA) senderAScopes.TryAdd(scope, 0);
+            },
+            onWarmupAfter: () => Interlocked.Decrement(ref activeWarmups));
+
+        using BlockCachePreWarmer preWarmer = new(
+            policy,
+            minPoolSize: 8,
+            concurrency: concurrency,
+            parallelExecutionBatchRead: true,
+            nodeStorageCache,
+            preBlockCaches,
+            LimboLogs.Instance,
+            senderRecovery: recovery);
+
+        BlockHeader parent = BuildParentHeader();
+        using (_processingScope.Resolve<IWorldState>().BeginScope(parent))
+        {
+            Task warmTask = StartPrewarming(preWarmer, block, parent, Osaka.Instance);
+            try
+            {
+                Assert.That(txScopesInFlight.Wait(TimeSpan.FromSeconds(10), testToken), Is.True,
+                    "precondition: both initial workers must be parked");
+
+                List<(Transaction Tx, Address Sender)> wave =
+                [
+                    (lateA0, TestItem.AddressA),
+                    (lateA1, TestItem.AddressA),
+                    (lateA2, TestItem.AddressA),
+                ];
+                for (int i = 0; i < lateOthers.Length; i++)
+                {
+                    wave.Add((lateOthers[i], Address.FromNumber((ulong)(0x30_000 + i))));
+                }
+
+                recovery.PublishWave(wave.ToArray());
+                recovery.Complete();
+            }
+            finally
+            {
+                gate.Set();
+            }
+
+            warmTask.Wait(TimeSpan.FromSeconds(10), testToken);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(totalWarmups, Is.EqualTo(blockTxs.Count), "every initial and late tx must be warmed");
+            Assert.That(senderAOrder, Is.EqualTo(new ulong[] { 0, 1, 2 }), "same-sender txs in a late wave stay grouped in ascending order");
+            Assert.That(senderAScopes.Count, Is.EqualTo(1), "an unsplit same-sender late group warms on one worker scope");
+            Assert.That(maxActiveWarmups, Is.LessThanOrEqualTo(concurrency), "late recruitment must never exceed the fan-out degree");
+        }
     }
 
     [Test]
