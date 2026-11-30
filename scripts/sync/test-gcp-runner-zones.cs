@@ -87,6 +87,13 @@ Cases.Test("no implicit standard fallback", () =>
     var block = text[text.IndexOf("  spot_fallback_to_standard:", StringComparison.Ordinal)..];
     Cases.True(SpotFallbackRegex().Match(block).Value.Contains("default: \"false\"", StringComparison.Ordinal), "default false");
 });
+Cases.Test("external_ip defaults to true and reaches create", () =>
+{
+    var text = File.ReadAllText(Path.Combine(Cases.Root(), ".github/actions/gcp-runner/action.yaml"));
+    var block = text[text.IndexOf("  external_ip:", StringComparison.Ordinal)..];
+    Cases.True(block[..block.IndexOf("\n  network_tag:", StringComparison.Ordinal)].Contains("default: \"true\"", StringComparison.Ordinal), "default true");
+    Cases.True(text.Contains("EXTERNAL_IP: ${{ inputs.external_ip }}", StringComparison.Ordinal), "forwarded to create");
+});
 foreach (var response in new[] { "{broken", "[]", "null", "{\"status\":\"offline\"}" })
     await Cases.Test($"poll past invalid or offline runner response {response}", async () =>
     {
