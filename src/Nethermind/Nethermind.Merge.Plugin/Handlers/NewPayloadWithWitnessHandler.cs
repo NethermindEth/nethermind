@@ -67,8 +67,8 @@ public sealed class NewPayloadWithWitnessHandler(
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6),
             static async (module, payload) =>
             {
-                if (module is EngineRpcModule engine)
-                    return await engine.NewPayloadV6WithoutInclusionCheck(payload);
+                if (module is IExecutionOnlyNewPayloadV6 executionOnly)
+                    return await executionOnly.NewPayloadV6WithoutInclusionCheck(payload);
 
                 ResultWrapper<PayloadStatusV2> result = await module.engine_newPayloadV6(
                     payload.ExecutionPayload,

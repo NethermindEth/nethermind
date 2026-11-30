@@ -24,7 +24,7 @@ namespace Nethermind.BeaconChain.Engine;
 /// are Nethermind extensions used by stateless tooling, and treating them as an external consensus
 /// client would permanently disable the embedded driver by mistake.
 /// </remarks>
-public sealed class ExternalClInterceptingEngineRpcModule : IEngineRpcModule
+public sealed class ExternalClInterceptingEngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloadV6
 {
     private readonly IEngineRpcModule _engine;
     private readonly ExternalClDetector _detector;
@@ -115,6 +115,9 @@ public sealed class ExternalClInterceptingEngineRpcModule : IEngineRpcModule
 
     public Task<ResultWrapper<NewPayloadWithWitnessV1Result>> engine_newPayloadWithWitnessV6(ExecutionPayloadV4 executionPayload, Hash256?[] blobVersionedHashes, Hash256? parentBeaconBlockRoot, byte[][]? executionRequests, byte[][][]? inclusionLists, OmissionClaim[]? omissionClaims)
         => ForwardWitnessCall(() => _engine.engine_newPayloadWithWitnessV6(executionPayload, blobVersionedHashes, parentBeaconBlockRoot, executionRequests, inclusionLists, omissionClaims));
+
+    public Task<ResultWrapper<PayloadStatusV1>> NewPayloadV6WithoutInclusionCheck(ExecutionPayloadParams<ExecutionPayloadV4> executionPayloadParams)
+        => ForwardWitnessCall(() => ((IExecutionOnlyNewPayloadV6)_engine).NewPayloadV6WithoutInclusionCheck(executionPayloadParams));
 
     public ResultWrapper<IReadOnlyList<string>> engine_exchangeCapabilities(IEnumerable<string> methods)
         => _engine.engine_exchangeCapabilities(methods);

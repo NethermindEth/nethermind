@@ -14,7 +14,7 @@ using Nethermind.Merge.Plugin.Handlers;
 
 namespace Nethermind.Merge.Plugin;
 
-public partial class EngineRpcModule : IEngineRpcModule
+public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloadV6
 {
     private readonly IInclusionChecks _inclusionChecks = inclusionChecks;
 
