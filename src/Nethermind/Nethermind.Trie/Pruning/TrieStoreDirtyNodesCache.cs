@@ -174,35 +174,35 @@ internal class TrieStoreDirtyNodesCache
     private const ulong NoCommitSentinel = ulong.MaxValue;
 
     /// <summary>
-    /// Creates an Unknown node for a missing key. Uses TryGetValue/TryAdd so only the
-    /// winning insert calls IncrementMemory; ConcurrentDictionary.GetOrAdd can run its
-    /// factory on several threads and would over-count discarded nodes.
+    /// Returns the cached node or inserts an Unknown node and accounts for its initial size.
     /// </summary>
-    private NodeRecord GetOrAddUnknown(in Key key) => _storeByHash
-        ? GetOrAddUnknown(ByHashObjectCache, key.Keccak, key.Keccak)
-        : GetOrAddUnknown(ByKeyObjectCache, key, key.Keccak);
-
-    private NodeRecord GetOrAddUnknown<TKey>(ConcurrentDictionary<TKey, NodeRecord> dictionary, TKey key, Hash256 keccak)
-        where TKey : notnull
+    private NodeRecord GetOrAddUnknown(in Key key)
     {
-        while (true)
-        {
-            if (dictionary.TryGetValue(key, out NodeRecord existing))
-            {
-                return existing;
-            }
+        UnknownNodeInsertion insertion = default;
+        Span<UnknownNodeInsertion> slot = new(ref insertion);
+        NodeRecord result = _storeByHash
+            ? ByHashObjectCache.GetOrAdd(key.Keccak, static (hash, slot) => slot[0].Create(hash), slot)
+            : ByKeyObjectCache.GetOrAdd(key, static (key, slot) => slot[0].Create(key.Keccak), slot);
 
-            TrieNode trieNode = new(NodeType.Unknown, keccak);
-            NodeRecord created = new(trieNode, NoCommitSentinel);
-            // Sample insertion cost before publishing so a concurrent lookup cannot
-            // change GetMemorySize between TryAdd and the counter update.
-            long memoryUsage = trieNode.GetMemorySize(false) + KeyMemoryUsage;
-            bool isPersisted = trieNode.IsPersisted;
-            if (dictionary.TryAdd(key, created))
-            {
-                IncrementMemory(memoryUsage, isPersisted);
-                return created;
-            }
+        if (ReferenceEquals(result.Node, insertion.Node))
+            IncrementMemory(insertion.NodeSize + KeyMemoryUsage, insertion.IsPersisted);
+
+        return result;
+    }
+
+    private struct UnknownNodeInsertion
+    {
+        public TrieNode? Node;
+        public long NodeSize;
+        public bool IsPersisted;
+
+        public NodeRecord Create(Hash256 keccak)
+        {
+            // Another caller can resolve the node as soon as GetOrAdd publishes it.
+            Node = new TrieNode(NodeType.Unknown, keccak);
+            NodeSize = Node.GetMemorySize(false);
+            IsPersisted = Node.IsPersisted;
+            return new NodeRecord(Node, NoCommitSentinel);
         }
     }
 
