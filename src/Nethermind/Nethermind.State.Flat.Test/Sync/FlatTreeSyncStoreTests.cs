@@ -462,14 +462,15 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         Assert.That(batch.SelfDestructRangeCalls, selfDestructsTheRange ? Is.Not.Empty : Is.Empty);
     }
 
-    [TestCase("a0a0a0a0", false, new[] { 2 })]
-    [TestCase("a0a0a0a0", true, new[] { 2, 5 })]
-    [TestCase("a0a0a0a", false, new[] { 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 })]
-    public void SaveNode_deletes_the_children_a_branch_RemoveMismatchedNode_took_out_had_or_got_since_that_the_new_branch_lacks(
-        string branchPath, bool savedUnderAnotherChild, int[] deletedChildren)
+    [TestCase("a0a0a0a0", false, false, new[] { 2 })]
+    [TestCase("a0a0a0a0", false, true, new[] { 2, 5 })]
+    [TestCase("a0a0a0a0", true, true, new[] { 2, 5 })]
+    [TestCase("a0a0a0a", false, false, new[] { 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 })]
+    public void SaveNode_deletes_the_children_a_node_RemoveMismatchedNode_took_out_had_or_got_since_that_the_new_branch_lacks(
+        string branchPath, bool removedIsExtension, bool savedUnderAnotherChild, int[] deletedChildren)
     {
         TreePath path = TreePath.FromHexString(branchPath);
-        byte[] removedBranch = Branch(path, 0b0110);
+        byte[] removedBranch = removedIsExtension ? Extension(path, 2) : Branch(path, 0b0110);
         byte[] newBranch = Branch(path, 0b1010);
         using (FlatTestContainer container = CreateContainer(_persistence))
         {
@@ -513,9 +514,17 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
             if ((children & (1 << i)) != 0) branch[i] = TrieNodeFactory.CreateLeaf([0], new byte[33]);
         }
 
-        TreePath resolvePath = path;
-        branch.ResolveKey(NullTrieNodeResolver.Instance, ref resolvePath);
-        return branch.FullRlp.ToArray()!;
+        return Encode(path, branch);
+    }
+
+    /// <summary>The extension at the path whose key starts with the nibble, over a hashed leaf.</summary>
+    private static byte[] Extension(TreePath path, byte nibble) =>
+        Encode(path, TrieNodeFactory.CreateExtension([nibble, 0], TrieNodeFactory.CreateLeaf([0], new byte[33])));
+
+    private static byte[] Encode(TreePath path, TrieNode node)
+    {
+        node.ResolveKey(NullTrieNodeResolver.Instance, ref path);
+        return node.FullRlp.ToArray()!;
     }
 
     private static readonly byte[] StorageNodeRlp = [0xc2, 0x80, 0x80];

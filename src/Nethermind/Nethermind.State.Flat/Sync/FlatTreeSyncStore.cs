@@ -30,10 +30,11 @@ public class FlatTreeSyncStore(
     // Without one, SaveNode deletes the whole range of the new node, which for a leaf reads all storage of its account.
     private readonly ConcurrentDictionary<TreePath, TrieNode> _removedLeaves = new();
 
-    // The children of the state branches that RemoveMismatchedNode took out, by path, with the children anything was saved
-    // under since: what SaveNode deletes the missing children of when it saves a branch at the path. Without one, SaveNode
-    // deletes every child range the new branch lacks, which below the storage key prefix reads all storage of the accounts
-    // under the branch, as healing does each round for the parent of a large contract.
+    // The children of the state branches and extensions that RemoveMismatchedNode took out, by path, with the children
+    // anything was saved under since: what SaveNode deletes the missing children of when it saves a branch at the path. An
+    // extension has the first nibble of its key as its only child. Without one, SaveNode deletes every child range the new
+    // branch lacks, which below the storage key prefix reads all storage of the accounts under the branch, as healing does
+    // each round for the parent of a large contract.
     private readonly ConcurrentDictionary<TreePath, ushort> _removedBranches = new();
     private int _deepestRemovedBranch = -1;
 
@@ -56,7 +57,8 @@ public class FlatTreeSyncStore(
             using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
             TrieNode? removed = ReadExistingNode(reader, null, path);
             if (removed is { IsLeaf: true }) _removedLeaves[path] = removed;
-            else if (removed is { IsBranch: true } && path.Length >= RemovedBranchMinLength) RecordRemovedBranch(path, ChildMask(removed));
+            else if (removed is not null && path.Length >= RemovedBranchMinLength)
+                RecordRemovedBranch(path, removed.IsBranch ? ChildMask(removed) : (ushort)(1 << removed.Key![0]));
             writeBatch.SetStateTrieNode(path, default);
         }
         else writeBatch.SetStorageTrieNode(address, path, default);
@@ -136,7 +138,7 @@ public class FlatTreeSyncStore(
 
     private void RecordRemovedBranch(in TreePath path, ushort children)
     {
-        _removedBranches.AddOrUpdate(path, children, (_, recorded) => (ushort)(recorded | children));
+        _removedBranches.AddOrUpdate(path, static (_, added) => added, static (_, recorded, added) => (ushort)(recorded | added), children);
         int deepest;
         while ((deepest = Volatile.Read(ref _deepestRemovedBranch)) < path.Length
                && Interlocked.CompareExchange(ref _deepestRemovedBranch, path.Length, deepest) != deepest)
