@@ -50,8 +50,15 @@ public static class FrameTxSszHash
     /// <c>CalculateHash</c>, receipt recovery and <c>FrameTxSigHash</c>. Process-wide: set it before any frame
     /// transaction is decoded. Unlike the RLP hash, which snapshots the decoded bytes, the lazy hash reads the
     /// transaction's fields when first requested, so code that strips a proof in place must read the hash first.
+    /// Always off in the zkEVM guest, whose compiler then folds every branch on it and drops the scheme from the image.
     /// </remarks>
-    public static bool IsEnabled { get; set; }
+    public static bool IsEnabled
+    {
+        get => !ZkEvmFlag.IsActive && _isEnabled;
+        set => _isEnabled = value;
+    }
+
+    private static bool _isEnabled;
 
     /// <summary>The domain of the transaction identity.</summary>
     /// <remarks>
