@@ -518,6 +518,8 @@ public partial class FrameTxProcessorTests
     [TestCaseSource(nameof(PureContextCases))]
     public void Execute_ContractVerifier_RunsInThePureContext(byte[] code, bool holds)
     {
+        // Active, so its opcodes halt because the pure context does not admit them rather than because they are undefined.
+        _spec.IsEip7979Enabled = true;
         Address verifier = TestItem.AddressD;
         DeployContract(verifier, code);
         DeployContract(Observer, Prepare.EvmCode.Op(Instruction.STOP).Done);
@@ -547,6 +549,27 @@ public partial class FrameTxProcessorTests
 
         yield return new TestCaseData(StaticCallSucceeds(IdentityPrecompile.Address), true).SetName("PureContext_STATICCALLToAPrecompile_Runs");
         yield return new TestCaseData(StaticCallSucceeds(Observer), false).SetName("PureContext_STATICCALLToAContract_Halts");
+
+        // An instruction a later EIP introduces halts unless that EIP admits it.
+        byte[] subroutine =
+        [
+            (byte)Instruction.PUSH1, 5, (byte)Instruction.JUMP,
+            (byte)Instruction.CALLDEST, (byte)Instruction.RETURNSUB,
+            (byte)Instruction.JUMPDEST, (byte)Instruction.PUSH1, 3, (byte)Instruction.CALLSUB,
+        ];
+        yield return new TestCaseData(subroutine, false).SetName("PureContext_CALLSUBOfALaterEip_Halts");
+
+        // A precompile call that runs short of gas fails as an ordinary call does, without halting the frame.
+        foreach ((IPrecompile precompile, Address address) in ((IPrecompile, Address)[])[
+            (ECRecoverPrecompile.Instance, ECRecoverPrecompile.Address), (Sha256Precompile.Instance, Sha256Precompile.Address)])
+        {
+            ulong cost = precompile.BaseGasCost(Eip8141Prototype.Instance) + precompile.DataGasCost(ReadOnlyMemory<byte>.Empty, Eip8141Prototype.Instance);
+            foreach (ulong gas in (ulong[])[cost - 1, cost])
+            {
+                yield return new TestCaseData(Prepare.EvmCode.PushData(0).PushData(0).PushData(0).PushData(0).PushData(address).PushData(gas)
+                    .Op(Instruction.STATICCALL).Op(Instruction.POP).Op(Instruction.STOP).Done, true).SetName($"PureContext_STATICCALLTo{precompile.Name}With{gas}Gas_Runs");
+            }
+        }
 
         // Zero operands below the opcode, so every opcode under test finds what it pops.
         static byte[] OperandsThen(Instruction opcode) => Prepare.EvmCode
