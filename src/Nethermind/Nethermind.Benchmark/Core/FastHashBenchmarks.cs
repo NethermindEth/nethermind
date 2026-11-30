@@ -8,6 +8,7 @@ using System.Runtime.Intrinsics;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Trie.PruningTrieStore;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 

@@ -49,12 +49,12 @@ public class TestRawTrieStore(INodeStorage nodeStorage, bool isReadOnly = false)
     private readonly Lock _scopeLock = new();
     private readonly Lock _pruneLock = new();
 
-    public TrieStore.StableLockScope PrepareStableState(CancellationToken cancellationToken)
+    public StableLockScope PrepareStableState(CancellationToken cancellationToken)
     {
         Lock.Scope scopeLockScope = _scopeLock.EnterScope();
         Lock.Scope pruneLockScope = _pruneLock.EnterScope();
 
-        return new TrieStore.StableLockScope
+        return new StableLockScope
         {
             scopeLockScope = scopeLockScope,
             pruneLockScope = pruneLockScope,

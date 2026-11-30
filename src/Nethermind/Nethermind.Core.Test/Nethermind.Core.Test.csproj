@@ -14,6 +14,7 @@
     <InternalsVisibleTo Include="Nethermind.AuRa.Test" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Nethermind.Trie.PruningTrieStore\Nethermind.Trie.PruningTrieStore.csproj" />
     <ProjectReference Include="..\Nethermind.Blockchain\Nethermind.Blockchain.csproj" />
     <ProjectReference Include="..\Nethermind.Core\Nethermind.Core.csproj" />
     <ProjectReference Include="..\Nethermind.Crypto\Nethermind.Crypto.csproj" />

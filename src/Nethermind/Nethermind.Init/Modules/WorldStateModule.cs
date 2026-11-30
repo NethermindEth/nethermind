@@ -9,6 +9,7 @@ using Nethermind.Core;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.Admin;
 using Nethermind.State;
+using Nethermind.Trie.PruningTrieStore.Modules;
 
 namespace Nethermind.Init.Modules;
 

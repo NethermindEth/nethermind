@@ -8,6 +8,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 
 using Nethermind.Trie.Pruning;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.Core.Test;
 

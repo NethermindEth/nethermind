@@ -41,6 +41,7 @@ using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Trie.PruningTrieStore;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;

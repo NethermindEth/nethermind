@@ -34,6 +34,7 @@ using Nethermind.JsonRpc.Test.Data;
 using NSubstitute;
 using NUnit.Framework;
 using Nethermind.Core.Messages;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 

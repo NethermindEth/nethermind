@@ -18,6 +18,7 @@ using Nethermind.State.SnapServer;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.SnapSync;
+using Nethermind.Trie.PruningTrieStore.Modules;
 
 namespace Nethermind.Init.Modules;
 

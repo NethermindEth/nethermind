@@ -7,10 +7,15 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Using Include="Nethermind.Core.Test.Pruning" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="NSubstitute" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Nethermind.Trie.PruningTrieStore\Nethermind.Trie.PruningTrieStore.csproj" />
     <ProjectReference Include="..\Nethermind.Core.Test\Nethermind.Core.Test.csproj" />
     <ProjectReference Include="..\Nethermind.Trie\Nethermind.Trie.csproj" />
   </ItemGroup>
