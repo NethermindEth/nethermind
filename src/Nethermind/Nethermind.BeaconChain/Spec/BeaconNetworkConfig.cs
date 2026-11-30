@@ -35,7 +35,7 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
 
     /// <summary>Reads <paramref name="path"/> and the <c>genesis.ssz</c> in its directory as the network of <paramref name="chainId"/>.</summary>
     /// <exception cref="InvalidConfigurationException">Either file is unreadable, the config lacks a fork version or the Altair or Bellatrix epoch,
-    /// or its <c>BLOB_SCHEDULE</c> repeats an epoch or exceeds <c>MAX_BLOB_COMMITMENTS_PER_BLOCK</c>.</exception>
+    /// or its <c>BLOB_SCHEDULE</c> repeats an epoch.</exception>
     public static BeaconNetworkConfig Load(string path, ulong chainId)
     {
         // A sequence or mapping is held as null, so a key this release reads is refused only if it is malformed.
@@ -63,8 +63,8 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
                         Number(path, "BLOB_SCHEDULE MAX_BLOBS_PER_BLOCK", ((YamlScalarNode)item["MAX_BLOBS_PER_BLOCK"]).Value));
                     // An entry at FAR_FUTURE_EPOCH is a placeholder for an unscheduled fork, which the execution chainspec drops too.
                     if (entry.Epoch == Presets.FarFutureEpoch) continue;
-                    if (entry.MaxBlobsPerBlock > Eip7594DasConstants.MaxBlobCommitmentsPerBlock || blobSchedule.Exists(scheduled => scheduled.Epoch == entry.Epoch))
-                        throw new InvalidConfigurationException($"BeaconChain.NetworkConfigFile {path} has a BLOB_SCHEDULE entry at epoch {entry.Epoch} that repeats its epoch or allows more than MAX_BLOB_COMMITMENTS_PER_BLOCK {Eip7594DasConstants.MaxBlobCommitmentsPerBlock} blobs.", ExitCodes.ForbiddenOptionValue);
+                    if (blobSchedule.Exists(scheduled => scheduled.Epoch == entry.Epoch))
+                        throw new InvalidConfigurationException($"BeaconChain.NetworkConfigFile {path} has a BLOB_SCHEDULE entry at epoch {entry.Epoch} that repeats its epoch.", ExitCodes.ForbiddenOptionValue);
                     blobSchedule.Add(entry);
                 }
             }
@@ -142,6 +142,8 @@ internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string
         if (epoch < spec.FuluForkEpoch) return;
         BlobScheduleEntry expected = spec.GetBlobParameters(epoch)!.Value;
         BlobScheduleEntry configured = BlobParameters(epoch, spec);
+        if (configured.MaxBlobsPerBlock > Eip7594DasConstants.MaxBlobCommitmentsPerBlock)
+            throw Contradiction($"At epoch {epoch} its BLOB_SCHEDULE and MAX_BLOBS_PER_BLOCK_ELECTRA allow {configured.MaxBlobsPerBlock} blobs per block, more than the MAX_BLOB_COMMITMENTS_PER_BLOCK {Eip7594DasConstants.MaxBlobCommitmentsPerBlock} a sidecar can carry.");
         if (configured != expected)
             throw Contradiction($"At epoch {epoch} its BLOB_SCHEDULE and MAX_BLOBS_PER_BLOCK_ELECTRA allow {configured.MaxBlobsPerBlock} blobs per block from epoch {configured.Epoch}, but the execution chainspec allows {expected.MaxBlobsPerBlock} from epoch {expected.Epoch}.");
     }
