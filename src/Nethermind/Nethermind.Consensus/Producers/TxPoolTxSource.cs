@@ -67,7 +67,8 @@ namespace Nethermind.Consensus.Producers
             // processor checks is checked here too, rather than failing at execution in every block built.
             Func<Transaction, bool> filter = tx => _txFilterPipeline.Execute(tx, in filterContext)
                 && FrameTxValidation.CoversRequiredMaxFee(tx, spec, baseFee, UInt256.Zero);
-            bool BlobFilter(Transaction tx) => HasFullBlobData(tx) && filter(tx);
+            // A stale proof version is refused here, before ordering, so the rest of the sender's chain is cut with it.
+            bool BlobFilter(Transaction tx) => HasFullBlobData(tx) && HasProofVersion(tx, spec) && filter(tx);
             // A revalidated pool has already rejected everything whose validity changes with the target spec.
             Func<Transaction, bool> pendingTxFilter = isRevalidatedForTarget
                 ? filter
@@ -151,6 +152,8 @@ namespace Nethermind.Consensus.Producers
         }
 
         private static bool HasFullBlobData(Transaction tx) => tx is LightTransaction { BlobCellMask.IsFull: true };
+
+        private static bool HasProofVersion(Transaction tx, IReleaseSpec spec) => tx is LightTransaction lightTx && lightTx.ProofVersion == spec.BlobProofVersion;
 
         private Dictionary<Hash256, MempoolTransaction>? SelectBlobTransactions(
             IEnumerable<(MempoolTransaction tx, ulong blobChain)> blobTransactions,
@@ -466,6 +469,8 @@ namespace Nethermind.Consensus.Producers
                 return false;
             }
 
+            // Execution measures the gas on the full transaction; the light record the scorer ranks keeps it for later builds.
+            blobTx.SpentGas = mempoolBlobTx.Transaction.SpentGas;
             fullBlobTx = mempoolBlobTx;
             return true;
         }

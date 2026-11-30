@@ -188,8 +188,7 @@ public class TxGossipAllocationTests
         double perPeerPerTick = double.MaxValue;
         for (int i = 0; i < MeasuredRuns; i++) perPeerPerTick = Math.Min(perPeerPerTick, RunBroadcastTick(CreateBatch()));
 
-        // Full-tx gossip wraps every transaction in a MempoolTransaction for the outgoing message.
-        Assert.That(perPeerPerTick, Is.LessThanOrEqualTo(170 + TxsPerBatch * 128), "bytes per peer per tick");
+        Assert.That(perPeerPerTick, Is.LessThanOrEqualTo(170), "bytes per peer per tick");
     }
 
     private RoundTripAllocations RunRoundTrip(Transaction[] txs)

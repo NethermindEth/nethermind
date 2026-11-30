@@ -57,8 +57,12 @@ internal sealed class NotSupportedTxFilter(ITxPoolConfig txPoolConfig, IChainHea
             return AcceptTxResult.FrameTxMissingSidecar;
         }
 
-        // A type-3 without a sidecar is not rejected here: the in-memory blob pool accepts it, while persistent
-        // blob storage cannot encode it and SubmitTx throws.
+        if (tx.Transaction.SupportsBlobs && tx.CarriesBlobs && state.NetworkWrapper is null)
+        {
+            Metrics.PendingTransactionsBlobTxMissingSidecar++;
+            if (_logger.IsTrace) _logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, blob transaction has no blob sidecar.");
+            return AcceptTxResult.BlobTxMissingSidecar;
+        }
 
         return AcceptTxResult.Accepted;
     }

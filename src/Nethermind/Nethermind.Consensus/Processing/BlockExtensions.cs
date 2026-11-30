@@ -23,7 +23,14 @@ namespace Nethermind.Consensus.Processing
 
             if (block is BlockToProduce blockToProduce)
             {
-                blockToProduce.Transactions = Array.ConvertAll(transactions, static tx => (MempoolTransaction)tx);
+                // Keep each transaction's existing entry, or its sidecar is lost from the blobs bundle.
+                Dictionary<Transaction, MempoolTransaction> entries = [with(ReferenceEqualityComparer.Instance)];
+                foreach (MempoolTransaction entry in blockToProduce.Transactions)
+                {
+                    entries.TryAdd(entry.Transaction, entry);
+                }
+
+                blockToProduce.Transactions = Array.ConvertAll(transactions, tx => entries.GetValueOrDefault(tx) ?? tx);
                 return true;
             }
 

@@ -133,26 +133,29 @@ public class CensorshipDetector : IDisposable, IBuilderOverridePolicy
                 // Includable txs consist of pool transactions better than the worst tx in block.
                 long poolTxsThatAreBetterThanWorstInBlock = 0;
 
-                Transaction bestTxInBlock = block.Transactions[0];
-                Transaction worstTxInBlock = block.Transactions[0];
+                MempoolTransaction bestTxInBlock = block.Transactions[0];
+                MempoolTransaction worstTxInBlock = bestTxInBlock;
                 HashSet<AddressAsKey> trackedAddressesInBlock = [];
 
                 foreach (Transaction tx in block.Transactions)
                 {
                     if (!tx.SupportsBlobs)
                     {
+                        // Wrapped once, so the comparisons below allocate nothing.
+                        MempoolTransaction candidate = tx;
+
                         // Finds best tx in block
-                        if (_betterTxComparer.Compare(bestTxInBlock, tx) > 0)
+                        if (_betterTxComparer.Compare(bestTxInBlock, candidate) > 0)
                         {
-                            bestTxInBlock = tx;
+                            bestTxInBlock = candidate;
                         }
 
                         if (observedAddresses is not null)
                         {
                             // Finds worst tx in pool to compare with pool transactions of tracked addresses
-                            if (_betterTxComparer.Compare(worstTxInBlock, tx) < 0)
+                            if (_betterTxComparer.Compare(worstTxInBlock, candidate) < 0)
                             {
-                                worstTxInBlock = tx;
+                                worstTxInBlock = candidate;
                             }
 
                             bool trackAddress = observedAddresses.ContainsKey(tx.To!);

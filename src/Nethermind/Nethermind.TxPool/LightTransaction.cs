@@ -35,17 +35,31 @@ public class LightTransaction : Transaction
         MaxFee = fullTx.MaxFee;
         BlobVersionedHashes = fullTx.BlobVersionedHashes;
         Timestamp = fullTx.Timestamp;
-        ProofVersion = mempoolTx.NetworkWrapper?.Version;
         // Without the keys the pool reads Nonce as an account nonce, and EIP-8250 nonce_seq is not one.
         NonceKeys = fullTx.NonceKeys;
-        PersistedExpiryDeadline = FrameTxValidation.TryGetExpiryDeadline(fullTx, out ulong deadline) ? deadline : null;
-        // Derived here or the cap never counts a blob-carrying frame tx: the pool holds this frameless
-        // record, so the paymaster is no longer recoverable from the frame list once the full tx is gone.
-        PersistedPaymaster = PendingPaymasterCache.KeyFor(fullTx);
-        BlobCellMask = mempoolTx.NetworkWrapper?.GetAvailableCellMask() ?? default;
-        _consensusEncodingSize = fullTx.GetLength();
+        if (mempoolTx is { Transaction: LightTransaction lightTx, NetworkWrapper: null })
+        {
+            // A copy of a light record keeps what the record derived from the full transaction it no longer has.
+            ProofVersion = lightTx.ProofVersion;
+            PersistedExpiryDeadline = lightTx.PersistedExpiryDeadline;
+            PersistedPaymaster = lightTx.PersistedPaymaster;
+            BlobCellMask = lightTx.BlobCellMask;
+            _consensusEncodingSize = lightTx._consensusEncodingSize;
+            _elidedNetworkEncodingSize = lightTx._elidedNetworkEncodingSize;
+            NetworkLength = lightTx.NetworkLength;
+        }
+        else
+        {
+            ProofVersion = mempoolTx.NetworkWrapper?.Version;
+            PersistedExpiryDeadline = FrameTxValidation.TryGetExpiryDeadline(fullTx, out ulong deadline) ? deadline : null;
+            // Derived here or the cap never counts a blob-carrying frame tx: the pool holds this frameless
+            // record, so the paymaster is no longer recoverable from the frame list once the full tx is gone.
+            PersistedPaymaster = PendingPaymasterCache.KeyFor(fullTx);
+            BlobCellMask = mempoolTx.NetworkWrapper?.GetAvailableCellMask() ?? default;
+            _consensusEncodingSize = fullTx.GetLength();
+            NetworkLength = mempoolTx.GetLength();
+        }
         _size = _consensusEncodingSize;
-        NetworkLength = mempoolTx.GetLength();
     }
 
     /// <summary>Pre-EIP-8141 signature, kept so an out-of-tree <see cref="IBlobTxStorage"/> still binds.</summary>

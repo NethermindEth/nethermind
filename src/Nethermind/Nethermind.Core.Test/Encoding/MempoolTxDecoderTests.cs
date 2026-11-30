@@ -79,6 +79,20 @@ public partial class MempoolTxDecoderTests
             _decoder.Decode(ref reader, RlpBehaviors.SkipTypedWrapping);
         }, Throws.InstanceOf<RlpReaderException>());
 
+    [Test]
+    public void Decode_rejects_bytes_after_the_wrapper([Values] bool skipTypedWrapping, [Values] bool frameTx)
+    {
+        MempoolTransaction mempoolTx = frameTx ? BuildBlobCarryingFrameTransaction(Cancun.Instance) : BuildBlobTransaction(Cancun.Instance);
+        byte[] tampered = [.. _decoder.Encode(mempoolTx, RlpBehaviors.SkipTypedWrapping), Rlp.EmptyByteArrayByte];
+        if (!skipTypedWrapping) tampered = Rlp.Encode(tampered);
+
+        Assert.That(() =>
+        {
+            RlpReader reader = new(tampered);
+            _decoder.Decode(ref reader, skipTypedWrapping ? RlpBehaviors.SkipTypedWrapping : RlpBehaviors.None);
+        }, Throws.InstanceOf<RlpReaderException>());
+    }
+
     [TestCaseSource(nameof(SidecarMismatchCases))]
     public void Encode_rejects_sidecar_not_matching_transaction_type(MempoolTransaction mempoolTx) =>
         Assert.That(

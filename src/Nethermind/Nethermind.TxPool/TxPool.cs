@@ -1678,8 +1678,8 @@ namespace Nethermind.TxPool
                 {
                     MempoolTransaction[] txSnapshot = _transactions.GetSnapshot();
                     MempoolTransaction[] blobTxSnapshot = _blobTransactions.GetSnapshot();
-                    _broadcaster.AnnounceOnce(peer, Array.ConvertAll(txSnapshot, static tx => tx.Transaction));
-                    _broadcaster.AnnounceOnce(peer, Array.ConvertAll(blobTxSnapshot, static tx => tx.Transaction));
+                    _broadcaster.AnnounceOnce(peer, txSnapshot);
+                    _broadcaster.AnnounceOnce(peer, blobTxSnapshot);
                     if (_logger.IsTrace) _logger.Trace($"Announced {txSnapshot.Length} txs and {blobTxSnapshot.Length} blob txs to peer {peer}");
                 }
                 else
@@ -1815,12 +1815,21 @@ namespace Nethermind.TxPool
                 TraceTx(tx, handlingOptions, startBroadcast);
             }
 
-            if (_txPoolConfig.ProofsTranslationEnabled
-                && !BlobProofsTranslator.TryTranslateToCurrentProofVersion(tx, ref wrapper, _headInfo.CurrentProofVersion))
+            if (_txPoolConfig.ProofsTranslationEnabled)
             {
-                Metrics.PendingTransactionsDiscarded++;
-                wrapper?.ReturnPooledBuffers();
-                return AcceptTxResult.Invalid;
+                ShardBlobNetworkWrapper? untranslated = wrapper;
+                if (!BlobProofsTranslator.TryTranslateToCurrentProofVersion(tx, ref wrapper, _headInfo.CurrentProofVersion))
+                {
+                    Metrics.PendingTransactionsDiscarded++;
+                    wrapper?.ReturnPooledBuffers();
+                    return AcceptTxResult.Invalid;
+                }
+
+                // A re-add the filters reject still falls back to this record when saving the new block's blobs.
+                if (reAddedFromReorg && !ReferenceEquals(untranslated, wrapper) && _reorganisedBlobTxs.ContainsKey(tx.Hash!.ValueHash256))
+                {
+                    _reorganisedBlobTxs[tx.Hash.ValueHash256] = mempoolTx with { NetworkWrapper = wrapper };
+                }
             }
 
             if ((handlingOptions & TxHandlingOptions.PersistentBroadcast) != 0 && tx.CarriesBlobs && tx.Hash is { } localHash)
@@ -2002,6 +2011,20 @@ namespace Nethermind.TxPool
             return AcceptTxResult.Accepted;
         }
 
+        private LightTransaction CreateLightBlobTransaction(MempoolTransaction fullBlobTx)
+        {
+            LightTransaction lightTx = new(fullBlobTx) { PendingInsert = fullBlobTx };
+            // The in-memory pool keeps the full body anyway, so its light record shares the recipient and calldata
+            // that producer filters and priority comparers read.
+            if (!_txPoolConfig.BlobsSupport.IsPersistentStorage())
+            {
+                lightTx.To = fullBlobTx.To;
+                lightTx.Data = fullBlobTx.Transaction.Data;
+            }
+
+            return lightTx;
+        }
+
         private AcceptTxResult AddCore(MempoolTransaction tx, ref TxFilteringState state, bool isPersistentBroadcast)
         {
             IReleaseSpec headSpec = state.HeadSpec;
@@ -2032,7 +2055,7 @@ namespace Nethermind.TxPool
                 MempoolTransaction? fullBlobTx = tx.CarriesBlobs ? tx with { NetworkWrapper = state.NetworkWrapper } : null;
                 MempoolTransaction pooledTx = fullBlobTx is null
                     ? tx
-                    : fullBlobTx with { Transaction = new LightTransaction(fullBlobTx) { PendingInsert = fullBlobTx }, NetworkWrapper = null };
+                    : fullBlobTx with { Transaction = CreateLightBlobTransaction(fullBlobTx), NetworkWrapper = null };
                 bool inserted = relevantPool.TryInsert(tx.Hash!, pooledTx, out MempoolTransaction? removed);
                 // The reservation is now the pool's, or was already released by a self-eviction Removed.
                 reservationSettled = true;
@@ -2096,7 +2119,7 @@ namespace Nethermind.TxPool
                 _broadcaster.Broadcast(pooledTx, isPersistentBroadcast);
 
                 _hashCache.SetLongTerm(tx.Hash!);
-                NewPending?.Invoke(this, new TxEventArgs(tx.Transaction));
+                NewPending?.Invoke(this, new TxEventArgs(tx.Transaction, state.NetworkWrapper));
                 Metrics.TransactionCount = _transactions.Count;
                 Metrics.BlobTransactionCount = _blobTransactions.Count;
                 return AcceptTxResult.Accepted;
@@ -2819,13 +2842,8 @@ namespace Nethermind.TxPool
                         return false;
                     }
 
-                    Transaction transaction = blobTransactions[i].Transaction;
-                    if (transaction is not LightTransaction lightTransaction)
-                    {
-                        RecordValidation(transaction, _pool._specChangeTxValidator.IsWellFormed(transaction, _spec));
-                        continue;
-                    }
-
+                    // Both blob pool modes hold light records.
+                    LightTransaction lightTransaction = (LightTransaction)blobTransactions[i].Transaction;
                     Hash256 hash = lightTransaction.Hash!;
                     if (_pool._specChangeTxValidator is ILightTxValidator lightTxValidator)
                     {

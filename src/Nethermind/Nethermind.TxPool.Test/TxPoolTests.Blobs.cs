@@ -1418,19 +1418,19 @@ namespace Nethermind.TxPool.Test
         [Test]
         public void should_not_allow_to_have_pending_transactions_of_both_blob_type_and_other([Values(true, false)] bool firstIsBlob, [Values(true, false)] bool secondIsBlob)
         {
-            Transaction GetTx(bool isBlob, ulong nonce) => Build.A.Transaction
+            MempoolTransaction GetTx(bool isBlob, ulong nonce) => Build.A.Transaction
                     .WithType(isBlob ? TxType.Blob : TxType.EIP1559)
                     .WithShardBlobTxTypeAndFieldsIfBlobTx()
                     .WithMaxFeePerGas(1.GWei)
                     .WithMaxPriorityFeePerGas(1.GWei)
                     .WithNonce(nonce)
-                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
             _txPool = CreatePool(new TxPoolConfig() { BlobsSupport = BlobsSupportMode.InMemory, Size = 128 }, GetCancunSpecProvider());
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
 
-            Transaction firstTx = GetTx(firstIsBlob, 0UL);
-            Transaction secondTx = GetTx(secondIsBlob, 1UL);
+            MempoolTransaction firstTx = GetTx(firstIsBlob, 0UL);
+            MempoolTransaction secondTx = GetTx(secondIsBlob, 1UL);
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(firstTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
@@ -1510,7 +1510,20 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(0));
 
             _txPool.TryGetBlobTxSortingEquivalent(tx.Hash!, out MempoolTransaction returned);
-            Assert.That(returned.Transaction, Is.EqualTo(new LightTransaction(tx)).UsingTransactionComparer());
+            Assert.That(returned.Transaction, Is.EqualTo(PooledLightTransaction(tx, isPersistentStorage)).UsingTransactionComparer());
+        }
+
+        /// <summary>The light record the blob pool keeps for <paramref name="tx"/>: the in-memory pool shares its recipient and calldata.</summary>
+        private static LightTransaction PooledLightTransaction(MempoolTransaction tx, bool isPersistentStorage)
+        {
+            LightTransaction lightTx = new(tx);
+            if (!isPersistentStorage)
+            {
+                lightTx.To = tx.To;
+                lightTx.Data = tx.Transaction.Data;
+            }
+
+            return lightTx;
         }
 
         [Test]
@@ -1547,7 +1560,7 @@ namespace Nethermind.TxPool.Test
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(returned.GasBottleneck, Is.EqualTo(UInt256.Zero));
-                    Assert.That(returned.Transaction, Is.EqualTo(new LightTransaction(tx)).UsingTransactionComparer());
+                    Assert.That(returned.Transaction, Is.EqualTo(PooledLightTransaction(tx, isPersistentStorage)).UsingTransactionComparer());
                 }
                 Assert.That(returned.Transaction, Is.InstanceOf<LightTransaction>());
             }
@@ -1725,19 +1738,19 @@ namespace Nethermind.TxPool.Test
         [Test]
         public async Task should_allow_to_have_pending_transaction_of_other_type_if_conflicting_one_was_included([Values(true, false)] bool firstIsBlob, [Values(true, false)] bool secondIsBlob)
         {
-            Transaction GetTx(bool isBlob, ulong nonce) => Build.A.Transaction
+            MempoolTransaction GetTx(bool isBlob, ulong nonce) => Build.A.Transaction
                     .WithType(isBlob ? TxType.Blob : TxType.EIP1559)
                     .WithShardBlobTxTypeAndFieldsIfBlobTx()
                     .WithMaxFeePerGas(1.GWei)
                     .WithMaxPriorityFeePerGas(1.GWei)
                     .WithNonce(nonce)
-                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
 
             _txPool = CreatePool(new TxPoolConfig() { BlobsSupport = BlobsSupportMode.InMemory, Size = 128 }, GetCancunSpecProvider());
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
 
-            Transaction firstTx = GetTx(firstIsBlob, 0UL);
-            Transaction secondTx = GetTx(secondIsBlob, 1UL);
+            MempoolTransaction firstTx = GetTx(firstIsBlob, 0UL);
+            MempoolTransaction secondTx = GetTx(secondIsBlob, 1UL);
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(firstTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
@@ -2475,6 +2488,50 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public async Task Reorg_across_the_proof_version_fork_saves_the_translated_sidecar_for_the_new_block()
+        {
+            Block head = _blockTree.Head;
+            _blockTree.BestSuggestedHeader = head.Header;
+            (ChainSpecBasedSpecProvider provider, _) = TestSpecHelper.LoadChainSpec(new ChainSpecJson
+            {
+                Params = new ChainSpecParamsJson
+                {
+                    Eip4844TransitionTimestamp = head.Timestamp,
+                    Eip7594TransitionTimestamp = head.Timestamp + 1,
+                }
+            });
+            BlobTxStorage blobTxStorage = new();
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.StorageWithReorgs, ProofsTranslationEnabled = true, Size = 10 },
+                provider, txStorage: blobTxStorage);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction blobTx = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields(blobCount: 2)
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .WithNonce(0)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+            Assert.That(_txPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            ulong number = head.Number + 1;
+            Block blockA = Build.A.Block.WithNumber(number).WithTimestamp(head.Timestamp).WithTransactions(blobTx.Transaction).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(blockA);
+            // The sibling includes the transaction too, so its re-add is refused for its nonce.
+            _stateProvider.IncrementNonce(TestItem.AddressA);
+            Block blockB = Build.A.Block.WithNumber(number).WithTimestamp(head.Timestamp + 1).WithParentHash(blockA.ParentHash!)
+                .WithTransactions(blobTx.Transaction).TestObject;
+            await RaiseBlockAddedToMainAndWaitForNewHead(blockB, blockA);
+
+            byte[][] blobs = new byte[2][];
+            ReadOnlyMemory<byte>[] proofs = new ReadOnlyMemory<byte>[2];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(blobTxStorage.TryGetBlobTransactionsFromBlock(number, out MempoolTransaction[] rowsB), Is.True);
+                Assert.That(rowsB?[0].NetworkWrapper?.Version, Is.EqualTo(ProofVersion.V1));
+                Assert.That(_txPool.TryGetBlobsAndProofsV1((byte[][])blobTx.BlobVersionedHashes!, blobs, proofs), Is.EqualTo(2));
+            }
+        }
+
+        [Test]
         public async Task should_count_reorganized_blob_txs_with_unrecoverable_sender()
         {
             const ulong blockNumber = 358;
@@ -2956,6 +3013,32 @@ namespace Nethermind.TxPool.Test
                 Assert.That(result.ToString(), Is.EqualTo(expected.ToString()));
                 Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.Zero);
             }
+        }
+
+        [Test]
+        public async Task Fork_revalidation_evicts_a_stale_proof_version_without_a_light_validator([Values(BlobsSupportMode.InMemory, BlobsSupportMode.Storage)] BlobsSupportMode mode)
+        {
+            Block head = _blockTree.Head;
+            _blockTree.BestSuggestedHeader = head.Header;
+            (ChainSpecBasedSpecProvider provider, _) = TestSpecHelper.LoadChainSpec(new ChainSpecJson
+            {
+                Params = new ChainSpecParamsJson
+                {
+                    Eip4844TransitionTimestamp = head.Timestamp,
+                    Eip7594TransitionTimestamp = head.Timestamp + 1,
+                }
+            });
+            ISpecChangeTxValidator validator = Substitute.For<ISpecChangeTxValidator>();
+            validator.IsWellFormed(Arg.Any<Transaction>(), Arg.Any<IReleaseSpec>()).Returns(ValidationResult.Success);
+            validator.IsWellFormedAfterFullValidation(Arg.Any<Transaction>(), Arg.Any<IReleaseSpec>()).Returns(ValidationResult.Success);
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = mode, Size = 10 }, provider, specChangeTxValidator: validator);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            Assert.That(_txPool.SubmitTx(CreateBlobTx(TestItem.PrivateKeyA), TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            await AddEmptyBlock();
+            AssertRevalidatedForHead();
+
+            Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.Zero);
         }
 
         [TestCaseSource(nameof(BlobScheduleActivationsTestCaseSource))]
@@ -3781,7 +3864,9 @@ namespace Nethermind.TxPool.Test
         {
             NonceGap,
             IntrinsicGas,
-            IntrinsicGasAndProofVersion
+            IntrinsicGasAndProofVersion,
+            // The sender is recovered before the sidecar is checked, so the hash-covered defect is the one reported.
+            UnrecoverableSenderAndProofVersion
         }
 
         [Test]
@@ -3795,14 +3880,31 @@ namespace Nethermind.TxPool.Test
                 .WithShardBlobTxTypeAndFields(spec: Osaka.Instance)
                 .WithMaxFeePerGas(1.GWei)
                 .WithMaxPriorityFeePerGas(1.GWei);
-            builder = rejection is OtherRejection.NonceGap ? builder.WithNonce(2UL) : builder.WithGasLimit(1);
+            builder = rejection switch
+            {
+                OtherRejection.NonceGap => builder.WithNonce(2UL),
+                OtherRejection.UnrecoverableSenderAndProofVersion => builder,
+                _ => builder.WithGasLimit(1)
+            };
             MempoolTransaction rejected = builder.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
-            if (rejection is OtherRejection.IntrinsicGasAndProofVersion)
+            if (rejection is OtherRejection.UnrecoverableSenderAndProofVersion)
+            {
+                // r = 5 is not the x-coordinate of a secp256k1 point, so no sender can be recovered.
+                rejected.Transaction.Signature = new Signature(5, 1, 27);
+                rejected.SenderAddress = null;
+                rejected.Hash = rejected.Transaction.CalculateHash();
+            }
+            if (rejection is OtherRejection.IntrinsicGasAndProofVersion or OtherRejection.UnrecoverableSenderAndProofVersion)
             {
                 rejected = rejected with { NetworkWrapper = rejected.NetworkWrapper! with { Version = ProofVersion.V0 } };
             }
 
-            AcceptTxResult expected = rejection is OtherRejection.NonceGap ? AcceptTxResult.NonceGap : AcceptTxResult.Invalid;
+            AcceptTxResult expected = rejection switch
+            {
+                OtherRejection.NonceGap => AcceptTxResult.NonceGap,
+                OtherRejection.UnrecoverableSenderAndProofVersion => AcceptTxResult.FailedToResolveSender,
+                _ => AcceptTxResult.Invalid
+            };
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(rejected, TxHandlingOptions.None), Is.EqualTo(expected));
@@ -6644,6 +6746,59 @@ namespace Nethermind.TxPool.Test
             {
                 Assert.That(result, Is.EqualTo(AcceptTxResult.FrameTxMissingSidecar));
                 Assert.That(blobTxStorage.GetAll(), Is.Empty, "a record the decoder cannot read must never reach storage");
+            }
+        }
+
+        [Test]
+        public void In_memory_blob_pool_light_record_carries_the_recipient_and_calldata([Values(BlobsSupportMode.InMemory, BlobsSupportMode.Storage)] BlobsSupportMode mode)
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = mode, Size = 10 }, GetCancunSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction blobTx = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields()
+                .To(TestItem.AddressB)
+                .WithData([0xa9, 0x05, 0x9c, 0xbb])
+                .WithGasLimit(100_000)
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+            Assert.That(_txPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            Transaction pooled = _txPool.GetPendingForProduction(_blockTree.Head!.Header, filterToReadyTx: false, UInt256.Zero)
+                .BlobTransactions[TestItem.AddressA][0].Transaction;
+
+            bool inMemory = mode == BlobsSupportMode.InMemory;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(pooled, Is.InstanceOf<LightTransaction>());
+                Assert.That(pooled.To, Is.EqualTo(inMemory ? TestItem.AddressB : null));
+                Assert.That(pooled.Data.ToArray(), Is.EqualTo(inMemory ? blobTx.Transaction.Data.ToArray() : Array.Empty<byte>()));
+            }
+        }
+
+        [Test]
+        public void Blob_tx_without_a_sidecar_is_rejected_and_its_hash_stays_unknown([Values(BlobsSupportMode.InMemory, BlobsSupportMode.Storage)] BlobsSupportMode mode)
+        {
+            TxPoolConfig txPoolConfig = new() { BlobsSupport = mode, Size = 10 };
+            BlobTxStorage blobTxStorage = new();
+            _txPool = CreatePool(txPoolConfig, GetCancunSpecProvider(), txStorage: blobTxStorage);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            MempoolTransaction blobTx = Build.A.Transaction
+                .WithShardBlobTxTypeAndFields()
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .WithNonce(0)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+
+            AcceptTxResult withoutSidecar = _txPool.SubmitTx(blobTx with { NetworkWrapper = null }, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(withoutSidecar, Is.EqualTo(AcceptTxResult.BlobTxMissingSidecar));
+                Assert.That(_txPool.GetPendingBlobTransactionsCount(), Is.Zero);
+                Assert.That(blobTxStorage.GetAll(), Is.Empty);
+                Assert.That(_txPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted),
+                    "the same transaction with its sidecar must not be answered as already known");
             }
         }
 

@@ -153,11 +153,11 @@ namespace Nethermind.TxPool
                 ? tx with { Transaction = new LightTransaction(tx), NetworkWrapper = null }
                 : tx;
 
-        public void AnnounceOnce(ITxPoolPeer peer, Transaction[] txs)
+        public void AnnounceOnce(ITxPoolPeer peer, MempoolTransaction[] txs)
         {
             if (txs.Length > 0 && CanGossipTransactions)
             {
-                using ArrayPoolListRef<Transaction> gossipable = GetGossipable(txs);
+                using ArrayPoolListRef<Transaction> gossipable = GetGossipable(txs, static tx => tx.Transaction);
                 Notify(peer, gossipable.AsSpan(), false);
             }
         }
@@ -408,7 +408,7 @@ namespace Nethermind.TxPool
         {
             if (!CanGossipTransactions || _peers.IsEmpty) return;
 
-            using ArrayPoolListRef<Transaction> gossipable = GetGossipable(txs);
+            using ArrayPoolListRef<Transaction> gossipable = GetGossipable(txs, static tx => tx);
             foreach ((_, ITxPoolPeer peer) in _peers)
             {
                 Notify(peer, gossipable.AsSpan(), sendFullTx);
@@ -417,14 +417,14 @@ namespace Nethermind.TxPool
 
         /// <summary>Filters with the gossip policy once, so every peer is handed the same span.</summary>
         /// <remarks>A throwing policy yields an empty batch, so it cannot stop the broadcast timer.</remarks>
-        private ArrayPoolListRef<Transaction> GetGossipable(IList<Transaction> txs)
+        private ArrayPoolListRef<Transaction> GetGossipable<T>(IList<T> txs, Func<T, Transaction> getTransaction)
         {
             ArrayPoolListRef<Transaction> gossipable = new(txs.Count);
             try
             {
                 for (int i = 0; i < txs.Count; i++)
                 {
-                    Transaction tx = txs[i];
+                    Transaction tx = getTransaction(txs[i]);
                     if (_txGossipPolicy.ShouldGossipTransaction(tx)) gossipable.Add(tx);
                 }
             }

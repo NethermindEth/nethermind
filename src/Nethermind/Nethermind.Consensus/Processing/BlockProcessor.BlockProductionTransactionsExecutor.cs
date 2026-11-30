@@ -215,7 +215,7 @@ namespace Nethermind.Consensus.Processing
                 block.Header.TxRoot = TxTrie.CalculateRoot(includedTx.AsSpan());
                 if (blockToProduce is not null)
                 {
-                    blockToProduce.Transactions = includedMempoolTx.ToArray();
+                    blockToProduce.SetTransactions(includedMempoolTx.ToArray(), includedTx.ToArray());
                 }
                 return receiptsTracer.TxReceipts.ToArray();
             }

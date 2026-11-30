@@ -561,7 +561,9 @@ public partial class EthRpcModule(
 
     private static ResultWrapper<SignTransactionResult> BuildSignedResult(MempoolTransaction tx)
     {
-        ArrayPoolList<byte> buffer = MempoolTxDecoder.Instance.EncodeToArrayPoolList(tx, RlpBehaviors.SkipTypedWrapping);
+        ArrayPoolList<byte> buffer = tx.NetworkWrapper is null
+            ? TxRlpDecoder.EncodeToArrayPoolList(tx.Transaction, RlpBehaviors.SkipTypedWrapping)
+            : MempoolTxRlpDecoder.EncodeToArrayPoolList(tx, RlpBehaviors.SkipTypedWrapping);
         try
         {
             return ResultWrapper<SignTransactionResult>.Success(new SignTransactionResult

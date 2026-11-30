@@ -14,6 +14,10 @@ using Nethermind.Core;
 
 namespace Nethermind.Consensus.Producers
 {
+    /// <remarks>
+    /// The blobs bundle of a produced payload reads its sidecars from this type only. <see cref="WithReplacedHeader"/>
+    /// keeps the type; a copy made with <see cref="Block.WithReplacedBody"/> or a <see cref="Block"/> constructor does not.
+    /// </remarks>
     [DebuggerDisplay("{Hash} ({Number})")]
     public class BlockToProduce : Block
     {
@@ -34,6 +38,13 @@ namespace Nethermind.Consensus.Producers
                     base.Transactions = Array.ConvertAll(transactionsArray, static tx => tx.Transaction);
                 }
             }
+        }
+
+        /// <summary>Sets the transactions from their mempool and canonical forms, which the caller keeps in step.</summary>
+        internal void SetTransactions(MempoolTransaction[] transactions, Transaction[] canonicalTransactions)
+        {
+            _transactions = transactions;
+            base.Transactions = canonicalTransactions;
         }
 
         public BlockToProduce(BlockHeader header) : base(

@@ -81,7 +81,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         ReadOnlySpan<byte> envelope;
         if ((rlpBehaviors & RlpBehaviors.SkipTypedWrapping) != 0)
         {
-            if (next.PeekByte() > Transaction.MaxTxType) return false;
+            if ((TxType)next.PeekByte() is not (TxType.Blob or TxType.FrameTx)) return false;
             envelope = next.ReadRaw(next.Remaining);
         }
         else

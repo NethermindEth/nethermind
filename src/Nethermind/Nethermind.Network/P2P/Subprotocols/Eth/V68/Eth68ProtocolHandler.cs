@@ -378,7 +378,7 @@ public class Eth68ProtocolHandler(ISession session,
     }
 
     protected override bool ShouldNotifyTransactionCore(Transaction tx) =>
-        !IsSparseBlobTransaction(tx) && base.ShouldNotifyTransactionCore(tx);
+        !IsSparseLightBlobTransaction(tx) && base.ShouldNotifyTransactionCore(tx);
 
     protected override void SendNewTransactionCore(Transaction tx)
     {
@@ -506,6 +506,9 @@ public class Eth68ProtocolHandler(ISession session,
         MatchesAnnouncedSize(tx, announcedSize);
 
     private static bool IsSparseBlobTransaction(MempoolTransaction tx) =>
-        tx.Transaction is LightTransaction { ProofVersion: ProofVersion.V1 } lightTx && !lightTx.BlobCellMask.IsFull
+        IsSparseLightBlobTransaction(tx.Transaction)
         || tx.NetworkWrapper is ShardBlobNetworkWrapper { Version: ProofVersion.V1 } wrapper && !wrapper.HasFullBlobs();
+
+    private static bool IsSparseLightBlobTransaction(Transaction tx) =>
+        tx is LightTransaction { ProofVersion: ProofVersion.V1 } lightTx && !lightTx.BlobCellMask.IsFull;
 }

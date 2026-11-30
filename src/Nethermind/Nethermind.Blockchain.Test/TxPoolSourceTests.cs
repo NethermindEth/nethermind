@@ -364,6 +364,38 @@ public class TxPoolSourceTests
         Assert.That(result, Is.EqualTo(new[] { highPriorityBlobTx.Transaction, lowerPriorityRegularTx }).UsingTransactionComparer());
     }
 
+    [Test]
+    public void GetTransactions_keeps_the_measured_gas_of_a_resolved_blob_tx_on_its_light_record()
+    {
+        TestSingleReleaseSpecProvider specProvider = new(Cancun.Instance);
+        MempoolTransaction blobTx = Build.A.Transaction
+            .WithShardBlobTxTypeAndFields()
+            .WithMaxFeePerGas(1000.GWei)
+            .WithMaxPriorityFeePerGas(500.GWei)
+            .WithGasLimit(100_000)
+            .SignedAndResolved(TestItem.PrivateKeyA)
+            .MempoolTestObject;
+        blobTx.Transaction.SpentGas = 30_000;
+        LightTransaction lightTx = new(blobTx);
+        ITxPool txPool = Substitute.For<ITxPool>();
+        SetPendingForProduction(txPool, blobTransactions: new Dictionary<AddressAsKey, MempoolTransaction[]> { { TestItem.AddressA, [lightTx] } });
+        txPool.TryGetPendingBlobTransaction(Arg.Is<Hash256>(h => h == blobTx.Hash), out Arg.Any<MempoolTransaction?>())
+            .Returns(x =>
+            {
+                x[1] = blobTx;
+                return true;
+            });
+        ITxFilterPipeline txFilterPipeline = Substitute.For<ITxFilterPipeline>();
+        txFilterPipeline.Execute(Arg.Any<Transaction>(), Arg.Any<TxFilterContext>()).Returns(true);
+        TxPoolTxSource txSource = new(txPool, specProvider, new TransactionComparerProvider(specProvider, Build.A.BlockTree().TestObject),
+            LimboLogs.Instance, txFilterPipeline, new BlocksConfig { SecondsPerSlot = 12 }, CreateSpecChangeTxValidator(specProvider));
+
+        _ = txSource.GetTransactions(Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).TestObject,
+            Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject, long.MaxValue).ToArray();
+
+        Assert.That(lightTx.SpentGas, Is.EqualTo(30_000UL));
+    }
+
     // A blob-carrying frame tx routed to the blob pool is metered against the block blob budget like a
     // type-3 tx. Source selection only — this does not assert end-to-end producibility.
     [TestCase(3, 6, true)]

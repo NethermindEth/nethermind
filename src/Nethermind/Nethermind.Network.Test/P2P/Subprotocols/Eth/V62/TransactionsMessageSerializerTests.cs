@@ -12,6 +12,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Encoding;
 using Nethermind.Crypto;
+using Nethermind.Network.P2P.Subprotocols.Eth.V62;
 using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -493,6 +494,36 @@ public class TransactionsMessageSerializerProcessWidePoolTests
         }
         if (returnMode == BlobReturnMode.Retained) ReturnToPools(tx);
         ReturnToPools(second.Transactions[0]);
+    }
+
+    [Test]
+    public void Unsubmitted_blob_transaction_gives_its_buffers_back()
+    {
+        TransactionsMessageSerializer serializer = new();
+        Transaction sourceTx = Build.A.Transaction.WithType(TxType.Blob)
+            .WithMaxFeePerBlobGas(1).WithBlobVersionedHashes(1).TestObject;
+        sourceTx.Signature = new Signature(1, 2, 27);
+        MempoolTransaction source = new(sourceTx, new ShardBlobNetworkWrapper([new byte[131072]], [], [], ProofVersion.V0));
+        using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(1) { source });
+        using DisposableByteBuffer buffer = Unpooled.Buffer().AsDisposable();
+        serializer.Serialize(buffer, message);
+        using TransactionsMessage first = serializer.Deserialize(buffer);
+        MempoolTransaction tx = first.Transactions[0];
+        byte[] original = tx.NetworkWrapper!.Blobs[0];
+
+        UnsubmittedTransactions.Return([tx]);
+
+        buffer.Clear();
+        serializer.Serialize(buffer, message);
+        using TransactionsMessage second = serializer.Deserialize(buffer);
+        Assert.That(second.Transactions[0].NetworkWrapper!.Blobs[0], Is.SameAs(original));
+        ReturnToPools(second.Transactions[0]);
+    }
+
+    /// <summary>Reaches the handler's return of transactions it never submits, as a cancelled or refused batch does.</summary>
+    private abstract class UnsubmittedTransactions() : Eth62ProtocolHandler(null!, null!, null!, null!, null!, null!, null!, null!)
+    {
+        public static void Return(ReadOnlySpan<MempoolTransaction> transactions) => ReturnUnsubmittedTransactions(transactions);
     }
 
     private static void ReturnToPools(MempoolTransaction tx)

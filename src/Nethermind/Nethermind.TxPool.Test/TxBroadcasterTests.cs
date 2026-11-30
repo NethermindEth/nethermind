@@ -242,12 +242,16 @@ public class TxBroadcasterTests
             .SignedAndResolved().MempoolTestObject;
 
         Transaction lightTx = new LightTransaction(tx);
+        LightTransaction copiedLightTx = new(lightTx);
 
         int size = tx.GetLength();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(size, Is.EqualTo(131320));
             Assert.That(lightTx.GetNetworkLength(), Is.EqualTo(size));
+            Assert.That(copiedLightTx.NetworkLength, Is.EqualTo(size), "a copy of a light record keeps its network length");
+            Assert.That(copiedLightTx.ProofVersion, Is.EqualTo(tx.NetworkWrapper!.Version));
+            Assert.That(copiedLightTx.GetElidedNetworkEncodingSize(), Is.EqualTo(((LightTransaction)lightTx).GetElidedNetworkEncodingSize()));
         }
 
         _broadcaster.Broadcast(lightTx, true);

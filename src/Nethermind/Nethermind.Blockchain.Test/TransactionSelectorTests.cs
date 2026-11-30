@@ -229,11 +229,11 @@ namespace Nethermind.Blockchain.Test
             => CreateBlobTransaction(address, key, maxFee, blobCount, nonce: 1);
 
         private static Transaction CreateBlobTransaction(
-            Address address, PrivateKey key, UInt256 maxFee, int blobCount, ulong nonce, uint priority = 1)
+            Address address, PrivateKey key, UInt256 maxFee, int blobCount, ulong nonce, uint priority = 1, IReleaseSpec? sidecarSpec = null)
         {
             MempoolTransaction blobTx = Build.A.Transaction
                 .WithSenderAddress(address)
-                .WithShardBlobTxTypeAndFields(blobCount)
+                .WithShardBlobTxTypeAndFields(blobCount, spec: sidecarSpec)
                 .WithNonce(nonce)
                 .WithMaxFeePerGas(maxFee)
                 .WithMaxPriorityFeePerGas(priority)
@@ -441,6 +441,20 @@ namespace Nethermind.Blockchain.Test
                     blobTxs.ExpectedSelectedTransactions.AddRange(blobTxs.Transactions.Skip(1).Take(2));
 
                     yield return new TestCaseData(blobTxs).SetName("Blob Transaction Ordering, Multiple Accounts, Nonce Order 7b");
+                }
+
+                {
+                    // A stale proof version cuts its sender's chain, so the next nonce cannot take a blob slot.
+                    ProperTransactionsSelectedTestCase blobTxs = CreateTestCase();
+                    blobTxs.Transactions =
+                    [
+                        CreateBlobTransaction(TestItem.AddressA, TestItem.PrivateKeyA, maxFee: 1000, blobCount: 1, nonce: 1, priority: 10, sidecarSpec: Osaka.Instance),
+                        CreateBlobTransaction(TestItem.AddressA, TestItem.PrivateKeyA, maxFee: 1000, blobCount: 1, nonce: 2, priority: 10),
+                        CreateBlobTransaction(TestItem.AddressB, TestItem.PrivateKeyB, maxFee: 1000, blobCount: 1, nonce: 1, priority: 1),
+                    ];
+                    blobTxs.ExpectedSelectedTransactions.Add(blobTxs.Transactions[2]);
+
+                    yield return new TestCaseData(blobTxs).SetName("Blob Transaction Ordering, Stale Proof Version Cuts The Sender Chain");
                 }
 
                 static ProperTransactionsSelectedTestCase CreateTestCase()

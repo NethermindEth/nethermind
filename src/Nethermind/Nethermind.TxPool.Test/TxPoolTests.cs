@@ -2387,14 +2387,15 @@ namespace Nethermind.TxPool.Test
             Transaction[] pooled = new Transaction[2];
             for (int nonce = 0; nonce < pooled.Length; nonce++)
             {
-                pooled[nonce] = Build.A.Transaction
+                MempoolTransaction pooledTx = Build.A.Transaction
                     .WithNonce((ulong)nonce)
                     .WithType(isBlob ? TxType.Blob : TxType.EIP1559)
                     .WithShardBlobTxTypeAndFieldsIfBlobTx()
                     .WithMaxFeePerGas(1.GWei)
                     .WithMaxPriorityFeePerGas(1.GWei)
-                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
-                Assert.That(_txPool.SubmitTx(pooled[nonce], TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+                pooled[nonce] = pooledTx.Transaction;
+                Assert.That(_txPool.SubmitTx(pooledTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             }
 
             Transaction competitor = Build.A.Transaction
@@ -2508,14 +2509,15 @@ namespace Nethermind.TxPool.Test
             Transaction[] txs = new Transaction[2];
             for (int i = 0; i < txs.Length; i++)
             {
-                txs[i] = Build.A.Transaction
+                MempoolTransaction mempoolTx = Build.A.Transaction
                     .WithNonce(firstNonce + (ulong)i)
                     .WithType(isBlob ? TxType.Blob : TxType.EIP1559)
                     .WithShardBlobTxTypeAndFieldsIfBlobTx()
                     .WithMaxFeePerGas(1.GWei)
                     .WithMaxPriorityFeePerGas(1.GWei)
-                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
-                Assert.That(_txPool.SubmitTx(txs[i], TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                    .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+                txs[i] = mempoolTx.Transaction;
+                Assert.That(_txPool.SubmitTx(mempoolTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             }
 
             List<Transaction> evicted = [];
