@@ -14,17 +14,24 @@ GUEST_ARCH := riscv32
 # libairbender of a bflat-airbender release. bflat does not check a local
 # manifest, so the download is checked against AIRBENDER_SHA256 instead.
 # AIRBENDER_LIB_DIR names another libairbender build.
-BFLAT_IMAGE := nethermindeth/bflat-riscv64-11-riscv32:c8f6294cca505f5118590e7fd23fdb408264f8dc@sha256:7af7b20e333de60d3e80ff371970a79164f8598ca5e02ecbb67ecbb1416eb6c7
-AIRBENDER_VERSION := v1.0.2
-AIRBENDER_SHA256 := 73e55decb782f9b29b4a77d5ccda81009d1751caaae4d2f96a1b6c27892dd554
+BFLAT_IMAGE := nethermindeth/bflat-riscv64-11-riscv32:3e6703196d4a350e61344168b1332b77ed3e8092@sha256:4882cdff7be52c6ace87b1ee711e9d9da92f78245326bb1bf452521eb928597f
+AIRBENDER_VERSION := v1.0.9
+AIRBENDER_SHA256 := f5e7de3ed52ee666d6786a963df9939e01bffca4a544b1475cdf8f8e406133c6
 AIRBENDER_LIB_DIR ?= $(GUEST_DIR)/obj/libairbender-$(AIRBENDER_VERSION)
 BFLAT_DOCKER_ARGS = --mount type=bind,source="$(AIRBENDER_LIB_DIR)",target=/airbender,readonly
 GUEST_EXTLIB := /airbender/libairbender.bflat.manifest
 
-# Airbender's ROM is 4 MiB: favour size, and leave the reflection data out (about
-# 0.9 MB). The symbols stay: bflat's post-link patch reads them.
+# Airbender's ROM is 4 MiB: favour size. The reflection data stays (about 240 KB):
+# without it the type loader cannot resolve a generic virtual call the compiler
+# left to run time, and the guest fails. The symbols stay too: bflat's post-link
+# patch reads them.
 OPT_FLAGS := -Os
-TRIM_FLAGS := --no-stacktrace-data --no-reflection
+TRIM_FLAGS := --no-stacktrace-data
+# The compact Int256: its large arithmetic primitives stay out of line, which
+# on RV32 saves hundreds of kilobytes of ROM. Its DLL has the same size and
+# timestamp as the default variant's, so MSBuild would keep a default DLL left
+# in the output by an earlier build; the copy is forced.
+GUEST_DOTNET_FLAGS := -p:Int256ZkEvmCompact=true -p:SkipCopyUnchangedFiles=false
 
 # BIN_DIR must be set before the include - BFLAT_REFS expands it.
 include $(MAKEFILE_DIR)/../Nethermind.Stateless.Guest/build.mk
@@ -53,14 +60,14 @@ AIRBENDER_CYCLES ?= 12000000000
 run:
 	@$(REQUIRE_INPUT)
 	@$(MAKE) --no-print-directory $(GUEST_DIR)/bin/$(INPUT).hex
-	$(AIRBENDER_CLI) run --bin $(GUEST_DIR)/bin/nethermind.bin --text $(GUEST_DIR)/bin/nethermind.text \
+	$(AIRBENDER_CLI) run --bin $(GUEST_DIR)/bin/$(GUEST_NAME).bin --text $(GUEST_DIR)/bin/$(GUEST_NAME).text \
 		--input-file $(GUEST_DIR)/bin/$(INPUT).hex --cycles $(AIRBENDER_CYCLES)
 
 verify:
 	@$(REQUIRE_INPUT)
 	@$(MAKE) --no-print-directory $(GUEST_DIR)/bin/$(INPUT).hex
-	@expected=$$(python3 -c "import json,struct,sys; entries=json.load(open(sys.argv[1])); digest=next(e['digest'] for e in entries if e['input']==sys.argv[2]); print(*struct.unpack('<8I',bytes.fromhex(digest)), *([0]*8))" $(MAKEFILE_DIR)/../Nethermind.Stateless.ZiskGuest/inputs.json $(INPUT)) && \
-		$(AIRBENDER_CLI) run --bin $(GUEST_DIR)/bin/nethermind.bin --text $(GUEST_DIR)/bin/nethermind.text \
+	@expected=$$(python3 -c "import json,struct,sys; digest=sys.argv[3] or next(e['digest'] for e in json.load(open(sys.argv[1])) if e['input']==sys.argv[2]); print(*struct.unpack('<8I',bytes.fromhex(digest)), *([0]*8))" $(MAKEFILE_DIR)/../Nethermind.Stateless.ZiskGuest/inputs.json $(INPUT) "$(EXPECTED_DIGEST)") && \
+		$(AIRBENDER_CLI) run --bin $(GUEST_DIR)/bin/$(GUEST_NAME).bin --text $(GUEST_DIR)/bin/$(GUEST_NAME).text \
 		--input-file $(GUEST_DIR)/bin/$(INPUT).hex --cycles $(AIRBENDER_CYCLES) --expected-results $$expected
 
 # Airbender reads its input as hex words: the length in bytes, then the payload in
@@ -69,3 +76,34 @@ $(GUEST_DIR)/bin/%.hex: $(GUEST_DIR)/bin/%.raw
 	python3 -c "import struct,sys; d=open(sys.argv[1],'rb').read(); n=len(d); d+=bytes(-n % 4); w=[n, *struct.unpack(f'<{len(d)//4}I', d)]; open(sys.argv[2],'w').write(''.join(f'{x:08x}' for x in w))" $< $@
 
 .PHONY: verify
+
+# Exercise the witness fallback and the division delegation against the production guest runtime.
+.PHONY: test-trusted-input
+test-trusted-input: dotnet-build $(GUEST_DIR)/bin/trusted-input-test.hex
+	$(MAKE) -o dotnet-build build GUEST_INPUT=Trusted GUEST_NAME=trusted-input-test \
+		BFLAT_DOCKER_ARGS='$(BFLAT_DOCKER_ARGS) --mount type=bind,source="$(MAKEFILE_DIR)/../Nethermind.Evm/WordDivision.zkevm.cs",target=/test/WordDivision.cs,readonly \
+		--mount type=bind,source="$(MAKEFILE_DIR)/../Nethermind.Consensus/Stateless/AirbenderWitnessNodes.zkevm.cs",target=/test/WitnessNodes.cs,readonly' \
+		GUEST_SOURCES='$(SRC_DIR)/tests/TrustedInput.cs /test/WordDivision.cs /test/WitnessNodes.cs'
+	$(AIRBENDER_CLI) run --bin "$(GUEST_DIR)/bin/trusted-input-test.bin" --text "$(GUEST_DIR)/bin/trusted-input-test.text" \
+		--input-file "$(GUEST_DIR)/bin/trusted-input-test.hex" --cycles 10000000 --expected-results 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+
+$(GUEST_DIR)/bin/trusted-input-test.hex: $(MAKEFILE_DIR)/../../../scripts/ci/airbender-division-input.cs
+	mkdir -p "$(@D)"
+	dotnet run --file "$<" -- "$@"
+
+# Trusted-input guests that print the trie provider each block runs on: nethermind-trusted-scope as production
+# chooses it, and nethermind-trusted-fallback with libairbender's tries refused, so on the managed witness nodes.
+.PHONY: build-scope-guests
+build-scope-guests: GUEST_INPUT = Trusted
+build-scope-guests: dotnet-build
+	$(MAKE) -o dotnet-build build GUEST_INPUT=Trusted GUEST_NAME=nethermind-trusted-scope \
+		GUEST_SUBSTITUTIONS='$(GUEST_SUBSTITUTIONS) --substitution $(SRC_DIR)/scope-report.xml'
+	$(MAKE) -o dotnet-build build GUEST_INPUT=Trusted GUEST_NAME=nethermind-trusted-fallback \
+		GUEST_SUBSTITUTIONS='$(GUEST_SUBSTITUTIONS) --substitution $(SRC_DIR)/scope-report.xml --substitution $(SRC_DIR)/witness-fallback.xml'
+
+# Record and replay the same arithmetic build. INPUT is an unhinted framed .nti under bin/.
+.PHONY: record-division
+record-division:
+	@$(REQUIRE_INPUT)
+	$(MAKE) build GUEST_NAME=division-recorder GUEST_INPUT=Trusted GUEST_SUBSTITUTIONS='$(GUEST_SUBSTITUTIONS) --substitution $(SRC_DIR)/trace-division.xml'
+	cd "$(MAKEFILE_DIR)/../../.." && dotnet run --file scripts/ci/record-airbender-divisions.cs -- "$(GUEST_DIR)" "$(INPUT)"

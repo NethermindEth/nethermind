@@ -26,6 +26,7 @@ using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Primitives;
@@ -36,6 +37,7 @@ using Nethermind.Core.Test;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Exceptions;
+using Nethermind.JsonRpc.WebSockets;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin;
 using Nethermind.Merge.Plugin.Data;
@@ -46,6 +48,7 @@ using NSubstitute;
 using NUnit.Framework;
 using Testably.Abstractions;
 using JsonRpcMetrics = Nethermind.JsonRpc.Metrics;
+using QueuedRentalFixture = Nethermind.JsonRpc.Test.QueuedRentalFixture;
 
 namespace Nethermind.Runner.Test.JsonRpc;
 
@@ -70,7 +73,8 @@ public class StartupTests
         IEngineRpcModule? engineModule = null,
         JsonRpcConfig? rpcConfig = null,
         IJsonRpcLocalStats? jsonRpcLocalStats = null,
-        ILogManager? processorLogManager = null)
+        ILogManager? processorLogManager = null,
+        ILogger logger = default)
     {
         rpcConfig ??= new JsonRpcConfig { EnabledModules = [ModuleType.Engine] };
         engineModule ??= CreateEngineModule();
@@ -83,7 +87,7 @@ public class StartupTests
         JsonRpcService jsonRpcService = new(moduleProvider, LimboLogs.Instance, rpcConfig, GcKeeper);
         JsonRpcProcessor jsonRpcProcessor = new(jsonRpcService, rpcConfig, Substitute.For<IFileSystem>(), processorLogManager ?? LimboLogs.Instance);
 
-        return new Startup(jsonRpcProcessor, jsonRpcService, jsonRpcLocalStats, jsonSerializer, rpcConfig, rpcAuthentication);
+        return new Startup(jsonRpcProcessor, jsonRpcService, jsonRpcLocalStats, jsonSerializer, rpcConfig, rpcAuthentication, logger);
     }
 
     private static IEngineRpcModule CreateEngineModule()
@@ -818,25 +822,13 @@ public class StartupTests
     [Test]
     public void IsTrustedSource_AcceptsAdditionalTrustedNetworks()
     {
-        Startup.TrustedCidr[] networks = Startup.ParseTrustedNetworks(["100.64.0.0/10"], LimboLogs.Instance.GetClassLogger<StartupTests>());
+        Startup.TrustedCidr[] networks = Startup.ParseTrustedNetworks(["100.64.0.0/10"], nameof(IJsonRpcConfig.AdditionalTrustedNetworks), LimboLogs.Instance.GetClassLogger<StartupTests>());
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Startup.IsTrustedSource(IPAddress.Parse("100.64.1.2"), networks), Is.True);
             Assert.That(Startup.IsTrustedSource(IPAddress.Parse("100.128.1.2"), networks), Is.False);
         }
-    }
-
-    [Test]
-    public void IsTrustedSource_CachesResultInFeatures()
-    {
-        DefaultHttpContext ctx = CreateFastLaneContext(8551, remoteIp: IPAddress.Parse("8.8.8.8"));
-
-        Assert.That(Startup.IsTrustedSource(ctx, []), Is.False);
-
-        ctx.Connection.RemoteIpAddress = IPAddress.Loopback;
-
-        Assert.That(Startup.IsTrustedSource(ctx, []), Is.False);
     }
 
     [Test]
@@ -978,15 +970,43 @@ public class StartupTests
         Assert.That(logger.LogList[0], Does.Contain(OtherOrigin).And.Contain("JsonRpc.CorsOrigins"));
     }
 
+    [Test]
+    public async Task UseJsonRpcWebSockets_closes_open_sockets_at_shutdown([Values] bool clientAnswersClose)
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        await using WebApplication app = await StartWebSocketHostAsync(new JsonRpcConfig(), new TestLogger(), deadline.Token, JsonRpcWebSocketsManager());
+        Uri uri = new UriBuilder(ServerUri(app)) { Scheme = "ws" }.Uri;
+        using ClientWebSocket client = await ConnectWebSocketAsync(uri, origin: null, deadline.Token);
+        Task<WebSocketReceiveResult> received = client.ReceiveAsync(new byte[128], deadline.Token);
+
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        // Kestrel waits for open requests until the stop token expires, and only then aborts them.
+        using CancellationTokenSource stopTimeout = new(TimeSpan.FromSeconds(10));
+        Task stopped = app.StopAsync(stopTimeout.Token);
+
+        WebSocketReceiveResult result = await received;
+        // A client that never answers the close is aborted instead.
+        if (clientAnswersClose) await client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, deadline.Token);
+        await stopped;
+        stopwatch.Stop();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.MessageType, Is.EqualTo(WebSocketMessageType.Close));
+            Assert.That(result.CloseStatus, Is.EqualTo(WebSocketCloseStatus.EndpointUnavailable));
+            Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)));
+        }
+    }
+
     /// <summary>
     /// Serves WebSockets through <see cref="Startup.UseJsonRpcWebSockets"/>, the pipeline <see cref="Startup"/> builds,
     /// with a module that accepts every socket.
     /// </summary>
-    private static async Task<WebApplication> StartWebSocketHostAsync(IJsonRpcConfig config, TestLogger logger, CancellationToken cancellationToken)
+    private static async Task<WebApplication> StartWebSocketHostAsync(IJsonRpcConfig config, TestLogger logger, CancellationToken cancellationToken, IWebSocketsManager? webSocketsManager = null)
     {
         WebApplicationBuilder builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         builder.Services.AddLogging();
-        builder.Services.AddSingleton(AcceptingWebSocketsManager());
+        builder.Services.AddSingleton(webSocketsManager ?? AcceptingWebSocketsManager());
         builder.WebHost.UseKestrelCore().ConfigureKestrel(static options => options.Listen(IPAddress.Loopback, 0));
 
         WebApplication app = builder.Build();
@@ -1006,6 +1026,23 @@ public class StartupTests
         client.Id.Returns("test");
         IWebSocketsModule module = Substitute.For<IWebSocketsModule>();
         module.CreateClient(Arg.Any<WebSocket>(), Arg.Any<string>(), Arg.Any<HttpContext>()).Returns(ValueTask.FromResult(client));
+        IWebSocketsManager manager = Substitute.For<IWebSocketsManager>();
+        manager.GetModule(Arg.Any<string>()).Returns(module);
+        return manager;
+    }
+
+    /// <summary>A manager whose clients serve JSON-RPC on the socket until it closes.</summary>
+    internal static IWebSocketsManager JsonRpcWebSocketsManager()
+    {
+        IWebSocketsModule module = Substitute.For<IWebSocketsModule>();
+        module.CreateClient(Arg.Any<WebSocket>(), Arg.Any<string>(), Arg.Any<HttpContext>()).Returns(static call =>
+            ValueTask.FromResult<ISocketsClient>(new JsonRpcSocketsClient<WebSocketMessageStream>(
+                "test",
+                new WebSocketMessageStream(call.Arg<WebSocket>(), LimboLogs.Instance),
+                RpcEndpoint.Ws,
+                Substitute.For<IJsonRpcProcessor>(),
+                Substitute.For<IJsonRpcLocalStats>(),
+                new EthereumJsonSerializer())));
         IWebSocketsManager manager = Substitute.For<IWebSocketsManager>();
         manager.GetModule(Arg.Any<string>()).Returns(module);
         return manager;
@@ -1059,7 +1096,8 @@ public class StartupTests
         long? maxRequestBodySize = null,
         Startup? startup = null,
         bool isAuthenticated = false,
-        Action<DefaultHttpContext>? configureContext = null)
+        Action<DefaultHttpContext>? configureContext = null,
+        string[]? enabledModules = null)
     {
         DefaultHttpContext ctx = new()
         {
@@ -1077,10 +1115,630 @@ public class StartupTests
         MemoryStream responseBody = new();
         ctx.Features.Set<IHttpResponseBodyFeature>(new StreamResponseBodyFeature(responseBody));
 
-        JsonRpcUrl url = new("http", "127.0.0.1", 0, RpcEndpoint.Http, isAuthenticated, [ModuleType.Engine], maxRequestBodySize);
+        JsonRpcUrl url = new("http", "127.0.0.1", 0, RpcEndpoint.Http, isAuthenticated, enabledModules ?? [ModuleType.Engine], maxRequestBodySize);
         await (startup ?? Startup).ProcessJsonRpcRequestCoreAsync(ctx, url);
 
         return (Encoding.UTF8.GetString(responseBody.ToArray()), ctx.Response.StatusCode);
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_SetsMinResponseDataRateOnlyForUnauthenticatedUrls([Values] bool isAuthenticated, [Values(0, 65536)] int minResponseDataRate)
+    {
+        Startup startup = CreateStartup(NoAuthentication.Instance, rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], MinResponseDataRate = minResponseDataRate });
+        (DefaultHttpContext context, TaskCompletionSource sent) = CreateUnreadContext();
+        MinDataRate serverDefault = new(240, TimeSpan.FromSeconds(5));
+        MinResponseDataRateFeature dataRate = new() { MinDataRate = serverDefault };
+        context.Features.Set<IHttpMinResponseDataRateFeature>(dataRate);
+        sent.SetResult();
+        JsonRpcUrl url = isAuthenticated ? new("http", "127.0.0.1", 0, RpcEndpoint.Http, true, [ModuleType.Engine]) : UnauthenticatedEngineUrl;
+
+        await startup.ProcessJsonRpcRequestCoreAsync(context, url).WaitAsync(TimeSpan.FromSeconds(10));
+
+        if (isAuthenticated)
+        {
+            Assert.That(dataRate.MinDataRate, Is.SameAs(serverDefault));
+        }
+        else if (minResponseDataRate == 0)
+        {
+            Assert.That(dataRate.MinDataRate, Is.Null);
+        }
+        else
+        {
+            Assert.That(dataRate.MinDataRate?.BytesPerSecond, Is.EqualTo(minResponseDataRate));
+        }
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_ServesOtherCallersWhileAResponseIsUnsent()
+    {
+        Startup startup = CreateStartup(NoAuthentication.Instance, rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], Timeout = 60_000 });
+        (DefaultHttpContext unread, TaskCompletionSource sent) = CreateUnreadContext();
+
+        Task unreadProcessing = startup.ProcessJsonRpcRequestCoreAsync(unread, UnauthenticatedEngineUrl);
+        (string response, int status) = await ProcessJsonRpcRequestWithStatus(CreateJsonRpcRequest(), startup: startup);
+        bool unreadPending = !unreadProcessing.IsCompleted;
+        sent.SetResult();
+        await unreadProcessing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(unreadPending, Is.True);
+            Assert.That(status, Is.EqualTo(StatusCodes.Status200OK));
+        }
+        AssertArrayResultResponse(response);
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_AppliesTheAddressShareOnlyWhenTheAddressHasOtherUnsentResponses([Values] bool otherUnsent)
+    {
+        int responseSize = await SingleResponseSize();
+        Startup startup = CreateStartup(NoAuthentication.Instance, rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            BufferResponses = true,
+            MaxUnsentResponsesSize = 16 * (responseSize - 1)
+        });
+        IPAddress address = IPAddress.Parse("10.0.0.9");
+        (DefaultHttpContext held, TaskCompletionSource heldSent) = CreateUnreadContext(remoteAddress: address);
+        (DefaultHttpContext next, TaskCompletionSource nextSent) = CreateUnreadContext(remoteAddress: address);
+
+        Task heldProcessing = otherUnsent ? startup.ProcessJsonRpcRequestCoreAsync(held, UnauthenticatedEngineUrl) : Task.CompletedTask;
+        Task nextProcessing = startup.ProcessJsonRpcRequestCoreAsync(next, UnauthenticatedEngineUrl);
+        nextSent.TrySetResult();
+        heldSent.TrySetResult();
+        await Task.WhenAll(heldProcessing, nextProcessing).WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(heldSent.Task.IsFaulted, Is.False);
+            Assert.That(nextSent.Task.IsFaulted, Is.EqualTo(otherUnsent));
+        }
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_RejectsANewResponseWhenUnsentResponsesFillTheNodeLimit()
+    {
+        int responseSize = await SingleResponseSize();
+        Startup startup = CreateStartup(NoAuthentication.Instance, rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            BufferResponses = true,
+            MaxUnsentResponsesSize = 16 * responseSize + responseSize / 2
+        });
+        List<(Task Processing, TaskCompletionSource Sent)> pending = [];
+        for (int i = 0; i < 16; i++)
+        {
+            (DefaultHttpContext context, TaskCompletionSource sent) = CreateUnreadContext();
+            pending.Add((startup.ProcessJsonRpcRequestCoreAsync(context, UnauthenticatedEngineUrl), sent));
+        }
+
+        (DefaultHttpContext rejected, TaskCompletionSource rejectedSent) = CreateUnreadContext();
+        await startup.ProcessJsonRpcRequestCoreAsync(rejected, UnauthenticatedEngineUrl).WaitAsync(TimeSpan.FromSeconds(10));
+        bool allPending = pending.TrueForAll(static item => !item.Processing.IsCompleted);
+        foreach ((Task processing, TaskCompletionSource sent) in pending)
+        {
+            sent.SetResult();
+            await processing.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        (string response, int status) = await ProcessJsonRpcRequestWithStatus(CreateJsonRpcRequest(), startup: startup);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(allPending, Is.True);
+            Assert.That(rejectedSent.Task.IsFaulted, Is.True);
+            Assert.That(pending.Select(static item => item.Sent.Task.IsFaulted), Is.All.False);
+            Assert.That(status, Is.EqualTo(StatusCodes.Status200OK));
+        }
+        AssertArrayResultResponse(response);
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_ReleasesTheConnectionShareWhenTheSendEnds()
+    {
+        int responseSize = await SingleResponseSize();
+        Startup startup = CreateStartup(NoAuthentication.Instance, rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            BufferResponses = true,
+            MaxUnsentResponsesSize = 16 * responseSize + responseSize / 2
+        });
+        string connectionId = Guid.NewGuid().ToString();
+        (DefaultHttpContext first, TaskCompletionSource firstSent) = CreateUnreadContext(connectionId: connectionId);
+        (DefaultHttpContext second, TaskCompletionSource secondSent) = CreateUnreadContext(connectionId: connectionId);
+
+        Task firstProcessing = startup.ProcessJsonRpcRequestCoreAsync(first, UnauthenticatedEngineUrl);
+        firstSent.SetResult();
+        await firstProcessing.WaitAsync(TimeSpan.FromSeconds(10));
+        Task secondProcessing = startup.ProcessJsonRpcRequestCoreAsync(second, UnauthenticatedEngineUrl);
+        secondSent.SetResult();
+        await secondProcessing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(secondSent.Task.IsFaulted, Is.False);
+    }
+
+    [TestCase("10.0.0.1", "10.0.0.1", "10.0.0.2")]
+    [TestCase("2001:db8::1", "2001:db8::2:3", "2001:db8:0:1::1")]
+    [TestCase("::ffff:10.0.0.5", "10.0.0.5", "10.0.0.6")]
+    public async Task ProcessJsonRpcRequest_SharesTheUnsentLimitAcrossConnectionsOfOneCaller(string firstAddress, string sameCallerAddress, string otherAddress)
+    {
+        int responseSize = await SingleResponseSize();
+        Startup startup = CreateStartup(NoAuthentication.Instance, rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            BufferResponses = true,
+            MaxUnsentResponsesSize = 16 * responseSize + responseSize / 2
+        });
+        (DefaultHttpContext first, TaskCompletionSource firstSent) = CreateUnreadContext(remoteAddress: IPAddress.Parse(firstAddress));
+        (DefaultHttpContext second, TaskCompletionSource secondSent) = CreateUnreadContext(remoteAddress: IPAddress.Parse(sameCallerAddress));
+        (DefaultHttpContext other, TaskCompletionSource otherSent) = CreateUnreadContext(remoteAddress: IPAddress.Parse(otherAddress));
+
+        Task firstProcessing = startup.ProcessJsonRpcRequestCoreAsync(first, UnauthenticatedEngineUrl);
+        await startup.ProcessJsonRpcRequestCoreAsync(second, UnauthenticatedEngineUrl).WaitAsync(TimeSpan.FromSeconds(10));
+        Task otherProcessing = startup.ProcessJsonRpcRequestCoreAsync(other, UnauthenticatedEngineUrl);
+        firstSent.SetResult();
+        otherSent.SetResult();
+        await Task.WhenAll(firstProcessing, otherProcessing).WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(secondSent.Task.IsFaulted, Is.True);
+            Assert.That(firstSent.Task.IsFaulted, Is.False);
+            Assert.That(otherSent.Task.IsFaulted, Is.False);
+        }
+    }
+
+    [TestCase("10.0.0.3", TestName = "Third large unsent response of a direct caller is refused")]
+    [TestCase("127.0.0.1", TestName = "Third large unsent response of a loopback caller is refused")]
+    [TestCase("::ffff:127.0.0.1", TestName = "Third large unsent response of an IPv4-mapped loopback caller is refused")]
+    public async Task ProcessJsonRpcRequest_LimitsLargeUnsentResponsesPerAddress(string remoteAddress)
+    {
+        Startup startup = CreateStartup(NoAuthentication.Instance, CreateLargeResultEngineModule(), new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            BufferResponses = true,
+            MaxUnsentResponsesPerAddress = 2
+        });
+        string request = CreateJsonRpcRequest(GetBlobsV2Method);
+        IPAddress address = IPAddress.Parse(remoteAddress);
+        List<(Task Processing, TaskCompletionSource Sent)> pending = [];
+        for (int i = 0; i < 2; i++)
+        {
+            (DefaultHttpContext context, TaskCompletionSource sent) = CreateUnreadContext(request, remoteAddress: address);
+            pending.Add((startup.ProcessJsonRpcRequestCoreAsync(context, UnauthenticatedEngineUrl), sent));
+        }
+
+        TaskCompletionSource thirdCompleting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        (DefaultHttpContext third, TaskCompletionSource thirdSent) = CreateUnreadContext(request, remoteAddress: address, completing: thirdCompleting);
+        Task thirdProcessing = startup.ProcessJsonRpcRequestCoreAsync(third, UnauthenticatedEngineUrl);
+        await Task.WhenAny(thirdProcessing, thirdCompleting.Task).WaitAsync(TimeSpan.FromSeconds(10));
+        foreach ((Task processing, TaskCompletionSource sent) in pending)
+        {
+            sent.SetResult();
+            await processing.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        thirdSent.TrySetResult();
+        await thirdProcessing.WaitAsync(TimeSpan.FromSeconds(10));
+        (DefaultHttpContext next, TaskCompletionSource nextSent) = CreateUnreadContext(request, remoteAddress: address);
+        Task nextProcessing = startup.ProcessJsonRpcRequestCoreAsync(next, UnauthenticatedEngineUrl);
+        nextSent.SetResult();
+        await nextProcessing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(thirdSent.Task.IsFaulted, Is.True, "the third large unsent response of the address");
+            Assert.That(pending.Select(static item => item.Sent.Task.IsFaulted), Is.All.False, "the first two responses");
+            Assert.That(nextSent.Task.IsFaulted, Is.False, "a response after the first two were sent");
+        }
+    }
+
+    [TestCase("127.0.0.1", null, null, null, true, TestName = "Loopback caller without X-Forwarded-For keeps its address share")]
+    [TestCase("::1", null, null, null, true, TestName = "IPv6 loopback caller without X-Forwarded-For keeps its address share")]
+    [TestCase("203.0.113.7", null, null, null, true, TestName = "Direct caller keeps its address share")]
+    [TestCase("203.0.113.7", null, "198.51.100.1", "198.51.100.2", true, TestName = "X-Forwarded-For from an untrusted peer is ignored")]
+    [TestCase("127.0.0.1", null, "198.51.100.1", "198.51.100.2", false, TestName = "Clients behind a loopback proxy each get their own share")]
+    [TestCase("127.0.0.1", null, "198.51.100.1", "198.51.100.1", true, TestName = "One client behind a loopback proxy keeps its share")]
+    [TestCase("127.0.0.1", null, "198.51.100.1, 198.51.100.9", "198.51.100.2, 198.51.100.9", true, TestName = "Only the right-most untrusted X-Forwarded-For entry is used")]
+    [TestCase("127.0.0.1", null, "2001:db8::1", "2001:db8::2", true, TestName = "Forwarded IPv6 clients in one /64 share one address share")]
+    [TestCase("127.0.0.1", null, "198.51.100.1:4000", "198.51.100.1:5000", true, TestName = "Forwarded address with another port is the same client")]
+    [TestCase("10.1.2.3", "10.1.0.0/16", "[2001:db8::1]:4000", "198.51.100.2:4000", false, TestName = "Forwarded addresses with ports are used")]
+    [TestCase("10.1.2.3", "10.1.0.0/16", "198.51.100.1", "198.51.100.2", false, TestName = "Clients behind a configured trusted proxy each get their own share")]
+    [TestCase("10.1.2.3", null, "198.51.100.1", "198.51.100.2", true, TestName = "X-Forwarded-For from a proxy that is not configured is ignored")]
+    [TestCase("127.0.0.1", "10.1.0.0/16", "198.51.100.1, 10.1.2.3", "198.51.100.2, 10.1.2.3", false, TestName = "Trusted proxies in X-Forwarded-For are skipped")]
+    [TestCase("10.1.2.3", "10.1.0.0/16", "unknown", "unknown", true, TestName = "Unparsable X-Forwarded-For counts against the proxy address")]
+    [TestCase("127.0.0.1", null, "127.0.0.1", "127.0.0.1", true, TestName = "Loopback X-Forwarded-For counts against the proxy address")]
+    [TestCase("10.1.2.3", "10.1.0.0/16", "198.51.100.1, 127.0.0.1", "198.51.100.2, 127.0.0.1", true, TestName = "Loopback X-Forwarded-For entries of a remote proxy are not skipped")]
+    [TestCase("127.0.0.1", "10.1.0.0/16", "198.51.100.1, 127.0.0.1, 10.1.2.3", "198.51.100.2, 127.0.0.1, 10.1.2.3", true, TestName = "Loopback X-Forwarded-For entries behind a remote proxy are not skipped")]
+    [TestCase("10.1.2.3", "10.1.0.0/16", "[2001:db8::1]:65536", "[2001:db8:0:1::1]:65536", true, TestName = "Forwarded IPv6 address with an invalid port counts against the proxy address")]
+    public Task ProcessJsonRpcRequest_AppliesTheAddressShareToTheForwardedClient(string peer, string? trustedProxyNetwork, string? firstForwardedFor, string? secondForwardedFor, bool secondRefused) =>
+        AssertAddressShareOfSecondResponse(peer, trustedProxyNetwork, firstForwardedFor, secondForwardedFor, secondRefused);
+
+    [Test]
+    public Task ProcessJsonRpcRequest_ClientsBeyondTheParsedXForwardedForLengthAreNotUsed()
+    {
+        string trustedHops = string.Join(", ", Enumerable.Repeat("10.1.2.4", UnsentResponseCounter.MaxForwardedForLength / 10 + 1));
+        return AssertAddressShareOfSecondResponse("10.1.2.3", "10.1.0.0/16", $"198.51.100.1, {trustedHops}", $"198.51.100.2, {trustedHops}", secondRefused: true);
+    }
+
+    [Test]
+    public Task ProcessJsonRpcRequest_ReadsRepeatedXForwardedForHeaderLinesFromTheLastOne() =>
+        AssertAddressShareOfSecondResponse("10.1.2.3", "10.1.0.0/16", new StringValues(["198.51.100.9", "198.51.100.1", "10.1.2.4"]), new StringValues(["198.51.100.9", "198.51.100.2", "10.1.2.4"]), secondRefused: false);
+
+    [Test]
+    public Task ProcessJsonRpcRequest_CountsTheSeparatorBetweenXForwardedForHeaderLines()
+    {
+        string trustedHops = string.Join(", ", Enumerable.Repeat("10.1.2.4", 49)) + ", 10.1.22.44";
+        Assert.That("198.51.100.1".Length + trustedHops.Length, Is.EqualTo(UnsentResponseCounter.MaxForwardedForLength), "precondition: the lines fit only without the separator");
+        return AssertAddressShareOfSecondResponse("10.1.2.3", "10.1.0.0/16", new StringValues(["198.51.100.1", trustedHops]), new StringValues(["198.51.100.2", trustedHops]), secondRefused: true);
+    }
+
+    private static async Task AssertAddressShareOfSecondResponse(string peer, string? trustedProxyNetwork, StringValues firstForwardedFor, StringValues secondForwardedFor, bool secondRefused)
+    {
+        int responseSize = await SingleResponseSize();
+        Startup startup = CreateStartup(NoAuthentication.Instance, rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            BufferResponses = true,
+            MaxUnsentResponsesSize = 16 * (responseSize - 1),
+            TrustedProxyNetworks = trustedProxyNetwork is null ? [] : [trustedProxyNetwork]
+        });
+        IPAddress peerAddress = IPAddress.Parse(peer);
+        TaskCompletionSource heldCompleting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        (DefaultHttpContext held, TaskCompletionSource heldSent) = CreateUnreadContext(remoteAddress: peerAddress, completing: heldCompleting, forwardedFor: firstForwardedFor);
+        (DefaultHttpContext next, TaskCompletionSource nextSent) = CreateUnreadContext(remoteAddress: peerAddress, forwardedFor: secondForwardedFor);
+
+        Task heldProcessing = startup.ProcessJsonRpcRequestCoreAsync(held, UnauthenticatedEngineUrl);
+        await heldCompleting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Task nextProcessing = startup.ProcessJsonRpcRequestCoreAsync(next, UnauthenticatedEngineUrl);
+        nextSent.TrySetResult();
+        heldSent.TrySetResult();
+        await Task.WhenAll(heldProcessing, nextProcessing).WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(heldSent.Task.IsFaulted, Is.False, "the first unsent response");
+            Assert.That(nextSent.Task.IsFaulted, Is.EqualTo(secondRefused), "the second response while the first is unsent");
+        }
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_WhenResponsesAreRefused_WarnsOncePerIntervalAndCountsEachOne()
+    {
+        int responseSize = await SingleResponseSize();
+        TestLogger logger = new() { IsInfo = false, IsDebug = false, IsTrace = false };
+        Startup startup = CreateStartup(NoAuthentication.Instance, rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            BufferResponses = true,
+            MaxUnsentResponsesSize = 16 * (responseSize - 1)
+        }, logger: new ILogger(logger));
+        IPAddress address = IPAddress.Parse("203.0.113.8");
+        TaskCompletionSource heldCompleting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        (DefaultHttpContext held, TaskCompletionSource heldSent) = CreateUnreadContext(remoteAddress: address, completing: heldCompleting);
+        (DefaultHttpContext first, TaskCompletionSource firstSent) = CreateUnreadContext(remoteAddress: address);
+        (DefaultHttpContext second, TaskCompletionSource secondSent) = CreateUnreadContext(remoteAddress: address);
+        long abortsBefore = JsonRpcMetrics.JsonRpcHttpUnsentLimitAborts.GetValueOrDefault("address_size");
+
+        Task heldProcessing = startup.ProcessJsonRpcRequestCoreAsync(held, UnauthenticatedEngineUrl);
+        await heldCompleting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await startup.ProcessJsonRpcRequestCoreAsync(first, UnauthenticatedEngineUrl).WaitAsync(TimeSpan.FromSeconds(10));
+        await startup.ProcessJsonRpcRequestCoreAsync(second, UnauthenticatedEngineUrl).WaitAsync(TimeSpan.FromSeconds(10));
+        heldSent.TrySetResult();
+        await heldProcessing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(firstSent.Task.IsFaulted && secondSent.Task.IsFaulted, Is.True, "precondition: both responses are refused");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JsonRpcMetrics.JsonRpcHttpUnsentLimitAborts.GetValueOrDefault("address_size"), Is.GreaterThanOrEqualTo(abortsBefore + 2), "each refused response is counted");
+            Assert.That(logger.LogList, Has.Count.EqualTo(1), "one warning per interval");
+            Assert.That(logger.LogList, Has.Some.Contains(GetBlobsV1Method).And.Contains("203.0.113.8").And.Contains("share of one address").And.Contains($"of {responseSize} bytes"), "the warning names the method, the address, the limit and the size");
+        }
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_DoesNotCountSmallUnsentResponsesAgainstTheAddressLimit()
+    {
+        const int responses = 12;
+        JsonRpcConfig config = new() { EnabledModules = [ModuleType.Engine], BufferResponses = true };
+        Startup startup = CreateStartup(NoAuthentication.Instance, rpcConfig: config);
+        IPAddress address = IPAddress.Loopback;
+        List<(Task Processing, TaskCompletionSource Sent)> pending = [];
+        for (int i = 0; i < responses; i++)
+        {
+            (DefaultHttpContext context, TaskCompletionSource sent) = CreateUnreadContext(CreateBlobsBatchRequest(4), remoteAddress: address);
+            pending.Add((startup.ProcessJsonRpcRequestCoreAsync(context, UnauthenticatedEngineUrl), sent));
+        }
+
+        bool allPending = pending.TrueForAll(static item => !item.Processing.IsCompleted);
+        foreach ((Task processing, TaskCompletionSource sent) in pending)
+        {
+            sent.TrySetResult();
+            await processing.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(config.MaxUnsentResponsesPerAddress, Is.LessThan(responses));
+            Assert.That(allPending, Is.True);
+            Assert.That(pending.Select(static item => item.Sent.Task.IsFaulted), Is.All.False);
+        }
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_ReleasesAnUnbufferedResponseWhenItsSendEnds([Values] SendOutcome outcome)
+    {
+        int responseSize = await CapabilitiesResponseSize();
+        Startup startup = CreateStartup(NoAuthentication.Instance, CreateCapabilitiesEngineModule(), new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            BufferResponses = false,
+            MaxUnsentResponsesSize = 16 * (responseSize + responseSize / 2)
+        });
+        IPAddress address = IPAddress.Parse("10.0.0.5");
+        TaskCompletionSource firstCompleting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        (DefaultHttpContext first, TaskCompletionSource firstSent) = CreateUnreadContext(CapabilitiesRequest, remoteAddress: address, completing: firstCompleting);
+        (DefaultHttpContext refused, TaskCompletionSource refusedSent) = CreateUnreadContext(CapabilitiesRequest, remoteAddress: address);
+        (DefaultHttpContext after, TaskCompletionSource afterSent) = CreateUnreadContext(CapabilitiesRequest, remoteAddress: address);
+
+        Task firstProcessing = startup.ProcessJsonRpcRequestCoreAsync(first, UnauthenticatedEngineUrl);
+        await firstCompleting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await startup.ProcessJsonRpcRequestCoreAsync(refused, UnauthenticatedEngineUrl).WaitAsync(TimeSpan.FromSeconds(10));
+        bool firstPending = !firstProcessing.IsCompleted;
+        switch (outcome)
+        {
+            case SendOutcome.Sent:
+                firstSent.SetResult();
+                break;
+            case SendOutcome.Failed:
+                firstSent.SetException(new IOException("reset"));
+                break;
+            case SendOutcome.Cancelled:
+                firstSent.SetCanceled();
+                break;
+        }
+
+        await firstProcessing.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        Task afterProcessing = startup.ProcessJsonRpcRequestCoreAsync(after, UnauthenticatedEngineUrl);
+        afterSent.SetResult();
+        await afterProcessing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstPending, Is.True);
+            Assert.That(firstProcessing.IsCompleted, Is.True);
+            Assert.That(refusedSent.Task.IsFaulted, Is.True);
+            Assert.That(afterSent.Task.IsFaulted, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_ReleasesBatchBytesThatAStreamedItemFlushed([Values] bool streamedItemFlushes)
+    {
+        int responseSize = await CapabilitiesResponseSize();
+        Startup startup = CreateStartup(NoAuthentication.Instance, CreateCapabilitiesEngineModule(streamedItemFlushes), new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            BufferResponses = false,
+            MaxUnsentResponsesSize = 16 * (responseSize + responseSize / 2)
+        });
+        IPAddress address = IPAddress.Parse("10.0.0.6");
+        TaskCompletionSource batchCompleting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        (DefaultHttpContext batch, TaskCompletionSource batchSent) = CreateUnreadContext($"[{CapabilitiesRequest},{CreateJsonRpcRequest(GetBlobsV2Method, idJson: "2")}]", remoteAddress: address, completing: batchCompleting);
+        (DefaultHttpContext single, TaskCompletionSource singleSent) = CreateUnreadContext(CapabilitiesRequest, remoteAddress: address);
+
+        Task batchProcessing = startup.ProcessJsonRpcRequestCoreAsync(batch, UnauthenticatedEngineUrl);
+        await batchCompleting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Task singleProcessing = startup.ProcessJsonRpcRequestCoreAsync(single, UnauthenticatedEngineUrl);
+        singleSent.TrySetResult();
+        batchSent.TrySetResult();
+        await Task.WhenAll(batchProcessing, singleProcessing).WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(batchSent.Task.IsFaulted, Is.False);
+            Assert.That(singleSent.Task.IsFaulted, Is.EqualTo(!streamedItemFlushes));
+        }
+    }
+
+    public enum SendOutcome
+    {
+        Sent,
+        Failed,
+        Cancelled
+    }
+
+    private static readonly string CapabilitiesRequest = CreateJsonRpcRequest("engine_exchangeCapabilities", paramsJson: "[[\"engine_newPayloadV4\"]]");
+
+    private static readonly string[] Capabilities = Enumerable.Range(0, 64).Select(static i => $"engine_capability{i:D4}").ToArray();
+
+    private static IEngineRpcModule CreateCapabilitiesEngineModule(bool streamedItemFlushes = true)
+    {
+        IEngineRpcModule engineModule = CreateEngineModule();
+        engineModule
+            .engine_exchangeCapabilities(Arg.Any<IEnumerable<string>>())
+            .Returns(_ => ResultWrapper<IReadOnlyList<string>>.Success(Capabilities));
+        engineModule
+            .engine_getBlobsV2(Arg.Any<byte[][]>())
+            .Returns(_ => Task.FromResult(ResultWrapper<IReadOnlyList<BlobAndProofV2?>?>.Success(new ProbeBlobStreamableResult(async (writer, cancellationToken) =>
+            {
+                writer.Write("[null"u8);
+                if (streamedItemFlushes) await writer.FlushAsync(cancellationToken);
+                writer.Write("]"u8);
+            }))));
+        return engineModule;
+    }
+
+    private static async Task<int> CapabilitiesResponseSize()
+    {
+        (string single, _) = await ProcessJsonRpcRequestWithStatus(CapabilitiesRequest, startup: CreateStartup(engineModule: CreateCapabilitiesEngineModule()));
+        return Encoding.UTF8.GetByteCount(single);
+    }
+
+    private static readonly byte[] LargeResult = Encoding.UTF8.GetBytes("[" + string.Concat(Enumerable.Repeat("null,", (int)(UnsentResponseCounter.CountedResponseBytes / 5) + 1)) + "null]");
+
+    private static IEngineRpcModule CreateLargeResultEngineModule()
+    {
+        IEngineRpcModule engineModule = CreateEngineModule();
+        engineModule
+            .engine_getBlobsV2(Arg.Any<byte[][]>())
+            .Returns(_ => Task.FromResult(ResultWrapper<IReadOnlyList<BlobAndProofV2?>?>.Success(new ProbeBlobStreamableResult(static (writer, _) =>
+            {
+                writer.Write(LargeResult);
+                return ValueTask.CompletedTask;
+            }))));
+        return engineModule;
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_DoesNotCountAWrappedStreamedResultAgainstTheShare()
+    {
+        const int items = 1024;
+        ProbeBlobStreamableResult streamableResult = new(static async (writer, cancellationToken) =>
+        {
+            writer.Write("["u8);
+            for (int i = 0; i < items; i++) writer.Write("null,"u8);
+            await writer.FlushAsync(cancellationToken);
+            writer.Write("null]"u8);
+        });
+        IEngineRpcModule engineModule = Substitute.For<IEngineRpcModule>();
+        engineModule
+            .engine_getBlobsV2(Arg.Any<byte[][]>())
+            .Returns(Task.FromResult(ResultWrapper<IReadOnlyList<BlobAndProofV2?>?>.Success(streamableResult)));
+        Startup startup = CreateStartup(NoAuthentication.Instance, engineModule, new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            MaxUnsentResponsesSize = 16 * 64
+        });
+        (DefaultHttpContext context, TaskCompletionSource sent) = CreateUnreadContext(CreateJsonRpcRequest(GetBlobsV2Method));
+
+        Task processing = startup.ProcessJsonRpcRequestCoreAsync(context, UnauthenticatedEngineUrl);
+        sent.TrySetResult();
+        await processing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(sent.Task.IsFaulted, Is.False);
+        AssertJsonResponse(ReadUnreadBody(context), static root => Assert.That(root.GetProperty("result").GetArrayLength(), Is.EqualTo(items + 1)));
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_BatchLimitEndsTheBatchBeforeTheShareClosesTheConnection([Values] bool batchLimitRaised)
+    {
+        const int batchSize = 22;
+        int responseSize = await SingleResponseSize();
+        long share = 20 * responseSize + responseSize / 2;
+        Startup startup = CreateStartup(NoAuthentication.Instance, rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            BufferResponses = true,
+            MaxUnsentResponsesSize = 16 * share,
+            MaxBatchResponseBodySize = batchLimitRaised ? 16 * share : share
+        });
+        IPAddress batchAddress = IPAddress.Parse("10.0.0.7");
+        (DefaultHttpContext held, TaskCompletionSource heldSent) = CreateUnreadContext(remoteAddress: batchAddress);
+        (DefaultHttpContext batch, TaskCompletionSource batchSent) = CreateUnreadContext(CreateBlobsBatchRequest(batchSize), remoteAddress: batchAddress);
+        (DefaultHttpContext other, TaskCompletionSource otherSent) = CreateUnreadContext(remoteAddress: IPAddress.Parse("10.0.0.8"));
+
+        Task heldProcessing = startup.ProcessJsonRpcRequestCoreAsync(held, UnauthenticatedEngineUrl);
+        Task batchProcessing = startup.ProcessJsonRpcRequestCoreAsync(batch, UnauthenticatedEngineUrl);
+        Task otherProcessing = startup.ProcessJsonRpcRequestCoreAsync(other, UnauthenticatedEngineUrl);
+        batchSent.TrySetResult();
+        otherSent.TrySetResult();
+        heldSent.TrySetResult();
+        await Task.WhenAll(heldProcessing, batchProcessing, otherProcessing).WaitAsync(TimeSpan.FromSeconds(10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(heldSent.Task.IsFaulted, Is.False);
+            Assert.That(batchSent.Task.IsFaulted, Is.EqualTo(batchLimitRaised));
+            Assert.That(otherSent.Task.IsFaulted, Is.False);
+        }
+
+        if (!batchLimitRaised)
+        {
+            AssertJsonResponse(ReadUnreadBody(batch), root =>
+            {
+                Assert.That(root.GetArrayLength(), Is.EqualTo(batchSize));
+                AssertArrayResult(root[0], 1);
+                JsonElement limitExceeded = root[batchSize - 1];
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(limitExceeded.GetProperty("id").GetInt64(), Is.EqualTo(batchSize));
+                    Assert.That(limitExceeded.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.LimitExceeded));
+                    Assert.That(limitExceeded.GetProperty("error").GetProperty("message").GetString(), Is.EqualTo($"MaxBatchResponseBodySize of {share / 1000}KB exceeded"));
+                }
+            });
+        }
+    }
+
+    private static string ReadUnreadBody(DefaultHttpContext context) =>
+        Encoding.UTF8.GetString(((MemoryStream)context.Features.Get<IHttpResponseBodyFeature>()!.Stream).ToArray());
+
+    private static async Task<int> SingleResponseSize()
+    {
+        (string single, _) = await ProcessJsonRpcRequestWithStatus(CreateJsonRpcRequest());
+        return Encoding.UTF8.GetByteCount(single);
+    }
+
+    private sealed class MinResponseDataRateFeature : IHttpMinResponseDataRateFeature
+    {
+        public MinDataRate? MinDataRate { get; set; }
+    }
+
+    private static readonly JsonRpcUrl UnauthenticatedEngineUrl = new("http", "127.0.0.1", 0, RpcEndpoint.Http, false, [ModuleType.Engine]);
+
+    private static (DefaultHttpContext Context, TaskCompletionSource Sent) CreateUnreadContext(string? requestJson = null, string? connectionId = null, IPAddress? remoteAddress = null, TaskCompletionSource? completing = null, StringValues forwardedFor = default)
+    {
+        TaskCompletionSource sent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        byte[] request = Encoding.UTF8.GetBytes(requestJson ?? CreateJsonRpcRequest());
+        DefaultHttpContext context = new();
+        context.Connection.Id = connectionId ?? Guid.NewGuid().ToString();
+        context.Connection.RemoteIpAddress = remoteAddress;
+        if (forwardedFor.Count > 0) context.Request.Headers["X-Forwarded-For"] = forwardedFor;
+        context.Request.Method = "POST";
+        context.Request.ContentType = "application/json";
+        context.Request.Body = new MemoryStream(request);
+        context.Request.ContentLength = request.Length;
+        context.Request.Protocol = "HTTP/1.1";
+        MemoryStream body = new();
+        IHttpResponseBodyFeature bodyFeature = Substitute.For<IHttpResponseBodyFeature>();
+        bodyFeature.Stream.Returns(body);
+        bodyFeature.Writer.Returns(PipeWriter.Create(body, new StreamPipeWriterOptions(leaveOpen: true)));
+        bodyFeature.CompleteAsync().Returns(_ =>
+        {
+            completing?.TrySetResult();
+            return sent.Task;
+        });
+        context.Features.Set(bodyFeature);
+        IHttpRequestLifetimeFeature lifetime = Substitute.For<IHttpRequestLifetimeFeature>();
+        lifetime.When(static feature => feature.Abort()).Do(_ => sent.TrySetException(new IOException("aborted")));
+        context.Features.Set(lifetime);
+        return (context, sent);
+    }
+
+    [Test]
+    public async Task Aborted_queued_request_is_neither_executed_nor_answered([Values] bool batch, [Values] bool bufferResponses, [Values] bool isAuthenticated)
+    {
+        using QueuedRentalFixture fixture = new(new JsonRpcConfig { BufferResponses = bufferResponses });
+        Startup startup = new(fixture.CreateProcessor(), fixture.Service, Substitute.For<IJsonRpcLocalStats>(), new EthereumJsonSerializer(), fixture.Config, NoAuthentication.Instance);
+        // In the batch an earlier item is answered first, so there is a started response that must not be finished.
+        byte[] request = Encoding.UTF8.GetBytes(batch
+            ? $"[{CreateJsonRpcRequest("unknown_method")},{QueuedRentalFixture.Request("2")}]"
+            : QueuedRentalFixture.Request());
+        QueuedRentalFixture.IProbeRpcModule held = fixture.Hold();
+        using CancellationTokenSource abort = new();
+
+        Task<(string Response, int StatusCode)> processing = ProcessJsonRpcRequestWithStatus(new MemoryStream(request), request.Length,
+            startup: startup, isAuthenticated: isAuthenticated, configureContext: ctx => ctx.RequestAborted = abort.Token, enabledModules: [ModuleType.Eth]);
+        await fixture.WaitUntilQueued(1);
+        await abort.CancelAsync();
+        (string response, _) = await processing.WaitAsync(QueuedRentalFixture.Watchdog);
+        await fixture.ReleaseAndAssertUsable(held);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response, Is.Empty);
+            Assert.That(fixture.Invocations, Is.Zero);
+        }
     }
 
     private static string CreateJsonRpcRequest(string method = GetBlobsV1Method, string idJson = "1", string paramsJson = "[[]]") =>

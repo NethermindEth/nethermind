@@ -12,8 +12,8 @@
   "Sync": {
     "FastSync": true,
     "SnapSync": true,
-    "PivotNumber": 37370000,
-    "PivotHash": "0xf1ea1fd0396213ddfb7e4b2d417282c2ae6ffd2ae6bc52cfeea86d968aeb034a"
+    "PivotNumber": 38280000,
+    "PivotHash": "0x5bf3b0de22cc9e41f2aa7ad15ec3d127950a2b2ea1554c4bd0bcad01e73e74c0"
   },
   "Discovery": {
     "DiscoveryVersion": "V5"

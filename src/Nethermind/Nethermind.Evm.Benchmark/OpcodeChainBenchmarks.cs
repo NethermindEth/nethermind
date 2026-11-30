@@ -102,7 +102,7 @@ public class OpcodeChainBenchmarks
             "MemoryByteDisjointCarried" => UInt256.Zero,
             _ => UInt256.One
         };
-        if (_vm.OpCodeCount != ExecutedOpcodeCount || !output.Span.SequenceEqual(expected.ToBigEndian()))
+        if (((EthereumVirtualMachine)_vm).OpCodeCount != ExecutedOpcodeCount || !output.Span.SequenceEqual(expected.ToBigEndian()))
             throw new InvalidOperationException($"Invalid {Chain} chain output or opcode count.");
 
         for (int i = 0; i < 100_000; i++) ExecuteContract();
