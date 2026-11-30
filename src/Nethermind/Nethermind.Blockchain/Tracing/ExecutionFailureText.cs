@@ -202,6 +202,18 @@ public static class ExecutionFailureText
 
     /// <summary>Describes the failure of <paramref name="tx"/> as it ran in <paramref name="blockContext"/>.</summary>
     /// <param name="error">The failure as the processor described it.</param>
+    /// <returns>Whether <paramref name="text"/> holds the text to report; false keeps <paramref name="error"/>.</returns>
+    public static bool TryDescribe(
+        ITransactionProcessor transactionProcessor,
+        Transaction tx,
+        in BlockExecutionContext blockContext,
+        EvmExceptionType failure,
+        string error,
+        CancellationToken token,
+        out string text) =>
+        TryDescribe(transactionProcessor, tx, in blockContext, failure, error, token, out text, ExecutionOptions.None);
+
+    /// <inheritdoc cref="TryDescribe(ITransactionProcessor, Transaction, in BlockExecutionContext, EvmExceptionType, string, CancellationToken, out string)"/>
     /// <param name="extraOptions">Options the failed run added to <see cref="ExecutionOptions.CommitAndRestore"/>, so the rerun follows the same gas rules.</param>
     /// <returns>Whether <paramref name="text"/> holds the text to report; false keeps <paramref name="error"/>.</returns>
     public static bool TryDescribe(
@@ -212,7 +224,7 @@ public static class ExecutionFailureText
         string error,
         CancellationToken token,
         out string text,
-        ExecutionOptions extraOptions = ExecutionOptions.None)
+        ExecutionOptions extraOptions)
     {
         text = error;
         if (failure == EvmExceptionType.PrecompileFailure)

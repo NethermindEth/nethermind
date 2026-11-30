@@ -1474,6 +1474,43 @@ public partial class EthRpcModuleTests
     }
 
     /// <summary>
+    /// The calldata floor of 450,000 non-zero bytes exceeds EIP-7825's cap, which limits the intrinsic and floor costs of
+    /// a transaction but not of eth_call and debug_traceCall.
+    /// </summary>
+    [Test]
+    public async Task Call_methods_skip_the_cap_on_the_intrinsic_cost([Values("eth_call", "debug_traceCall")] string method)
+    {
+        using Context ctx = await Context.CreateWithAmsterdamEnabled();
+        const ulong gas = 0x1c9c380;
+        ctx.Test.RpcConfig.GasCap = gas * 2;
+
+        string serialized = await RunGasCapCall(ctx, method, "0x00", gas, data: new string('1', 900_000).Insert(0, "0x"));
+
+        JToken response = JToken.Parse(serialized);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response["error"], Is.Null, serialized);
+            if (method == "debug_traceCall") Assert.That(response["result"]?["failed"]?.Value<bool>(), Is.False, serialized);
+        }
+    }
+
+    /// <summary>
+    /// The rerun that names a failing operation follows the call's gas rules, so it still runs gas above EIP-8037's
+    /// TX_MAX_TOTAL_GAS_LIMIT.
+    /// </summary>
+    [Test]
+    public async Task Eth_call_names_the_failing_operation_above_the_eip8037_total_cap()
+    {
+        using Context ctx = await Context.CreateWithAmsterdamEnabled();
+        const ulong gas = Eip8037Constants.TxMaxTotalGasLimit + 1;
+        ctx.Test.RpcConfig.GasCap = gas * 2;
+
+        string serialized = await RunGasCapCall(ctx, "eth_call", "0xfe", gas);
+
+        Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(), Is.EqualTo("invalid opcode: INVALID"), serialized);
+    }
+
+    /// <summary>
     /// eth_estimateGas keeps the transaction rule, since its result goes into a transaction: gas above EIP-7825's cap
     /// goes to the state-gas reservoir, so code that needs more execution gas than the cap cannot succeed.
     /// </summary>
@@ -1496,11 +1533,11 @@ public partial class EthRpcModuleTests
         }
     }
 
-    private static Task<string> RunGasCapCall(Context ctx, string method, string code, ulong gas)
+    private static Task<string> RunGasCapCall(Context ctx, string method, string code, ulong gas, string data = "0x")
     {
         Address probe = EthRpcSimulateTestsBase.GasProbeContractAddress;
         TransactionForRpc transaction = ctx.Test.JsonSerializer.Deserialize<TransactionForRpc>(
-            $$"""{"from":"{{TestItem.AddressA}}","to":"{{probe}}","gas":"0x{{gas:X}}"}""")!;
+            $$"""{"from":"{{TestItem.AddressA}}","to":"{{probe}}","gas":"0x{{gas:X}}","data":"{{data}}"}""")!;
         object stateOverride = JsonSerializer.Deserialize<object>($$$"""{"{{{probe}}}":{"code":"{{{code}}}"}}""")!;
         object blockOverride = JsonSerializer.Deserialize<object>($$"""{"gasLimit":"0x{{gas:X}}"}""")!;
         return method == "debug_traceCall"
