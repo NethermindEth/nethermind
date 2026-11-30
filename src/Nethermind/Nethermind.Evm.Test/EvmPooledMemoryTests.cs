@@ -1285,9 +1285,16 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         }
     }
 
+    public enum MemoryBacking
+    {
+        Array,
+        ReusedInline,
+        FreshInline
+    }
+
     [Test]
     public void GetActiveInitializedByte_changes_only_its_byte_and_rejects_past_size(
-        [Values("array", "inline", "freshInline")] string backing, [Values(0, 512, 2048)] int start)
+        [Values] MemoryBacking backing, [Values(0, 512, 2048)] int start)
     {
         const int length = 3 * EvmPooledMemory.WordSize;
         byte[] pattern = CreatePattern(length, 0x31);
@@ -1295,9 +1302,9 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         pattern.CopyTo(expected, start);
 
         using EvmFrameMemory owner = new();
-        bool fresh = backing == "freshInline";
+        bool fresh = backing == MemoryBacking.FreshInline;
         if (fresh) owner.GetSpan().Clear(); else owner.GetSpan().Fill(0xa7);
-        EvmPooledMemory memory = backing == "array" ? default : new(owner, fresh);
+        EvmPooledMemory memory = backing == MemoryBacking.Array ? default : new(owner, fresh);
         try
         {
             for (int i = 0; i < length; i += EvmPooledMemory.WordSize)
