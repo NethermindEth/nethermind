@@ -18,7 +18,6 @@ public static class FrameTxValidation
     public const string MissingFrames = "frame transaction must contain between 1 and 64 frames";
     public const string MissingSender = "frame transaction sender must be set";
     public const string InvalidMode = "frame mode must be DEFAULT, VERIFY, SENDER, PROOF, or ASSERT";
-    public const string ProofFrameNotEnabled = "PROOF frames are not enabled";
     public const string ProofFrameNotLeading = "PROOF frames must lead the frame list";
     public const string InvalidProofFrame = "PROOF frames may set only the proof flags and must have zero state gas limit";
     public const string ProofFrameDataTooShort = "PROOF frame data must hold a 32-byte key and a 32-byte msg";
@@ -278,7 +277,7 @@ public static class FrameTxValidation
         static bool IsWellFormedProofFrame(TxFrame[] frames, int i, bool proofEnabled, out string? error)
         {
             TxFrame frame = frames[i];
-            error = !proofEnabled ? ProofFrameNotEnabled
+            error = !proofEnabled ? InvalidMode
                 : i > 0 && frames[i - 1].Mode != FrameMode.Proof ? ProofFrameNotLeading
                 : (frame.Flags & ~(FrameFlags.ProofCommit | FrameFlags.ProofRead)) != 0 || frame.StateGasLimit != 0 ? InvalidProofFrame
                 : frame.Data.Length < ProofClaimLength ? ProofFrameDataTooShort

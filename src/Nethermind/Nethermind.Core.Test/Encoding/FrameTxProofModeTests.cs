@@ -129,7 +129,7 @@ public class FrameTxProofModeTests
             new TestCaseData(mutate, proofEnabled, expected).SetName($"IsWellFormed_Proof_{name}");
 
         yield return Case("ValidLeadingProofFrame", static _ => { }, true, null);
-        yield return Case("ProofFrameBeforeFork_NotEnabled", static tx => tx.FrameSignatures = [], false, FrameTxValidation.ProofFrameNotEnabled);
+        yield return Case("ProofFrameBeforeFork_InvalidMode", static tx => tx.FrameSignatures = [], false, FrameTxValidation.InvalidMode);
         yield return Case("ProofFormatBeforeFork_NoProofFrames_Rejected",
             static tx => tx.Frames = [tx.Frames![1]], false, FrameTxValidation.MissingSignaturesBeforeProofMode);
         yield return Case("EmptySignatureListBeforeFork_NoProofFrames_Valid",
