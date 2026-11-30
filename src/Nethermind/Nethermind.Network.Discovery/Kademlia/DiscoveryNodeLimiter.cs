@@ -94,12 +94,12 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
             // A rejected refresh leaves the incumbent active: if it is already in the bucket but holds
             // no charge (e.g. a revoked exemption that was never charged), charge it so later admissions
             // elsewhere see the full subnet instead of admitting past the table limit.
-            ChargeRetainedIncumbent(node.Id, key, bucketNodes);
+            ChargeRetainedIncumbent(node.Id, bucketNodes);
             return false;
         }
         if (_counts.TryGetValue(key, out int tableCount) && tableCount >= TableLimit)
         {
-            ChargeRetainedIncumbent(node.Id, key, bucketNodes);
+            ChargeRetainedIncumbent(node.Id, bucketNodes);
             return false;
         }
 
@@ -189,10 +189,12 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
     /// <summary>
     /// Charges a retained incumbent whose refresh was refused. The routing table rejects the refresh but
     /// keeps the active entry, so an identity already present in <paramref name="bucketNodes"/> that holds
-    /// no charge (a revoked exemption was never charged) must start consuming its subnet slot. Identities
-    /// already held under any key keep their existing charge and are left untouched.
+    /// no charge (a revoked exemption was never charged) must start consuming its subnet slot. The charge
+    /// lands on the incumbent's stored subnet — the refused refresh's subnet hosts nothing. Identities
+    /// already held under any key keep their existing charge and are left untouched. Callers have already
+    /// established that the identity is not currently exempt.
     /// </summary>
-    private void ChargeRetainedIncumbent(PublicKey identity, NodeFilter.IpSubnetKey key, ReadOnlySpan<Node> bucketNodes)
+    private void ChargeRetainedIncumbent(PublicKey identity, ReadOnlySpan<Node> bucketNodes)
     {
         if (_held.ContainsKey(identity)) return;
 
@@ -200,8 +202,12 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         {
             if (!bucketNode.Id.Equals(identity)) continue;
 
-            _counts[key] = _counts.TryGetValue(key, out int count) ? count + 1 : 1;
-            _held[identity] = key;
+            // The stored endpoint decides the subnet: it is the one the table keeps. A LAN-stored
+            // incumbent is uncounted by design and stays that way.
+            if (GetKey(bucketNode) is not { } storedKey) return;
+
+            _counts[storedKey] = _counts.TryGetValue(storedKey, out int count) ? count + 1 : 1;
+            _held[identity] = storedKey;
             return;
         }
     }

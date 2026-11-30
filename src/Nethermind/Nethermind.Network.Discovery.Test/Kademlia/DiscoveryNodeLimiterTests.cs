@@ -372,6 +372,35 @@ public class DiscoveryNodeLimiterTests
         Assert.That(limiter.TryAdmit(CreateNode(TestItem.PrivateKeys[20].PublicKey, "192.0.2.200"), []), Is.False);
     }
 
+    [Test]
+    public void Revoked_exemption_refresh_refused_from_another_subnet_charges_the_incumbents_stored_subnet()
+    {
+        DiscoveryNodeLimiter limiter = CreateLimiter();
+        AdmitNodes(limiter, 9, "198.51.100");
+
+        Node incumbent = CreateNode(TestItem.PrivateKeys[50].PublicKey, "198.51.100.50");
+        Node[] bucket =
+        [
+            CreateNode(TestItem.PrivateKeys[10].PublicKey, "192.0.2.10"),
+            CreateNode(TestItem.PrivateKeys[11].PublicKey, "192.0.2.11"),
+            incumbent
+        ];
+
+        // The exempt incumbent is seated in 198.51.100.0/24 without consuming a slot.
+        _exemptions.IsExempt(incumbent.Id).Returns(true);
+        Assert.That(limiter.TryAdmit(incumbent, bucket), Is.True);
+
+        // Its endpoint moves into a bucket-saturated 192.0.2.0/24: the refresh is refused and the
+        // charge must land on the incumbent's stored subnet, never on the refused one.
+        _exemptions.IsExempt(incumbent.Id).Returns(false);
+        Node refreshFromFullSubnet = CreateNode(TestItem.PrivateKeys[50].PublicKey, "192.0.2.50");
+        Assert.That(limiter.TryAdmit(refreshFromFullSubnet, bucket), Is.False);
+
+        // The stored subnet is now at the table limit; the refused subnet gained nothing.
+        Assert.That(limiter.TryAdmit(CreateNode(TestItem.PrivateKeys[20].PublicKey, "198.51.100.200"), []), Is.False);
+        Assert.That(limiter.TryAdmit(CreateNode(TestItem.PrivateKeys[21].PublicKey, "192.0.2.200"), []), Is.True);
+    }
+
     private static void AdmitNodes(
         DiscoveryNodeLimiter limiter,
         int count = DiscoveryNodeLimiter.TableLimit,
