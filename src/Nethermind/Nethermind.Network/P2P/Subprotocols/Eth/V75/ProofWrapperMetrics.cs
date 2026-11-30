@@ -13,6 +13,7 @@ internal static class ProofWrapperMetrics
     public const string ProofVerified = "proof_verified";
     public const string ProofReused = "proof_reused";
     public const string VerificationDeferred = "verification_deferred";
+    public const string RetainedProofsRefused = "retained_proofs_refused";
     public const string CacheMiss = "cache_miss";
     public const string Discarded = "discarded";
     public const string Violation = "violation";

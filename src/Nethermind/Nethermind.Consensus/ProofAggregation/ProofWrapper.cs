@@ -4,7 +4,6 @@
 using System;
 using CkzgLib;
 using System.Collections.Generic;
-using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
@@ -286,7 +285,10 @@ public static class ProofWrapperCodec
 
         if (transactions.Count == 0) return Fail(Verdict.Malformed, "wrapper carries no transaction", out error);
         canonicalHash = ValueKeccak.Compute(Encode(encodedTransactions, rawDeps, proof, null));
-        if (proof.Length is 0 or > Eip8288Constants.MaxAggregateProofBytes) return Fail(Verdict.Invalid, "wrapper proof is empty or too large", out error);
+        // EIP-8437 bounds the bare STARK by MAX_DEPENDENCY_PROOF_BYTES and the deps by MAX_AGGREGATED_DEPS, before any proof work.
+        if (proof.Length is 0 or > Eip8288Constants.MaxDependencyProofBytes) return Fail(Verdict.Invalid, "wrapper proof is empty or too large", out error);
+        if (rawDeps.Length / Eip8288Constants.DependencyTripleLength > Eip8288Constants.MaxProofDependencies)
+            return Fail(Verdict.Invalid, "wrapper deps exceed MAX_AGGREGATED_DEPS", out error);
 
         List<AggregatedDependency> expected = [];
         foreach (Transaction transaction in transactions)

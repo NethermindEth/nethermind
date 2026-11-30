@@ -8,7 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Config;
-using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -67,13 +66,15 @@ public class ProofWrapperRelayTests
     }
 
     /// <summary>EIP-8437's relay policy: transactions already pending or newly admitted are eligible, and a wrapper is
-    /// announced when one is and they are no fewer than the rejected ones, as the specification's examples give.</summary>
-    [TestCase(1, 0, 1, true)]
-    [TestCase(1, 0, 2, false)]
-    [TestCase(0, 0, 1, false)]
-    [TestCase(0, 3, 0, true, TestName = "Relay_AllPending_FirstUsefulAggregateIsAnnounced")]
-    [TestCase(0, 2, 2, true)]
-    public async Task Relay_FollowsTheEligibleAndRejectedCounts(int admitted, int pending, int rejected, bool announced)
+    /// announced when one is and they are no fewer than the rejected ones, as the specification's examples give; a local
+    /// budget refusal counts as neither.</summary>
+    [TestCase(1, 0, 1, 0, true)]
+    [TestCase(1, 0, 2, 0, false)]
+    [TestCase(0, 0, 1, 0, false)]
+    [TestCase(0, 3, 0, 0, true, TestName = "Relay_AllPending_FirstUsefulAggregateIsAnnounced")]
+    [TestCase(0, 2, 2, 0, true)]
+    [TestCase(1, 0, 1, 2, true, TestName = "Relay_LocalRefusalsCountAsNeither")]
+    public async Task Relay_FollowsTheEligibleAndRejectedCounts(int admitted, int pending, int rejected, int deferred, bool announced)
     {
         using Context context = new();
         List<Transaction> transactions = [];
@@ -90,6 +91,7 @@ public class ProofWrapperRelayTests
         Add(admitted, AcceptTxResult.Accepted);
         Add(pending, AcceptTxResult.AlreadyKnown);
         Add(rejected, AcceptTxResult.FeeTooLow);
+        Add(deferred, AcceptTxResult.FrameSimulationDeferred);
         ProofWrapper wrapper = context.Wrapper([.. transactions]);
         FakePeer other = context.Peer();
 
@@ -565,24 +567,28 @@ public class ProofWrapperRelayTests
         Assert.That(() => context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True.After(5000, 10));
     }
 
-    /// <summary>A transaction awaiting cells counts as eligible, so its wrapper circulates before availability, but no
-    /// more than once against the rejected ones.</summary>
+    /// <summary>EIP-8437 counts a transaction awaiting cells as neither eligible nor rejected: its wrapper is held but not
+    /// announced, and is reconsidered once sampling admits the transaction, against the ones it rejected.</summary>
     [TestCase(1, true)]
     [TestCase(2, false)]
-    public async Task Relay_BlobTransactionAwaitingCells_CountsAsEligible(int rejected, bool announced)
+    public async Task Relay_BlobTransactionAwaitingCells_IsAnnouncedOnceAdmitted(int rejected, bool announced)
     {
         using Context context = new();
         context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.FeeTooLow);
         Transaction[] refused = new Transaction[rejected];
         for (int i = 0; i < rejected; i++) refused[i] = Tx((ulong)(i + 1), Keccak.Compute([(byte)i]));
-        ProofWrapper wrapper = context.Wrapper([FrameTxTestFrames.LeanSphincsBlobTx(0), .. refused]);
+        Transaction blob = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        ProofWrapper wrapper = context.Wrapper([blob, .. refused]);
         FakePeer other = context.Peer();
 
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
+        bool announcedWhileAwaiting = other.Announced.Count != 0;
+        context.TxPool.NewPending += Raise.Event<EventHandler<TxEventArgs>>(context.TxPool, new TxEventArgs(blob));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
+            Assert.That(announcedWhileAwaiting, Is.False);
             Assert.That(other.Announced.Select(static a => a.Hash), announced ? Contains.Item(wrapper.Hash.ValueHash256) : Is.Empty);
         }
     }
@@ -839,8 +845,8 @@ public class ProofWrapperRelayTests
         }
     }
 
-    /// <summary>A blob-carrying transaction awaiting its cells is not admitted: the wrapper is held and relayed, as EIP-8437
-    /// lets it circulate before availability, but not credited to its sender.</summary>
+    /// <summary>A blob-carrying transaction awaiting its cells is not admitted: the wrapper is held, but neither announced
+    /// before sampling admits it nor credited to its sender.</summary>
     [Test]
     public async Task Fetch_BlobTransactionAwaitingCells_IsNotAdmitted()
     {
@@ -864,7 +870,7 @@ public class ProofWrapperRelayTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
-            Assert.That(other.Announced.Select(a => a.Hash), Does.Contain(wrapper.Hash.ValueHash256));
+            Assert.That(other.Announced.Select(a => a.Hash), Does.Not.Contain(wrapper.Hash.ValueHash256));
             Assert.That(sender.Requests, Is.EqualTo(1), "no reserved slot without an admitted transaction");
         }
     }
@@ -1019,12 +1025,36 @@ public class ProofWrapperRelayTests
         Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
     }
 
+    /// <summary>EIP-8437 checks cheap retained precompile proofs before the aggregate: the placeholder secp256k1 proof fails,
+    /// so the wrapper is discarded without its proof being verified or a transaction submitted, and its sender stays.</summary>
     [Test]
-    public async Task Fetch_RetainedProofFails_DiscardsTheWrapper()
+    public async Task Fetch_RetainedProofFails_DiscardsTheWrapperBeforeTheAggregate()
+    {
+        using Context context = new();
+        ProofWrapper wrapper = context.Wrapper(Tx(0, TestItem.KeccakA, withSecp256k1Claim: true));
+        FakePeer sender = context.Peer(wrapper);
+        FakePeer other = context.Peer();
+        int verifications = context.Verifier.Verifications;
+
+        await context.Relay.OnAnnouncement(sender, [Announcement(wrapper)]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.False);
+            Assert.That(other.Announced, Is.Empty);
+            Assert.That(context.Verifier.Verifications, Is.EqualTo(verifications), "the aggregate is not verified");
+            context.TxPool.DidNotReceiveWithAnyArgs().SubmitTx(default!, default);
+            Assert.That(sender.Disconnected, Is.False);
+        }
+    }
+
+    /// <summary>A pool refusal of a retained proof after the aggregate verified still discards the wrapper.</summary>
+    [Test]
+    public async Task Fetch_RetainedProofRefusedByThePool_DiscardsTheWrapper()
     {
         using Context context = new();
         context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.Invalid.WithMessage(FrameTxValidation.ProofClaimDoesNotHold));
-        ProofWrapper wrapper = context.Wrapper(Tx(0, TestItem.KeccakA, withSecp256k1Claim: true));
+        ProofWrapper wrapper = context.Wrapper(Tx(0, TestItem.KeccakA));
         FakePeer other = context.Peer();
 
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);

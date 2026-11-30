@@ -21,6 +21,9 @@ public static class Eip8288Constants
 
     public const byte LeanSphincsScheme = 0x10;
 
+    /// <summary>EIP-8288 <c>MAX_SIGS_PER_TX</c>: the most distinct dependencies a transaction may have for public mempool admission.</summary>
+    public const int MaxSigsPerTx = 16;
+
     /// <summary>Maximum dependencies in one dependency list of the pinned recursive guest, selected, child and discard lists
     /// alike: EIP-8288's output capacity, <c>MAX_RLP_BLOCK_SIZE // 96</c> (87,381).</summary>
     public const int MaxProofDependencies = Eip7934Constants.DefaultMaxRlpBlockSize / DependencyTripleLength;

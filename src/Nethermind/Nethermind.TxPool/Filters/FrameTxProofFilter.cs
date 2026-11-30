@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm.Precompiles;
@@ -54,6 +56,12 @@ internal sealed class FrameTxProofFilter(
         }
 
         IReleaseSpec spec = specProvider.GetCurrentHeadSpec();
+        if (spec.IsEip8288Enabled && CountDependencies(tx) > Eip8288Constants.MaxSigsPerTx)
+        {
+            if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {TxPoolErrorMessages.TooManyAggregatedDependencies}.");
+            return AcceptTxResult.Invalid.WithMessage(TxPoolErrorMessages.TooManyAggregatedDependencies);
+        }
+
         if (Eip8288Dependencies.HasStrippedFrame(tx))
         {
             // Missing coverage is unavailability, not an invalid proof, so it is not counted as one.
@@ -104,5 +112,21 @@ internal sealed class FrameTxProofFilter(
 
         state.FrameProofsVerified = true;
         return AcceptTxResult.Accepted;
+    }
+
+    /// <summary>The distinct EIP-8288 dependencies of <paramref name="tx"/>'s aggregatable proof frames, which
+    /// <c>MAX_SIGS_PER_TX</c> bounds per transaction at admission, never per aggregate.</summary>
+    private static int CountDependencies(Transaction tx)
+    {
+        HashSet<AggregatedDependency>? dependencies = null;
+        ValueHash256? sigHash = null;
+        foreach (TxFrame frame in tx.Frames!)
+        {
+            if (!Eip8288Dependencies.IsAggregatable(frame)) continue;
+            ValueHash256 msg = frame.ProvesSigHash ? sigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(frame.GetProofMsg());
+            (dependencies ??= []).Add(Eip8288Dependencies.Map(new ValueHash256(frame.GetProofKey()), msg));
+        }
+
+        return dependencies?.Count ?? 0;
     }
 }

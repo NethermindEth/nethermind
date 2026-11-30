@@ -2029,12 +2029,12 @@ public class Eth72ProtocolHandler(
             // A light record lacks the frames, so only it needs the pool's copy.
             if (tx is not LightTransaction && tx.NetworkWrapper is ShardBlobNetworkWrapper)
             {
-                return BlobTransactionPayload.Elide(tx).GetLength();
+                return tx.GetCompletePooledLength();
             }
 
             if (_txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Transaction? elided))
             {
-                return elided.GetLength();
+                return elided.GetCompletePooledLength();
             }
 
             if (Logger.IsTrace) Logger.Trace($"{Node?.ToString("c"):hide} not announcing frame tx {tx.Hash}: it is no longer pending.");

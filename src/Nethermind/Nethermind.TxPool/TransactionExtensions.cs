@@ -311,5 +311,31 @@ namespace Nethermind.TxPool
         /// exchange on <c>eth/75</c>.</summary>
         /// <remarks>A copy that arrives with its blobs whole is admitted directly.</remarks>
         public static bool SamplesBlobCells(this Transaction tx) => tx.SupportsBlobs || (tx.SupportsFrames && tx.CarriesBlobs);
+
+        /// <summary>The length of <paramref name="tx"/>'s complete pooled encoding with blob data elided, the <c>size</c> EIP-8437
+        /// announces, derived from either its complete or its aggregate form.</summary>
+        /// <remarks>A stripped proof frame keeps its proof's length, so restoring that length restores the enclosing RLP
+        /// lengths; the restored bytes are never served.</remarks>
+        public static int GetCompletePooledLength(this Transaction tx)
+        {
+            Transaction complete = tx;
+            if (Eip8288Dependencies.HasStrippedFrame(tx))
+            {
+                complete = new Transaction();
+                tx.CopyTo(complete);
+                TxFrame[] frames = (TxFrame[])tx.Frames!.Clone();
+                for (int i = 0; i < frames.Length; i++)
+                {
+                    TxFrame frame = frames[i];
+                    if (frame.IsProofStripped)
+                        frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value, frame.Data);
+                }
+
+                complete.Frames = frames;
+                complete.ClearLengthCache();
+            }
+
+            return (complete.CarriesBlobs ? BlobTransactionPayload.Elide(complete) : complete).GetLength();
+        }
     }
 }

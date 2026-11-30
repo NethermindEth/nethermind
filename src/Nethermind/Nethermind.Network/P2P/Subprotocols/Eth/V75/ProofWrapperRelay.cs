@@ -8,13 +8,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Config;
-using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
-using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Crypto;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
@@ -89,6 +89,12 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Wrappers above this length are first compared with held coverage through their manifests.</summary>
     private const int ManifestThreshold = 256 * 1024;
 
+    /// <summary>EIP-8141 <c>MAX_VERIFY_GAS</c>: the retained proof work one wrapper transaction may ask of this node.</summary>
+    private const ulong MaxRetainedProofGas = Eip8141Constants.MaxVerifyGas;
+
+    /// <summary>The retained proof work one wrapper may ask of this node, as EIP-8437 requires it to be bounded.</summary>
+    private const ulong MaxRetainedProofGasPerWrapper = 16 * Eip8141Constants.MaxVerifyGas;
+
     private readonly ITxPool _txPool;
     private readonly ISparseBlobPoolPeerRegistry? _sparseBlobPoolPeerRegistry;
     private readonly DependencyProofCache _proofCache;
@@ -103,6 +109,8 @@ public sealed class ProofWrapperRelay : IDisposable
     private readonly LinkedList<ProofWrapper> _heldOrder = [];
     private readonly Dictionary<(ValueHash256 Deps, ValueHash256 Txs), int> _heldDigests = [];
     private readonly Dictionary<ValueHash256, int> _coveredTxs = [];
+    /// <summary>Held wrappers whose transactions were only awaiting cells, with the number they rejected.</summary>
+    private readonly Dictionary<ValueHash256, int> _awaitingCells = [];
     private long _heldBytes;
     private long _heldProofBytes;
 
@@ -636,6 +644,8 @@ public sealed class ProofWrapperRelay : IDisposable
             throw new ProtocolViolation("wrapper does not match its announcement");
         }
 
+        if (!CheckRetainedProofs(wrapper, served.Hash)) return;
+
         // A proof verified before costs nothing; any other takes from the sender's verification budget, and one beyond it is
         // left to another announcer, as no fault of the sender.
         bool verified = _proofCache.IsVerified(wrapper.DepsHash, Eip8288Constants.AggregatedVk, wrapper.Proof);
@@ -677,6 +687,51 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
+    /// <summary>Checks a wrapper's retained precompile proofs before its aggregate, as EIP-8437 asks of cheap ones, within
+    /// <see cref="MaxRetainedProofGas"/> per transaction and <see cref="MaxRetainedProofGasPerWrapper"/> in all.</summary>
+    /// <returns>Whether the aggregate may be verified next. A failed proof discards the wrapper, without blame; a refusal
+    /// under the budgets or a verifier this node cannot run only leaves it to another announcer.</returns>
+    private bool CheckRetainedProofs(ProofWrapper wrapper, in ValueHash256 hash)
+    {
+        ulong total = 0;
+        foreach (Transaction transaction in wrapper.Transactions)
+        {
+            ulong retained = 0;
+            foreach (TxFrame frame in transaction.Frames!)
+            {
+                if (frame.IsProof && !frame.IsProofStripped) retained += frame.ExecutionGasLimit;
+            }
+
+            total += retained;
+            if (retained > MaxRetainedProofGas || total > MaxRetainedProofGasPerWrapper)
+            {
+                ProofWrapperMetrics.Record(ProofWrapperMetrics.RetainedProofsRefused);
+                return false;
+            }
+        }
+
+        // The stripped frames are marked proven only so that their siblings' proofs are checked here; the transactions are
+        // dropped with the wrapper if its aggregate then fails.
+        ProofWrapperCodec.MarkCovered(wrapper);
+        IReleaseSpec spec = _specProvider.GetSpec(new ForkActivation(_blockTree.Head?.Number ?? 0, _timestamper.UnixTime.Seconds));
+        try
+        {
+            foreach (Transaction transaction in wrapper.Transactions)
+            {
+                if (FrameTxProofVerifier.VerifyPrecompileClaims(transaction, spec, preempt: null, out _, out string? error)) continue;
+                Discard(hash, $"retained proof of {transaction.Hash} failed: {error}");
+                return false;
+            }
+        }
+        catch (NativeLeanBackendException exception)
+        {
+            if (_logger.IsDebug) _logger.Debug($"Proof wrapper {hash} left to another announcer, its retained proofs cannot be verified here: {exception.Message}");
+            return false;
+        }
+
+        return true;
+    }
+
     /// <summary>Admits a verified wrapper's transactions, and holds and relays it unless a retained proof fails.</summary>
     /// <returns>Whether the wrapper was held and admitted at least one transaction, which credits its sender; a wrapper whose
     /// transactions only await cells may still be relayed.</returns>
@@ -706,6 +761,8 @@ public sealed class ProofWrapperRelay : IDisposable
                 case Admission.Rejected when result.Message == FrameTxValidation.ProofClaimDoesNotHold:
                     Discard(wrapper.Hash.ValueHash256, $"retained proof of {transaction.Hash} failed: {result.Message}");
                     return false;
+                // A local budget or policy refusal is no verdict on the transaction, so it counts as neither.
+                case Admission.Rejected when IsLocalRefusal(result): skipped++; break;
                 default: rejected++; break;
             }
         }
@@ -723,17 +780,32 @@ public sealed class ProofWrapperRelay : IDisposable
             return false;
         }
 
-        // EIP-8437 counts transactions already pending or newly admitted as eligible. One awaiting its cells counts too, so
-        // a blob-carrying wrapper circulates before availability is established.
-        int eligible = admitted + known + pending;
+        // EIP-8437 counts distinct tx-ids already pending or newly admitted as eligible; one awaiting its cells counts as
+        // neither, and its wrapper is reconsidered once sampling admits it.
+        int eligible = admitted + known;
         bool relay = eligible > 0 && eligible >= rejected;
         bool held = Hold(wrapper);
         if (held && relay) AnnounceToAll(wrapper);
+        else if (held && pending > 0) lock (_lock) _awaitingCells[wrapper.Hash.ValueHash256] = rejected;
         if (_logger.IsDebug)
             _logger.Debug($"Proof wrapper {wrapper.Hash} from {peer}: {wrapper.Transactions.Length} transactions, {admitted} admitted, {pending} awaiting cells, {known} known, {rejected} rejected{(held && relay ? ", relayed" : "")}");
         Complete(wrapper.Hash.ValueHash256);
         return held && admitted > 0;
     }
+
+    /// <summary>Whether a pool refusal is a local budget or policy decision rather than a verdict on the transaction, which
+    /// EIP-8437 counts as neither eligible nor rejected.</summary>
+    private static bool IsLocalRefusal(AcceptTxResult result) =>
+        result == AcceptTxResult.FrameSimulationDeferred
+        || result == AcceptTxResult.FramePeerValidationBudgetSpent
+        || result == AcceptTxResult.FrameTxVerifyGasTooHigh
+        || result == AcceptTxResult.FrameTxVerifyStateGasTooHigh
+        || result == AcceptTxResult.FrameTxPayerExposureExceeded
+        || result == AcceptTxResult.NonCanonicalPaymasterLimitReached
+        || result == AcceptTxResult.FrameTxCodeDependencyLimitReached
+        || result == AcceptTxResult.WidthUnmet
+        || result == AcceptTxResult.PaymasterWidthUnmet
+        || result == AcceptTxResult.Syncing;
 
     /// <summary>How a covered transaction fared.</summary>
     private enum Admission
@@ -816,6 +888,7 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         if (!_held.Remove(wrapper.Hash.ValueHash256, out WrapperNode? node)) return;
 
+        _awaitingCells.Remove(wrapper.Hash.ValueHash256);
         _heldOrder.Remove(node);
         _heldBytes -= wrapper.Length;
         _heldProofBytes -= wrapper.Proof.Length;
@@ -942,10 +1015,41 @@ public sealed class ProofWrapperRelay : IDisposable
     private void OnNewPending(object? sender, TxEventArgs args)
     {
         Transaction tx = args.Transaction;
-        if (tx.Type != TxType.FrameTx || Eip8288Dependencies.HasStrippedFrame(tx)) return;
+        if (tx.Type != TxType.FrameTx) return;
+
+        ReconsiderAwaitingCells(tx);
+        if (Eip8288Dependencies.HasStrippedFrame(tx)) return;
 
         // A complete transaction normalizes to the encoding a compact response refers to.
         if (ProofWrapperCodec.Normalize(tx) is { } encoding) _encodings.Set(ProofWrapperCodec.EncodingHash(encoding), encoding);
+    }
+
+    /// <summary>Announces held wrappers that waited only on cell sampling once one of their transactions is admitted and the
+    /// eligible ones are no fewer than those the wrapper had rejected.</summary>
+    private void ReconsiderAwaitingCells(Transaction admitted)
+    {
+        if (!admitted.CarriesBlobs) return;
+
+        List<ProofWrapper> ready = [];
+        lock (_lock)
+        {
+            if (_awaitingCells.Count == 0) return;
+            foreach ((ValueHash256 hash, int rejected) in _awaitingCells)
+            {
+                if (!_held.TryGetValue(hash, out WrapperNode? node) || Array.IndexOf(node.Value.Manifest, admitted.Hash) < 0) continue;
+                int eligible = 0;
+                foreach (Hash256 txHash in node.Value.Manifest)
+                {
+                    if (txHash == admitted.Hash || _txPool.TryGetPendingTransaction(txHash.ValueHash256, out _)) eligible++;
+                }
+
+                if (eligible >= rejected) ready.Add(node.Value);
+            }
+
+            foreach (ProofWrapper wrapper in ready) _awaitingCells.Remove(wrapper.Hash.ValueHash256);
+        }
+
+        foreach (ProofWrapper wrapper in ready) AnnounceToAll(wrapper);
     }
 
     private void OnBlockAddedToMain(object? sender, BlockReplacementEventArgs args)

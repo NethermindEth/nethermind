@@ -220,6 +220,17 @@ public class ProofWrapperTests
             Is.EqualTo(expected));
     }
 
+    /// <summary>EIP-8437 bounds the bare <c>recursive-stark</c> by <c>MAX_DEPENDENCY_PROOF_BYTES</c>, with no version byte.</summary>
+    [TestCase(Eip8288Constants.MaxDependencyProofBytes, ProofWrapperCodec.Verdict.Valid)]
+    [TestCase(Eip8288Constants.MaxDependencyProofBytes + 1, ProofWrapperCodec.Verdict.Invalid)]
+    public void TryDecode_BoundsTheBareProof(int proofLength, ProofWrapperCodec.Verdict expected)
+    {
+        ProofWrapper wrapper = Wrapper(FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB)));
+        byte[] encoded = ProofWrapperCodec.Encode(wrapper.EncodedTransactions, wrapper.Deps, new byte[proofLength]);
+
+        Assert.That(ProofWrapperCodec.TryDecode(encoded, null, encoded.Length, out _, out _), Is.EqualTo(expected));
+    }
+
     [Test]
     public void TryDecode_ReconstructionBeyondTheAnnouncedLength_IsMalformed()
     {

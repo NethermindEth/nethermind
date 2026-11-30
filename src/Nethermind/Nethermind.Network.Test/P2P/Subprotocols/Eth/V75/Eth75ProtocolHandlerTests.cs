@@ -214,6 +214,21 @@ public class Eth75ProtocolHandlerTests
         }
     }
 
+    /// <summary>EIP-8437: the announced size of a blob-carrying type-6 is that of its complete pooled form with elided blob
+    /// data, derived the same from its aggregate form, whose stripped proofs keep their lengths.</summary>
+    [Test]
+    public void Complete_pooled_size_is_derived_from_the_aggregate_form()
+    {
+        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        Transaction aggregate = TxDecoder.Instance.DecodeCompleteNotNull(ProofWrapperCodec.Normalize(tx)!, ProofWrapperCodec.TransactionBehaviors);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(aggregate.GetCompletePooledLength(), Is.EqualTo(BlobTransactionPayload.Elide(tx).GetLength()));
+            Assert.That(aggregate.GetLength(), Is.LessThan(aggregate.GetCompletePooledLength()), "precondition: the aggregate form is shorter");
+        }
+    }
+
     [Test]
     public void Blob_carrying_frame_transaction_is_served_with_complete_proofs_and_elided_blob_data()
     {

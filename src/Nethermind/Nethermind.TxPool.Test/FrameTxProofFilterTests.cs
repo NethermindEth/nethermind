@@ -336,6 +336,26 @@ internal class FrameTxProofFilterTests
         }
     }
 
+    /// <summary>EIP-8288 bounds a transaction's distinct dependencies by <c>MAX_SIGS_PER_TX</c> at admission, once it is
+    /// active; a repeated claim is one dependency.</summary>
+    [TestCase(Eip8288Constants.MaxSigsPerTx, 0, true)]
+    [TestCase(Eip8288Constants.MaxSigsPerTx, 1, true, TestName = "Accept_RepeatedClaimCountsOnce")]
+    [TestCase(Eip8288Constants.MaxSigsPerTx + 1, 0, false)]
+    public void Accept_BoundsDistinctDependenciesByMaxSigsPerTx(int distinct, int repeated, bool accepted)
+    {
+        IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
+        specProvider.GetCurrentHeadSpec().Returns(Eip8288Prototype.Instance);
+        FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(), aggregateCoverage: static _ => true);
+        TxFrame[] lean = new TxFrame[distinct + repeated];
+        for (int i = 0; i < lean.Length; i++) lean[i] = LeanSphincsProof(TestItem.KeccakA.Bytes, Keccak.Compute([(byte)(i % distinct)]).Bytes);
+        Transaction tx = Eip8288Dependencies.Strip(SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), lean));
+        TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
+
+        AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
+
+        Assert.That(result.Message ?? string.Empty, accepted ? Is.Not.EqualTo(TxPoolErrorMessages.TooManyAggregatedDependencies) : Is.EqualTo(TxPoolErrorMessages.TooManyAggregatedDependencies));
+    }
+
     private sealed class RefutingLeanSphincsVerifier : ILeanSphincsVerifier
     {
         public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) => false;
