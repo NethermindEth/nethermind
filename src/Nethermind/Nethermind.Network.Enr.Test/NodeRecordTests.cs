@@ -206,21 +206,15 @@ public class NodeRecordTests
         }
     }
 
+    [TestCase(null, typeof(ArgumentNullException))]
     [TestCase("not-an-enr", typeof(ArgumentException))]
     [TestCase("enr:", typeof(RlpReaderException))]
     [TestCase("enr:A", typeof(FormatException))]
     [TestCase("enr:not+valid/base64!", typeof(FormatException))]
-    public void FromEnrString_rejects_invalid_input(string input, Type expectedException) =>
-        Assert.That(() => NodeRecord.FromEnrString(input), Throws.TypeOf(expectedException));
+    public void FromEnrString_rejects_invalid_input(string? input, Type expectedException) =>
+        Assert.That(() => NodeRecord.FromEnrString(input!), Throws.TypeOf(expectedException));
 
     [Test]
-    public void FromEnrString_rejects_null_and_oversized_payload()
-    {
-        string oversized = "enr:" + new string('A', 404);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(() => NodeRecord.FromEnrString(null!), Throws.TypeOf<ArgumentNullException>());
-            Assert.That(() => NodeRecord.FromEnrString(oversized), Throws.TypeOf<RlpReaderException>());
-        }
-    }
+    public void FromEnrString_rejects_oversized_payload() =>
+        Assert.That(() => NodeRecord.FromEnrString("enr:" + new string('A', 404)), Throws.TypeOf<RlpReaderException>());
 }

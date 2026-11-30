@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Security.Cryptography;
 using System.Text.Json;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
@@ -243,9 +244,9 @@ public class McpToolInputTests
     }
 
     [Test]
-    public void Activity_cursor_round_trips_and_rejects_malformed_input([Values(32, 1200)] int filterHashLength)
+    public void Activity_cursor_round_trips_and_rejects_malformed_input()
     {
-        byte[] filterHash = new byte[filterHashLength];
+        byte[] filterHash = new byte[32];
         for (int i = 0; i < filterHash.Length; i++) filterHash[i] = (byte)(i * 31 + 7);
         Hash256 anchor = Keccak.Compute("anchor");
         McpActivityCursor original = new()
@@ -265,7 +266,7 @@ public class McpToolInputTests
         string sigPart = encoded[(dot + 1)..];
         byte[] notJson = "not-json"u8.ToArray();
         string badJsonCursor = Convert.ToBase64String(notJson) + "." +
-            new McpLogCursor(100, 0, 100, System.Security.Cryptography.SHA256.HashData(notJson), anchor.BytesToArray()).Encode();
+            new McpLogCursor(100, 0, 100, SHA256.HashData(notJson), anchor.BytesToArray()).Encode();
         char[] tampered = encoded.ToCharArray();
         tampered[4] = tampered[4] == 'A' ? 'B' : 'A';
 

@@ -12,8 +12,6 @@ namespace Nethermind.Mcp.Plugin.Tools;
 /// <summary>Pins an activity window and each event filter's next unread position.</summary>
 internal sealed class McpActivityCursor
 {
-    private const int StackAllocThreshold = 1024;
-
     public ulong From { get; set; }
     public ulong RequestedFrom { get; set; }
     public ulong To { get; set; }
@@ -49,34 +47,25 @@ internal sealed class McpActivityCursor
         if (separator <= 0 || !McpLogCursor.TryDecode(text.AsSpan(separator + 1), out _, out signature, "address_activity")) return false;
 
         ReadOnlySpan<char> encoded = text.AsSpan(0, separator);
-        int maxBytes = Base64.GetMaxDecodedLength(encoded.Length);
-        byte[]? rented = maxBytes > StackAllocThreshold ? ArrayPool<byte>.Shared.Rent(maxBytes) : null;
+        Span<byte> buffer = stackalloc byte[Base64.GetMaxDecodedLength(encoded.Length)];
+        if (Base64.DecodeFromChars(encoded, buffer, out _, out int bytesWritten) != OperationStatus.Done)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> data = buffer[..bytesWritten];
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(data, hash);
+        if (!signature.Matches(hash)) return false;
+
         try
         {
-            Span<byte> buffer = rented is not null ? rented.AsSpan(0, maxBytes) : stackalloc byte[maxBytes];
-            if (Base64.DecodeFromChars(encoded, buffer, out _, out int bytesWritten) != OperationStatus.Done)
-            {
-                return false;
-            }
-
-            ReadOnlySpan<byte> data = buffer[..bytesWritten];
-            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-            SHA256.HashData(data, hash);
-            if (!signature.Matches(hash)) return false;
-
             cursor = JsonSerializer.Deserialize<McpActivityCursor>(data);
             return cursor is not null && cursor.Positions.Length is >= 4 and <= 5 && cursor.To == signature.Block;
         }
         catch (JsonException)
         {
             return false;
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
         }
     }
 }
