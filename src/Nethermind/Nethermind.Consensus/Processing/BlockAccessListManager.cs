@@ -179,7 +179,8 @@ public partial class BlockAccessListManager(
                 _suggestedChargeableStorageReads = (ulong)suggested.TotalStorageReads - SystemContractStorageReads(suggested);
             }
             _gasRemaining = suggestedBlock.GasUsed;
-            PrepareSlicePrecompute(suggestedBlock.Transactions.Length);
+            if (!ZkEvmFlag.IsActive)
+                PrepareSlicePrecompute(suggestedBlock.Transactions.Length);
         }
 
         _balWarmupTask = StartBalReadWarmup(suggestedBlock);

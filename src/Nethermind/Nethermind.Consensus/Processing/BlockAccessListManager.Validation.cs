@@ -322,7 +322,7 @@ public partial class BlockAccessListManager
             return;
         }
 
-        if (slice.Index < (uint)_slicePrecomputed.Length && _slicePrecomputed[slice.Index])
+        if (!ZkEvmFlag.IsActive && slice.Index < (uint)_slicePrecomputed.Length && _slicePrecomputed[slice.Index])
         {
             _slicePrecomputed[slice.Index] = default;
             _generatedChargeableStorageReads += slice.CoveredStorageReads;

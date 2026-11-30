@@ -404,7 +404,7 @@ public class BlockAccessListValidationIndexTests
             Assert.That(generated.HasAccount(TestItem.AddressF), Is.True);
             Assert.That(suggestedIndex.HasAccount(TestItem.AddressF), Is.False);
             Assert.That(generated.MarkedAccountCount, Is.EqualTo(2));
-            Assert.That(generated.EnumerateMarkedOrdinals(), Is.Ordered.Ascending);
+            Assert.That(generated.EnumerateMarkedOrdinals(), Is.EqualTo(new[] { 0, 1 }));
         }
     }
 
@@ -425,31 +425,48 @@ public class BlockAccessListValidationIndexTests
     }
 
     [Test]
-    public void TryAddConcurrent_reports_lowest_overflow_index_whatever_the_arrival_order()
+    public void TryAddConcurrent_reports_lowest_overflow_index_and_address_whatever_the_arrival_order(
+        [Values(false, true)] bool rowOneArrivesFirst)
     {
-        // Rows 1 and 2 each declare one balance change; each generated slice brings two, overflowing its row.
+        // Each row has one declared balance change and one change for the other row's account. The latter overflows,
+        // so the two rows exercise distinct overflow addresses while sharing the same generated index.
         ReadOnlyBlockAccessList suggested = Bal(
-            Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithBalanceChanges(new BalanceChange(1, 1), new BalanceChange(2, 2)).TestObject,
-            Account(TestItem.AddressB, balance: new BalanceChange(3, 3)));
-        using BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(suggested, Header, txCount: 3, _addressIndex);
-        using BlockAccessListValidationIndex generated = new(3, _addressIndex, suggestedIndex, 0, 0);
+            Account(TestItem.AddressA, balance: new BalanceChange(1, 1)),
+            Account(TestItem.AddressB, balance: new BalanceChange(2, 2)));
+        using BlockAccessListValidationIndex suggestedIndex = BlockAccessListValidationIndex.Build(suggested, Header, txCount: 2, _addressIndex);
+        using BlockAccessListValidationIndex generated = new(2, _addressIndex, suggestedIndex, 0, 0);
         static BlockAccessListAtIndex Overflowing(uint row)
         {
             BlockAccessListAtIndex slice = new() { Index = row };
-            slice.AddBalanceChange(TestItem.AddressA, before: 0, after: row);
-            slice.AddBalanceChange(TestItem.AddressB, before: 0, after: 9);
+            if (row == 1)
+            {
+                slice.AddBalanceChange(TestItem.AddressA, before: 0, after: 1);
+                slice.AddBalanceChange(TestItem.AddressB, before: 0, after: 9);
+            }
+            else
+            {
+                slice.AddBalanceChange(TestItem.AddressB, before: 0, after: 2);
+                slice.AddBalanceChange(TestItem.AddressA, before: 0, after: 9);
+            }
             return slice;
         }
 
-        generated.TryAddConcurrent(Overflowing(2));
-        generated.TryAddConcurrent(Overflowing(1));
+        if (rowOneArrivesFirst)
+        {
+            generated.TryAddConcurrent(Overflowing(1));
+            generated.TryAddConcurrent(Overflowing(2));
+        }
+        else
+        {
+            generated.TryAddConcurrent(Overflowing(2));
+            generated.TryAddConcurrent(Overflowing(1));
+        }
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(generated.TryGetGeneratedOverflow(out _, out uint index), Is.True);
+            Assert.That(generated.TryGetGeneratedOverflow(out Address address, out uint index), Is.True);
             Assert.That(index, Is.EqualTo(1u));
-            Assert.That(generated.ChangesEqual(suggestedIndex, 1), Is.False);
-            Assert.That(generated.ChangesEqual(suggestedIndex, 2), Is.False);
+            Assert.That(address, Is.EqualTo(TestItem.AddressB));
         }
     }
 

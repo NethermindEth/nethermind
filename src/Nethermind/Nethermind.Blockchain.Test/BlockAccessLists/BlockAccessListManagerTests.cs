@@ -402,7 +402,7 @@ public class BlockAccessListManagerTests
         ReadOnlyAccountChanges account = accounts[i];
         accounts[i] = new ReadOnlyAccountChanges(account.Address, account.StorageChanges, account.StorageReads,
             [new BalanceChange(index, UInt256.One), .. account.BalanceChanges], account.NonceChanges, account.CodeChanges);
-        return new ReadOnlyBlockAccessList(accounts, bal.ItemCount + 1);
+        return new ReadOnlyBlockAccessList(accounts, bal.ItemCount);
     }
 
     private static Task<BasicTestBlockchain> CreateCounterChain(bool readOnly = false) => BasicTestBlockchain.Create(builder => builder
