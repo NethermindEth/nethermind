@@ -55,7 +55,11 @@ public static class FrameTxSszHash
     public static bool IsEnabled
     {
         get => !ZkEvmFlag.IsActive && _isEnabled;
-        set => _isEnabled = value;
+        set
+        {
+            if (value && ZkEvmFlag.IsActive) throw new NotSupportedException("The SSZ frame transaction hash is not built into the zkEVM guest.");
+            _isEnabled = value;
+        }
     }
 
     private static bool _isEnabled;
