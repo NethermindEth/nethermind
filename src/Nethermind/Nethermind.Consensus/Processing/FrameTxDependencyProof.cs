@@ -73,18 +73,25 @@ public static class FrameTxDependencyProof
     /// that still carries a proof, as one the node produced, takes the block's instead, once it has the same length and
     /// digest. A proof frame's verifier is pure and the frame is charged its full limit, so where its proof comes from
     /// changes nothing else in how the transaction executes (EIP-8141 § Aggregation).</remarks>
+    /// <returns>The frames the re-joined transactions held before, to give back to <see cref="Restore"/> once the block has
+    /// executed, or <see langword="null"/> when nothing was re-joined.</returns>
     /// <exception cref="InvalidBlockException">The proof does not match the header, or does not fit the frames.</exception>
     /// <exception cref="UnavailableException">The proof is not available, so no verdict can be reached.</exception>
-    public static void Attach(Block block)
+    public static TxFrame[]?[]? Attach(Block block)
     {
         // Only a header committing to a proof has one to check; a fork block's header is validated to carry the hash.
-        if (block.Header.DependencyProofHash is not { } proofHash) return;
+        if (block.Header.DependencyProofHash is not { } proofHash) return null;
 
         byte[]? dependencyProof = block.DependencyProof;
         if (dependencyProof is null)
         {
-            // A block with nothing segregated commits to the empty proof, which needs no carrying.
-            if (proofHash == Eip8141Constants.EmptyDependencyProofHash && !HasSegregatedProof(block)) return;
+            // A block with nothing segregated commits to the empty proof, which needs no carrying, and no other proof
+            // could match it.
+            if (!HasSegregatedProof(block))
+            {
+                return proofHash == Eip8141Constants.EmptyDependencyProofHash ? null : throw new InvalidBlockException(block, HashMismatch);
+            }
+
             // The proof travels beside the block, so a block read back without it is no fault of the block, which
             // must not be marked invalid for it.
             throw new UnavailableException($"{Unavailable} for block {block.ToString(Block.Format.Short)}");
@@ -117,11 +124,31 @@ public static class FrameTxDependencyProof
 
         if (next != proofs.Length) throw new InvalidBlockException(block, ProofCountMismatch);
 
+        TxFrame[]?[] originals = new TxFrame[]?[transactions.Length];
         for (int i = 0; i < transactions.Length; i++)
         {
             if (joined[i] is not { } frames) continue;
 
-            // The block form and so the hash are unchanged; the pooled form now carries the proofs.
+            // The block form and so the hash are unchanged.
+            originals[i] = transactions[i].Frames;
+            transactions[i].Frames = frames;
+            transactions[i].ClearLengthCache();
+        }
+
+        return originals;
+    }
+
+    /// <summary>Gives the transactions of <paramref name="block"/> back the frames <see cref="Attach"/> replaced, so the
+    /// block, which caches and lookups share, keeps no proof it did not arrive with.</summary>
+    public static void Restore(Block block, TxFrame[]?[]? originals)
+    {
+        if (originals is null) return;
+
+        Transaction[] transactions = block.Transactions;
+        for (int i = 0; i < originals.Length; i++)
+        {
+            if (originals[i] is not { } frames) continue;
+
             transactions[i].Frames = frames;
             transactions[i].ClearLengthCache();
         }

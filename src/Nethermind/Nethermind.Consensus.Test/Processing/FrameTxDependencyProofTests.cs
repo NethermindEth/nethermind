@@ -209,6 +209,32 @@ public class FrameTxDependencyProofTests
         Assert.That(() => FrameTxDependencyProof.Attach(block), Throws.Nothing);
     }
 
+    /// <summary>A block with nothing segregated can only match the empty proof, so committing to another one is invalid
+    /// rather than unavailable.</summary>
+    [Test]
+    public void Attach_BlockWithoutSegregatedProofsCommittingToAnotherProof_IsInvalid()
+    {
+        Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
+        block.Header.DependencyProofHash = Keccak.Compute("another proof"u8);
+
+        Assert.That(() => FrameTxDependencyProof.Attach(block),
+            Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(FrameTxDependencyProof.HashMismatch));
+    }
+
+    /// <summary>Restoring after execution gives each re-joined transaction back the frames it arrived with.</summary>
+    [Test]
+    public void Restore_GivesBackTheFramesAttachReplaced()
+    {
+        Block received = ReceivedCopy(ProducedBlock());
+        TxFrame[] arrived = received.Transactions[0].Frames!;
+
+        TxFrame[][] replaced = FrameTxDependencyProof.Attach(received);
+        Assume.That(received.Transactions[0].Frames![0].IsProofElided, Is.False, "precondition: the proof is re-joined");
+        FrameTxDependencyProof.Restore(received, replaced);
+
+        Assert.That(received.Transactions[0].Frames, Is.SameAs(arrived));
+    }
+
     [Test]
     public void Attach_HeaderWithoutTheCommitment_IsLeftAlone()
     {

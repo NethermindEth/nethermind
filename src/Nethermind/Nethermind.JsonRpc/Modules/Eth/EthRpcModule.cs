@@ -926,7 +926,9 @@ public partial class EthRpcModule(
 
         Transaction transaction = transactionResult.Value.Transaction;
 
-        RlpBehaviors encodingSettings = RlpBehaviors.SkipTypedWrapping | (transaction.IsInMempoolForm() ? RlpBehaviors.InMempoolForm : RlpBehaviors.None);
+        // A mined transaction is returned in its block form, whatever a cached instance of it still carries.
+        bool pending = transactionResult.Value.ExtraData.BlockHash is null;
+        RlpBehaviors encodingSettings = RlpBehaviors.SkipTypedWrapping | (pending && transaction.IsInMempoolForm() ? RlpBehaviors.InMempoolForm : RlpBehaviors.None);
         return ResultWrapper<ArrayPoolList<byte>?>.Success(TxRlpDecoder.EncodeToArrayPoolList(transaction, encodingSettings));
     }
 

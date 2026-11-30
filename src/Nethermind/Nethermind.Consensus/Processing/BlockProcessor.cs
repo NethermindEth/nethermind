@@ -240,16 +240,26 @@ public partial class BlockProcessor(
         // carries the proofs inline, so the guest checks the header's commitment against them instead.
         bool isProducing = _blockTransactionsExecutor is IBlockProductionTransactionsExecutor;
         bool hasDependencyProof = !ZkEvmFlag.IsActive && spec.IsEip8141Enabled;
+        TxFrame[]?[]? replacedFrames = null;
         if (hasDependencyProof && !isProducing && (block.DependencyProof is not null || !options.ContainsFlag(ProcessingOptions.NoValidation)))
         {
-            FrameTxDependencyProof.Attach(block);
+            replacedFrames = FrameTxDependencyProof.Attach(block);
         }
         else if (ZkEvmFlag.IsActive && spec.IsEip8141Enabled && !options.ContainsFlag(ProcessingOptions.NoValidation))
         {
             FrameTxDependencyProof.CheckInline(block);
         }
 
-        TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
+        TxReceipt[] receipts;
+        try
+        {
+            receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
+        }
+        finally
+        {
+            // The proofs served execution only; the block keeps the form it arrived in.
+            if (hasDependencyProof) FrameTxDependencyProof.Restore(block, replacedFrames);
+        }
 
         if (hasDependencyProof && isProducing) FrameTxDependencyProof.Build(block);
 

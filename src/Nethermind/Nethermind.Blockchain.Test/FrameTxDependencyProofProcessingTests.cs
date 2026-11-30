@@ -65,6 +65,7 @@ public class FrameTxDependencyProofProcessingTests
                 case ProofDelivery.Carried:
                     Assert.That(result.ProcessingResult, Is.EqualTo(ProcessingResult.Success), result.Exception?.ToString());
                     Assert.That(chain.Container.Resolve<IDependencyProofStore>().Get(block.Number, block.Hash!), Is.EqualTo(block.DependencyProof));
+                    Assert.That(FrameTxValidation.HasElidedProof(received.Transactions[0]), Is.True, "the processed block keeps no proof");
                     break;
                 case ProofDelivery.Tampered:
                     Assert.That(result.ProcessingResult, Is.EqualTo(ProcessingResult.ProcessingError));
