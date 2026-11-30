@@ -132,6 +132,10 @@ public sealed class BeaconSyncOrchestrator(
 
     private readonly PerSlotBudget _subnetAttestations = new(SubnetAttestationsPerSlot);
 
+    // Keep early local attestations separate so they wait for their slot without blocking current votes.
+    private readonly Channel<QueuedVote> _pendingAttestations = Channel.CreateBounded<QueuedVote>(
+        new BoundedChannelOptions(MaxVotesAheadOfTick) { SingleReader = true });
+
     /// <summary>1 while a <see cref="VoteWakeItem"/> may be queued in the work channel, so a vote flood adds at most one item there.</summary>
     private int _voteWakeQueued;
 
@@ -361,7 +365,7 @@ public sealed class BeaconSyncOrchestrator(
     /// <summary>The work items queued and not yet taken; for tests.</summary>
     internal int QueuedWorkCount => _work.Reader.Count;
     /// <summary>The votes queued and not yet taken; for tests.</summary>
-    internal int QueuedVoteCount => _votes.Reader.Count;
+    internal int QueuedVoteCount => _votes.Reader.Count + _pendingAttestations.Reader.Count;
     /// <summary>The by-root column fetches running off the worker; for tests.</summary>
     internal int ColumnFetchesInFlight => _columnFetchesInFlight.Count;
     /// <summary>The by-root ancestor fetches running off the worker, bounded by <see cref="MaxConcurrentAncestorFetches"/>; for tests.</summary>
@@ -687,7 +691,9 @@ public sealed class BeaconSyncOrchestrator(
     internal async Task ProcessQueuedAsync(CancellationToken token)
     {
         // Votes first, so one queued before a slot tick is not checked against the next slot, but none queued after a tick the worker has not reached (gloas/fork-choice.md on_payload_attestation_message).
-        for (int i = 0; i < VotesPerPass && TryReadVoteBefore(Volatile.Read(ref _reachedSlotTick) + 1, out QueuedVote vote); i++)
+        for (int i = 0; i < VotesPerPass &&
+            (TryReadVoteBefore(_votes.Reader, _reachedSlotTick + 1, out QueuedVote vote) ||
+             TryReadVoteBefore(_pendingAttestations.Reader, _reachedSlotTick + 1, out vote)); i++)
         {
             await ProcessVoteAsync(vote, token);
         }
@@ -696,7 +702,7 @@ public sealed class BeaconSyncOrchestrator(
         {
             if (item is SlotTickItem tick)
             {
-                while (TryReadVoteBefore(tick.Slot, out QueuedVote vote))
+                while (TryReadVoteBefore(_votes.Reader, tick.Slot, out QueuedVote vote))
                 {
                     await ProcessVoteAsync(vote, token);
                 }
@@ -705,6 +711,13 @@ public sealed class BeaconSyncOrchestrator(
             }
 
             await ProcessItemAsync(item, token);
+            if (item is SlotTickItem reachedTick)
+            {
+                while (TryReadVoteBefore(_pendingAttestations.Reader, reachedTick.Slot + 1, out QueuedVote vote))
+                {
+                    await ProcessVoteAsync(vote, token);
+                }
+            }
         }
 
         // Queued work already guarantees another pass and may still contain the wake. Once empty, rearm
@@ -712,7 +725,8 @@ public sealed class BeaconSyncOrchestrator(
         if (!_work.Reader.TryPeek(out _))
         {
             Interlocked.Exchange(ref _voteWakeQueued, 0);
-            if (_votes.Reader.TryPeek(out QueuedVote next) && next.NewestSlotTick <= _reachedSlotTick)
+            if ((_votes.Reader.TryPeek(out QueuedVote next) && next.NewestSlotTick <= _reachedSlotTick) ||
+                (_pendingAttestations.Reader.TryPeek(out QueuedVote pending) && pending.NewestSlotTick <= _reachedSlotTick))
                 WakeForVotes();
         }
 
@@ -733,9 +747,9 @@ public sealed class BeaconSyncOrchestrator(
         }
     }
 
-    private bool TryReadVoteBefore(ulong tickSlot, out QueuedVote vote)
+    private bool TryReadVoteBefore(ChannelReader<QueuedVote> reader, ulong tickSlot, out QueuedVote vote)
     {
-        if (!(_votes.Reader.TryPeek(out vote) && vote.NewestSlotTick < tickSlot && _votes.Reader.TryRead(out vote)))
+        if (!(reader.TryPeek(out vote) && vote.NewestSlotTick < tickSlot && reader.TryRead(out vote)))
         {
             return false;
         }
@@ -3055,18 +3069,20 @@ public sealed class BeaconSyncOrchestrator(
 
     /// <summary>Queues an attestation that passed the <c>beacon_attestation_{subnet_id}</c> gossip checks for fork choice on the worker, with the gossip votes.</summary>
     /// <returns><c>false</c> when the vote queue is full and the attestation is dropped.</returns>
-    internal bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation));
+    internal bool QueueGossipAttestation(Attestation attestation) => QueueVote(new GossipAttestationItem(attestation), attestation.Data!.Slot);
 
-    private bool QueueVote(WorkItem vote)
+    private bool QueueVote(WorkItem vote, ulong notBeforeSlot = 0)
     {
         ulong newestTick = Volatile.Read(ref _newestSlotTick);
+        Channel<QueuedVote> queue = notBeforeSlot > newestTick ? _pendingAttestations : _votes;
+        newestTick = Math.Max(newestTick, notBeforeSlot);
         // A vote stamped with a tick the worker has not reached cannot be read until then, so a tick stuck behind a full work channel must not let them fill the queue.
         bool ahead = newestTick > Volatile.Read(ref _reachedSlotTick);
         if (ahead && Interlocked.Increment(ref _votesAheadOfTick) > MaxVotesAheadOfTick)
         {
             Interlocked.Decrement(ref _votesAheadOfTick);
         }
-        else if (_votes.Writer.TryWrite(new QueuedVote(vote, newestTick, ahead)))
+        else if (queue.Writer.TryWrite(new QueuedVote(vote, newestTick, ahead)))
         {
             WakeForVotes();
             return true;
