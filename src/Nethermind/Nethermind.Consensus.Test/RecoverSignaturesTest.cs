@@ -367,40 +367,39 @@ public class RecoverSignaturesTest
     }
 
     /// <summary>
-    /// Background recovery starts on every core; a block that reaches processing with little left to recover hands
-    /// half of the workers to warming and execution, and one still far behind keeps them all, since execution would
-    /// only wait on its senders.
+    /// Background recovery starts on every core. Once warming follows it, the recovery keeps half of the workers while
+    /// it leads execution, and takes every core again when execution catches up with it.
     /// </summary>
     [Test]
-    public void RecoverDataForQueuedProcessing_YieldsHalfTheWorkersOnlyWhenAhead([Values] bool farBehind)
+    public void Follow_KeepsHalfTheWorkersWhileAhead_AndWidensWhenExecutionCatchesUp([Values] bool caughtUp)
     {
         int all = Environment.ProcessorCount;
-        int yielded = Math.Max(1, all / 2);
-        Assume.That(all, Is.GreaterThan(yielded), "a single core has nothing to yield");
+        int half = Math.Max(1, all / 2);
+        Assume.That(all, Is.GreaterThan(half), "a single core has nothing to pace");
         using ManualResetEventSlim gate = new();
-        int backlog = yielded * RecoverSignatures.YieldBacklogPerWorker;
-        Transaction[] txs = SignedTransactions(farBehind ? backlog + all + 1 : backlog);
-        Block block = new(Build.A.BlockHeader.TestObject, txs, []);
-        ConcurrentDictionary<int, bool> threadsAfterProcessingStarts = new();
-        bool processingStarted = false;
-        // Every recovery parks until the gate opens, so the parked count is the number of workers started.
-        GatedEcdsa ecdsa = new(_ecdsa, gate, _ =>
+        // The recovery runs free up to a lead well past the narrowing one, then every worker parks on its next claim.
+        int parkFrom = 5 * half + all;
+        int claimedBeforeFollow = parkFrom + all;
+        Transaction[] txs = SignedTransactions(claimedBeforeFollow + 40 * all);
+        Dictionary<Signature, int> indexOf = txs.Select(static (tx, i) => (Signature: tx.Signature!, Index: i))
+            .ToDictionary<(Signature Signature, int Index), Signature, int>(static p => p.Signature, static p => p.Index, ReferenceEqualityComparer.Instance);
+        ConcurrentDictionary<int, bool> threadsAfterFollow = new();
+        GatedEcdsa ecdsa = new(_ecdsa, gate, signature =>
         {
-            if (Volatile.Read(ref processingStarted)) threadsAfterProcessingStarts.TryAdd(Environment.CurrentManagedThreadId, true);
-            return true;
+            int index = indexOf[signature];
+            if (index >= claimedBeforeFollow) threadsAfterFollow.TryAdd(Environment.CurrentManagedThreadId, true);
+            return index >= parkFrom;
         });
-        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
-        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
-        RecoverSignatures sut = new(ecdsa, specProvider, Substitute.For<ILogManager>());
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
 
-        sut.StartRecovery(block.Hash!, txs, spec);
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
         try
         {
             Assert.That(() => ecdsa.Parked, Is.EqualTo(all).After(DrainTimeoutMs, PollMs), "every worker starts");
 
-            sut.RecoverDataForQueuedProcessing(block);
-            Volatile.Write(ref processingStarted, true);
+            // Execution either has not started or has reached the last transaction claimed.
+            ((ISenderRecoveryPacing)progress).Follow(new FixedProgress(caughtUp ? claimedBeforeFollow - 1 : -1));
         }
         finally
         {
@@ -409,9 +408,15 @@ public class RecoverSignaturesTest
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(threadsAfterProcessingStarts.Count, farBehind ? Is.GreaterThan(yielded) : Is.InRange(1, yielded));
+            Assert.That(threadsAfterFollow.Count, caughtUp ? Is.GreaterThan(half) : Is.InRange(1, half));
             Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+            Assert.That(progress.Recovered, Is.EqualTo(txs.Length));
         }
+    }
+
+    private sealed class FixedProgress(int mainThreadTxIndex) : IBlockProcessingProgress
+    {
+        public int MainThreadTxIndex => mainThreadTxIndex;
     }
 
     [Test]
