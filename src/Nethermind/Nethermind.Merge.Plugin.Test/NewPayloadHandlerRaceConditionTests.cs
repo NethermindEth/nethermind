@@ -1606,6 +1606,27 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
     }
 
     /// <summary>
+    /// A spent budget and a queue with no copy in flight both hand out <see cref="Task.CompletedTask"/>, so the known
+    /// block's verdict must not be taken for a timeout.
+    /// </summary>
+    [Test]
+    public async Task ValidateBlockAndProcess_answers_a_known_processed_block_once_the_budget_is_spent()
+    {
+        Block block = PostMergeBlock();
+
+        using NewPayloadHandler handler = CreateHandler(
+            block,
+            suggestBlockResult: AddBlockResult.AlreadyKnown,
+            wasProcessed: true,
+            validateSuggestedBlock: true,
+            timeoutMs: 0);
+
+        ResultWrapper<PayloadStatusV1> result = await handler.HandleAsync(ExecutionPayload.Create(block)).WaitAsync(AnswerWait);
+
+        Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Valid));
+    }
+
+    /// <summary>
     /// Tracking a copy drops the copies that have left the queue and keeps the others in the order they were queued,
     /// with the new copy last.
     /// </summary>
