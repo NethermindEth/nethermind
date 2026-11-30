@@ -1270,7 +1270,7 @@ public class GuestDispatchDifferentialTests
 
         static FrameTxContext Context()
         {
-            FrameTxContext context = new(Address.Zero, 0, new TxFrame[2], [], new Transaction(), null, UInt256.Zero, UInt256.Zero, UInt256.Zero);
+            FrameTxContext context = new(Address.Zero, 0, new TxFrame[2], new Transaction(), null, UInt256.Zero, UInt256.Zero, UInt256.Zero);
             context.RecordFrameReceipt(0, 0, GasCostOf.SSetState);
             return context;
         }

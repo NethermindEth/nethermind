@@ -20,7 +20,9 @@ public sealed class LeanSphincsVerifierPrecompile(ILeanSphincsVerifier verifier)
     // EIP8141-ISSUE: the spec fixes a 7,740-byte signature; the native backend uses leanVM's parameters, which agree.
     private const int InputLength = 2 * 32 + Eip8141Constants.LeanSphincsSignatureSize;
 
-    public static LeanSphincsVerifierPrecompile Instance { get; } = new(NativeLeanSphincsVerifier.Instance);
+    /// <remarks>The zkEVM guest links no native backend, so there every leanSPHINCS claim is a node fault.</remarks>
+    public static LeanSphincsVerifierPrecompile Instance { get; } =
+        new(ZkEvmFlag.IsActive ? GuestLeanSphincsVerifier.Instance : NativeLeanSphincsVerifier.Instance);
 
     public static Address Address => Eip8141Constants.LeanSphincsVerifierAddress;
 
@@ -41,5 +43,13 @@ public sealed class LeanSphincsVerifierPrecompile(ILeanSphincsVerifier verifier)
         return input.Length == InputLength && verifier.Verify(new ValueHash256(input[..32]), new ValueHash256(input[32..64]), input[64..])
             ? FrameTxVerifierResult.Success
             : Errors.Failed;
+    }
+
+    private sealed class GuestLeanSphincsVerifier : ILeanSphincsVerifier
+    {
+        public static readonly GuestLeanSphincsVerifier Instance = new();
+
+        public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) =>
+            throw new NativeLeanBackendException("leanSPHINCS verification is not available in the zkEVM guest.");
     }
 }

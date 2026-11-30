@@ -84,7 +84,7 @@ namespace Nethermind.Consensus.Processing
         {
             foreach (Transaction tx in txs)
             {
-                if (tx.SupportsFrames && !Secp256k1ProofsRecovered(tx))
+                if (!ZkEvmFlag.IsActive && tx.SupportsFrames && !Secp256k1ProofsRecovered(tx))
                     return false;
 
                 if (!tx.IsSigned)
@@ -255,7 +255,8 @@ namespace Nethermind.Consensus.Processing
             _ = tx.Hash;
             tx.SenderAddress ??= _ecdsa.RecoverAddress(tx, encoded, !releaseSpec.ValidateChainId);
             RecoverAuthorities(tx, releaseSpec);
-            if (tx.SupportsFrames) RecoverSecp256k1Proofs(tx);
+            // The guest runs single-threaded, so recovering ahead of execution saves it nothing.
+            if (!ZkEvmFlag.IsActive && tx.SupportsFrames) RecoverSecp256k1Proofs(tx);
             if (_logger.IsTrace) _logger.Trace($"Recovered {tx.SenderAddress} sender for {tx.Hash}");
         }
 
