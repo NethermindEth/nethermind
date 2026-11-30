@@ -4,6 +4,7 @@
 #nullable enable
 
 using System;
+using System.Linq;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -57,13 +58,68 @@ public class FrameTxProofClaimFilterTests
         signature.Bytes.CopyTo(proof[1..]);
     }
 
-    private static AcceptTxResult Accept(Transaction tx)
+    private static FrameTxProofClaimFilter Filter()
     {
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(Eip8141ProofPrototype.Instance);
-        FrameTxProofClaimFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofClaimFilterTests>());
+        return new FrameTxProofClaimFilter(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofClaimFilterTests>());
+    }
+
+    private static AcceptTxResult Accept(Transaction tx) => Accept(Filter(), tx);
+
+    private static AcceptTxResult Accept(FrameTxProofClaimFilter filter, Transaction tx)
+    {
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141ProofPrototype.Instance);
         return filter.Accept(tx, ref state, TxHandlingOptions.None);
+    }
+
+    private static Transaction WithExplicitMessage(Transaction tx, int frameIndex, byte[] message)
+    {
+        Span<byte> data = MemoryMarshal.AsMemory(tx.Frames![frameIndex].Data).Span;
+        message.CopyTo(data[32..64]);
+        ValueHash256 messageHash = new(message);
+        Signature signature = Ecdsa.Sign(TestItem.PrivateKeyA, in messageHash);
+        data[64] = signature.RecoveryId;
+        signature.Bytes.CopyTo(data[65..]);
+        return tx;
+    }
+
+    [Test]
+    public void Accept_HeldClaimResubmittedBesideAlteredClaim_VerifiesOnlyTheAlteredClaim()
+    {
+        byte[] message = Enumerable.Repeat((byte)0x5a, 32).ToArray();
+        FrameTxProofClaimFilter filter = Filter();
+        Transaction first = WithExplicitMessage(FrameTx(ProofFrame(), ProofFrame(), ApprovingFrame()), 0, message);
+        WithExplicitMessage(first, 1, message);
+        first.FrameSignatures = null;
+        Assert.That(Accept(filter, first), Is.EqualTo(AcceptTxResult.Accepted));
+
+        Transaction altered = WithExplicitMessage(FrameTx(ProofFrame(), ProofFrame(), ApprovingFrame()), 0, message);
+        WithExplicitMessage(altered, 1, message);
+        altered.FrameSignatures = null;
+        MemoryMarshal.AsMemory(altered.Frames![1].Data).Span[^1] ^= 1;
+        long hitsBefore = Metrics.PendingTransactionsFrameTxProofClaimCacheHits;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Accept(filter, altered), Is.EqualTo(AcceptTxResult.FrameTxProofClaimInvalid));
+            Assert.That(Metrics.PendingTransactionsFrameTxProofClaimCacheHits - hitsBefore, Is.GreaterThanOrEqualTo(1));
+        }
+    }
+
+    [Test]
+    public void Accept_HeldClaimWithLowerGasLimit_IsVerifiedAgain()
+    {
+        byte[] message = Enumerable.Repeat((byte)0x5b, 32).ToArray();
+        FrameTxProofClaimFilter filter = Filter();
+        Transaction held = WithExplicitMessage(FrameTx(ProofFrame(), ApprovingFrame()), 0, message);
+        held.FrameSignatures = null;
+        Assert.That(Accept(filter, held), Is.EqualTo(AcceptTxResult.Accepted));
+
+        Transaction starved = WithExplicitMessage(FrameTx(ProofFrame(gasLimit: 2_999), ApprovingFrame()), 0, message);
+        starved.FrameSignatures = null;
+
+        Assert.That(Accept(filter, starved), Is.EqualTo(AcceptTxResult.FrameTxProofClaimInvalid));
     }
 
     [Test]

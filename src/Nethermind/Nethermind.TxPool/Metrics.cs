@@ -49,6 +49,10 @@ namespace Nethermind.TxPool
         public static long PendingTransactionsFrameTxProofClaimInvalid { get; set; }
 
         [CounterMetric]
+        [Description("Number of proof frame verifier precompile claims answered from the cache of claims that already held.")]
+        public static long PendingTransactionsFrameTxProofClaimCacheHits { get; set; }
+
+        [CounterMetric]
         [Description("Number of pending EIP-8141 frame transactions received that were ignored because their validation prefix exceeds MAX_VERIFY_STATE_GAS.")]
         public static long PendingTransactionsFrameTxVerifyStateGasTooHigh { get; set; }
 
