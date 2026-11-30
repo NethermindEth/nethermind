@@ -49,7 +49,8 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         fields.ExitSequence(in limits, limitsLength);
 
         UInt256 value = fields.DecodeUInt256<TCanonicalChecks>();
-        if (fields.IsNextSequence)
+        // The zkVM guest's input carries every proof inline, so an elided frame never reaches it.
+        if (!ZkEvmFlag.IsActive && fields.IsNextSequence)
         {
             TxFrame elided = DecodeElided<TCanonicalChecks>(ref fields, source, (FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value);
             reader.ExitSequence(in fields, itemLength, rlpBehaviors);
