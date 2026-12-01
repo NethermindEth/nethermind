@@ -78,7 +78,7 @@ public class InitDatabaseSnapshot(
             if (checkpoint.Read() < SnapshotStage.Extracted)
             {
                 if (_logger.IsWarn)
-                    _logger.Warn($"The database directory {dbPath:hide} holds content and no snapshot extraction marker, so it is kept and snapshot initialization is skipped. To initialize from the snapshot instead, empty the directory first. A partial extraction left by an older version looks the same.{StagedArchiveNote(snapshotConfig.SnapshotFileName, snapshotPath, dbPath)}");
+                    _logger.Warn($"The database directory {dbPath:hide} holds content and no snapshot extraction marker, so it is kept and snapshot initialization is skipped. To initialize from the snapshot instead, empty the directory first. A partial extraction left by an older version looks the same.");
             }
             else if (_logger.IsInfo)
             {
@@ -201,31 +201,6 @@ public class InitDatabaseSnapshot(
 
     // No directory part, so not rooted either.
     private static bool IsPlainFileName(string name) => name is not ("" or "." or "..") && Path.GetFileName(name) == name;
-
-    // A staged archive can be large, and nothing deletes it while the database is kept. Only a plain file name names a file
-    // in the snapshot directory, and only a file outside the database directory can be a staged archive: inside it, the file
-    // is the database's own, such as RocksDB's CURRENT. Both rules are enforced only later, when the snapshot is initialized.
-    // A plain file name keeps the combined path nonempty when the configured snapshot directory is empty; a path that cannot
-    // be resolved omits the note.
-    private static string StagedArchiveNote(string fileName, string snapshotPath, string dbPath) =>
-        IsPlainFileName(fileName) && File.Exists(snapshotPath) && IsOutsideDatabase(snapshotPath, dbPath)
-            ? $" A snapshot archive also stays at {(SensitiveLogMasking.Enabled ? "[redacted]" : snapshotPath)}; delete it by hand if the snapshot is not wanted."
-            : "";
-
-    // The note is advice and must not fail the step that keeps the database. Resolving a relative path reads the working
-    // directory, which can be gone, and the configured paths can hold characters no path may hold: such a path counts as
-    // inside, so the note is left out.
-    private static bool IsOutsideDatabase(string path, string dbPath)
-    {
-        try
-        {
-            return !IsWithin(path, dbPath);
-        }
-        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
-        {
-            return false;
-        }
-    }
 
     // Whether the path is the directory or lies inside it, comparing full paths as configured: links are not resolved, and
     // only whole path components match. Letter case is ignored on Windows and macOS, whose filesystems usually ignore it.

@@ -335,22 +335,16 @@ public class InitDatabaseSnapshotTests
         logger.Received(warns ? 0 : 1).Info(Arg.Is<string>(line => line.Contains("Database already exists")));
     }
 
-    [TestCase("staged", false, TestName = "Execute_PopulatedBesideAStagedArchive_TheWarningNamesTheArchive")]
-    [TestCase("staged", true, TestName = "Execute_PopulatedBesideAStagedArchiveWithMaskedPaths_TheWarningRedactsItsPath")]
-    [TestCase("none", false, TestName = "Execute_PopulatedWithoutAStagedArchive_TheWarningNamesNoArchive")]
-    [TestCase("no plain name", false, TestName = "Execute_PopulatedBesideAFileOutsideTheSnapshotDirectory_TheWarningNamesNoArchive")]
-    public async Task Execute_PopulatedBesideAStagedArchive_TheWarningNamesTheArchive(string archive, bool masked)
+    [TestCase(false, TestName = "Execute_PopulatedBesideAStagedArchive_TheWarningAdvisesNoDeletionAndTheArchiveStays")]
+    [TestCase(true, TestName = "Execute_PopulatedBesideAStagedArchiveWithMaskedPaths_TheWarningAdvisesNoDeletionAndNamesNoPath")]
+    public async Task Execute_PopulatedBesideAStagedArchive_TheWarningAdvisesNoDeletionAndTheArchiveStays(bool masked)
     {
         // A two-phase download stopped before the claim, then a database the node synced: the archive stays with the kept
-        // database, and the warning says where. A name that is not plain leads out of the snapshot directory, so a file
-        // there is not named.
-        if (archive == "no plain name")
-            _snapshotConfig.SnapshotFileName = "../snapshot.tar";
-        else
-            AdvanceCheckpoint(SnapshotStage.Verified);
+        // database. Comparing paths cannot tell it from a database file reached through an alias of the database directory,
+        // so the warning names no archive and advises no deletion.
+        AdvanceCheckpoint(SnapshotStage.Verified);
         string archivePath = Path.Combine(_snapshotConfig.SnapshotDirectory, _snapshotConfig.SnapshotFileName);
-        if (archive != "none")
-            File.WriteAllBytes(archivePath, [7, 8, 9]);
+        File.WriteAllBytes(archivePath, [7, 8, 9]);
         string synced = Path.Combine(_dbPath, "state", "000001.sst");
         Directory.CreateDirectory(Path.GetDirectoryName(synced)!);
         File.WriteAllBytes(synced, [1, 2, 3]);
@@ -370,15 +364,11 @@ public class InitDatabaseSnapshotTests
         string warning = logger.LogList.Single(static line => line.Contains("holds content and no snapshot extraction marker"));
         using (Assert.EnterMultipleScope())
         {
-            if (archive != "staged")
-                Assert.That(warning, Does.Not.Contain("snapshot archive"), "only an archive in the snapshot directory may be named");
-            else if (masked)
-                Assert.That(warning, Does.Contain("A snapshot archive also stays at [redacted];").And.Not.Contain(_tempDir.Path), "with masked paths the warning must name no path");
-            else
-                Assert.That(warning, Does.Contain($"A snapshot archive also stays at {archivePath};"), "the warning must say where the kept archive is");
-
-            if (archive != "none")
-                Assert.That(File.ReadAllBytes(archivePath), Is.EqualTo(new byte[] { 7, 8, 9 }), "the archive must be kept");
+            Assert.That(warning, Does.Not.Contain("snapshot archive").And.Not.Contain("delete it by hand").And.Not.Contain(archivePath),
+                "the warning must name no archive and advise no deletion");
+            if (masked)
+                Assert.That(warning, Does.Not.Contain(_tempDir.Path), "with masked paths the warning must name no path");
+            Assert.That(File.ReadAllBytes(archivePath), Is.EqualTo(new byte[] { 7, 8, 9 }), "the archive must be kept");
             Assert.That(File.ReadAllBytes(synced), Is.EqualTo(new byte[] { 1, 2, 3 }), "the database must be kept");
         }
     }
@@ -409,67 +399,35 @@ public class InitDatabaseSnapshotTests
         }
     }
 
-    [TestCase("sibling", true, TestName = "Execute_PopulatedBesideAnArchiveInASiblingWithTheSamePrefix_TheWarningNamesTheArchive")]
-    [TestCase("outside", true, TestName = "Execute_PopulatedWithAnEmptySnapshotDirectoryAndAnArchiveInTheWorkingDirectory_TheWarningNamesTheArchive")]
-    [TestCase("inside", false, TestName = "Execute_PopulatedWithAnEmptySnapshotDirectoryAndTheWorkingDirectoryInTheDatabase_TheWarningNamesNoArchive")]
-    [TestCase("parent and leaf", false, TestName = "Execute_PopulatedWithTheArchivePathAtTheDatabasePath_TheWarningNamesNoArchive")]
-    public async Task Execute_PopulatedWithAnArchiveCandidate_TheWarningNamesItOnlyOutsideTheDatabase(string layout, bool named)
+    [Test]
+    [Platform(Include = "Linux")] // creating links needs a privilege on Windows
+    public async Task Execute_PopulatedWithTheSnapshotDirectoryLinkedIntoTheDatabase_TheWarningAdvisesNoDeletion()
     {
-        // The combined archive path decides: a sibling whose name starts with the database directory's name lies outside, an
-        // empty snapshot directory leaves the path relative to the working directory, and the parent with the database
-        // directory's name as the file name is the database path itself.
-        string synced = Path.Combine(_dbPath, "state", "000001.sst");
-        string candidate;
-        switch (layout)
-        {
-            case "sibling":
-                _snapshotConfig.SnapshotDirectory = _dbPath + "-archives";
-                candidate = Path.Combine(_snapshotConfig.SnapshotDirectory, _snapshotConfig.SnapshotFileName);
-                break;
-            case "outside":
-                _snapshotConfig.SnapshotDirectory = "";
-                candidate = Path.Combine(_tempDir.Path, "work", _snapshotConfig.SnapshotFileName);
-                break;
-            case "inside":
-                _snapshotConfig.SnapshotDirectory = "";
-                candidate = Path.Combine(_dbPath, "state", _snapshotConfig.SnapshotFileName);
-                break;
-            default:
-                _snapshotConfig.SnapshotDirectory = _tempDir.Path;
-                _snapshotConfig.SnapshotFileName = Path.GetFileName(_dbPath);
-                candidate = _dbPath;
-                synced = _dbPath;
-                break;
-        }
-        Directory.CreateDirectory(Path.GetDirectoryName(synced)!);
-        File.WriteAllBytes(synced, [1, 2, 3]);
-        Directory.CreateDirectory(Path.GetDirectoryName(candidate)!);
-        if (candidate != synced)
-            File.WriteAllBytes(candidate, [7, 8, 9]);
-        string snapshotPath = Path.Combine(_snapshotConfig.SnapshotDirectory, _snapshotConfig.SnapshotFileName);
+        // A link outside the database directory gives its state directory a second name, which comparing paths cannot see:
+        // the file at the configured archive path is the database's own, such as RocksDB's CURRENT.
+        string state = Path.Combine(_dbPath, "state");
+        Directory.CreateDirectory(state);
+        string live = Path.Combine(state, "CURRENT");
+        File.WriteAllBytes(live, [1, 2, 3]);
+        string link = Path.Combine(_tempDir.Path, "staging");
+        Directory.CreateSymbolicLink(link, state);
+        _snapshotConfig.SnapshotDirectory = link;
+        _snapshotConfig.SnapshotFileName = "CURRENT";
+        string aliased = Path.Combine(link, "CURRENT");
         TestLogger logger = new();
         _api.LogManager.Returns(new OneLoggerLogManager(new(logger)));
-        string workingDirectory = Environment.CurrentDirectory;
-        try
-        {
-            if (_snapshotConfig.SnapshotDirectory.Length == 0)
-                Environment.CurrentDirectory = Path.GetDirectoryName(candidate)!;
-            await new InitDatabaseSnapshot(_api, DrivesWithFreeSpace(long.MaxValue)).Execute(CancellationToken.None);
-        }
-        finally
-        {
-            Environment.CurrentDirectory = workingDirectory;
-        }
+
+        await new InitDatabaseSnapshot(_api, DrivesWithFreeSpace(long.MaxValue)).Execute(CancellationToken.None);
 
         string warning = logger.LogList.Single(static line => line.Contains("holds content and no snapshot extraction marker"));
         using (Assert.EnterMultipleScope())
         {
-            if (named)
-                Assert.That(warning, Does.Contain($"A snapshot archive also stays at {snapshotPath};"), "an archive outside the database directory must be named");
-            else
-                Assert.That(warning, Does.Not.Contain("snapshot archive").And.Not.Contain("delete it by hand"), "a file at or in the database directory must not be named as an archive to delete");
-            Assert.That(File.ReadAllBytes(candidate), Is.EqualTo(candidate == synced ? new byte[] { 1, 2, 3 } : new byte[] { 7, 8, 9 }), "the file must be kept");
-            Assert.That(File.ReadAllBytes(synced), Is.EqualTo(new byte[] { 1, 2, 3 }), "the database must be kept");
+            Assert.That(File.Exists(aliased), Is.True, "precondition: the configured archive path reaches the database file");
+            Assert.That(warning, Does.Contain("so it is kept and snapshot initialization is skipped"), "the warning must say that the database is kept and the snapshot skipped");
+            Assert.That(warning, Does.Not.Contain("snapshot archive").And.Not.Contain("delete it by hand").And.Not.Contain(aliased).And.Not.Contain(live),
+                "a database file reached through a link must not be named as an archive to delete");
+            Assert.That(File.ReadAllBytes(live), Is.EqualTo(new byte[] { 1, 2, 3 }), "the database must be kept");
+            Assert.That(new DirectoryInfo(link).LinkTarget, Is.EqualTo(state), "the link must stay");
         }
     }
 
@@ -478,8 +436,8 @@ public class InitDatabaseSnapshotTests
     [TestCase("working directory", TestName = "Execute_PopulatedWithARelativeSnapshotDirectoryAndNoWorkingDirectory_TheWarningNamesNoArchive")]
     public async Task Execute_PopulatedWithAnUnusableArchivePath_TheWarningNamesNoArchive(string unusable)
     {
-        // The archive note is advice: a path that cannot be resolved leaves it out, and the database is kept and the snapshot
-        // skipped as without it.
+        // A snapshot path that cannot be resolved does not fail the start: the database is kept and the snapshot skipped, and
+        // the warning names no archive.
         if (unusable == "working directory" && !OperatingSystem.IsLinux())
             Assert.Ignore("Only Linux lets a process keep a removed directory as its working directory.");
         switch (unusable)
@@ -527,9 +485,9 @@ public class InitDatabaseSnapshotTests
     [Test]
     public async Task Execute_PopulatedAtARelativePathThatStopsResolving_TheWarningNamesNoArchive()
     {
-        // The archive note resolves the database path too. With an existing archive at an absolute path, a relative database
-        // path whose working directory is removed after admission, here while the unrecognized checkpoint is reported, reaches
-        // the note's exception handler, which leaves the note out.
+        // With an existing archive at an absolute path, a relative database path whose working directory is removed after
+        // admission, here while the unrecognized checkpoint is reported, does not fail the start, and the warning names no
+        // archive.
         if (!OperatingSystem.IsLinux())
             Assert.Ignore("Only Linux lets a process keep a removed directory as its working directory.");
         string work = Path.Combine(_tempDir.Path, "work");
@@ -567,8 +525,8 @@ public class InitDatabaseSnapshotTests
         string warning = warnings.Single(static line => line.Contains("holds content and no snapshot extraction marker"));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Directory.Exists(work), Is.False, "precondition: the working directory is removed before the archive note");
-            Assert.That(warning, Does.Not.Contain("snapshot archive").And.Not.Contain("delete it by hand").And.Not.Contain(_snapshotPath), "a database path that cannot be resolved must leave the note and the archive path out");
+            Assert.That(Directory.Exists(work), Is.False, "precondition: the working directory is removed before the warning");
+            Assert.That(warning, Does.Not.Contain("snapshot archive").And.Not.Contain("delete it by hand").And.Not.Contain(_snapshotPath), "a database path that cannot be resolved must leave the archive and its path out");
             Assert.That(File.ReadAllBytes(synced), Is.EqualTo(new byte[] { 1, 2, 3 }), "the database must be kept");
             Assert.That(File.ReadAllBytes(_snapshotPath), Is.EqualTo(new byte[] { 7, 8, 9 }), "the archive must be kept");
         }
