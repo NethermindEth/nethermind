@@ -19,6 +19,12 @@ REVIEWED_STREAMING_REPLAYS = (REVIEWED_STREAMING_REVISION, "0b31df7edbe3e062fffd
 BINARIES = ("eez-composer", "eez-follower", "eez-proof-signer", "eez-genesis-state-root", "eez-genesis-block-hash")
 
 
+def rollup0_binaries(checkout):
+    if checkout is not None and (checkout / "provers/stateful-ecdsa/Cargo.toml").is_file():
+        return BINARIES + ("eez-prover-stateful",)
+    return BINARIES
+
+
 def api(path, repository=REPOSITORY):
     if repository not in PROFILES.values():
         raise ValueError("unsupported upstream repository")
@@ -208,7 +214,7 @@ def runtime(args):
         raise ValueError("upstream runtime digest mismatch")
     hashes = {}
     with zipfile.ZipFile(archive) as bundle:
-        for name in BINARIES:
+        for name in rollup0_binaries(args.checkout):
             candidates = [entry for entry in bundle.infolist() if entry.filename == name]
             if len(candidates) != 1 or not 0 < candidates[0].file_size <= 256 * 1024 * 1024:
                 raise ValueError("missing, duplicated or oversized runtime binary: " + name)
@@ -284,7 +290,8 @@ def record_build(args):
         if actual != sha(expected):
             raise ValueError("runtime build source differs from selected revision")
     hashes = {}
-    names = BINARIES + (("e2e-causal-verify", "verify_blob_evidence") if manifest.get("profile") == "rollupx" else ())
+    names = (BINARIES + ("e2e-causal-verify", "verify_blob_evidence")
+             if manifest.get("profile") == "rollupx" else rollup0_binaries(args.checkout))
     for name in names:
         path = args.output / name
         if not path.is_file() or not os.access(path, os.X_OK) or not 0 < path.stat().st_size <= 1024 * 1024 * 1024:

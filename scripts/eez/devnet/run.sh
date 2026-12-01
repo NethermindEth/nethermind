@@ -77,8 +77,12 @@ export KURTOSIS_ARGS_FILE="$EEZ_CI_RESULT_DIR/ci-args-template.yaml"
     git -C "$EEZ_UPSTREAM/eez-core-protocol" rev-parse HEAD
 } > "$EEZ_CI_RESULT_DIR/tools.txt"
 run_timeout=13m
-if [[ "$profile" == rollupx && "$EEZ_SUITE" == protocol ]]; then
-    run_timeout=56m
+if [[ "$profile" == rollupx ]]; then
+    # Each live partition starts a full L1 and runs upstream fault recovery after its waves.
+    run_timeout=19m
+    if [[ "$EEZ_SUITE" == protocol ]]; then
+        run_timeout=56m
+    fi
 fi
 timeout --kill-after=5s "$run_timeout" bash "$EEZ_UPSTREAM/testing/kurtosis/run-ci.sh"
 if [[ "$EEZ_SUITE" == recovery ]]; then

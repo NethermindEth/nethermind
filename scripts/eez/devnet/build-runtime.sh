@@ -7,12 +7,12 @@ if [[ "$EEZ_PROFILE" == rollup0 ]]; then
   python3 "$HERE/embedded.py" prepare --upstream "$EEZ_UPSTREAM" \
     --manifest "$EEZ_CI_RESULT_DIR/upstream.json" --output "$EEZ_CI_RESULT_DIR/embedded/inventory.json"
   python3 "$HERE/controls.py" install
-  runtime_targets=()
+  runtime_targets=(-p eez-node-e2e)
   if test ! -x "$EEZ_RUNTIME_DIR/eez-composer"; then
-    runtime_targets=(-p eez-node -p eez-follower --bins --examples)
+    runtime_targets+=(-p eez-node -p eez-follower --bins --examples)
     if test ! -f scripts/provers-cargo.sh; then runtime_targets+=(-p eez-prover-stateless); fi
   fi
-  cargo build --locked --profile ci-e2e -p eez-node-e2e "${runtime_targets[@]}" --message-format=json-render-diagnostics --timings \
+  cargo build --locked --profile ci-e2e "${runtime_targets[@]}" --message-format=json-render-diagnostics --timings \
     --test durability --test resumption --test resumption_append --test native_system --test contract_post --test partial_consumption --test nethermind_streaming_controls \
     > "$EEZ_CI_RESULT_DIR/test-build.jsonl"
   cp target/cargo-timings/cargo-timing.html "$EEZ_CI_RESULT_DIR/cargo-timing.html"
@@ -33,6 +33,10 @@ if test ! -x "$EEZ_RUNTIME_DIR/eez-composer"; then
   if [[ "$EEZ_PROFILE" == rollup0 ]]; then
     if test -f scripts/provers-cargo.sh; then
       bash scripts/provers-cargo.sh build --profile ci-e2e --target-dir target -p eez-prover-stateless --bin eez-proof-signer
+    fi
+    if test -f provers/stateful-ecdsa/Cargo.toml; then
+      bash scripts/provers-cargo.sh --stateful build --profile ci-e2e --target-dir target -p eez-prover-stateful --bin eez-prover-stateful
+      cp target/ci-e2e/eez-prover-stateful "$EEZ_RUNTIME_DIR/"
     fi
     cp target/ci-e2e/eez-composer target/ci-e2e/eez-follower target/ci-e2e/eez-proof-signer "$EEZ_RUNTIME_DIR/"
     cp target/ci-e2e/examples/genesis_state_root "$EEZ_RUNTIME_DIR/eez-genesis-state-root"
