@@ -391,6 +391,12 @@ public class InclusionListBuilderTests
         yield return new TestCaseData(FrameTx(TestItem.AddressB, nonce: 2)).SetName("Leaves_out_a_candidate_not_at_the_account_nonce");
         yield return new TestCaseData(FrameTx(TestItem.AddressB, nonce: 3, frames: [new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressC, 50_000, UInt256.Zero, default)]))
             .SetName("Leaves_out_a_frame_transaction_with_no_profile_2_prefix");
+        yield return new TestCaseData(FrameTx(TestItem.AddressB, nonce: 3, frames:
+            [
+                new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecution, target: null, 50_000, UInt256.Zero, default),
+                new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, TestItem.AddressC, 50_000, UInt256.Zero, default),
+            ]))
+            .SetName("Leaves_out_a_sponsored_frame_transaction");
         yield return new TestCaseData(FrameTx(TestItem.AddressB, nonce: 3, frames: [SelfVerify(Eip8369Constants.MaxVerifyGasPerTx + 1)]))
             .SetName("Leaves_out_a_frame_transaction_over_MAX_VERIFY_GAS_PER_TX");
         yield return new TestCaseData(FrameTx(TestItem.AddressB, nonce: 3, maxFeePerGas: 4)).SetName("Leaves_out_a_candidate_below_the_next_base_fee");
