@@ -71,7 +71,7 @@ public class Eth74ProtocolHandler(
     public override void Init()
     {
         base.Init();
-        _servingAllowance = servingBudget.Join();
+        _servingAllowance = servingBudget.Join(Session.Node.Id);
     }
 
     protected override void OnDisposed()
@@ -111,7 +111,7 @@ public class Eth74ProtocolHandler(
         long limit = _servingAllowance?.Reserve() ?? 0;
         long totalSize = 0;
         long charged = 1;
-        for (int i = 0; i < served && totalSize < limit && !cancellationToken.IsCancellationRequested; i++)
+        for (int i = 0; i < served && totalSize < limit && !cancellationToken.IsCancellationRequested && servingBudget.HasRoom(); i++)
         {
             byte[] proof = GetProof(hashes[i]);
             if (!servingBudget.TryTake(Rlp.LengthOf(proof))) break;
