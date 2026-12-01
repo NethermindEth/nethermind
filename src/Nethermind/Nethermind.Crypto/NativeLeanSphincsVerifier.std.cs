@@ -46,9 +46,21 @@ public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
 
     /// <remarks>leanVM's x64 build requires AVX2 and PCLMULQDQ; without them its native code could fault the process instead of returning.</remarks>
     private static uint ProbeBackend() =>
-        RuntimeInformation.ProcessArchitecture == Architecture.X64 && !(Avx2.IsSupported && Pclmulqdq.IsSupported)
+        CpuLacksBackendFeatures()
             ? throw new PlatformNotSupportedException("leanVM's native backend needs AVX2 and PCLMULQDQ on x64.")
             : LeanPq.ProtocolVersion;
+
+    /// <remarks>Reads CPUID rather than <c>Avx2.IsSupported</c>, which follows the runtime's own intrinsic settings and not
+    /// what the native library can execute. With x86 intrinsics disabled the CPU cannot be queried, so the backend is trusted.</remarks>
+    private static bool CpuLacksBackendFeatures()
+    {
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64 || !X86Base.IsSupported) return false;
+        const int PclmulqdqEcxBit = 1 << 1;
+        const int Avx2EbxBit = 1 << 5;
+        int features = X86Base.CpuId(1, 0).Ecx;
+        int extendedFeatures = X86Base.CpuId(7, 0).Ebx;
+        return (features & PclmulqdqEcxBit) == 0 || (extendedFeatures & Avx2EbxBit) == 0;
+    }
 
     private void EnsureAvailable()
     {
