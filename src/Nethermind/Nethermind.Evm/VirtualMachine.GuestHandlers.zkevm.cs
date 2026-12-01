@@ -1914,15 +1914,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>Exchanges the words <paramref name="first"/> and <paramref name="second"/> below <paramref name="end"/>, the slot above the top word.</summary>
+        /// <remarks>
+        /// Each word is addressed once, and its limbs off that address: the JIT does not take a variable depth out of the
+        /// limb offsets, so addressing every limb off <paramref name="end"/> computes the depth again for each one.
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SwapWords(ref ulong end, nint first, nint second)
         {
-            nint top = -first * LimbsPerWord;
-            nint bottom = -second * LimbsPerWord;
-            SwapLimbs(ref end, top, bottom);
-            SwapLimbs(ref end, top + 1, bottom + 1);
-            SwapLimbs(ref end, top + 2, bottom + 2);
-            SwapLimbs(ref end, top + 3, bottom + 3);
+            ref ulong top = ref Unsafe.Subtract(ref end, first * LimbsPerWord);
+            ref ulong bottom = ref Unsafe.Subtract(ref end, second * LimbsPerWord);
+            SwapLimbs(ref top, ref bottom, 0);
+            SwapLimbs(ref top, ref bottom, 1);
+            SwapLimbs(ref top, ref bottom, 2);
+            SwapLimbs(ref top, ref bottom, 3);
         }
 
         /// <summary>Exchanges the limbs at <paramref name="top"/> and <paramref name="bottom"/> limbs from <paramref name="end"/>.</summary>
@@ -1933,6 +1937,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ulong limb = Unsafe.Add(ref end, bottom);
             Unsafe.Add(ref end, bottom) = Unsafe.Add(ref end, top);
             Unsafe.Add(ref end, top) = limb;
+        }
+
+        /// <summary>Exchanges the limbs <paramref name="limb"/> of the words at <paramref name="top"/> and <paramref name="bottom"/>.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SwapLimbs(ref ulong top, ref ulong bottom, nint limb)
+        {
+            ulong value = Unsafe.Add(ref bottom, limb);
+            Unsafe.Add(ref bottom, limb) = Unsafe.Add(ref top, limb);
+            Unsafe.Add(ref top, limb) = value;
         }
 
         /// <summary>PUSH1 with its immediate and the opcode after it read from one address.</summary>
