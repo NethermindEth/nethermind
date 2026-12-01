@@ -154,7 +154,7 @@ namespace Nethermind.Consensus.Processing
                 return;
 
             IPrecompile? p256Precompile = ResolveP256Precompile(releaseSpec, p256Active);
-            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, p256Precompile, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), cancellationToken);
+            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, p256Precompile, Math.Max(1, (group?.Concurrency ?? Environment.ProcessorCount) / 2), cancellationToken);
             Volatile.Write(ref _current, recovery);
             try
             {
