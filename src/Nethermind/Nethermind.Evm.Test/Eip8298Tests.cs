@@ -266,6 +266,38 @@ public class Eip8298Tests : VirtualMachineTestsBase
         }
     }
 
+    public enum InnerRunEnd { Revert, Invalid }
+
+    [Test]
+    public void NestedSelfCall_InnerAdoptionDiscarded_OuterAdoptionWritten([Values] InnerRunEnd innerEnd)
+    {
+        DeploySource();
+        Address other = TestItem.AddressD;
+        TestState.CreateAccount(other, 1.Ether);
+        TestState.InsertCode(other, Prepare.EvmCode.PushData(3).PushData(4).Op(Instruction.ADD).STOP().Done, Spec);
+        byte[] outerRun = Prepare.EvmCode
+            .PushData(1).PushData(1).Op(Instruction.SSTORE)
+            .SETCODEFROM(Source).POP()
+            .Call(Recipient, 200_000).POP()
+            .STOP().Done;
+        int innerAt = 6 + outerRun.Length;
+        Prepare innerRun = Prepare.EvmCode.Op(Instruction.JUMPDEST).SETCODEFROM(other).POP();
+        byte[] code =
+        [
+            .. Prepare.EvmCode.PushData(1).Op(Instruction.SLOAD).PushData(innerAt).Op(Instruction.JUMPI).Done,
+            .. outerRun,
+            .. (innerEnd == InnerRunEnd.Revert ? innerRun.Revert(0, 0) : innerRun.Op(Instruction.INVALID)).Done,
+        ];
+
+        TestAllTracerWithOutput result = Execute(Activation, 1_000_000, code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StatusCode, Is.EqualTo(StatusCode.Success));
+            AssertCodeHash(Recipient, SourceCodeHash);
+        }
+    }
+
     public enum DelegatedRun { DelegatedCode, DelegatedCodeCallingItself, Module }
 
     [Test]
