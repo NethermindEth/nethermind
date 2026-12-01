@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.IO;
 using System.Threading;
 using Nethermind.Blockchain;
@@ -158,7 +157,7 @@ public sealed class Profile2EligibilityReplayer(
     /// advancing from one evaluation index to the next applies only the changes between them.</remarks>
     private sealed class AccessListCursor
     {
-        private List<(uint Index, int Kind, int Item, int Change, ReadOnlyAccountChanges Account)> _changes = [];
+        private readonly List<(uint Index, int Order, int Kind, int Item, int Change, ReadOnlyAccountChanges Account)> _changes = [];
         private int _next;
 
         private const int Balance = 0, Nonce = 1, Code = 2, Storage = 3;
@@ -167,17 +166,16 @@ public sealed class Profile2EligibilityReplayer(
         {
             foreach (ReadOnlyAccountChanges account in blockAccessList.AccountChanges.AsSpan())
             {
-                for (int i = 0; i < account.BalanceChanges.Length; i++) _changes.Add((account.BalanceChanges[i].Index, Balance, i, 0, account));
-                for (int i = 0; i < account.NonceChanges.Length; i++) _changes.Add((account.NonceChanges[i].Index, Nonce, i, 0, account));
-                for (int i = 0; i < account.CodeChanges.Length; i++) _changes.Add((account.CodeChanges[i].Index, Code, i, 0, account));
+                for (int i = 0; i < account.BalanceChanges.Length; i++) _changes.Add((account.BalanceChanges[i].Index, _changes.Count, Balance, i, 0, account));
+                for (int i = 0; i < account.NonceChanges.Length; i++) _changes.Add((account.NonceChanges[i].Index, _changes.Count, Nonce, i, 0, account));
+                for (int i = 0; i < account.CodeChanges.Length; i++) _changes.Add((account.CodeChanges[i].Index, _changes.Count, Code, i, 0, account));
                 for (int slot = 0; slot < account.StorageChanges.Length; slot++)
                 {
                     StorageChange[] changes = account.StorageChanges[slot].Changes;
-                    for (int i = 0; i < changes.Length; i++) _changes.Add((changes[i].Index, Storage, slot, i, account));
+                    for (int i = 0; i < changes.Length; i++) _changes.Add((changes[i].Index, _changes.Count, Storage, slot, i, account));
                 }
             }
-            // OrderBy is stable, so a field changed twice at one index keeps the list's own order.
-            _changes = [.. _changes.OrderBy(static c => c.Index)];
+            _changes.Sort(static (a, b) => a.Index != b.Index ? a.Index.CompareTo(b.Index) : a.Order.CompareTo(b.Order));
         }
 
         /// <summary>Applies every change recorded before <paramref name="blockAccessIndex"/> not yet applied.</summary>
@@ -185,7 +183,7 @@ public sealed class Profile2EligibilityReplayer(
         {
             for (; _next < _changes.Count && _changes[_next].Index < blockAccessIndex; _next++)
             {
-                (_, int kind, int item, int change, ReadOnlyAccountChanges account) = _changes[_next];
+                (_, _, int kind, int item, int change, ReadOnlyAccountChanges account) = _changes[_next];
                 Address address = account.Address;
                 state.CreateAccountIfNotExists(address, UInt256.Zero);
                 switch (kind)

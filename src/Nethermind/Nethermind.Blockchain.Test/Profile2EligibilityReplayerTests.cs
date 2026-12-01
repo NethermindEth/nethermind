@@ -56,6 +56,11 @@ public class Profile2EligibilityReplayerTests
             yield return Case("Pre-execution writes precede index zero", 0,
                 Changes(storage: [new ReadOnlySlotChanges(0, [new StorageChange(0, 1)])]), 0, false);
 
+            yield return Case("Later of two writes to one slot at one index is the value read", 0,
+                Changes(storage: [new ReadOnlySlotChanges(0, [new StorageChange(1, 1), new StorageChange(1, 0)])]), 2, true);
+            yield return Case("Earlier of two writes to one slot at one index is overwritten", 0,
+                Changes(storage: [new ReadOnlySlotChanges(0, [new StorageChange(1, 0), new StorageChange(1, 1)])]), 2, false);
+
             ReadOnlyAccountChanges nonceBumpedByTx0 = Changes(nonces: [new NonceChange(1, 1)]);
             yield return Case("Nonce still matches before the transaction that bumps it", 0, nonceBumpedByTx0, 0, true);
             yield return Case("Nonce mismatch after the transaction that bumps it", 0, nonceBumpedByTx0, 1, false);
