@@ -51,7 +51,7 @@ public class ExecutionPayloadV4Tests
     [Test]
     public void TryGetBlock_commits_the_header_to_the_dependency_proof_and_Create_carries_it_back([Values] bool empty)
     {
-        byte[] proof = empty ? [] : [Eip8141Constants.DependencyProofVersionRaw, 0xc1, 0x01];
+        byte[] proof = empty ? [] : [0x01, 0xc1, 0x01];
         ExecutionPayloadV5 payload = new()
         {
             BlockAccessList = BlockAccessListDecoder.EncodeToBytes(Build.A.BlockAccessList.TestObject),
@@ -295,7 +295,7 @@ public class ExecutionPayloadV4Tests
     [Test]
     public void NewPayloadV4_refuses_a_frame_fork_without_Amsterdam()
     {
-        TestSpecProvider specProvider = new(new OverridableReleaseSpec(Osaka.Instance) { IsEip8141Enabled = true });
+        TestSpecProvider specProvider = new(new OverridableReleaseSpec(Osaka.Instance) { IsDependencyProofEnabled = true });
         ExecutionPayloadV3 payload = new() { BlockNumber = 1, Timestamp = 15 };
 
         Assert.That(payload.ValidateForkOnNewPayload(specProvider, EngineApiVersions.NewPayload.V4), Is.False);

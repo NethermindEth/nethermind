@@ -459,7 +459,7 @@ public partial class EngineModuleTests
         }
 
         // execution-apis#1041: once EIP-8141 is active the payload carries its dependency proof, which only V7 takes.
-        IReleaseSpec bogotaWithFrames = new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true };
+        IReleaseSpec bogotaWithFrames = new OverridableReleaseSpec(Bogota.Instance) { IsDependencyProofEnabled = true };
         yield return new TestCaseData(bogotaWithFrames, EngineApiVersions.NewPayload.V6) { ExpectedResult = MergeErrorCodes.UnsupportedFork }
             .SetArgDisplayNames("V6", "Bogota+EIP-8141");
         yield return new TestCaseData(bogotaWithFrames, EngineApiVersions.NewPayload.V7) { ExpectedResult = ErrorCodes.None }

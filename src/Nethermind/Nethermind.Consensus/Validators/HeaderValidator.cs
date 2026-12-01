@@ -512,12 +512,12 @@ namespace Nethermind.Consensus.Validators
         /// <remarks>A genesis header is exempt from the presence check: it has no transactions to depend on.</remarks>
         protected bool ValidateDependencyProofHash(BlockHeader header, IReleaseSpec spec, ref string? error)
         {
-            if (spec.IsEip8141Enabled ? header.DependencyProofHash is not null || header.IsGenesis : header.DependencyProofHash is null)
+            if (spec.IsDependencyProofEnabled ? header.DependencyProofHash is not null || header.IsGenesis : header.DependencyProofHash is null)
             {
                 return true;
             }
 
-            error = spec.IsEip8141Enabled ? BlockErrorMessages.MissingDependencyProofHash : BlockErrorMessages.DependencyProofHashNotEnabled;
+            error = spec.IsDependencyProofEnabled ? BlockErrorMessages.MissingDependencyProofHash : BlockErrorMessages.DependencyProofHashNotEnabled;
             if (_logger.IsWarn) _logger.Warn(error);
             return false;
         }

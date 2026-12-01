@@ -91,9 +91,9 @@ public class MergeP2PCapabilityResolverTests
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         IReleaseSpec head = Substitute.For<IReleaseSpec>();
         head.IsEip7594Enabled.Returns(eip7594Enabled);
-        head.IsEip8141Enabled.Returns(false);
+        head.IsDependencyProofEnabled.Returns(false);
         IReleaseSpec final = Substitute.For<IReleaseSpec>();
-        final.IsEip8141Enabled.Returns(eip8141Scheduled);
+        final.IsDependencyProofEnabled.Returns(eip8141Scheduled);
         specProvider.GetCurrentHeadSpec().Returns(head);
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(final);
         using MergeP2PCapabilityResolver resolver = new(poSSwitcher, new TxPoolConfig { BlobsSupport = blobs }, specProvider);

@@ -47,7 +47,8 @@ public partial class BlockProcessor(
     ILogManager logManager,
     IWithdrawalProcessor withdrawalProcessor,
     IExecutionRequestsProcessor executionRequestsProcessor,
-    IBlockAccessListManager balManager)
+    IBlockAccessListManager balManager,
+    IDependencyProofHandler? dependencyProofHandler = null)
     : IBlockProcessor
 {
     private static readonly ParallelOptions SmallBloomOptions = new() { MaxDegreeOfParallelism = 2 };
@@ -234,34 +235,23 @@ public partial class BlockProcessor(
         _systemContractHandler.ApplyBlockhashStateChanges(header, spec);
         CommitState(spec);
 
-        // EIP-8141: a block being validated re-joins its segregated proof frames with their proofs from the dependency
-        // proof; a block being produced builds the proof from its transactions' proofs once they are chosen. Without
-        // validation, as in tracing, the proof is re-joined only when the block carries it. The zkVM guest's input
-        // carries the proofs inline, so the guest checks the header's commitment against them instead.
+        // EIP-8141: a block being validated readies its transactions with its dependency proof; a block being produced
+        // builds the proof once its transactions are chosen. The zkVM guest's input carries the segregated proofs inline,
+        // so the guest checks the header's commitment against them instead.
         bool isProducing = _blockTransactionsExecutor is IBlockProductionTransactionsExecutor;
-        bool hasDependencyProof = !ZkEvmFlag.IsActive && spec.IsEip8141Enabled;
-        TxFrame[]?[]? replacedFrames = null;
-        if (hasDependencyProof && !isProducing && (block.DependencyProof is not null || !options.ContainsFlag(ProcessingOptions.NoValidation)))
-        {
-            replacedFrames = FrameTxDependencyProof.Attach(block);
-        }
-        else if (ZkEvmFlag.IsActive && spec.IsEip8141Enabled && !options.ContainsFlag(ProcessingOptions.NoValidation))
+        bool hasDependencyProof = !ZkEvmFlag.IsActive && spec.IsDependencyProofEnabled;
+        if (ZkEvmFlag.IsActive && spec.IsEip8141Enabled && !options.ContainsFlag(ProcessingOptions.NoValidation))
         {
             FrameTxDependencyProof.CheckInline(block);
         }
 
         TxReceipt[] receipts;
-        try
+        using (hasDependencyProof && !isProducing ? BlockDependencyProof.Attach(block, dependencyProofHandler, options.ContainsFlag(ProcessingOptions.NoValidation)) : null)
         {
             receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
         }
-        finally
-        {
-            // The proofs served execution only; the block keeps the form it arrived in.
-            if (hasDependencyProof) FrameTxDependencyProof.Restore(block, replacedFrames);
-        }
 
-        if (hasDependencyProof && isProducing) FrameTxDependencyProof.Build(block);
+        if (hasDependencyProof && isProducing) BlockDependencyProof.Build(block, dependencyProofHandler);
 
         // Signal that transactions are done — subscribers can cancel background work (e.g. prewarmer)
         // to free the thread pool for blooms, receipts root, state root parallel work below

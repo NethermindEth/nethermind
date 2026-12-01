@@ -100,7 +100,7 @@ public class GetPayloadDirectResponseTests
     public async Task Direct_response_json_matches_dto_json_for_v7([Values] bool carriesProof)
     {
         (Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) = CreatePayloadInputs(1, 0, true, true, BalKind.Encoded, 42UL);
-        block.DependencyProof = carriesProof ? [Eip8141Constants.DependencyProofVersionRaw, 0xc2, 0x81, 0x01] : null;
+        block.DependencyProof = carriesProof ? [0x01, 0xc2, 0x81, 0x01] : null;
         object plain = CreatePlainResult(7, block, blobsBundle, executionRequests);
         IStreamableResult direct = CreateDirectResult(7, block, blobsBundle, executionRequests);
 
@@ -111,7 +111,7 @@ public class GetPayloadDirectResponseTests
         {
             Assert.That(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(actual)), Is.True);
             Assert.That(JsonNode.Parse(actual)!["executionPayload"]!["dependencyProof"]!.GetValue<string>(),
-                Is.EqualTo((carriesProof ? block.DependencyProof! : Eip8141Constants.EmptyDependencyProof.ToArray()).ToHexString(true)));
+                Is.EqualTo((carriesProof ? block.DependencyProof! : Array.Empty<byte>()).ToHexString(true)));
         }
     }
 

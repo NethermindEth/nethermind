@@ -3489,7 +3489,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task Should_return_capabilities()
     {
-        using MergeTestBlockchain chain = await CreateBlockchain(new OverridableReleaseSpec(Bogota.Instance) { IsEip8141Enabled = true });
+        using MergeTestBlockchain chain = await CreateBlockchain(new OverridableReleaseSpec(Bogota.Instance) { IsDependencyProofEnabled = true });
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
         IOrderedEnumerable<string> expected = typeof(IEngineRpcModule).GetMethods()
             .Select(static m => m.Name)

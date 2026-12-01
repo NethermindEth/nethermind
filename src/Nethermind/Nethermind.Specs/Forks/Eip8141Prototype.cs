@@ -14,5 +14,6 @@ public class Eip8141Prototype() : NamedReleaseSpec<Eip8141Prototype>(Amsterdam.I
     {
         spec.Name = "Eip8141Prototype";
         spec.IsEip8141Enabled = true;
+        spec.IsDependencyProofEnabled = true;
     }
 }

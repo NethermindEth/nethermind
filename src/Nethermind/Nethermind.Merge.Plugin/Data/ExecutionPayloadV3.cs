@@ -61,7 +61,7 @@ public class ExecutionPayloadV3 : ExecutionPayload, IExecutionPayloadFactory<Exe
         // carry a dependency proof, which only ExecutionPayloadV5 does.
         return spec.IsCancunEnabled
             && !spec.IsAmsterdamEnabled
-            && !spec.IsEip8141Enabled
+            && !spec.IsDependencyProofEnabled
             && spec.IsPragueEnabled == (newPayloadVersion >= EngineApiVersions.NewPayload.V4);
     }
 

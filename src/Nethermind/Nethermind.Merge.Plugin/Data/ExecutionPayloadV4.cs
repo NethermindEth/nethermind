@@ -235,7 +235,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
         // V5 and V6 share this payload type and differ only by the inclusion list beside it, so the
         // fork decides which version is valid. EIP-8141 moves to ExecutionPayloadV5.
         return spec.IsAmsterdamEnabled
-            && !spec.IsEip8141Enabled
+            && !spec.IsDependencyProofEnabled
             && spec.IsBogotaEnabled == (newPayloadVersion >= EngineApiVersions.NewPayload.V6);
     }
 

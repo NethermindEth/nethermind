@@ -71,8 +71,8 @@ public partial class EngineModuleTests
             (Amsterdam.Instance, [6]),
             // Only getPayloadV7 carries the EIP-8141 dependency proof, and its payload extends Amsterdam's, so a frame fork
             // without Amsterdam has no getPayload version rather than one whose payload cannot be imported back.
-            (new OverridableReleaseSpec(Osaka.Instance) { IsEip8141Enabled = true }, []),
-            (Eip8141Prototype.Instance, [7])
+            (new OverridableReleaseSpec(Osaka.Instance) { IsDependencyProofEnabled = true }, []),
+            (new OverridableReleaseSpec(Amsterdam.Instance) { IsDependencyProofEnabled = true }, [7])
         ];
         foreach ((IReleaseSpec spec, int[] versions) in forks)
         {

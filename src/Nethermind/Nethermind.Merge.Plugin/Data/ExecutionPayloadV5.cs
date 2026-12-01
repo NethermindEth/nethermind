@@ -20,7 +20,7 @@ public class ExecutionPayloadV5 : ExecutionPayloadV4, IExecutionPayloadFactory<E
     {
         TExecutionPayload executionPayload = ExecutionPayloadV4.Create<TExecutionPayload>(block);
         // A produced block always carries the proof its header commits to; one without commits to the empty proof.
-        executionPayload.DependencyProof = block.DependencyProof ?? Eip8141Constants.EmptyDependencyProof.ToArray();
+        executionPayload.DependencyProof = block.DependencyProof ?? [];
         return executionPayload;
     }
 
@@ -37,7 +37,7 @@ public class ExecutionPayloadV5 : ExecutionPayloadV4, IExecutionPayloadFactory<E
         // Checked before anything is hashed, as execution-apis requires of engine_newPayloadV7.
         if (DependencyProof is { Length: > Eip8141Constants.MaxDependencyProofBytes })
         {
-            return Result<Block>.Fail(FrameTxDependencyProof.TooLarge);
+            return Result<Block>.Fail(BlockDependencyProof.TooLarge);
         }
 
         Result<Block> baseResult = base.TryGetBlock(totalDifficulty);
@@ -55,7 +55,7 @@ public class ExecutionPayloadV5 : ExecutionPayloadV4, IExecutionPayloadFactory<E
     public override bool ValidateForkOnNewPayload(ISpecProvider specProvider, int newPayloadVersion)
     {
         IReleaseSpec spec = specProvider.GetSpec(BlockNumber, Timestamp);
-        return newPayloadVersion >= EngineApiVersions.NewPayload.V7 && spec.IsEip8141Enabled && spec.IsAmsterdamEnabled;
+        return newPayloadVersion >= EngineApiVersions.NewPayload.V7 && spec.IsDependencyProofEnabled && spec.IsAmsterdamEnabled;
     }
 
     /// <summary>

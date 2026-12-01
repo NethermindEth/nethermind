@@ -151,7 +151,7 @@ internal static class GetPayloadDirectResponseWriter
 
         if (includeDependencyProof)
         {
-            byte[] dependencyProof = block.DependencyProof ?? Eip8141Constants.EmptyDependencyProof.ToArray();
+            byte[] dependencyProof = block.DependencyProof ?? [];
             writer.Write(",\"dependencyProof\":"u8);
             HexWriter.WriteHexString(writer, dependencyProof, chunked: dependencyProof.Length > PayloadBodiesDirectResponseWriter.HexChunkThreshold);
         }

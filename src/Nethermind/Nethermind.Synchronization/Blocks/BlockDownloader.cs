@@ -652,7 +652,7 @@ namespace Nethermind.Synchronization.Blocks
                     EncodedBlockAccessList = entry.EncodedAccessList,
                     // A block committing to the empty proof carries it, so it is stored and served as for a block from newPayload.
                     DependencyProof = entry.DependencyProof
-                        ?? (entry.Header.DependencyProofHash == Eip8141Constants.EmptyDependencyProofHash ? Eip8141Constants.EmptyDependencyProof.ToArray() : null)
+                        ?? (entry.Header.DependencyProofHash == Keccak.OfAnEmptyString ? Array.Empty<byte>() : null)
                 };
 
                 if (_logger.IsTrace) _logger.Trace($"Adding block to requests map {entry.Header.Number}");
@@ -1228,7 +1228,7 @@ namespace Nethermind.Synchronization.Blocks
 
             /// <remarks>A block committing to the empty proof needs none.</remarks>
             public bool HasDependencyProof =>
-                Header.DependencyProofHash is not { } proofHash || proofHash == Eip8141Constants.EmptyDependencyProofHash
+                Header.DependencyProofHash is not { } proofHash || proofHash == Keccak.OfAnEmptyString
                 || DependencyProof is not null || Block?.DependencyProof is not null;
 
             private DateTimeOffset _dependencyProofRequestDeadline = DateTimeOffset.MinValue;

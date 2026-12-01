@@ -386,7 +386,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         spec.Parameters.Eip7843TransitionTimestamp = spec.Genesis!.Header.Timestamp;
         spec.Genesis.Header.SlotNumber = 0;
         spec.Parameters.Eip8141TransitionTimestamp = spec.Genesis.Header.Timestamp;
-        spec.Genesis.Header.DependencyProofHash = Eip8141Constants.EmptyDependencyProofHash;
+        spec.Genesis.Header.DependencyProofHash = Keccak.OfAnEmptyString;
     }
 
     private static void EnableBlockAccessListsFromGenesis(ChainSpec spec)

@@ -73,7 +73,7 @@ public class FrameTxDependencyProofProcessingTests
                     break;
                 default:
                     Assert.That(result.ProcessingResult, Is.EqualTo(ProcessingResult.Exception));
-                    Assert.That(result.Exception, Is.TypeOf<FrameTxDependencyProof.UnavailableException>());
+                    Assert.That(result.Exception, Is.TypeOf<BlockDependencyProof.UnavailableException>());
                     Assert.That(badBlocks, Is.Empty);
                     Assert.That(chain.Container.Resolve<IDependencyProofStore>().Get(block.Number, block.Hash!), Is.Null, "a missing proof is not stored");
                     break;

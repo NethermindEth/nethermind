@@ -481,7 +481,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
 
         if (dependencyProofEnabled)
         {
-            genesisHeader.DependencyProofHash = Eip8141Constants.EmptyDependencyProofHash;
+            genesisHeader.DependencyProofHash = Keccak.OfAnEmptyString;
         }
 
         chainSpec.Genesis = !blockAccessListsEnabled ?

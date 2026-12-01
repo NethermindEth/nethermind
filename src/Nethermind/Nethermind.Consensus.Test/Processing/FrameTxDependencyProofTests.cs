@@ -19,9 +19,23 @@ namespace Nethermind.Consensus.Test.Processing;
 /// and the checks a block is held to before its transactions run.</summary>
 public class FrameTxDependencyProofTests
 {
+    private static readonly FrameTxDependencyProof Handler = new();
+
     [Test]
     public void Encode_NoProofs_IsTheEmptyProof() =>
-        Assert.That(FrameTxDependencyProof.Encode([]), Is.EqualTo(Eip8141Constants.EmptyDependencyProof.ToArray()));
+        Assert.That(FrameTxDependencyProof.Encode([]), Is.Empty);
+
+    [Test]
+    public void TryDecode_TheEmptyProof_ListsNoProofs()
+    {
+        bool decoded = FrameTxDependencyProof.TryDecode([], out byte[][] proofs);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded, Is.True);
+            Assert.That(proofs, Is.Empty);
+        }
+    }
 
     [Test]
     public void Encode_IsTheRawVersionByteThenTheProofList()
@@ -40,7 +54,7 @@ public class FrameTxDependencyProofTests
         }
     }
 
-    [TestCase(new byte[] { }, TestName = "TryDecode_TheEmptyString_IsRefused")]
+    [TestCase(new byte[] { 0x00, 0xc0 }, TestName = "TryDecode_AVersionedEmptyList_IsRefused")]
     [TestCase(new byte[] { 0x01, 0xc0 }, TestName = "TryDecode_AnUnknownVersion_IsRefused")]
     [TestCase(new byte[] { 0x00, 0xc1, 0x80, 0x80 }, TestName = "TryDecode_BytesAfterTheList_AreRefused")]
     [TestCase(new byte[] { 0x00, 0xc2, 0x80 }, TestName = "TryDecode_ATruncatedList_IsRefused")]
@@ -58,7 +72,7 @@ public class FrameTxDependencyProofTests
         Transaction proofless = FrameTxWith(TestItem.AddressC);
         Block block = Build.A.Block.WithTransactions(first, second, proofless).TestObject;
 
-        FrameTxDependencyProof.Build(block);
+        BuildProof(block);
 
         byte[][] expected = [digestProof.Proof.ToArray(), first.Frames![2].Proof.ToArray(), digestProof.Proof.ToArray()];
         using (Assert.EnterMultipleScope())
@@ -74,9 +88,9 @@ public class FrameTxDependencyProofTests
     {
         Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
 
-        FrameTxDependencyProof.Build(block);
+        BuildProof(block);
 
-        Assert.That(block.Header.DependencyProofHash, Is.EqualTo(Eip8141Constants.EmptyDependencyProofHash));
+        Assert.That(block.Header.DependencyProofHash, Is.EqualTo(Keccak.OfAnEmptyString));
     }
 
     [Test]
@@ -84,7 +98,7 @@ public class FrameTxDependencyProofTests
     {
         Block block = Build.A.Block.WithTransactions(Stripped(FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1)))).TestObject;
 
-        Assert.That(() => FrameTxDependencyProof.Build(block),
+        Assert.That(() => BuildProof(block),
             Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(FrameTxDependencyProof.MissingProof));
     }
 
@@ -94,7 +108,7 @@ public class FrameTxDependencyProofTests
         Block produced = ProducedBlock();
         Block received = ReceivedCopy(produced);
 
-        FrameTxDependencyProof.Attach(received);
+        Attach(received);
 
         using (Assert.EnterMultipleScope())
         {
@@ -117,15 +131,15 @@ public class FrameTxDependencyProofTests
         Block produced = ProducedBlock();
         string expected = Convert.ToHexString(produced.Transactions[0].Frames![0].Proof.Span);
 
-        FrameTxDependencyProof.Attach(produced);
+        Attach(produced);
 
         Assert.That(Convert.ToHexString(produced.Transactions[0].Frames![0].Proof.Span), Is.EqualTo(expected));
     }
 
     public enum ProofDefect { HashMismatch, TooLarge, ProofMissing, ProofExtra, ProofLength, CommittedDigest, NonEmptyWithoutSegregatedProofs, Malformed }
 
-    [TestCase(ProofDefect.HashMismatch, FrameTxDependencyProof.HashMismatch)]
-    [TestCase(ProofDefect.TooLarge, FrameTxDependencyProof.TooLarge)]
+    [TestCase(ProofDefect.HashMismatch, BlockDependencyProof.HashMismatch)]
+    [TestCase(ProofDefect.TooLarge, BlockDependencyProof.TooLarge)]
     [TestCase(ProofDefect.ProofMissing, FrameTxDependencyProof.ProofCountMismatch)]
     [TestCase(ProofDefect.ProofExtra, FrameTxDependencyProof.ProofCountMismatch)]
     [TestCase(ProofDefect.ProofLength, FrameTxDependencyProof.ProofMismatch)]
@@ -157,7 +171,7 @@ public class FrameTxDependencyProofTests
         received.DependencyProof = dependencyProof;
         received.Header.DependencyProofHash = defect == ProofDefect.HashMismatch ? Keccak.Zero : Keccak.Compute(dependencyProof);
 
-        Assert.That(() => FrameTxDependencyProof.Attach(received),
+        Assert.That(() => Attach(received),
             Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(expectedError));
         Assert.That(received.Transactions[0].Frames![0].IsProofElided || defect == ProofDefect.NonEmptyWithoutSegregatedProofs, Is.True);
     }
@@ -182,12 +196,12 @@ public class FrameTxDependencyProofTests
 
         if (expectedInvalid)
         {
-            Assert.That(() => FrameTxDependencyProof.Attach(received),
+            Assert.That(() => Attach(received),
                 Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(FrameTxDependencyProof.VerifierGasExceedsBlockGasLimit));
         }
         else
         {
-            Assert.That(() => FrameTxDependencyProof.Attach(received), Throws.Nothing);
+            Assert.That(() => Attach(received), Throws.Nothing);
         }
     }
 
@@ -197,28 +211,31 @@ public class FrameTxDependencyProofTests
         Block received = ReceivedCopy(ProducedBlock());
         received.DependencyProof = null;
 
-        Assert.That(() => FrameTxDependencyProof.Attach(received), Throws.InstanceOf<FrameTxDependencyProof.UnavailableException>());
+        Assert.That(() => Attach(received), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
     }
 
     [Test]
     public void Attach_BlockWithoutSegregatedProofsNeedsNoProofToBeCarried()
     {
         Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
-        block.Header.DependencyProofHash = Eip8141Constants.EmptyDependencyProofHash;
+        block.Header.DependencyProofHash = Keccak.OfAnEmptyString;
 
-        Assert.That(() => FrameTxDependencyProof.Attach(block), Throws.Nothing);
+        Assert.That(() => Attach(block), Throws.Nothing);
     }
 
-    /// <summary>A block with nothing segregated can only match the empty proof, so committing to another one is invalid
-    /// rather than unavailable.</summary>
+    /// <summary>A block with nothing segregated committing to a non-empty proof waits for it, and is invalid once it
+    /// arrives, as no proof fits a block without segregated proof frames.</summary>
     [Test]
-    public void Attach_BlockWithoutSegregatedProofsCommittingToAnotherProof_IsInvalid()
+    public void Attach_BlockWithoutSegregatedProofsCommittingToAnotherProof_IsInvalidOnceItArrives()
     {
         Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
-        block.Header.DependencyProofHash = Keccak.Compute("another proof"u8);
+        byte[] proof = Encode([[1]]);
+        block.Header.DependencyProofHash = Keccak.Compute(proof);
 
-        Assert.That(() => FrameTxDependencyProof.Attach(block),
-            Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(FrameTxDependencyProof.HashMismatch));
+        Assert.That(() => Attach(block), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
+        block.DependencyProof = proof;
+        Assert.That(() => Attach(block),
+            Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(FrameTxDependencyProof.ProofCountMismatch));
     }
 
     /// <summary>Restoring after execution gives each re-joined transaction back the frames it arrived with.</summary>
@@ -228,9 +245,9 @@ public class FrameTxDependencyProofTests
         Block received = ReceivedCopy(ProducedBlock());
         TxFrame[] arrived = received.Transactions[0].Frames!;
 
-        TxFrame[][] replaced = FrameTxDependencyProof.Attach(received);
+        IDisposable attached = Attach(received);
         Assume.That(received.Transactions[0].Frames![0].IsProofElided, Is.False, "precondition: the proof is re-joined");
-        FrameTxDependencyProof.Restore(received, replaced);
+        attached.Dispose();
 
         Assert.That(received.Transactions[0].Frames, Is.SameAs(arrived));
     }
@@ -240,7 +257,7 @@ public class FrameTxDependencyProofTests
     {
         Block block = Build.A.Block.WithTransactions(Stripped(FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1)))).TestObject;
 
-        FrameTxDependencyProof.Attach(block);
+        Attach(block);
 
         Assert.That(block.Transactions[0].Frames![0].IsProofElided, Is.True);
     }
@@ -262,7 +279,7 @@ public class FrameTxDependencyProofTests
 
     /// <summary>A transaction that would leave the proof unbuildable is skipped, so it cannot fail the block build.</summary>
     [TestCase(false, FrameTxDependencyProof.MissingProof)]
-    [TestCase(true, FrameTxDependencyProof.TooLarge)]
+    [TestCase(true, BlockDependencyProof.TooLarge)]
     public void Budget_RefusesATransactionThatWouldLeaveTheProofUnbuildable(bool overCap, string expectedError)
     {
         Transaction tx = overCap
@@ -285,8 +302,8 @@ public class FrameTxDependencyProofTests
     /// commits to and refuses a block whose proofs do not match it, as a node's <see cref="FrameTxDependencyProof.Attach"/>
     /// does.</summary>
     [TestCase(InlineDefect.None, null)]
-    [TestCase(InlineDefect.HashMismatch, FrameTxDependencyProof.HashMismatch)]
-    [TestCase(InlineDefect.TamperedProof, FrameTxDependencyProof.HashMismatch)]
+    [TestCase(InlineDefect.HashMismatch, BlockDependencyProof.HashMismatch)]
+    [TestCase(InlineDefect.TamperedProof, BlockDependencyProof.HashMismatch)]
     [TestCase(InlineDefect.VerifierGasPastTheGasLimit, FrameTxDependencyProof.VerifierGasExceedsBlockGasLimit)]
     [TestCase(InlineDefect.ProofStripped, FrameTxDependencyProof.MissingProof)]
     public void CheckInline_RebuildsTheCommittedProofFromTheInlineProofs(InlineDefect defect, string expectedError)
@@ -333,7 +350,7 @@ public class FrameTxDependencyProofTests
         store.Insert(cached.Number, cached.Hash!, produced.DependencyProof!);
 
         Block withProof = store.WithProof(cached);
-        FrameTxDependencyProof.Attach(withProof);
+        Attach(withProof);
 
         using (Assert.EnterMultipleScope())
         {
@@ -353,7 +370,7 @@ public class FrameTxDependencyProofTests
         block.Header.DependencyProofHash = Keccak.Compute(Encode([proof]));
 
         Assert.That(() => FrameTxDependencyProof.CheckInline(block),
-            Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(FrameTxDependencyProof.TooLarge));
+            Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(BlockDependencyProof.TooLarge));
     }
 
     public enum InlineDefect
@@ -365,12 +382,16 @@ public class FrameTxDependencyProofTests
         ProofStripped,
     }
 
+    private static IDisposable Attach(Block block) => BlockDependencyProof.Attach(block, Handler, trusted: false);
+
+    private static void BuildProof(Block block) => BlockDependencyProof.Build(block, Handler);
+
     private static Block ProducedBlock()
     {
         Transaction first = FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), Committed(), Readable());
         Transaction second = FrameTxWith(TestItem.AddressB, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 2));
         Block produced = Build.A.Block.WithTransactions(first, second, FrameTxWith(TestItem.AddressC)).WithGasLimit(30_000_000).TestObject;
-        FrameTxDependencyProof.Build(produced);
+        BuildProof(produced);
         return produced;
     }
 

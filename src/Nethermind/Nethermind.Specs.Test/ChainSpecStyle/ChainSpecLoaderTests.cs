@@ -264,7 +264,7 @@ public class ChainSpecLoaderTests
     {
         ChainSpec chainSpec = LoadChainSpecWithTransition("eip8141TransitionTimestamp", transitionTimestamp);
 
-        Assert.That(chainSpec.Genesis!.Header.DependencyProofHash, Is.EqualTo(transitionTimestamp == 0 ? Eip8141Constants.EmptyDependencyProofHash : null));
+        Assert.That(chainSpec.Genesis!.Header.DependencyProofHash, Is.EqualTo(transitionTimestamp == 0 ? Keccak.OfAnEmptyString : null));
     }
 
     [Test]

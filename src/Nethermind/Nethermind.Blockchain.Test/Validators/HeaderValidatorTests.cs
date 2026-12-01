@@ -232,7 +232,7 @@ public class HeaderValidatorTests
     [TestCase(false, false, BlockErrorMessages.MissingDependencyProofHash)]
     public void When_orphaned_eip8141_header_dependency_proof_hash_presence_matches_fork(bool withHash, bool expectedResult, string? expectedError)
     {
-        TestSpecProvider specProvider = new(Eip8141Prototype.Instance);
+        TestSpecProvider specProvider = new(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsDependencyProofEnabled = true });
         _validator = new HeaderValidator(_blockTree, Always.Valid, specProvider,
             new OneLoggerLogManager(new(_testLogger)));
 
@@ -246,7 +246,7 @@ public class HeaderValidatorTests
             .WithBlockAccessListHash(Keccak.OfAnEmptySequenceRlp)
             .WithSlotNumber(3)
             .TestObject;
-        _block.Header.DependencyProofHash = withHash ? Eip8141Constants.EmptyDependencyProofHash : null;
+        _block.Header.DependencyProofHash = withHash ? Keccak.OfAnEmptyString : null;
         _block.Header.Hash = _block.CalculateHash();
 
         bool result = _validator.ValidateOrphaned(_block.Header, out string? error);
@@ -261,7 +261,7 @@ public class HeaderValidatorTests
     [Test, MaxTime(Timeout.MaxTestTime)]
     public void When_orphaned_pre_fork_header_has_dependency_proof_hash()
     {
-        _block.Header.DependencyProofHash = Eip8141Constants.EmptyDependencyProofHash;
+        _block.Header.DependencyProofHash = Keccak.OfAnEmptyString;
         _block.Header.Hash = _block.CalculateHash();
 
         bool result = _validator.ValidateOrphaned(_block.Header, out string? error);

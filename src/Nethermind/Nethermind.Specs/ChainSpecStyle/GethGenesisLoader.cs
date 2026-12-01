@@ -359,7 +359,7 @@ public class GethGenesisLoader(IJsonSerializer serializer, ILogManager? logManag
 
         if (isEip8141Active)
         {
-            genesisHeader.DependencyProofHash = Eip8141Constants.EmptyDependencyProofHash;
+            genesisHeader.DependencyProofHash = Keccak.OfAnEmptyString;
         }
 
         chainSpec.Genesis = isAmsterdamActive

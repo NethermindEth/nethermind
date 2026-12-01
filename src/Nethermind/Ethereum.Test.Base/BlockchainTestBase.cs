@@ -1089,7 +1089,7 @@ public abstract partial class BlockchainTestBase
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_FORMAT", fragment);
         foreach (string fragment in FrameExceptionFragments.DependencyProof)
             yield return ("BlockException.INVALID_DEPENDENCY_PROOF", fragment);
-        yield return ("BlockException.INVALID_DEPENDENCY_PROOF_HASH", FrameTxDependencyProof.HashMismatch);
+        yield return ("BlockException.INVALID_DEPENDENCY_PROOF_HASH", BlockDependencyProof.HashMismatch);
         foreach (string fragment in FrameExceptionFragments.FeeOverflow)
         {
             yield return ("TransactionException.GASPRICE_OVERFLOW", fragment);

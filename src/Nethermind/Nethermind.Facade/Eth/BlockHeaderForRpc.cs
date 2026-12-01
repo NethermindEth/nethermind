@@ -51,7 +51,7 @@ public class BlockHeaderForRpc
             }
             if (spec.IsEip4788Enabled) ParentBeaconBlockRoot = header.ParentBeaconBlockRoot;
             if (spec.IsEip7843Enabled) SlotNumber = header.SlotNumber;
-            if (spec.IsEip8141Enabled) DependencyProofHash = header.DependencyProofHash;
+            if (spec.IsDependencyProofEnabled) DependencyProofHash = header.DependencyProofHash;
         }
     }
 

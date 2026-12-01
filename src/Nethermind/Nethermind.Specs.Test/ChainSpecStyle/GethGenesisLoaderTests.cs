@@ -694,7 +694,7 @@ public class GethGenesisLoaderTests
         ChainSpec chainSpec = LoadStandardGethGenesis(
             configExtra: $"{ForksThroughShanghaiAtGenesis}, \"amsterdamTime\": 0, \"eip8141PrototypeTime\": 15", timestamp: genesisTimestamp);
 
-        Assert.That(chainSpec.Genesis!.Header.DependencyProofHash, Is.EqualTo(active ? Eip8141Constants.EmptyDependencyProofHash : null));
+        Assert.That(chainSpec.Genesis!.Header.DependencyProofHash, Is.EqualTo(active ? Keccak.OfAnEmptyString : null));
     }
 
     [Test]

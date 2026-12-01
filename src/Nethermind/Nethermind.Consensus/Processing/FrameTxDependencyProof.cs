@@ -12,31 +12,31 @@ using Nethermind.Serialization.Rlp;
 namespace Nethermind.Consensus.Processing;
 
 /// <summary>
-/// The EIP-8141 block <c>dependency_proof</c>: the proofs of the block's segregated proof frames, which the block's
-/// transactions carry elided, committed to by <see cref="BlockHeader.DependencyProofHash"/> and carried beside the block.
+/// The segregated proofs <c>dependency_proof</c> version: the proofs of the block's segregated proof frames, which the
+/// block's transactions carry elided.
 /// </summary>
 /// <remarks>Encoded as <c>DEPENDENCY_PROOF_VERSION_RAW || rlp([proof, ...])</c>, the proofs in block order: transaction
 /// order, then frame order, one per proof frame without <c>PROOF_READ_FLAG</c>, with no deduplication. A block without
-/// such a frame carries <see cref="Eip8141Constants.EmptyDependencyProof"/>.</remarks>
-public static class FrameTxDependencyProof
+/// such a frame carries the empty proof.</remarks>
+public sealed class FrameTxDependencyProof : IDependencyProofHandler
 {
-    public const string Unavailable = "dependency proof is not available";
-    public const string TooLarge = "dependency proof exceeds MAX_DEPENDENCY_PROOF_BYTES";
-    public const string HashMismatch = "dependency proof does not match the header's dependency_proof_hash";
     public const string Malformed = "dependency proof is malformed";
     public const string ProofCountMismatch = "dependency proof must carry exactly one proof per segregated proof frame";
     public const string ProofMismatch = "dependency proof does not match its proof frame's length or digest";
     public const string MissingProof = "frame transaction does not carry the proof of a segregated proof frame";
     public const string VerifierGasExceedsBlockGasLimit = "segregated proof verification exceeds the block gas limit";
 
-    /// <summary>The block's dependency proof is not available, so the block can reach no verdict; it is not invalid.</summary>
-    public sealed class UnavailableException(string message) : InvalidOperationException(message);
-
     private static readonly RlpLimit ProofsCountLimit = RlpLimit.For<Block>(Eip8141Constants.MaxDependencyProofBytes, nameof(Block.DependencyProof));
 
-    /// <summary>Encodes <paramref name="proofs"/> as a dependency proof.</summary>
+    public byte Version => Eip8141Constants.DependencyProofVersionRaw;
+
+    public int MaxBytes => Eip8141Constants.MaxDependencyProofBytes;
+
+    /// <summary>Encodes <paramref name="proofs"/> as a dependency proof, the empty one when there are none.</summary>
     public static byte[] Encode(IReadOnlyList<ReadOnlyMemory<byte>> proofs)
     {
+        if (proofs.Count == 0) return [];
+
         int contentLength = 0;
         foreach (ReadOnlyMemory<byte> proof in proofs) contentLength += Rlp.LengthOf(proof.Span);
 
@@ -50,16 +50,18 @@ public static class FrameTxDependencyProof
     }
 
     /// <summary>Decodes a dependency proof into its proofs.</summary>
+    /// <remarks>A block without proofs carries the empty proof, so a versioned proof listing none is malformed.</remarks>
     public static bool TryDecode(byte[] dependencyProof, out byte[][] proofs)
     {
         proofs = [];
+        if (dependencyProof.Length == 0) return true;
         if (dependencyProof.Length < 2 || dependencyProof[0] != Eip8141Constants.DependencyProofVersionRaw) return false;
 
         try
         {
             RlpReader reader = new(dependencyProof.AsSpan(1));
             proofs = reader.DecodeByteArrays(ProofsCountLimit);
-            return !reader.HasNext;
+            return !reader.HasNext && proofs.Length != 0;
         }
         catch (RlpReaderException)
         {
@@ -67,42 +69,20 @@ public static class FrameTxDependencyProof
         }
     }
 
-    /// <summary>Checks <paramref name="block"/>'s dependency proof against its header and its segregated proof frames, and
-    /// re-joins each frame with its proof, which its transaction's execution then verifies.</summary>
-    /// <remarks>Every check runs before any frame is re-joined, so a block that fails one is left as it was. A frame
-    /// that still carries a proof, as one the node produced, takes the block's instead, once it has the same length and
-    /// digest. A proof frame's verifier is pure and the frame is charged its full limit, so where its proof comes from
-    /// changes nothing else in how the transaction executes (EIP-8141 § Aggregation).</remarks>
-    /// <returns>The frames the re-joined transactions held before, to give back to <see cref="Restore"/> once the block has
-    /// executed, or <see langword="null"/> when nothing was re-joined.</returns>
-    /// <exception cref="InvalidBlockException">The proof does not match the header, or does not fit the frames.</exception>
-    /// <exception cref="UnavailableException">The proof is not available, so no verdict can be reached.</exception>
-    public static TxFrame[]?[]? Attach(Block block)
+    /// <inheritdoc/>
+    /// <remarks>Re-joins each segregated proof frame with its proof, which its transaction's execution then verifies. Every
+    /// check runs before any frame is re-joined, so a block that fails one is left as it was. A frame that still carries a
+    /// proof, as one the node produced, takes the block's instead, once it has the same length and digest. A proof frame's
+    /// verifier is pure and the frame is charged its full limit, so where its proof comes from changes nothing else in how
+    /// the transaction executes (EIP-8141 § Aggregation). A trusted block without its proof is left as it is.</remarks>
+    public IDisposable? Attach(Block block, byte[]? proof, bool trusted)
     {
-        // Only a header committing to a proof has one to check; a fork block's header is validated to carry the hash.
-        if (block.Header.DependencyProofHash is not { } proofHash) return null;
+        if (proof is null) return null;
 
-        byte[]? dependencyProof = block.DependencyProof;
-        if (dependencyProof is null)
-        {
-            // A block with nothing segregated commits to the empty proof, which needs no carrying, and no other proof
-            // could match it.
-            if (!HasSegregatedProof(block))
-            {
-                return proofHash == Eip8141Constants.EmptyDependencyProofHash ? null : throw new InvalidBlockException(block, HashMismatch);
-            }
-
-            // The proof travels beside the block, so a block read back without it is no fault of the block, which
-            // must not be marked invalid for it.
-            throw new UnavailableException($"{Unavailable} for block {block.ToString(Block.Format.Short)}");
-        }
-
-        if (dependencyProof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, TooLarge);
-        if (proofHash != Keccak.Compute(dependencyProof)) throw new InvalidBlockException(block, HashMismatch);
         // Each segregated proof frame is charged its full limit, so a valid block never needs more verifier gas than its
         // own gas limit; checked before any verifier runs, as a bound on their work.
         if (ExceedsGasLimit(block)) throw new InvalidBlockException(block, VerifierGasExceedsBlockGasLimit);
-        if (!TryDecode(dependencyProof, out byte[][] proofs)) throw new InvalidBlockException(block, Malformed);
+        if (!TryDecode(proof, out byte[][] proofs)) throw new InvalidBlockException(block, Malformed);
 
         Transaction[] transactions = block.Transactions;
         TxFrame[]?[] joined = new TxFrame[]?[transactions.Length];
@@ -123,6 +103,7 @@ public static class FrameTxDependencyProof
         }
 
         if (next != proofs.Length) throw new InvalidBlockException(block, ProofCountMismatch);
+        if (next == 0) return null;
 
         TxFrame[]?[] originals = new TxFrame[]?[transactions.Length];
         for (int i = 0; i < transactions.Length; i++)
@@ -135,35 +116,16 @@ public static class FrameTxDependencyProof
             transactions[i].ClearLengthCache();
         }
 
-        return originals;
+        return new Restore(transactions, originals);
     }
 
-    /// <summary>Gives the transactions of <paramref name="block"/> back the frames <see cref="Attach"/> replaced, so the
-    /// block, which caches and lookups share, keeps no proof it did not arrive with.</summary>
-    public static void Restore(Block block, TxFrame[]?[]? originals)
-    {
-        if (originals is null) return;
-
-        Transaction[] transactions = block.Transactions;
-        for (int i = 0; i < originals.Length; i++)
-        {
-            if (originals[i] is not { } frames) continue;
-
-            transactions[i].Frames = frames;
-            transactions[i].ClearLengthCache();
-        }
-    }
-
-    /// <summary>Builds the dependency proof of a block being produced from its transactions' segregated proofs, and
-    /// commits the header to it.</summary>
-    /// <exception cref="InvalidBlockException">A transaction lacks a proof, or the proof exceeds <c>MAX_DEPENDENCY_PROOF_BYTES</c>.</exception>
-    public static void Build(Block block)
+    /// <inheritdoc/>
+    /// <remarks>Collects the transactions' segregated proofs.</remarks>
+    public byte[] Build(Block block)
     {
         byte[] dependencyProof = Encode(CollectProofs(block));
-        if (dependencyProof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, TooLarge);
-
-        block.DependencyProof = dependencyProof;
-        block.Header.DependencyProofHash = Keccak.Compute(dependencyProof);
+        if (dependencyProof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, BlockDependencyProof.TooLarge);
+        return dependencyProof;
     }
 
     /// <summary>Checks the header's dependency proof commitment against the proofs <paramref name="block"/>'s segregated
@@ -177,8 +139,8 @@ public static class FrameTxDependencyProof
         if (block.Header.DependencyProofHash is not { } proofHash) return;
 
         byte[] dependencyProof = Encode(CollectProofs(block));
-        if (dependencyProof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, TooLarge);
-        if (proofHash != Keccak.Compute(dependencyProof)) throw new InvalidBlockException(block, HashMismatch);
+        if (dependencyProof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, BlockDependencyProof.TooLarge);
+        if (proofHash != Keccak.Compute(dependencyProof)) throw new InvalidBlockException(block, BlockDependencyProof.HashMismatch);
         if (ExceedsGasLimit(block)) throw new InvalidBlockException(block, VerifierGasExceedsBlockGasLimit);
     }
 
@@ -198,6 +160,22 @@ public static class FrameTxDependencyProof
         }
 
         return proofs;
+    }
+
+    /// <summary>Gives the transactions back the frames <see cref="Attach"/> replaced, so the block, which caches and
+    /// lookups share, keeps no proof it did not arrive with.</summary>
+    private sealed class Restore(Transaction[] transactions, TxFrame[]?[] originals) : IDisposable
+    {
+        public void Dispose()
+        {
+            for (int i = 0; i < originals.Length; i++)
+            {
+                if (originals[i] is not { } frames) continue;
+
+                transactions[i].Frames = frames;
+                transactions[i].ClearLengthCache();
+            }
+        }
     }
 
     /// <summary>The dependency proof a block being produced accumulates, so a transaction that would leave it
@@ -227,7 +205,7 @@ public static class FrameTxDependencyProof
 
             if (1 + Rlp.LengthOfSequence(_contentLength + addedLength) > Eip8141Constants.MaxDependencyProofBytes)
             {
-                error = TooLarge;
+                error = BlockDependencyProof.TooLarge;
                 return false;
             }
 
@@ -251,16 +229,6 @@ public static class FrameTxDependencyProof
                 if (frame.ExecutionGasLimit > remaining) return true;
                 remaining -= frame.ExecutionGasLimit;
             }
-        }
-
-        return false;
-    }
-
-    private static bool HasSegregatedProof(Block block)
-    {
-        foreach (Transaction tx in block.Transactions)
-        {
-            if (tx.SupportsFrames && FrameTxValidation.HasSegregatedProof(tx)) return true;
         }
 
         return false;

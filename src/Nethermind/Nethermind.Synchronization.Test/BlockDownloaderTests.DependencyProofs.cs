@@ -137,7 +137,7 @@ public partial class BlockDownloaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(next?.DependencyProofsRequests.Count ?? 0, Is.Zero, "the empty proof is not requested");
-            foreach (BlockHeader header in headers) Assert.That(proofStore.Get(header.Number, header.Hash!), Is.EqualTo(Eip8141Constants.EmptyDependencyProof.ToArray()));
+            foreach (BlockHeader header in headers) Assert.That(proofStore.Get(header.Number, header.Hash!), Is.EqualTo(Array.Empty<byte>()));
         }
     }
 
@@ -167,7 +167,7 @@ public partial class BlockDownloaderTests
         for (int i = 0; i < DependencyProofs.Length; i++)
         {
             BlockHeader header = Build.A.BlockHeader.WithParent(chain[i]).WithTransactionsRoot(TxTrie.CalculateRoot([BodyTransaction])).TestObject;
-            header.DependencyProofHash = emptyProofs ? Eip8141Constants.EmptyDependencyProofHash : Keccak.Compute(DependencyProofs[i]);
+            header.DependencyProofHash = emptyProofs ? Keccak.OfAnEmptyString : Keccak.Compute(DependencyProofs[i]);
             header.Hash = header.CalculateHash();
             chain[i + 1] = header;
         }

@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Serialization.Rlp;
@@ -30,9 +31,12 @@ public static class FrameTxProofVerifier
     /// <param name="preempted">Set when evaluation stopped early. No verdict was reached then, so the result is
     /// <see langword="false"/> and <paramref name="error"/> is <see langword="null"/>.</param>
     /// <param name="verifierPrecompiles">Resolves a verifier precompile; <see cref="GetVerifierPrecompile"/> by default.</param>
+    /// <param name="heldClaims">Verifier precompile runs known to succeed, keyed by verifier and resolved input. The gas a
+    /// claim needs is checked against <paramref name="spec"/> every time, so only a claim found here whose frame covers that
+    /// gas skips the run; one that holds is added.</param>
     /// <exception cref="Crypto.NativeLeanBackendException">The leanSPHINCS verifier could not reach a verdict.</exception>
     public static bool VerifyPrecompileClaims(Transaction tx, IReleaseSpec spec, Func<bool>? preempt, out bool preempted, out string? error,
-        Func<Address, IPrecompile?>? verifierPrecompiles = null)
+        Func<Address, IPrecompile?>? verifierPrecompiles = null, LruKeyCache<ValueHash256>? heldClaims = null)
     {
         preempted = false;
         error = null;
@@ -45,34 +49,51 @@ public static class FrameTxProofVerifier
             Address verifier = frame.Target ?? tx.SenderAddress!;
             if (!spec.IsPrecompile(verifier) || (verifierPrecompiles ?? GetVerifierPrecompile)(verifier) is not { } precompile) continue;
 
+            ReadOnlyMemory<byte> input = ResolveInput(frame, ref sigHash, tx);
+            ValueHash256 claimKey = default;
+            if (heldClaims is not null && CoversGas(frame, precompile, spec, input) && heldClaims.Get(claimKey = HeldClaimKey(verifier, input.Span))) continue;
+
             if (evaluated++ > 0 && preempt?.Invoke() == true)
             {
                 preempted = true;
                 return false;
             }
 
-            if (!Holds(frame, precompile, spec, ref sigHash, tx))
+            if (!Holds(frame, precompile, spec, input))
             {
                 error = FrameTxValidation.ProofClaimDoesNotHold;
                 return false;
             }
+
+            heldClaims?.Set(claimKey);
         }
 
         return true;
     }
 
-    private static bool Holds(TxFrame frame, IPrecompile precompile, IReleaseSpec spec, ref ValueHash256? sigHash, Transaction tx)
+    private static ReadOnlyMemory<byte> ResolveInput(TxFrame frame, ref ValueHash256? sigHash, Transaction tx)
     {
-        ReadOnlyMemory<byte> input = frame.Data;
-        if (frame.ProvesSigHash)
-        {
-            byte[] resolved = frame.Data.ToArray();
-            (sigHash ??= FrameTxSigHash.ComputeValue(tx)).Bytes.CopyTo(resolved.AsSpan(Hash256.Size));
-            input = resolved;
-        }
+        if (!frame.ProvesSigHash) return frame.Data;
 
+        byte[] resolved = frame.Data.ToArray();
+        (sigHash ??= FrameTxSigHash.ComputeValue(tx)).Bytes.CopyTo(resolved.AsSpan(Hash256.Size));
+        return resolved;
+    }
+
+    private static ValueHash256 HeldClaimKey(Address verifier, ReadOnlySpan<byte> input)
+    {
+        byte[] preimage = new byte[Address.Size + input.Length];
+        verifier.Bytes.CopyTo(preimage.AsSpan());
+        input.CopyTo(preimage.AsSpan(Address.Size));
+        return ValueKeccak.Compute(preimage);
+    }
+
+    private static bool Holds(TxFrame frame, IPrecompile precompile, IReleaseSpec spec, ReadOnlyMemory<byte> input) =>
+        CoversGas(frame, precompile, spec, input) && precompile.Run(input, spec);
+
+    private static bool CoversGas(TxFrame frame, IPrecompile precompile, IReleaseSpec spec, ReadOnlyMemory<byte> input)
+    {
         ulong access = spec.UseHotAndColdStorage ? Eip8038Constants.WarmAccess : 0;
-        ulong gas = access + precompile.BaseGasCost(spec) + precompile.DataGasCost(input, spec);
-        return gas <= frame.ExecutionGasLimit && precompile.Run(input, spec);
+        return access + precompile.BaseGasCost(spec) + precompile.DataGasCost(input, spec) <= frame.ExecutionGasLimit;
     }
 }
