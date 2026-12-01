@@ -11,6 +11,7 @@ using Nethermind.Consensus.Processing;
 using NSubstitute;
 using Nethermind.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using System.Collections.Generic;
 using System.Linq;
@@ -21,7 +22,6 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Serialization.Rlp;
 using Autofac;
-using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Test;
 
@@ -232,12 +232,13 @@ public class RecoverSignaturesTest
             .Build();
         RecoverSignatures recovery = container.Resolve<RecoverSignatures>();
         Transaction[] txs = new Transaction[4];
+        ulong baseNonce = UnseenNonce();
         for (int i = 0; i < txs.Length; i++)
         {
             AuthorizationTuple[] authorizations = new AuthorizationTuple[4];
             for (int j = 0; j < authorizations.Length; j++)
-                authorizations[j] = _ecdsa.Sign(TestItem.PrivateKeyB, 0, Address.Zero, (ulong)j);
-            txs[i] = Build.A.Transaction.WithType(TxType.SetCode).WithNonce((ulong)i)
+                authorizations[j] = _ecdsa.Sign(TestItem.PrivateKeyA, 0, Address.Zero, baseNonce + (ulong)(i * authorizations.Length + j));
+            txs[i] = Build.A.Transaction.WithType(TxType.SetCode).WithNonce(baseNonce + (ulong)i)
                 .WithAuthorizationCode(authorizations).SignedAndResolved(TestItem.PrivateKeyA).WithSenderAddress(null).TestObject;
         }
 
@@ -260,6 +261,49 @@ public class RecoverSignaturesTest
             Assert.That(txs.Select(tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(txs.SelectMany(tx => tx.AuthorizationList!).Select(auth => auth.Authority), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(ParallelUnbalancedWork.WorkerScope.Current, Is.SameAs(outer ?? entered));
+        }
+    }
+
+    [Test]
+    public void Recovery_shares_worker_budget_with_frame_tx_proofs([Values] bool background)
+    {
+        ConcurrentBag<int> observedBudgets = [];
+        IEthereumEcdsa ecdsa = Substitute.For<IEthereumEcdsa>();
+        ecdsa.RecoverAddress(Arg.Any<Signature>(), Arg.Any<ValueHash256>()).Returns(_ =>
+        {
+            observedBudgets.Add(ParallelUnbalancedWork.WorkerScheduler.Current?.Concurrency ?? 0);
+            return TestItem.AddressA;
+        });
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        RecoverSignatures recovery = new(ecdsa, specProvider, Substitute.For<ILogManager>());
+
+        TxFrame[] frames = new TxFrame[7];
+        for (int i = 0; i < 6; i++)
+            frames[i] = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyA, (byte)(i + 1));
+        frames[6] = FrameTxTestFrames.DefaultSelfVerify();
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, frames);
+        tx.ChainId = BlockchainIds.GenericNonRealNetwork;
+        tx.DecodedMaxFeePerGas = 100;
+        Transaction[] txs = [tx];
+
+        if (background)
+        {
+            recovery.StartRecovery(TestItem.KeccakA, txs, spec);
+            Assert.That(() => recovery.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
+        }
+        else
+        {
+            recovery.RecoverData(txs, spec);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            int expectedBudget = background ? Math.Max(1, Environment.ProcessorCount / 2) : Environment.ProcessorCount;
+            Assert.That(observedBudgets.Count, Is.EqualTo(6));
+            Assert.That(observedBudgets, Is.All.EqualTo(expectedBudget));
+            Assert.That(tx.Frames!.Take(6).Select(static f => f.HasSecp256k1Recovery()), Is.All.True);
         }
     }
 

@@ -2,9 +2,9 @@
 
 The composite action sets up the .NET SDK from `global.json` before running `create.cs` or `destroy.cs`.
 Both programs preserve the action's environment inputs and GitHub output names.
-Runner names include the run attempt so retries can register a new JIT runner. Destroy
-jobs pass the create job's attempt as `run_attempt`, so a teardown re-run on its own still
-finds the instance.
+Runner names include the run attempt so retries can register a new JIT runner. A destroy
+job that can be re-run on its own should pass the create job's attempt as `run_attempt`,
+so a teardown re-run still finds the instance.
 Registering the JIT runner is retried on GitHub 5xx responses and when no response arrives,
 judged by the HTTP status rather than gh's message. A rate limit is retried once GitHub
 allows it, if that is within five minutes. A 409 after a retry means the timed-out request
