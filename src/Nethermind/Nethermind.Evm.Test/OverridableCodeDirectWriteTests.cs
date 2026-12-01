@@ -196,6 +196,24 @@ public class OverridableCodeDirectWriteTests : VirtualMachineTestsBase
         Assert.That(_repository.GetCachedCodeInfoNoDelegation(Recipient, Spec).Code.ToArray(), Is.EqualTo(expectedCode), "code served");
     }
 
+    [Test]
+    public void SetCodeFrom_InOverriddenCodeRunUnderAnotherAccount_ExceptionalHalt()
+    {
+        Address library = TestItem.AddressD;
+        Override(library, Prepare.EvmCode.SETCODEFROM(Source).STOP().Done);
+        byte[] targetCode = Prepare.EvmCode.DelegateCall(library, 100_000).PushData(0).Op(Instruction.SSTORE).STOP().Done;
+        Deploy(Target, targetCode);
+
+        Run(Writer.SetCodeFrom, true, Prepare.EvmCode.Call(Target, 300_000).STOP().Done);
+
+        TestState.Get(new StorageCell(Target, 0), out UInt256 delegateCallSuccess);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(delegateCallSuccess, Is.EqualTo(UInt256.Zero));
+            AssertCodeHash(Target, Keccak.Compute(targetCode));
+        }
+    }
+
     private static byte[] Returning(int value) => Prepare.EvmCode.PushData(value).MSTORE(0).Return(32, 0).Done;
 
     private static byte[] CodeBefore(Writer writer) => writer == Writer.SetCodeFrom
