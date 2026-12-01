@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Network.P2P.Subprotocols.Snap;
 using Nethermind.Synchronization.Blocks;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V74;
@@ -16,8 +17,13 @@ public static class Eth74Protocol
     /// <remarks>A responder stops adding proofs once the response reaches it; a single proof may exceed it.</remarks>
     public const int SoftResponseLimit = 2 * 1024 * 1024;
 
-    /// <summary>Hashes per <c>GetDependencyProofs</c>, an implementation-defined limit.</summary>
+    /// <summary>Proofs per <c>GetDependencyProofs</c>, an implementation-defined limit: a longer request is served for its
+    /// first hashes, as EIP-8512 allows a response covering a prefix.</summary>
     public const int MaxProofsPerRequest = BlocksRequest.MaxDependencyProofsPerRequest;
+
+    /// <summary>Hashes a <c>GetDependencyProofs</c> may carry before it is a breach of protocol, a sanity bound as for
+    /// <c>eth/71</c> <c>GetBlockAccessLists</c>.</summary>
+    internal const int MaxRequestedHashes = SnapMessageLimits.MaxRequestHashes;
 
     /// <summary>The serving budget per peer, in <see cref="ServeBudgetUnit"/>s per second: a request costs one unit and each
     /// further unit of proofs it is served one more.</summary>

@@ -106,11 +106,12 @@ public class Eth74ProtocolHandler(
         await _serveLimiter.WaitAsync(cancellationToken);
 
         IReadOnlyList<Hash256> hashes = req.Hashes;
-        ArrayPoolList<byte[]> proofs = [with(hashes.Count)];
+        int served = Math.Min(hashes.Count, Eth74Protocol.MaxProofsPerRequest);
+        ArrayPoolList<byte[]> proofs = [with(served)];
         long limit = _servingAllowance?.Reserve() ?? 0;
         long totalSize = 0;
         long charged = 1;
-        for (int i = 0; i < hashes.Count && totalSize < limit && !cancellationToken.IsCancellationRequested; i++)
+        for (int i = 0; i < served && totalSize < limit && !cancellationToken.IsCancellationRequested; i++)
         {
             byte[] proof = GetProof(hashes[i]);
             proofs.Add(proof);
