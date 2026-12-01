@@ -232,12 +232,13 @@ public class HostTests
     }
 
     [Test]
-    public void Checkpoint_timeout_reads_default_and_valid_boundaries([Values(null, 1, 3600)] int? seconds)
+    public void Checkpoint_client_uses_the_default_or_configured_timeout([Values(null, 1, 3600)] int? seconds)
     {
         IConfigurationBuilder builder = new ConfigurationBuilder();
         if (seconds is not null) builder.AddCommandLine(["--checkpoint-timeout", seconds.Value.ToString()]);
 
-        Assert.That(LightClientHost.ReadCheckpointTimeout(builder.Build()), Is.EqualTo(TimeSpan.FromSeconds(seconds ?? 10)));
+        using HttpClient client = LightClientHost.CreateCheckpointClient(LightClientHost.ReadCheckpointTimeout(builder.Build()));
+        Assert.That(client.Timeout, Is.EqualTo(TimeSpan.FromSeconds(seconds ?? 10)));
     }
 
     [Test]
@@ -1261,7 +1262,7 @@ public class HostTests
     /// <summary>Starts a process that sends the console interrupt to the child whose id is written to its standard input.</summary>
     /// <remarks>
     /// Returns once the sender is ready, so callers can start it before the child: its startup, including the
-    /// Windows interop compilation, must not delay the interrupt past the child's 10-second checkpoint request timeout.
+    /// Windows interop compilation, must not delay the interrupt past the child's <c>--checkpoint-timeout</c>.
     /// </remarks>
     private static async Task<Process> StartInterruptSenderAsync(CancellationToken cancellationToken)
     {

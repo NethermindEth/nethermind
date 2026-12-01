@@ -221,8 +221,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
             checkpoint = new(checkpointValue);
             if (checkpointCheckUrl is not null)
             {
-                using HttpClientHandler handler = new() { AllowAutoRedirect = false };
-                using HttpClient client = new(handler) { Timeout = checkpointTimeout };
+                using HttpClient client = LightClientHost.CreateCheckpointClient(checkpointTimeout);
                 await CheckpointSource.CrossCheckAsync(client, checkpointCheckUrl, checkpoint, spec, startupToken);
             }
         }
@@ -230,8 +229,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
         {
             string checkpointUrl = builder.Configuration["checkpoint-url"] ?? CheckpointSource.DefaultUrl(network)
                 ?? throw new ArgumentException("Mainnet requires --checkpoint or --checkpoint-url; no public EF mainnet checkpoint endpoint is available.");
-            using HttpClientHandler handler = new() { AllowAutoRedirect = false };
-            using HttpClient client = new(handler) { Timeout = checkpointTimeout };
+            using HttpClient client = LightClientHost.CreateCheckpointClient(checkpointTimeout);
             CheckpointSelection selection = await CheckpointSource.ResolveAsync(client, checkpointUrl, network, dataDirectory,
                 spec, CurrentSlot(), checkpointCheckUrl, startupToken);
             checkpoint = selection.Root;

@@ -125,6 +125,9 @@ internal static class LightClientHost
         return TimeSpan.FromSeconds(seconds);
     }
 
+    internal static HttpClient CreateCheckpointClient(TimeSpan timeout) =>
+        new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = timeout };
+
     internal static void ConfigureRequestPolicy(IApplicationBuilder app, string rpcUrls)
     {
         bool loopbackOnly = true;
