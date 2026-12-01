@@ -558,7 +558,8 @@ public class AggregatedDependencyProofTests
     private static Block Produce(DependencyProofAggregation mode, FakeLeanProofVerifier verifier, bool deadline, DependencyProofCache? cache = null,
         params Transaction[] transactions)
     {
-        Block block = Build.A.Block.WithTransactions(transactions.Length == 0 ? [MixedTx()] : transactions).TestObject;
+        // A copy, as each build takes its own transactions from the pool: stripping replaces the block's entries.
+        Block block = Build.A.Block.WithTransactions(transactions.Length == 0 ? [MixedTx()] : [.. transactions]).TestObject;
         IBlockProcessor inner = Substitute.For<IBlockProcessor>();
         inner.ProcessOne(default!, default, default!, default!, default).ReturnsForAnyArgs(call =>
         {
@@ -623,6 +624,44 @@ public class AggregatedDependencyProofTests
 
     private static byte[] Encode(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
 
+    /// <summary>A first build that strips only what an older statement covers awaits the statement of all its claims, the
+    /// stripped ones included, and is rebuilt fully stripped once that is proven.</summary>
+    [Test]
+    [CancelAfter(30000)]
+    public async Task Production_BuilderOnly_QuietPool_PartlyStrippedPayloadIsRebuiltOnceItsStatementIsProven()
+    {
+        using ManualResetEventSlim gate = new();
+        FakeLeanProofVerifier verifier = new();
+        DependencyProofCache cache = new(verifier, LimboLogs.Instance);
+        List<AggregatedDependency> older = Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([MixedTx()], out _));
+        ValueHash256 olderHash = Eip8288Dependencies.ComputeDepsHash(older);
+        cache.Remember(older, olderHash, verifier.ProveDependencyProof(olderHash, Eip8288Constants.AggregatedVk, new AggregationInput()));
+        verifier.ProvingGates[Eip8288Dependencies.ComputeDepsHash(
+            Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([MixedTx(), OtherTx()], out _)))] = gate;
+
+        AggregatingProducer producer = new(verifier, cache, MixedTx(), OtherTx());
+        TimeSpan slot = TimeSpan.FromSeconds(12);
+        CapturingImprovementContextFactory factory = new(new AggregatingBlockImprovementContextFactory(
+            new BlockImprovementContextFactory(producer, slot), cache,
+            new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.BuilderOnly }, new TestSpecProvider(Spec), LimboLogs.Instance));
+        using PayloadPreparationService service = new(producer, Substitute.For<ITxPool>(), factory, Substitute.For<ITimerFactory>(), LimboLogs.Instance, slot);
+
+        string payloadId = service.StartPreparingPayload(Build.A.BlockHeader.TestObject, new PayloadAttributes { Timestamp = 100 });
+        Assert.That(() => factory.Last?.ImprovementTask.IsCompleted == true && cache.IsScheduled, Is.True.After(5000, 10));
+        Block first = factory.Last!.Best.CurrentBestBlock!;
+        gate.Set();
+        Assert.That(() => factory.Last.Best.CurrentBestBlock!.Transactions[1].Frames!.Any(static f => f.IsProofStripped), Is.True.After(5000, 10));
+        IBlockProductionContext? payload = await service.GetPayload(payloadId);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.Transactions[1].Frames!.Any(static f => f.IsProofStripped), Is.False, "precondition: the first build strips only the older statement");
+            Assert.That(first.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+            Assert.That(payload!.CurrentBestBlock!.Transactions[1].Frames!.Any(static f => f.IsProofStripped), Is.True);
+            Assert.That(producer.Builds, Is.EqualTo(2), "one build, and one rebuild once the whole statement is proven");
+        }
+    }
+
     private static Transaction Decode(byte[] encoded)
     {
         RlpReader reader = new(encoded);
@@ -630,7 +669,7 @@ public class AggregatedDependencyProofTests
     }
 
     /// <summary>Builds every payload as <see cref="Produce"/> does, used enough gas to improve on the empty block.</summary>
-    private sealed class AggregatingProducer(FakeLeanProofVerifier verifier, DependencyProofCache cache) : IBlockProducer
+    private sealed class AggregatingProducer(FakeLeanProofVerifier verifier, DependencyProofCache cache, params Transaction[] transactions) : IBlockProducer
     {
         private int _builds;
 
@@ -642,7 +681,7 @@ public class AggregatedDependencyProofTests
             if (flags.HasFlag(IBlockProducer.Flags.PrepareEmptyBlock)) return Task.FromResult<Block?>(Build.A.Block.TestObject);
 
             Interlocked.Increment(ref _builds);
-            Block produced = Produce(DependencyProofAggregation.BuilderOnly, verifier, cancellationToken.CanBeCanceled, cache);
+            Block produced = Produce(DependencyProofAggregation.BuilderOnly, verifier, cancellationToken.CanBeCanceled, cache, transactions);
             produced.Header.GasUsed = 21_000;
             return Task.FromResult<Block?>(produced);
         }
