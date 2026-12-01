@@ -191,6 +191,7 @@ public class TraceStorePrunerTests
         bool drained = await db.WaitForCheckpoint(next => next >= 9);
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(db.CheckpointWrites, Is.EqualTo(2), "only the seed and the checkpoint after re-reading the replaced levels");
             Assert.That(drained, Is.True, "checkpoint past the window");
             AssertWindow(db, fork, 8, "replacing branch");
             AssertWindow(db, original, 8, "replaced chain");
@@ -228,6 +229,143 @@ public class TraceStorePrunerTests
         {
             Assert.That(drained, Is.True, "checkpoint past the window");
             AssertWindow(db, fork, 9);
+        }
+    }
+
+    [Test]
+    public async Task Head_rewound_during_a_batch_preserves_traces_back_inside_the_window()
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(11);
+        BlockTree tree = builder.TestObject;
+        CheckpointObservingDb db = FromGenesis();
+        Block[] chain = Seed(db, Canonical(tree, 11));
+        ControlledLevelRepository levels = new(builder.ChainLevelInfoRepository, holdFirstRead: true);
+        using TraceStorePruner pruner = new(tree, levels, db, 3, LimboLogs.Instance);
+        try
+        {
+            await levels.Held.Task.WaitAsync(Timeout);
+            Assert.That(tree.TryRewindHead(chain[9].Hash!), Is.True);
+        }
+        finally
+        {
+            levels.Release();
+        }
+
+        bool drained = await db.WaitForCheckpoint(next => next == 7);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(drained, Is.True);
+            Assert.That(db.TraceExistenceChecks, Is.Zero, "checkpointed batches delete without probing trace values");
+            AssertWindow(db, chain, 6);
+        }
+    }
+
+    [Test]
+    public async Task Widened_window_rechecks_levels_that_become_eligible_for_new_traces()
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(11);
+        BlockTree tree = builder.TestObject;
+        CheckpointObservingDb db = new();
+        using (TraceStorePruner narrow = CreatePruner(builder, db, 1))
+        {
+            Assert.That(await db.WaitForCheckpoint(next => next == 10), Is.True);
+        }
+
+        using TraceStorePruner wide = CreatePruner(builder, db, 3);
+        bool rewound = await db.WaitForCheckpoint(next => next == 8);
+        Block[] fork = BuildFork(tree, db, 8, 1);
+        tree.SuggestBlock(fork[0]); // Persisted but not added to the main chain.
+        Block next = Build.A.Block.WithParent(tree.Head!).TestObject;
+        AddToMain(tree, next, Build.A.Block.WithParent(next).TestObject);
+        bool drained = await db.WaitForCheckpoint(checkpoint => checkpoint == 10);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rewound && drained, Is.True);
+            AssertWindow(db, fork, 9);
+        }
+    }
+
+    [Test]
+    public async Task Failed_checkpoint_read_preserves_the_pending_rewind()
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(11);
+        BlockTree tree = builder.TestObject;
+        CheckpointObservingDb db = new();
+        db.SeedCheckpoint(8);
+        Block[] fork = BuildFork(tree, db, 5, 7);
+        AddToMain(tree, fork);
+        IBlockTree observedTree = Substitute.For<IBlockTree>();
+        observedTree.Head.Returns(tree.Head);
+        db.FailCheckpointReads(2);
+        using TraceStorePruner pruner = new(observedTree, builder.ChainLevelInfoRepository, db, 3, LimboLogs.Instance);
+
+        Assert.That(await db.CheckpointReadFailed.WaitAsync(Timeout), Is.True, "first read on startup");
+        observedTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(fork[0]));
+        Assert.That(await db.CheckpointReadFailed.WaitAsync(Timeout), Is.True, "read while the rewind is pending");
+        observedTree.BlockAddedToMain += Raise.EventWith(new BlockReplacementEventArgs(fork[^1]));
+        bool drained = await db.WaitForCheckpoint(next => next == 6) && await db.WaitForCheckpoint(next => next == 10);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(drained, Is.True);
+            AssertWindow(db, fork, 9);
+        }
+    }
+
+    [Test]
+    public async Task Key_pass_keeps_trace_with_unreadable_header_and_prunes_healthy_traces()
+    {
+        Block unreadable = Build.A.Block.WithNumber(5).TestObject;
+        Block expired = Build.A.Block.WithNumber(6).TestObject;
+        Block head = Build.A.Block.WithNumber(10).TestObject;
+        IBlockTree tree = Substitute.For<IBlockTree>();
+        tree.Head.Returns(head);
+        tree.FindHeader(unreadable.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded)
+            .Returns(_ => throw new InvalidDataException("Injected header decode failure."));
+        tree.FindHeader(expired.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded).Returns(expired.Header);
+        CheckpointObservingDb db = new();
+        Seed(db, unreadable, expired, head);
+
+        using TraceStorePruner pruner = new(tree, Substitute.For<IChainLevelInfoRepository>(), db, 3, LimboLogs.Instance);
+        bool drained = await db.WaitForCheckpoint(next => next == 8);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(drained, Is.True);
+            Assert.That(db.Get(unreadable.Hash!), Is.Not.Null);
+            AssertWindow(db, [expired, head], 7);
+        }
+    }
+
+    [Test]
+    public async Task Interrupted_repair_scan_does_not_acknowledge_or_advance_checkpoint()
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(12);
+        CheckpointObservingDb db = new() { RepairPending = true, FailKeyEnumeration = true };
+        db.SeedCheckpoint(8);
+        Block[] chain = Seed(db, Canonical(builder.TestObject, 12));
+
+        using (TraceStorePruner interrupted = CreatePruner(builder, db, 3))
+        {
+            await db.KeyEnumerationFailed.Task.WaitAsync(Timeout);
+            await interrupted.StopAsync().WaitAsync(Timeout);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(db.RepairPending, Is.True);
+            Assert.That(db.Checkpoint, Is.EqualTo(8UL));
+            Assert.That(db.CheckpointWrites, Is.EqualTo(1), "an incomplete enumeration must not write a checkpoint");
+        }
+
+        using TraceStorePruner restarted = CreatePruner(builder, db, 3);
+        bool drained = await db.WaitForCheckpoint(next => next == 9);
+        await restarted.StopAsync().WaitAsync(Timeout);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(drained, Is.True);
+            Assert.That(db.RepairPending, Is.False);
+            Assert.That(db.CheckpointSyncedAtAcknowledgement, Is.EqualTo(9UL));
+            AssertWindow(db, chain, 8);
         }
     }
 
@@ -315,6 +453,43 @@ public class TraceStorePrunerTests
             Assert.That(db.CheckpointWrites, Is.EqualTo(writes), "checkpoint writes after stop");
             Assert.That(db.Checkpoint, Is.EqualTo(8UL));
         }
+    }
+
+    [Test]
+    public async Task Block_event_delivered_after_stop_but_before_worker_exits_persists_the_rewind()
+    {
+        BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(12);
+        BlockTree tree = builder.TestObject;
+        CheckpointObservingDb db = new();
+        db.SeedCheckpoint(8);
+        ControlledLevelRepository levels = new(builder.ChainLevelInfoRepository, holdFirstRead: true);
+        TaskCompletionSource dispatched = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        tree.BlockAddedToMain += (_, _) =>
+        {
+            dispatched.TrySetResult();
+            release.Task.Wait();
+        };
+        using TraceStorePruner pruner = new(tree, levels, db, 3, LimboLogs.Instance);
+        Block[] fork = BuildFork(tree, db, 5, 8);
+        try
+        {
+            await levels.Held.Task.WaitAsync(Timeout);
+            Task reorganization = Task.Run(() => AddToMain(tree, fork));
+            await dispatched.Task.WaitAsync(Timeout);
+            Task stopping = pruner.StopAsync();
+            release.TrySetResult();
+            await reorganization.WaitAsync(Timeout);
+            levels.Release();
+            await stopping.WaitAsync(Timeout);
+        }
+        finally
+        {
+            release.TrySetResult();
+            levels.Release();
+        }
+
+        Assert.That(db.Checkpoint, Is.EqualTo(6UL));
     }
 
     [Test]
@@ -447,17 +622,54 @@ public class TraceStorePrunerTests
         private static ChainLevelInfo? Copy(ChainLevelInfo? level) => level is null ? null : new ChainLevelInfo(level.HasBlockOnMainChain, [.. level.BlockInfos]);
     }
 
-    /// <summary>Records every checkpoint the pruner writes; can hold the writer of one checkpoint until released.</summary>
-    private sealed class CheckpointObservingDb(ulong holdAt = ulong.MaxValue) : MemDb
+    /// <summary>Observes checkpoints and injects logical storage failures without requiring an on-disk database.</summary>
+    private sealed class CheckpointObservingDb(ulong holdAt = ulong.MaxValue) : MemDb, IDb
     {
         private readonly Channel<ulong> _checkpoints = Channel.CreateUnbounded<ulong>();
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _failures;
+        private int _readFailures;
+        private ulong? _syncedCheckpoint;
         private int _writes;
+        private int _traceExistenceChecks;
 
         public TaskCompletionSource Held { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public SemaphoreSlim CheckpointWriteFailed { get; } = new(0);
+        public SemaphoreSlim CheckpointReadFailed { get; } = new(0);
+        public TaskCompletionSource KeyEnumerationFailed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool FailKeyEnumeration { get; set; }
+        public bool RepairPending { get; set; }
+        public int TraceExistenceChecks => Volatile.Read(ref _traceExistenceChecks);
+        public ulong? CheckpointSyncedAtAcknowledgement { get; private set; }
+
+        bool IDbMeta.WasRepairedOnOpen => RepairPending;
+
+        void IDbMeta.SyncWal() => _syncedCheckpoint = Checkpoint;
+
+        void IDbMeta.AcknowledgeRepair()
+        {
+            CheckpointSyncedAtAcknowledgement = _syncedCheckpoint;
+            RepairPending = false;
+        }
+
+        bool IReadOnlyKeyValueStore.KeyExists(ReadOnlySpan<byte> key)
+        {
+            if (key.Length == Hash256.Size) Interlocked.Increment(ref _traceExistenceChecks);
+            return KeyExists(key);
+        }
+
+        IEnumerable<byte[]> IDb.GetAllKeys(bool ordered)
+        {
+            foreach (byte[] key in GetAllKeys(ordered))
+            {
+                yield return key;
+                if (!FailKeyEnumeration) continue;
+                FailKeyEnumeration = false;
+                KeyEnumerationFailed.TrySetResult();
+                throw new IOException("Injected trace key enumeration failure.");
+            }
+        }
 
         public ulong? Checkpoint => Get(TraceStorePruner.CheckpointKey) is { } value ? BinaryPrimitives.ReadUInt64BigEndian(value) : null;
 
@@ -466,6 +678,26 @@ public class TraceStorePrunerTests
         public void Release() => _release.TrySetResult();
 
         public void FailCheckpointWrites(int count) => Volatile.Write(ref _failures, count);
+        public void FailCheckpointReads(int count) => Volatile.Write(ref _readFailures, count);
+
+        public void SeedCheckpoint(ulong next)
+        {
+            byte[] value = new byte[sizeof(ulong)];
+            BinaryPrimitives.WriteUInt64BigEndian(value, next);
+            Set(TraceStorePruner.CheckpointKey, value);
+        }
+
+        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            if (key.SequenceEqual(TraceStorePruner.CheckpointKey) && Volatile.Read(ref _readFailures) > 0)
+            {
+                Interlocked.Decrement(ref _readFailures);
+                CheckpointReadFailed.Release();
+                throw new IOException("Injected trace checkpoint read failure.");
+            }
+
+            return base.Get(key, flags);
+        }
 
         public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
         {

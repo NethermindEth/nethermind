@@ -23,6 +23,7 @@ namespace Nethermind.JsonRpc.TraceStore;
 /// A background worker removes the traces of every block at or below the head minus the number of blocks to keep,
 /// and persists the next unchecked block number in the trace database, atomically with the removals. A store without
 /// that checkpoint is checked by its keys, so traces kept by an earlier, larger window are removed too.
+/// At startup an existing checkpoint may be rewound if the current window starts earlier.
 /// </remarks>
 public class TraceStorePruner : IStoppableService, IDisposable
 {
@@ -114,18 +115,25 @@ public class TraceStorePruner : IStoppableService, IDisposable
     /// <returns>Whether to continue; <see langword="false"/> once the checkpoint reached the window or pruning stopped.</returns>
     private bool PruneNextBatch()
     {
-        ulong changed = Interlocked.Exchange(ref _lowestChanged, ulong.MaxValue);
+        ulong windowStart = ulong.MaxValue;
         if (!_loaded)
         {
             // Checking the keys of the store also covers the blocks added so far.
-            if (LoadCheckpoint() is not { } checkpoint) return PruneStore();
+            if (LoadCheckpoint() is not { } checkpoint)
+            {
+                Interlocked.Exchange(ref _lowestChanged, ulong.MaxValue);
+                return PruneStore();
+            }
+
+            windowStart = TryGetCutoff(out ulong cutoff) ? cutoff + 1 : 0;
             _next = checkpoint;
             _loaded = true;
         }
+        ulong changed = Math.Min(windowStart, Interlocked.Exchange(ref _lowestChanged, ulong.MaxValue));
 
         if (changed < _next)
         {
-            // A block replaced a level the checkpoint has passed, by a reorganization deeper than the window or a rewind.
+            // Revisit levels brought back into the window at startup, or replaced since the last pass.
             try
             {
                 WriteCheckpoint(_db, changed);
@@ -156,7 +164,7 @@ public class TraceStorePruner : IStoppableService, IDisposable
             if (levels[i] is not { } level) continue;
             foreach (BlockInfo blockInfo in level.BlockInfos)
             {
-                if (_db.KeyExists(blockInfo.BlockHash.Bytes)) expired.Add(blockInfo.BlockHash);
+                expired.Add(blockInfo.BlockHash);
             }
         }
 
@@ -164,7 +172,7 @@ public class TraceStorePruner : IStoppableService, IDisposable
         if (Volatile.Read(ref _lowestChanged) <= last || !TryRemove(expired.AsSpan(), last, last + 1)) return !_stopped;
 
         _next = last + 1;
-        if (_logger.IsTrace) _logger.Trace($"Removed {expired.Count} traces from TraceStore on levels {from} to {last}.");
+        if (_logger.IsTrace) _logger.Trace($"Pruned TraceStore levels {from} to {last}.");
         return true;
     }
 
@@ -180,8 +188,19 @@ public class TraceStorePruner : IStoppableService, IDisposable
             if (_stopped) return false;
             if (key.Length != Hash256.Size) continue;
             Hash256 hash = new(key);
+            BlockHeader? header;
+            try
+            {
+                header = _blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
+            }
+            catch (InvalidDataException e)
+            {
+                if (_logger.IsWarn) _logger.Warn($"Cannot determine the block number for trace {hash}; keeping it. {e.Message}");
+                continue;
+            }
+
             // The trace of a block the node does not know stays, as its block number is unknown.
-            if (_blockTree.FindHeader(hash, BlockTreeLookupOptions.TotalDifficultyNotNeeded) is not { } header || header.Number > cutoff) continue;
+            if (header is null || header.Number > cutoff) continue;
             expired.Add(hash);
             if (expired.Count < BatchSize) continue;
             if (!TryRemove(expired.AsSpan(), cutoff, null)) return !_stopped;
@@ -190,6 +209,13 @@ public class TraceStorePruner : IStoppableService, IDisposable
 
         // A block added below the cutoff since the keys were listed moves the checkpoint back in the next batch.
         if (!TryRemove(expired.AsSpan(), cutoff, cutoff + 1)) return !_stopped;
+        if (_db.WasRepairedOnOpen)
+        {
+            // The marker must outlive an interrupted pass, including a crash before the new checkpoint is durable.
+            _db.SyncWal();
+            _db.AcknowledgeRepair();
+        }
+
         _next = cutoff + 1;
         _loaded = true;
         return true;
