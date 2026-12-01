@@ -5,7 +5,6 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System;
 using NUnit.Framework;
-using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain;
 using Nethermind.Core.Crypto;
