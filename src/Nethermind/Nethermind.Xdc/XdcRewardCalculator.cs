@@ -276,7 +276,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
         Dictionary<Address, XdcRewardLog> signers,
         ulong? proportionalSignSlots)
     {
-        Dictionary<Address, UInt256> rewardSigners = [];
+        Dictionary<Address, UInt256> rewardSigners = [with(signers.Count)];
         foreach ((Address signer, XdcRewardLog rewardLog) in signers)
         {
             UInt256 reward = proportionalSignSlots switch
