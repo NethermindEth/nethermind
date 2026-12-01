@@ -40,6 +40,11 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     private readonly TimeSpan _refreshPingDelay = config.RefreshPingDelay;
     private readonly CancellationTokenSource _refreshCancellation = new();
 
+    // Serializes the table add with its liveness recording, and both with the refresh task's remove decision,
+    // so a timed-out refresh cannot evict an entry that a concurrent message just revalidated. Tree mutations
+    // remain under the routing-table lock; this gate only orders the tracker-side steps around them.
+    private readonly Lock _stateGate = new();
+
     private int _disposed;
 
     private bool SameAsSelf(TNode node) => EqualityComparer<TKadKey>.Default.Equals(nodeHashProvider.GetHash(node), _currentNodeIdAsHash);
@@ -88,9 +93,12 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                 if (_logger.IsEnabled(LogLevel.Trace)) _logger.LogTrace($"Error while refreshing node {toRefresh}: {e}");
             }
 
-            if (_isRefreshing.TryRemove(nodeHash, out _))
+            lock (_stateGate)
             {
-                routingTable.Remove(nodeHash);
+                if (_isRefreshing.TryRemove(nodeHash, out _))
+                {
+                    routingTable.Remove(nodeHash);
+                }
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -111,27 +119,31 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     public BucketAddResult OnIncomingMessageFrom(TNode node)
     {
         TKadKey nodeHash = nodeHashProvider.GetHash(node);
-        BucketAddResult addResult = routingTable.TryAddOrRefresh(nodeHash, node, out TNode? toRefresh);
-        if (addResult == BucketAddResult.Full && toRefresh is not null)
+        BucketAddResult addResult;
+        lock (_stateGate)
         {
-            if (SameAsSelf(toRefresh))
+            addResult = routingTable.TryAddOrRefresh(nodeHash, node, out TNode? toRefresh);
+            if (addResult == BucketAddResult.Full && toRefresh is not null)
             {
-                // Move the current node entry to the front of its bucket.
-                routingTable.TryAddOrRefresh(_currentNodeIdAsHash, toRefresh, out TNode? _);
+                if (SameAsSelf(toRefresh))
+                {
+                    // Move the current node entry to the front of its bucket.
+                    routingTable.TryAddOrRefresh(_currentNodeIdAsHash, toRefresh, out TNode? _);
+                }
+                else
+                {
+                    TryRefresh(toRefresh);
+                }
             }
-            else
-            {
-                TryRefresh(toRefresh);
-            }
-        }
 
-        if (addResult != BucketAddResult.Rejected)
-        {
-            // A rejected endpoint leaves the retained entry untouched, so it proves nothing about
-            // that entry's liveness. Keep any pending refresh and the failure count so the retained
-            // endpoint can still be evicted.
-            _isRefreshing.TryRemove(nodeHash, out _);
-            _peerFailures.Delete(nodeHash);
+            if (addResult != BucketAddResult.Rejected)
+            {
+                // A rejected endpoint leaves the retained entry untouched, so it proves nothing about
+                // that entry's liveness. Keep any pending refresh and the failure count so the retained
+                // endpoint can still be evicted.
+                _isRefreshing.TryRemove(nodeHash, out _);
+                _peerFailures.Delete(nodeHash);
+            }
         }
 
         return addResult;
@@ -144,20 +156,26 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     public void OnRequestFailed(TNode node)
     {
         TKadKey hash = nodeHashProvider.GetHash(node);
-        if (!_peerFailures.TryGet(hash, out int currentFailure))
+        lock (_stateGate)
         {
-            _peerFailures.Set(hash, 1);
-            return;
-        }
+            if (!_peerFailures.TryGet(hash, out int currentFailure))
+            {
+                _peerFailures.Set(hash, 1);
+                return;
+            }
 
-        if (currentFailure >= config.NodeRequestFailureThreshold)
-        {
-            routingTable.Remove(hash);
-            _peerFailures.Delete(hash);
-            return;
-        }
+            if (currentFailure >= config.NodeRequestFailureThreshold)
+            {
+                // The eviction ends the entry this refresh was armed against: disarm it so a stale
+                // ping timeout cannot later remove a re-admitted entry.
+                _isRefreshing.TryRemove(hash, out _);
+                routingTable.Remove(hash);
+                _peerFailures.Delete(hash);
+                return;
+            }
 
-        _peerFailures.Set(hash, currentFailure + 1);
+            _peerFailures.Set(hash, currentFailure + 1);
+        }
     }
 
     public void Dispose()

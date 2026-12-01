@@ -190,6 +190,98 @@ public class NodeHealthTrackerTests
         Assert.That(routing.RemoveCalls[0], Is.EqualTo(Remote));
     }
 
+    [Test]
+    [CancelAfter(10000)]
+    public async Task TryRefresh_ShouldNotRemoveNode_WhenFreshLivenessOverlapsTheRemoveDecision(CancellationToken token)
+    {
+        TaskCompletionSource pingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource pingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.Ping(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            pingStarted.SetResult();
+            await pingRelease.Task;
+            return false;
+        });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            sender: sender);
+
+        tracker.OnIncomingMessageFrom(Remote);
+        await pingStarted.Task.WaitAsync(token);
+
+        // A fresh message from the stale node parks mid-add: recorded in the table, verdict not yet returned,
+        // so the liveness disarm has not run either.
+        TaskCompletionSource addParked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource addRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        routing.ParkHash = Stale;
+        routing.Parked = addParked;
+        routing.ParkRelease = addRelease;
+        Task freshAdd = Task.Run(() => tracker.OnIncomingMessageFrom(Stale));
+        await addParked.Task.WaitAsync(token);
+
+        // The earlier refresh ping times out while the fresh add is still in flight.
+        pingRelease.SetResult();
+        bool removedWhileOverlapping = false;
+        for (int i = 0; i < 10; i++)
+        {
+            lock (routing.RemoveCalls)
+            {
+                if (routing.RemoveCalls.Contains(Stale)) removedWhileOverlapping = true;
+            }
+            if (removedWhileOverlapping) break;
+            await Task.Delay(50, token);
+        }
+
+        if (removedWhileOverlapping)
+        {
+            addRelease.SetResult();
+            Assert.Fail("A timed-out refresh removed an entry that a concurrent fresh message had just revalidated.");
+        }
+
+        addRelease.SetResult();
+        await freshAdd.WaitAsync(token);
+        tracker.Dispose();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(routing.HasAddedNode(Stale), Is.True);
+            Assert.That(routing.RemoveCalls, Does.Not.Contain(Stale));
+        }
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task OnRequestFailed_ShouldDisarmPendingRefresh_WhenThresholdEvictsTheNode(CancellationToken token)
+    {
+        TaskCompletionSource pingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource pingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.Ping(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            pingStarted.SetResult();
+            await pingRelease.Task;
+            return false;
+        });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            failureThreshold: 1,
+            sender: sender);
+
+        tracker.OnIncomingMessageFrom(Remote);
+        await pingStarted.Task.WaitAsync(token);
+
+        tracker.OnRequestFailed(Stale);
+        tracker.OnRequestFailed(Stale);
+
+        pingRelease.SetResult();
+        tracker.Dispose();
+
+        Assert.That(routing.RemoveCalls, Has.Exactly(1).EqualTo(Stale));
+    }
+
     private static async Task AssertEventuallyAsync(Func<bool> condition, CancellationToken token)
     {
         for (int i = 0; i < 50; i++)
@@ -210,6 +302,14 @@ public class NodeHealthTrackerTests
 
         public List<int> RemoveCalls { get; } = [];
 
+        /// <summary>Parks <see cref="TryAddOrRefresh"/> after the add is recorded but before the verdict returns,
+        /// mimicking a message thread sitting between the table add and the liveness disarm.</summary>
+        public int? ParkHash { get; set; }
+
+        public TaskCompletionSource? Parked { get; set; }
+
+        public TaskCompletionSource? ParkRelease { get; set; }
+
         public BucketAddResult TryAddOrRefresh(in int hash, int item, out int toRefresh)
         {
             if (RejectedHashes.Contains(hash))
@@ -223,6 +323,12 @@ public class NodeHealthTrackerTests
             {
                 AddCalls.Add((hash, item));
                 isFirstAdd = AddCalls.Count == 1;
+            }
+
+            if (hash == ParkHash)
+            {
+                Parked!.SetResult();
+                ParkRelease!.Task.Wait();
             }
 
             if (isFirstAdd && ToRefresh is not null)
