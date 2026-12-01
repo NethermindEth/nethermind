@@ -1327,6 +1327,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     // For tests: the recovery tracker the container wired in.
     internal ISenderRecoveryTracker? SenderRecovery => _senderRecovery;
 
+    // For tests: how many late-wave regroups the last warm pass ran.
+    internal int LateRegroupCount => _warmupQueue.LateRegroupCount;
+
     // For tests: whether the session is in a pass, and whether a stopped session is still left to end on its own rather
     // than joined.
     internal bool SpeculativePassActive => Volatile.Read(ref _speculativePassActive) != 0;
@@ -2767,6 +2770,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         private int _remainingUnclaimed;
         private int _regroupedAtRecovered;
         private bool _regroupedAfterCompletion;
+        private int _nearJobsCompleted;
+        // Near initial jobs completed before the last empty untracked sweep, or -1 when none has run dry yet.
+        private int _emptySweepAtCompleted;
+        private int _lateRegroupCount;
         private int _waiter;
         private int _active;
         private int _helpers;
@@ -2827,10 +2834,13 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             _remainingUnclaimed = txCount - claimedCount;
             _regroupedAtRecovered = recoveredBefore;
             _regroupedAfterCompletion = completedBefore;
+            _nearJobsCompleted = 0;
+            _emptySweepAtCompleted = -1;
+            _lateRegroupCount = 0;
             _waiter = 0;
             _active = 0;
             _helpers = 0;
-            return initialJobs + _remainingUnclaimed;
+            return initialJobs + (recovery is null ? 0 : _remainingUnclaimed);
         }
 
         public void RunWorkers(int count)
@@ -3031,15 +3041,22 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
         private bool HasPendingLateJobs() => Volatile.Read(ref _lateJobNext) < Volatile.Read(ref _totalJobCount);
 
-        public bool HasRemainingLateWork =>
-            Volatile.Read(ref _remainingUnclaimed) != 0
-            || Volatile.Read(ref _regrouping) != 0
-            || HasPendingLateJobs();
+        public int LateRegroupCount => Volatile.Read(ref _lateRegroupCount);
+
+        public void CompleteNearInitialJobs(int count) => Interlocked.Add(ref _nearJobsCompleted, count);
 
         private bool ShouldRegroup()
         {
             ISenderRecoveryProgress? recovery = BlockState.Recovery;
-            if (recovery is null) return false;
+            if (recovery is null)
+            {
+                // Coalesce empty sweeps across draining workers: run once when a worker first runs dry, and at most
+                // once more after all near initial jobs finish in case a displaced recovery landed senders meanwhile.
+                int emptyAt = Volatile.Read(ref _emptySweepAtCompleted);
+                if (emptyAt < 0) return true;
+                int nearJobs = (int)Volatile.Read(ref _jobsTaken);
+                return emptyAt < nearJobs && Volatile.Read(ref _nearJobsCompleted) >= nearJobs;
+            }
             if (recovery.Recovered != Volatile.Read(ref _regroupedAtRecovered)) return true;
             return recovery.IsCompleted && !Volatile.Read(ref _regroupedAfterCompletion);
         }
@@ -3051,6 +3068,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             // or advances Recovered/IsCompleted beyond what we record here.
             bool completedBefore = recovery?.IsCompleted ?? true;
             int recoveredBefore = recovery?.Recovered ?? 0;
+            int nearCompletedBefore = recovery is null ? Volatile.Read(ref _nearJobsCompleted) : 0;
 
             int start = _totalJobCount;
             int firstWord = _firstUnclaimedWord;
@@ -3084,8 +3102,16 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 Volatile.Write(ref _remainingUnclaimed, _remainingUnclaimed - claimedCount);
             }
 
-            Volatile.Write(ref _regroupedAtRecovered, recoveredBefore);
-            if (completedBefore) Volatile.Write(ref _regroupedAfterCompletion, true);
+            if (recovery is null)
+            {
+                Volatile.Write(ref _emptySweepAtCompleted, added == 0 ? nearCompletedBefore : -1);
+            }
+            else
+            {
+                Volatile.Write(ref _regroupedAtRecovered, recoveredBefore);
+                if (completedBefore) Volatile.Write(ref _regroupedAfterCompletion, true);
+            }
+            Volatile.Write(ref _lateRegroupCount, _lateRegroupCount + 1);
             return added;
         }
 
@@ -3410,8 +3436,10 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             try
             {
                 CancellationToken token = queue.Token;
+                int completed = 0;
                 while (!token.IsCancellationRequested && queue.TryTakeJob(far, out WarmupJob job))
                 {
+                    completed++;
                     // Seeded by now: the job is left to the mempool runs, as grouping leaves a seeded transaction.
                     if (queue.IsSeeded(in job)) continue;
                     Warm(job.Transactions.AsSpan(), job.LastIndex);
@@ -3421,14 +3449,11 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 preWarmer.StartRefreshing(queue.BlockState);
 
                 if (far) return;
+                if (completed > 0) queue.CompleteNearInitialJobs(completed);
 
-                // When no recovery is tracked (e.g. a displaced background recovery still landing senders during the
-                // initial pass), still do one forced sweep if unclaimed transactions remain, then exit without waiting.
                 bool noRecovery = queue.BlockState.Recovery is null;
-                if (noRecovery && !queue.HasRemainingLateWork) return;
-
                 bool waiter = false;
-                bool forceRegroup = noRecovery;
+                bool forceRegroup = false;
                 while (!token.IsCancellationRequested)
                 {
                     if (WarmLate(ref forceRegroup)) continue;

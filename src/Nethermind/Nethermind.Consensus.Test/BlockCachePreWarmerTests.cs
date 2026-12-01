@@ -4520,6 +4520,222 @@ public class BlockCachePreWarmerTests
         }
     }
 
+    /// <summary>
+    /// Without an in-flight recovery tracker, intermediate draining workers coalesce onto an earlier empty late sweep
+    /// instead of rescanning the unclaimed bitmap on every worker exit, while the final worker finishing initial jobs
+    /// still runs one sweep so untracked senders arriving mid-fan-out are warmed.
+    /// </summary>
+    [Test]
+    [CancelAfter(15_000)]
+    public void PreWarmCaches_WithoutRecoveryTracker_CoalescesEmptySweepsAndPreservesFinalSweep(
+        [Values] bool lateWaveArrivesBeforeLastWorker,
+        CancellationToken testToken)
+    {
+        const int concurrency = 6;
+        const int unclaimedCount = 32;
+        Transaction[] initial = new Transaction[concurrency];
+        ManualResetEventSlim[] txGates = new ManualResetEventSlim[concurrency];
+        Dictionary<Transaction, int> initialIndices = [with(ReferenceEqualityComparer.Instance)];
+        for (int i = 0; i < concurrency; i++)
+        {
+            txGates[i] = new ManualResetEventSlim(initialState: false);
+            initial[i] = Build.A.Transaction
+                .WithNonce(0)
+                .WithGasLimit(100_000)
+                .WithTo(TestItem.AddressD)
+                .WithSenderAddress(Address.FromNumber((ulong)(0x40_000 + i)))
+                .TestObject;
+            initialIndices[initial[i]] = i;
+        }
+
+        Transaction[] unclaimed = new Transaction[unclaimedCount];
+        for (int i = 0; i < unclaimedCount; i++)
+        {
+            unclaimed[i] = Build.A.Transaction
+                .WithNonce(0)
+                .WithGasLimit(100_000)
+                .WithTo(TestItem.AddressD)
+                .WithSenderAddress(null)
+                .TestObject;
+        }
+
+        Block block = Build.A.Block
+            .WithNumber(1)
+            .WithTransactions([.. initial, .. unclaimed])
+            .WithGasLimit(30_000_000)
+            .TestObject;
+
+        PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
+        PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
+        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
+
+        using ManualResetEventSlim openGate = new(initialState: true);
+        using CountdownEvent unusedScopes = new(1);
+        using CountdownEvent initialInFlight = new(concurrency);
+        using SemaphoreSlim envReturned = new(0, concurrency * 2);
+        using CancellationTokenSource warmCts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+        ConcurrentDictionary<Transaction, int> warmCounts = new(ReferenceEqualityComparer.Instance);
+
+        try
+        {
+            TxWarmGatePolicy policy = new(
+                envFactory,
+                preBlockCaches,
+                openGate,
+                unusedScopes,
+                onTxScope: static () => { },
+                onWarmup: static () => { },
+                onTxWarmEnvReturn: () => envReturned.Release(),
+                onWarmupTx: tx =>
+                {
+                    warmCounts.AddOrUpdate(tx, 1, static (_, count) => count + 1);
+                    if (initialIndices.TryGetValue(tx, out int idx))
+                    {
+                        initialInFlight.Signal();
+                        txGates[idx].Wait(warmCts.Token);
+                    }
+                });
+
+            using BlockCachePreWarmer preWarmer = new(
+                policy,
+                minPoolSize: concurrency * 2,
+                concurrency: concurrency,
+                parallelExecutionBatchRead: true,
+                nodeStorageCache,
+                preBlockCaches,
+                LimboLogs.Instance,
+                senderRecovery: null);
+
+            int sweepsAfterIntermediateWorkers = -1;
+            BlockHeader parent = BuildParentHeader();
+            using (_processingScope.Resolve<IWorldState>().BeginScope(parent))
+            {
+                Task warmTask = StartPrewarming(preWarmer, block, parent, Osaka.Instance, warmCts.Token);
+                bool completed = false;
+                try
+                {
+                    try
+                    {
+                        Assert.That(initialInFlight.Wait(TimeSpan.FromSeconds(10), testToken), Is.True,
+                            "precondition: all workers must hold one initial job each");
+
+                        // Drain workers 0..4 strictly one after another so each exits after the prior worker parked.
+                        for (int i = 0; i < concurrency - 1; i++)
+                        {
+                            txGates[i].Set();
+                            Assert.That(envReturned.Wait(TimeSpan.FromSeconds(10), testToken), Is.True,
+                                $"worker {i} must finish draining and return its env");
+                        }
+
+                        sweepsAfterIntermediateWorkers = preWarmer.LateRegroupCount;
+
+                        if (lateWaveArrivesBeforeLastWorker)
+                        {
+                            unclaimed[0].SenderAddress = TestItem.AddressB;
+                            unclaimed[1].SenderAddress = TestItem.AddressC;
+                        }
+                    }
+                    finally
+                    {
+                        foreach (ManualResetEventSlim txGate in txGates) txGate.Set();
+                    }
+
+                    completed = warmTask.Wait(TimeSpan.FromSeconds(10), testToken);
+                }
+                finally
+                {
+                    if (!completed)
+                    {
+                        warmCts.Cancel();
+                        warmTask.Wait(TimeSpan.FromSeconds(5), CancellationToken.None);
+                    }
+                }
+
+                Assert.That(completed, Is.True, "warming must terminate");
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(sweepsAfterIntermediateWorkers, Is.EqualTo(1),
+                    "workers 1..4 must coalesce onto worker 0's empty sweep while initial job 5 is still running");
+                if (lateWaveArrivesBeforeLastWorker)
+                {
+                    Assert.That(warmCounts.Count, Is.EqualTo(concurrency + 2));
+                    Assert.That(warmCounts.GetValueOrDefault(unclaimed[0]), Is.EqualTo(1));
+                    Assert.That(warmCounts.GetValueOrDefault(unclaimed[1]), Is.EqualTo(1));
+                    Assert.That(preWarmer.LateRegroupCount, Is.EqualTo(3));
+                }
+                else
+                {
+                    Assert.That(warmCounts.Count, Is.EqualTo(concurrency));
+                    Assert.That(preWarmer.LateRegroupCount, Is.EqualTo(2),
+                        "only the first draining worker and the worker completing the last initial job sweep");
+                }
+            }
+        }
+        finally
+        {
+            foreach (ManualResetEventSlim txGate in txGates) txGate?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Without a recovery tracker in flight, unclaimed transactions do not inflate the initial worker count: workers
+    /// never wait without a tracker, so starting extra slots beyond <c>_initialJobCount</c> would only rent environments
+    /// and leave idle.
+    /// </summary>
+    [Test]
+    public async Task PreWarmCaches_WithoutRecoveryTracker_DoesNotStartIdleWorkersForUnclaimedTransactions([Values(0, 1)] int readySenders)
+    {
+        Transaction[] txs = new Transaction[readySenders + 10];
+        for (int i = 0; i < readySenders; i++)
+        {
+            txs[i] = GroupingTx(TestItem.PrivateKeyA, nonce: (uint)i, gasLimit: 100_000);
+        }
+        for (int i = readySenders; i < txs.Length; i++)
+        {
+            txs[i] = Build.A.Transaction.WithNonce(0).WithGasLimit(100_000).WithTo(TestItem.AddressD).WithSenderAddress(null).TestObject;
+        }
+
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(txs).WithGasLimit(30_000_000).TestObject;
+        PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
+        PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
+        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
+
+        using ManualResetEventSlim openGate = new(initialState: true);
+        using CountdownEvent unusedScopes = new(1);
+        int txWarmEnvReturns = 0;
+        int idleEnvReturns = 0;
+        TxWarmGatePolicy policy = new(
+            envFactory,
+            preBlockCaches,
+            openGate,
+            unusedScopes,
+            onTxScope: static () => { },
+            onWarmup: static () => { },
+            onTxWarmEnvReturn: () => Interlocked.Increment(ref txWarmEnvReturns),
+            onIdleEnvReturn: () => Interlocked.Increment(ref idleEnvReturns));
+
+        using BlockCachePreWarmer preWarmer = new(
+            policy,
+            minPoolSize: 8,
+            concurrency: 4,
+            parallelExecutionBatchRead: true,
+            nodeStorageCache,
+            preBlockCaches,
+            LimboLogs.Instance,
+            senderRecovery: null);
+
+        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), Osaka.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(idleEnvReturns, Is.Zero, "no extra worker should rent an env only to leave without warming");
+            Assert.That(txWarmEnvReturns, Is.EqualTo(readySenders));
+            Assert.That(preWarmer.LateRegroupCount, Is.EqualTo(readySenders));
+        }
+    }
+
     [Test]
     public void TryClaimJob_FrontAndBack_MeetWithoutSharingAJob()
     {
