@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 using Ethereum.PostQuantum;
 using Nethermind.Core;
@@ -16,7 +18,7 @@ public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
 {
     private const uint ExpectedProtocolVersion = 1;
 
-    public static readonly NativeLeanSphincsVerifier Instance = new(static () => LeanPq.ProtocolVersion);
+    public static readonly NativeLeanSphincsVerifier Instance = new(ProbeBackend);
 
     private readonly Func<uint> _protocolVersion;
     private volatile bool _available;
@@ -42,6 +44,12 @@ public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
         }
     }
 
+    /// <remarks>leanVM's x64 build requires AVX2 and PCLMULQDQ; without them its native code could fault the process instead of returning.</remarks>
+    private static uint ProbeBackend() =>
+        RuntimeInformation.ProcessArchitecture == Architecture.X64 && !(Avx2.IsSupported && Pclmulqdq.IsSupported)
+            ? throw new PlatformNotSupportedException("leanVM's native backend needs AVX2 and PCLMULQDQ on x64.")
+            : LeanPq.ProtocolVersion;
+
     private void EnsureAvailable()
     {
         if (_available) return;
@@ -59,7 +67,7 @@ public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
 
                 fault = new NotSupportedException($"leanVM protocol version {version}, expected {ExpectedProtocolVersion}.");
             }
-            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or PlatformNotSupportedException)
             {
                 fault = e;
             }

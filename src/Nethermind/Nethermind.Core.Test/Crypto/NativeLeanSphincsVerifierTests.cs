@@ -59,6 +59,14 @@ public class NativeLeanSphincsVerifierTests
     public void Verify_WithAnotherProtocolVersion_IsANodeFault() =>
         Assert.That(FaultOf(new NativeLeanSphincsVerifier(static () => 2)), Is.TypeOf<NotSupportedException>());
 
+    /// <remarks>On x64 the backend needs AVX2 and PCLMULQDQ; without them it must not be entered.</remarks>
+    [Test]
+    public void Verify_OnAnUnsupportedCpu_IsANodeFault()
+    {
+        PlatformNotSupportedException unsupported = new("AVX2");
+        Assert.That(FaultOf(new NativeLeanSphincsVerifier(() => throw unsupported)), Is.SameAs(unsupported));
+    }
+
     private static Exception? FaultOf(NativeLeanSphincsVerifier verifier)
     {
         try
