@@ -891,6 +891,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         TxFrame pureFrame = new(FrameMode.Default, default, verifier, frame.ExecutionGasLimit, UInt256.Zero, input);
         Snapshot snapshot = WorldState.TakeSnapshot();
         using StackAccessTracker pureAccessTracker = new(false);
+        TxExecutionContext outerContext = VirtualMachine.TxExecutionContext;
         VirtualMachine.SetTxExecutionContext(new TxExecutionContext(
             Eip8141Constants.EntryPointAddress, _codeInfoRepository, tx.BlobVersionedHashes, in effectiveGasPrice, frameContext)
         {
@@ -898,11 +899,20 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             IsPureContext = true
         });
 
-        TransactionSubstate substate = ExecuteFrame<OffFlag>(pureFrame, verifier, Eip8141Constants.EntryPointAddress, isStatic: true, frameContext, in pureAccessTracker, spec, NullTxTracer.Instance, out _, out _);
-        WorldState.Restore(snapshot);
-        WorldState.ResetTransient();
+        bool claimFailed;
+        try
+        {
+            TransactionSubstate substate = ExecuteFrame<OffFlag>(pureFrame, verifier, Eip8141Constants.EntryPointAddress, isStatic: true, frameContext, in pureAccessTracker, spec, NullTxTracer.Instance, out _, out _);
+            claimFailed = substate.IsError || substate.ShouldRevert;
+        }
+        finally
+        {
+            VirtualMachine.SetTxExecutionContext(in outerContext);
+            WorldState.Restore(snapshot);
+            WorldState.ResetTransient();
+        }
 
-        if (substate.IsError || substate.ShouldRevert)
+        if (claimFailed)
         {
             error = "PROOF frame claim does not hold";
             return false;
