@@ -19,7 +19,7 @@ internal static class RollupXSettlementVerifier
     private static readonly UInt256 MaxInboundValue = MaxOutboundValue - 1;
     public static RollupXObservationClaim[] Verify(PostBatch batch, NativeStream stream,
         IReadOnlyList<EezStatelessBlockResult> window, ulong rollupId, CancellationToken cancellation = default)
-        => VerifyCore(batch, stream, window, rollupId, cancellation, null, OperationsPayload.Decode(stream.Operations));
+        => VerifyCore(batch, stream, window, rollupId, cancellation, null, OperationsPayload.Decode(stream.Operations, EezChainRules.Rollup0.TransactionDecoder));
 
     internal static RollupXObservationClaim[] VerifyNative(PostBatch batch, NativeStream stream,
         IReadOnlyList<EezStatelessBlockResult> window, EezSettlementContext context, EezChainRules rules,
@@ -43,7 +43,7 @@ internal static class RollupXSettlementVerifier
     {
         if (!rules.UsesNativeContract || offline.RollupId != context.RollupId)
             throw Invalid("Native settlement profile differs from execution.");
-        OperationsPayload operations = OperationsPayload.Decode(stream.Operations);
+        OperationsPayload operations = OperationsPayload.Decode(stream.Operations, rules.TransactionDecoder);
         NativeTransactions groups = NativeTransactions.Parse(stream.Messages, context, operations.Version);
         int ordinary = RollupXCheckpointPlan.Create(terminal.Block).OrdinaryTransactions;
         if (groups.HasActions)

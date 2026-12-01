@@ -653,10 +653,17 @@
           "Nethermind.Merge.Plugin": "[2.4.0-preview, )"
         }
       },
+      "nethermind.eez.core": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Core": "[2.4.0-preview, )"
+        }
+      },
       "nethermind.eez.execution": {
         "type": "Project",
         "dependencies": {
-          "Nethermind.Consensus": "[2.4.0-preview, )"
+          "Nethermind.Consensus": "[2.4.0-preview, )",
+          "Nethermind.Eez.Core": "[2.4.0-preview, )"
         }
       },
       "nethermind.eez.prove": {
@@ -664,6 +671,18 @@
         "dependencies": {
           "Google.Protobuf": "[3.36.2, )",
           "Grpc.Net.Client": "[2.84.0, )"
+        }
+      },
+      "nethermind.eez.rollup0": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Eez": "[2.4.0-preview, )"
+        }
+      },
+      "nethermind.eez.rollupx": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Eez": "[2.4.0-preview, )"
         }
       },
       "nethermind.eez.rpc": {

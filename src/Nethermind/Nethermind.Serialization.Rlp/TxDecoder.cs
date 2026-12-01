@@ -74,7 +74,10 @@ public sealed partial class TxDecoder : TxDecoder<Transaction>
     // PoolPolicy clears payload references before retaining a transaction.
     public static ObjectPool<Transaction> TxObjectPool => field ??= CreateTxObjectPool(new Transaction.PoolPolicy(), MaxRetainedTransactions);
 
-    public static TxDecoder Instance => field ??= new TxDecoder(static () => TxObjectPool.Get());
+    public static TxDecoder Instance => field ??= Create();
+
+    /// <summary>Creates an independent decoder with the built-in transaction types.</summary>
+    public static TxDecoder Create() => new(static () => TxObjectPool.Get());
 
     private TxDecoder(Func<Transaction> transactionFactory) : base(transactionFactory) { }
 
@@ -139,7 +142,8 @@ public class TxDecoder<T> : RlpDecoder<T> where T : Transaction, new()
     private static void ThrowEmptyEnvelope() =>
         throw new RlpReaderException("EIP-2718 Typed Transaction Envelope is empty");
 
-    private ITxDecoder GetDecoder(TxType txType) =>
+    /// <summary>Returns the registered decoder for this transaction type.</summary>
+    public ITxDecoder GetDecoder(TxType txType) =>
         _decoders.TryGetByTxType(txType, out ITxDecoder? decoder)
             ? decoder
             : throw new RlpReaderException($"Unknown transaction type {txType}") { Data = { { "txType", txType } } };

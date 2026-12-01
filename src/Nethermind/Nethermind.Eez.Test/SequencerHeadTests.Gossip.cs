@@ -444,7 +444,7 @@ public partial class SequencerHeadTests
         .AddSingleton<IEezConfig>(config)
         .AddSingleton<ISpecProvider>(new TestSpecProvider(London.Instance) { ChainId = 1337 })
         .AddSingleton<ITimestamper>(new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)Claim.EpochMs).UtcDateTime))
-        .AddModule(new EezModule(config, EezChainRules.Rollup0))
+        .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0))
         .Build();
 
     private static MemoryGossipChannel EncodeRpc(GossipRpc rpc)

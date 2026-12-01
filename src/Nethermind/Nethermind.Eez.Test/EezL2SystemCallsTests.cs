@@ -101,7 +101,7 @@ public partial class EezL2SystemCallsTests
         if (profile != "ethereum")
         {
             EezChainRules rules = profile == "l2" ? EezChainRules.Rollup0.WithoutConsensusLayerCalls() : EezChainRules.Rollup0;
-            builder.AddModule(new EezModule(new EezConfig(), rules));
+            builder.AddModule(EezTestProfiles.CreateModule(new EezConfig(), rules));
         }
         builder.AddSingleton<IBlockValidator>(Always.Valid);
         using IContainer container = builder.Build();

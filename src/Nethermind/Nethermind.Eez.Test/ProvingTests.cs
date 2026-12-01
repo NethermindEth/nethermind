@@ -195,7 +195,7 @@ public class ProvingTests
         ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new TestNethermindModule())
             .AddSingleton<IEezConfig>(config)
-            .AddModule(new EezModule(config, EezChainRules.Rollup0));
+            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0));
         builder.RegisterInstance(db).Keyed<IDb>(WitnessStore.DbName).ExternallyOwned();
         using IContainer container = builder.Build();
         IWitnessStore store = container.Resolve<IWitnessStore>();

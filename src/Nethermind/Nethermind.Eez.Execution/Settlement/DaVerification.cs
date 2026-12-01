@@ -227,7 +227,7 @@ public static class DaVerification
             Transaction transaction = block.Transactions[i];
             encoded[i] = nativeRollup0 && transaction.Type == EezConstants.NativeSystemTxType
                 ? SyncBlock.EncodeNative(transaction)
-                : TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
+                : EezChainRules.Rollup0.TransactionDecoder.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         }
 
         return encoded;

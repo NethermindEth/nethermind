@@ -193,7 +193,7 @@ public class RollupXExecutionTests
             .AddModule(new TestNethermindModule())
             .AddScoped(static _ => Substitute.For<IBlockProcessor.IBlockTransactionsExecutor>())
             .AddSingleton(Substitute.For<IHeaderValidator>())
-            .AddModule(new EezModule(new EezConfig(), Rules))
+            .AddModule(EezTestProfiles.CreateModule(new EezConfig(), Rules))
             .Build();
         using ILifetimeScope scope = container.BeginLifetimeScope(processing => processing.AddSingleton(_state));
 
@@ -212,7 +212,7 @@ public class RollupXExecutionTests
     {
         using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule())
-            .AddModule(new EezModule(new EezConfig(), Rules))
+            .AddModule(EezTestProfiles.CreateModule(new EezConfig(), Rules))
             .Build();
         using ILifetimeScope scope = container.BeginLifetimeScope(processing => processing.AddSingleton(_state));
         IBlockAccessListManager manager = scope.Resolve<IBlockAccessListManager>();

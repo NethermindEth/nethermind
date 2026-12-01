@@ -267,7 +267,7 @@ public partial class RollupXGenesisTests
     {
         using NativeHistoryTestSource source = CreateHistorySource();
         EezConfig config = new() { FollowerEnabled = follower };
-        Assert.That(() => EezPlugin.EnsureRolesSupported(config, FollowerRules(source)),
+        Assert.That(() => EezTestProfiles.ValidateRoles(config, FollowerRules(source)),
             Throws.TypeOf<InvalidConfigurationException>());
     }
 
@@ -287,7 +287,7 @@ public partial class RollupXGenesisTests
         using IContainer container = NativeFollowerContainer(source, rules);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(() => EezPlugin.EnsureRolesSupported(config, rules), Throws.Nothing);
+            Assert.That(() => EezTestProfiles.ValidateRoles(config, rules), Throws.Nothing);
             Assert.That(container.Resolve<IUnsafeBlockPreparation>(), Is.TypeOf<NativeUnsafeBlockPreparation>());
         }
     }
@@ -500,7 +500,7 @@ public partial class RollupXGenesisTests
             .AddModule(new TestNethermindModule(Osaka.Instance))
             .AddSingleton<IEezConfig>(config)
             .AddSingleton(Substitute.For<IEngineRpcModule>())
-            .AddModule(new EezModule(config, rules));
+            .AddModule(EezTestProfiles.CreateModule(config, rules));
         builder.RegisterInstance(source.Http).Keyed<HttpClient>(RollupXModule.NativeL1ClientKey).ExternallyOwned();
         configure?.Invoke(builder);
         return builder.Build();

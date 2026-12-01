@@ -27,6 +27,7 @@ foreach (var (path, expected) in new (string, CheckPlan)[]
     ("src/Nethermind/Nethermind.Eez.Test/StreamingSessionTests.cs", new(true, true, "none")),
     ("src/Nethermind/Nethermind.Eez/EezPlugin.cs", new(true, true, "full")),
     ("src/Nethermind/Nethermind.Eez.Attester/Program.cs", new(true, true, "full")),
+    ("src/Nethermind/Nethermind.Eez.Core/Settlement/EezCalldata.cs", new(true, true, "full")),
     ("src/Nethermind/Nethermind.Evm/VirtualMachine.cs", new(true, true, "smoke")),
     ("src/Nethermind/Nethermind.Crypto/KzgPolynomialCommitments.cs", new(true, true, "smoke")),
     ("src/Nethermind/Nethermind.State.Flat/StateReader.cs", new(true, true, "smoke")),
@@ -59,10 +60,14 @@ tests.Case("new_transitive_dependency_is_detected", () =>
 foreach (var (project, dependency) in new (string, string)[]
 {
     ("Nethermind.Core", "Nethermind.Eez"),
+    ("Nethermind.Eez.Core", "Nethermind.Consensus"),
+    ("Nethermind.Eez.Core", "Nethermind.Eez.Execution"),
     ("Nethermind.Eez.Prove", "Nethermind.Eez"),
     ("Nethermind.Eez.Execution", "Nethermind.Eez"),
     ("Nethermind.Eez.Rpc", "Nethermind.Eez"),
     ("Nethermind.Eez.Attester", "Nethermind.Eez"),
+    ("Nethermind.Eez", "Nethermind.Eez.Rollup0"),
+    ("Nethermind.Eez", "Nethermind.Eez.RollupX"),
     ("Nethermind.LightClient", "Nethermind.Eez"),
     ("Nethermind.LightClient", "Nethermind.Eez.Attester"),
     ("Nethermind.Eez", "Nethermind.LightClient"),
@@ -80,6 +85,16 @@ foreach (var (project, dependency) in new (string, string)[]
         throw new InvalidOperationException($"Forbidden dependency accepted: {project} -> {dependency}.");
     });
 }
+tests.Case("profiles_do_not_reference_each_other", () =>
+{
+    var graph = new Dictionary<string, string[]>(projects, StringComparer.Ordinal);
+    const string rollup0 = "src/Nethermind/Nethermind.Eez.Rollup0/Nethermind.Eez.Rollup0.csproj";
+    const string rollupX = "src/Nethermind/Nethermind.Eez.RollupX/Nethermind.Eez.RollupX.csproj";
+    graph[rollup0] = [.. graph[rollup0], rollupX];
+    try { EezChecks.ValidateDependencies(graph); }
+    catch (InvalidDataException) { return; }
+    throw new InvalidOperationException("The Rollup0 plugin may not depend on the RollupX plugin.");
+});
 var gate = CiWorkflow.Bodies(workflow, "Require every selected check").Single();
 foreach (var (required, result) in new[] { (false, "skipped"), (true, "success"), (true, "failure"),
     (true, "cancelled"), (true, "skipped"), (false, "failure") })

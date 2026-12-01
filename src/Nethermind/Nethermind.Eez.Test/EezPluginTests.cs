@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Nethermind.Api;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Test.Builders;
@@ -67,7 +68,8 @@ public class EezPluginTests
 
         try
         {
-            Assert.That(() => EezPlugin.LoadRules(path), Throws.TypeOf<InvalidConfigurationException>(),
+            EezRollupXPlugin plugin = new(new ChainSpec(), new EezConfig { Enabled = true }, new InitConfig { ChainSpecPath = path });
+            Assert.That(() => plugin.Enabled, Throws.TypeOf<InvalidConfigurationException>(),
                 "the rules decide consensus, so a genesis they cannot be read from must stop the node");
         }
         finally
@@ -142,14 +144,14 @@ public class EezPluginTests
     {
         EezConfig config = new() { FollowerEnabled = follower, SequencerEnabled = sequencer };
 
-        Assert.That(() => EezPlugin.EnsureRolesSupported(config, RollupX), Throws.TypeOf<InvalidConfigurationException>(),
+        Assert.That(() => EezTestProfiles.ValidateRoles(config, RollupX), Throws.TypeOf<InvalidConfigurationException>(),
             "the rollup0 derivation would follow a RollupX chain to the wrong blocks");
-        Assert.That(() => EezPlugin.EnsureRolesSupported(config, EezChainRules.Rollup0), Throws.Nothing);
+        Assert.That(() => EezTestProfiles.ValidateRoles(config, EezChainRules.Rollup0), Throws.Nothing);
     }
 
     [Test]
     public void EnsureRolesSupported_RollupXExecutionOnly_Starts() =>
-        Assert.That(() => EezPlugin.EnsureRolesSupported(new EezConfig(), RollupX), Throws.Nothing, "a RollupX chain already executes");
+        Assert.That(() => EezTestProfiles.ValidateRoles(new EezConfig(), RollupX), Throws.Nothing, "a RollupX chain already executes");
 
     [Test]
     public void EnsureSequencerConfig_Complete_Starts() =>

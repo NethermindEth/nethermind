@@ -23,12 +23,13 @@ using Nethermind.JsonRpc.Client;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Serialization.Json;
+using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 using Nethermind.Synchronization.FastSync;
 
 namespace Nethermind.Eez;
 
-public class EezModule(IEezConfig config, EezChainRules rules) : Module
+public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule profile) : Module
 {
     internal const string L1RpcClientKey = "Eez.L1";
     internal const string SequencerRpcClientKey = "Eez.Sequencer";
@@ -39,6 +40,9 @@ public class EezModule(IEezConfig config, EezChainRules rules) : Module
 
         builder
             .AddSingleton(rules)
+            .AddSingleton(rules.TransactionDecoder)
+            .AddSingleton<BlockDecoder, IHeaderDecoder, TxDecoder>(static (header, transaction) => new BlockDecoder(header, transaction))
+            .AddSingleton<BlockBodyDecoder, IHeaderDecoder, TxDecoder>(static (header, transaction) => new BlockBodyDecoder(header, transaction))
             .AddDecorator<ISpecProvider, EezSpecProvider>()
             .AddScoped<ITransactionProcessor, EezTransactionProcessor>()
             .AddSingleton<ITransactionProcessorFactory, EezTransactionProcessorFactory>()
@@ -61,7 +65,7 @@ public class EezModule(IEezConfig config, EezChainRules rules) : Module
         if (config.FollowerEnabled)
             LoadFollower(builder);
 
-        builder.RegisterModule(EezRollupModule.Select(config, rules));
+        builder.RegisterModule(profile);
     }
 
     private void LoadFollower(ContainerBuilder builder)
@@ -78,8 +82,8 @@ public class EezModule(IEezConfig config, EezChainRules rules) : Module
             .AddSingleton<DerivedBlockBuilder>()
             .AddSingleton<IDerivedBlockExecutor, DerivedBlockExecutor>()
             .AddSingleton<IEezL2Engine, EezL2Engine>()
-            .AddSingleton<ResumePointFinder, IEezL1Api, IBlockTree>((l1, blockTree) =>
-                new ResumePointFinder(l1, blockTree, new Address(config.RegistryAddress!), config.RollupId, config.RegistryDeployBlock, config.L1LogScanBlocks, rules.Schedule))
+            .AddSingleton<ResumePointFinder, IEezL1Api, IBlockTree, IEezFollowerRules>((l1, blockTree, followerRules) =>
+                new ResumePointFinder(l1, blockTree, new Address(config.RegistryAddress!), config.RollupId, config.RegistryDeployBlock, config.L1LogScanBlocks, followerRules))
             .AddSingleton<IBatchReconciler, BatchReconciler>()
             .AddSingleton<IUnsafeHeadSource>(NullUnsafeHeadSource.Instance)
             .AddSingleton<EezFollower>()

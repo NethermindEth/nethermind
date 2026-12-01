@@ -136,7 +136,7 @@ public static class SyncBlock
             Value = value,
             Data = calldata,
         };
-        return TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
+        return EezChainRules.Rollup0.TransactionDecoder.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
     }
 
     private static ulong NextNonce(ref ulong nonce) =>

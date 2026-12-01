@@ -73,7 +73,7 @@ internal sealed class RollupXStreamingFinalizer
     {
         cancellation.ThrowIfCancellationRequested();
         ValidateSupportedSettlement(settlement);
-        RollupXSettlementInput input = RollupXSettlementInput.Decode(settlement, _context, _l1Specs, cancellation);
+        RollupXSettlementInput input = RollupXSettlementInput.Decode(settlement, _context, _l1Specs, cancellation, transactionDecoder: _rules.TransactionDecoder);
         RollupXAuthorization authorization = await _authorizer.Authorize(predecessor, settlement.PostingContext, cancellation, provenance).ConfigureAwait(false);
         if (authorization.Context != _context || authorization.Signer != _signer.Address ||
             authorization.Target != input.Target || authorization.L1ParentNumber != input.L1ParentNumber)

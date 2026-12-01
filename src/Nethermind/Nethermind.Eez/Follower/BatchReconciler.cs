@@ -44,9 +44,11 @@ public sealed class BatchReconciler(
     IBatchDerivation derivation,
     IDerivedHeaderRules headerRules,
     EezSettlementContext context,
-    ILogManager logManager) : IBatchReconciler
+    ILogManager logManager,
+    TxDecoder? transactionDecoder = null) : IBatchReconciler
 {
     private readonly ILogger _logger = logManager.GetClassLogger<BatchReconciler>();
+    private readonly TxDecoder _transactionDecoder = transactionDecoder ?? TxDecoder.Instance;
 
     public async Task<SettledHead> Reconcile(ScannedBatch scanned, L1Anchor settling, SettledHead cursor, FollowerHeads heads, CancellationToken token = default)
     {
@@ -316,12 +318,12 @@ public sealed class BatchReconciler(
         return true;
     }
 
-    private static byte[][] Encode(Block block)
+    private byte[][] Encode(Block block)
     {
         byte[][] encoded = new byte[block.Transactions.Length][];
         for (int i = 0; i < encoded.Length; i++)
         {
-            encoded[i] = TxDecoder.Instance.Encode(block.Transactions[i], RlpBehaviors.SkipTypedWrapping);
+            encoded[i] = _transactionDecoder.Encode(block.Transactions[i], RlpBehaviors.SkipTypedWrapping);
         }
 
         return encoded;

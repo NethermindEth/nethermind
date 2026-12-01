@@ -4,6 +4,7 @@
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.TxDecoders;
 using Nethermind.TxPool;
 
@@ -17,6 +18,12 @@ public static class EezTxType
 
     internal static ITxDecoder CreateDecoder(EezChainRules rules) =>
         rules.UsesNativeSystemTransactions ? new EezNativeSystemTxDecoder(rules.NativeFormat) : CreateDecoder();
+
+    internal static void RegisterDecoders(EezChainRules rules, TxDecoder<Transaction> decoder)
+    {
+        decoder.RegisterDecoder(CreateDecoder(rules));
+        if (rules.UsesNativeContract) decoder.RegisterDecoder(new EezNativeHistoryTxDecoder(rules.NativeFormat));
+    }
 
     /// <summary>Validates chain ID, nonce, gas limit and intrinsic gas for an EEZ system transaction.</summary>
     /// <remarks>

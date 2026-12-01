@@ -17,7 +17,6 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 
 namespace Nethermind.Eez.Execution.Stateless;
@@ -31,8 +30,9 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
 {
     private readonly EthereumEcdsa _ecdsa = new(specProvider.ChainId);
     private readonly EezTransactionProcessorFactory _transactionProcessorFactory = new(rules);
+    private readonly ITxValidator _txValidator = CreateTxValidator(specProvider.ChainId, rules);
     private readonly Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> _blockValidatorFactory =
-        CreateBlockValidatorFactory(specProvider, rules, logManager);
+        rules.Profile.BindBlockValidator(specProvider, rules, logManager);
 
     /// <param name="window">The blocks, oldest first.</param>
     /// <param name="lastBlockCheckpoints">
@@ -105,20 +105,12 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
         {
             TransactionProcessorFactory = processorFactory,
             WorldStateScopeProviderFactory = projection is null ? null : projection.CreateProvider,
-            TxValidator = CreateTxValidator(),
+            TxValidator = _txValidator,
             BlockValidatorFactory = _blockValidatorFactory,
             ExecutionRequestsOptions = EezExecutionRequests.For(rules),
             TransactionProcessedEventHandler = transactionProcessed,
             TransactionsExecutorDecorator = (inner, worldState) => Decorate(inner, worldState, transactionsExecutorDecorator),
             BeaconBlockRootHandlerFactory = rules.CallsBeaconRootsContract ? null : static (_, _) => NoBeaconRootsCall.Instance,
-        };
-
-    private static Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> CreateBlockValidatorFactory(
-        ISpecProvider specs, EezChainRules rules, ILogManager logs) => rules switch
-        {
-            { UsesRollup0NativeTransactions: true } => (tx, header, uncles) => new Rollup0NativeBlockValidator(tx, header, uncles, specs, logs, rules),
-            { IsRollupX: true } => (tx, header, uncles) => new EezBlockValidator(tx, new RollupXHeaderValidator(header, rules), uncles, specs, logs, rules),
-            _ => (tx, header, uncles) => new EezBlockValidator(tx, header, uncles, specs, logs, rules),
         };
 
     private IBlockProcessor.IBlockTransactionsExecutor Decorate(IBlockProcessor.IBlockTransactionsExecutor inner, IWorldState worldState,
@@ -129,13 +121,12 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
         return rules.ProtocolBalanceAccounts.Length == 0 ? decorated : new ProtocolBalanceCleanup(decorated, worldState, specProvider, rules);
     }
 
-    internal static Block DecodeBlock(ReadOnlySpan<byte> rlp)
+    internal Block DecodeBlock(ReadOnlySpan<byte> rlp)
     {
         Block? block;
         try
         {
-            RlpReader reader = new(rlp);
-            block = Rlp.Decode<Block>(ref reader);
+            block = rules.BlockDecoder.DecodeComplete(rlp);
         }
         catch (RlpReaderException e)
         {
@@ -191,19 +182,20 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
         }
     }
 
-    private TxValidator CreateTxValidator()
+    private static ITxValidator CreateTxValidator(ulong chainId, EezChainRules rules)
     {
-        TxValidator txValidator = new(specProvider.ChainId);
-        txValidator.RegisterValidator(rules.SystemTransactionType, EezTxType.CreateValidator(specProvider.ChainId, rules));
+        TxValidator txValidator = new(chainId);
+        ITxValidator systemValidator = EezTxType.CreateValidator(chainId, rules);
+        txValidator.RegisterValidator(rules.SystemTransactionType, systemValidator);
         if (rules.UsesNativeContract)
-            txValidator.RegisterValidator((TxType)NativeHistoryEnvelope.Type, EezTxType.CreateValidator(specProvider.ChainId, rules));
+            txValidator.RegisterValidator((TxType)NativeHistoryEnvelope.Type, systemValidator);
         return txValidator;
     }
 
     private EezTransactionCheckpoint[] CreateCheckpoints(Block block, TxReceipt[] receipts, int[] indices, Hash256[] stateRoots)
     {
         EnsureCandidatesDefined(block.Header);
-        using CandidatePrefix prefix = new(specProvider.GetSpec(block.Header), block.Transactions.Length);
+        using CandidatePrefix prefix = new(specProvider.GetSpec(block.Header), block.Transactions.Length, rules.TransactionDecoder);
         EezTransactionCheckpoint[] checkpoints = new EezTransactionCheckpoint[indices.Length];
         for (int i = 0; i < indices.Length; i++)
         {
