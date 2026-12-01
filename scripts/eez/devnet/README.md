@@ -2,12 +2,18 @@
 
 ## Monorepo dependencies and CI selection
 
-EEZ stays in this repository and uses ordinary project references. `Nethermind.Eez`
-composes the follower and network services. `Nethermind.Eez.Execution` uses the
-shared execution code. `Nethermind.Eez.Prove` contains protobuf contracts and has
-no project references. The standalone attester uses Execution and Prove without
-depending on the follower plugin. Runner registers the plugin. Shared application
-projects cannot reference EEZ; the selector checks these boundaries on every run.
+`Nethermind.Eez.Core` contains the shared settlement types and hashing.
+`Nethermind.Eez` composes common follower and network services. Runner loads
+`Nethermind.Eez.Rollup0` and `Nethermind.Eez.RollupX` as chain plugins. Each
+plugin supplies its own module and uses the execution codecs of its profile.
+The standalone attester uses `Nethermind.Eez.Execution` and
+`Nethermind.Eez.Prove`. The latter contains the protobuf contracts.
+
+With `Eez.Enabled=true`, Runner requires one installed plugin for the genesis
+profile. Existing genesis files select RollupX when `config.rollupX` is present
+and Rollup0 otherwise. A new node plugin can match an explicit
+`config.eezProfile` ID. It supplies an `EezExecutionProfile` and
+`EezRollupModule` and uses the standard Runner plugin loader.
 
 `eez-checks.yml` owns automatic EEZ runs and the final `EEZ checks` result.
 The two child workflows are reusable and retain manual dispatch for replay.

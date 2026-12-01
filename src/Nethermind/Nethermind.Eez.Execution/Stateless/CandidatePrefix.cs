@@ -30,10 +30,12 @@ internal sealed class CandidatePrefix : IDisposable
     private readonly PatriciaTree _transactions;
     private readonly PatriciaTree _receipts;
     private readonly RlpBehaviors _receiptBehavior;
+    private readonly TxDecoder _transactionDecoder;
     private readonly Bloom _bloom = new();
 
-    public CandidatePrefix(IReceiptSpec spec, int capacity)
+    public CandidatePrefix(IReceiptSpec spec, int capacity, TxDecoder transactionDecoder)
     {
+        _transactionDecoder = transactionDecoder;
         _pool = new TrackingCappedArrayPool(capacity * 4, canBeParallel: false);
         _transactions = new PatriciaTree(NullDb.Instance, PatriciaTree.EmptyTreeHash, false, NullLogManager.Instance, _pool);
         _receipts = new PatriciaTree(NullDb.Instance, PatriciaTree.EmptyTreeHash, false, NullLogManager.Instance, _pool);
@@ -65,7 +67,7 @@ internal sealed class CandidatePrefix : IDisposable
         {
             ReadOnlySpan<byte> key = Rlp.EncodeToCappedArray(index, _pool).AsSpan();
             _transactions.Set(key,
-                TxDecoder.Instance.EncodeToCappedArray(transactions[index], RlpBehaviors.SkipTypedWrapping, _pool));
+                _transactionDecoder.EncodeToCappedArray(transactions[index], RlpBehaviors.SkipTypedWrapping, _pool));
             TxReceipt receipt = receipts[index];
             _receipts.Set(key, ReceiptTrieDecoder.EncodeToCappedArray(receipt, _receiptBehavior, _pool));
             _bloom.Accumulate(receipt.Bloom);

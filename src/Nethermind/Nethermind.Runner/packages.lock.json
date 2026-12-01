@@ -673,6 +673,18 @@
           "Grpc.Net.Client": "[2.84.0, )"
         }
       },
+      "nethermind.eez.rollup0": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Eez": "[2.4.0-preview, )"
+        }
+      },
+      "nethermind.eez.rollupx": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Eez": "[2.4.0-preview, )"
+        }
+      },
       "nethermind.eez.rpc": {
         "type": "Project",
         "dependencies": {

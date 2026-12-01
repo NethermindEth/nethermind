@@ -18,12 +18,15 @@ internal sealed class Rollup0ExecutionProfile : EezExecutionProfile
     private static readonly EezExecutionPolicy Policy = new([], null, CallsConsensusContracts: true,
         UsesPositionGas: false, FinalizesProtocolBalances: false, CheckDisabledConsensusFields: true);
 
+    public const string ProfileId = "rollup0";
+    public override string Id => ProfileId;
+
     private Rollup0ExecutionProfile() { }
 
     internal EezChainRules Create(Address? feeCollector = null) =>
         new(this, Policy, EezConstants.Eezl2Address, feeCollector: feeCollector);
 
-    internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config)
+    protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config)
     {
         if (config.ValueKind == JsonValueKind.Undefined || !config.TryGetProperty("feeCollector", out JsonElement collector))
             return EezChainRules.Rollup0;
@@ -39,7 +42,7 @@ internal sealed class Rollup0ExecutionProfile : EezExecutionProfile
             feeCollector: rules.FeeCollector, systemTransactionType: EezConstants.NativeSystemTxType,
             nativeFormat: NativeSystemTxFormat.Rollup0);
 
-    internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
+    protected internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
         ISpecProvider specs, EezChainRules rules, ILogManager logs) =>
         rules.UsesRollup0NativeTransactions
             ? (tx, header, uncles) => new Rollup0NativeBlockValidator(tx, header, uncles, specs, logs, rules)

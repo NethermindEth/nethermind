@@ -40,7 +40,7 @@ public class LiveBlockProducerTests
     {
         _chain = await BasicTestBlockchain.Create(static builder => builder
             .AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance) { AllowTestChainOverride = false })
-            .AddModule(new EezModule(new EezConfig(), EezChainRules.Rollup0)));
+            .AddModule(EezTestProfiles.CreateModule(new EezConfig(), EezChainRules.Rollup0)));
         _context = new EezSettlementContext(1, _chain.SpecProvider.ChainId, Address.Zero, default, 2, _chain.BlockTree.Head!.GasLimit);
         _producer = Producer(int.MaxValue);
     }

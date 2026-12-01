@@ -4,6 +4,7 @@
 using System;
 using Nethermind.Core;
 using Nethermind.Eez.Execution.Settlement.RollupX;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
@@ -20,11 +21,12 @@ public sealed class RollupXBatchDerivation(EezSettlementContext context, EezChai
         ?? throw new ArgumentException("RollupX derivation needs a RollupX chain.", nameof(rules));
     private readonly EezSettlementContext _context = context;
     private readonly Address _eezl2 = rules.Eezl2Address;
+    private readonly TxDecoder _transactionDecoder = rules.TransactionDecoder;
 
     public DecodedBatch Decode(ReadOnlyMemory<byte> daStream)
     {
         NativeStream stream = NativeStream.Decode(daStream, _context.RollupId);
-        OperationsPayload operations = OperationsPayload.Decode(stream.Operations);
+        OperationsPayload operations = OperationsPayload.Decode(stream.Operations, _transactionDecoder);
         NativeTransactions transactions = NativeTransactions.Parse(stream.Messages, _context, operations.Version);
         return new Decoded(operations, transactions, this);
     }

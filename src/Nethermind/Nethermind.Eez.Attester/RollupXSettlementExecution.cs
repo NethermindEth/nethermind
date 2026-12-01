@@ -10,7 +10,6 @@ using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Logging;
-using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Attester;
 
@@ -25,7 +24,7 @@ internal sealed class RollupXSettlementExecution(ISpecProvider specs, EezChainRu
         cancellation.ThrowIfCancellationRequested();
         EezStatelessBlockResult result = _executor.Execute([block], [])[0];
         cancellation.ThrowIfCancellationRequested();
-        return PreparedOrdinaryBlock.Create(result);
+        return PreparedOrdinaryBlock.Create(result, rules.BlockDecoder);
     }
 
     internal ValueHash256 Validate(AdmittedWindow window, RollupXSettlementInput input, BlockHeader parent,
@@ -36,7 +35,7 @@ internal sealed class RollupXSettlementExecution(ISpecProvider specs, EezChainRu
             window.FromBlock != parent.Number + 1 || window.ToBlock < window.FromBlock ||
             window.ToBlock - window.FromBlock + 1 != (ulong)window.Claims.Length)
             throw new EezSettlementException("Finalization has no exact selected execution window.");
-        Block terminal = Rlp.Decode<Block>(window.Blocks[^1].Rlp) ?? throw new EezSettlementException("Terminal block is missing.");
+        Block terminal = _executor.DecodeBlock(window.Blocks[^1].Rlp);
         RollupXCheckpointPlan plan = RollupXCheckpointPlan.Create(terminal);
         EezStatelessBlockResult[] executed;
         if (window.Prepared.Length == 0)

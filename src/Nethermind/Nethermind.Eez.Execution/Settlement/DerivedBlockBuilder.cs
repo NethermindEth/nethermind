@@ -20,9 +20,12 @@ namespace Nethermind.Eez.Execution.Settlement;
 /// gas, the bloom and the hash. The processor must execute transactions strictly: a derived transaction that is
 /// invalid on the parent's state fails the block rather than being left out of it.
 /// </summary>
-public sealed class DerivedBlockBuilder(ISpecProvider specProvider, IDerivedHeaderRules headerRules)
+public sealed class DerivedBlockBuilder(ISpecProvider specProvider, IDerivedHeaderRules headerRules, TxDecoder transactionDecoder)
 {
     private readonly EthereumEcdsa _ecdsa = new(specProvider.ChainId);
+
+    public DerivedBlockBuilder(ISpecProvider specProvider, IDerivedHeaderRules headerRules)
+        : this(specProvider, headerRules, TxDecoder.Instance) { }
 
     /// <exception cref="EezSettlementException">A transaction does not decode, has no sender, or does not execute on the parent's state.</exception>
     public (Block Block, TxReceipt[] Receipts) Build(BlockHeader parent, DerivedBlock derived, IBlockProcessor processor, IWorldState worldState)
@@ -30,7 +33,7 @@ public sealed class DerivedBlockBuilder(ISpecProvider specProvider, IDerivedHead
         (BlockHeader header, IReleaseSpec spec) = headerRules.Build(parent, derived.Beneficiary, derived.ExtraData, derived.PrevRandao);
         Transaction[] transactions = Decode(derived.Transactions, header, spec);
         Withdrawal[]? withdrawals = headerRules.Withdrawals(spec);
-        header.TxRoot = TxTrie.CalculateRoot(transactions);
+        header.TxRoot = TxTrie.CalculateRoot(transactions, transactionDecoder);
         header.WithdrawalsRoot = withdrawals is null ? null : WithdrawalTrie.CalculateRoot(withdrawals);
         Block block = new(header, transactions, [], withdrawals);
 
@@ -60,7 +63,7 @@ public sealed class DerivedBlockBuilder(ISpecProvider specProvider, IDerivedHead
             Transaction transaction;
             try
             {
-                transaction = TxDecoder.Instance.Decode(encoded[i], RlpBehaviors.SkipTypedWrapping)!;
+                transaction = transactionDecoder.Decode(encoded[i], RlpBehaviors.SkipTypedWrapping)!;
             }
             catch (RlpReaderException e)
             {

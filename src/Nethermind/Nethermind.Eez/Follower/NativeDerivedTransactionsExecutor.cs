@@ -24,7 +24,8 @@ internal sealed class NativeDerivedSuffix
 internal sealed class NativeDerivedTransactionsExecutor(
     ITransactionProcessorAdapter processor,
     IWorldState state,
-    NativeDerivedSuffix suffix) : BlockProcessor.BlockValidationTransactionsExecutor(processor, state), IBlockProcessor.IBlockTransactionsExecutor
+    NativeDerivedSuffix suffix,
+    TxDecoder transactionDecoder) : BlockProcessor.BlockValidationTransactionsExecutor(processor, state), IBlockProcessor.IBlockTransactionsExecutor
 {
     private bool _changed;
 
@@ -32,7 +33,7 @@ internal sealed class NativeDerivedTransactionsExecutor(
     {
         _changed = false;
         TxReceipt[] receipts = base.ProcessTransactions(block, options, tracer, token);
-        if (_changed) block.Header.TxRoot = TxTrie.CalculateRoot(block.Transactions);
+        if (_changed) block.Header.TxRoot = TxTrie.CalculateRoot(block.Transactions, transactionDecoder);
         return receipts;
     }
 
@@ -46,7 +47,7 @@ internal sealed class NativeDerivedTransactionsExecutor(
             {
                 transaction.Hash = null;
                 transaction.GasLimit = gas;
-                transaction.Hash = Keccak.Compute(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
+                transaction.Hash = Keccak.Compute(transactionDecoder.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
                 _changed = true;
             }
         }

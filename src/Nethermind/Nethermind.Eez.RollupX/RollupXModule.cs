@@ -24,7 +24,7 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
 {
     private const string L1BeaconClientKey = "Eez.L1Beacon";
 
-    internal override void ValidateRoles()
+    public override void ValidateRoles()
     {
         RollupXSchedule schedule = rules.Schedule!;
         string? refused = config switch
@@ -48,21 +48,21 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
         }
     }
 
-    internal override void RegisterTransactionTypes(INethermindApi api)
+    public override void RegisterTransactionTypes(INethermindApi api)
     {
         ulong chainId = api.SpecProvider!.ChainId;
         if (!rules.UsesNativeSystemTransactions)
         {
-            api.RegisterTxType<EezSystemTransactionForRpc>(EezTxType.CreateDecoder(), EezTxType.CreateValidator(chainId));
+            RegisterTransactionType<EezSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId));
             return;
         }
         if (rules.UsesNativeContract)
         {
-            api.RegisterTxType<EezNativeContractTransactionForRpc>(EezTxType.CreateDecoder(rules), EezTxType.CreateValidator(chainId, rules));
-            api.RegisterTxType<EezNativeHistoryTransactionForRpc>(new EezNativeHistoryTxDecoder(rules.NativeFormat), EezTxType.CreateValidator(chainId, rules));
+            RegisterTransactionType<EezNativeContractTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
+            RegisterTransactionType<EezNativeHistoryTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
             return;
         }
-        api.RegisterTxType<EezNativeSystemTransactionForRpc>(EezTxType.CreateDecoder(rules), EezTxType.CreateValidator(chainId, rules));
+        RegisterTransactionType<EezNativeSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
     }
 
     protected override void Load(ContainerBuilder builder)

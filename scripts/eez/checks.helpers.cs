@@ -21,6 +21,7 @@ static class EezChecks
 
     internal static void ValidateDependencies(Dictionary<string, string[]> projects)
     {
+        var nodeProfiles = NodeProfiles(projects).ToHashSet(StringComparer.Ordinal);
         foreach (var (path, references) in projects)
         {
             var name = Path.GetFileNameWithoutExtension(path);
@@ -36,6 +37,7 @@ static class EezChecks
                     name == "Nethermind.Eez.Execution" && dependency.StartsWith("Nethermind.Eez", StringComparison.Ordinal) && dependency != "Nethermind.Eez.Core" ||
                     name == "Nethermind.Eez.Rpc" && dependency.StartsWith("Nethermind.Eez", StringComparison.Ordinal) && dependency != "Nethermind.Eez.Execution" ||
                     name == "Nethermind.Eez.Attester" && dependency == "Nethermind.Eez" ||
+                    nodeProfiles.Contains(dependency) && (name == "Nethermind.Eez" || nodeProfiles.Contains(name)) ||
                     !name.StartsWith("Nethermind.Eez", StringComparison.Ordinal) && name != "Nethermind.Runner" &&
                     !lightClientDependency &&
                     !name.Contains(".Test", StringComparison.Ordinal) && !name.Contains("Benchmark", StringComparison.Ordinal) &&
@@ -45,9 +47,14 @@ static class EezChecks
         }
     }
 
+    private static IEnumerable<string> NodeProfiles(Dictionary<string, string[]> projects) => projects
+        .Where(entry => entry.Value.Any(reference => Path.GetFileNameWithoutExtension(reference) == "Nethermind.Eez"))
+        .Select(entry => Path.GetFileNameWithoutExtension(entry.Key))
+        .Where(name => name.StartsWith("Nethermind.Eez.", StringComparison.Ordinal) && name != "Nethermind.Eez.Test");
+
     internal static CheckPlan Select(Dictionary<string, string[]> projects, IEnumerable<string> paths, bool full)
     {
-        var dependencies = Dependencies(projects, ["Nethermind.Eez", "Nethermind.Eez.Attester"]);
+        var dependencies = Dependencies(projects, ["Nethermind.Eez", "Nethermind.Eez.Attester", .. NodeProfiles(projects)]);
         var testDependencies = Dependencies(projects, ["Nethermind.Eez.Test"]);
         var unit = full;
         var streaming = full;

@@ -6,15 +6,11 @@ using System.IO;
 using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Eez.Execution.Profiles;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Execution;
 
-/// <summary>
-/// The execution rules of one EEZ L2 chain. A genesis whose configuration has a <c>rollupX</c> section follows
-/// RollupX; any other follows rollup0. The two differ in the execution manager's address, the gas of system
-/// transactions, a balance burn at every block start, the EIP-1559 denominator and whether the EIP-4788 call and
-/// execution requests run.
-/// </summary>
+/// <summary>Holds the execution policy and transaction codecs of one EEZ chain.</summary>
 public sealed class EezChainRules
 {
     /// <summary>The gas limit of every RollupX block, without the Ethereum 1/1024 drift.</summary>
@@ -44,6 +40,9 @@ public sealed class EezChainRules
         NativeHistoryOffset = nativeHistoryOffset;
         IsRollupX = profile is RollupXExecutionProfile;
         RejectsConsensusLayerFields = policy.CheckDisabledConsensusFields && !policy.CallsConsensusContracts;
+        TransactionDecoder = TxDecoder.Create();
+        profile.RegisterTransactionDecoders(this, TransactionDecoder);
+        BlockDecoder = new(new HeaderDecoder(), TransactionDecoder);
     }
 
     public static EezChainRules Rollup0 { get; } = Rollup0ExecutionProfile.Instance.Create();
@@ -54,27 +53,46 @@ public sealed class EezChainRules
         NativeSystemTxFormat format = NativeSystemTxFormat.RecordedV1, uint historyOffset = 0) =>
         RollupXExecutionProfile.Instance.CreateNative(schedule, feeCollector, format, historyOffset);
 
-    /// <exception cref="InvalidDataException">The genesis has a <c>rollupX</c> section that breaks a RollupX rule.</exception>
+    /// <exception cref="InvalidDataException">The genesis is malformed or selects an unsupported profile.</exception>
     public static EezChainRules FromGenesis(JsonElement genesis)
+    {
+        JsonElement config = ReadConfig(genesis);
+        EezExecutionProfile profile = EezExecutionProfile.ReadId(in config) switch
+        {
+            Rollup0ExecutionProfile.ProfileId => Rollup0ExecutionProfile.Instance,
+            RollupXExecutionProfile.ProfileId => RollupXExecutionProfile.Instance,
+            string id => throw new InvalidDataException($"Unsupported EEZ profile '{id}'."),
+        };
+        return profile.ReadGenesis(in genesis, in config);
+    }
+
+    public static EezChainRules FromGenesisFile(string path)
+    {
+        using JsonDocument document = ReadGenesisFile(path);
+        return FromGenesis(document.RootElement);
+    }
+
+    /// <summary>Loads the genesis rules if the supplied profile matches the genesis ID.</summary>
+    public static EezChainRules? LoadProfile(string path, EezExecutionProfile profile)
+    {
+        using JsonDocument document = ReadGenesisFile(path);
+        JsonElement genesis = document.RootElement;
+        JsonElement config = ReadConfig(genesis);
+        return EezExecutionProfile.ReadId(in config) == profile.Id ? profile.ReadGenesis(in genesis, in config) : null;
+    }
+
+    private static JsonElement ReadConfig(JsonElement genesis)
     {
         if (genesis.ValueKind != JsonValueKind.Object
             || (genesis.TryGetProperty("config", out JsonElement config) && config.ValueKind != JsonValueKind.Object))
-        {
             throw new InvalidDataException("An EEZ genesis and its config must be JSON objects.");
-        }
-
-        return EezExecutionProfile.Select(in config).ReadGenesis(in genesis, in config);
+        return config;
     }
 
-    /// <exception cref="InvalidDataException">The file is not JSON, or its <c>rollupX</c> section breaks a RollupX rule.</exception>
-    public static EezChainRules FromGenesisFile(string path)
+    private static JsonDocument ReadGenesisFile(string path)
     {
         using FileStream file = File.OpenRead(path);
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(file);
-            return FromGenesis(document.RootElement);
-        }
+        try { return JsonDocument.Parse(file); }
         catch (JsonException e)
         {
             throw new InvalidDataException($"{path} is not a JSON genesis: {e.Message}", e);
@@ -91,6 +109,8 @@ public sealed class EezChainRules
     public Address? FeeCollector { get; }
 
     internal EezExecutionProfile Profile { get; }
+    internal TxDecoder TransactionDecoder { get; }
+    internal BlockDecoder BlockDecoder { get; }
     internal TxType SystemTransactionType { get; }
     internal NativeSystemTxFormat NativeFormat { get; }
     internal uint NativeHistoryOffset { get; }

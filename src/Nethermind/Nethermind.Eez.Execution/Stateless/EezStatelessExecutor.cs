@@ -17,7 +17,6 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 using Nethermind.TxPool;
 
 namespace Nethermind.Eez.Execution.Stateless;
@@ -122,13 +121,12 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
         return rules.ProtocolBalanceAccounts.Length == 0 ? decorated : new ProtocolBalanceCleanup(decorated, worldState, specProvider, rules);
     }
 
-    internal static Block DecodeBlock(ReadOnlySpan<byte> rlp)
+    internal Block DecodeBlock(ReadOnlySpan<byte> rlp)
     {
         Block? block;
         try
         {
-            RlpReader reader = new(rlp);
-            block = Rlp.Decode<Block>(ref reader);
+            block = rules.BlockDecoder.DecodeComplete(rlp);
         }
         catch (RlpReaderException e)
         {
@@ -197,7 +195,7 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
     private EezTransactionCheckpoint[] CreateCheckpoints(Block block, TxReceipt[] receipts, int[] indices, Hash256[] stateRoots)
     {
         EnsureCandidatesDefined(block.Header);
-        using CandidatePrefix prefix = new(specProvider.GetSpec(block.Header), block.Transactions.Length);
+        using CandidatePrefix prefix = new(specProvider.GetSpec(block.Header), block.Transactions.Length, rules.TransactionDecoder);
         EezTransactionCheckpoint[] checkpoints = new EezTransactionCheckpoint[indices.Length];
         for (int i = 0; i < indices.Length; i++)
         {

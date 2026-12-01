@@ -36,19 +36,19 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
 {
     private const string BuilderRpcClientKey = "Eez.Builder";
 
-    internal override void ValidateRoles()
+    public override void ValidateRoles()
     {
         if (rules.UsesRollup0NativeTransactions && config.SequencerEnabled)
             throw new InvalidConfigurationException("Native Rollup0 sequencing is not supported.", ExitCodes.ConflictingConfigurations);
     }
 
-    internal override void RegisterTransactionTypes(INethermindApi api)
+    public override void RegisterTransactionTypes(INethermindApi api)
     {
         ulong chainId = api.SpecProvider!.ChainId;
         if (rules.UsesRollup0NativeTransactions)
-            api.RegisterTxType<EezNativeContractTransactionForRpc>(EezTxType.CreateDecoder(rules), EezTxType.CreateValidator(chainId, rules));
+            RegisterTransactionType<EezNativeContractTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
         else
-            api.RegisterTxType<EezSystemTransactionForRpc>(EezTxType.CreateDecoder(), EezTxType.CreateValidator(chainId));
+            RegisterTransactionType<EezSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId));
     }
 
     protected override void Load(ContainerBuilder builder)

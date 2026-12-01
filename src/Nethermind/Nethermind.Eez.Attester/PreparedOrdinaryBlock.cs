@@ -12,19 +12,21 @@ namespace Nethermind.Eez.Attester;
 
 internal sealed class PreparedOrdinaryBlock
 {
+    private readonly BlockDecoder _decoder;
     private readonly byte[] _block;
     private readonly byte[] _parent;
     private readonly byte[][] _receipts;
     private readonly Address[] _senders;
 
-    private PreparedOrdinaryBlock(EezStatelessBlockResult result)
+    private PreparedOrdinaryBlock(EezStatelessBlockResult result, BlockDecoder decoder)
     {
         Number = result.Block.Number;
         Hash = result.Hash;
         ParentHash = result.Block.ParentHash!;
         PreStateRoot = result.PreStateRoot;
         PostStateRoot = result.PostStateRoot;
-        _block = Rlp.Encode(result.Block);
+        _decoder = decoder;
+        _block = decoder.Encode(result.Block);
         _parent = Rlp.Encode(result.Parent);
         _receipts = new byte[result.Receipts.Length][];
         _senders = new Address[result.Block.Transactions.Length];
@@ -46,15 +48,15 @@ internal sealed class PreparedOrdinaryBlock
     internal Hash256 PostStateRoot { get; }
     internal long RetainedBytes { get; }
 
-    internal static PreparedOrdinaryBlock Create(EezStatelessBlockResult result)
+    internal static PreparedOrdinaryBlock Create(EezStatelessBlockResult result, BlockDecoder decoder)
     {
         RollupXOperationsCheck.VerifyIntermediate(result);
-        return new PreparedOrdinaryBlock(result);
+        return new PreparedOrdinaryBlock(result, decoder);
     }
 
     internal EezStatelessBlockResult Materialize()
     {
-        Block block = Rlp.Decode<Block>(_block)!;
+        Block block = _decoder.DecodeComplete(_block)!;
         BlockHeader parent = Rlp.Decode<BlockHeader>(_parent)!;
         TxReceipt[] receipts = new TxReceipt[_receipts.Length];
         for (int i = 0; i < receipts.Length; i++) receipts[i] = Rlp.Decode<TxReceipt>(_receipts[i], RlpBehaviors.Eip658Receipts)!;

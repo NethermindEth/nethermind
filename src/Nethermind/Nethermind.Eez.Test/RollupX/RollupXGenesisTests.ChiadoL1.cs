@@ -155,7 +155,7 @@ public partial class RollupXGenesisTests
             .AddModule(new TestNethermindModule(Osaka.Instance))
             .AddSingleton<IEezConfig>(config)
             .AddSingleton(Substitute.For<IEngineRpcModule>())
-            .AddModule(new EezModule(config, genesis.Rules))
+            .AddModule(EezTestProfiles.CreateModule(config, genesis.Rules))
             .Build();
         using (Assert.EnterMultipleScope())
         {

@@ -156,7 +156,7 @@ public class EezSequencerApiTests
         ContainerBuilder builder = new ContainerBuilder()
             .AddModule(new TestNethermindModule())
             .AddSingleton<IEezConfig>(config)
-            .AddModule(new EezModule(config, EezChainRules.Rollup0));
+            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0));
         builder.RegisterInstance(rpc).Keyed<IJsonRpcClient>(EezModule.SequencerRpcClientKey);
         return builder.Build();
     }

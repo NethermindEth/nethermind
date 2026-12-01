@@ -62,6 +62,7 @@ internal static class RollupXOperationsCheck
             throw new EezSettlementException($"The operations publish different header inputs for block {block.Number}.");
         if (run.Transactions.Length != count)
             throw new EezSettlementException($"The operations publish {run.Transactions.Length} ordinary transactions for block {block.Number}, expected {count}.");
+        TxDecoder decoder = nativeRules?.TransactionDecoder ?? EezChainRules.Rollup0.TransactionDecoder;
         for (int i = 0; i < count; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -69,7 +70,7 @@ internal static class RollupXOperationsCheck
             if (!IsHistory(transaction, i, nativeRules) && (transaction.IsEezSystemTransaction() || transaction.SenderAddress ==
                 (nativeRules?.SystemAddress ?? EezConstants.SystemAddress)))
                 throw new EezSettlementException($"Ordinary transaction {i} of block {block.Number} uses the reserved system identity.");
-            if (!TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping).AsSpan().SequenceEqual(run.Transactions[i].Span))
+            if (!decoder.Encode(transaction, RlpBehaviors.SkipTypedWrapping).AsSpan().SequenceEqual(run.Transactions[i].Span))
                 throw new EezSettlementException($"The operations do not publish transaction {i} of block {block.Number}.");
         }
     }

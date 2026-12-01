@@ -18,6 +18,8 @@
     <ProjectReference Include="..\Nethermind.Eez.Attester\Nethermind.Eez.Attester.csproj" />
     <ProjectReference Include="..\Nethermind.Eez.Execution\Nethermind.Eez.Execution.csproj" />
     <ProjectReference Include="..\Nethermind.Eez\Nethermind.Eez.csproj" />
+    <ProjectReference Include="..\Nethermind.Eez.Rollup0\Nethermind.Eez.Rollup0.csproj" />
+    <ProjectReference Include="..\Nethermind.Eez.RollupX\Nethermind.Eez.RollupX.csproj" />
     <ProjectReference Include="..\Nethermind.Evm.Test\Nethermind.Evm.Test.csproj" />
   </ItemGroup>
 

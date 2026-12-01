@@ -80,7 +80,7 @@ internal sealed class NativeOfflineFinalizer
                 predecessor.AnchorNumber == 0 && parentHash != _profile.Genesis.GenesisHash) throw Rejected();
             ValidateRange(predecessor.AnchorNumber, selection.ToBlock, eligibility, false, offline);
             RollupXSettlementInput input = RollupXSettlementInput.Decode(settlement, _context, _profile.L1.Specs, cancellation,
-                offline, eligibility, batch, _profile.L1);
+                offline, eligibility, batch, _profile.L1, _profile.Genesis.Rules.TransactionDecoder);
             using Witness witness = WindowAssembler.ToL2Witness(terminalInput.Witness);
             EezStatelessBlockResult terminal = ReplayTerminal(terminalInput.Rlp.Span, witness, in terminalBlock, history, cancellation);
             ValidateRange(predecessor.AnchorNumber, terminal.Block.Number, eligibility, input.Stream.Messages.Length != 0, offline);
@@ -151,13 +151,13 @@ internal sealed class NativeOfflineFinalizer
         NativeStreamingEvidence history, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        Block terminal = EezStatelessExecutor.DecodeBlock(rlp);
-        RollupXCheckpointPlan plan = RollupXCheckpointPlan.Create(terminal);
         EezStatelessExecutor executor = history.CreateExecutor(_profile.Genesis, _logs);
+        Block terminal = executor.DecodeBlock(rlp);
+        RollupXCheckpointPlan plan = RollupXCheckpointPlan.Create(terminal);
         EezStatelessBlockResult result = executor.ExecuteBlock(terminal, witness, plan.Positions.ToArray());
         if (result.Block.Number != block.Number || result.Hash.ValueHash256 != block.Hash ||
             result.Block.ParentHash?.ValueHash256 != block.ParentHash || result.PreStateRoot.ValueHash256 != block.PreStateRoot ||
-            !StreamingBlockExecutor.MatchesEncoding(result.Block, rlp)) throw Rejected();
+            !StreamingBlockExecutor.MatchesEncoding(_profile.Genesis.Rules.BlockDecoder, result.Block, rlp)) throw Rejected();
         return result;
     }
 

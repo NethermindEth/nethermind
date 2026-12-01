@@ -186,7 +186,7 @@ public class PreparedCacheTests
         Block block = Build.A.Block.WithTransactions(Build.A.Transaction.WithType(EezConstants.SystemTxType)
             .WithSenderAddress(EezConstants.SystemAddress).TestObject).TestObject;
 
-        Assert.That(() => PreparedOrdinaryBlock.Create(new(block, block.Header, [], [])), Throws.TypeOf<EezSettlementException>());
+        Assert.That(() => PreparedOrdinaryBlock.Create(new(block, block.Header, [], []), EezChainRules.Rollup0.BlockDecoder), Throws.TypeOf<EezSettlementException>());
     }
 
     private static PreparedOrdinaryBlock Fact(ulong number, PreparedOrdinaryBlock? previous = null, bool incorrectPreState = false)
@@ -198,7 +198,7 @@ public class PreparedCacheTests
             .WithStateRoot(new Hash256(root))
             .TestObject;
         if (incorrectPreState) parent.StateRoot = TestItem.KeccakD;
-        return PreparedOrdinaryBlock.Create(new(block, parent, [], []));
+        return PreparedOrdinaryBlock.Create(new(block, parent, [], []), EezChainRules.Rollup0.BlockDecoder);
     }
 
     private static CachedOrdinaryRange Range(PreparedOrdinaryBlock first, PreparedOrdinaryBlock? last = null) => new()

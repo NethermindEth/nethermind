@@ -116,7 +116,7 @@ public static class Program
         ILogManager logManager = SimpleConsoleLogManager.Instance;
         PrivateKey key = AttestationKeyStore.Unlock(options.KeyStoreDirectory, options.PasswordFile, options.AttesterAddress, logManager);
         if (options.SkipConsensusLayerCalls) rules = rules.WithoutConsensusLayerCalls();
-        await InitializeExecution(rules, TxDecoder.Instance);
+        await InitializeExecution(rules);
         if (rules.IsRollupX && options.StreamingConfigPath is null)
             throw new InvalidOperationException("RollupX attestation requires the native streaming profile");
         EezSettlementContext context = new(options.RollupId, specProvider.ChainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds, options.GasLimit);
@@ -142,10 +142,9 @@ public static class Program
         finally { await StopAndDrain(app, admission); }
     }
 
-    internal static async Task InitializeExecution(EezChainRules rules, TxDecoder<Transaction> decoder)
+    internal static async Task InitializeExecution(EezChainRules rules, TxDecoder<Transaction>? decoder = null)
     {
-        decoder.RegisterDecoder(EezTxType.CreateDecoder(rules));
-        if (rules.UsesNativeContract) decoder.RegisterDecoder(new EezNativeHistoryTxDecoder(rules.NativeFormat));
+        if (decoder is not null) EezTxType.RegisterDecoders(rules, decoder);
         if (rules.IsRollupX) await KzgPolynomialCommitments.InitializeAsync();
     }
 

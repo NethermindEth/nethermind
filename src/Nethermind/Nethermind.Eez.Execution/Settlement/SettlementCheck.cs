@@ -7,8 +7,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Logging;
-using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Execution.Settlement;
 
@@ -49,7 +47,7 @@ public sealed class SettlementCheck
             throw new EezStatelessException(EezStatelessFailure.Rejected, $"The window has {blocks.Count} blocks for {claims.Count} claims.");
         }
 
-        Block settling = DecodeSettling(blocks[^1]);
+        Block settling = _executor.DecodeBlock(blocks[^1].Rlp);
         int[] effects = _nativeRollup0 ? SettlingBlock.NativeEffectTransactionsOf(settling) : SettlingBlock.EffectTransactionsOf(settling);
         EnsureEffectCountCanMatch(postBatchCalldata, effects.Length);
         int[] checkpoints = _nativeRollup0 || settling.Transactions.Length != 0
@@ -72,18 +70,6 @@ public sealed class SettlementCheck
     /// <exception cref="EezSettlementException">The batch claims something the executed window does not show.</exception>
     public ValueHash256 Verify(byte[] postBatchCalldata, IReadOnlyList<EezStatelessBlockResult> executed, L1PostingTarget? target = null) =>
         EezSettlementVerifier.Verify(postBatchCalldata, executed, _context, _specProvider, target, _nativeRollup0);
-
-    private static Block DecodeSettling(EezStatelessBlock settling)
-    {
-        try
-        {
-            return Rlp.Decode<Block>(settling.Rlp) ?? throw new EezStatelessException(EezStatelessFailure.Rejected, "The settling block does not decode.");
-        }
-        catch (RlpReaderException e)
-        {
-            throw new EezStatelessException(EezStatelessFailure.Rejected, $"The settling block does not decode: {e.Message}");
-        }
-    }
 
     /// <summary>
     /// Refuses a batch that claims fewer or more effects than the settling block can hold before re-executing it,

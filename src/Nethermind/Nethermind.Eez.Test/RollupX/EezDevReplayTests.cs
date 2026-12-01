@@ -71,7 +71,7 @@ public class EezDevReplayTests
             .AddModule(new TestNethermindModule(new ConfigProvider(
                 new FlatDbConfig { Enabled = TestStateBackend.UseFlatDb },
                 new PruningConfig { Mode = PruningMode.None }), chainSpec, useTestSpecProvider: false))
-            .AddModule(new EezModule(new EezConfig(), rules))
+            .AddModule(EezTestProfiles.CreateModule(new EezConfig(), rules))
             .Build();
         IMainProcessingContext processing = _container.Resolve<IMainProcessingContext>();
         processing.BlockProcessingQueue.Start();

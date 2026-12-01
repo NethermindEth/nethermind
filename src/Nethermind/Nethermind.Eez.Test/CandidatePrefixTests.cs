@@ -7,6 +7,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
@@ -64,7 +65,7 @@ public class CandidatePrefixTests
             plan.Add(TransactionCount - 1);
         }
 
-        using CandidatePrefix prefix = new(spec, TransactionCount);
+        using CandidatePrefix prefix = new(spec, TransactionCount, EezChainRules.Rollup0.TransactionDecoder);
         foreach (int checkpoint in plan)
         {
             int count = checkpoint + 1;
@@ -99,7 +100,7 @@ public class CandidatePrefixTests
 
         IReceiptSpec spec = Substitute.For<IReceiptSpec>();
         spec.IsEip658Enabled.Returns(true);
-        using CandidatePrefix prefix = new(spec, transactions.Length);
+        using CandidatePrefix prefix = new(spec, transactions.Length, EezChainRules.Rollup0.TransactionDecoder);
         prefix.Extend(transactions, receipts, cachedKeys);
         prefix.Extend(transactions, receipts, transactions.Length);
 
@@ -113,7 +114,7 @@ public class CandidatePrefixTests
     [Test]
     public void Extend_ShorterOrBeyondTheBlock_IsRejected()
     {
-        using CandidatePrefix prefix = new(Substitute.For<IReceiptSpec>(), TransactionCount);
+        using CandidatePrefix prefix = new(Substitute.For<IReceiptSpec>(), TransactionCount, EezChainRules.Rollup0.TransactionDecoder);
         prefix.Extend(_transactions, _receipts, 2);
 
         using (Assert.EnterMultipleScope())

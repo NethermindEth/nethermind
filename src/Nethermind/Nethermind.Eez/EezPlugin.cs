@@ -10,6 +10,7 @@ using Nethermind.Core.Exceptions;
 using Nethermind.Core;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Profiles;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Proving;
 using Nethermind.Eez.Sequencer;
@@ -19,6 +20,7 @@ using Nethermind.Logging;
 using Nethermind.Specs.ChainSpecStyle;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using Multiformats.Address;
 using Nethermind.Libp2p.Core;
@@ -26,50 +28,73 @@ using System;
 
 namespace Nethermind.Eez;
 
-public class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInitConfig initConfig) : INethermindPlugin
+public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInitConfig initConfig)
 {
     private EezChainRules? _rules;
+    private EezRollupModule? _profileModule;
+    private bool _profileLoaded;
 
-    public string Name => "Eez";
+    protected abstract EezExecutionProfile ExecutionProfile { get; }
+
+    protected abstract EezRollupModule CreateProfileModule(IEezConfig config, EezChainRules rules);
+
+    public string Name => "Eez " + ExecutionProfile.Id;
     public string Description => "EEZ rollup L2 execution rules";
     public string Author => "Nethermind";
-    public bool Enabled => eezConfig.Enabled;
-    public bool MustInitialize => true;
+    public bool Enabled => eezConfig.Enabled && SelectRules() is not null;
 
     public void InitTxTypesAndRlpDecoders(INethermindApi api)
     {
         EnsureEezGenesis(chainSpec, Rules);
-        EnsureRolesSupported(eezConfig, Rules);
+        ProfileModule.ValidateRoles();
         EnsureFollowerConfig(eezConfig);
         EnsurePeerSyncConfig(eezConfig, Rules);
         if (eezConfig.SnapBootstrapEnabled)
             EnsureSnapBootstrapConfig(eezConfig, Rules, api.Config<ISyncConfig>(), initConfig, api.Config<IJsonRpcConfig>());
         EnsureSequencerConfig(eezConfig, api.Config<IKeyStoreConfig>());
-        EezRollupModule.Select(eezConfig, Rules).RegisterTransactionTypes(api);
+        ProfileModule.RegisterTransactionTypes(api);
     }
 
-    public IModule Module => new EezModule(eezConfig, Rules);
+    public IModule Module => new EezModule(eezConfig, Rules, ProfileModule);
 
-    /// <summary>The genesis decides the rules: a <c>rollupX</c> section in its configuration makes the chain a RollupX chain.</summary>
-    private EezChainRules Rules => _rules ??= LoadRules(initConfig.ChainSpecPath.GetApplicationResourcePath(), eezConfig.SkipConsensusLayerCalls, eezConfig.Rollup0NativeSystemTransactions);
+    private EezChainRules Rules => SelectRules() ?? throw new InvalidOperationException("The selected genesis belongs to another EEZ profile.");
+    private EezRollupModule ProfileModule => _profileModule ??= CreateProfileModule(eezConfig, Rules);
 
-    internal static EezChainRules LoadRules(string genesisPath, bool skipConsensusLayerCalls = false, bool rollup0NativeSystemTransactions = false)
+    private EezChainRules? SelectRules()
     {
-        try
+        if (!_profileLoaded)
         {
-            EezChainRules rules = EezChainRules.FromGenesisFile(genesisPath);
-            if (rollup0NativeSystemTransactions) rules = rules.WithRollup0NativeTransactions();
-            return skipConsensusLayerCalls ? rules.WithoutConsensusLayerCalls() : rules;
+            string genesisPath = initConfig.ChainSpecPath.GetApplicationResourcePath();
+            try
+            {
+                _rules = EezChainRules.LoadProfile(genesisPath, ExecutionProfile);
+                if (_rules is not null)
+                    _rules = ConfigureRules(_rules, eezConfig.SkipConsensusLayerCalls, eezConfig.Rollup0NativeSystemTransactions);
+                _profileLoaded = true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                throw new InvalidConfigurationException($"Eez.Enabled needs a valid EEZ genesis at {genesisPath}: {exception.Message}",
+                    ExitCodes.ConflictingConfigurations);
+            }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.Enabled)} needs a valid EEZ genesis at {genesisPath}: {e.Message}",
-                ExitCodes.ConflictingConfigurations);
-        }
+
+        return _rules;
     }
 
-    internal static void EnsureRolesSupported(IEezConfig config, EezChainRules rules) =>
-        EezRollupModule.Select(config, rules).ValidateRoles();
+    /// <summary>Rejects EEZ startup unless exactly one installed plugin matches the genesis.</summary>
+    public static void ValidateProfileSet(IEezConfig config, IEnumerable<INethermindPlugin> enabledPlugins)
+    {
+        if (config.Enabled && enabledPlugins.Count(static plugin => plugin is EezPlugin) != 1)
+            throw new InvalidConfigurationException("Eez.Enabled requires exactly one installed plugin matching the genesis EEZ profile.",
+                ExitCodes.ConflictingConfigurations);
+    }
+
+    private static EezChainRules ConfigureRules(EezChainRules rules, bool skipConsensusLayerCalls, bool rollup0NativeSystemTransactions)
+    {
+        if (rollup0NativeSystemTransactions) rules = rules.WithRollup0NativeTransactions();
+        return skipConsensusLayerCalls ? rules.WithoutConsensusLayerCalls() : rules;
+    }
 
     internal static void EnsureSnapBootstrapConfig(IEezConfig config, EezChainRules rules, ISyncConfig sync, IInitConfig init, IJsonRpcConfig rpc)
     {

@@ -66,6 +66,8 @@ foreach (var (project, dependency) in new (string, string)[]
     ("Nethermind.Eez.Execution", "Nethermind.Eez"),
     ("Nethermind.Eez.Rpc", "Nethermind.Eez"),
     ("Nethermind.Eez.Attester", "Nethermind.Eez"),
+    ("Nethermind.Eez", "Nethermind.Eez.Rollup0"),
+    ("Nethermind.Eez", "Nethermind.Eez.RollupX"),
     ("Nethermind.LightClient", "Nethermind.Eez"),
     ("Nethermind.LightClient", "Nethermind.Eez.Attester"),
     ("Nethermind.Eez", "Nethermind.LightClient"),
@@ -83,6 +85,16 @@ foreach (var (project, dependency) in new (string, string)[]
         throw new InvalidOperationException($"Forbidden dependency accepted: {project} -> {dependency}.");
     });
 }
+tests.Case("profiles_do_not_reference_each_other", () =>
+{
+    var graph = new Dictionary<string, string[]>(projects, StringComparer.Ordinal);
+    const string rollup0 = "src/Nethermind/Nethermind.Eez.Rollup0/Nethermind.Eez.Rollup0.csproj";
+    const string rollupX = "src/Nethermind/Nethermind.Eez.RollupX/Nethermind.Eez.RollupX.csproj";
+    graph[rollup0] = [.. graph[rollup0], rollupX];
+    try { EezChecks.ValidateDependencies(graph); }
+    catch (InvalidDataException) { return; }
+    throw new InvalidOperationException("The Rollup0 plugin may not depend on the RollupX plugin.");
+});
 var gate = CiWorkflow.Bodies(workflow, "Require every selected check").Single();
 foreach (var (required, result) in new[] { (false, "skipped"), (true, "success"), (true, "failure"),
     (true, "cancelled"), (true, "skipped"), (false, "failure") })

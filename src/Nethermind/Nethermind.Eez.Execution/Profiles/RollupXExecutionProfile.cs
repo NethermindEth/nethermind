@@ -21,6 +21,9 @@ internal sealed class RollupXExecutionProfile : EezExecutionProfile
         EezChainRules.RollupXBaseFeeMaxChangeDenominator, CallsConsensusContracts: false,
         UsesPositionGas: true, FinalizesProtocolBalances: false, CheckDisabledConsensusFields: false);
 
+    public const string ProfileId = "rollupx";
+    public override string Id => ProfileId;
+
     private RollupXExecutionProfile() { }
 
     internal EezChainRules Create(RollupXSchedule schedule) =>
@@ -38,7 +41,7 @@ internal sealed class RollupXExecutionProfile : EezExecutionProfile
             EezConstants.NativeSystemTxType, format, historyOffset);
     }
 
-    internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config)
+    protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config)
     {
         JsonElement section = config.GetProperty(RollupXGenesis.SectionName);
         if (section.ValueKind == JsonValueKind.Object &&
@@ -52,7 +55,7 @@ internal sealed class RollupXExecutionProfile : EezExecutionProfile
         return Create(schedule);
     }
 
-    internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
+    protected internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
         ISpecProvider specs, EezChainRules rules, ILogManager logs) =>
         (tx, header, uncles) => new EezBlockValidator(tx, new RollupXHeaderValidator(header, rules), uncles, specs, logs, rules);
 }

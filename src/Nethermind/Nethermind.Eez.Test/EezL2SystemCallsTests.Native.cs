@@ -286,7 +286,7 @@ public partial class EezL2SystemCallsTests
         using IContainer container = new ContainerBuilder()
             .AddModule(new TestNethermindModule(Osaka.Instance))
             .AddSingleton<ISpecProvider>(new TestSpecProvider(Osaka.Instance) { ChainId = 1 })
-            .AddModule(new EezModule(new EezConfig(), rules))
+            .AddModule(EezTestProfiles.CreateModule(new EezConfig(), rules))
             .Build();
         IWorldStateScopeProvider scopeProvider = container.Resolve<IWorldStateManager>().CreateResettableWorldState();
         using ILifetimeScope scope = container.BeginLifetimeScope(builder => builder
