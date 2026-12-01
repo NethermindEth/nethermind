@@ -87,7 +87,9 @@ public class DbDriveInfoProviderTests
     [TestCase("linked db directory")]
     [TestCase("linked db directory, trailing separator")]
     [TestCase("linked db directory, '..' after a link in its target")]
+    [TestCase("linked db directory, dot in its target")]
     [TestCase("linked parent directory")]
+    [TestCase("linked parent directory, relative child link")]
     [TestCase("dangling and looping")]
     [Platform(Include = "Linux")] // creating links needs a privilege on Windows, and macOS lists no drives
     public void Resolves_real_links_to_their_final_target(string link)
@@ -96,7 +98,7 @@ public class DbDriveInfoProviderTests
         string main = Path.Combine(temp.Path, "main"), other = Path.Combine(temp.Path, "other");
         string db = Path.Combine(main, "db"), state = Path.Combine(db, "state"), target = Path.Combine(other, "state");
         bool linkedDb = link.StartsWith("linked db directory", StringComparison.Ordinal);
-        bool linkedParent = link == "linked parent directory";
+        bool linkedParent = link.StartsWith("linked parent directory", StringComparison.Ordinal);
         Directory.CreateDirectory(target);
         if (!linkedParent)
         {
@@ -126,9 +128,17 @@ public class DbDriveInfoProviderTests
                 Directory.CreateSymbolicLink(db, Path.Combine("hop", "..", "store"));
                 Directory.CreateSymbolicLink(Path.Combine(other, "store", "state"), Path.Combine("..", "..", "main", "ancient"));
                 break;
-            case "linked parent directory":
+            case "linked db directory, dot in its target":
+                Directory.CreateSymbolicLink(db, Path.Combine("..", ".", "other", "state"));
+                break;
+            case "linked parent directory" or "linked parent directory, relative child link":
                 Directory.CreateDirectory(Path.Combine(other, "db"));
                 Directory.CreateSymbolicLink(main, "other");
+                if (link == "linked parent directory, relative child link")
+                {
+                    // main/db/state -> ../state reaches other/state, not the lexical main/state.
+                    Directory.CreateSymbolicLink(Path.Combine(other, "db", "state"), Path.Combine("..", "state"));
+                }
                 break;
             default:
                 Directory.CreateSymbolicLink(Path.Combine(db, "dangling"), Path.Combine(temp.Path, "missing"));
