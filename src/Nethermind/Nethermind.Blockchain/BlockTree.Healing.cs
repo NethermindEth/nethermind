@@ -20,10 +20,11 @@ namespace Nethermind.Blockchain
         private const int InitialClearStaleMarkersChunk = 16;
 
         // High-water mark of the highest level that may hold HasBlockOnMainChain = true.
-        // Conservative upper bound: initialized to Max(BestKnownNumber, BestKnownBeaconNumber) at startup,
-        // raised whenever HasBlockOnMainChain = true is persisted, and clamped after clean sweeps.
-        // Guarded with a generation counter under a leaf lock so a concurrent raise to a level <= current
-        // during a sweep still invalidates that sweep's clamp.
+        // Conservative upper bound: initialized to Max(BestKnownNumber, BestKnownBeaconNumber) on level
+        // recalculation, raised whenever a writer sets HasBlockOnMainChain = true, and clamped after clean sweeps.
+        // BatchWrite's repository lock orders level-writer raises against sweeps across threads; the leaf lock
+        // and generation counter synchronize unlocked RecalculateTreeLevels raises and guard against re-entrant
+        // raises (including to a level <= current) during an active sweep.
         private readonly Lock _highestCanonicalLevelLock = new();
         private ulong _highestCanonicalLevel;
         private long _highestCanonicalGeneration;

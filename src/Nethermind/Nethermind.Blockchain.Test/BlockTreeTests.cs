@@ -4555,7 +4555,7 @@ public class BlockTreeTests
 
         BatchReadMemDb blockInfoDb = new();
         int initialLength = scenario == LevelsAboveHeadScenario.BeaconSyncCatchUp ? headHeight : headHeight + levelsAboveHead;
-        (_, BlockTree tree, Block genesis, Block[] initialChain) = BuildPostMergeTreeWithCanonicalPrefix(blockInfoDb, initialLength);
+        (BlockTreeBuilder builder, BlockTree tree, Block genesis, Block[] initialChain) = BuildPostMergeTreeWithCanonicalPrefix(blockInfoDb, initialLength);
 
         Block parentForCatchUp;
         if (scenario == LevelsAboveHeadScenario.BeaconSyncCatchUp)
@@ -4588,6 +4588,8 @@ public class BlockTreeTests
         }
 
         Assert.That(Math.Max(tree.BestKnownNumber, tree.BestKnownBeaconNumber), Is.EqualTo((ulong)(headHeight + levelsAboveHead)), "precondition: levels exist above head");
+
+        ((IClearableCache)builder.ChainLevelInfoRepository).ClearCache();
 
         long readsBefore = blockInfoDb.ReadsCount;
         int batchReadsBefore = blockInfoDb.BatchReads;
@@ -4732,7 +4734,7 @@ public class BlockTreeTests
     public void ClearStaleMarkersAbove_WhenGapStopsSweepEarly_DoesNotPrematurelyClampHighWaterMark()
     {
         BatchReadMemDb blockInfoDb = new();
-        (_, BlockTree tree, Block genesis, _) = BuildPostMergeTreeWithCanonicalPrefix(blockInfoDb, prefixLength: 1);
+        (BlockTreeBuilder builder, BlockTree tree, Block genesis, _) = BuildPostMergeTreeWithCanonicalPrefix(blockInfoDb, prefixLength: 1);
 
         // Leave level 2 missing (gap), and insert canonical headers at levels 3 and 4 via BulkInsertHeader.
         BlockHeader isolated3 = Build.A.BlockHeader.WithNumber(3).WithDifficulty(0).WithTotalDifficulty(0).TestObject;
@@ -4761,9 +4763,10 @@ public class BlockTreeTests
             Assert.That(tree.IsMainChain(isolated4), Is.False, "marker above filled gap must be cleared");
         }
 
-        // Once the sweep completes cleanly, the next FCU must skip scanning.
+        // Once the sweep completes cleanly, the next FCU must skip scanning even with a cold level cache.
         Block block3B = Build.A.Block.WithNumber(3).WithParent(block2B).WithExtraData([0xBB]).TestObject;
         tree.SuggestBlock(block3B);
+        ((IClearableCache)builder.ChainLevelInfoRepository).ClearCache();
         int batchReadsBefore = blockInfoDb.BatchReads;
         bool updated = tree.TryUpdateMainChain(block3B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block3B]);
         using (Assert.EnterMultipleScope())
@@ -4806,12 +4809,92 @@ public class BlockTreeTests
         // After a clean slice deletion, advancing from genesis must not rescan the cleared levels above head.
         Block next = Build.A.Block.WithNumber(1).WithParent(tree.Head!).WithExtraData([0xEE]).TestObject;
         tree.SuggestBlock(next);
+        ((IClearableCache)builder.ChainLevelInfoRepository).ClearCache();
         int batchReadsBefore = blockInfoDb.BatchReads;
         bool updated = tree.TryUpdateMainChain(next.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [next]);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(updated, Is.True);
             Assert.That(blockInfoDb.BatchReads - batchReadsBefore, Is.Zero, "clean DeleteChainSlice sweep must clamp high-water mark");
+        }
+    }
+
+    public enum ClampGuardScenario
+    {
+        DeleteInvalidBlock,
+        NonForcedShorterReorg,
+        DeleteChainSliceBelowHighWater
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void ClampGuards_WhenCanonicalMarkersExistAboveAffectedRange_PreserveHighWaterMark(
+        [Values] ClampGuardScenario scenario)
+    {
+        BatchReadMemDb blockInfoDb = new();
+        BlockTree tree = Build.A.BlockTree()
+            .WithBlockInfoDb(blockInfoDb)
+            .WithoutSettingHead
+            .TestObject;
+
+        Block genesis = Build.A.Block.WithNumber(0).TestObject;
+        tree.SuggestBlock(genesis);
+        tree.TryUpdateMainChain(genesis.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [genesis]);
+
+        int canonicalLength = scenario == ClampGuardScenario.DeleteChainSliceBelowHighWater ? 5 : 10;
+        Block[] chain = BuildAndSuggestChain(tree, genesis, 10);
+        tree.TryUpdateMainChain(chain[canonicalLength - 1].Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: chain[..canonicalLength]);
+
+        BlockHeader[] headersAbove = BuildBeaconHeaders(chain[^1].Header, 5);
+        tree.BulkInsertHeader(headersAbove, BlockTreeInsertHeaderOptions.None);
+        Assert.That(tree.IsMainChain(headersAbove[^1]), Is.True, "precondition: level 15 is marked canonical");
+
+        Block fcuHead;
+        Block[] fcuBranch;
+        if (scenario == ClampGuardScenario.DeleteInvalidBlock)
+        {
+            Block side5 = Build.A.Block.WithNumber(5).WithParent(chain[3]).WithExtraData([0xBB]).TestObject;
+            tree.SuggestBlock(side5);
+            tree.DeleteInvalidBlock(side5);
+
+            fcuHead = Build.A.Block.WithNumber(11).WithParent(chain[^1]).WithExtraData([0xCC]).TestObject;
+            tree.SuggestBlock(fcuHead);
+            fcuBranch = [fcuHead];
+        }
+        else if (scenario == ClampGuardScenario.NonForcedShorterReorg)
+        {
+            Block block6B = Build.A.Block.WithNumber(6).WithParent(chain[4]).WithDifficulty(10_000_000).WithExtraData([0xBB]).TestObject;
+            Block block7B = Build.A.Block.WithNumber(7).WithParent(block6B).WithDifficulty(10_000_000).WithExtraData([0xBB]).TestObject;
+            tree.SuggestBlock(block6B);
+            tree.SuggestBlock(block7B);
+            Assert.That(tree.TryUpdateMainChain(block7B.Header, wereProcessed: true, forceUpdateHeadBlock: false, preloadedBlocks: [block6B, block7B]), Is.True);
+
+            fcuHead = Build.A.Block.WithNumber(8).WithParent(block7B).WithDifficulty(10_000_000).WithExtraData([0xCC]).TestObject;
+            tree.SuggestBlock(fcuHead);
+            fcuBranch = [fcuHead];
+        }
+        else
+        {
+            Assert.That(tree.DeleteChainSlice(6, 10), Is.EqualTo(5));
+
+            fcuBranch = new Block[5];
+            Block parent = chain[4];
+            for (int i = 0; i < fcuBranch.Length; i++)
+            {
+                parent = Build.A.Block.WithNumber(parent.Number + 1).WithParent(parent).WithExtraData([0xCC]).TestObject;
+                tree.SuggestBlock(parent);
+                fcuBranch[i] = parent;
+            }
+
+            fcuHead = fcuBranch[^1];
+        }
+
+        Assert.That(tree.TryUpdateMainChain(fcuHead.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: fcuBranch), Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.Head!.Hash, Is.EqualTo(fcuHead.Hash));
+            Assert.That(tree.IsMainChain(headersAbove[^1]), Is.False, "forced FCU must still sweep and clear level 15");
+            Assert.That(tree.FindCanonicalBlockInfo(15), Is.Null);
         }
     }
 

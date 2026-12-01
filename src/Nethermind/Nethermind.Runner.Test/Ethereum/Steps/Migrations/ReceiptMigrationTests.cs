@@ -271,6 +271,79 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
         }
 
         [Test]
+        public async Task ReceiptMigration_after_rewind_does_not_mark_levels_above_head_canonical([Values] bool explicitRange)
+        {
+            const ulong rewindHeight = 5;
+            const ulong unmarkedCanonicalHeight = 3;
+            const ulong tipHeight = 10;
+
+            InMemoryReceiptStorage inMemoryReceiptStorage = new(true);
+            BlockTreeBuilder blockTreeBuilder = Core.Test.Builders.Build.A.BlockTree()
+                .WithTransactions(inMemoryReceiptStorage)
+                .OfChainLength((int)tipHeight + 1);
+            IBlockTree blockTree = blockTreeBuilder.TestObject;
+            IChainLevelInfoRepository chainLevelInfoRepository = blockTreeBuilder.ChainLevelInfoRepository;
+
+            Block rewindTarget = blockTree.FindBlock(rewindHeight)!;
+            Block rewound8 = blockTree.FindBlock(8)!;
+            Block rewoundTip = blockTree.FindBlock(tipHeight)!;
+            int canonicalTxCountUpToHead = Enumerable.Range(1, (int)rewindHeight)
+                .Sum(number => blockTree.FindBlock((ulong)number)!.Transactions.Length);
+
+            // Simulate an ancient canonical level below head whose HasBlockOnMainChain flag was not yet set.
+            ChainLevelInfo levelBelowHead = chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!;
+            chainLevelInfoRepository.PersistLevel(unmarkedCanonicalHeight, new ChainLevelInfo(false, levelBelowHead.BlockInfos));
+
+            Assert.That(blockTree.TryRewindHead(rewindTarget.Hash!), Is.True);
+
+            InMemoryReceiptStorage outMemoryReceiptStorage = new(true) { MigratedBlockNumber = tipHeight + 1 };
+            TestReceiptStorage receiptStorage = new(inMemoryReceiptStorage, outMemoryReceiptStorage);
+            ISyncModeSelector syncModeSelector = Substitute.For<ISyncModeSelector>();
+            syncModeSelector.Current.Returns(SyncMode.WaitingForBlock);
+
+            ReceiptMigration migration = new(
+                receiptStorage,
+                blockTree,
+                syncModeSelector,
+                chainLevelInfoRepository,
+                new ReceiptConfig { StoreReceipts = true, ReceiptsMigration = true },
+                new TestMemColumnsDb<ReceiptsColumns>(),
+                Substitute.For<IReceiptsRecovery>(),
+                LimboLogs.Instance);
+
+            if (explicitRange)
+            {
+                _ = await migration.Run(0, tipHeight);
+                await migration._migrationTask!;
+            }
+            else
+            {
+                await migration.Run(CancellationToken.None);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!.HasBlockOnMainChain, Is.True, "unmarked level at or below head must still be repaired");
+                Assert.That(outMemoryReceiptStorage.Count, Is.EqualTo(canonicalTxCountUpToHead), "only canonical blocks up to head must be migrated");
+                Assert.That(blockTree.IsMainChain(rewound8.Header), Is.False, "migration must not mark rewound level 8 canonical");
+                Assert.That(blockTree.IsMainChain(rewoundTip.Header), Is.False, "migration must not mark rewound tip canonical");
+            }
+
+            Block block6B = Core.Test.Builders.Build.A.Block.WithNumber(rewindHeight + 1).WithParent(rewindTarget).WithExtraData([0xBB]).TestObject;
+            blockTree.SuggestBlock(block6B);
+            Assert.That(blockTree.TryUpdateMainChain(block6B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block6B]), Is.True);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(blockTree.Head!.Hash, Is.EqualTo(block6B.Hash));
+                Assert.That(blockTree.IsMainChain(block6B.Header), Is.True);
+                Assert.That(blockTree.IsMainChain(rewound8.Header), Is.False, "level 8 must not remain canonical after forced FCU");
+                Assert.That(blockTree.FindCanonicalBlockInfo(8), Is.Null);
+                Assert.That(blockTree.FindCanonicalBlockInfo(tipHeight), Is.Null);
+            }
+        }
+
+        [Test]
         public async Task Failed_explicit_migration_is_logged_and_does_not_fail_the_next_run()
         {
             IChainLevelInfoRepository chainLevelInfoRepository = Substitute.For<IChainLevelInfoRepository>();

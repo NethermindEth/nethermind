@@ -245,7 +245,7 @@ namespace Nethermind.Init.Steps.Migrations
                 {
                     if (!level.HasBlockOnMainChain)
                     {
-                        if (level.BlockInfos.Length > 0)
+                        if (level.BlockInfos.Length > 0 && _blockTree.Head?.Number >= number)
                         {
                             level.HasBlockOnMainChain = true;
                             _chainLevelInfoRepository.PersistLevel(number, level, batch);
