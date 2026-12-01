@@ -96,6 +96,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
                 getInclusionListTransactionsHandler,
                 inclusionListTxSource,
                 inclusionChecks,
+                blockFinder,
                 newPayloadWithWitnessHandlerV4,
                 newPayloadWithWitnessHandlerV5,
                 newPayloadWithWitnessHandlerV6,
@@ -284,7 +285,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
 
         Transaction[] txQueue = allTxs.ToArray();
 
-        BlockHeader? head = blockFinder.Head?.Header;
+        BlockHeader? head = _blockFinder.Head?.Header;
 
         if (txQueue.Length is 0 || head?.StateRoot is null)
         {
@@ -644,7 +645,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
     /// <returns>The block ID if found, or null if not found or lookback limit exceeded.</returns>
     private UInt256? GetLastBlockByBatchId(UInt256 batchId)
     {
-        Block? currentBlock = blockFinder.Head;
+        Block? currentBlock = _blockFinder.Head;
         int lookbackCount = 0;
 
         while (currentBlock is not null &&
@@ -685,7 +686,7 @@ public class TaikoEngineRpcModule(IAsyncHandler<byte[], ExecutionPayload?> getPa
                 }
             }
 
-            currentBlock = blockFinder.FindBlock(currentBlock.Number - 1);
+            currentBlock = _blockFinder.FindBlock(currentBlock.Number - 1);
         }
 
         return null;

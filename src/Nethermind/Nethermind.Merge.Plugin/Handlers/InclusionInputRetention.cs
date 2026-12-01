@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
@@ -12,7 +13,7 @@ using Nethermind.Merge.Plugin.Data;
 namespace Nethermind.Merge.Plugin.Handlers;
 
 /// <summary>Inclusion inputs of payloads without a verdict, kept while each is a branch tip (bogota.md engine_newPayloadV6 point 4).</summary>
-internal sealed class InclusionInputRetention
+internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
 {
     private readonly Lock _lock = new();
 
@@ -22,6 +23,8 @@ internal sealed class InclusionInputRetention
 
     private readonly ClockCache<ValueHash256, ulong> _submittedNumbers = new(1024);
 
+    private readonly LruKeyCache<ValueHash256> _parents = new(1024, nameof(_parents));
+
     private long _submissions;
 
     public long BeginSubmission() => Interlocked.Increment(ref _submissions);
@@ -30,7 +33,7 @@ internal sealed class InclusionInputRetention
     {
         lock (_lock)
         {
-            if (Supersedes(submission, executionPayload.BlockHash))
+            if (Supersedes(submission, executionPayload.BlockHash) && !_parents.Get(executionPayload.BlockHash))
                 _tips[executionPayload.BlockHash] = new Inputs(submission, executionPayload, inclusionLists, omissionClaims);
         }
     }
@@ -46,15 +49,20 @@ internal sealed class InclusionInputRetention
         lock (_lock)
         {
             _submittedNumbers.Set(executionPayload.BlockHash, executionPayload.BlockNumber);
+            _parents.Set(executionPayload.ParentHash);
             _tips.Remove(executionPayload.ParentHash);
         }
     }
     public void ReleaseFinalized(Hash256 finalizedBlockHash)
     {
+        if (!_submittedNumbers.TryGet(finalizedBlockHash, out ulong finalizedNumber))
+        {
+            if (blockFinder.FindHeader(finalizedBlockHash) is not { } finalized) return;
+            finalizedNumber = finalized.Number;
+        }
+
         lock (_lock)
         {
-            if (!_submittedNumbers.TryGet(finalizedBlockHash, out ulong finalizedNumber)) return;
-
             List<ValueHash256>? passed = null;
             foreach (KeyValuePair<ValueHash256, Inputs> tip in _tips)
             {

@@ -19,7 +19,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
 {
     private readonly IInclusionChecks _inclusionChecks = inclusionChecks;
 
-    internal InclusionInputRetention RetainedInclusionInputs { get; } = new();
+    internal InclusionInputRetention RetainedInclusionInputs { get; } = new(blockFinder);
 
     private readonly ClockCache<ValueHash256, bool> _inclusionVerdicts = new(1024);
 

@@ -5,6 +5,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using Nethermind.Api;
+using Nethermind.Blockchain.Find;
 using Nethermind.Consensus.Transactions;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
@@ -41,6 +42,7 @@ public partial class EngineRpcModule(
     IHandler<Hash256?, InclusionListBytes> getInclusionListTransactionsHandler,
     IInclusionListTxSource inclusionListTxSource,
     IInclusionChecks inclusionChecks,
+    IBlockFinder blockFinder,
     IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV4,
     IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV5,
     IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV6,
@@ -75,6 +77,7 @@ public partial class EngineRpcModule(
         IHandler<Hash256?, InclusionListBytes> getInclusionListTransactionsHandler,
         IInclusionListTxSource inclusionListTxSource,
         IInclusionChecks inclusionChecks,
+        IBlockFinder blockFinder,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV4,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV5,
         IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV6,
@@ -106,6 +109,7 @@ public partial class EngineRpcModule(
             getInclusionListTransactionsHandler,
             inclusionListTxSource,
             inclusionChecks,
+            blockFinder,
             newPayloadWithWitnessHandlerV4,
             newPayloadWithWitnessHandlerV5,
             newPayloadWithWitnessHandlerV6,
@@ -143,6 +147,7 @@ public partial class EngineRpcModule(
         IHandler<Hash256?, InclusionListBytes> getInclusionListTransactionsHandler,
         IInclusionListTxSource inclusionListTxSource,
         IInclusionChecks inclusionChecks,
+        IBlockFinder blockFinder,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV4,
         IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV4>, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV5,
         IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> newPayloadWithWitnessHandlerV6,
@@ -173,6 +178,7 @@ public partial class EngineRpcModule(
             getInclusionListTransactionsHandler,
             inclusionListTxSource,
             inclusionChecks,
+            blockFinder,
             newPayloadWithWitnessHandlerV4,
             newPayloadWithWitnessHandlerV5,
             newPayloadWithWitnessHandlerV6,
@@ -188,6 +194,7 @@ public partial class EngineRpcModule(
     private readonly IHandler<HashSet<string>, IReadOnlyList<string>> _capabilitiesHandler = capabilitiesHandler ?? throw new ArgumentNullException(nameof(capabilitiesHandler));
     private readonly IBlobCustodyTracker _blobCustodyTracker = blobCustodyTracker ?? throw new ArgumentNullException(nameof(blobCustodyTracker));
     protected readonly ISpecProvider _specProvider = specProvider ?? throw new ArgumentNullException(nameof(specProvider));
+    protected readonly IBlockFinder _blockFinder = blockFinder;
     protected readonly ILogger _logger = logManager.GetClassLogger<EngineRpcModule>();
 
     public ResultWrapper<IReadOnlyList<string>> engine_exchangeCapabilities(IEnumerable<string> methods)
