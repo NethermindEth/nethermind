@@ -402,6 +402,7 @@ namespace Nethermind.Synchronization.Blocks
             ulong? blockAccessListsPeerHead = null;
             bool blockAccessListsPeerHeadKnown = false;
             bool accessListsInBuffer = false;
+            bool dependencyProofsInBuffer = false;
             int receiptsRequestSize =
                 (await _syncPeerPool.EstimateRequestLimit(RequestType.Receipts, BlocksSyncPeerAllocationStrategyFactory.ReceiptsAllocationStrategy, AllocationContexts.Blocks, cancellation))
                 ?? GethSyncLimits.MaxReceiptFetch;
@@ -464,6 +465,7 @@ namespace Nethermind.Synchronization.Blocks
                 // EIP-8512: a proof is requested only once its block has a body, and in requests of its own, so a slow proof
                 // response neither holds back nor re-triggers the body request. Only a block that will be processed needs it:
                 // proofs may be pruned, so an inserted block must not wait on peers that no longer hold them.
+                dependencyProofsInBuffer |= entry.DependencyProof is { Length: > 0 } || (shouldProcess && !entry.HasDependencyProof);
                 if (shouldProcess && (requestContentType is null or BlocksRequestContentType.DependencyProofs) && entry.NeedDependencyProofDownload
                     && dependencyProofsToDownload.Count < BlocksRequest.MaxDependencyProofsPerRequest)
                 {
@@ -502,6 +504,11 @@ namespace Nethermind.Synchronization.Blocks
             if (!accessListsInBuffer && bodiesToDownload.Count < bodiesRequestSize && receiptsToDownload.Count < receiptsRequestSize)
             {
                 _estimateAccessListKbPerBlock = 0;
+            }
+
+            if (!dependencyProofsInBuffer && bodiesToDownload.Count < bodiesRequestSize && receiptsToDownload.Count < receiptsRequestSize)
+            {
+                _estimateDependencyProofKbPerBlock = 0;
             }
 
             if (_logger.IsTrace) _logger.Trace($"Assembled request of {bodiesToDownload.Count} bodies, {blockAccessListsToDownload.Count} access lists and {receiptsToDownload.Count} receipts.");

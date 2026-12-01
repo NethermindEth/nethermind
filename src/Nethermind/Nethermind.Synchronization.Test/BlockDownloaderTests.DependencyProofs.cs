@@ -165,13 +165,14 @@ public partial class BlockDownloaderTests
     }
 
     // Downloaded proofs stay in the buffer until suggestion, so their size shrinks how far ahead headers are looked up, as
-    // the transactions' and access lists' do.
+    // the transactions' and access lists' do, until the buffer holds and needs no proof, as with blocks committing to the
+    // empty one.
     [Test]
     public async Task Dependency_proof_bytes_count_against_the_download_buffer()
     {
         const int proofLength = 1024 * 1024;
         byte[][] proofs = [.. DependencyProofs.Select(static (_, i) => Enumerable.Repeat((byte)(i + 1), proofLength).ToArray())];
-        (IContainer node, Context ctx, _) = await DependencyProofNode(proofs: proofs);
+        (IContainer node, Context ctx, _) = await DependencyProofNode(proofs: [.. proofs, []]);
         await using IContainer scope = node;
         BlocksRequest request = await ServeBodiesAndPrepare(ctx, await Prepare(ctx));
         request.DependencyProofs = new ArrayPoolList<byte[]>(proofs.Length, proofs);
@@ -180,10 +181,17 @@ public partial class BlockDownloaderTests
         IForwardHeaderProvider headerProvider = node.Resolve<IForwardHeaderProvider>();
         headerProvider.ClearReceivedCalls();
 
-        using BlocksRequest? next = await ctx.FullSyncFeedComponent.BlockDownloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+        ulong Lookup() => headerProvider.ReceivedCalls().Select(static call => (ulong)call.GetArguments()[1]!).Last();
 
-        ulong lookup = headerProvider.ReceivedCalls().Select(static call => (ulong)call.GetArguments()[1]!).Last();
-        Assert.That(lookup, Is.LessThanOrEqualTo((ulong)(node.Resolve<ISyncConfig>().ForwardSyncDownloadBufferMemoryBudget / proofLength) + 1));
+        using BlocksRequest? withProofs = await ctx.FullSyncFeedComponent.BlockDownloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+        ulong buffered = Lookup();
+        using BlocksRequest? drained = await ctx.FullSyncFeedComponent.BlockDownloader.PrepareRequest(DownloaderOptions.Process, 0, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(buffered, Is.LessThanOrEqualTo((ulong)(node.Resolve<ISyncConfig>().ForwardSyncDownloadBufferMemoryBudget / proofLength) + 1));
+            Assert.That(Lookup(), Is.GreaterThan(buffered), "with no proof left in the buffer, the lookahead recovers");
+        }
     }
 
     [Test]
@@ -213,9 +221,9 @@ public partial class BlockDownloaderTests
             if (logManager is not null) builder.AddSingleton(logManager);
         });
         Context ctx = node.Resolve<Context>();
-        BlockHeader[] chain = new BlockHeader[DependencyProofs.Length + 1];
+        BlockHeader[] chain = new BlockHeader[proofs.Length + 1];
         chain[0] = ctx.BlockTree.Genesis!;
-        for (int i = 0; i < DependencyProofs.Length; i++)
+        for (int i = 0; i < proofs.Length; i++)
         {
             BlockHeader header = Build.A.BlockHeader.WithParent(chain[i]).WithTransactionsRoot(TxTrie.CalculateRoot([BodyTransaction])).TestObject;
             header.DependencyProofHash = emptyProofs ? Keccak.OfAnEmptyString : Keccak.Compute(proofs[i]);
