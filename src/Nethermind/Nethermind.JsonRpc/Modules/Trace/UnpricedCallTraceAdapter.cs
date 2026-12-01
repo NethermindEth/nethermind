@@ -12,8 +12,6 @@ namespace Nethermind.JsonRpc.Modules.Trace;
 /// <summary>
 /// Traces as <see cref="TraceTransactionProcessorAdapter"/> does, running each transaction priced at zero with a zero
 /// base fee and each blob transaction with a zero blob fee cap with a zero blob base fee, as eth_call runs them.
-/// <c>extraOptions</c> is ORed into the mode of every run, and the trace module's call scope uses it to ask for no
-/// rollup fees.
 /// </summary>
 /// <remarks>
 /// trace_callMany traces its calls as the transactions of one block, which has a single base fee and blob base fee, so
@@ -21,6 +19,8 @@ namespace Nethermind.JsonRpc.Modules.Trace;
 /// Zero-priced is the condition under which the processor skips gas validation and charges no fee;
 /// <see cref="UnpricedBlobFeeCalculator"/> charges no blob fee under the same condition as the blob base fee here.
 /// </remarks>
+/// <param name="transactionProcessor">The processor that runs each transaction.</param>
+/// <param name="extraOptions">Options ORed into the mode of every run, e.g. <see cref="ExecutionOptions.SkipRollupFees"/> for calls built from call arguments.</param>
 internal sealed class UnpricedCallTraceAdapter(ITransactionProcessor transactionProcessor, ExecutionOptions extraOptions = ExecutionOptions.None)
     : ITransactionProcessorAdapter
 {
