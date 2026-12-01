@@ -33,8 +33,12 @@ public interface ISenderRecoveryProgress
     bool WaitForCompletion(int millisecondsTimeout);
 
     /// <summary>
-    /// Hands half of the recovery's workers to warming and execution, and keeps the rest ahead of
-    /// <paramref name="processing"/>: when execution catches up, the recovery takes every core again.
+    /// Returns once the transaction at <paramref name="index"/> has its sender, recovering unclaimed transactions on the
+    /// calling thread meanwhile, so a consumer that needs a sender adds a worker instead of recovering one a worker holds.
     /// </summary>
-    internal void Follow(IBlockProcessingProgress processing);
+    /// <remarks>
+    /// Once nothing is left to claim, waits briefly for the worker holding the transaction. Returns with the sender still
+    /// missing after that wait, or when the recovery is cancelled: the caller's own attempt then recovers or rejects it.
+    /// </remarks>
+    internal void HelpUntilRecovered(int index);
 }

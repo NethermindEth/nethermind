@@ -252,7 +252,7 @@ public class RecoverSignaturesTest
         using (Assert.EnterMultipleScope())
         {
             Assert.That(observedBudgets.Count, Is.InRange(16, 20));
-            int expectedBudget = group?.Concurrency ?? (background || budget == 0 ? Environment.ProcessorCount : budget);
+            int expectedBudget = group?.Concurrency ?? (background ? Math.Max(1, Environment.ProcessorCount / 2) : budget == 0 ? Environment.ProcessorCount : budget);
             Assert.That(observedBudgets, Is.All.EqualTo(expectedBudget));
             Assert.That(txs.Select(tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(txs.SelectMany(tx => tx.AuthorizationList!).Select(auth => auth.Authority), Is.All.EqualTo(TestItem.AddressA));
@@ -366,63 +366,6 @@ public class RecoverSignaturesTest
         Assert.That(txs.Select(static tx => tx.SenderAddress), Has.Some.Null);
     }
 
-    /// <summary>
-    /// Background recovery starts on every core of its budget. Once warming follows it, the recovery keeps half of the
-    /// workers while it leads execution, and takes the whole budget again when execution catches up with it. Inside a
-    /// worker group, as newPayload starts it, the budget is the group's.
-    /// </summary>
-    [Test]
-    public void Follow_KeepsHalfTheWorkersWhileAhead_AndWidensWhenExecutionCatchesUp([Values] bool caughtUp, [Values] bool inGroup)
-    {
-        int budget = Environment.ProcessorCount;
-        int half = Math.Max(1, budget / 2);
-        // A group runs its work on its runners, and the one running the recovery claims too: one fewer than the budget.
-        int all = inGroup ? budget - 1 : budget;
-        Assume.That(all, Is.GreaterThan(half), "too few cores to pace");
-        using ManualResetEventSlim gate = new();
-        // The recovery runs free up to a lead well past the narrowing one, then every worker parks on its next claim.
-        int parkFrom = 5 * half + all;
-        int claimedBeforeFollow = parkFrom + all;
-        Transaction[] txs = SignedTransactions(claimedBeforeFollow + 40 * all);
-        Dictionary<Signature, int> indexOf = txs.Select(static (tx, i) => (Signature: tx.Signature!, Index: i))
-            .ToDictionary<(Signature Signature, int Index), Signature, int>(static p => p.Signature, static p => p.Index, ReferenceEqualityComparer.Instance);
-        ConcurrentDictionary<int, bool> threadsAfterFollow = new();
-        GatedEcdsa ecdsa = new(_ecdsa, gate, signature =>
-        {
-            int index = indexOf[signature];
-            if (index >= claimedBeforeFollow) threadsAfterFollow.TryAdd(Environment.CurrentManagedThreadId, true);
-            return index >= parkFrom;
-        });
-        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
-
-        ParallelUnbalancedWork.WorkerGroup? group = inGroup ? new(budget) : null;
-        using (group?.Enter()) sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
-        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
-        try
-        {
-            Assert.That(() => ecdsa.Parked, Is.EqualTo(all).After(DrainTimeoutMs, PollMs), "every worker starts");
-
-            // Execution either has not started or has reached the last transaction claimed.
-            progress.Follow(new FixedProgress(caughtUp ? claimedBeforeFollow - 1 : -1));
-        }
-        finally
-        {
-            ReleaseAndDrain(gate, sut, txs);
-        }
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(threadsAfterFollow.Count, caughtUp ? Is.GreaterThan(half) : Is.InRange(1, half));
-            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
-            Assert.That(progress.Recovered, Is.EqualTo(txs.Length));
-        }
-    }
-
-    private sealed class FixedProgress(int mainThreadTxIndex) : IBlockProcessingProgress
-    {
-        public int MainThreadTxIndex => mainThreadTxIndex;
-    }
-
     [Test]
     public void StartRecovery_ResentPayload_DoesNotStartASecondRecovery()
     {
@@ -507,6 +450,48 @@ public class RecoverSignaturesTest
         }
     }
 
+    /// <summary>
+    /// A consumer that needs a sender a worker holds recovers the transactions no worker has claimed on its own thread
+    /// instead of recovering that one again, then waits only briefly for the worker before leaving it to the caller.
+    /// </summary>
+    [Test]
+    public void HelpUntilRecovered_ClaimsTheUnclaimedSenders_ThenWaitsOnlyBrieflyForTheHeldOne()
+    {
+        int workers = Math.Max(1, Environment.ProcessorCount / 2);
+        using ManualResetEventSlim gate = new();
+        Transaction[] txs = SignedTransactions(workers + 8);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [.. txs.Select(static tx => tx.Signature!)], Environment.CurrentManagedThreadId);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        try
+        {
+            // Each worker parks on its first claim, so the first transactions are held and the rest are unclaimed.
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(workers).After(DrainTimeoutMs, PollMs), "every worker parks on its first claim");
+
+            progress.HelpUntilRecovered(0);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ecdsa.RecoveredOnUnparkedThread, Is.EqualTo(txs.Length - workers), "the unclaimed senders are recovered here");
+                Assert.That(txs[workers..].Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+                Assert.That(txs[0].SenderAddress, Is.Null, "a held sender is left to its worker");
+                Assert.That(progress.IsCompleted, Is.False, "the parked workers still hold their claims");
+            }
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+            Assert.That(progress.Recovered, Is.EqualTo(txs.Length));
+        }
+    }
+
     private static byte[] Encode(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
 
     private static byte[] EncodeTampered(Transaction tx) =>
@@ -531,8 +516,7 @@ public class RecoverSignaturesTest
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
-        Signature[] signatures = parked.Select(static tx => tx.Signature!).ToArray();
-        GatedEcdsa ecdsa = new(_ecdsa, gate, signature => signatures.Any(candidate => ReferenceEquals(candidate, signature)));
+        GatedEcdsa ecdsa = new(_ecdsa, gate, parked.Select(static tx => tx.Signature!).ToArray());
         return new RecoverSignatures(ecdsa, specProvider, Substitute.For<ILogManager>());
     }
 
@@ -544,22 +528,35 @@ public class RecoverSignaturesTest
         Assert.That(() => sut.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
     }
 
-    /// <summary>Delegates to a real ecdsa, parking on a gate the recoveries <paramref name="parks"/> selects.</summary>
-    private sealed class GatedEcdsa(IEthereumEcdsa inner, ManualResetEventSlim gate, Func<Signature, bool> parks) : IEthereumEcdsa
+    /// <summary>
+    /// Delegates to a real ecdsa, parking the recoveries of the given signatures on a gate, except on
+    /// <paramref name="unparkedThread"/>, and counting the recoveries made on that thread.
+    /// </summary>
+    private sealed class GatedEcdsa(IEthereumEcdsa inner, ManualResetEventSlim gate, Signature[] parked, int unparkedThread = -1) : IEthereumEcdsa
     {
         private int _parked;
-
-        /// <summary>Recoveries that have reached the gate, whether still parked or since released.</summary>
-        public int Parked => Volatile.Read(ref _parked);
+        private int _onUnparkedThread;
 
         public ulong ChainId => inner.ChainId;
+        public int Parked => Volatile.Read(ref _parked);
+        public int RecoveredOnUnparkedThread => Volatile.Read(ref _onUnparkedThread);
 
         public Address? RecoverAddress(Signature signature, in ValueHash256 message)
         {
-            if (parks(signature))
+            if (Environment.CurrentManagedThreadId == unparkedThread)
             {
-                Interlocked.Increment(ref _parked);
-                gate.Wait();
+                Interlocked.Increment(ref _onUnparkedThread);
+                return inner.RecoverAddress(signature, in message);
+            }
+
+            foreach (Signature candidate in parked)
+            {
+                if (ReferenceEquals(candidate, signature))
+                {
+                    Interlocked.Increment(ref _parked);
+                    gate.Wait();
+                    break;
+                }
             }
 
             return inner.RecoverAddress(signature, in message);

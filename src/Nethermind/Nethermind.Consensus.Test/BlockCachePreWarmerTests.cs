@@ -3738,7 +3738,7 @@ public class BlockCachePreWarmerTests
 
         public Action? OnWait { get; set; }
 
-        void ISenderRecoveryProgress.Follow(IBlockProcessingProgress processing) { }
+        void ISenderRecoveryProgress.HelpUntilRecovered(int index) { }
 
         public bool WaitForCompletion(int millisecondsTimeout)
         {

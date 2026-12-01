@@ -65,6 +65,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     private readonly bool _readAhead;
     private readonly int _readAheadColdReads;
     private BlockFootprints? _footprints;
+    private ISenderRecoveryProgress? _recovery;
 
     private const int MaxDiscoveryCandidates = 16;
     private const int MaxDiscoveryRounds = 6;
@@ -170,6 +171,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     public IDisposable? PreWarmCaches(Block suggestedBlock, BlockHeader? parent, IReleaseSpec spec, CancellationToken cancellationToken = default)
     {
         Volatile.Write(ref _footprints, null);
+        Volatile.Write(ref _recovery, null);
         // Join ahead of the gate: the session's spec comes from a synthetic next-block header, so it can enable warming
         // for a spec this block disables (a fork boundary), and no pass may run into execution.
         if (_preBlockCaches is null)
@@ -228,8 +230,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             (BlockState blockState, ParallelOptions parallelOptions, AddressWarmer addressWarmer) = PrepareWarm(
                 suggestedBlock, spec, footprints is null ? speculativelyWarmed : null, recovery, _concurrencyLevel, token, warmSystemAccessLists: true,
                 warmCalldataAddresses: true, handColdChainsToDiscovery: true, readAhead: _readAhead);
-            // After PrepareWarm, which resets the main-thread index the recovery paces itself against.
-            recovery?.Follow(this);
+            Volatile.Write(ref _recovery, recovery);
             if (footprints is not null)
             {
                 blockState.Footprints = footprints;
@@ -1430,6 +1431,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     /// <remarks>Only the single main execution thread writes, in ascending tx order, so a plain release store publishes progress to the polling warmup workers — no interlocked read-modify-write is needed.</remarks>
     public void OnBeforeTxExecution() => Volatile.Write(ref _mainThreadTxIndex, _mainThreadTxIndex + 1);
 
+    /// <summary>Has the main thread help the block's sender recovery until the transaction it just started has its sender.</summary>
+    internal void HelpRecoverSender() => Volatile.Read(ref _recovery)?.HelpUntilRecovered(_mainThreadTxIndex);
+
     /// <summary>The footprint of <paramref name="tx"/>, the transaction the main thread just reported starting.</summary>
     /// <param name="eligible">Whether the transaction can have one at all.</param>
     internal TransactionFootprint? FindFootprint(Transaction tx, BlockHeader header, out bool eligible)
@@ -1443,6 +1447,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     {
         if (_logger.IsDebug) _logger.Debug("Clearing caches");
         Volatile.Write(ref _footprints, null);
+        Volatile.Write(ref _recovery, null);
         CancelAndJoinSpeculative();
         ClearWarmMarker();
         // The account and storage caches carry over: the block's commit writes its final values into them, and PrepareFor
