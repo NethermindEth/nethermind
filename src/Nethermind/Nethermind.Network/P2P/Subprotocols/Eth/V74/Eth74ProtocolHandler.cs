@@ -47,6 +47,7 @@ public class Eth74ProtocolHandler(
     ISparseBlobPoolPeerRegistry sparseBlobPoolPeerRegistry,
     IBlockFinder blockFinder,
     IDependencyProofStore proofStore,
+    DependencyProofServingBudget servingBudget,
     ITxGossipPolicy? transactionsGossipPolicy = null)
     : Eth72ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo,
         logManager, txPoolConfig, specProvider, blobCustodyTracker, sparseBlobPoolPeerRegistry, transactionsGossipPolicy),
@@ -56,6 +57,7 @@ public class Eth74ProtocolHandler(
 
     private MessageDictionary<GetDependencyProofsMessage, DependencyProofsMessage>? _proofRequests;
     private readonly RateLimiter _serveLimiter = new(Eth74Protocol.MaxServedUnitsPerSecond);
+    private DependencyProofServingBudget.Allowance? _servingAllowance;
 
     private MessageDictionary<GetDependencyProofsMessage, DependencyProofsMessage> ProofRequests =>
         LazyInitializer.EnsureInitialized(ref _proofRequests, () => new(this));
@@ -65,6 +67,18 @@ public class Eth74ProtocolHandler(
     public new static byte Version => EthVersions.Eth74;
     public override byte ProtocolVersion => Version;
     public override int MessageIdSpaceSize => Eth74Protocol.MessageIdSpaceSize;
+
+    public override void Init()
+    {
+        base.Init();
+        _servingAllowance = servingBudget.Join();
+    }
+
+    protected override void OnDisposed()
+    {
+        _servingAllowance?.Dispose();
+        base.OnDisposed();
+    }
 
     protected override bool HandleMessageCore(ZeroPacket message)
     {
@@ -82,8 +96,9 @@ public class Eth74ProtocolHandler(
     }
 
     /// <remarks>EIP-8512 asks for rate limiting against amplification, so the budget is charged by the bytes served, not
-    /// the requests. A request arriving with too long a backlog is answered with no proofs, which its sender treats as
-    /// unavailable and asks another peer for.</remarks>
+    /// the requests. A request arriving with too long a backlog, or once this peer's part of the node-wide
+    /// <see cref="DependencyProofServingBudget"/> is spent, is answered with no proofs, which its sender treats as unavailable
+    /// and asks another peer for.</remarks>
     private async Task<DependencyProofsMessage> Handle(GetDependencyProofsMessage request, CancellationToken cancellationToken)
     {
         using GetDependencyProofsMessage req = request;
@@ -92,9 +107,10 @@ public class Eth74ProtocolHandler(
 
         IReadOnlyList<Hash256> hashes = req.Hashes;
         ArrayPoolList<byte[]> proofs = [with(hashes.Count)];
+        long limit = _servingAllowance?.Reserve() ?? 0;
         long totalSize = 0;
         long charged = 1;
-        for (int i = 0; i < hashes.Count && totalSize < Eth74Protocol.SoftResponseLimit && !cancellationToken.IsCancellationRequested; i++)
+        for (int i = 0; i < hashes.Count && totalSize < limit && !cancellationToken.IsCancellationRequested; i++)
         {
             byte[] proof = GetProof(hashes[i]);
             proofs.Add(proof);
@@ -104,6 +120,7 @@ public class Eth74ProtocolHandler(
             for (; charged * Eth74Protocol.ServeBudgetUnit < totalSize; charged++) _ = _serveLimiter.WaitAsync(CancellationToken.None);
         }
 
+        _servingAllowance?.Return(limit - totalSize);
         return new DependencyProofsMessage(req.RequestId, proofs);
     }
 
