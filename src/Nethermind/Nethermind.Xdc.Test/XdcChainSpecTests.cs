@@ -89,6 +89,7 @@ public class XdcChainSpecTests
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(spec.IsEip2028Enabled, Is.EqualTo(prague));
             Assert.That(spec.IsEip2537Enabled, Is.EqualTo(prague));
             Assert.That(spec.IsEip2935Enabled, Is.EqualTo(prague));
             Assert.That(spec.IsEip7623Enabled, Is.EqualTo(prague));
