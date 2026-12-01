@@ -75,6 +75,25 @@ public class XdcChainSpecTests
         Assert.That(spec.LimitPenaltyEpoch, Is.EqualTo(expectedLimitPenaltyEpoch));
     }
 
+    // The reference client's TestnetV2Configs: from round 27,400,500 Apothem admits up to 108 masternodes, which its
+    // 102-validator epoch switch needs.
+    [TestCase(27_400_499UL, 25, 3, 2)]
+    [TestCase(27_400_500UL, 108, 432, 99999)]
+    public void Apothem_node_caps_follow_the_v2_config(ulong round, int masternodes, int protectors, int observers)
+    {
+        ChainSpec chainSpec = LoadChainSpec("xdc-testnet.json");
+        XdcChainSpecEngineParameters engineParameters = EngineParameters(chainSpec);
+        XdcChainSpecBasedSpecProvider specProvider = new(chainSpec, engineParameters, LimboLogs.Instance);
+        IXdcReleaseSpec spec = specProvider.GetXdcSpec(engineParameters.SwitchBlock + 1, round);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.MaxMasternodes, Is.EqualTo(masternodes));
+            Assert.That(spec.MaxProtectorNodes, Is.EqualTo(protectors));
+            Assert.That(spec.MaxObserverNodes, Is.EqualTo(observers));
+        }
+    }
+
     // The reference client's TestnetChainConfig.PragueBlock. Its PrecompiledContractsPrague adds EIP-2537 at 0x0b-0x11
     // and the point evaluation stub at 0x0a, which no earlier set has, EIP-4844 or not.
     [TestCase("xdc-testnet.json", 71_551_800UL, false)]

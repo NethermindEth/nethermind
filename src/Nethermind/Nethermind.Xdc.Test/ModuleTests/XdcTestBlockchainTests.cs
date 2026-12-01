@@ -5,6 +5,8 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Precompiles;
+using Nethermind.Evm;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.State;
 using Nethermind.Xdc.RPC;
@@ -63,6 +65,12 @@ internal class XdcTestBlockchainTests
             Assert.That(_blockchain.StateReader.GetNonce(head, XdcMulticall3Installer.Address), Is.EqualTo(1UL));
         }
     }
+
+    [Test]
+    public void PointEvaluationResolvesToTheStub() =>
+        Assert.That(
+            _blockchain.Container.Resolve<IPrecompileProvider>().GetPrecompiles()[PrecompiledAddresses.PointEvaluation].Precompile,
+            Is.SameAs(XdcKzgStubPrecompile.Instance));
 
     [Test]
     public async Task SetupXdcChainAndValidateAllHeaders([Values(180, 91)] int count)
