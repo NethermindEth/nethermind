@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Diagnostics;
 using Nethermind.Core;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Collections;
@@ -52,34 +51,6 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
     }
 
     protected override void Initialize(ReadOnlySpan<TxReceipt> list) => throw new NotSupportedException();
-
-    public static byte[][] CalculateReceiptProofs(IReleaseSpec spec, ReadOnlySpan<TxReceipt> receipts, int index, IRlpDecoder<TxReceipt> decoder) =>
-        CalculateReceiptProofs(spec, receipts, index, decoder, out _);
-
-    /// <summary>Computes the Merkle-Patricia proof for the receipt at <paramref name="index"/> and outputs the trie root.</summary>
-    public static byte[][] CalculateReceiptProofs(IReleaseSpec spec, ReadOnlySpan<TxReceipt> receipts, int index, IRlpDecoder<TxReceipt> decoder, out Hash256 root)
-    {
-        ArgumentNullException.ThrowIfNull(spec);
-        ArgumentNullException.ThrowIfNull(decoder);
-        if (receipts.IsEmpty)
-        {
-            root = Keccak.EmptyTreeHash;
-            return [];
-        }
-
-        if (decoder is not ReceiptMessageDecoder receiptDecoder || (uint)index >= (uint)receipts.Length)
-        {
-            bool canBeParallel = receipts.Length > MinItemsForParallelRootHash;
-            using TrackingCappedArrayPool cappedArrayPool = new(receipts.Length * 4, canBeParallel: canBeParallel);
-            ReceiptTrie trie = new(spec, receipts, decoder, cappedArrayPool, canBuildProof: true, canBeParallel: canBeParallel);
-            root = trie.RootHash;
-            return trie.BuildProof(index);
-        }
-
-        RlpBehaviors behavior = GetBehavior(spec);
-        return new IndexedTrieRoot.Calculator<TxReceipt, ReceiptEncoder>(receipts, new(receiptDecoder, behavior))
-            .CalculateProof(index, out root, minItemsForParallel: IndexedTrieRoot.MinReceiptsForParallelRootHash);
-    }
 
     public static Hash256 CalculateRoot(IReceiptSpec receiptSpec, ReadOnlySpan<TxReceipt> txReceipts, IRlpDecoder<TxReceipt> decoder)
     {

@@ -249,7 +249,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
             }
 
             int count = 0;
-            for (int i = 0; i < txs.Length && i < storedReceipts.Length; i++)
+            for (int i = 0; i < txIndex; i++)
             {
                 Hash256? txHash = txs[i].Hash;
                 TxReceipt? receipt = storedReceipts[i];
@@ -259,7 +259,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
                     return GetUnalignedLogIndexStart(txs, storedReceipts, txIndex);
                 }
 
-                if (i < txIndex && receipt?.Logs is { } logs)
+                if (receipt?.Logs is { } logs)
                 {
                     count += logs.Length;
                 }
