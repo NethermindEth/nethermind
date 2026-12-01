@@ -67,28 +67,29 @@ public class OptimismEthCallRollupFeeTests
     }
 
     [Test]
-    public async Task Eth_simulateV1_is_not_charged_rollup_fees([Values] bool validation)
+    public async Task Eth_simulateV1_without_validation_is_not_charged_rollup_fees()
     {
         using Context ctx = await Context.Create();
 
-        if (!validation)
+        foreach (Address sender in new[] { Unfunded, TestItem.AddressB })
         {
-            foreach (Address sender in new[] { Unfunded, TestItem.AddressB })
-            {
-                (JToken block, string blockResponse) = await SimulateCall(ctx, CallFrom(sender, ctx.Probe), validation);
-                AssertBalance(block["calls"]?[0]?["returnData"], ctx.HeadBalance(sender), blockResponse);
-            }
-
-            return;
+            (JToken block, string blockResponse) = await SimulateCall(ctx, CallFrom(sender, ctx.Probe), validation: false);
+            AssertBalance(block["calls"]?[0]?["returnData"], ctx.HeadBalance(sender), blockResponse);
         }
+    }
+
+    [Test]
+    public async Task Validated_eth_simulateV1_matches_the_chain_without_rollup_fees()
+    {
+        using Context ctx = await Context.Create();
 
         // With a 1 wei tip the validated call runs at a positive price, so it prepays its gas and settles after it.
         // The same chain without rollup fees must see the same balance during the call and end in the same state.
         using Context withoutFees = await Context.Create(feesOn: false);
         string priced = $"{{\"from\":\"{TestItem.AddressB}\",\"to\":\"{ctx.Probe}\",\"gas\":\"0x{CallGas:x}\",\"maxFeePerGas\":\"0x{MaxFeePerGas:x}\",\"maxPriorityFeePerGas\":\"0x1\",\"value\":\"0x0\"}}";
 
-        (JToken charged, string response) = await SimulateCall(ctx, priced, validation);
-        (JToken reference, string referenceResponse) = await SimulateCall(withoutFees, priced, validation);
+        (JToken charged, string response) = await SimulateCall(ctx, priced, validation: true);
+        (JToken reference, string referenceResponse) = await SimulateCall(withoutFees, priced, validation: true);
 
         ulong baseFee = System.Convert.ToUInt64(reference["baseFeePerGas"]!.Value<string>(), 16);
         UInt256 gasReservation = (UInt256)CallGas * System.Math.Min(MaxFeePerGas, baseFee + 1);
@@ -102,9 +103,8 @@ public class OptimismEthCallRollupFeeTests
         }
     }
 
-    [TestCase("trace_call", true)]
-    [TestCase("trace_callMany", false)]
-    public async Task Trace_call_and_callMany_are_not_charged_rollup_fees(string method, bool funded)
+    [Test]
+    public async Task Trace_call_and_callMany_are_not_charged_rollup_fees([Values("trace_call", "trace_callMany")] string method, [Values] bool funded)
     {
         using Context ctx = await Context.Create();
         Address sender = funded ? TestItem.AddressB : Unfunded;
