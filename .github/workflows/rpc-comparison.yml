@@ -205,7 +205,7 @@ jobs:
     name: Spawn Nethermind from current branch (snap sync)
     uses: ./.github/workflows/run-a-single-node-from-branch.yml
     needs: [verify_correctness_of_setup, create_rpc_runner]
-    if: needs.verify_correctness_of_setup.outputs.spawn_nm == 'true'
+    if: needs.verify_correctness_of_setup.outputs.spawn_nm == 'true' && needs.create_rpc_runner.outputs.attempt == github.run_attempt
     secrets: inherit
     with:
       additional_options: >-
@@ -227,7 +227,7 @@ jobs:
     name: Spawn pruned Geth node
     uses: ./.github/workflows/run-a-geth-node.yml
     needs: [verify_correctness_of_setup, create_rpc_runner]
-    if: inputs.spawn_geth
+    if: inputs.spawn_geth && needs.create_rpc_runner.outputs.attempt == github.run_attempt
     secrets: inherit
     with:
       additional_options: >-
@@ -246,7 +246,7 @@ jobs:
     name: Spawn Nethermind reference node (NM-vs-NM)
     uses: ./.github/workflows/run-a-single-node-from-branch.yml
     needs: [verify_correctness_of_setup, create_rpc_runner]
-    if: inputs.reference_ref != ''
+    if: inputs.reference_ref != '' && needs.create_rpc_runner.outputs.attempt == github.run_attempt
     secrets: inherit
     with:
       additional_options: >-
