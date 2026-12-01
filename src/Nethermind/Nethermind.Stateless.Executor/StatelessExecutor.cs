@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics;
+using Nethermind.Blockchain.Tracing;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -102,15 +105,69 @@ public static partial class StatelessExecutor
     private static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider, bool validateHashes,
         IBlockTracer? blockTracer = null)
     {
+        // Every entry point executes through here, so none can run a block without the setup.
         InitializeKzg(specProvider.GetSpec(suggestedBlock.Header));
-        StatelessBlockProcessingEnv blockProcessingEnv = new(witness, specProvider, Always.Valid, NullLogManager.Instance);
-        StatelessBlockProcessingResult result = blockProcessingEnv.Process(suggestedBlock, validateHashes, blockTracer);
-        if (!result.IsValid)
+        using ArrayPoolList<BlockHeader> headers = witness.DecodeHeaders();
+        BlockHeader parentHeader;
+
+        // The parent header must be the last one in the list
+        // and must match the parent hash of the suggested block
+        if (headers.Count > 0 && suggestedBlock.Header.ParentHash == headers[^1].Hash)
         {
-            Debug.WriteLine(result.Error);
+            parentHeader = headers[^1];
+        }
+        else
+        {
+            Debug.WriteLine("Witness is missing the parent header");
+            return false;
         }
 
-        return result.IsValid;
+        StatelessBlockTree blockTree = new(headers);
+        HeaderValidator headerValidator = new(
+            blockTree,
+            Always.Valid,
+            specProvider,
+            NullLogManager.Instance
+        );
+        BlockValidator blockValidator = new(
+            new TxValidator(specProvider.ChainId),
+            headerValidator,
+            new UnclesValidator(blockTree, headerValidator, NullLogManager.Instance),
+            specProvider,
+            NullLogManager.Instance
+        );
+
+        if (!blockValidator.ValidateSuggestedBlock(suggestedBlock, parentHeader, out string? error, validateHashes))
+        {
+            Debug.WriteLine(error);
+            return false;
+        }
+
+        StatelessBlockProcessingEnv blockProcessingEnv = new(
+            witness, specProvider, Always.Valid, NullLogManager.Instance, blockTree, blockValidator);
+
+        if (!blockProcessingEnv.WorldState.TryBeginScope(parentHeader, out IDisposable? scope))
+        {
+            Debug.WriteLine("The witness does not contain the parent state root.");
+            return false;
+        }
+
+        using IDisposable _ = scope;
+        IBlockProcessor blockProcessor = blockProcessingEnv.BlockProcessor;
+
+        (Block processedBlock, TxReceipt[] receipts) = blockProcessor.ProcessOne(
+            suggestedBlock,
+            ProcessingOptions.ReadOnlyChain,
+            blockTracer ?? NullBlockTracer.Instance,
+            specProvider.GetSpec(suggestedBlock.Header));
+
+        if (!blockValidator.ValidateProcessedBlock(processedBlock, receipts, suggestedBlock, out error))
+        {
+            Debug.WriteLine(error);
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>
