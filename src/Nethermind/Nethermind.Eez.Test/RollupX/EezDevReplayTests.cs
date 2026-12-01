@@ -184,8 +184,9 @@ public class EezDevReplayTests
             L1LogScanBlocks = 1_000_000,
         };
         RollupXBatchScanner scanner = new(l1, new RecordedBlobs(l1), Registry, RollupId, LimboLogs.Instance);
-        ResumePointFinder resumePoints = new(l1, _chain, Registry, RollupId, config.RegistryDeployBlock, config.L1LogScanBlocks, rules.Schedule);
-        return new EezFollower(l1, scanner, reconciler, resumePoints, NullUnsafeHeadSource.Instance, headerRules, rules, _chain, engine, config, LimboLogs.Instance);
+        RollupXFollowerRules followerRules = new(l1, _chain, Registry, RollupId, config.RegistryDeployBlock, rules.Schedule!, rules.UsesNativeSystemTransactions);
+        ResumePointFinder resumePoints = new(l1, _chain, Registry, RollupId, config.RegistryDeployBlock, config.L1LogScanBlocks, followerRules);
+        return new EezFollower(l1, scanner, reconciler, resumePoints, NullUnsafeHeadSource.Instance, headerRules, followerRules, _chain, engine, config, LimboLogs.Instance);
     }
 
     /// <summary>

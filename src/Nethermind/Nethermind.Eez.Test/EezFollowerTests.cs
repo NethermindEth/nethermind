@@ -13,7 +13,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Config;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Sequencer;
@@ -81,6 +80,18 @@ public class EezFollowerTests
             Assert.That(_follower.Heads.Safe.Number, Is.EqualTo(2), "safe is the L2 block L1's commitment names after the settling block");
             Assert.That(_engine.Forkchoices[^1].Safe, Is.EqualTo(L2(2).Hash), "the node's own safe head moved with it");
         }
+    }
+
+    [Test]
+    public async Task Poll_ProfileRejectsSettlement_SafeHeadDoesNotAdvance()
+    {
+        _follower = Follower(_engine, rules: new RejectingFollowerRules());
+        await _follower.Boot(CancellationToken.None);
+        Hash256? safe = _follower.Heads.Safe.Hash;
+
+        await Assert.ThrowsAsync<EezFollowerException>(() => _follower.Poll(CancellationToken.None));
+
+        Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(safe));
     }
 
     [Test]
@@ -515,10 +526,19 @@ public class EezFollowerTests
         }
     }
 
-    private EezFollower Follower(IEezL2Engine engine, IEezL1History? history = null, IFollowerStateRecovery? recovery = null)
+    private EezFollower Follower(IEezL2Engine engine, IEezL1History? history = null, IFollowerStateRecovery? recovery = null, IEezFollowerRules? rules = null)
     {
-        ResumePointFinder resumePoints = new(_l1, _chain, Registry, RollupId, _config.RegistryDeployBlock, _config.L1LogScanBlocks);
-        return new EezFollower(_l1, _scanner, _reconciler, resumePoints, _unsafeHead, new Rollup0HeaderRules(MainnetSpecProvider.Instance, DerivedChain.Context), EezChainRules.Rollup0, _chain, engine, _config, LimboLogs.Instance, history, recovery);
+        rules ??= Rollup0FollowerRules.Legacy;
+        ResumePointFinder resumePoints = new(_l1, _chain, Registry, RollupId, _config.RegistryDeployBlock, _config.L1LogScanBlocks, rules);
+        return new EezFollower(_l1, _scanner, _reconciler, resumePoints, _unsafeHead, new Rollup0HeaderRules(MainnetSpecProvider.Instance, DerivedChain.Context), rules, _chain, engine, _config, LimboLogs.Instance, history, recovery);
+    }
+
+    private sealed class RejectingFollowerRules : IEezFollowerRules
+    {
+        public bool RecheckL1AfterDerivation => false;
+
+        public void ValidateSettlement(L1SettlingBlock block, SettledHead cursor) =>
+            throw new EezFollowerException("The profile rejected the settlement.");
     }
 
     private EezDriver Driver(IEezSequencer? sequencer, IProcessExitSource? processExit = null, ITimestamper? clock = null) =>

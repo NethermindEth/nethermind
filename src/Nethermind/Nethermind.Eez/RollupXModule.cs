@@ -5,6 +5,7 @@ using System;
 using System.Net.Http;
 using Autofac;
 using Nethermind.Api;
+using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -76,6 +77,9 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
     private void LoadRollupXDerivation(ContainerBuilder builder)
     {
         builder
+            .AddSingleton<IEezFollowerRules, IEezL1Api, IBlockTree>((l1, tree) =>
+                new RollupXFollowerRules(l1, tree, new Address(config.RegistryAddress!), config.RollupId, config.RegistryDeployBlock,
+                    rules.Schedule!, rules.UsesNativeSystemTransactions))
             .AddSingleton<IDerivedHeaderRules, RollupXHeaderRules>()
             .AddSingleton<IBatchDerivation, RollupXBatchDerivation>()
             .AddKeyedSingleton<HttpClient>(L1BeaconClientKey, _ => new HttpClient { BaseAddress = BeaconBase(config.L1BeaconUrl!) })

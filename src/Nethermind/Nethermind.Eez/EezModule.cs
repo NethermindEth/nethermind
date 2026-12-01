@@ -78,8 +78,8 @@ public class EezModule(IEezConfig config, EezChainRules rules) : Module
             .AddSingleton<DerivedBlockBuilder>()
             .AddSingleton<IDerivedBlockExecutor, DerivedBlockExecutor>()
             .AddSingleton<IEezL2Engine, EezL2Engine>()
-            .AddSingleton<ResumePointFinder, IEezL1Api, IBlockTree>((l1, blockTree) =>
-                new ResumePointFinder(l1, blockTree, new Address(config.RegistryAddress!), config.RollupId, config.RegistryDeployBlock, config.L1LogScanBlocks, rules.Schedule))
+            .AddSingleton<ResumePointFinder, IEezL1Api, IBlockTree, IEezFollowerRules>((l1, blockTree, followerRules) =>
+                new ResumePointFinder(l1, blockTree, new Address(config.RegistryAddress!), config.RollupId, config.RegistryDeployBlock, config.L1LogScanBlocks, followerRules))
             .AddSingleton<IBatchReconciler, BatchReconciler>()
             .AddSingleton<IUnsafeHeadSource>(NullUnsafeHeadSource.Instance)
             .AddSingleton<EezFollower>()

@@ -8,6 +8,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Follower;
+using Nethermind.Eez.Follower.RollupX;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Config;
@@ -130,7 +131,8 @@ public class ResumePointFinderTests
         _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
             .Returns(call => call.ArgAt<ulong>(3) == 7 && call.ArgAt<ulong>(4) == 7 ? reorganized ? [] : [live] : [catchUp]);
 
-        SettledRecord? record = await new ResumePointFinder(_l1, _l2, Registry, RollupId, DeployBlock, 100, schedule).Find(100, CancellationToken.None);
+        RollupXFollowerRules followerRules = new(_l1, _l2, Registry, RollupId, DeployBlock, schedule, false);
+        SettledRecord? record = await new ResumePointFinder(_l1, _l2, Registry, RollupId, DeployBlock, 100, followerRules).Find(100, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
@@ -166,8 +168,8 @@ public class ResumePointFinderTests
         });
         EezChainRules rules = EezChainRules.RollupX(schedule);
         EezConfig config = new() { L1ChainId = 10200, RegistryDeployBlock = DeployBlock, L1LogScanBlocks = 100 };
-        EezFollower follower = new(_l1, scanner, reconciler, new ResumePointFinder(_l1, _l2, Registry, RollupId, DeployBlock, 100, schedule),
-            NullUnsafeHeadSource.Instance, new RollupXHeaderRules(MainnetSpecProvider.Instance, rules), rules, _l2, new ChainEngine(_l2), config, LimboLogs.Instance);
+        EezFollower follower = new(_l1, scanner, reconciler, new ResumePointFinder(_l1, _l2, Registry, RollupId, DeployBlock, 100, followerRules),
+            NullUnsafeHeadSource.Instance, new RollupXHeaderRules(MainnetSpecProvider.Instance, rules), followerRules, _l2, new ChainEngine(_l2), config, LimboLogs.Instance);
         await follower.Boot(CancellationToken.None);
         await follower.Poll(CancellationToken.None);
         using (Assert.EnterMultipleScope())

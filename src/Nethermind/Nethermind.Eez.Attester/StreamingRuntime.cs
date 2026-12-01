@@ -4,9 +4,6 @@
 using System;
 using System.IO;
 using System.Net.Http;
-using Google.Protobuf;
-using Nethermind.Core.Crypto;
-using Nethermind.Eez.Execution.Settlement.RollupX;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -58,8 +55,7 @@ internal sealed class StreamingRuntime : IDisposable
         EezAttestationSigner signer, ILogManager logs, EezChainRules? chainRules = null)
     {
         StreamingOptions settings = StreamingOptions.Load(options.StreamingConfigPath ?? throw StreamingOptions.Invalid(), options);
-        if ((settings.Profile == StreamingSettlementProfile.RollupXNative) != (chainRules?.IsRollupX == true))
-            throw StreamingOptions.Invalid();
+        StreamingProfile profile = StreamingProfile.Select(settings.Profile, chainRules);
         X509Certificate2? certificate = null;
         HttpClient? l1 = null, l2 = null;
         StreamingSessionRegistry? registry = null;
@@ -83,72 +79,18 @@ internal sealed class StreamingRuntime : IDisposable
                 identity = new StreamingIdentity(pins);
             }
             finally { foreach (X509Certificate2? pin in pins) pin?.Dispose(); }
-            NativeStreamingProfile? nativeProfile = null;
-            if (chainRules?.NativeFormat is NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7)
-            {
-                NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(StreamingOptions.ReadFile(options.ChainConfigPath, 8 * 1024 * 1024), chainRules.NativeFormat);
-                NativeL1Rules l1Rules = NativeL1Rules.Load(settings.L1ChainConfigPath!);
-                nativeProfile = new NativeStreamingProfile(genesis, l1Rules);
-                if (genesis.Specs.ChainId != specs.ChainId || l1Rules.Specs.ChainId != settings.L1ChainId ||
-                    settings.L2GenesisHash?.ValueHash256 != genesis.GenesisHash) throw StreamingOptions.Invalid();
-            }
-            registry = new StreamingSessionRegistry(settings.RegistryLimits, settings.SessionLimits, TimeProvider.System, settings.Profile, nativeProfile);
-            NativeProver? native = null;
-            EezChainRules rules;
-            Func<SessionOperation, CancellationToken, Task<Proof>> finalize;
-            if (settings.Profile != StreamingSettlementProfile.Rollup0Conditional && nativeProfile is null)
+            StreamingProfile.Inputs inputs = new(options, settings, specs, pipeline, signer, logs, chainRules);
+            NativeStreamingProfile? offline = profile.ReadOfflineConfig(in inputs);
+            registry = new StreamingSessionRegistry(settings.RegistryLimits, settings.SessionLimits, TimeProvider.System, settings.Profile, offline);
+            if (profile.NeedsSettlementRpc(settings, offline))
             {
                 l1 = Source(settings.L1Rpc ?? throw StreamingOptions.Invalid());
                 l2 = Source(settings.L2Rpc ?? throw StreamingOptions.Invalid());
             }
-            if (settings.Profile == StreamingSettlementProfile.RollupXNative)
-            {
-                rules = chainRules is { IsRollupX: true } ? chainRules : throw StreamingOptions.Invalid();
-                if (nativeProfile is not null)
-                {
-                    NativeOfflineFinalizer offline = new(nativeProfile, pipeline.Context, settings.Registry!, settings.Manager!, signer, logs);
-                    finalize = offline.Finalize;
-                    NativeOfflineProfile.Inputs network = nativeProfile.Offline;
-                    RollupXValidationIdentity.Inputs input = new(pipeline.Context.RollupId, specs.ChainId,
-                        rules.SystemAddress, rules.Eezl2Address, new Hash256(nativeProfile.Genesis.SourceDigest),
-                        new Hash256(NativeOfflineProfile.Compute(in network, nativeProfile.L1.RuleTimes)), settings.Registry!, settings.Manager!,
-                        network.ValidationVersion == 7 ? RollupXValidationIdentity.CurrentRuntimeVersion : network.ValidationVersion);
-                    ByteString validationIdentity = ByteString.CopyFrom(RollupXValidationIdentity.Compute(in input).Bytes);
-                    native = new NativeProver(validationIdentity);
-                }
-                else
-                {
-                    ISpecProvider l1Specs = ChainConfigLoader.LoadL1(settings.L1ChainConfigPath!);
-                    if (l1Specs.ChainId != settings.L1ChainId || rules.Schedule!.L1Reference.ChainId != settings.L1ChainId)
-                        throw StreamingOptions.Invalid();
-                    RollupXParentAuthorizer authorizer = new(new SettlementRpcReader(l1!, TimeSpan.FromSeconds(5)),
-                        new SettlementRpcReader(l2!, TimeSpan.FromSeconds(5)), settings.Registry!, settings.Manager!,
-                        pipeline.Context, signer.Address, rules.Schedule, settings.L2GenesisHash!);
-                    RollupXStreamingFinalizer nativeFinalizer = new(l1Specs, specs, rules, pipeline.Context, signer, authorizer, logs);
-                    finalize = nativeFinalizer.Finalize;
-                    native = new NativeProver(nativeFinalizer, NativeProver.ValidationIdentity(options, settings, pipeline.Context), options);
-                }
-            }
-            else
-            {
-                if (chainRules is { IsRollupX: true }) throw StreamingOptions.Invalid();
-                rules = pipeline.Rules;
-                if (options.SkipConsensusLayerCalls != !rules.CallsBeaconRootsContract) throw StreamingOptions.Invalid();
-                if (settings.Profile == StreamingSettlementProfile.Rollup0Conditional)
-                {
-                    finalize = new Rollup0ConditionalFinalizer(pipeline, signer).Finalize;
-                }
-                else
-                {
-                    Rollup0ParentAuthorizer authorizer = new(new SettlementRpcReader(l1!, TimeSpan.FromSeconds(5)),
-                        new SettlementRpcReader(l2!, TimeSpan.FromSeconds(5)), settings.L1ChainId, settings.Registry!, settings.Manager!, pipeline.Context, signer.Address);
-                    finalize = new StreamingFinalizer(pipeline, signer, authorizer).Finalize;
-                }
-            }
-            return new StreamingRuntime(settings, certificate, identity, l1, l2, registry,
-                nativeProfile is null ? new StreamingBlockExecutor(specs, rules, logs) : new StreamingBlockExecutor(nativeProfile, logs),
-                finalize, pipeline.Context.RollupId, native, new StreamingCapabilities(nativeProfile is null ? null : native!.Identity, options,
-                    chainRules?.NativeFormat is NativeSystemTxFormat.ContractV7));
+
+            StreamingProfile.Binding backend = profile.Bind(in inputs, offline, l1, l2);
+            return new StreamingRuntime(settings, certificate, identity, l1, l2, registry, backend.Executor,
+                backend.Finalize, pipeline.Context.RollupId, backend.Prover, backend.Capabilities);
         }
         catch (Exception exception)
         {

@@ -11,7 +11,6 @@ using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Config;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
@@ -39,7 +38,7 @@ public sealed class EezFollower(
     ResumePointFinder resumePoints,
     IUnsafeHeadSource unsafeHead,
     IDerivedHeaderRules headerRules,
-    EezChainRules rules,
+    IEezFollowerRules rules,
     IBlockTree blockTree,
     IEezL2Engine engine,
     IEezConfig config,
@@ -83,26 +82,10 @@ public sealed class EezFollower(
             throw new EezFollowerException($"L1 reports chain {chainId}, not the configured chain {config.L1ChainId}.");
         }
 
-        await EnsureL1Reference(token);
+        await rules.ValidateL1Reference(token);
         BlockHeader genesis = blockTree.Genesis ?? throw new EezFollowerException("The L2 chain has no genesis.");
         _heads = new FollowerHeads(engine, blockTree, Header(blockTree.FinalizedHash) ?? genesis);
         await Resume(await Latest(token), fromGenesis: Header(blockTree.SafeHash) is not { } safe || safe.Number == 0, token);
-    }
-
-    /// <summary>A RollupX genesis is pinned to an L1 block; following any other L1 would derive another chain.</summary>
-    private async Task EnsureL1Reference(CancellationToken token)
-    {
-        if (rules.Schedule?.L1Reference is not { } reference)
-        {
-            return;
-        }
-
-        EezL1Block block = await Block(reference.Number, token);
-        if (block.Hash != reference.Hash || block.Timestamp != reference.Timestamp || block.MixHash != reference.PrevRandao)
-        {
-            throw new EezFollowerException(
-                $"L1 block {reference.Number} is {block.Hash} at {block.Timestamp}, not the genesis reference {reference.Hash} at {reference.Timestamp} with its prevRandao.");
-        }
     }
 
     /// <summary>One poll: what L1 settled since the last one, then the sequencer's head.</summary>
@@ -206,9 +189,7 @@ public sealed class EezFollower(
                     cursor = await reconciler.Reconcile(scanned, anchor, cursor, _heads, token);
                 }
             }
-            if (rules.UsesRollup0NativeTransactions && block.Roots.Length != 0 &&
-                cursor.Endpoint.Hash!.ValueHash256 != block.Roots[^1].Root)
-                throw new EezFollowerException($"Rollup0 settlement in L1 block {block.Number} did not derive the last emitted root.");
+            rules.ValidateSettlement(block, cursor);
         }
         catch (EezFollowerException e)
         {
@@ -221,7 +202,7 @@ public sealed class EezFollower(
             throw new L1SourceIncompleteException(block.Number, $"L1 reorganized block {block.Number} while it was derived: {e.Message}");
         }
 
-        if (rules.UsesNativeSystemTransactions && !await IsCanonical(block.Number, block.Hash, token))
+        if (rules.RecheckL1AfterDerivation && !await IsCanonical(block.Number, block.Hash, token))
         {
             l1History?.Invalidate();
             throw new L1SourceIncompleteException(block.Number, "L1 reorganized during native derivation.");

@@ -66,7 +66,7 @@ public class EezBlockValidator(
 
     private bool ValidateL2Header(BlockHeader header, out string? error)
     {
-        if (rules is { IsRollupX: false, CallsBeaconRootsContract: false } &&
+        if (rules is { RejectsConsensusLayerFields: true } &&
             (header.ParentBeaconBlockRoot is { } beacon && beacon != Keccak.Zero ||
              header.RequestsHash is { } requests && requests != ExecutionRequestExtensions.EmptyRequestsHash ||
              !header.Difficulty.IsZero || header.Nonce != 0 || header.UnclesHash != Keccak.OfAnEmptySequenceRlp))
