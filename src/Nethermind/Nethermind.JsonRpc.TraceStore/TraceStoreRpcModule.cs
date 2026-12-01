@@ -21,6 +21,7 @@ using Nethermind.JsonRpc.TraceStore.Ots;
 using Nethermind.Logging;
 using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.Serialization.Json;
+using Nethermind.State;
 
 namespace Nethermind.JsonRpc.TraceStore;
 
@@ -36,7 +37,8 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     IJsonRpcConfig jsonRpcConfig,
     ILogManager logManager,
     int parallelization = 0,
-    TraceAddressIndex? addressIndex = null) : ITraceRpcModule
+    TraceAddressIndex? addressIndex = null,
+    IStateReader? stateReader = null) : ITraceRpcModule
 {
     private readonly IDb _traceStore = traceStore;
     private readonly ITraceRpcModule _traceModule = traceModule;
@@ -47,6 +49,7 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
     private readonly IJsonRpcConfig _jsonRpcConfig = jsonRpcConfig;
     private readonly int _parallelization = parallelization;
     private readonly TraceAddressIndex? _addressIndex = addressIndex;
+    private readonly IStateReader? _stateReader = stateReader;
     private readonly ILogger _logger = logManager.GetClassLogger<TraceStoreRpcModule>();
 
     private static readonly IDictionary<ParityTraceTypes, Action<ParityLikeTxTrace>> _filters = new Dictionary<ParityTraceTypes, Action<ParityLikeTxTrace>>
@@ -280,6 +283,8 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
             }
 
             List<Hash256> blockHashes = [];
+            BlockHeader? previousStateChecked = null;
+            ResultWrapper<IEnumerable<ParityTxTraceFromStore>>? stateFailure = null;
             foreach (SearchResult<BlockHeader> blockSearch in _blockFinder.SearchForHeadersOnMainChain(fromBlock, toBlock, ErrorCodes.StandardResourceNotFound))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -291,7 +296,18 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
                 BlockHeader header = blockSearch.Object!;
                 if (header.IsGenesis) continue;
 
-                blockHashes.Add(header.Hash!);
+                Hash256 blockHash = header.Hash!;
+                if (_stateReader is not null && stateFailure is null && !_traceStore.KeyExists(blockHash))
+                {
+                    stateFailure = GetLiveTraceStateFailure(header, ref previousStateChecked, cancellationToken);
+                }
+
+                blockHashes.Add(blockHash);
+            }
+
+            if (stateFailure is not null)
+            {
+                return stateFailure;
             }
 
             if (blockHashes.Count == 0)
@@ -311,21 +327,13 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         }
     }
 
-    private sealed class IndexedFilterPlan(
-        List<Hash256> prefixHashes,
-        TraceAddressIndex.Checkpoint coverage,
-        int coveredFrom,
-        int coveredTo,
-        TraceAddressIndex.TraceFilterQuery query,
-        List<Hash256> suffixHashes)
-    {
-        public List<Hash256> PrefixHashes { get; } = prefixHashes;
-        public TraceAddressIndex.Checkpoint Coverage { get; } = coverage;
-        public int CoveredFrom { get; } = coveredFrom;
-        public int CoveredTo { get; } = coveredTo;
-        public TraceAddressIndex.TraceFilterQuery Query { get; } = query;
-        public List<Hash256> SuffixHashes { get; } = suffixHashes;
-    }
+    private sealed record IndexedFilterPlan(
+        List<Hash256> PrefixHashes,
+        TraceAddressIndex.Checkpoint Coverage,
+        int CoveredFrom,
+        int CoveredTo,
+        TraceAddressIndex.TraceFilterQuery Query,
+        List<Hash256> SuffixHashes);
 
     private bool TryBuildIndexedPlan(
         BlockParameter fromBlock,
@@ -382,6 +390,9 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         }
 
         TraceAddressIndex.Checkpoint coverage = canonicalCoverage.Coverage;
+        BlockHeader? previousStateChecked = null;
+        ResultWrapper<IEnumerable<ParityTxTraceFromStore>>? stateFailure = null;
+
         List<Hash256> prefixHashes = [];
         if (rangeFrom < (ulong)coverage.From)
         {
@@ -397,7 +408,13 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
                 }
 
                 lastPrefix = blockSearch.Object!;
-                prefixHashes.Add(lastPrefix.Hash!);
+                Hash256 blockHash = lastPrefix.Hash!;
+                if (_stateReader is not null && stateFailure is null && !_traceStore.KeyExists(blockHash))
+                {
+                    stateFailure = GetLiveTraceStateFailure(lastPrefix, ref previousStateChecked, cancellationToken);
+                }
+
+                prefixHashes.Add(blockHash);
             }
 
             if (lastPrefix is null || lastPrefix.Hash != canonicalCoverage.FirstParent)
@@ -427,7 +444,13 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
                     checkedBoundary = true;
                 }
 
-                suffixHashes.Add(header.Hash!);
+                Hash256 blockHash = header.Hash!;
+                if (_stateReader is not null && stateFailure is null && !_traceStore.KeyExists(blockHash))
+                {
+                    stateFailure = GetLiveTraceStateFailure(header, ref previousStateChecked, cancellationToken);
+                }
+
+                suffixHashes.Add(blockHash);
             }
 
             if (!checkedBoundary)
@@ -443,11 +466,60 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
             return false;
         }
 
+        if (stateFailure is not null)
+        {
+            error = stateFailure;
+            return true;
+        }
+
         int coveredFrom = (int)Math.Max(rangeFrom, (ulong)coverage.From);
         int coveredTo = (int)Math.Min(rangeTo, (ulong)coverage.To);
         plan = new IndexedFilterPlan(prefixHashes, coverage, coveredFrom, coveredTo, query, suffixHashes);
         return true;
     }
+
+    private ResultWrapper<IEnumerable<ParityTxTraceFromStore>>? GetLiveTraceStateFailure(
+        BlockHeader header,
+        ref BlockHeader? previousStateChecked,
+        CancellationToken cancellationToken)
+    {
+        if (!_stateReader!.HasStateForBlock(header))
+        {
+            return GetStateFailureResult(header);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (previousStateChecked is not null && previousStateChecked.Hash == header.ParentHash)
+        {
+            previousStateChecked = header;
+            return null;
+        }
+
+        if (header.ParentHash is null)
+        {
+            return GetStateFailureResult(header);
+        }
+
+        SearchResult<BlockHeader> parentSearch = _blockFinder.SearchForHeader(new BlockParameter(header.ParentHash));
+        if (parentSearch.IsError)
+        {
+            return ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Fail(parentSearch);
+        }
+
+        if (!_stateReader.HasStateForBlock(parentSearch.Object!))
+        {
+            return GetStateFailureResult(parentSearch.Object!);
+        }
+
+        previousStateChecked = header;
+        return null;
+    }
+
+    private static ResultWrapper<IEnumerable<ParityTxTraceFromStore>> GetStateFailureResult(BlockHeader header) =>
+        ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Fail(
+            $"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}",
+            ErrorCodes.ResourceUnavailable);
 
     private IEnumerable<(Hash256 BlockHash, List<ParityLikeTxTrace>? Traces)> ReadIndexedBlockTraces(
         IndexedFilterPlan plan,
@@ -477,9 +549,8 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
                         throw new RpcErrorException(ErrorCodes.ResourceUnavailable, ChainChangedError);
                     }
 
-                    // Index stopped or invalidated while the chain stayed canonical: scan the remaining covered blocks directly.
-                    List<Hash256> fallbackHashes = ResolveCanonicalRangeHashes((ulong)cursor, (ulong)plan.CoveredTo, cancellationToken);
-                    foreach ((Hash256 BlockHash, List<ParityLikeTxTrace>? Traces) entry in ReadStoredBlockTraces(fallbackHashes, filter, cancellationToken))
+                    // Index stopped or invalidated while the chain stayed canonical: scan the remaining covered blocks in bounded windows.
+                    foreach ((Hash256 BlockHash, List<ParityLikeTxTrace>? Traces) entry in ReadCanonicalRangeWindowed(cursor, plan.CoveredTo, filter, cancellationToken))
                     {
                         yield return entry;
                     }
@@ -542,23 +613,36 @@ public class TraceStoreRpcModule(ITraceRpcModule traceModule,
         }
     }
 
-    private List<Hash256> ResolveCanonicalRangeHashes(ulong from, ulong to, CancellationToken cancellationToken)
+    private IEnumerable<(Hash256 BlockHash, List<ParityLikeTxTrace>? Traces)> ReadCanonicalRangeWindowed(
+        int from,
+        int to,
+        TxTraceFilter filter,
+        CancellationToken cancellationToken)
     {
-        List<Hash256> hashes = [];
-        foreach (SearchResult<BlockHeader> blockSearch in _blockFinder.SearchForHeadersOnMainChain(new BlockParameter(from), new BlockParameter(to), ErrorCodes.StandardResourceNotFound))
+        List<Hash256> window = [with((int)Math.Min(StoredTraceReadWindow, (long)to - from + 1))];
+        for (int start = from; start <= to && !filter.IsExhausted;)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (blockSearch.IsError)
+            int end = (int)Math.Min((long)to, (long)start + StoredTraceReadWindow - 1);
+            window.Clear();
+            foreach (SearchResult<BlockHeader> blockSearch in _blockFinder.SearchForHeadersOnMainChain(new BlockParameter((ulong)start), new BlockParameter((ulong)end), ErrorCodes.StandardResourceNotFound))
             {
-                throw new RpcErrorException(blockSearch.ErrorCode, blockSearch.Error ?? $"Block range {from}-{to} unavailable");
+                cancellationToken.ThrowIfCancellationRequested();
+                if (blockSearch.IsError)
+                {
+                    throw new RpcErrorException(blockSearch.ErrorCode, blockSearch.Error ?? $"Block range {start}-{end} unavailable");
+                }
+
+                window.Add(blockSearch.Object!.Hash!);
             }
 
-            BlockHeader header = blockSearch.Object!;
-            if (header.IsGenesis) continue;
-            hashes.Add(header.Hash!);
-        }
+            foreach ((Hash256 BlockHash, List<ParityLikeTxTrace>? Traces) entry in ReadStoredBlockTraces(window, filter, cancellationToken))
+            {
+                yield return entry;
+            }
 
-        return hashes;
+            if (end == int.MaxValue) break;
+            start = end + 1;
+        }
     }
 
     private bool IsChainCanonical(TraceAddressIndex.Checkpoint coverage) =>

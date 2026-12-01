@@ -24,7 +24,6 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
-using Nethermind.Db.LogIndex;
 using Nethermind.Db.Rocks;
 using Nethermind.Db.Rocks.Config;
 using Nethermind.Evm;
@@ -38,6 +37,7 @@ using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.JsonRpc.TraceStore.Ots;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
+using Nethermind.State;
 using NSubstitute;
 using NUnit.Framework;
 using Newtonsoft.Json.Linq;
@@ -1375,6 +1375,107 @@ public class TraceStoreRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task trace_filter_fails_before_streaming_when_unstored_block_lacks_state(
+        [Values] bool streaming,
+        [Values] bool prunedParent,
+        [Values] bool indexed)
+    {
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        stateReader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(true);
+        await using IndexedTraceFilterContext ctx = new(streaming: streaming, enableIndex: indexed, fromBlock: 1, lag: indexed ? 2 : 0, stateReader: stateReader);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressB)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressC)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressD)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressE)]);
+        if (indexed) await ctx.BuildIndexAsync();
+
+        // Block 4 (suffix when indexed) is unstored and lacks state (either its own or its parent's).
+        Block unstoredBlock = ctx.Blocks[4];
+        Block prunedBlock = prunedParent ? ctx.Blocks[3] : unstoredBlock;
+        ctx.Store.Remove(unstoredBlock.Hash!.Bytes);
+        stateReader.HasStateForBlock(Arg.Is<BlockHeader?>(h => h != null && h.Hash == prunedBlock.Hash)).Returns(false);
+
+        ctx.Serializer.Reset();
+        using ResultWrapper<IEnumerable<ParityTxTraceFromStore>> response = ctx.Module.trace_filter(new TraceFilterForRpc
+        {
+            FromBlock = new(1),
+            ToBlock = BlockParameter.Latest,
+            FromAddress = [TestItem.AddressA],
+        });
+        JObject parsed = JObject.Parse(Encoding.UTF8.GetString(await Serialize(response)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.Result.ResultType, Is.EqualTo(ResultType.Failure));
+            Assert.That(response.ErrorCode, Is.EqualTo(ErrorCodes.ResourceUnavailable));
+            Assert.That((int?)parsed["error"]?["code"], Is.EqualTo(ErrorCodes.ResourceUnavailable), parsed.ToString());
+            Assert.That((string?)parsed["error"]?["message"], Does.Contain($"No state available for block {prunedBlock.Number}"), parsed.ToString());
+            Assert.That(parsed["result"], Is.Null);
+            Assert.That(ctx.Serializer.DeserializeCount, Is.Zero);
+            ctx.InnerModule.DidNotReceive().trace_block(Arg.Any<BlockParameter>(), Arg.Any<string?>());
+            ctx.InnerModule.DidNotReceive().trace_filter(Arg.Any<TraceFilterForRpc>());
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_ignores_pruned_state_for_stored_blocks([Values] bool streaming)
+    {
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        stateReader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(true);
+        await using IndexedTraceFilterContext ctx = new(streaming: streaming, enableIndex: false, stateReader: stateReader);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressB)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressC)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressD)]);
+
+        // Block 1 is stored and its state is pruned; block 3 is unstored with state available (both block 3 and parent block 2).
+        stateReader.HasStateForBlock(Arg.Is<BlockHeader?>(h => h != null && h.Hash == ctx.Blocks[1].Hash)).Returns(false);
+        Block unstoredBlock = ctx.Blocks[3];
+        ParityLikeTxTrace liveTrace = ctx.Traces[3][0];
+        ctx.Store.Remove(unstoredBlock.Hash!.Bytes);
+        ctx.InnerModule.trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == unstoredBlock.Hash), Arg.Any<string?>())
+            .Returns(_ => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(ParityTxTraceFromStore.FromTxTrace(liveTrace).ToArray()));
+
+        JToken result = await ctx.FilterResultAsync(new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Select(static t => (string?)t["action"]!["to"]),
+                Is.EqualTo(new[] { TestItem.AddressB.ToString(), TestItem.AddressC.ToString(), TestItem.AddressD.ToString() }));
+            ctx.InnerModule.Received(1).trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == unstoredBlock.Hash), Arg.Any<string?>());
+            ctx.InnerModule.DidNotReceive().trace_filter(Arg.Any<TraceFilterForRpc>());
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_with_address_index_stops_early_in_windowed_fallback_when_index_stops_mid_request()
+    {
+        await using IndexedTraceFilterContext ctx = new(streaming: true, enableIndex: true, parallelization: 1);
+        for (int i = 0; i < 140; i++)
+        {
+            ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressB)]);
+        }
+
+        await ctx.BuildIndexAsync();
+        ctx.Serializer.Reset();
+
+        using JsonRpcResponse response = ctx.Module.trace_filter(new TraceFilterForRpc
+        {
+            FromBlock = new(1),
+            ToBlock = BlockParameter.Latest,
+            FromAddress = [TestItem.AddressA],
+            Count = 1,
+        });
+        await ctx.AddressIndex!.StopAsync();
+        JToken result = JToken.Parse(Encoding.UTF8.GetString(await Serialize(response)))["result"]!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count(), Is.EqualTo(1));
+            Assert.That(ctx.Serializer.DeserializeCount, Is.LessThanOrEqualTo(64));
+        }
+    }
+
     private static void PopulateDiverseChain(IndexedTraceFilterContext ctx)
     {
         ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)], [TestItem.AddressE]);
@@ -1416,7 +1517,7 @@ public class TraceStoreRpcModuleTests
         public List<Block> Blocks { get; } = [];
         public Dictionary<int, List<ParityLikeTxTrace>> Traces { get; } = [];
 
-        public IndexedTraceFilterContext(bool streaming, bool enableIndex, int fromBlock = 1, int lag = 0, int parallelization = 0)
+        public IndexedTraceFilterContext(bool streaming, bool enableIndex, int fromBlock = 1, int lag = 0, int parallelization = 0, IStateReader? stateReader = null)
         {
             InnerModule = Substitute.For<ITraceRpcModule>();
             Serializer = new ResettableCountingSerializer(_innerSerializer);
@@ -1435,13 +1536,18 @@ public class TraceStoreRpcModuleTests
             RocksDbConfigFactory rocksConfig = new(dbConfig, new PruningConfig(), new TestHardwareInfo(0), LimboLogs.Instance);
             RocksDbFactory rocksFactory = new(rocksConfig, dbConfig, _cache, new RealFileSystem(), LimboLogs.Instance, _tempPath.Path);
 
-            _container = new ContainerBuilder()
+            ContainerBuilder builder = new ContainerBuilder()
                 .AddModule(new TestNethermindModule(traceConfig, rpcConfig))
                 .AddModule(new TraceStorePlugin(traceConfig, rpcConfig).Module)
                 .AddDecorator<IDbFactory>((_, inner) => enableIndex ? new IndexOnlyDbFactory(inner, rocksFactory) : inner)
                 .AddSingleton<ITraceRpcModule>(InnerModule)
-                .AddSingleton<ITraceSerializer<ParityLikeTxTrace>>(Serializer)
-                .Build();
+                .AddSingleton<ITraceSerializer<ParityLikeTxTrace>>(Serializer);
+            if (stateReader is not null)
+            {
+                builder.AddSingleton(stateReader);
+            }
+
+            _container = builder.Build();
 
             BlockFinder = _container.Resolve<IBlockTree>();
             Store = _container.ResolveKeyed<IDb>(TraceStorePlugin.DbName);

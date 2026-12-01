@@ -21,6 +21,7 @@ using Nethermind.JsonRpc.Modules.Trace;
 using Nethermind.JsonRpc.TraceStore.Ots;
 using Nethermind.Logging;
 using Nethermind.Init.Modules;
+using Nethermind.State;
 
 namespace Nethermind.JsonRpc.TraceStore;
 
@@ -56,7 +57,8 @@ public class TraceStorePlugin(ITraceStoreConfig traceStoreConfig, IJsonRpcConfig
                         ctx.Resolve<IJsonRpcConfig>(),
                         ctx.Resolve<ILogManager>(),
                         ctx.Resolve<ITraceStoreConfig>().DeserializationParallelization,
-                        ctx.ResolveOptional<TraceAddressIndex>()))
+                        ctx.ResolveOptional<TraceAddressIndex>(),
+                        ctx.ResolveOptional<IStateReader>()))
                 .AddSingleton<IMainProcessingModule, TraceStoreMainProcessingModule>()
                 .RegisterBoundedJsonRpcModule<IOtsRpcModule, AutoRpcModuleFactory<IOtsRpcModule>>(int.Max(1, traceStoreConfig.OtsModuleConcurrentInstances), jsonRpcConfig.Timeout)
                 .AddScoped<IOtsRpcModule, OtsRpcModule>();
