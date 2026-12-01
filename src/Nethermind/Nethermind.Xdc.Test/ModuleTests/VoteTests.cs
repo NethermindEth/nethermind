@@ -4,6 +4,7 @@
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
+using Nethermind.Db;
 using Nethermind.Logging;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Xdc.Spec;
@@ -99,5 +100,6 @@ public class VoteTests
             blockchain.SpecProvider,
             blockchain.Signer,
             Substitute.For<IForensicsProcessor>(),
+            new MemDb(),
             NullLogManager.Instance);
 }
