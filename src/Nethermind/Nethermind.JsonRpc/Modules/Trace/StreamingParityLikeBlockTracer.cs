@@ -52,6 +52,7 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
     private readonly bool _isFilteredTransaction;
 
     private ParityLikeTxTrace? _pendingRewardTrace;
+    private ParityTraceAction? _rewardAction;
     private Block? _block;
     private StreamingParityLikeTxTracer? _reusableTxTracer;
     private ParityTraceTypes _reusableTxTracerTypes;
@@ -193,24 +194,22 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
 
         // Filtered trace+rewards held the transaction action tree on this shell. Return it before
         // attaching the reward so pooled subtraces are not leaked.
-        if (_pendingRewardTrace.Action is not null)
+        if (_pendingRewardTrace.Action is { } action && !ReferenceEquals(action, _rewardAction))
         {
-            _reusableTxTracer?.ReturnBuiltActionTree(_pendingRewardTrace.Action);
-            _pendingRewardTrace.Action = null;
+            _reusableTxTracer!.ReturnBuiltActionTree(action);
         }
 
-        _pendingRewardTrace.Action = new ParityTraceAction
+        _rewardAction ??= new ParityTraceAction
         {
-            RewardType = rewardType,
-            Value = rewardValue,
-            Author = author,
             CallType = "reward",
             TraceAddress = CappedArray<int>.Empty,
             Type = "reward",
             Result = null
         };
-
-        // Do not emit here: ApplyMinerRewards commits state onto this same trace after ReportReward.
+        _rewardAction.RewardType = rewardType;
+        _rewardAction.Value = rewardValue;
+        _rewardAction.Author = author;
+        _pendingRewardTrace.Action = _rewardAction;
     }
 
     /// <summary>A filter counts what it has written, so its traces are serialized in block order; any other trace is
@@ -276,6 +275,9 @@ public sealed class StreamingParityLikeBlockTracer : ParityLikeBlockTracer, IPar
         if (_pendingRewardTrace is null) return;
 
         EmitTrace(_pendingRewardTrace);
+        // The block tracer owns the reward action. Only transaction actions return to the tx tracer's pool.
+        if (ReferenceEquals(_pendingRewardTrace.Action, _rewardAction))
+            _pendingRewardTrace.Action = null;
         _pendingRewardTrace = null;
         FlushPipe();
     }

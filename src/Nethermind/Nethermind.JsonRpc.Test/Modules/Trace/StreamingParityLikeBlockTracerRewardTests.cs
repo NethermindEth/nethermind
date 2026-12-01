@@ -55,7 +55,7 @@ public class StreamingParityLikeBlockTracerRewardTests
     }
 
     [Test]
-    public void Replay_filtered_transaction_with_rewards_attaches_reward_action()
+    public void Replay_filtered_transaction_with_rewards_attaches_reward_action([Values] bool hasOmmer)
     {
         Transaction tx = Build.A.Transaction.WithTo(TestItem.AddressC).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         ArrayBufferWriter<byte> sink = new();
@@ -80,6 +80,8 @@ public class StreamingParityLikeBlockTracerRewardTests
 
         // Filtered replays skip the null reward shell; ReportReward mutates the held tx trace.
         blockTracer.ReportReward(TestItem.AddressE, "block", 2.Ether);
+        if (hasOmmer)
+            blockTracer.ReportReward(TestItem.AddressB, "uncle", 1.Ether);
         blockTracer.EndBlockTrace();
         writer.Flush();
 
@@ -89,6 +91,9 @@ public class StreamingParityLikeBlockTracerRewardTests
         {
             Assert.That(document.RootElement.GetProperty("vmTrace").ValueKind, Is.EqualTo(JsonValueKind.Null), json);
             Assert.That(document.RootElement.GetProperty("trace")[0].GetProperty("type").GetString(), Is.EqualTo("reward"), json);
+            JsonElement reward = document.RootElement.GetProperty("trace")[0].GetProperty("action");
+            Assert.That(reward.GetProperty("rewardType").GetString(), Is.EqualTo(hasOmmer ? "uncle" : "block"), json);
+            Assert.That(reward.GetProperty("author").GetString(), Is.EqualTo((hasOmmer ? TestItem.AddressB : TestItem.AddressE).ToString()), json);
             Assert.That(document.RootElement.GetProperty("transactionHash").GetString(), Is.EqualTo(tx.Hash!.ToString()), json);
         }
     }
