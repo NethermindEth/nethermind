@@ -258,6 +258,27 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    public async Task Waits_for_data_only_after_a_read_that_left_its_buffer_space()
+    {
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        // Several 16 KiB segments' worth, so most reads fill their buffer and the last one doesn't.
+        byte[] content = Content(64 * 1024, 1);
+        byte[] packet = test.Peer.Encode(0x10, content, EncodingMode.Framed);
+        int waits = test.Socket.ZeroByteReceives;
+
+        await test.Peer.SendAsync(packet);
+        await test.WaitForEventsAsync(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(test.Socket.ZeroByteReceives - waits, Is.EqualTo(1), "only the wait the packet ended");
+            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x10, content) }));
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
     public async Task Pauses_reading_frames_while_the_processing_thread_holds_too_many_received_bytes()
     {
         TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
