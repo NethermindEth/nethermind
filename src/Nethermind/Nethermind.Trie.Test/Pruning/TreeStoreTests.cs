@@ -1996,6 +1996,36 @@ namespace Nethermind.Trie.Test.Pruning
         }
 
         [Test]
+        public void CopyTo_counts_moved_dirty_nodes_in_the_destination_cache([Values] bool storeByHash)
+        {
+            using TrieStore trieStore = new(
+                new NodeStorage(new TestMemDb(), INodeStorage.KeyScheme.HalfPath, requirePath: true),
+                No.Pruning,
+                No.Persistence,
+                new TestFinalizedStateProvider(0),
+                new PruningConfig { TrackPastKeys = false },
+                LimboLogs.Instance);
+            TrieStoreDirtyNodesCache buffer = new(trieStore, storeByHash, keepRoot: false, LimboLogs.Instance.GetClassLogger<TrieStoreDirtyNodesCache>());
+            TrieStoreDirtyNodesCache main = new(trieStore, storeByHash, keepRoot: false, LimboLogs.Instance.GetClassLogger<TrieStoreDirtyNodesCache>());
+
+            TrieNode dirty = CreateNode(TestItem.KeccakA, isPersisted: false);
+            buffer.GetOrAdd(new TrieStoreDirtyNodesCache.Key(null, TreePath.Empty, TestItem.KeccakA), CreateRecord(dirty, 1));
+            // Buffer insert does not count; CopyTo must, or DirtyMemoryUsedByDirtyCache stays low after a flush (#16169).
+            Assert.That(buffer.TotalDirtyMemory, Is.Zero);
+
+            buffer.CopyTo(main);
+
+            long expected = dirty.GetMemorySize(false) + main.KeyMemoryUsage;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(buffer.Count, Is.Zero);
+                Assert.That(main.Count, Is.EqualTo(1));
+                Assert.That(main.TotalDirtyMemory, Is.EqualTo(expected));
+                Assert.That(trieStore.DirtyMemoryUsedByDirtyCache, Is.EqualTo(expected));
+            }
+        }
+
+        [Test]
         public void Persisted_hash_recorder_handles_revisited_keys([Values] bool deleteOldNodes)
         {
             ConcurrentDictionary<HashAndTinyPath, Hash256?> persistedHashes = new();

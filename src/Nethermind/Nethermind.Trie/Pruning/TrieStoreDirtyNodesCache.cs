@@ -557,7 +557,14 @@ internal class TrieStoreDirtyNodesCache
         foreach (KeyValuePair<Key, NodeRecord> kv in AllNodes)
         {
             kv.Value.Node.PrunePersistedRecursively(1);
-            otherCache.GetOrAdd(kv.Key, kv.Value);
+            // GetOrAdd itself does not count memory; match SaveOrReplaceInDirtyNodesCache so a
+            // commit-buffer flush restores DirtyMemoryUsedByDirtyCache (#16169).
+            NodeRecord landed = otherCache.GetOrAdd(kv.Key, kv.Value, out TrieNode? replaced);
+            if (ReferenceEquals(landed.Node, kv.Value.Node))
+            {
+                if (replaced is not null) otherCache.DecrementMemory(replaced);
+                otherCache.IncrementMemory(kv.Value.Node);
+            }
         }
         Clear();
     }
