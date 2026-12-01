@@ -191,6 +191,23 @@ public class ConfigSpecEndpointTests
         }
     }
 
+    [Test]
+    public async Task Forks_activating_at_one_epoch_serve_their_own_versions()
+    {
+        JsonElement served = await ServedSpecAsync(BeaconChainSpec.Mainnet with
+        {
+            Forks = [.. BeaconChainSpec.Mainnet.Forks.Select(static fork => fork with { Epoch = 0 })],
+            ElectraForkEpoch = 0,
+            FuluForkEpoch = 0,
+        });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(served.GetProperty("ELECTRA_FORK_VERSION").GetString(), Is.EqualTo("0x05000000"));
+            Assert.That(served.GetProperty("FULU_FORK_VERSION").GetString(), Is.EqualTo("0x06000000"));
+        }
+    }
+
     [TestCaseSource(nameof(NetworkValues))]
     public async Task Serves_the_values_of_the_network_it_runs_on(string network, string key, string expected)
     {

@@ -68,8 +68,7 @@ namespace Nethermind.Consensus.Processing
 
             Transaction[] txs = block.Transactions;
             if (txs.Length != 0
-                && !(mayDeferToRecoveryInFlight && IsRecoveryInFlight(txs))
-                && !AllSendersRecovered(txs, checkAuthorities: releaseSpec.IsAuthorizationListEnabled))
+                && !(mayDeferToRecoveryInFlight && IsRecoveryInFlight(txs)))
             {
                 RecoverData(txs, AlignedEncodings(txs, block.EncodedTransactions), releaseSpec, skipErrors: false, 0, txs.Length);
             }

@@ -994,6 +994,7 @@ namespace Nethermind.Blockchain
             ChainLevelInfo? nextLevel = null;
 
             using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
+            (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
             while (true)
             {
                 ChainLevelInfo? currentLevel = nextLevel ?? LoadLevel(currentNumber);
@@ -1048,6 +1049,11 @@ namespace Nethermind.Blockchain
             if (BestKnownNumber <= currentNumber)
             {
                 BestKnownNumber = Math.Min(BestKnownNumber, highestRemainingLevel);
+            }
+
+            if (observedHighWater <= currentNumber)
+            {
+                ClampHighestCanonicalLevel(highestRemainingLevel, observedGeneration);
             }
         }
 
@@ -1237,6 +1243,8 @@ namespace Nethermind.Blockchain
 
             using (BatchWrite batch = _chainLevelInfoRepository.StartBatch())
             {
+                (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
+
                 for (ulong levelNumber = previousHeadNumber; levelNumber > lastNumber;)
                 {
                     using IOwnedReadOnlyList<ChainLevelInfo?> levels = LoadLevelsDownTo(levelNumber, lastNumber);
@@ -1262,7 +1270,18 @@ namespace Nethermind.Blockchain
                 // (BlockDownloader) and forward processing (BlockchainProcessor), the markers above
                 // are either not yet set or belong to the same chain and must not be cleared.
                 if (forceUpdateHeadBlock && ClearStaleMarkersOnForcedHeadUpdate)
-                    ClearStaleMarkersAbove(Math.Max(previousHeadNumber, lastNumber), batch);
+                {
+                    ClearStaleMarkersAbove(
+                        Math.Max(previousHeadNumber, lastNumber),
+                        batch,
+                        out _,
+                        clampTo: lastNumber,
+                        snapshot: (observedHighWater, observedGeneration));
+                }
+                else if (previousHeadNumber > lastNumber && observedHighWater <= previousHeadNumber)
+                {
+                    ClampHighestCanonicalLevel(lastNumber, observedGeneration);
+                }
 
                 for (int i = 0; i < headers.Count; i++)
                 {
@@ -1567,6 +1586,7 @@ namespace Nethermind.Blockchain
 
             level.HasBlockOnMainChain = true;
             _chainLevelInfoRepository.PersistLevel(header.Number, level, batch);
+            RaiseHighestCanonicalLevel(header.Number);
 
             if (header.Number == _genesisBlockNumber)
             {
@@ -1708,7 +1728,7 @@ namespace Nethermind.Blockchain
                 if (isCurrentHead)
                 {
                     using BatchWrite batch = _chainLevelInfoRepository.StartBatch();
-                    ClearStaleMarkersAbove(block.Number, batch);
+                    ClearStaleMarkersAbove(block.Number, batch, out _);
                 }
                 // Updating an existing canonical block clears the canonical markers above it.
                 else if (!TryUpdateMainChain(block.Header, wereProcessed: true, forceUpdateHeadBlock: true, block))
@@ -1782,6 +1802,11 @@ namespace Nethermind.Blockchain
 
             _chainLevelInfoRepository.PersistLevel(number, level, batch);
 
+            if (setAsMain)
+            {
+                RaiseHighestCanonicalLevel(number);
+            }
+
             return level;
         }
 
@@ -1795,6 +1820,7 @@ namespace Nethermind.Blockchain
             using IOwnedReadOnlyList<ChainLevelInfo?> levels = _chainLevelInfoRepository.MultiLoadLevel(blockNumbers);
             ReadOnlySpan<ChainLevelInfo?> levelsSpan = levels.AsSpan();
 
+            ulong highestCanonical = 0;
             for (int i = 0; i < blockInfos.Count; i++)
             {
                 (ulong number, BlockInfo blockInfo) = blockInfos[i];
@@ -1818,9 +1844,18 @@ namespace Nethermind.Blockchain
                 if (setAsMain)
                 {
                     level.HasBlockOnMainChain = true;
+                    if (number > highestCanonical)
+                    {
+                        highestCanonical = number;
+                    }
                 }
 
                 _chainLevelInfoRepository.PersistLevel(number, level, batch);
+            }
+
+            if (setAsMain && blockInfos.Count > 0)
+            {
+                RaiseHighestCanonicalLevel(highestCanonical);
             }
         }
 
@@ -2140,8 +2175,19 @@ namespace Nethermind.Blockchain
 
             using (BatchWrite batch = _chainLevelInfoRepository.StartBatch())
             {
+                (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
+                bool sweptAboveNewHead = false;
                 if (newHeadBlock is not null)
-                    ClearStaleMarkersAbove(newHeadBlock.Number, batch, (startNumber, endNumber.Value), scanThrough: Head!.Number);
+                {
+                    ClearStaleMarkersAbove(
+                        newHeadBlock.Number,
+                        batch,
+                        out sweptAboveNewHead,
+                        (startNumber, endNumber.Value),
+                        scanThrough: Head!.Number,
+                        bypassHighWaterMark: true,
+                        snapshot: (observedHighWater, observedGeneration));
+                }
 
                 for (ulong i = endNumber.Value; i >= startNumber;)
                 {
@@ -2166,6 +2212,15 @@ namespace Nethermind.Blockchain
                             _balStore.Delete(i, blockHash);
                         }
                     }
+                }
+
+                if (newHeadBlock is not null && sweptAboveNewHead)
+                {
+                    ClampHighestCanonicalLevel(newHeadBlock.Number, observedGeneration);
+                }
+                else if (newHeadBlock is null && endNumber.Value >= observedHighWater)
+                {
+                    ClampHighestCanonicalLevel(startNumber - 1, observedGeneration);
                 }
             }
 

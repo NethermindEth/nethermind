@@ -904,7 +904,12 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         Assert.That(timedOut.Data.Status, Is.EqualTo(PayloadStatus.Syncing), "the first request gives up while its copy waits for a verdict");
         TimeoutField!.SetValue(handler, TimeSpan.FromMilliseconds(LongRequestBudgetMs));
         HeldVerdict first = await verdicts.Queued(1).WaitAsync(TimeSpan.FromSeconds(10));
-        if (firstCopyAnswered) first.Executed();
+        if (firstCopyAnswered)
+        {
+            first.Executed();
+            // Enqueue runs via Task.Run, so the tracked verdict task completes asynchronously after first.Executed().
+            await GetQueuedCopyVerdict(handler, block.Hash!).WaitAsync(AnswerWait);
+        }
 
         Task<ResultWrapper<PayloadStatusV1>> resent = handler.HandleAsync(payload);
         await logger.Received(2).WaitAsync(AnswerWait);
@@ -1263,6 +1268,27 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
     }
 
     /// <summary>
+    /// A spent budget and a queue with no copy in flight both hand out <see cref="Task.CompletedTask"/>, so the known
+    /// block's verdict must not be taken for a timeout.
+    /// </summary>
+    [Test]
+    public async Task ValidateBlockAndProcess_answers_a_known_processed_block_once_the_budget_is_spent()
+    {
+        Block block = PostMergeBlock();
+
+        NewPayloadHandler handler = CreateHandler(
+            block,
+            suggestBlockResult: AddBlockResult.AlreadyKnown,
+            wasProcessed: true,
+            validateSuggestedBlock: true,
+            timeoutMs: 0);
+
+        ResultWrapper<PayloadStatusV1> result = await handler.HandleAsync(ExecutionPayload.Create(block)).WaitAsync(AnswerWait);
+
+        Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Valid));
+    }
+
+    /// <summary>
     /// Tracking a copy drops the copies that have left the queue and keeps the others in the order they were queued,
     /// with the new copy last.
     /// </summary>
@@ -1306,6 +1332,15 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         return [.. ((IList)QueuedCopiesField!.GetValue(handler)!).Cast<object>().Where(copy =>
             (Hash256)copy.GetType().GetProperty("BlockHash")!.GetValue(copy)! == blockHash
             && !((Task)copy.GetType().GetProperty("Left")!.GetValue(copy)!).IsCompleted)];
+    }
+
+    private static Task GetQueuedCopyVerdict(NewPayloadHandler handler, Hash256 blockHash)
+    {
+        object copy = GetQueuedCopies(handler, blockHash).Single();
+        Task? verdict = (Task?)copy.GetType().GetProperty("Verdict")?.GetValue(copy);
+        Assert.That(verdict, Is.Not.Null, "QueuedCopy.Verdict property not found - was it renamed?");
+
+        return verdict!;
     }
 
     private static Task WaitForEarlierCopies(NewPayloadHandler handler, Hash256 blockHash)

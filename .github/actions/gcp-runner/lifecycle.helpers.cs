@@ -336,6 +336,7 @@ sealed partial class Lifecycle(Func<string, string[], string?, CancellationToken
             $"--metadata-from-file=startup-script={Path.Combine(directory, "startup-script.sh")},runner-jit-config={jit},runner-startup-source={Path.Combine(directory, "startup.cs")},runner-startup-helpers={Path.Combine(directory, "gcp.helpers.cs")},runner-provision-helpers={Path.Combine(directory, "startup-provision.helpers.cs")}",
             $"--labels=gh-run-id={Env("GITHUB_RUN_ID")},gh-run-attempt={Env("GITHUB_RUN_ATTEMPT")},managed-by=gcp-runner-action", "--format=json"]);
         if (model == "SPOT") args.Add("--maintenance-policy=TERMINATE");
+        if (Env("EXTERNAL_IP", "true") == "false") args.Add("--no-address");
         if (!Env("MACHINE_TYPE").EndsWith("-lssd", StringComparison.Ordinal))
             for (var i = 0; i < count; i++) args.Add("--local-ssd=interface=NVME");
         return args;
