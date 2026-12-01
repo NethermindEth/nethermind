@@ -176,7 +176,7 @@ public static partial class KzgPolynomialCommitments
     /// Returns whether <paramref name="blob"/> has length <c>BYTES_PER_BLOB</c> and every 32-byte field element
     /// is canonical (strictly less than <see cref="BlsModulus"/>).
     /// </summary>
-    internal static bool IsCanonicalBlob(ReadOnlySpan<byte> blob)
+    public static bool IsCanonicalBlob(ReadOnlySpan<byte> blob)
     {
         if (blob.Length != Ckzg.BytesPerBlob)
         {

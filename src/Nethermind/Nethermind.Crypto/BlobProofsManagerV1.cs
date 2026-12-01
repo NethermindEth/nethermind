@@ -6,7 +6,6 @@ using System.Threading;
 using CkzgLib;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
-using Nethermind.Core.Cpu;
 using Nethermind.Core.Threading;
 
 namespace Nethermind.Crypto;
@@ -45,7 +44,7 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
         const int proofsPerBlobLength = Ckzg.BytesPerProof * Ckzg.CellsPerExtBlob;
         nint setup = KzgPolynomialCommitments.CkzgSetup;
 
-        if (blobCount == 1 || RuntimeInformation.IsSingleProcessor)
+        if (blobCount == 1 || !KzgPolynomialCommitments.CanParallelizePeerKzg)
         {
             for (int i = 0; i < blobCount; i++)
             {
@@ -54,7 +53,7 @@ internal class BlobProofsManagerV1 : IBlobProofsManager
             return;
         }
 
-        ParallelUnbalancedWork.For(0, blobCount, i =>
+        ParallelUnbalancedWork.For(0, blobCount, KzgPolynomialCommitments.PeerParallelOptions, i =>
             ComputeProofsAndCommitmentForBlob(wrapper, i, proofsPerBlobLength, setup));
     }
 

@@ -25,7 +25,8 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
 {
     internal const int MaxExtendedCellsCacheCapacity = 256;
 
-    // Bounded to half the logical cores so peer/RPC-triggered KZG work does not starve block processing.
+    // Mirrors KzgPolynomialCommitments.PeerParallelOptions (internal to avoid exposing mutable ParallelOptions):
+    // half the logical cores so peer/RPC-triggered KZG work does not starve block processing.
     internal static bool CanParallelizePeerKzg => Core.Cpu.RuntimeInformation.ProcessorCount >= 4;
     internal static ParallelOptions PeerKzgParallelOptions =>
         field ??= new() { MaxDegreeOfParallelism = Math.Max(1, Core.Cpu.RuntimeInformation.ProcessorCount / 2) };
