@@ -4,6 +4,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution.Settlement;
@@ -28,9 +29,11 @@ internal sealed record ComposerPolicy(ulong SettleBlocks, ulong MaxBlocks, ulong
 /// </summary>
 /// <remarks>
 /// What L1 settled is the follower's safe head whoever posted it, so a batch another composer lands first only moves the
-/// next window's anchor. A batch whose anchor L1 settled past while it was being proven is dropped before submission.
+/// next window's anchor. A batch whose anchor L1 settled past, or whose terminal block a reorg replaced, while it was
+/// being proven is dropped before submission.
 /// </remarks>
 internal sealed class RollupXComposer(
+    IBlockTree blockTree,
     IRollupXWindows windows,
     AttestationQuorum quorum,
     IQuorumRegistrationReader registrations,
@@ -39,7 +42,7 @@ internal sealed class RollupXComposer(
     RollupTiming timing,
     ComposerPolicy policy,
     ITimestamper clock,
-    ILogManager logManager) : IEezSequencer
+    ILogManager logManager) : IEezSequencer, IAsyncDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXComposer>();
     private Task _settling = Task.CompletedTask;
@@ -76,13 +79,13 @@ internal sealed class RollupXComposer(
             ProveRequest request = await windows.Bind(window, parent, quorum.ProofSystems, token);
             Attestation[] attestations = await quorum.Attest(request, await registrations.Read(quorum.Attesters, token), target, token);
             PostBatch batch = AttestationQuorum.Attested(request.Batch, request.RollupId, attestations);
-            SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), request.RollupX!.Blobs, token);
+            SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), request.RollupX!.Sidecar, token);
 
             TimeSpan wait = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) - TimeSpan.FromMilliseconds(timing.SubmissionSlackMs) - clock.UtcNowOffset;
             if (wait > TimeSpan.Zero) await Task.Delay(wait, token);
-            if (heads.Safe.Hash != anchor.Hash)
+            if (Stale(heads, window) is { } reason)
             {
-                if (_logger.IsInfo) _logger.Info($"L1 settled past block {anchor.Number} while batch {signed.Hash} was proven; it is dropped.");
+                if (_logger.IsInfo) _logger.Info($"Batch {signed.Hash} is dropped: {reason} while it was proven.");
                 return;
             }
 
@@ -104,6 +107,15 @@ internal sealed class RollupXComposer(
         }
     }
 
+    /// <returns>Why the batch no longer settles what it was proven for, or <see langword="null"/> while it still does.</returns>
+    private string? Stale(FollowerHeads heads, PreparedWindow window)
+    {
+        Block terminal = window.Blocks[^1];
+        return heads.Safe.Hash != window.Anchor.Hash ? $"L1 settled past block {window.Anchor.Number}"
+            : blockTree.FindHeader(terminal.Number, BlockTreeLookupOptions.RequireCanonical)?.Hash != terminal.Hash ? $"a reorg replaced block {terminal.Number}"
+            : null;
+    }
+
     /// <summary>The first L1 block after the latest one now, so the batch has the whole slot to be proven in.</summary>
     private async Task<EezL1Block> NextL1Block(CancellationToken token)
     {
@@ -119,4 +131,7 @@ internal sealed class RollupXComposer(
             await Task.Delay(policy.PollInterval / 10, token);
         }
     }
+
+    /// <summary>Waits for the batch being settled to stop, which cancelling the driver ends.</summary>
+    public async ValueTask DisposeAsync() => await _settling;
 }

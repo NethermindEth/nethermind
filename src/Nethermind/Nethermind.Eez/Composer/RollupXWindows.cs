@@ -3,16 +3,18 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Nethermind.Blockchain;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
+using Nethermind.Eez.Posting;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Eez.Proving;
 using Nethermind.Eez.Sequencer;
@@ -39,9 +41,10 @@ internal interface IRollupXWindows
 
 /// <remarks>
 /// Blocks and the anchor's L1 history come from the node, which executed them as a follower; witnesses come from the
-/// sequencer's witness RPC, and L1 headers from the follower's L1 source.
+/// sequencer's witness RPC, and L1 headers from the follower's L1 source. The blob proofs are the ones the fork of the
+/// L1 block the batch is posted in expects.
 /// </remarks>
-internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory history, NativeL1Rpc l1, IJsonRpcClient witnesses,
+internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory history, NativeL1Rpc l1, NativeL1Rules l1Rules, IJsonRpcClient witnesses,
     ulong rollupId, ulong l1ChainId, ulong l1SlotSeconds) : IRollupXWindows
 {
     public async Task<PreparedWindow> Prepare(BlockHeader anchor, ulong terminal, CancellationToken token)
@@ -96,7 +99,9 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             AnchorHash = ByteString.CopyFrom(anchor.Hash.Bytes),
             AnchorStateRoot = ByteString.CopyFrom(anchor.StateRoot!.Bytes),
         };
-        RollupXEvidence native = new(begin, evidence, blobs, [.. blobs.Select(static blob => BlobSelection.VersionedHash(blob))], posting);
+        ProofVersion version = l1Rules.Specs.GetSpec(new ForkActivation(parent.Number + 1, posting.TargetTimestamp)).BlobProofVersion;
+        (ShardBlobNetworkWrapper sidecar, Hash256[] versionedHashes) = PostBatchPoster.Sidecar(blobs, version);
+        RollupXEvidence native = new(begin, evidence, sidecar, versionedHashes, posting);
         return new ProveRequest(rollupId, anchor.Number + 1, window.Blocks[^1].Number, batch, [], native);
     }
 }

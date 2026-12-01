@@ -35,8 +35,9 @@ public sealed record ProveRequest(ulong RollupId, ulong FromBlock, ulong ToBlock
 }
 
 /// <param name="Begin">The anchor the window executes on.</param>
+/// <param name="Sidecar">The blobs the batch carries, with the proofs its L1 block expects.</param>
 /// <param name="Posting">The L1 block the batch is posted in, which its public inputs bind.</param>
-public sealed record RollupXEvidence(Begin Begin, IReadOnlyList<BlockWitness> Blocks, byte[][] Blobs, Hash256[] BlobHashes, L1PostingContext Posting)
+public sealed record RollupXEvidence(Begin Begin, IReadOnlyList<BlockWitness> Blocks, ShardBlobNetworkWrapper Sidecar, Hash256[] BlobHashes, L1PostingContext Posting)
 {
     public L1PostingTarget Target => new(Posting.TargetTimestamp, new Hash256(Posting.ParentHash.Span));
 }

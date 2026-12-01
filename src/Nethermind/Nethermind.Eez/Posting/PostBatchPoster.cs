@@ -3,9 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using CkzgLib;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
@@ -40,9 +40,9 @@ public readonly record struct PostResult(PostOutcome Outcome, ulong L1Block);
 public interface IPostBatchPoster
 {
     /// <summary>Signs with the poster's confirmed nonce, so a batch that failed in the mempool is replaced, not queued behind.</summary>
-    /// <param name="blobs">The DA blobs a RollupX batch selects, carried as an EIP-4844 transaction with cell proofs.</param>
+    /// <param name="sidecar">The DA sidecar a RollupX batch selects, carried as an EIP-4844 transaction.</param>
     /// <exception cref="L1SourceIncompleteException">L1 does not serve the poster's nonce or the base fee yet.</exception>
-    Task<SignedPostBatch> Sign(byte[] calldata, byte[][]? blobs, CancellationToken token);
+    Task<SignedPostBatch> Sign(byte[] calldata, ShardBlobNetworkWrapper? sidecar, CancellationToken token);
 
     /// <param name="bundle">The postBatch first, then any L1 transactions that must land with it, in order.</param>
     /// <returns>The L1 block the bundle targets.</returns>
@@ -79,10 +79,12 @@ public sealed class PostBatchPoster(
     private readonly ILogger _logger = logManager.GetClassLogger<PostBatchPoster>();
     private readonly Hash256 _rollupTopic = L1BatchScanner.RollupTopic(settings.RollupId);
     private bool _bundlesUnsupported = !settings.HasBuilder;
-    private (ulong Nonce, UInt256 Tip, UInt256 MaxFee, UInt256? BlobFee)? _lastSigned;
+    private (byte[] Raw, (ulong Nonce, UInt256 Tip, UInt256 MaxFee, UInt256? BlobFee) Fees)? _unsubmitted;
+    private (ulong Nonce, UInt256 Tip, UInt256 MaxFee, UInt256? BlobFee)? _lastSubmitted;
 
-    public async Task<SignedPostBatch> Sign(byte[] calldata, byte[][]? blobs, CancellationToken token)
+    public async Task<SignedPostBatch> Sign(byte[] calldata, ShardBlobNetworkWrapper? sidecar, CancellationToken token)
     {
+        byte[][]? blobs = sidecar?.Blobs;
         Task<ulong?> nonceRead = posting.GetNonce(settings.Poster, token);
         Task<EezL1Block?> latestRead = l1.GetLatestBlock(token);
         Task<UInt256?> blobFeeRead = blobs is null ? Task.FromResult<UInt256?>(null) : posting.GetBlobBaseFee(token);
@@ -109,7 +111,7 @@ public sealed class PostBatchPoster(
         {
             transaction.Type = TxType.Blob;
             transaction.MaxFeePerBlobGas = blobFee;
-            (transaction.BlobVersionedHashes, transaction.NetworkWrapper) = Sidecar(blobs);
+            (transaction.BlobVersionedHashes, transaction.NetworkWrapper) = (IBlobProofsManager.For(sidecar!.Version).ComputeHashes(sidecar), sidecar);
         }
 
         if (!signer.TrySign(transaction))
@@ -117,38 +119,30 @@ public sealed class PostBatchPoster(
             throw new EezSequencerException($"The poster key {settings.Poster} did not sign the batch.");
         }
 
-        _lastSigned = (nonce, tip, maxFee, blobFee);
         byte[] raw = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
         Hash256 hash = blobs is null ? Keccak.Compute(raw) : Keccak.Compute(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
+        _unsubmitted = (raw, (nonce, tip, maxFee, blobFee));
         return new SignedPostBatch(raw, hash, nonce);
     }
 
-    /// <summary>The versioned hashes of <paramref name="blobs"/> and the EIP-7594 sidecar carrying them with their cell proofs.</summary>
-    private static (byte[][] Hashes, ShardBlobNetworkWrapper Sidecar) Sidecar(byte[][] blobs)
+    /// <summary>The sidecar carrying <paramref name="blobs"/> with the proofs <paramref name="version"/> stands for.</summary>
+    /// <remarks>Commits to each blob once: the versioned hashes the batch's public inputs bind come from the same commitments.</remarks>
+    internal static (ShardBlobNetworkWrapper Sidecar, Hash256[] VersionedHashes) Sidecar(byte[][] blobs, ProofVersion version)
     {
-        const int proofsPerBlob = Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof;
-        byte[][] commitments = new byte[blobs.Length][], hashes = new byte[blobs.Length][];
-        byte[] proofs = new byte[blobs.Length * proofsPerBlob];
-        for (int i = 0; i < blobs.Length; i++)
-        {
-            commitments[i] = new byte[Ckzg.BytesPerCommitment];
-            hashes[i] = new byte[Eip4844Constants.BytesPerBlobVersionedHash];
-            KzgPolynomialCommitments.ComputeCommitment(blobs[i], commitments[i]);
-            KzgPolynomialCommitments.TryComputeCommitmentHashV1(commitments[i], hashes[i]);
-            KzgPolynomialCommitments.ComputeCellProofs(blobs[i], proofs.AsSpan(i * proofsPerBlob, proofsPerBlob));
-        }
-
-        return (hashes, new ShardBlobNetworkWrapper(blobs, commitments, proofs, ProofVersion.V1));
+        IBlobProofsManager proofs = IBlobProofsManager.For(version);
+        ShardBlobNetworkWrapper sidecar = proofs.AllocateWrapper(blobs);
+        proofs.ComputeProofsAndCommitments(sidecar);
+        return (sidecar, [.. proofs.ComputeHashes(sidecar).Select(static hash => new Hash256(hash))]);
     }
 
     /// <summary>
-    /// The fees of a batch at <paramref name="nonce"/>. A batch that failed in the mempool may still be pending at the
-    /// same nonce, so a new one there pays enough more to replace it.
+    /// The fees of a batch at <paramref name="nonce"/>. A batch submitted at the same nonce may still be pending in the
+    /// mempool, so a new one there pays enough more to replace it; a batch only signed was never sent and needs no bump.
     /// </summary>
     private (UInt256 Tip, UInt256 MaxFee, UInt256? BlobFee) Fees(ulong nonce, UInt256 maxFee, UInt256? blobFee)
     {
         UInt256 tip = settings.PriorityFee;
-        if (_lastSigned is { } last && last.Nonce == nonce)
+        if (_lastSubmitted is { } last && last.Nonce == nonce)
         {
             ulong bump = last.BlobFee is null ? ReplacementBumpPercent : BlobReplacementBumpPercent;
             tip = UInt256.Max(tip, Bumped(last.Tip, bump));
@@ -163,6 +157,11 @@ public sealed class PostBatchPoster(
 
     public async Task<ulong> Submit(IReadOnlyList<byte[]> bundle, BundleTarget target, CancellationToken token)
     {
+        if (_unsubmitted is { } signed && bundle[0].AsSpan().SequenceEqual(signed.Raw))
+        {
+            _lastSubmitted = signed.Fees;
+        }
+
         ulong block = target.IsPinned
             ? target.Block
             : ((await l1.GetLatestBlock(token))?.Number ?? throw new L1SourceIncompleteException(0, "L1 does not report its latest block.")) + NextBlockSlack;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.Linq;
 using CkzgLib;
 using System.Threading;
 using System.Threading.Tasks;
@@ -59,26 +60,27 @@ public class PostBatchPosterTests
         }
     }
 
-    [Test]
-    public async Task Sign_Blobs_IsABlobTransactionWithCellProofs()
+    [TestCase(ProofVersion.V0, Ckzg.BytesPerProof, TestName = "Sign_Blobs_IsABlobTransactionWithABlobProof")]
+    [TestCase(ProofVersion.V1, Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof, TestName = "Sign_Blobs_IsABlobTransactionWithCellProofs")]
+    public async Task Sign_Blobs_IsABlobTransaction(ProofVersion version, int proofBytes)
     {
         await KzgPolynomialCommitments.InitializeAsync();
         _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL);
         _posting.GetBlobBaseFee(Arg.Any<CancellationToken>()).Returns((UInt256?)3);
         byte[] blob = new byte[Ckzg.BytesPerBlob];
         blob[1] = 0xee;
+        (ShardBlobNetworkWrapper built, Hash256[] versionedHashes) = PostBatchPoster.Sidecar([blob], version);
 
-        SignedPostBatch signed = await Poster().Sign([0xca, 0xfe], [blob], CancellationToken.None);
+        SignedPostBatch signed = await Poster().Sign([0xca, 0xfe], built, CancellationToken.None);
 
         Transaction decoded = TxDecoder.Instance.Decode(signed.Raw, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm)!;
         ShardBlobNetworkWrapper sidecar = (ShardBlobNetworkWrapper)decoded.NetworkWrapper!;
-        byte[] versionedHash = new byte[Eip4844Constants.BytesPerBlobVersionedHash];
-        KzgPolynomialCommitments.TryComputeCommitmentHashV1(sidecar.Commitments[0], versionedHash);
         using (Assert.EnterMultipleScope())
         {
             Assert.That((decoded.Type, decoded.MaxFeePerBlobGas), Is.EqualTo((TxType.Blob, (UInt256?)6)), "a blob transaction paying twice the blob base fee");
-            Assert.That(decoded.BlobVersionedHashes, Is.EqualTo(new[] { versionedHash }), "the blob is committed to");
-            Assert.That((sidecar.Version, sidecar.Proofs.Length), Is.EqualTo((ProofVersion.V1, Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof)), "EIP-7594 cell proofs");
+            Assert.That(decoded.BlobVersionedHashes!.Select(static hash => new Hash256(hash!)), Is.EqualTo(versionedHashes), "the hashes the public inputs bind");
+            Assert.That(IBlobProofsManager.For(version).ValidateProofs(sidecar), Is.True, "proofs a node of that fork accepts");
+            Assert.That((sidecar.Version, sidecar.Proofs.Length), Is.EqualTo((version, proofBytes)), "the proof format of the target fork");
             Assert.That(signed.Hash, Is.EqualTo(Keccak.Compute(TxDecoder.Instance.Encode(decoded, RlpBehaviors.SkipTypedWrapping))),
                 "the hash of the transaction without its sidecar");
             Assert.That(new EthereumEcdsa(ChainId).RecoverAddress(decoded), Is.EqualTo(PosterKey.Address), "signed by the poster");
@@ -89,8 +91,11 @@ public class PostBatchPosterTests
     public async Task Sign_AgainAtTheSameNonce_PaysEnoughToReplaceTheFirst()
     {
         _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL);
+        _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(new RpcAnswer<object>("0x1", null, null));
         PostBatchPoster poster = Poster();
-        Transaction first = Decode(await poster.Sign([0x01], null, CancellationToken.None));
+        SignedPostBatch submitted = await poster.Sign([0x01], null, CancellationToken.None);
+        await poster.Submit([submitted.Raw], new BundleTarget(11, 1_000), CancellationToken.None);
+        Transaction first = Decode(submitted);
 
         Transaction second = Decode(await poster.Sign([0x02], null, CancellationToken.None));
 
@@ -100,6 +105,18 @@ public class PostBatchPosterTests
             Assert.That((second.MaxPriorityFeePerGas > first.MaxPriorityFeePerGas * 110 / 100, second.MaxFeePerGas > first.MaxFeePerGas * 110 / 100), Is.EqualTo((true, true)),
                 "a batch still pending in the mempool at that nonce is replaced, not queued behind");
         }
+    }
+
+    [Test]
+    public async Task Sign_AgainAfterADroppedBatch_PaysTheUsualFees()
+    {
+        _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL);
+        PostBatchPoster poster = Poster();
+        await poster.Sign([0x01], null, CancellationToken.None);
+
+        Transaction next = Decode(await poster.Sign([0x02], null, CancellationToken.None));
+
+        Assert.That((next.MaxPriorityFeePerGas, next.MaxFeePerGas), Is.EqualTo((Tip, 2 * (UInt256)7 + Tip)), "a batch never submitted has nothing in the mempool to replace");
     }
 
     [Test]

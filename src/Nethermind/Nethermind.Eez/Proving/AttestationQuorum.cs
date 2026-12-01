@@ -42,7 +42,7 @@ public sealed record QuorumRegistration(int Threshold, ValueHash256[] Verificati
 /// still reaches its block, are kept too, so the same fastest attesters are not the only ones ever recorded; the rest
 /// are cancelled.
 /// </summary>
-public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveRetry retry, TimeSpan grace, ILogManager logManager)
+public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveRetry retry, TimeSpan grace, ILogManager logManager) : IDisposable
 {
     public const int MaxAttesters = 16;
 
@@ -59,6 +59,15 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
     public Address[] ProofSystems => _proofSystems;
 
     public IReadOnlyList<IAttester> Attesters => _attesters;
+
+    /// <summary>Releases the attesters' connections; the quorum owns its attesters.</summary>
+    public void Dispose()
+    {
+        foreach (IDisposable attester in _attesters.OfType<IDisposable>())
+        {
+            attester.Dispose();
+        }
+    }
 
     /// <returns>The proofs, ascending by proof system, at least as many as the threshold.</returns>
     /// <exception cref="ProveException">The quorum was not reached.</exception>

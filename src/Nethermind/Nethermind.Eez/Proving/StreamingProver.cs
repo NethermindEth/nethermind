@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
+using Grpc.Net.Client;
 using Address = Nethermind.Core.Address;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Prove.V2;
@@ -100,9 +101,21 @@ internal sealed class StreamingProver(Prover.ProverClient client)
 
 /// <summary>An attester behind <c>prove.v2</c>, signing RollupX windows.</summary>
 /// <remarks>The validation identity is the one the attester advertises, read once.</remarks>
-internal sealed class StreamingAttester(StreamingProver prover, Address proofSystem, Address signer) : IAttester
+internal sealed class StreamingAttester(GrpcChannel channel, Address proofSystem, Address signer) : IAttester, IDisposable
 {
+    /// <summary>The client's ceiling on a frame; the attester may advertise a lower one.</summary>
+    private const int MaxRequestBytes = 1 << 30;
+    /// <summary>The largest stream reply: a block's acknowledgement, the proof or a rejection.</summary>
+    private const int MaxResponseBytes = 64 * 1024;
+
+    private readonly StreamingProver _prover = new(new Prover.ProverClient(channel));
     private ByteString? _identity;
+
+    public StreamingAttester(Uri endpoint, Address proofSystem, Address signer)
+        : this(GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions { MaxSendMessageSize = MaxRequestBytes, MaxReceiveMessageSize = MaxResponseBytes }),
+            proofSystem, signer)
+    {
+    }
 
     public Address ProofSystem => proofSystem;
 
@@ -113,7 +126,7 @@ internal sealed class StreamingAttester(StreamingProver prover, Address proofSys
         RollupXEvidence evidence = request.RollupX ?? throw new ProveException(ProveFailureKind.Backend, "A prove.v2 attester needs RollupX evidence.");
         try
         {
-            _identity ??= (await prover.Capabilities(token)).ValidationIdentity;
+            _identity ??= (await _prover.Capabilities(token)).ValidationIdentity;
         }
         catch (RpcException e)
         {
@@ -127,12 +140,14 @@ internal sealed class StreamingAttester(StreamingProver prover, Address proofSys
             TerminalHash = evidence.Blocks[^1].Hash,
             Settlement = new SettlementInput { AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(request.Batch)), PostingContext = evidence.Posting },
         };
-        foreach (byte[] blob in evidence.Blobs)
+        foreach (byte[] blob in evidence.Sidecar.Blobs)
         {
             finalize.Settlement.Blobs.Add(UnsafeByteOperations.UnsafeWrap(blob));
         }
 
-        Proof proof = await prover.Prove(new StreamingProveRequest(evidence.Begin, evidence.Blocks, finalize), _identity, token);
+        Proof proof = await _prover.Prove(new StreamingProveRequest(evidence.Begin, evidence.Blocks, finalize), _identity, token);
         return proof.Proof_.ToByteArray();
     }
+
+    public void Dispose() => channel.Dispose();
 }

@@ -8,7 +8,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
-using Grpc.Net.Client;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -67,7 +66,7 @@ public class RollupXDevnetTests
         PostBatch batch = AttestationQuorum.Attested(request.Batch, RollupId, await devnet.Attest(request));
 
         PostBatchPoster poster = devnet.Poster(batch);
-        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), request.RollupX!.Blobs, devnet.Token);
+        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), request.RollupX!.Sidecar, devnet.Token);
         TimeSpan lead = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) - TimeSpan.FromMilliseconds(7_500) - DateTimeOffset.UtcNow;
         if (lead > TimeSpan.Zero) await Task.Delay(lead, devnet.Token);
         ulong block = await poster.Submit([signed.Raw], target, devnet.Token);
@@ -85,7 +84,6 @@ public class RollupXDevnetTests
         private readonly Config _config;
         private readonly EthereumJsonSerializer _serializer = new();
         private readonly BasicJsonRpcClient _l1, _l2, _front, _builder;
-        private readonly GrpcChannel[] _channels;
         private readonly CancellationTokenSource _timeout = new(TimeSpan.FromMinutes(3));
 
         private Devnet(Config config)
@@ -95,7 +93,6 @@ public class RollupXDevnetTests
             _l2 = new(config.L2Rpc, _serializer, LimboLogs.Instance);
             _front = new(config.L2Front, _serializer, LimboLogs.Instance);
             _builder = new(config.Builder, _serializer, LimboLogs.Instance);
-            _channels = [.. config.Provers.Select(Channel)];
             ProofSystems = [.. config.Provers.Select(static p => p.ProofSystem).Order()];
         }
 
@@ -162,15 +159,16 @@ public class RollupXDevnetTests
                 AnchorHash = ByteString.CopyFrom(anchorBlock.Hash.Bytes),
                 AnchorStateRoot = ByteString.CopyFrom(anchorBlock.StateRoot!.Bytes),
             };
-            RollupXEvidence evidence = new(begin, witnesses, blobs, [.. blobs.Select(VersionedHash)], posting);
+            (ShardBlobNetworkWrapper sidecar, Hash256[] versionedHashes) = PostBatchPoster.Sidecar(blobs, ProofVersion.V1);
+            RollupXEvidence evidence = new(begin, witnesses, sidecar, versionedHashes, posting);
             return (new ProveRequest(RollupId, anchor + 1, terminal, batch, [], evidence), new BundleTarget((ulong)parent.Number + 1, timestamp));
         }
 
         /// <returns>A proof of every prover, each checked against the public inputs derived here.</returns>
         public async Task<Attestation[]> Attest(ProveRequest request)
         {
-            IAttester[] attesters = [.. _config.Provers.Select((p, i) => new StreamingAttester(new StreamingProver(new Prover.ProverClient(_channels[i])), p.ProofSystem, p.Signer))];
-            AttestationQuorum quorum = new(attesters, new ProveRetry(new RollupTiming(12_000, 2_000, 8_000, 1_000), Timestamper.Default), TimeSpan.Zero, LimboLogs.Instance);
+            IAttester[] attesters = [.. _config.Provers.Select(static p => new StreamingAttester(p.Url, p.ProofSystem, p.Signer))];
+            using AttestationQuorum quorum = new(attesters, new ProveRetry(new RollupTiming(12_000, 2_000, 8_000, 1_000), Timestamper.Default), TimeSpan.Zero, LimboLogs.Instance);
             ValueHash256[] keys = [.. quorum.Attesters.Select(a => _config.Provers.Single(p => p.ProofSystem == a.ProofSystem).VerificationKey.ValueHash256)];
             return await quorum.Attest(request, new QuorumRegistration(keys.Length, keys), BundleTarget.NextBlock, Token);
         }
@@ -197,22 +195,11 @@ public class RollupXDevnetTests
             return (Rlp.Decode<Block>(rlp)!, rlp);
         }
 
-        private static GrpcChannel Channel(ProverConfig prover) =>
-            GrpcChannel.ForAddress(prover.Url, new GrpcChannelOptions { MaxSendMessageSize = 1 << 30 });
-
         private static ulong Number(string? hex) => Convert.ToUInt64(hex, 16);
-
-        private static Hash256 VersionedHash(byte[] blob)
-        {
-            byte[] commitment = new byte[48], hash = new byte[Hash256.Size];
-            KzgPolynomialCommitments.ComputeCommitment(blob, commitment);
-            return KzgPolynomialCommitments.TryComputeCommitmentHashV1(commitment, hash) ? new Hash256(hash) : throw new InvalidOperationException();
-        }
 
         public ValueTask DisposeAsync()
         {
             TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
-            foreach (GrpcChannel channel in _channels) channel.Dispose();
             foreach (BasicJsonRpcClient client in (BasicJsonRpcClient[])[_l1, _l2, _front, _builder]) client.Dispose();
             _timeout.Dispose();
             return ValueTask.CompletedTask;

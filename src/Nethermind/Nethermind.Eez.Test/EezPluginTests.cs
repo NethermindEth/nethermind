@@ -214,6 +214,7 @@ public class EezPluginTests
     [TestCase("source", nameof(IEezConfig.SequencerRpcUrl), TestName = "EnsureComposerConfig_NoBlockSource_RefusesToStart")]
     [TestCase("witness", nameof(IEezConfig.WitnessRpcUrl), TestName = "EnsureComposerConfig_NoWitnessSource_RefusesToStart")]
     [TestCase("settle", nameof(IEezConfig.ComposerSettleBlocks), TestName = "EnsureComposerConfig_NeverDue_RefusesToStart")]
+    [TestCase("batch", nameof(IEezConfig.MaxBlocksPerBatch), TestName = "EnsureComposerConfig_BatchShorterThanASyncInterval_RefusesToStart")]
     [TestCase("poster", nameof(IEezConfig.PosterAddress), TestName = "EnsureComposerConfig_NoPoster_RefusesToStart")]
     [TestCase("slot", nameof(IEezConfig.SubmissionSlackMs), TestName = "EnsureComposerConfig_ProofAndSlackFillTheSlot_RefusesToStart")]
     public void EnsureComposerConfig_FieldMissingOrInvalid(string spoil, string field)
@@ -226,6 +227,7 @@ public class EezPluginTests
             case "source": config.SequencerRpcUrl = null; break;
             case "witness": config.WitnessRpcUrl = "not a url"; break;
             case "settle": config.ComposerSettleBlocks = 0; break;
+            case "batch": config.MaxBlocksPerBatch = NativeRollupX.Schedule!.SyncIntervalBlocks - 1; break;
             case "poster": config.PosterAddress = null; break;
             case "slot": (config.ProofTimeMs, config.SubmissionSlackMs) = (4_500, 7_500); break;
         }
