@@ -603,9 +603,10 @@ public class InclusionListValidatorTests
         if (decodedBlockAccessListOnly) block.BlockAccessList = blockAccessList;
         else block.EncodedBlockAccessList = encodedBlockAccessList;
         ulong entryLength = (ulong)TxDecoder.Instance.GetLength(_validTx, RlpBehaviors.SkipTypedWrapping);
-        block.ExecutionRequests = [new byte[8_384_512UL - entryLength - 4 + excess - (ulong)encodedBlockAccessList.Length]];
+        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { Eip7934MaxRlpBlockSize = 8_192 };
+        block.ExecutionRequests = [new byte[4_096UL - entryLength - 4 + excess - (ulong)encodedBlockAccessList.Length]];
 
-        bool satisfied = InclusionListValidator.IsSatisfied(block, AtPositions([_validTx]), StateWith(TestItem.AddressA, 10.Ether, 0), _specProvider.GetSpec(block.Header),
+        bool satisfied = InclusionListValidator.IsSatisfied(block, AtPositions([_validTx]), StateWith(TestItem.AddressA, 10.Ether, 0), spec,
             _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims: null);
 
         Assert.That(satisfied, Is.EqualTo(excess > 0));
