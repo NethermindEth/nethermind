@@ -78,14 +78,13 @@ public class Profile2EligibilityReplayerTests
         Assert.That(IsEligible(replayer, block, FrameTx(), index), Is.EqualTo(eligible));
     }
 
-    [TestCase(true, TestName = "Sponsored prefix whose pay frame target reads its own low slot and holds the escrow is eligible")]
-    [TestCase(false, TestName = "Sponsored prefix whose pay frame target is unfunded is ineligible")]
-    public async Task Sponsored_prefix_is_judged_on_the_pay_frames_target(bool funded)
+    [Test]
+    public async Task Sponsored_prefix_is_ineligible_even_when_its_pay_frame_target_holds_the_escrow()
     {
         Address sponsor = TestItem.AddressE;
         using BasicTestBlockchain chain = await CreateChain(Approve(FrameFlags.ApproveExecution), worldState =>
         {
-            worldState.CreateAccount(sponsor, funded ? 10.Ether : UInt256.Zero);
+            worldState.CreateAccount(sponsor, 10.Ether);
             worldState.InsertCode(sponsor, ApproveWhileSlotIsZero(0, FrameFlags.ApprovePayment), Spec);
         });
         IProfile2EligibilityReplayer replayer = chain.Container.Resolve<IProfile2EligibilityReplayer>();
@@ -96,7 +95,7 @@ public class Profile2EligibilityReplayerTests
             new TxFrame(FrameMode.Verify, FrameFlags.ApprovePayment, sponsor, gasLimit: 100_000, UInt256.Zero, default),
         ];
 
-        Assert.That(IsEligible(replayer, ChildOfHead(chain, new ReadOnlyBlockAccessList([Changes()], 1)), tx, 0), Is.EqualTo(funded));
+        Assert.That(IsEligible(replayer, ChildOfHead(chain, new ReadOnlyBlockAccessList([Changes()], 1)), tx, 0), Is.False);
     }
 
     /// <summary>The payer is held to the <c>max_cost</c> execution escrows at the block's base fee, not to <c>max_fee</c>,
