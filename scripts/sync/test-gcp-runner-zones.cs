@@ -90,9 +90,8 @@ Cases.Test("no implicit standard fallback", () =>
 Cases.Test("external_ip defaults to true and reaches create", () =>
 {
     var text = File.ReadAllText(Path.Combine(Cases.Root(), ".github/actions/gcp-runner/action.yaml"));
-    var block = text[text.IndexOf("  external_ip:", StringComparison.Ordinal)..];
-    Cases.True(block[..block.IndexOf("\n  network_tag:", StringComparison.Ordinal)].Contains("default: \"true\"", StringComparison.Ordinal), "default true");
-    Cases.True(text.Contains("EXTERNAL_IP: ${{ inputs.external_ip }}", StringComparison.Ordinal), "forwarded to create");
+    Cases.True(ExternalIpRegex().Match(text).Value.Contains("default: \"true\"", StringComparison.Ordinal), "default true");
+    Cases.True(CreateStepRegex().Match(text).Value.Contains("EXTERNAL_IP: ${{ inputs.external_ip }}", StringComparison.Ordinal), "forwarded to create");
 });
 foreach (var response in new[] { "{broken", "[]", "null", "{\"status\":\"offline\"}" })
     await Cases.Test($"poll past invalid or offline runner response {response}", async () =>
@@ -156,4 +155,8 @@ partial class Program
 {
     [GeneratedRegex(@"\A  spot_fallback_to_standard:\n(?:    .*\n)*")]
     private static partial Regex SpotFallbackRegex();
+    [GeneratedRegex(@"^  external_ip:\n(?:    .*\n)*", RegexOptions.Multiline)]
+    private static partial Regex ExternalIpRegex();
+    [GeneratedRegex(@"^    - name: Create runner\n(?:      .*\n)*", RegexOptions.Multiline)]
+    private static partial Regex CreateStepRegex();
 }
