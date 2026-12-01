@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 
 namespace Nethermind.Db.LogIndex;
@@ -58,7 +59,32 @@ public partial class LogIndexStorage
         public bool MoveNext() => _index != CompletedIndex && (_value is null ? TryStart(_from) : TryMove());
 
         /// <inheritdoc/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool SkipTo(int target)
+        {
+            int[]? value = _value;
+            int index = _index;
+            if (value is not null && (uint)index < (uint)_count && (uint)index < (uint)value.Length)
+            {
+                if (value[index] >= target)
+                    return true;
+
+                int nextIndex = index + 1;
+                if ((uint)nextIndex < (uint)_count && (uint)nextIndex < (uint)value.Length && value[nextIndex] >= target)
+                {
+                    if (value[nextIndex] > _to)
+                        return Complete();
+
+                    _index = nextIndex;
+                    return true;
+                }
+            }
+
+            return SkipToSlow(target);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool SkipToSlow(int target)
         {
             if (_index == CompletedIndex) return false;
             if (target > _to) return Complete();
@@ -71,7 +97,10 @@ public partial class LogIndexStorage
 
             if (target <= _value[_count - 1])
             {
-                _index += 1 + BinarySearch(_value.AsSpan(_index + 1, _count - _index - 1), target);
+                int nextIndex = _index + 1;
+                _index = _value[nextIndex] >= target
+                    ? nextIndex
+                    : nextIndex + 1 + BinarySearch(_value.AsSpan(nextIndex + 1, _count - nextIndex - 1), target);
                 return _value[_index] <= _to || Complete();
             }
 
@@ -87,7 +116,7 @@ public partial class LogIndexStorage
             if (_view.CurrentKey.EndsWith(Postfix.ForwardMerge))
                 return Complete();
 
-            if (_view is ISeekableSortedView seekable)
+            if (_view is IBackwardSeekableSortedView seekable)
             {
                 uint skippedPostfix = ReadKeyPostfix(_view.CurrentKey);
                 ReadOnlySpan<byte> targetKey = CreateDbKey(_key, target, stackalloc byte[MaxDbKeyLength]);
@@ -123,7 +152,7 @@ public partial class LogIndexStorage
 
             // Start at or before startKey so a chunk beginning earlier can still contain startFrom,
             // or at the first key after it otherwise.
-            bool positioned = _view is ISeekableSortedView seekable
+            bool positioned = _view is IBackwardSeekableSortedView seekable
                 ? seekable.SeekBefore(startKey) || seekable.SeekTo(startKey)
                 : _view.StartBefore(startKey) || _view.MoveNext();
 
@@ -167,7 +196,9 @@ public partial class LogIndexStorage
                 return false;
             }
 
-            _index = BinarySearch(_value.AsSpan(0, _count), target);
+            _index = _value[0] >= target
+                ? 0
+                : 1 + BinarySearch(_value.AsSpan(1, _count - 1), target);
             found = _value[_index] <= _to || Complete();
             return true;
         }

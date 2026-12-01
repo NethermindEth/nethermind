@@ -998,8 +998,7 @@ public class LogFinderTests
         {
             Assert.That(logs, Is.Empty);
             index.Received().GetEnumerator(TestItem.AddressA, BoundaryFrom, BoundaryTo);
-            blockFinder.DidNotReceiveWithAnyArgs().FindCanonicalHeadersIfBloomMatches(default(ulong), default!, default, default);
-            blockFinder.DidNotReceiveWithAnyArgs().FindCanonicalHeadersIfBloomMatches(default(ReadOnlyMemory<ulong>), default!, default, default);
+            blockFinder.DidNotReceiveWithAnyArgs().FindCanonicalHeadersIfBloomMatches(default, default!, default, default);
         }
     }
 
@@ -1295,7 +1294,13 @@ public class LogFinderTests
         public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator) =>
             inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
 
-        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies = true)
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks)
+        {
+            lock (_lock) PrefetchedBatches.Add((blocks.ToArray(), true));
+            inner.Prefetch(blocks);
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies)
         {
             lock (_lock) PrefetchedBatches.Add((blocks.ToArray(), prefetchBodies));
             inner.Prefetch(blocks, prefetchBodies);

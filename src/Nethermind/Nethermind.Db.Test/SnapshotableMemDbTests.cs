@@ -323,7 +323,7 @@ namespace Nethermind.Db.Test
 
             memDb.Remove([4]);
 
-            using ISeekableSortedView view = (ISeekableSortedView)memDb.GetViewBetween([1], [7]);
+            using IBackwardSeekableSortedView view = (IBackwardSeekableSortedView)memDb.GetViewBetween([1], [7]);
 
 #pragma warning disable NUnit2045 // Positioning and seeking must succeed before CurrentKey is accessed.
             Assert.That(view.MoveNext(), Is.True, "precondition: the view starts on its first key");

@@ -186,13 +186,20 @@ public class OptimismModuleTests
     }
 
     [Test]
-    public void Receipt_finder_forwards_prefetch_to_inner_finder([Values] bool prefetchBodies)
+    public void Receipt_finder_forwards_prefetch_to_inner_finder([Values(null, true, false)] bool? prefetchBodies)
     {
         PrefetchRecordingReceiptFinder inner = new();
         OptimismReceiptFinder receiptFinder = new(inner);
         (ulong Number, ValueHash256 Hash)[] blocks = [(3UL, TestItem.KeccakA.ValueHash256), (5UL, TestItem.KeccakB.ValueHash256)];
 
-        receiptFinder.Prefetch(blocks, prefetchBodies);
+        if (prefetchBodies is { } flag)
+        {
+            receiptFinder.Prefetch(blocks, flag);
+        }
+        else
+        {
+            receiptFinder.Prefetch(blocks);
+        }
 
         using (Assert.EnterMultipleScope())
         {
@@ -216,7 +223,13 @@ public class OptimismModuleTests
             return false;
         }
 
-        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies = true)
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks)
+        {
+            LastBlocks = blocks.ToArray();
+            LastPrefetchBodies = null;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies)
         {
             LastBlocks = blocks.ToArray();
             LastPrefetchBodies = prefetchBodies;

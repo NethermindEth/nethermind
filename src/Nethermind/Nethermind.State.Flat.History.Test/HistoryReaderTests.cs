@@ -538,7 +538,6 @@ public class HistoryReaderTests
         public bool StartBefore(ReadOnlySpan<byte> value) => inner.StartBefore(value);
         public bool MoveNext() => inner.MoveNext();
         public bool SeekTo(ReadOnlySpan<byte> key) => ((ISeekableSortedView)inner).SeekTo(key);
-        public bool SeekBefore(ReadOnlySpan<byte> key) => ((ISeekableSortedView)inner).SeekBefore(key);
         public bool TryResetBounds(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive) =>
             inner is IRebindableSortedView reusable && reusable.TryResetBounds(firstKeyInclusive, lastKeyExclusive);
 

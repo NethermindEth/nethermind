@@ -24,6 +24,8 @@ public class LogIndexEnumeratorBenchmark
     private static readonly Address MediumAddress = TestItem.AddressB;
     private static readonly Address OtherAddress = TestItem.AddressC;
     private static readonly Address RareAddress = TestItem.AddressD;
+    private static readonly Address EvenAddress = TestItem.AddressE;
+    private static readonly Address OddAddress = TestItem.AddressF;
 
     private ChunkedLogIndexStorage _index;
     private Address _address;
@@ -71,30 +73,43 @@ public class LogIndexEnumeratorBenchmark
     {
         using ISeekableIntEnumerator rare = (ISeekableIntEnumerator)_index.Storage.GetEnumerator(RareAddress, 0, BlockCount - 1);
         using ISeekableIntEnumerator dense = (ISeekableIntEnumerator)_index.Storage.GetEnumerator(_address, 0, BlockCount - 1);
+        return IntersectSum(rare, dense);
+    }
+
+    [Benchmark]
+    public long AlternatingDisjoint()
+    {
+        using ISeekableIntEnumerator even = (ISeekableIntEnumerator)_index.Storage.GetEnumerator(EvenAddress, 0, BlockCount - 1);
+        using ISeekableIntEnumerator odd = (ISeekableIntEnumerator)_index.Storage.GetEnumerator(OddAddress, 0, BlockCount - 1);
+        return IntersectSum(even, odd);
+    }
+
+    private static long IntersectSum(ISeekableIntEnumerator first, ISeekableIntEnumerator second)
+    {
         long sum = 0;
-        if (!rare.MoveNext()) return 0;
-        int c1 = rare.Current;
-        if (!dense.SkipTo(c1)) return 0;
-        int c2 = dense.Current;
+        if (!first.MoveNext()) return 0;
+        int c1 = first.Current;
+        if (!second.SkipTo(c1)) return 0;
+        int c2 = second.Current;
         while (true)
         {
             if (c1 == c2)
             {
                 sum += c1;
-                if (!rare.MoveNext()) break;
-                c1 = rare.Current;
-                if (!dense.SkipTo(c1)) break;
-                c2 = dense.Current;
+                if (!first.MoveNext()) break;
+                c1 = first.Current;
+                if (!second.SkipTo(c1)) break;
+                c2 = second.Current;
             }
             else if (c1 < c2)
             {
-                if (!rare.SkipTo(c2)) break;
-                c1 = rare.Current;
+                if (!first.SkipTo(c2)) break;
+                c1 = first.Current;
             }
             else
             {
-                if (!dense.SkipTo(c1)) break;
-                c2 = dense.Current;
+                if (!second.SkipTo(c1)) break;
+                c2 = second.Current;
             }
         }
 
@@ -116,6 +131,7 @@ public class LogIndexEnumeratorBenchmark
         if (random.Next(10) != 0) logs.Add(Build.A.LogEntry.WithAddress(DenseAddress).TestObject);
         if (random.Next(10) == 0) logs.Add(Build.A.LogEntry.WithAddress(MediumAddress).TestObject);
         if (block % RareStride == 0) logs.Add(Build.A.LogEntry.WithAddress(RareAddress).TestObject);
+        logs.Add(Build.A.LogEntry.WithAddress((block & 1) == 0 ? EvenAddress : OddAddress).TestObject);
         return [.. logs];
     }
 }

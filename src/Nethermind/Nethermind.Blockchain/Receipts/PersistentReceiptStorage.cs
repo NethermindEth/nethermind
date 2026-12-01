@@ -729,17 +729,18 @@ namespace Nethermind.Blockchain.Receipts
         }
 
         /// <inheritdoc/>
+        /// <remarks>Also prefetches the block bodies, which the compact receipts encoding needs. Receipts stored under hash keys are not prefetched.</remarks>
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => Prefetch(blocks, prefetchBodies: true);
+
+        /// <inheritdoc/>
         /// <remarks>
-        /// When <paramref name="prefetchBodies"/> is <see langword="true"/>, always prefetches block bodies (needed by
-        /// <see cref="TryAppendNetworkReceipts"/>). When <see langword="false"/>, prefetches block bodies only when
-        /// the current configuration stores compact receipts without transaction hashes; older compact entries written
-        /// under a different configuration still recover correctly from disk, without body prefetching.
-        /// Receipts stored under hash keys are not prefetched.
+        /// Prefetches block bodies only when <paramref name="prefetchBodies"/> is <see langword="true"/>; when <see langword="false"/>,
+        /// prefetches receipt keys only and leaves body reads lazy. Receipts stored under hash keys are not prefetched.
         /// </remarks>
-        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies = true)
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies)
         {
             if (!_legacyHashKey) KeyValueStoreExtensions.PrefetchBlockNumPrefixed(_receiptsDb, blocks);
-            if (prefetchBodies || _receiptConfig is { CompactReceiptStore: true, StoreTxHashes: false }) _blockStore.Prefetch(blocks);
+            if (prefetchBodies) _blockStore.Prefetch(blocks);
         }
 
         /// <inheritdoc/>

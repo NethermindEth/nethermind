@@ -668,36 +668,6 @@ namespace Nethermind.Blockchain
 
         /// <inheritdoc/>
         /// <remarks>The levels and headers outside the cached window are read in one batch each, without caching them.</remarks>
-        public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found)
-        {
-            Span<BlockHeader?> headerSpan = headers.Span;
-            Span<bool> foundSpan = found.Span;
-            using ArrayPoolListRef<ulong> uncachedNumbers = new(headerSpan.Length);
-            using ArrayPoolListRef<int> uncachedIndexes = new(headerSpan.Length);
-            for (int i = 0; i < headerSpan.Length; i++)
-            {
-                ulong number = firstBlockNumber + (ulong)i;
-                if (ShouldCache(number))
-                {
-                    headerSpan[i] = FindCanonicalHeaderIfBloomMatches(number, bloomMatches, out foundSpan[i]);
-                }
-                else
-                {
-                    headerSpan[i] = null;
-                    foundSpan[i] = false;
-                    uncachedNumbers.Add(number);
-                    uncachedIndexes.Add(i);
-                }
-            }
-
-            if (uncachedNumbers.Count != 0)
-            {
-                FindUncachedCanonicalHeadersIfBloomMatches(uncachedNumbers.AsSpan(), uncachedIndexes.AsSpan(), bloomMatches, headerSpan, foundSpan);
-            }
-        }
-
-        /// <inheritdoc/>
-        /// <remarks>The levels and headers outside the cached window are read in one batch each, without caching them.</remarks>
         public void FindCanonicalHeadersIfBloomMatches(ReadOnlyMemory<ulong> blockNumbers, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found)
         {
             ReadOnlySpan<ulong> blockNumberSpan = blockNumbers.Span;
@@ -724,20 +694,9 @@ namespace Nethermind.Blockchain
                 }
             }
 
-            if (uncachedNumbers.Count != 0)
-            {
-                FindUncachedCanonicalHeadersIfBloomMatches(uncachedNumbers.AsSpan(), uncachedIndexes.AsSpan(), bloomMatches, headerSpan, foundSpan);
-            }
-        }
+            int count = uncachedNumbers.Count;
+            if (count == 0) return;
 
-        private void FindUncachedCanonicalHeadersIfBloomMatches(
-            ReadOnlySpan<ulong> uncachedNumbers,
-            ReadOnlySpan<int> uncachedIndexes,
-            Func<ReadOnlySpan<byte>, bool> bloomMatches,
-            Span<BlockHeader?> headerSpan,
-            Span<bool> foundSpan)
-        {
-            int count = uncachedNumbers.Length;
             if (count == 1)
             {
                 headerSpan[uncachedIndexes[0]] = FindUncachedCanonicalHeaderIfBloomMatches(uncachedNumbers[0], bloomMatches, out foundSpan[uncachedIndexes[0]]);
@@ -746,7 +705,7 @@ namespace Nethermind.Blockchain
 
             using ArrayPoolSpan<ulong> numbers = new(count);
             using ArrayPoolSpan<(ValueHash256 BlockHash, UInt256 TotalDifficulty)> mainChainBlocks = new(count);
-            uncachedNumbers.CopyTo(numbers);
+            uncachedNumbers.AsSpan().CopyTo(numbers);
             _chainLevelInfoRepository.GetMainChainBlocksWithoutCaching(numbers.AsReadOnlyMemory(), mainChainBlocks.AsMemory());
 
             using ArrayPoolSpan<ValueHash256> hashes = new(count);

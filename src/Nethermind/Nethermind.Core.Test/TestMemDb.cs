@@ -128,7 +128,7 @@ public class TestMemDb : MemDb, ITunableDb, ISortedKeyValueStore
         return new FakeSortedView(sortedValue);
     }
 
-    private class FakeSortedView(ArrayPoolList<(byte[], byte[]?)> list) : ISeekableSortedView
+    private class FakeSortedView(ArrayPoolList<(byte[], byte[]?)> list) : IBackwardSeekableSortedView
     {
         private int idx = -1;
 

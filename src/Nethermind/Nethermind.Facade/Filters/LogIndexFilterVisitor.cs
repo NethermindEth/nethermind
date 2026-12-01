@@ -22,9 +22,10 @@ namespace Nethermind.Facade.Filters;
 /// </summary>
 public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, int fromBlock, int toBlock) : IEnumerable<int>
 {
-    private static bool SkipTo(IEnumerator<int> enumerator, int target)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool SkipTo(IEnumerator<int> enumerator, ISeekableIntEnumerator? seekable, int target)
     {
-        if (enumerator is ISeekableIntEnumerator seekable)
+        if (seekable is not null)
             return seekable.SkipTo(target);
 
         while (enumerator.MoveNext())
@@ -38,6 +39,8 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
 
     internal sealed class IntersectEnumerator(IEnumerator<int> e1, IEnumerator<int> e2) : ISeekableIntEnumerator
     {
+        private readonly ISeekableIntEnumerator? _s1 = e1 as ISeekableIntEnumerator;
+        private readonly ISeekableIntEnumerator? _s2 = e2 as ISeekableIntEnumerator;
         private bool _started;
         private bool _completed;
 
@@ -47,11 +50,7 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
             if (!e1.MoveNext()) return Complete();
 
             int c1 = e1.Current;
-            bool has2 = _started && c1 == Current
-                ? e2.MoveNext()
-                : LogIndexFilterVisitor.SkipTo(e2, c1);
-
-            return has2 ? Align(c1, e2.Current) : Complete();
+            return LogIndexFilterVisitor.SkipTo(e2, _s2, c1) ? Align(c1, e2.Current) : Complete();
         }
 
         public bool SkipTo(int target)
@@ -59,9 +58,9 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
             if (_completed) return false;
             if (_started && Current >= target) return true;
 
-            if (!LogIndexFilterVisitor.SkipTo(e1, target)) return Complete();
+            if (!LogIndexFilterVisitor.SkipTo(e1, _s1, target)) return Complete();
             int c1 = e1.Current;
-            if (!LogIndexFilterVisitor.SkipTo(e2, c1)) return Complete();
+            if (!LogIndexFilterVisitor.SkipTo(e2, _s2, c1)) return Complete();
 
             return Align(c1, e2.Current);
         }
@@ -72,12 +71,12 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
             {
                 if (c1 < c2)
                 {
-                    if (!LogIndexFilterVisitor.SkipTo(e1, c2)) return Complete();
+                    if (!LogIndexFilterVisitor.SkipTo(e1, _s1, c2)) return Complete();
                     c1 = e1.Current;
                 }
                 else
                 {
-                    if (!LogIndexFilterVisitor.SkipTo(e2, c1)) return Complete();
+                    if (!LogIndexFilterVisitor.SkipTo(e2, _s2, c1)) return Complete();
                     c2 = e2.Current;
                 }
             }
@@ -123,6 +122,8 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
             Exhausted
         }
 
+        private readonly ISeekableIntEnumerator? _s1 = e1 as ISeekableIntEnumerator;
+        private readonly ISeekableIntEnumerator? _s2 = e2 as ISeekableIntEnumerator;
         private StreamState _state1 = StreamState.NeedsMoveNext;
         private StreamState _state2 = StreamState.NeedsMoveNext;
         private bool _started;
@@ -146,9 +147,9 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
             if (_started && Current >= target) return true;
 
             if (_state1 == StreamState.NeedsMoveNext || (_state1 == StreamState.Ready && e1.Current < target))
-                _state1 = LogIndexFilterVisitor.SkipTo(e1, target) ? StreamState.Ready : StreamState.Exhausted;
+                _state1 = LogIndexFilterVisitor.SkipTo(e1, _s1, target) ? StreamState.Ready : StreamState.Exhausted;
             if (_state2 == StreamState.NeedsMoveNext || (_state2 == StreamState.Ready && e2.Current < target))
-                _state2 = LogIndexFilterVisitor.SkipTo(e2, target) ? StreamState.Ready : StreamState.Exhausted;
+                _state2 = LogIndexFilterVisitor.SkipTo(e2, _s2, target) ? StreamState.Ready : StreamState.Exhausted;
 
             return EmitMin();
         }
@@ -273,7 +274,7 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
                 for (int i = 0; i < _pending.Count; i++)
                 {
                     IEnumerator<int> enumerator = _pending[i];
-                    if (LogIndexFilterVisitor.SkipTo(enumerator, target))
+                    if (LogIndexFilterVisitor.SkipTo(enumerator, enumerator as ISeekableIntEnumerator, target))
                         _queue.Enqueue(enumerator, enumerator.Current);
                 }
                 _pending.Clear();
@@ -281,7 +282,7 @@ public class LogIndexFilterVisitor(ILogIndexStorage storage, LogFilter filter, i
 
             while (_queue.TryPeek(out IEnumerator<int>? enumerator, out int value) && value < target)
             {
-                if (LogIndexFilterVisitor.SkipTo(enumerator, target))
+                if (LogIndexFilterVisitor.SkipTo(enumerator, enumerator as ISeekableIntEnumerator, target))
                     _queue.DequeueEnqueue(enumerator, enumerator.Current);
                 else
                     _queue.Dequeue();

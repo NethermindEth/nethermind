@@ -7,7 +7,7 @@ using Nethermind.RocksDbBindings;
 
 namespace Nethermind.Db.Rocks;
 
-internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : ISeekableSortedView, IReverseSortedView
+internal class RocksdbSortedView(Iterator iterator, ReadOptions readOptions) : IBackwardSeekableSortedView, IReverseSortedView
 {
     private readonly Iterator _iterator = iterator;
     private readonly ReadOptions _readOptions = readOptions;

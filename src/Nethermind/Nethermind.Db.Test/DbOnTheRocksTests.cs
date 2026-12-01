@@ -2887,7 +2887,7 @@ namespace Nethermind.Db.Test
                 _db[[b]] = [b];
             }
 
-            using ISeekableSortedView view = (ISeekableSortedView)((ISortedKeyValueStore)_db).GetViewBetween([1], [7]);
+            using IBackwardSeekableSortedView view = (IBackwardSeekableSortedView)((ISortedKeyValueStore)_db).GetViewBetween([1], [7]);
 
 #pragma warning disable NUnit2045 // Positioning and seeking must succeed before CurrentKey is accessed.
             Assert.That(view.MoveNext(), Is.True, "precondition: the view starts on its first key");

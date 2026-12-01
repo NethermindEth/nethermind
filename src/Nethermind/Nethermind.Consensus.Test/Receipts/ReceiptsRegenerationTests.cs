@@ -274,7 +274,7 @@ public class ReceiptsRegenerationTests
     }
 
     [Test]
-    public void Prefetch_forwards_to_inner_receipt_finder([Values] bool prefetchBodies)
+    public void Prefetch_forwards_to_inner_receipt_finder([Values(null, true, false)] bool? prefetchBodies)
     {
         PrefetchRecordingReceiptFinder inner = new();
         ReceiptsRegenerator regenerator = new(
@@ -286,7 +286,14 @@ public class ReceiptsRegenerationTests
         RegeneratingReceiptFinder finder = new(inner, Substitute.For<IReceiptStorage>(), _chain.BlockFinder, regenerator);
         (ulong Number, ValueHash256 Hash)[] blocks = [(3UL, TestItem.KeccakA.ValueHash256), (5UL, TestItem.KeccakB.ValueHash256)];
 
-        finder.Prefetch(blocks, prefetchBodies);
+        if (prefetchBodies is { } flag)
+        {
+            finder.Prefetch(blocks, flag);
+        }
+        else
+        {
+            finder.Prefetch(blocks);
+        }
 
         using (Assert.EnterMultipleScope())
         {
@@ -310,7 +317,13 @@ public class ReceiptsRegenerationTests
             return false;
         }
 
-        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies = true)
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks)
+        {
+            LastBlocks = blocks.ToArray();
+            LastPrefetchBodies = null;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies)
         {
             LastBlocks = blocks.ToArray();
             LastPrefetchBodies = prefetchBodies;

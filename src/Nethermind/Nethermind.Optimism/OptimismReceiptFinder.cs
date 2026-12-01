@@ -28,7 +28,8 @@ public sealed class OptimismReceiptFinder(IReceiptFinder receiptFinder) : IRecei
     public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator) =>
         receiptFinder.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
 
-    public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies = true) => receiptFinder.Prefetch(blocks, prefetchBodies);
+    public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => receiptFinder.Prefetch(blocks);
+    public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies) => receiptFinder.Prefetch(blocks, prefetchBodies);
 
     public bool TryGetReceipt(ReceiptRecoveryBlock block, Hash256 txHash, [NotNullWhen(true)] out TxReceipt? receipt, out int txIndex, out int logIndexStart) =>
         receiptFinder.TryGetReceipt(block, txHash, out receipt, out txIndex, out logIndexStart);

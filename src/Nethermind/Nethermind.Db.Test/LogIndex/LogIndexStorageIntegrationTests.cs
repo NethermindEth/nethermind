@@ -109,13 +109,16 @@ namespace Nethermind.Db.Test.LogIndex
         [Test]
         public void LogIndexEnumerator_SkipTo_MatchesReferenceAcrossLayoutsAndTargets(
             [Values("empty", "forward", "backward", "mixed", "compressed", "sizes")] string layout,
-            [Values] bool seekableView)
+            [Values("backward-seekable", "forward-seekable", "non-seekable")] string viewMode)
         {
             using IDb db = _dbFactory.CreateDb(new DbSettings(nameof(LogIndexStorage), "skipto-postings"));
             int[] blocks = SeedPostingChunks(db, layout);
-            ISortedKeyValueStore store = seekableView
-                ? (ISortedKeyValueStore)db
-                : new NonSeekableSortedStore((ISortedKeyValueStore)db);
+            ISortedKeyValueStore store = viewMode switch
+            {
+                "backward-seekable" => (ISortedKeyValueStore)db,
+                "forward-seekable" => new ForwardSeekableSortedStore((ISortedKeyValueStore)db),
+                _ => new NonSeekableSortedStore((ISortedKeyValueStore)db)
+            };
             CompressionAlgorithm algorithm = CompressionAlgorithm.Supported[testData.Compression!];
             byte[] key = TestItem.AddressA.Bytes.ToArray();
 
@@ -259,7 +262,29 @@ namespace Nethermind.Db.Test.LogIndex
                 Assert.That(forwardBlock, Is.EqualTo(5010));
                 Assert.That(skippedPastEnd, Is.False);
                 Assert.That(countingStore.SeekBeforeCalls, Is.GreaterThanOrEqualTo(2));
-                Assert.That(countingStore.ValueReads, Is.LessThanOrEqualTo(6), "intermediate chunks must be skipped rather than decompressed");
+                Assert.That(countingStore.ValueReads, Is.LessThanOrEqualTo(5), "intermediate chunks must be skipped rather than decompressed");
+            }
+        }
+
+        private sealed class ForwardSeekableSortedStore(ISortedKeyValueStore inner) : ISortedKeyValueStore
+        {
+            public byte[]? FirstKey => inner.FirstKey;
+            public byte[]? LastKey => inner.LastKey;
+            public byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.Get(key, flags);
+            public Span<byte> GetSpan(scoped ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None) => inner.GetSpan(key, flags);
+            public bool KeyExists(ReadOnlySpan<byte> key) => inner.KeyExists(key);
+            public void DangerousReleaseMemory(in ReadOnlySpan<byte> span) => inner.DangerousReleaseMemory(span);
+            public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None) =>
+                new ForwardSeekableView((ISeekableSortedView)inner.GetViewBetween(firstKeyInclusive, lastKeyExclusive, flags));
+
+            private sealed class ForwardSeekableView(ISeekableSortedView view) : ISeekableSortedView
+            {
+                public bool StartBefore(ReadOnlySpan<byte> value) => view.StartBefore(value);
+                public bool MoveNext() => view.MoveNext();
+                public bool SeekTo(ReadOnlySpan<byte> key) => view.SeekTo(key);
+                public ReadOnlySpan<byte> CurrentKey => view.CurrentKey;
+                public ReadOnlySpan<byte> CurrentValue => view.CurrentValue;
+                public void Dispose() => view.Dispose();
             }
         }
 
@@ -296,9 +321,9 @@ namespace Nethermind.Db.Test.LogIndex
             public bool KeyExists(ReadOnlySpan<byte> key) => inner.KeyExists(key);
             public void DangerousReleaseMemory(in ReadOnlySpan<byte> span) => inner.DangerousReleaseMemory(span);
             public ISortedView GetViewBetween(ReadOnlySpan<byte> firstKeyInclusive, ReadOnlySpan<byte> lastKeyExclusive, ReadFlags flags = ReadFlags.None) =>
-                new CountingView(this, (ISeekableSortedView)inner.GetViewBetween(firstKeyInclusive, lastKeyExclusive, flags));
+                new CountingView(this, (IBackwardSeekableSortedView)inner.GetViewBetween(firstKeyInclusive, lastKeyExclusive, flags));
 
-            private sealed class CountingView(CountingSeekableStore owner, ISeekableSortedView view) : ISeekableSortedView
+            private sealed class CountingView(CountingSeekableStore owner, IBackwardSeekableSortedView view) : IBackwardSeekableSortedView
             {
                 public bool StartBefore(ReadOnlySpan<byte> value) => view.StartBefore(value);
                 public bool MoveNext() => view.MoveNext();
