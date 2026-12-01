@@ -36,6 +36,8 @@ internal static class AttesterCommandLine
     public static readonly Option<string?> RequestTimeout = Flag("--request-timeout-secs", "EEZ_PROOF_SIGNER_REQUEST_TIMEOUT_SECS", "Seconds one request may take", "600");
 
     public static readonly Option<string?> SkipConsensusLayerCalls = Flag("--skip-consensus-layer-calls", "EEZ_SKIP_CONSENSUS_LAYER_CALLS", "Omit L2 beacon-root updates and consensus requests", "false");
+    public static readonly Option<string?> Rollup0NativeSystemTransactions = Flag("--rollup0-native-system-transactions", "EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS",
+        "Use source-identified 0x45 system transactions on Rollup0", "false");
 
     public static readonly Option<string?> StreamingConfig = Flag("--streaming-config", "EEZ_STREAMING_CONFIG", "Trusted configuration for the optional mutual-TLS streaming endpoint");
 
@@ -84,7 +86,8 @@ internal static class AttesterCommandLine
     public static void AddTo(Command command)
     {
         foreach (Option option in (Option[])[ListenAddress, ChainConfig, RollupId, VerificationKey, AttesterAddress, SystemAddress, ProofSystem, KeyStoreDirectory,
-                     PasswordFile, BlockTime, GasLimit, MaxBlocks, MaxBytes, MaxWitnessItems, IdleTimeout, RequestTimeout, StreamingConfig, SkipConsensusLayerCalls])
+                     PasswordFile, BlockTime, GasLimit, MaxBlocks, MaxBytes, MaxWitnessItems, IdleTimeout, RequestTimeout, StreamingConfig, SkipConsensusLayerCalls,
+                     Rollup0NativeSystemTransactions])
         {
             command.Options.Add(option);
         }
@@ -93,7 +96,7 @@ internal static class AttesterCommandLine
     public static string Required(ParseResult result, Option<string?> option) =>
         result.GetValue(option) is { } value ? value : throw new FormatException($"{option.Name} is required");
 
-    private static bool Boolean(ParseResult result, Option<string?> option) =>
+    internal static bool Boolean(ParseResult result, Option<string?> option) =>
         bool.TryParse(Required(result, option), out bool value) ? value : throw new FormatException($"{option.Name} must be true or false");
 
     private static ulong NonZero(ParseResult result, Option<string?> option) =>

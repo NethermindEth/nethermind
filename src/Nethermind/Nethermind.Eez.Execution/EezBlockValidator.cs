@@ -14,7 +14,7 @@ namespace Nethermind.Eez.Execution;
 /// <summary>
 /// EEZ L2 blocks carry no blob transactions and no beacon withdrawals: L2 ether is minted only by system transactions.
 /// </summary>
-public sealed class EezBlockValidator(
+public class EezBlockValidator(
     ITxValidator txValidator,
     IHeaderValidator headerValidator,
     IUnclesValidator unclesValidator,

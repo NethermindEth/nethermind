@@ -109,7 +109,9 @@ def main():
     context = json.loads((directory / "fresh-follower.json").read_text())
     equal(context["result"], "pass", "control inputs require passed follower observation")
     equal(context["phase"], "fresh-follower", "control input phase")
-    equal(context["profile"], "legacy-rollup0-0x76", "control input profile")
+    manifest = json.loads((directory / "upstream.json").read_text())
+    native_rollup0 = manifest["streaming"].get("native_system_transactions", False)
+    equal(context["profile"], "rollup0-native" if native_rollup0 else "legacy-rollup0-0x76", "control input profile")
     recheck(l1, source, context)
     if args.mode == "capture":
         data = capture(source, context, int(os.environ["EEZ_ROLLUP_ID"]))
@@ -121,7 +123,6 @@ def main():
     report = json.loads((directory / "streaming-controls-probe.json").read_text())
     validate_report(report, data)
     recheck(l1, source, context)
-    manifest = json.loads((directory / "upstream.json").read_text())
     report.update({"candidate_revision": os.environ["GITHUB_SHA"], "prover_image_id": os.environ["EEZ_CONTROL_IMAGE_ID"],
                    "upstream": manifest,
                    "input_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),

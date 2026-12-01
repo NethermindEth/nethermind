@@ -9,6 +9,11 @@ HEADER = ("hash", "parentHash", "sha3Uncles", "miner", "stateRoot", "transaction
 RECEIPT = ("transactionHash", "transactionIndex", "blockHash", "blockNumber", "from", "to", "cumulativeGasUsed", "gasUsed", "contractAddress", "logsBloom", "status", "type", "effectiveGasPrice", "logs")
 SYSTEM = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee0076"
 NATIVE_SYSTEM = "0xfffffffffffffffffffffffffffffffffffffffe"
+EXECUTION_PROFILES = {
+    "rollup0": (SYSTEM, (0x76,), "legacy-rollup0-0x76"),
+    "rollup0-native": (NATIVE_SYSTEM, (0x45,), "rollup0-native"),
+    "rollupx": (NATIVE_SYSTEM, (0x45, 0x46), "rollupx-native"),
+}
 
 
 class RpcError(RuntimeError):
@@ -82,8 +87,7 @@ def check_receipt(reference, candidate, transaction, block_hash, index, native_t
 
 
 def verify_prefix(reference, candidate, commitment, genesis, maximum, profile="rollup0"):
-    native_type = 0x45 if profile == "rollupx" else 0x76
-    system = NATIVE_SYSTEM if profile == "rollupx" else SYSTEM
+    system, native_types, _ = EXECUTION_PROFILES[profile]
     end = reference.call("eth_getBlockByHash", commitment, True)
     if not isinstance(end, dict) or end["hash"].lower() != commitment.lower():
         raise AssertionError("reference lacks registered endpoint")
@@ -115,9 +119,9 @@ def verify_prefix(reference, candidate, commitment, genesis, maximum, profile="r
             if not isinstance(raw, str) or not raw.startswith("0x") or len(raw) <= 2:
                 raise AssertionError("missing encoded transaction")
             equal(raw, candidate.call("eth_getRawTransactionByHash", transaction["hash"]), "transaction encoding")
-            check_receipt(reference, candidate, transaction, current, index, (0x45, 0x46) if profile == "rollupx" else (0x76,))
+            check_receipt(reference, candidate, transaction, current, index, native_types)
             receipts += 1
-            native += int(transaction["type"], 16) == native_type
+            native += int(transaction["type"], 16) == native_types[0]
         blocks += 1
         if number == 0:
             equal(current, genesis, "registered genesis")
@@ -129,7 +133,7 @@ def verify_prefix(reference, candidate, commitment, genesis, maximum, profile="r
 
 
 def check_genesis(reference, candidate, args):
-    system = NATIVE_SYSTEM if args.profile == "rollupx" else SYSTEM
+    system, _, _ = EXECUTION_PROFILES[args.profile]
     headers = []
     for node in (reference, candidate):
         equal(node.call("eth_chainId"), hex(args.l2_chain_id), "L2 chain identity")
@@ -140,7 +144,7 @@ def check_genesis(reference, candidate, args):
         headers.append(header)
     equal(headers[0]["stateRoot"], headers[1]["stateRoot"], "genesis state root")
     state = {"hash": args.genesis, "state_root": headers[0]["stateRoot"], "chain_id": args.l2_chain_id,
-             "system_account": SYSTEM, "balance": "0x0", "nonce": "0x0"}
+             "system_account": system, "balance": "0x0", "nonce": "0x0"}
     if args.genesis_evidence is None:
         equal(args.phase, "verify-eezl2-deployment", "genesis state requires initial deployment phase")
         for node in (reference, candidate):
@@ -166,7 +170,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--genesis-evidence", type=Path)
     parser.add_argument("--genesis-only", action="store_true")
-    parser.add_argument("--profile", choices=("rollup0", "rollupx"), default="rollup0")
+    parser.add_argument("--profile", choices=EXECUTION_PROFILES, default="rollup0")
     args = parser.parse_args()
     deadline = time.monotonic() + 600
     l1, reference, candidate = [Rpc(url, deadline) for url in (args.l1, args.reference, args.candidate)]
@@ -196,7 +200,7 @@ def main():
         equal(candidate.call("eth_getBlockByNumber", hex(result["height"]), False)["hash"], commitment, "candidate canonical endpoint")
         if result["verified_native_transactions"] < args.minimum_native:
             raise AssertionError("required native scenarios produced no transactions")
-        result.update({"genesis_state": genesis_state, "phase": args.phase, "canonical_l1_hash": snapshot["hash"], "canonical_l1_number": snapshot["number"], "snapshot_attempts": attempts, "result": "pass", "profile": "rollupx-native" if args.profile == "rollupx" else "legacy-rollup0-0x76"})
+        result.update({"genesis_state": genesis_state, "phase": args.phase, "canonical_l1_hash": snapshot["hash"], "canonical_l1_number": snapshot["number"], "snapshot_attempts": attempts, "result": "pass", "profile": EXECUTION_PROFILES[args.profile][2]})
         args.output.write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
         return

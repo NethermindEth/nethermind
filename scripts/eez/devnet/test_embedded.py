@@ -358,10 +358,11 @@ fi
 
     def test_native_accounting_checks_genesis_and_settled_state_on_both_nodes(self):
         expected = {"system_balance": "0x7", "system_nonce": "0x2", "recipient": "recipient", "recipient_balance": "0x10"}
-        values = {("eth_getBalance", embedded.SYSTEM, "0x0"): "0x0",
-                  ("eth_getTransactionCount", embedded.SYSTEM, "0x0"): "0x0",
-                  ("eth_getBalance", embedded.SYSTEM, "settled"): "0x7",
-                  ("eth_getTransactionCount", embedded.SYSTEM, "settled"): "0x2",
+        system, _, _ = embedded.EXECUTION_PROFILES["rollup0"]
+        values = {("eth_getBalance", system, "0x0"): "0x0",
+                  ("eth_getTransactionCount", system, "0x0"): "0x0",
+                  ("eth_getBalance", system, "settled"): "0x7",
+                  ("eth_getTransactionCount", system, "settled"): "0x2",
                   ("eth_getBalance", "recipient", "settled"): "0x10"}
         for failed_node in (0, 1):
             for changed in (None, *values):
@@ -389,7 +390,7 @@ fi
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 inventory = root / "inventory.json"
-                inventory.write_text(json.dumps({"cases": [{"source": "crates/eez-node-e2e/tests/native_system.rs",
+                inventory.write_text(json.dumps({"upstream": {}, "cases": [{"source": "crates/eez-node-e2e/tests/native_system.rs",
                     "test": "two_composers_two_keyless_followers", "candidate_status": "planned"}]}))
                 phases = embedded.CASES["native_system"]["two_composers_two_keyless_followers"][1]
                 for index, phase in enumerate(phases):
@@ -776,7 +777,8 @@ fi
                             if failure in ("scenario-lag", "finality-lag"): sleep.assert_called_once_with(1)
                             if case == "finalized-restart": self.assertEqual(1, observation["finalized_height"])
                             if case == "native-system":
-                                native_state.assert_called_once_with(nodes["reference"], nodes["candidate"], "end", settings["native_state"])
+                                native_state.assert_called_once_with(nodes["reference"], nodes["candidate"], "end",
+                                    settings["native_state"], embedded.EXECUTION_PROFILES["rollup0"][0])
                             else:
                                 native_state.assert_not_called()
                         else:

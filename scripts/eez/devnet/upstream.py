@@ -155,10 +155,15 @@ def streaming_source(revision):
     if len(factories) != 1 or factories[0] not in ("EthBlockExecutorFactory", "EezBlockExecutorFactory"):
         raise ValueError("upstream execution factory changed; review consensus-call behavior")
     wire, schema_path = streaming_protocol(files)
-    return {"wire": wire, "profile": "rollup0-conditional",
+    result = {"wire": wire, "profile": "rollup0-conditional",
         "skip_consensus_layer_calls": factories[0] == "EezBlockExecutorFactory",
         "execution_factory": factories[0],
         "source_blobs": {path: sha(files[path]["sha"]) for path in (client_path, execution_path, schema_path)}}
+    primitives = "crates/eez-primitives/src/lib.rs"
+    if primitives in files and re.search(r"(?m)^pub const SYSTEM_TX_TYPE: u8 = 0x45;$", source_blob(files[primitives])):
+        result["native_system_transactions"] = True
+        result["source_blobs"][primitives] = sha(files[primitives]["sha"])
+    return result
 
 
 def runtime(args):

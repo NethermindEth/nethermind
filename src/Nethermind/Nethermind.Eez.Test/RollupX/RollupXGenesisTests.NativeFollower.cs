@@ -501,7 +501,7 @@ public partial class RollupXGenesisTests
             .AddSingleton<IEezConfig>(config)
             .AddSingleton(Substitute.For<IEngineRpcModule>())
             .AddModule(new EezModule(config, rules));
-        builder.RegisterInstance(source.Http).Keyed<HttpClient>(EezModule.NativeL1ClientKey).ExternallyOwned();
+        builder.RegisterInstance(source.Http).Keyed<HttpClient>(RollupXModule.NativeL1ClientKey).ExternallyOwned();
         configure?.Invoke(builder);
         return builder.Build();
     }

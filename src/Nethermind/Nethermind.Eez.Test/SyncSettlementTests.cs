@@ -8,8 +8,10 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Evm;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 using static Nethermind.Eez.Test.TestWords;
 using static Nethermind.Eez.Test.SyncSettlementFixture;
@@ -242,6 +244,62 @@ public class SyncSettlementTests
         SyncSettlementFixture fixture = new();
 
         Assert.DoesNotThrow(() => DaVerification.Verify(fixture.Payload(), fixture.Window, fixture.Outbound, fixture.Inbound, ChainId, RollupId));
+    }
+
+    [TestCase("source")]
+    [TestCase("gas")]
+    [TestCase("parent")]
+    [TestCase("none")]
+    public void Verify_NativeSyncBlockBindsSourceAndPositionalGas(string mutation)
+    {
+        SyncSettlementFixture fixture = new();
+        Hash256 parent = Keccak.Compute("L1 parent");
+        NativeLiveSource source = new(ChainId, parent.ValueHash256);
+        TxReceipt[] receipts = fixture.SettlingReceipts();
+        receipts[0].GasUsedTotal = 100_000;
+        receipts[1].GasUsedTotal = 15_000_000;
+        receipts[2].GasUsedTotal = 15_100_000;
+        const ulong gasLimit = 30_000_000;
+        NativeRollup0Decoder decoder = new();
+        byte[][] bytes = SyncBlock.BuildNativeTransactions([(fixture.OutboundDaEntry, fixture.UserTransaction)],
+            [fixture.InboundAction.ToEntry(RollupId)], RollupId, 0, source, receipts, gasLimit);
+        Transaction[] transactions = Array.ConvertAll(bytes, encoded => decoder.Decode(encoded, RlpBehaviors.SkipTypedWrapping)!);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(transactions[2].GasLimit, Is.EqualTo(15_000_000UL));
+            Assert.That(transactions[2].SourceHash, Is.EqualTo(new Hash256(source.Entry(1))));
+        }
+        if (mutation == "source") transactions[2].SourceHash = new Hash256(source.Entry(0));
+        if (mutation == "gas") transactions[2].GasLimit++;
+        if (mutation == "parent") parent = Keccak.Compute("other L1 parent");
+        Block settling = Build.A.Block.WithNumber(2).WithGasLimit(gasLimit).WithBeneficiary(Beneficiary).WithExtraData([9])
+            .WithTransactions(transactions).TestObject;
+        void Verify() => DaVerification.VerifyNative(fixture.Payload(), [fixture.PrecedingBlock, settling], fixture.Outbound,
+            fixture.Inbound, ChainId, RollupId, new L1PostingTarget(123, parent), receipts);
+
+        if (mutation == "none") Assert.DoesNotThrow(Verify);
+        else Assert.That(Verify, Throws.TypeOf<EezSettlementException>());
+    }
+
+    [Test]
+    public void Derive_ConsumedNativePrefixPreservesOriginalSourceOrdinal()
+    {
+        SyncSettlementFixture fixture = new();
+        Hash256 parent = Keccak.Compute("L1 parent");
+        DerivedBlock[] blocks = BatchDerivation.Derive(DaPayloadCodec.Decode(fixture.Payload()), new ProducingSlice(1, 1),
+            0, ChainId, RollupId, true, parent);
+        Assert.That(blocks[^1].Transactions, Has.Length.EqualTo(1));
+        Transaction delivery = new NativeRollup0Decoder().Decode(blocks[^1].Transactions[0], RlpBehaviors.SkipTypedWrapping)!;
+        NativeLiveSource source = new(ChainId, parent.ValueHash256);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(delivery.SourceHash, Is.EqualTo(new Hash256(source.Entry(1))));
+        Assert.That(delivery.Nonce, Is.Zero);
+        Assert.That(delivery.SenderAddress, Is.EqualTo(Address.SystemUser));
+    }
+
+    private sealed class NativeRollup0Decoder : TxDecoder<Transaction>
+    {
+        public NativeRollup0Decoder() => RegisterDecoder(new EezNativeSystemTxDecoder(NativeSystemTxFormat.Rollup0));
     }
 
     [TestCaseSource(nameof(BadPayloads))]

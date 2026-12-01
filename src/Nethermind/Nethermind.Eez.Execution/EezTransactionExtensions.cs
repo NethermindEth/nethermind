@@ -35,7 +35,7 @@ public static class EezTransactionExtensions
                 && tx.SourceHash is null && tx.ChainId == history.Envelope.ChainId
                 && tx.To == EezConstants.L1HistoryAddress && tx.ValueRef.IsZero && tx.GasLimit == EezConstants.L1HistoryTxGasCap
                 && (tx.Data.IsEmpty || history.IsExecutionView)
-            : tx.SourceHash is not null && (tx.To == rules.Eezl2Address || !rules.UsesNativeContract && tx.To == EezConstants.L1HistoryAddress))
+            : tx.SourceHash is not null && (tx.To == rules.Eezl2Address || rules.NativeFormat == NativeSystemTxFormat.RecordedV1 && tx.To == EezConstants.L1HistoryAddress))
         && tx.Nonce == 0 && tx.Signature is null && tx.MaxFeePerBlobGas is null
         && (tx.To == rules.Eezl2Address || tx.To == EezConstants.L1HistoryAddress && tx.ValueRef.IsZero
             && tx.GasLimit <= EezConstants.L1HistoryTxGasCap);

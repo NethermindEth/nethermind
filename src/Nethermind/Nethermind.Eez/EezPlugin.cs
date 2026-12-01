@@ -12,7 +12,6 @@ using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Proving;
-using Nethermind.Eez.Rpc;
 using Nethermind.Eez.Sequencer;
 using Nethermind.JsonRpc;
 using Nethermind.KeyStore.Config;
@@ -46,27 +45,20 @@ public class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInitConfig in
         if (eezConfig.SnapBootstrapEnabled)
             EnsureSnapBootstrapConfig(eezConfig, Rules, api.Config<ISyncConfig>(), initConfig, api.Config<IJsonRpcConfig>());
         EnsureSequencerConfig(eezConfig, api.Config<IKeyStoreConfig>());
-        if (Rules.UsesNativeContract)
-        {
-            api.RegisterTxType<EezNativeContractTransactionForRpc>(EezTxType.CreateDecoder(Rules), EezTxType.CreateValidator(api.SpecProvider!.ChainId, Rules));
-            api.RegisterTxType<EezNativeHistoryTransactionForRpc>(new EezNativeHistoryTxDecoder(Rules.NativeFormat), EezTxType.CreateValidator(api.SpecProvider.ChainId, Rules));
-        }
-        else if (Rules.UsesNativeSystemTransactions)
-            api.RegisterTxType<EezNativeSystemTransactionForRpc>(EezTxType.CreateDecoder(Rules), EezTxType.CreateValidator(api.SpecProvider!.ChainId, Rules));
-        else
-            api.RegisterTxType<EezSystemTransactionForRpc>(EezTxType.CreateDecoder(), EezTxType.CreateValidator(api.SpecProvider!.ChainId));
+        EezRollupModule.Select(eezConfig, Rules).RegisterTransactionTypes(api);
     }
 
     public IModule Module => new EezModule(eezConfig, Rules);
 
     /// <summary>The genesis decides the rules: a <c>rollupX</c> section in its configuration makes the chain a RollupX chain.</summary>
-    private EezChainRules Rules => _rules ??= LoadRules(initConfig.ChainSpecPath.GetApplicationResourcePath(), eezConfig.SkipConsensusLayerCalls);
+    private EezChainRules Rules => _rules ??= LoadRules(initConfig.ChainSpecPath.GetApplicationResourcePath(), eezConfig.SkipConsensusLayerCalls, eezConfig.Rollup0NativeSystemTransactions);
 
-    internal static EezChainRules LoadRules(string genesisPath, bool skipConsensusLayerCalls = false)
+    internal static EezChainRules LoadRules(string genesisPath, bool skipConsensusLayerCalls = false, bool rollup0NativeSystemTransactions = false)
     {
         try
         {
             EezChainRules rules = EezChainRules.FromGenesisFile(genesisPath);
+            if (rollup0NativeSystemTransactions) rules = rules.WithRollup0NativeTransactions();
             return skipConsensusLayerCalls ? rules.WithoutConsensusLayerCalls() : rules;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -76,36 +68,8 @@ public class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInitConfig in
         }
     }
 
-    /// <summary>
-    /// A RollupX chain follows L1 from its blobs on the L1 its genesis is pinned to; its sequencer is not built yet.
-    /// </summary>
-    internal static void EnsureRolesSupported(IEezConfig config, EezChainRules rules)
-    {
-        if (rules.Schedule is not { } schedule)
-        {
-            return;
-        }
-
-        string? refused = config switch
-        {
-            { MaxFollowerBatchBlocks: <= 0 } when rules.UsesNativeContract =>
-                $"{nameof(IEezConfig.MaxFollowerBatchBlocks)} must be positive for a native RollupX follower",
-            { FollowerEnabled: false } when rules.UsesNativeContract =>
-                $"{nameof(IEezConfig.FollowerEnabled)} is required for native RollupX execution",
-            { FollowerEnabled: true, L1ChainConfigPath: null or "" } when rules.UsesNativeContract =>
-                $"{nameof(IEezConfig.L1ChainConfigPath)} is required for a native RollupX follower",
-            { SequencerEnabled: true } => $"{nameof(IEezConfig.SequencerEnabled)} is not supported on a RollupX chain yet",
-            { FollowerEnabled: true } when !Uri.TryCreate(config.L1BeaconUrl, UriKind.Absolute, out _) =>
-                $"{nameof(IEezConfig.FollowerEnabled)} on a RollupX chain requires a valid {nameof(IEezConfig.L1BeaconUrl)}, its batches being in blobs",
-            { FollowerEnabled: true } when config.L1ChainId != schedule.L1Reference.ChainId =>
-                $"{nameof(IEezConfig.L1ChainId)} must be {schedule.L1Reference.ChainId}, the L1 the genesis is pinned to",
-            _ => null,
-        };
-        if (refused is not null)
-        {
-            throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{refused}.", ExitCodes.ConflictingConfigurations);
-        }
-    }
+    internal static void EnsureRolesSupported(IEezConfig config, EezChainRules rules) =>
+        EezRollupModule.Select(config, rules).ValidateRoles();
 
     internal static void EnsureSnapBootstrapConfig(IEezConfig config, EezChainRules rules, ISyncConfig sync, IInitConfig init, IJsonRpcConfig rpc)
     {

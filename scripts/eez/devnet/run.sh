@@ -57,12 +57,16 @@ else
     export EEZ_BLOB_VERIFIER_BIN="$EEZ_RUNTIME_DIR/verify_blob_evidence"
 fi
 streaming_wire="$(jq -er '.streaming.wire // "prove.v2"' "$EEZ_CI_RESULT_DIR/upstream.json")"
-docker build --build-arg PROFILE="$profile" --build-arg STREAMING_WIRE="$streaming_wire" --build-arg SKIP_CONSENSUS_LAYER_CALLS="$skip_consensus_calls" -f "$HERE/Dockerfile.prover" --build-arg BASE_IMAGE="$EEZ_NETHERMIND_PROVER_BASE_IMAGE" -t "$EEZ_PROOF_SIGNER_IMAGE" "$HERE"
+export EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS
+EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS="$(jq -er '(.streaming.native_system_transactions // false) | tostring' "$EEZ_CI_RESULT_DIR/upstream.json")"
+rollup_args=(--build-arg PROFILE="$profile" --build-arg SKIP_CONSENSUS_LAYER_CALLS="$skip_consensus_calls"
+    --build-arg ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS="$EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS")
+docker build "${rollup_args[@]}" --build-arg STREAMING_WIRE="$streaming_wire" -f "$HERE/Dockerfile.prover" --build-arg BASE_IMAGE="$EEZ_NETHERMIND_PROVER_BASE_IMAGE" -t "$EEZ_PROOF_SIGNER_IMAGE" "$HERE"
 prover_revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$EEZ_PROOF_SIGNER_IMAGE")"
 [[ "$prover_revision" == "$GITHUB_SHA" ]] || { echo "candidate prover image revision mismatch" >&2; exit 1; }
 prover_image_id="$(docker image inspect --format '{{.Id}}' "$EEZ_PROOF_SIGNER_IMAGE")"
 export EEZ_CONTROL_IMAGE_ID="$prover_image_id"
-docker build --build-arg PROFILE="$profile" --build-arg SKIP_CONSENSUS_LAYER_CALLS="$skip_consensus_calls" -f "$HERE/Dockerfile" --build-arg BASE_IMAGE="$EEZ_NETHERMIND_BASE_IMAGE" -t "$EEZ_NETHERMIND_IMAGE" "$HERE"
+docker build "${rollup_args[@]}" -f "$HERE/Dockerfile" --build-arg BASE_IMAGE="$EEZ_NETHERMIND_BASE_IMAGE" -t "$EEZ_NETHERMIND_IMAGE" "$HERE"
 follower_image_id="$(docker image inspect --format '{{.Id}}' "$EEZ_NETHERMIND_IMAGE")"
 python3 "$HERE/prepare.py" prepare --manifest "$EEZ_CI_RESULT_DIR/upstream.json" \
     --upstream "$EEZ_UPSTREAM" --output "$EEZ_CI_RESULT_DIR/ci-args-template.yaml" \

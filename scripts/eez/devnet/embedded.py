@@ -10,7 +10,7 @@ import subprocess
 import time
 import tomllib
 
-from verify import HEADER, Rpc, SYSTEM, equal, registry, verify_prefix
+from verify import EXECUTION_PROFILES, HEADER, Rpc, equal, registry, verify_prefix
 
 
 CASES = {
@@ -236,11 +236,11 @@ def adapt(suite, source):
     }.get(suite, "use std::time::Duration;")
     after(module_marker, '\n\n#[path = "nethermind/mod.rs"]\nmod nethermind;')
     if suite == "native_system":
-        after("    let withdrawal_before = l2_balance(&l1_rpc, world.withdrawal_recipient).await?;", '\n    let candidate = nethermind::Candidate::start_cross_chain("native-system", &world).await?;\n    let mut native_expected = json!({\n        "system_balance": "0x0", "system_nonce": "0x1",\n        "recipient": world.recipient, "recipient_balance": format!("{:#x}", recipient_before + deposit),\n    });')
+        after("    let withdrawal_before = l2_balance(&l1_rpc, world.withdrawal_recipient).await?;", '\n    let candidate = nethermind::Candidate::start_cross_chain("native-system", &world).await?;\n    let mut native_expected = json!({\n        "system_balance": "0x0", "system_nonce": candidate.system_nonce(1),\n        "recipient": world.recipient, "recipient_balance": format!("{:#x}", recipient_before + deposit),\n    });')
         after("    // Drain any already accepted Composer 1 bundle before switching producers.",
               '\n    candidate.verify_native(&primary_rpc, 1, "after-deposit", &native_expected).await?;')
         after("    // Joining after both native directions settled exercises reconstruction from L1 history.",
-              '\n    let native_receipt = rpc(&mirror_rpc, "eth_getTransactionReceipt", json!([outbound])).await?;\n    let native_height = u64::from_str_radix(\n        native_receipt["blockNumber"].as_str().ok_or_else(|| anyhow::anyhow!("producing Composer is missing the outbound receipt"))?.trim_start_matches("0x"),\n        16,\n    )?;\n    native_expected["system_balance"] = json!(format!("{withdrawal:#x}"));\n    native_expected["system_nonce"] = json!("0x2");\n    candidate.verify_native(&primary_rpc, native_height, "after-outbound", &native_expected).await?;')
+              '\n    let native_receipt = rpc(&mirror_rpc, "eth_getTransactionReceipt", json!([outbound])).await?;\n    let native_height = u64::from_str_radix(\n        native_receipt["blockNumber"].as_str().ok_or_else(|| anyhow::anyhow!("producing Composer is missing the outbound receipt"))?.trim_start_matches("0x"),\n        16,\n    )?;\n    native_expected["system_balance"] = json!(format!("{withdrawal:#x}"));\n    native_expected["system_nonce"] = json!(candidate.system_nonce(2));\n    candidate.verify_native(&primary_rpc, native_height, "after-outbound", &native_expected).await?;')
         after("    world.node.assert_no_divergence_failure_logs();", '\n    drop(candidate);\n    let fresh = nethermind::Candidate::start_cross_chain("native-system", &world).await?;\n    fresh.verify_native(&primary_rpc, final_height, "fresh-follower", &native_expected).await?;')
     elif suite == "contract_post":
         after("    let w = setup_cross_chain_with_env(&[external]).await.unwrap();",
@@ -523,12 +523,13 @@ def verify(settings_path):
             if settings.get("finalized_expected") is not None:
                 result["finalized_expected"] = settings["finalized_expected"]
         if case == "native-system":
+            profile = settings.get("profile", "rollup0")
             state = settings["native_state"]
-            check_native_state(reference, candidate, commitment, state)
             minimum = 1 if phase == "after-deposit" else 2
             if result["verified_native_transactions"] < minimum:
                 raise ValueError("native scenario did not execute the required system transactions")
-            equal(state["system_nonce"], hex(minimum), "native scenario nonce")
+            equal(state["system_nonce"], "0x0" if profile == "rollup0-native" else hex(minimum), "native scenario nonce")
+            check_native_state(reference, candidate, commitment, state, EXECUTION_PROFILES[profile][0])
             result["native_state"] = state
         equal(l1.call("eth_getBlockByNumber", snapshot["number"], False)["hash"], snapshot["hash"], "canonical L1 recheck")
         for node in (reference, candidate):
@@ -604,13 +605,13 @@ def check_finalized(reference, candidate, minimum, height, previous=None, expect
             "finalized_anchor_height": minimum, "finalized_anchor_hash": anchor["hash"]}
 
 
-def check_native_state(reference, candidate, commitment, expected):
+def check_native_state(reference, candidate, commitment, expected, system=EXECUTION_PROFILES["rollup0"][0]):
     context = {"blockHash": commitment, "requireCanonical": True}
     for node in (reference, candidate):
-        equal(node.call("eth_getBalance", SYSTEM, "0x0"), "0x0", "native genesis balance")
-        equal(node.call("eth_getTransactionCount", SYSTEM, "0x0"), "0x0", "native genesis nonce")
-        equal(node.call("eth_getBalance", SYSTEM, context), expected["system_balance"], "native system balance")
-        equal(node.call("eth_getTransactionCount", SYSTEM, context), expected["system_nonce"], "native system nonce")
+        equal(node.call("eth_getBalance", system, "0x0"), "0x0", "native genesis balance")
+        equal(node.call("eth_getTransactionCount", system, "0x0"), "0x0", "native genesis nonce")
+        equal(node.call("eth_getBalance", system, context), expected["system_balance"], "native system balance")
+        equal(node.call("eth_getTransactionCount", system, context), expected["system_nonce"], "native system nonce")
         equal(node.call("eth_getBalance", expected["recipient"], context), expected["recipient_balance"], "native recipient balance")
 
 
@@ -736,7 +737,8 @@ def report(args):
                 minimum = 1 if index == 0 else 2
                 if observation["verified_native_transactions"] < minimum:
                     raise ValueError("missing native scenario execution")
-                equal(observation["native_state"]["system_nonce"], hex(minimum), "native scenario nonce")
+                native_rollup0 = result["upstream"].get("streaming", {}).get("native_system_transactions", False)
+                equal(observation["native_state"]["system_nonce"], "0x0" if native_rollup0 else hex(minimum), "native scenario nonce")
         case["candidate_status"] = "passed"
         case["observations"] = observations
     if not os.environ.get("EEZ_SUITE"):

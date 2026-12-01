@@ -108,7 +108,7 @@ internal sealed class NativeHistoryBlockExecutor(
     private NativeHistoryExecution VerifyContractV3(Block block, in NativeHistoryState prior, Transaction? import)
     {
         NativeExecutionGroup group = default;
-        foreach (Transaction tx in block.Transactions) group = group.After(tx, out _);
+        foreach (Transaction tx in block.Transactions) group = group.After(tx, rules.Eezl2Address, out _);
         group.EnsureComplete();
         NativeHistoryTransaction? history = import as NativeHistoryTransaction;
         if (import is not null && (history is null ||

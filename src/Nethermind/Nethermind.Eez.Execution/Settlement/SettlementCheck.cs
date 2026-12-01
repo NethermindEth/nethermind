@@ -22,6 +22,7 @@ public sealed class SettlementCheck
     private readonly EezStatelessExecutor _executor;
     private readonly ISpecProvider _specProvider;
     private readonly EezSettlementContext _context;
+    private readonly bool _nativeRollup0;
 
     public SettlementCheck(ISpecProvider specProvider, EezSettlementContext context, ILogManager logManager)
         : this(specProvider, context, logManager, EezChainRules.Rollup0) { }
@@ -30,6 +31,7 @@ public sealed class SettlementCheck
     {
         _specProvider = specProvider;
         _context = context;
+        _nativeRollup0 = rules.UsesRollup0NativeTransactions;
         _executor = new EezStatelessExecutor(specProvider, rules, logManager);
     }
 
@@ -48,8 +50,11 @@ public sealed class SettlementCheck
         }
 
         Block settling = DecodeSettling(blocks[^1]);
-        EnsureEffectCountCanMatch(postBatchCalldata, SettlingBlock.EffectTransactionsOf(settling).Length);
-        int[] checkpoints = SettlingBlock.CheckpointsOf(settling);
+        int[] effects = _nativeRollup0 ? SettlingBlock.NativeEffectTransactionsOf(settling) : SettlingBlock.EffectTransactionsOf(settling);
+        EnsureEffectCountCanMatch(postBatchCalldata, effects.Length);
+        int[] checkpoints = _nativeRollup0 || settling.Transactions.Length != 0
+            ? [EezTransactionCheckpoint.PreExecution, .. effects]
+            : [];
         EezStatelessBlockResult[] executed = _executor.Execute(blocks, checkpoints);
         for (int i = 0; i < executed.Length; i++)
         {
@@ -66,7 +71,7 @@ public sealed class SettlementCheck
     /// <returns>The public inputs hash the attesters sign.</returns>
     /// <exception cref="EezSettlementException">The batch claims something the executed window does not show.</exception>
     public ValueHash256 Verify(byte[] postBatchCalldata, IReadOnlyList<EezStatelessBlockResult> executed, L1PostingTarget? target = null) =>
-        EezSettlementVerifier.Verify(postBatchCalldata, executed, _context, _specProvider, target);
+        EezSettlementVerifier.Verify(postBatchCalldata, executed, _context, _specProvider, target, _nativeRollup0);
 
     private static Block DecodeSettling(EezStatelessBlock settling)
     {

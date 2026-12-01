@@ -9,19 +9,16 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
-using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Serialization.Rlp;
 using Nethermind.State.Proofs;
 
-namespace Nethermind.Eez.Follower.RollupX;
+namespace Nethermind.Eez.Follower;
 
 internal sealed class NativeDerivedSuffix
 {
     internal int FirstTransaction { get; set; } = -1;
-    internal bool DeriveOrigin { get; set; }
-    internal NativeL1HeaderChain? Evidence { get; set; }
 }
 
 internal sealed class NativeDerivedTransactionsExecutor(
@@ -44,7 +41,7 @@ internal sealed class NativeDerivedTransactionsExecutor(
         if (suffix.FirstTransaction >= 0 && index >= suffix.FirstTransaction && transaction.Type == EezConstants.NativeSystemTxType)
         {
             if (block.Header.GasUsed > block.GasLimit) throw NativeInvalid(block);
-            ulong gas = Math.Min(block.GasLimit - block.Header.GasUsed, EezChainRules.RollupXSystemTxGasCap);
+            ulong gas = Math.Min(block.GasLimit - block.Header.GasUsed, EezChainRules.SystemTransactionGasCap);
             if (transaction.GasLimit != gas)
             {
                 transaction.Hash = null;

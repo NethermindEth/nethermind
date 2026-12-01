@@ -17,7 +17,7 @@ using Nethermind.Eez.Follower.RollupX;
 
 namespace Nethermind.Eez;
 
-public partial class EezModule
+internal sealed partial class RollupXModule
 {
     internal const string NativeL1ClientKey = "Eez.NativeL1";
 

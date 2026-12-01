@@ -82,7 +82,7 @@ internal sealed partial class NativeTransactions
             if (cumulative < previous || cumulative > execution.Block.GasLimit)
                 throw NativeCallTree.Invalid("native reconstruction has inconsistent cumulative gas");
             previous = cumulative;
-            if (index < firstTransaction) prefix = prefix.After(transactions[index], out _);
+            if (index < firstTransaction) prefix = prefix.After(transactions[index], rules.Eezl2Address, out _);
         }
         if (previous != execution.Block.Header.GasUsed)
             throw NativeCallTree.Invalid("native reconstruction gas does not cover the executed block");

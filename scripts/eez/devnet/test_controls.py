@@ -117,6 +117,9 @@ class StreamingControlInputTests(unittest.TestCase):
 
     def invoke(self, directory, mode, context, failure):
         directory = Path(directory)
+        manifest = directory / 'upstream.json'
+        if not manifest.exists():
+            manifest.write_text(json.dumps({'streaming': {'wire': 'prove.v2'}}))
         context = copy.deepcopy(context)
         (directory / 'fresh-follower.json').write_text(json.dumps(context))
         nodes = {role: Node(role) for role in ('l1', 'reference')}

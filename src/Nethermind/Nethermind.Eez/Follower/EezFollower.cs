@@ -194,7 +194,7 @@ public sealed class EezFollower(
             throw new L1SourceIncompleteException(block.Number, $"L1 reorganized block {block.Number} during the scan.");
         }
 
-        L1Anchor anchor = rules.UsesNativeContract ? header.ToAnchor() with { ParentHash = header.ParentHash } : header.ToAnchor();
+        L1Anchor anchor = header.ToAnchor() with { ParentHash = header.ParentHash };
         ScannedBatch[] batches = await scanner.Scan(block, header, token);
         SettledHead cursor = _cursor;
         try
@@ -206,6 +206,9 @@ public sealed class EezFollower(
                     cursor = await reconciler.Reconcile(scanned, anchor, cursor, _heads, token);
                 }
             }
+            if (rules.UsesRollup0NativeTransactions && block.Roots.Length != 0 &&
+                cursor.Endpoint.Hash!.ValueHash256 != block.Roots[^1].Root)
+                throw new EezFollowerException($"Rollup0 settlement in L1 block {block.Number} did not derive the last emitted root.");
         }
         catch (EezFollowerException e)
         {
@@ -218,7 +221,7 @@ public sealed class EezFollower(
             throw new L1SourceIncompleteException(block.Number, $"L1 reorganized block {block.Number} while it was derived: {e.Message}");
         }
 
-        if (rules.UsesNativeContract && !await IsCanonical(block.Number, block.Hash, token))
+        if (rules.UsesNativeSystemTransactions && !await IsCanonical(block.Number, block.Hash, token))
         {
             l1History?.Invalidate();
             throw new L1SourceIncompleteException(block.Number, "L1 reorganized during native derivation.");

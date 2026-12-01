@@ -66,8 +66,10 @@ impl Candidate {
         fs::write(directory.path().join("trusted-nodes.json"), "[]")?;
         let profile = std::env::var("EEZ_PROFILE")?;
         let native = profile == "rollupx";
+        let native_rollup0 = std::env::var("EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS").as_deref() == Ok("true");
+        let execution_profile = if native_rollup0 { "rollup0-native" } else { profile.as_str() };
         let settings = json!({
-            "profile": profile, "case": case, "l1": required("EEZ_L1_RPC_URL")?,
+            "profile": execution_profile, "case": case, "l1": required("EEZ_L1_RPC_URL")?,
             "database_id": directory.path().file_name().unwrap().to_string_lossy(),
             "l1_chain_id": required("EEZ_L1_CHAIN_ID")?,
             "registry": required("EEZ_REGISTRY_ADDRESS")?, "rollup_id": required("EEZ_ROLLUP_ID")?,
@@ -106,6 +108,8 @@ impl Candidate {
             "true".into(),
             "--Eez.SkipConsensusLayerCalls".into(),
             skip,
+            "--Eez.Rollup0NativeSystemTransactions".into(),
+            native_rollup0.to_string(),
             "--Eez.FollowerEnabled".into(),
             "true".into(),
             "--Eez.L1RpcUrl".into(),
@@ -301,6 +305,11 @@ impl Candidate {
     ) -> Result<()> {
         self.observe(reference, minimum, phase, json!({"native_state": expected}))
             .await
+    }
+
+    pub fn system_nonce(&self, native_calls: u64) -> String {
+        let nonce = if self.settings["profile"] == "rollup0-native" { 0 } else { native_calls };
+        format!("{nonce:#x}")
     }
 
     pub async fn verify_unsettled(
