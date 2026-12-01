@@ -936,12 +936,19 @@ public static class BasePersistence
         public readonly bool IsDisk => _slow >= SlowReadsForDisk || (_slow == 1 && Timed <= MissesPerSlowRead);
     }
 
+    internal interface IOwnedTrieRlpReader
+    {
+        IOwnedTrieRlpReader UnwrapOwnedTrieReader();
+        byte[]? TryLoadStateRlpOwned(in TreePath path, ReadFlags flags);
+        byte[]? TryLoadStorageRlpOwned(in ValueHash256 address, in TreePath path, ReadFlags flags);
+    }
+
     public class Reader<TFlatReader, TTrieReader>(
         TFlatReader flatReader,
         TTrieReader trieReader,
         StateId currentState,
         IDisposable disposer)
-        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader
+        : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader, BasePersistence.IOwnedTrieRlpReader
         where TFlatReader : struct, IFlatReader
         where TTrieReader : struct, ITrieReader
     {
@@ -959,6 +966,24 @@ public static class BasePersistence
             _flatReader.TryGetSlot(address, in slot, ref outValue);
 
         public MigrationCursor? GetMigrationCursor() => null;
+
+        BasePersistence.IOwnedTrieRlpReader BasePersistence.IOwnedTrieRlpReader.UnwrapOwnedTrieReader() => this;
+
+        [SkipLocalsInit]
+        public byte[]? TryLoadStateRlpOwned(in TreePath path, ReadFlags flags)
+        {
+            byte[]? rlp = null;
+            _trieReader.TryLoadStateRlp(path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            return rlp;
+        }
+
+        [SkipLocalsInit]
+        public byte[]? TryLoadStorageRlpOwned(in ValueHash256 address, in TreePath path, ReadFlags flags)
+        {
+            byte[]? rlp = null;
+            _trieReader.TryLoadStorageRlp(address, path, flags, static (value, result) => result[0] = value.ToArray(), new Span<byte[]?>(ref rlp));
+            return rlp;
+        }
 
         public bool TryLoadStateRlp<TArg>(in TreePath path, ReadFlags flags, ReadOnlySpanAction<byte, TArg> action, TArg arg) where TArg : allows ref struct =>
             _trieReader.TryLoadStateRlp(path, flags, action, arg);

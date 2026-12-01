@@ -36,6 +36,9 @@ public abstract class WorldStateDecorator(IWorldState state) : IWorldState
     public Task HintBal(ReadOnlyBlockAccessList bal)
         => State.HintBal(bal);
 
+    public Task HintBal(ReadOnlyBlockAccessList bal, bool writesOnly)
+        => State.HintBal(bal, writesOnly);
+
     public bool SupportsPrefetch => State.SupportsPrefetch;
 
     public bool IsTrieBacked => State.IsTrieBacked;

@@ -197,6 +197,9 @@ public partial class TrieStoreScopeProvider(
 
         private void WarmAccount(IWorldStateScopeProvider.IAsyncBalReaderSink sink, in ReadOnlyAccountChanges ac)
         {
+            bool writesOnly = sink.WritesOnly;
+            if (writesOnly && !ac.HasStateChanges) return;
+
             Address address = ac.Address;
 
             // Swallow MissingTrieNodeException so a partially-synced trie can't blow up
@@ -222,13 +225,22 @@ public partial class TrieStoreScopeProvider(
                 if (storageRoot == Keccak.EmptyTreeHash) return;
 
                 ReadOnlySpan<UInt256> changed = ac.ChangedSlots;
-                ReadOnlySpan<UInt256> reads = ac.StorageReads;
+                ReadOnlySpan<UInt256> reads = writesOnly ? default : ac.StorageReads;
                 if (changed.Length + reads.Length == 0) return;
 
                 // Sorted-merge walk over (ChangedSlots, StorageReads) — both arrays are
                 // ascending and disjoint, so one merged pass keeps adjacent trie paths
                 // hot across consecutive Get calls.
                 StorageTree storageTree = _scopeProvider.CreateStorageTree(address, storageRoot);
+                if (writesOnly)
+                {
+                    for (int i = 0; i < changed.Length; i++)
+                    {
+                        storageTree.Get(in changed[i], out _);
+                    }
+                    return;
+                }
+
                 int slotIndex = 0;
                 int readIndex = 0;
                 while (slotIndex < changed.Length || readIndex < reads.Length)

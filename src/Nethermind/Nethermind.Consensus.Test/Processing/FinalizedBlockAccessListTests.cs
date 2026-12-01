@@ -343,6 +343,53 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
         block.DisposeAccountChanges();
     }
 
+    [Test]
+    public void Reconstruction_starts_writes_only_warmup_before_receipts_and_awaits_it_before_apply([Values] bool withTransaction)
+    {
+        using TestEnvironment env = new(useFlatDb);
+        TxReceipt[] receipts = [new TxReceipt { StatusCode = 1, GasUsedTotal = 21000, Bloom = Bloom.Empty, Logs = [] }];
+        Block block = env.CreateBlock(withTransaction: withTransaction,
+            receiptsRoot: withTransaction ? ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, Amsterdam.Instance, null) : null);
+        env.Beacon.GetFinalizedHash().Returns(block.Hash);
+        env.ReceiptConfig.StoreReceipts = withTransaction;
+        if (withTransaction) env.Receipts.Insert(block, receipts, ensureCanonical: false);
+
+        List<string> events = [];
+        System.Threading.Tasks.TaskCompletionSource warmupCompleted = new(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+        IWorldState state = Substitute.For<IWorldState>();
+        state.StateRoot.Returns(block.StateRoot!);
+        state.HintBal(block.BlockAccessList!, true).Returns(_ =>
+        {
+            events.Add("hint-started");
+            if (!withTransaction) warmupCompleted.TrySetResult();
+            return warmupCompleted.Task;
+        });
+        state.When(s => s.Commit(Amsterdam.Instance)).Do(_ =>
+        {
+            Assert.That(warmupCompleted.Task.IsCompleted, Is.True, "warmup must finish before pre-apply commit");
+            events.Add("commit");
+        });
+        state.When(s => s.ApplyBal(block.BlockAccessList!, Arg.Any<CancellationToken>())).Do(_ => events.Add("apply"));
+
+        IReceiptStorage receiptStorage = Substitute.For<IReceiptStorage>();
+        receiptStorage.HasBlock(block.Number, block.Hash!).Returns(true);
+        receiptStorage.Get(block).Returns(_ =>
+        {
+            events.Add("receipts-loaded");
+            warmupCompleted.TrySetResult();
+            return receipts;
+        });
+
+        FinalizedBlockAccessListProcessor processor = new(env.Recording, env.Policy, state, receiptStorage, env.Recovery, LimboLogs.Instance);
+        processor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, Amsterdam.Instance);
+
+        string[] expected = withTransaction
+            ? ["hint-started", "receipts-loaded", "commit", "apply"]
+            : ["hint-started", "commit", "apply"];
+        Assert.That(events, Is.EqualTo(expected));
+        block.DisposeAccountChanges();
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void Consecutive_finalized_blocks_reconstruct_through_branch_processing(bool mismatchSecond)

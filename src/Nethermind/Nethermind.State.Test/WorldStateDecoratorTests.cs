@@ -3,6 +3,9 @@
 
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
+using Nethermind.Core.BlockAccessLists;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
 using NSubstitute;
 using NUnit.Framework;
@@ -17,12 +20,14 @@ public class WorldStateDecoratorTests
     /// </summary>
     [TestCase(nameof(IWorldState.Prefetch))]
     [TestCase("get_" + nameof(IWorldState.SupportsPrefetch))]
+    [TestCase(nameof(IWorldState.HintBal))]
     public void Decorator_forwards_prefetch_members(string member)
     {
         InterfaceMapping map = typeof(WorldStateDecorator).GetInterfaceMap(typeof(IWorldState));
-        MethodInfo target = map.TargetMethods.Single(method => method.Name == member);
+        MethodInfo[] targets = map.TargetMethods.Where(method => method.Name == member).ToArray();
 
-        Assert.That(target.DeclaringType, Is.EqualTo(typeof(WorldStateDecorator)));
+        Assert.That(targets, Is.Not.Empty);
+        Assert.That(targets.Select(method => method.DeclaringType), Is.All.EqualTo(typeof(WorldStateDecorator)));
     }
 
     [Test]
@@ -32,6 +37,20 @@ public class WorldStateDecoratorTests
         inner.SupportsPrefetch.Returns(supported);
 
         Assert.That(new Forwarding(inner).SupportsPrefetch, Is.EqualTo(supported));
+    }
+
+    [Test]
+    public void Decorator_forwards_hint_bal_writes_only([Values] bool writesOnly)
+    {
+        IWorldState inner = Substitute.For<IWorldState>();
+        Task expected = new(() => { });
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.TestObject;
+        inner.HintBal(bal, writesOnly).Returns(expected);
+
+        Task actual = new Forwarding(inner).HintBal(bal, writesOnly);
+
+        Assert.That(actual, Is.SameAs(expected));
+        inner.Received(1).HintBal(bal, writesOnly);
     }
 
     private sealed class Forwarding(IWorldState state) : WorldStateDecorator(state);

@@ -3036,10 +3036,71 @@ public class FlatWorldStateScopeProviderTests
         }
     }
 
+    [Test]
+    public async Task HintBal_WritesOnly_PrefetchesAndReadsOnlyChangedAccounts([Values] bool alreadyWarmInMemory)
+    {
+        PrefetchRecordingReader reader = new()
+        {
+            Plan = alreadyWarmInMemory ? IPersistence.PrefetchColumns.None : IPersistence.PrefetchColumns.All,
+        };
+        using TestContext ctx = new(persistenceReader: reader);
+        RecordingBalReaderSink sink = new() { WritesOnly = true };
+
+        await ctx.Scope.HintBal(CreateBal(WrittenAccount(TestItem.AddressA, BalWriteKind.Storage), ReadOnlyAccount(TestItem.AddressB)), sink);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.AccountSamples, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(reader.SlotSamples, Is.Empty);
+            Assert.That(reader.Accounts, Is.EqualTo(alreadyWarmInMemory ? Array.Empty<Address>() : new[] { TestItem.AddressA }));
+            Assert.That(reader.Slots, Is.Empty);
+            Assert.That(sink.AccountReads, Is.EqualTo(alreadyWarmInMemory ? Array.Empty<Address>() : new[] { TestItem.AddressA }));
+            Assert.That(sink.SlotReads, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task ApplyBal_PrefetchesChangedAccountsOnlyWhenNotAlreadyHinted([Values] bool hintedFirst)
+    {
+        PrefetchRecordingReader reader = new();
+        using TestContext ctx = new(persistenceReader: reader);
+        ReadOnlyBlockAccessList bal = CreateBal(WrittenAccount(TestItem.AddressA, BalWriteKind.Balance), ReadOnlyAccount(TestItem.AddressB));
+        if (hintedFirst)
+        {
+            await ctx.Scope.HintBal(bal, new RecordingBalReaderSink { WritesOnly = true });
+        }
+
+        ctx.Scope.ApplyBal(bal);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.Accounts, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(reader.Slots, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void EmptyWriteBatchDispose_DoesNotAdvanceHintSequenceId([Values] bool hasWrites)
+    {
+        using TestContext ctx = new();
+        int before = ctx.Scope.HintSequenceId;
+
+        using (IWorldStateScopeProvider.IWorldStateWriteBatch batch = ctx.Scope.StartWriteBatch(1))
+        {
+            if (hasWrites) batch.Set(TestItem.AddressA, new Account(1, 1));
+        }
+
+        Assert.That(ctx.Scope.HintSequenceId, Is.EqualTo(hasWrites ? before + 1 : before));
+    }
+
     private sealed class RecordingBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink
     {
         private readonly Lock _lock = new();
         private readonly List<Address> _accountReads = [];
+        private int _slotReads;
+
+        public bool WritesOnly { get; init; }
+        public int SlotReads => Volatile.Read(ref _slotReads);
 
         public Address[] AccountReads
         {
@@ -3054,7 +3115,7 @@ public class FlatWorldStateScopeProviderTests
             lock (_lock) _accountReads.Add(address);
         }
 
-        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) { }
+        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) => Interlocked.Increment(ref _slotReads);
 
         public bool StillNeeded(Address address, out Account? account)
         {

@@ -398,10 +398,12 @@ namespace Nethermind.State
             return ScopeProvider.HasStateForTargetBlock(targetBlock);
         }
 
-        public Task HintBal(ReadOnlyBlockAccessList bal)
+        public Task HintBal(ReadOnlyBlockAccessList bal) => HintBal(bal, writesOnly: false);
+
+        public Task HintBal(ReadOnlyBlockAccessList bal, bool writesOnly)
         {
             GuardInScope();
-            return _currentScope.HintBal(bal);
+            return _currentScope.HintBal(bal, writesOnly ? WritesOnlyBalReaderSink.Instance : null);
         }
 
         /// <inheritdoc/>
@@ -470,7 +472,7 @@ namespace Nethermind.State
             _persistentStorageProvider.Commit(tracer);
             _stateProvider.Commit(releaseSpec, tracer, commitRoots, isGenesis);
 
-            if (commitRoots)
+            if (commitRoots && (_persistentStorageProvider.HasRootsToUpdate || _stateProvider.ChangedAccountCount > 0))
             {
                 using IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = _currentScope.StartWriteBatch(_stateProvider.ChangedAccountCount);
                 writeBatch.OnAccountUpdated += _onAccountUpdated;
@@ -569,5 +571,16 @@ namespace Nethermind.State
                 }
             }
         }
+    }
+
+    internal sealed class WritesOnlyBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink
+    {
+        public static readonly WritesOnlyBalReaderSink Instance = new();
+
+        public bool WritesOnly => true;
+
+        public void OnAccountRead(Address address, Account? account) { }
+
+        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) { }
     }
 }
