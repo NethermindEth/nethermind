@@ -311,24 +311,21 @@ public partial class EngineModuleTests
         Assert.That(response, Is.EqualTo("{\"jsonrpc\":\"2.0\",\"result\":[],\"id\":67}"));
     }
 
-    private static IEnumerable<(SyncMode SyncMode, bool IsSyncing, bool Serves)> GetBlobsSyncStates()
+    /// <summary>Following the head while history downloads, and beacon control nine blocks behind its target.</summary>
+    private static IEnumerable<(SyncingResult Snapshot, bool Serves)> GetBlobsSyncStates()
     {
-        yield return (SyncMode.StateNodes | SyncMode.FastHeaders, true, false);
-        yield return (SyncMode.Full, true, false);
-        yield return (SyncMode.WaitingForBlock | SyncMode.FastBodies | SyncMode.FastReceipts, true, true);
-        yield return (SyncMode.WaitingForBlock, false, true);
-        yield return (SyncMode.Disconnected, false, true);
-        yield return (SyncMode.Disconnected, true, false);
+        yield return (new SyncingResult { IsSyncing = true, CurrentBlock = 100, HighestBlock = 100, SyncMode = SyncMode.WaitingForBlock | SyncMode.FastBodies | SyncMode.FastReceipts }, true);
+        yield return (new SyncingResult { IsSyncing = true, CurrentBlock = 100, HighestBlock = 109, SyncMode = SyncMode.WaitingForBlock }, false);
     }
 
     [Test]
     public async Task GetBlobs_should_return_null_only_while_behind_head(
         [Values(2, 3)] int version,
-        [ValueSource(nameof(GetBlobsSyncStates))] (SyncMode SyncMode, bool IsSyncing, bool Serves) state)
+        [ValueSource(nameof(GetBlobsSyncStates))] (SyncingResult Snapshot, bool Serves) state)
     {
         IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
-        syncingInfo.SyncMode.Returns(state.SyncMode);
-        syncingInfo.IsSyncing().Returns(state.IsSyncing);
+        syncingInfo.SyncMode.Returns(state.Snapshot.SyncMode);
+        syncingInfo.GetFullInfo().Returns(state.Snapshot);
         using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Osaka.Instance, configurer: builder => builder.AddSingleton(syncingInfo));
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 

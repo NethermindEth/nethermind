@@ -32,7 +32,6 @@ using System.Text.Json.Nodes;
 using System.Reflection;
 using Nethermind.Facade.Eth;
 using Nethermind.State;
-using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Test;
@@ -943,11 +942,11 @@ public partial class EngineModuleTests
 
     [Test]
     public async Task GetBlobsV4_should_return_null_only_while_behind_head(
-        [ValueSource(nameof(GetBlobsSyncStates))] (SyncMode SyncMode, bool IsSyncing, bool Serves) state)
+        [ValueSource(nameof(GetBlobsSyncStates))] (SyncingResult Snapshot, bool Serves) state)
     {
         IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
-        syncingInfo.SyncMode.Returns(state.SyncMode);
-        syncingInfo.IsSyncing().Returns(state.IsSyncing);
+        syncingInfo.SyncMode.Returns(state.Snapshot.SyncMode);
+        syncingInfo.GetFullInfo().Returns(state.Snapshot);
         using MergeTestBlockchain chain = await CreateBlockchain(releaseSpec: Amsterdam.Instance, configurer: builder => builder.AddSingleton(syncingInfo));
         IEngineRpcModule rpcModule = chain.EngineRpcModule;
 
@@ -959,14 +958,19 @@ public partial class EngineModuleTests
             .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyA).TestObject;
         Assert.That(chain.TxPool.SubmitTx(blobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
+        BlobCellMask requestedMask = BlobCellMask.FromIndices([0]);
+        ShardBlobNetworkWrapper wrapper = (ShardBlobNetworkWrapper)blobTx.NetworkWrapper!;
+        Assert.That(BlobCellsHelper.TryGetFlattenedCells(wrapper, requestedMask, out byte[][] expectedCells), Is.True);
+        byte[][] expectedProofs = BlobCellsHelper.SelectProofs(wrapper, 0, requestedMask);
+
         using ResultWrapper<IReadOnlyList<BlobCellsAndProofs?>?> result =
-            await rpcModule.engine_getBlobsV4([blobTx.BlobVersionedHashes![0]!], ToBitArray(BlobCellMask.FromIndices([0])));
+            await rpcModule.engine_getBlobsV4([blobTx.BlobVersionedHashes![0]!], ToBitArray(requestedMask));
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Result, Is.EqualTo(Result.Success));
-            Assert.That(result.Data, state.Serves ? Is.Not.Null : Is.Null);
-            Assert.That(result.Data?[0], state.Serves ? Is.Not.Null : Is.Null, "the first entry");
+            Assert.That(result.Data?.Select(static entry => (entry?.BlobCells, entry?.Proofs)),
+                state.Serves ? Is.EqualTo(new[] { (expectedCells, expectedProofs) }) : Is.Null, "the requested cell and proof");
         }
     }
 
@@ -1255,7 +1259,7 @@ public partial class EngineModuleTests
     private static void ConfigureBlobPoolAvailable(ContainerBuilder builder)
     {
         IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
-        syncingInfo.IsSyncing().Returns(false);
+        syncingInfo.GetFullInfo().Returns(SyncingResult.NotSyncing);
         builder.AddSingleton(syncingInfo);
     }
 
