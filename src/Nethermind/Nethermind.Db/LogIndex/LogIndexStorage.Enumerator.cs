@@ -92,15 +92,9 @@ public partial class LogIndexStorage
             if (_value is null)
                 return TryStart(Math.Max(target, _from));
 
-            if (_value[_index] >= target)
-                return true;
-
             if (target <= _value[_count - 1])
             {
-                int nextIndex = _index + 1;
-                _index = _value[nextIndex] >= target
-                    ? nextIndex
-                    : nextIndex + 1 + BinarySearch(_value.AsSpan(nextIndex + 1, _count - nextIndex - 1), target);
+                _index += 2 + BinarySearch(_value.AsSpan(_index + 2, _count - _index - 2), target);
                 return _value[_index] <= _to || Complete();
             }
 
