@@ -750,7 +750,7 @@ public abstract partial class BlockchainTestBase
             IEnumerable<string> paramsRaw = enginePayload.Params.Select(static p => p.GetRawText());
             if (newPayloadVersion < EngineApiVersions.NewPayload.V7 && enginePayload.Params[0].TryGetProperty("dependencyProof", out _))
             {
-                // EELS still sends an EIP-8288 payload on its parent fork's version; execution-apis#1041 gives it
+                // EELS still sends an EIP-8141 payload on its parent fork's version; execution-apis#1041 gives it
                 // engine_newPayloadV7, which adds an inclusion list after the execution requests.
                 paramsRaw = paramsRaw.Take(NewPayloadParamCounts[newPayloadVersion]).Concat(["[]"]);
                 newPayloadVersion = EngineApiVersions.NewPayload.V7;
@@ -1088,9 +1088,11 @@ public abstract partial class BlockchainTestBase
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_EXECUTION", fragment);
         foreach (string fragment in FrameExceptionFragments.Decode)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_FORMAT", fragment);
-        foreach (string fragment in (string[])[FrameTxDependencyProof.TooLarge, FrameTxDependencyProof.Malformed, AggregatedDependencyProof.Malformed, AggregatedDependencyProof.InvalidStark])
+        yield return ("BlockException.INVALID_DEPENDENCY_PROOF", BlockDependencyProof.TooLarge);
+        yield return ("BlockException.INVALID_DEPENDENCY_PROOF", BlockDependencyProof.UnsupportedVersion);
+        foreach (string fragment in (string[])[AggregatedDependencyProofHandler.UnexpectedProof, AggregatedDependencyProof.Malformed, AggregatedDependencyProof.InvalidStark])
             yield return ("BlockException.INVALID_DEPENDENCY_PROOF", fragment);
-        yield return ("BlockException.INVALID_DEPENDENCY_PROOF_HASH", FrameTxDependencyProof.HashMismatch);
+        yield return ("BlockException.INVALID_DEPENDENCY_PROOF_HASH", BlockDependencyProof.HashMismatch);
         foreach (string fragment in FrameExceptionFragments.FeeOverflow)
         {
             yield return ("TransactionException.GASPRICE_OVERFLOW", fragment);

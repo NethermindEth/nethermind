@@ -366,10 +366,10 @@ public class BranchProcessorVerdictTests
         Block block = Build.A.Block.WithParent(parent).TestObject;
         TestLogger logger = new() { IsDebug = false, IsTrace = false };
         BranchProcessor branchProcessor = CreateBranchProcessor(logManager: new OneLoggerLogManager(new ILogger(logger)));
-        branchProcessor.BlockProcessing += (_, _) => throw new FrameTxDependencyProof.UnavailableException(FrameTxDependencyProof.Unavailable);
+        branchProcessor.BlockProcessing += (_, _) => throw new BlockDependencyProof.UnavailableException(BlockDependencyProof.Unavailable);
 
         Assert.That(() => branchProcessor.Process(parent, [block], ProcessingOptions.None, NullBlockTracer.Instance),
-            Throws.TypeOf<FrameTxDependencyProof.UnavailableException>());
+            Throws.TypeOf<BlockDependencyProof.UnavailableException>());
         Assert.That(logger.LogList, Is.Empty);
     }
 

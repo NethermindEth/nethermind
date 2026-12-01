@@ -4,6 +4,8 @@
 using System;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm.Precompiles;
@@ -29,6 +31,8 @@ namespace Nethermind.TxPool.Filters;
 /// A gossiped transaction's verification yields between claims to block processing and to this node's block
 /// building, and is deferred, as <see cref="FrameTxSimulationFilter"/> defers its simulation. A verifier this node cannot
 /// run, such as a missing native leanSPHINCS backend, defers the transaction without a verdict.
+/// Verifier runs that succeeded are remembered by verifier and resolved input, so resubmitting the same proofs beside one
+/// altered frame costs only the altered frame's verification. The gas each claim needs is checked at the current head.
 /// </remarks>
 /// <param name="verifierPrecompiles">Resolves a verifier precompile; the node's own by default.</param>
 internal sealed class FrameTxProofFilter(
@@ -38,6 +42,9 @@ internal sealed class FrameTxProofFilter(
     Func<Address, IPrecompile?>? verifierPrecompiles = null)
     : IIncomingTxFilter
 {
+    private const int HeldClaimCacheSize = 4096;
+
+    private readonly LruKeyCache<ValueHash256> _heldClaims = new(HeldClaimCacheSize, nameof(FrameTxProofFilter));
     private readonly Func<bool>? _blockWorkInProgress = headInfo is null ? null : () => headInfo.IsProcessingBlock || headInfo.IsBuildingBlock;
 
     public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
@@ -55,7 +62,7 @@ internal sealed class FrameTxProofFilter(
         string? error;
         try
         {
-            valid = FrameTxProofVerifier.VerifyPrecompileClaims(tx, spec, local || state.ReAddedFromReorg ? null : _blockWorkInProgress, out preempted, out error, verifierPrecompiles);
+            valid = FrameTxProofVerifier.VerifyPrecompileClaims(tx, spec, local || state.ReAddedFromReorg ? null : _blockWorkInProgress, out preempted, out error, verifierPrecompiles, _heldClaims);
         }
         catch (NativeLeanBackendException e)
         {

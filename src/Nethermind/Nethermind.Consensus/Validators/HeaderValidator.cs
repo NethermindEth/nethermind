@@ -508,16 +508,16 @@ namespace Nethermind.Consensus.Validators
             return true;
         }
 
-        /// <summary>Checks the EIP-8288 dependency proof hash is present exactly when the fork enables it.</summary>
+        /// <summary>Checks the EIP-8141 dependency proof hash is present exactly when the fork enables it.</summary>
         /// <remarks>A genesis header is exempt from the presence check: it has no transactions to depend on.</remarks>
         protected bool ValidateDependencyProofHash(BlockHeader header, IReleaseSpec spec, ref string? error)
         {
-            if (spec.IsEip8288Enabled ? header.DependencyProofHash is not null || header.IsGenesis : header.DependencyProofHash is null)
+            if (spec.IsDependencyProofEnabled ? header.DependencyProofHash is not null || header.IsGenesis : header.DependencyProofHash is null)
             {
                 return true;
             }
 
-            error = spec.IsEip8288Enabled ? BlockErrorMessages.MissingDependencyProofHash : BlockErrorMessages.DependencyProofHashNotEnabled;
+            error = spec.IsDependencyProofEnabled ? BlockErrorMessages.MissingDependencyProofHash : BlockErrorMessages.DependencyProofHashNotEnabled;
             if (_logger.IsWarn) _logger.Warn(error);
             return false;
         }

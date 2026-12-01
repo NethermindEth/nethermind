@@ -13,6 +13,10 @@ namespace Nethermind.Core;
 public static class Eip8141Constants
 {
     public const int MaxFrames = 64;
+
+    /// <summary><c>MAX_DEPENDENCY_PROOF_BYTES</c>: the largest dependency proof a block may carry, whatever its version.</summary>
+    /// <remarks>A proof version may bound its own proofs lower.</remarks>
+    public const int MaxDependencyProofBytes = 8_388_608;
     public const long IntrinsicGasCost = 12_000;
     public const long PerFrameGasCost = 475;
     public const ulong Secp256k1VerifierGasCost = 3_000;

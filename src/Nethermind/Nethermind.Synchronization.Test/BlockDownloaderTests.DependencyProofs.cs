@@ -28,7 +28,7 @@ using IContainer = Autofac.IContainer;
 
 namespace Nethermind.Synchronization.Test;
 
-// EIP-8288 and EIP-8512: neither headers nor bodies carry the dependency proof, so forward sync asks for it in
+// EIP-8141 and EIP-8512: neither headers nor bodies carry the dependency proof, so forward sync asks for it in
 // requests of its own, after the body, through a peer the pool allocates.
 public partial class BlockDownloaderTests
 {
@@ -137,7 +137,7 @@ public partial class BlockDownloaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(next?.DependencyProofsRequests.Count ?? 0, Is.Zero, "the empty proof is not requested");
-            foreach (BlockHeader header in headers) Assert.That(proofStore.Get(header.Number, header.Hash!), Is.Empty);
+            foreach (BlockHeader header in headers) Assert.That(proofStore.Get(header.Number, header.Hash!), Is.EqualTo(Array.Empty<byte>()));
         }
     }
 

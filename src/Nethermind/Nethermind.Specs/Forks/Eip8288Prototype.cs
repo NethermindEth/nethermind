@@ -14,5 +14,6 @@ public class Eip8288Prototype() : NamedReleaseSpec<Eip8288Prototype>(Eip8141Prot
     {
         spec.Name = "Eip8288Prototype";
         spec.IsEip8288Enabled = true;
+        spec.IsDependencyProofEnabled = true;
     }
 }

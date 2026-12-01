@@ -48,7 +48,7 @@ public partial class BlockProcessor(
     IWithdrawalProcessor withdrawalProcessor,
     IExecutionRequestsProcessor executionRequestsProcessor,
     IBlockAccessListManager balManager,
-    ILeanProofVerifier? leanProofVerifier = null)
+    IDependencyProofHandler? dependencyProofHandler = null)
     : IBlockProcessor
 {
     private static readonly ParallelOptions SmallBloomOptions = new() { MaxDegreeOfParallelism = 2 };
@@ -235,19 +235,17 @@ public partial class BlockProcessor(
         _systemContractHandler.ApplyBlockhashStateChanges(header, spec);
         CommitState(spec);
 
-        // EIP-8288: a block being validated proves its stripped proof frames before they execute, and one being produced
-        // commits to its proof, empty until aggregation strips proofs. The zkVM guest's input carries no proof, so there
-        // a stripped proof frame fails.
+        // EIP-8141: a block being validated readies its transactions with its dependency proof; a block being produced
+        // builds the proof once its transactions are chosen. The zkVM guest's input carries no dependency proof.
         bool isProducing = _blockTransactionsExecutor is IBlockProductionTransactionsExecutor;
-        bool hasDependencyProof = !ZkEvmFlag.IsActive && spec.IsEip8288Enabled;
-        if (hasDependencyProof && !isProducing)
+        bool hasDependencyProof = !ZkEvmFlag.IsActive && spec.IsDependencyProofEnabled;
+        TxReceipt[] receipts;
+        using (hasDependencyProof && !isProducing ? BlockDependencyProof.Attach(block, dependencyProofHandler, options.ContainsFlag(ProcessingOptions.NoValidation)) : null)
         {
-            FrameTxDependencyProof.Verify(block, leanProofVerifier, trustBlock: options.ContainsFlag(ProcessingOptions.NoValidation));
+            receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
         }
 
-        TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
-
-        if (hasDependencyProof && isProducing) FrameTxDependencyProof.Commit(block);
+        if (hasDependencyProof && isProducing) BlockDependencyProof.Build(block, dependencyProofHandler);
 
         // Signal that transactions are done — subscribers can cancel background work (e.g. prewarmer)
         // to free the thread pool for blooms, receipts root, state root parallel work below

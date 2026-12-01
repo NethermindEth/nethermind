@@ -28,7 +28,7 @@ using Nethermind.TxPool;
 
 namespace Nethermind.Network.P2P.Subprotocols.Eth.V74;
 
-/// <summary>EIP-8512 <c>eth/74</c>: <c>eth/72</c> plus the exchange of the EIP-8288 dependency proofs that neither headers nor bodies carry.</summary>
+/// <summary>EIP-8512 <c>eth/74</c>: <c>eth/72</c> plus the exchange of the EIP-8141 dependency proofs that neither headers nor bodies carry.</summary>
 /// <remarks>EIP-8512 extends EIP-8408's <c>eth/73</c>, whose indexed cell requests this client does not implement, so this
 /// handler is built on <c>eth/72</c> and exchanges cells only in the shared-mask forms.</remarks>
 public class Eth74ProtocolHandler(
@@ -55,7 +55,7 @@ public class Eth74ProtocolHandler(
     private static readonly Func<DependencyProofsMessage, int, DependencyProofsMessage> SelectProofs = static (message, _) => message;
 
     private MessageDictionary<GetDependencyProofsMessage, DependencyProofsMessage>? _proofRequests;
-    private readonly RateLimiter _serveLimiter = new(Eth74Protocol.MaxServedRequestsPerSecond);
+    private readonly RateLimiter _serveLimiter = new(Eth74Protocol.MaxServedUnitsPerSecond);
 
     private MessageDictionary<GetDependencyProofsMessage, DependencyProofsMessage> ProofRequests =>
         LazyInitializer.EnsureInitialized(ref _proofRequests, () => new(this));
@@ -81,22 +81,27 @@ public class Eth74ProtocolHandler(
         }
     }
 
-    /// <remarks>EIP-8512 asks for rate limiting against amplification. A request arriving with too long a backlog is answered
-    /// with no proofs, which its sender treats as unavailable and asks another peer for.</remarks>
+    /// <remarks>EIP-8512 asks for rate limiting against amplification, so the budget is charged by the bytes served, not
+    /// the requests. A request arriving with too long a backlog is answered with no proofs, which its sender treats as
+    /// unavailable and asks another peer for.</remarks>
     private async Task<DependencyProofsMessage> Handle(GetDependencyProofsMessage request, CancellationToken cancellationToken)
     {
         using GetDependencyProofsMessage req = request;
         if (_serveLimiter.Backlog > Eth74Protocol.MaxServeBacklog) return new DependencyProofsMessage(req.RequestId, new ArrayPoolList<byte[]>(0));
         await _serveLimiter.WaitAsync(cancellationToken);
 
-        ReadOnlySpan<Hash256> hashes = req.Hashes.AsSpan();
-        ArrayPoolList<byte[]> proofs = [with(hashes.Length)];
+        IReadOnlyList<Hash256> hashes = req.Hashes;
+        ArrayPoolList<byte[]> proofs = [with(hashes.Count)];
         long totalSize = 0;
-        for (int i = 0; i < hashes.Length && totalSize < Eth74Protocol.SoftResponseLimit && !cancellationToken.IsCancellationRequested; i++)
+        long charged = 1;
+        for (int i = 0; i < hashes.Count && totalSize < Eth74Protocol.SoftResponseLimit && !cancellationToken.IsCancellationRequested; i++)
         {
             byte[] proof = GetProof(hashes[i]);
             proofs.Add(proof);
             totalSize += Rlp.LengthOf(proof);
+
+            // Charged as served: taking the slots, without waiting for them, pushes the peer's later requests back.
+            for (; charged * Eth74Protocol.ServeBudgetUnit < totalSize; charged++) _ = _serveLimiter.WaitAsync(CancellationToken.None);
         }
 
         return new DependencyProofsMessage(req.RequestId, proofs);
