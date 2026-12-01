@@ -365,35 +365,57 @@ public class TxPoolSourceTests
     }
 
     [Test]
-    public void GetTransactions_keeps_the_measured_gas_of_a_resolved_blob_tx_on_its_light_record()
+    public void GetTransactions_scores_a_blob_tx_by_the_gas_its_last_execution_measured()
     {
         TestSingleReleaseSpecProvider specProvider = new(Cancun.Instance);
-        MempoolTransaction blobTx = Build.A.Transaction
-            .WithShardBlobTxTypeAndFields()
+        // Four blobs each, so only one of the two fits a Cancun block and the knapsack scores them by premium * gas.
+        MempoolTransaction BlobTx(PrivateKey key, UInt256 premium) => Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(4)
             .WithMaxFeePerGas(1000.GWei)
-            .WithMaxPriorityFeePerGas(500.GWei)
+            .WithMaxPriorityFeePerGas(premium)
             .WithGasLimit(100_000)
-            .SignedAndResolved(TestItem.PrivateKeyA)
+            .SignedAndResolved(key)
             .MempoolTestObject;
-        blobTx.Transaction.SpentGas = 30_000;
-        LightTransaction lightTx = new(blobTx);
+        MempoolTransaction overEstimated = BlobTx(TestItem.PrivateKeyA, 2.GWei);
+        MempoolTransaction exact = BlobTx(TestItem.PrivateKeyB, 1.GWei);
         ITxPool txPool = Substitute.For<ITxPool>();
-        SetPendingForProduction(txPool, blobTransactions: new Dictionary<AddressAsKey, MempoolTransaction[]> { { TestItem.AddressA, [lightTx] } });
-        txPool.TryGetPendingBlobTransaction(Arg.Is<Hash256>(h => h == blobTx.Hash), out Arg.Any<MempoolTransaction?>())
-            .Returns(x =>
-            {
-                x[1] = blobTx;
-                return true;
-            });
+        SetPendingForProduction(txPool, blobTransactions: new Dictionary<AddressAsKey, MempoolTransaction[]>
+        {
+            { TestItem.AddressA, [new LightTransaction(overEstimated)] },
+            { TestItem.AddressB, [new LightTransaction(exact)] },
+        });
+        foreach (MempoolTransaction blobTx in new[] { overEstimated, exact })
+        {
+            txPool.TryGetPendingBlobTransaction(Arg.Is<Hash256>(h => h == blobTx.Hash), out Arg.Any<MempoolTransaction?>())
+                .Returns(x =>
+                {
+                    x[1] = blobTx;
+                    return true;
+                });
+        }
         ITxFilterPipeline txFilterPipeline = Substitute.For<ITxFilterPipeline>();
         txFilterPipeline.Execute(Arg.Any<Transaction>(), Arg.Any<TxFilterContext>()).Returns(true);
         TxPoolTxSource txSource = new(txPool, specProvider, new TransactionComparerProvider(specProvider, Build.A.BlockTree().TestObject),
             LimboLogs.Instance, txFilterPipeline, new BlocksConfig { SecondsPerSlot = 12 }, CreateSpecChangeTxValidator(specProvider));
 
-        _ = txSource.GetTransactions(Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).TestObject,
-            Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject, long.MaxValue).ToArray();
+        Hash256?[] ProduceBlock()
+        {
+            List<Hash256?> built = [];
+            foreach (MempoolTransaction tx in txSource.GetTransactions(Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).TestObject,
+                Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject, long.MaxValue))
+            {
+                built.Add(tx.Hash);
+                // Execution measures the gas on the full transaction it was handed.
+                if (ReferenceEquals(tx, overEstimated)) tx.Transaction.SpentGas = 20_000;
+            }
+            return [.. built];
+        }
 
-        Assert.That(lightTx.SpentGas, Is.EqualTo(30_000UL));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ProduceBlock(), Is.EqualTo(new[] { overEstimated.Hash }), "its gas limit outscores the other");
+            Assert.That(ProduceBlock(), Is.EqualTo(new[] { exact.Hash }), "the gas it measured no longer does");
+        }
     }
 
     // A blob-carrying frame tx routed to the blob pool is metered against the block blob budget like a

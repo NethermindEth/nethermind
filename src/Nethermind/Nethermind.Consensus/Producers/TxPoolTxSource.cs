@@ -118,6 +118,8 @@ namespace Nethermind.Consensus.Producers
                     if (TryResolveSelectedBlob(blobTx, out MempoolTransaction? fullBlobTx))
                     {
                         yield return fullBlobTx;
+                        // The consumer has executed the full transaction by now; the light record the next build scores keeps its measured gas.
+                        blobTx.SpentGas = fullBlobTx.Transaction.SpentGas;
                     }
                 }
 
@@ -133,6 +135,7 @@ namespace Nethermind.Consensus.Producers
                 if (TryResolveSelectedBlob(blobTx, out MempoolTransaction? fullBlobTx))
                 {
                     yield return fullBlobTx;
+                    blobTx.SpentGas = fullBlobTx.Transaction.SpentGas;
                 }
             }
 
@@ -469,8 +472,6 @@ namespace Nethermind.Consensus.Producers
                 return false;
             }
 
-            // Execution measures the gas on the full transaction; the light record the scorer ranks keeps it for later builds.
-            blobTx.SpentGas = mempoolBlobTx.Transaction.SpentGas;
             fullBlobTx = mempoolBlobTx;
             return true;
         }
