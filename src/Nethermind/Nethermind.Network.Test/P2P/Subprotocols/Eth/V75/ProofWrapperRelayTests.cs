@@ -369,6 +369,48 @@ public class ProofWrapperRelayTests
         }
     }
 
+    /// <summary>A waiting fetch a peer within its share also announced is not displaced, though its opener is over its share.</summary>
+    [Test]
+    public void Announcements_SilentPeersHoldingEveryFetch_KeepOneAPeerWithinItsShareAnnounced()
+    {
+        using Context context = new();
+        Task silence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+        ProofWrapper shared = context.Wrapper(Tx(0, TestItem.KeccakA));
+        FakePeer honest = context.Peer();
+        honest.ServeAll = true;
+        honest.Held.Add(shared);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        honest.Gate = release.Task;
+        for (int i = 0; i < 4; i++)
+        {
+            ProofWrapper busy = context.Wrapper(Tx((ulong)(10 + i), TestItem.KeccakA));
+            honest.Held.Add(busy);
+            _ = context.Relay.OnAnnouncement(honest, [Announcement(busy)]);
+        }
+
+        for (int i = 0; i < 8; i++)
+        {
+            FakePeer silent = context.Peer();
+            silent.Gate = silence;
+            // The first silent peer's first waiting fetch, after the four requests of 32 it is sent, is the shared wrapper.
+            _ = context.Relay.OnAnnouncement(silent, i == 0
+                ? [.. Announcements(0, 128), Announcement(shared), .. Announcements(129, 383)]
+                : Announcements(i * 512, 512));
+        }
+
+        _ = context.Relay.OnAnnouncement(honest, [Announcement(shared)]);
+        FakePeer other = context.Peer();
+        other.Gate = silence;
+        _ = context.Relay.OnAnnouncement(other, Announcements(10_000, 1));
+        release.SetResult();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => other.Requests, Is.EqualTo(1).After(5000, 10), "precondition: another fetch was displaced");
+            Assert.That(() => context.Relay.TryGetHeld(shared.Hash.ValueHash256, out _), Is.True.After(5000, 10));
+        }
+    }
+
     /// <summary>With its announcers full, a wanted wrapper takes a new announcer in place of one that failed.</summary>
     [Test]
     public async Task Announcers_WhenFull_ReplaceAFailedOne()
