@@ -100,9 +100,9 @@ public class BlockDependencyProofTests
         Assert.That(handler.Attached, Is.SameAs(proof));
     }
 
-    /// <summary>Without a handler a block may carry only the empty proof.</summary>
+    /// <summary>Without a handler a node reads only the empty proof, and reaches no verdict on any other.</summary>
     [Test]
-    public void Attach_without_a_handler_admits_only_the_empty_proof([Values] bool empty)
+    public void Attach_without_a_handler_reads_only_the_empty_proof([Values] bool empty)
     {
         byte[] proof = empty ? [] : [Version, 0x01];
         Block block = BlockCommittingTo(proof);
@@ -115,7 +115,7 @@ public class BlockDependencyProofTests
         else
         {
             Assert.That(() => BlockDependencyProof.Attach(block, null, trusted: false),
-                Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(BlockDependencyProof.UnsupportedVersion));
+                Throws.InstanceOf<InvalidOperationException>().And.Not.InstanceOf<InvalidBlockException>());
         }
     }
 
