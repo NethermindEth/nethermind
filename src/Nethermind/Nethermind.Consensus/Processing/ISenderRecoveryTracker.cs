@@ -33,12 +33,12 @@ public interface ISenderRecoveryProgress
     bool WaitForCompletion(int millisecondsTimeout);
 
     /// <summary>
-    /// Returns once the transaction at <paramref name="index"/> has its sender, recovering unclaimed transactions on the
+    /// Returns once <paramref name="tx"/> has its sender, recovering unclaimed transactions of this recovery on the
     /// calling thread meanwhile, so a consumer that needs a sender adds a worker instead of recovering one a worker holds.
     /// </summary>
     /// <remarks>
     /// Once nothing is left to claim, waits briefly for the worker holding the transaction. Returns with the sender still
     /// missing after that wait, or when the recovery is cancelled: the caller's own attempt then recovers or rejects it.
     /// </remarks>
-    internal void HelpUntilRecovered(int index);
+    internal void HelpUntilRecovered(Transaction tx);
 }

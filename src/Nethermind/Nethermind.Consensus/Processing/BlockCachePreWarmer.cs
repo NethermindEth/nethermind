@@ -1431,8 +1431,8 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     /// <remarks>Only the single main execution thread writes, in ascending tx order, so a plain release store publishes progress to the polling warmup workers — no interlocked read-modify-write is needed.</remarks>
     public void OnBeforeTxExecution() => Volatile.Write(ref _mainThreadTxIndex, _mainThreadTxIndex + 1);
 
-    /// <summary>Has the main thread help the block's sender recovery until the transaction it just started has its sender.</summary>
-    internal void HelpRecoverSender() => Volatile.Read(ref _recovery)?.HelpUntilRecovered(_mainThreadTxIndex);
+    /// <summary>Has the main thread help the block's sender recovery until <paramref name="tx"/> has its sender.</summary>
+    internal void HelpRecoverSender(Transaction tx) => Volatile.Read(ref _recovery)?.HelpUntilRecovered(tx);
 
     /// <summary>The footprint of <paramref name="tx"/>, the transaction the main thread just reported starting.</summary>
     /// <param name="eligible">Whether the transaction can have one at all.</param>

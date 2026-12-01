@@ -470,7 +470,7 @@ public class RecoverSignaturesTest
             // Each worker parks on its first claim, so the first transactions are held and the rest are unclaimed.
             Assert.That(() => ecdsa.Parked, Is.EqualTo(workers).After(DrainTimeoutMs, PollMs), "every worker parks on its first claim");
 
-            progress.HelpUntilRecovered(0);
+            progress.HelpUntilRecovered(txs[0]);
 
             using (Assert.EnterMultipleScope())
             {

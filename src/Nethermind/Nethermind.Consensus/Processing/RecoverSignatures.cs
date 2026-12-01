@@ -329,11 +329,8 @@ namespace Nethermind.Consensus.Processing
                 }
             }
 
-            void ISenderRecoveryProgress.HelpUntilRecovered(int index)
+            void ISenderRecoveryProgress.HelpUntilRecovered(Transaction tx)
             {
-                if ((uint)index >= (uint)txs.Length) return;
-
-                Transaction tx = txs[index];
                 // Counted, so the recovery cannot complete while a sender this thread claimed is still missing.
                 Interlocked.Increment(ref _helpers);
                 int recovered = 0;
