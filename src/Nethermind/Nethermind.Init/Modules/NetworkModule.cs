@@ -186,6 +186,7 @@ public class NetworkModule(IConfigProvider configProvider) : Module
             .AddProtocolHandler<Subprotocols.Eth.V70.Eth70ProtocolHandler>()
             .AddProtocolHandler<Subprotocols.Eth.V71.Eth71ProtocolHandler>()
             .AddProtocolHandler<Subprotocols.Eth.V72.Eth72ProtocolHandler>()
+            .AddSingleton<Subprotocols.Eth.V74.DependencyProofServingBudget>()
             .AddProtocolHandler<Subprotocols.Eth.V74.Eth74ProtocolHandler>()
 
             ;

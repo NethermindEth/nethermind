@@ -68,6 +68,9 @@ namespace Nethermind.Synchronization.Blocks
         // Downloaded access lists stay in the buffer until suggestion. Their kilobytes per block count as transactions.
         private int _estimateAccessListKbPerBlock;
 
+        // Downloaded dependency proofs stay in the buffer until suggestion too, and may reach MAX_DEPENDENCY_PROOF_BYTES each.
+        private int _estimateDependencyProofKbPerBlock;
+
         // On the off chance that something goes wrong somewhere, request completely hang for example. Retry
         // the request.
         private static readonly TimeSpan RequestHardTimeout = TimeSpan.FromSeconds(30);
@@ -77,7 +80,7 @@ namespace Nethermind.Synchronization.Blocks
 
         // The forward lookup size determine the buffer size of concurrent download. Estimated from the _maxTxInBuffer
         // and _estimateTxPerBlock. It is capped because of memory limit and to reduce workload by `_forwardHeaderProvider`.
-        private int HeaderLookupSize => Math.Min(_maxTxInBuffer / (_estimateTxPerBlock + _estimateAccessListKbPerBlock), MaxHeaderLookup);
+        private int HeaderLookupSize => Math.Min(_maxTxInBuffer / (_estimateTxPerBlock + _estimateAccessListKbPerBlock + _estimateDependencyProofKbPerBlock), MaxHeaderLookup);
 
         private readonly ConcurrentDictionary<Hash256, BlockEntry> _downloadRequests = new();
         public int DownloadRequestBufferSize => _downloadRequests.Count;
@@ -819,6 +822,7 @@ namespace Nethermind.Synchronization.Blocks
             }
 
             int taken = 0;
+            long takenBytes = 0;
             for (int i = 0; i < response.DependencyProofsRequests.Count; i++)
             {
                 BlockHeader header = response.DependencyProofsRequests[i];
@@ -845,8 +849,10 @@ namespace Nethermind.Synchronization.Blocks
                 entry.DependencyProof = proof;
                 if (entry.Block is not null) entry.Block.DependencyProof = proof;
                 taken++;
+                takenBytes += proof.Length;
             }
 
+            if (taken > 0) _estimateDependencyProofKbPerBlock = (int)(takenBytes / taken / 1000);
             return taken;
         }
 
