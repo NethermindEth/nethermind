@@ -214,14 +214,23 @@ public class Eth74ProtocolHandlerTests
         }
     }
 
-    // Serving is bounded across all peers: with more peers than the node-wide budget covers at the per-peer rate, a greedy
-    // peer is served no more than its equal split, however many proofs it asks for.
+    // Serving is bounded across all peers: with more requesting peers than the node-wide budget covers at the per-peer rate,
+    // a greedy peer is served no more than its equal split, however many proofs it asks for.
     [Test]
     public async Task Rate_limits_serving_across_peers()
     {
         const int peers = 16;
         const int proofLength = 256 * 1024;
         DependencyProofServingBudget.Allowance[] others = [.. Enumerable.Range(1, peers - 1).Select(_ => _servingBudget.Join())];
+        using CancellationTokenSource done = new();
+        Task othersRequesting = Task.Run(async () =>
+        {
+            while (!done.IsCancellationRequested)
+            {
+                foreach (DependencyProofServingBudget.Allowance other in others) other.Return(other.Reserve());
+                await Task.Delay(100);
+            }
+        });
         BlockHeader[] headers = [.. Enumerable.Range(1, Eth74Protocol.MaxProofsPerRequest).Select(i => Committed((ulong)i, [(byte)i]))];
         foreach (BlockHeader header in headers) _proofStore.Insert(header.Number, header.Hash!, new byte[proofLength]);
 
@@ -236,6 +245,8 @@ public class Eth74ProtocolHandlerTests
         for (TimeSpan waited = TimeSpan.Zero; Delivered<DependencyProofsMessage>().Length < requests && waited < deadline; waited += TimeSpan.FromMilliseconds(50))
             await Task.Delay(50);
 
+        await done.CancelAsync();
+        await othersRequesting;
         long served = Delivered<DependencyProofsMessage>().Sum(static r => r.Proofs.Sum(static p => (long)p.Length));
         foreach (DependencyProofServingBudget.Allowance other in others) other.Dispose();
         // The share refills while the per-peer limiter spaces the responses out, and each of the few it lets through may
@@ -243,6 +254,21 @@ public class Eth74ProtocolHandlerTests
         long share = DependencyProofServingBudget.MaxServedBytesPerSecond / peers;
         long bound = (long)(share * (1 + 2 * Eth74Protocol.MaxServeBacklog.TotalSeconds)) + 4 * proofLength;
         Assert.That(served, Is.InRange(1, bound));
+    }
+
+    // Only peers requesting proofs split the budget, so connections that ask for nothing do not shorten another's responses.
+    [Test]
+    public void Idle_peers_leave_their_share_to_requesting_ones()
+    {
+        DependencyProofServingBudget.Allowance[] idle = [.. Enumerable.Range(0, 15).Select(_ => _servingBudget.Join())];
+        BlockHeader[] headers = [.. Enumerable.Range(1, 8).Select(i => Committed((ulong)i, [(byte)i]))];
+        foreach (BlockHeader header in headers) _proofStore.Insert(header.Number, header.Hash!, new byte[Eth74Protocol.SoftResponseLimit / 8]);
+
+        using GetDependencyProofsMessage request = new(3, headers.Select(static h => h.Hash!).ToArray().ToPooledList(headers.Length));
+        Handle(request, Eth74MessageCode.GetDependencyProofs);
+        foreach (DependencyProofServingBudget.Allowance allowance in idle) allowance.Dispose();
+
+        Assert.That(Delivered<DependencyProofsMessage>().Single().Proofs, Has.Count.EqualTo(headers.Length));
     }
 
     [Test]
