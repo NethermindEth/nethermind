@@ -15,6 +15,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Logging;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.State.Proofs;
 using Nethermind.Stats;
@@ -123,6 +124,28 @@ public partial class BlockDownloaderTests
         }
     }
 
+    // A proof has no fallback, so one that peers keep leaving out stalls sync; that is reported once, not on every miss.
+    [Test]
+    public async Task Dependency_proof_no_peer_serves_is_reported_once([Values(2, 4)] int misses)
+    {
+        InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+        logger.IsWarn.Returns(true);
+        (IContainer node, Context ctx, BlockHeader[] headers) = await DependencyProofNode(logManager: new OneLoggerLogManager(new ILogger(logger)));
+        await using IContainer scope = node;
+        BlocksRequest proofs = await ServeBodiesAndPrepare(ctx, await Prepare(ctx));
+
+        for (int miss = 0; miss < misses; miss++)
+        {
+            proofs.DependencyProofs = new ArrayPoolList<byte[]>(0);
+            ctx.FullSyncFeedComponent.BlockDownloader.HandleResponse(proofs, Peer(EthVersions.Eth74));
+            proofs.Dispose();
+            proofs = await Prepare(ctx);
+        }
+
+        proofs.Dispose();
+        logger.Received(misses >= 3 ? 1 : 0).Warn(Arg.Is<string>(m => m.Contains("dependency proof") && m.Contains(headers[0].ToString(BlockHeader.Format.Short))));
+    }
+
     // A synced block committing to the empty proof stores it, so payload bodies and eth/74 serve it as for a newPayload block.
     [Test]
     public async Task Synced_block_without_dependencies_stores_the_empty_proof()
@@ -155,12 +178,16 @@ public partial class BlockDownloaderTests
         Assert.That(allocated, Is.SameAs(eth74));
     }
 
-    private Task<(IContainer Node, Context Ctx, BlockHeader[] Headers)> DependencyProofNode(bool emptyProofs = false)
+    private Task<(IContainer Node, Context Ctx, BlockHeader[] Headers)> DependencyProofNode(bool emptyProofs = false, ILogManager? logManager = null)
     {
         IForwardHeaderProvider forwardHeaderProvider = Substitute.For<IForwardHeaderProvider>();
-        IContainer node = CreateNode(builder => builder
-            .AddSingleton<IForwardHeaderProvider>(forwardHeaderProvider)
-            .AddSingleton<IBlockValidator>(Always.Valid));
+        IContainer node = CreateNode(builder =>
+        {
+            builder
+                .AddSingleton<IForwardHeaderProvider>(forwardHeaderProvider)
+                .AddSingleton<IBlockValidator>(Always.Valid);
+            if (logManager is not null) builder.AddSingleton(logManager);
+        });
         Context ctx = node.Resolve<Context>();
         BlockHeader[] chain = new BlockHeader[DependencyProofs.Length + 1];
         chain[0] = ctx.BlockTree.Genesis!;

@@ -827,6 +827,9 @@ namespace Nethermind.Synchronization.Blocks
                 byte[]? proof = i < served ? proofs![i] : null;
                 if (proof is null or { Length: 0 })
                 {
+                    // Unlike an access list, a proof has no fallback, so a block whose proof no peer serves stalls sync.
+                    if (entry.RecordMissingDependencyProof() && _logger.IsWarn)
+                        _logger.Warn($"No peer has served the dependency proof of block {header.ToString(BlockHeader.Format.Short)}; sync waits for one that does.");
                     entry.RetryDependencyProofRequest();
                     continue;
                 }
@@ -1239,6 +1242,11 @@ namespace Nethermind.Synchronization.Blocks
 
             public void MarkDependencyProofRequestSent() => _dependencyProofRequestDeadline = DateTimeOffset.UtcNow + RequestHardTimeout;
             public void RetryDependencyProofRequest() => _dependencyProofRequestDeadline = DateTimeOffset.MinValue;
+
+            private int _missingDependencyProofs;
+
+            /// <returns>Whether the proof has now gone unserved <see cref="MissingDataRetries"/> times, reported once.</returns>
+            public bool RecordMissingDependencyProof() => ++_missingDependencyProofs == MissingDataRetries;
 
             public PeerInfo? PeerInfo { get; set; } = PeerInfo;
             public Block? Block { get; set; } = Block;
