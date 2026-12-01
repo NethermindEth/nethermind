@@ -420,6 +420,19 @@ public class Eip8298Tests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Initcode_AdoptsCode_AndReturnsData_BurnsTheCreationGas([Values] CreationKind kind)
+    {
+        DeploySource();
+        byte[] adopting = AdoptingInitCode(32);
+        byte[] halting = [.. adopting[..^1], (byte)Instruction.INVALID];
+
+        (TestAllTracerWithOutput adopted, _) = RunCreation(kind, adopting, 0);
+        (TestAllTracerWithOutput halted, _) = RunCreation(kind, halting, 1);
+
+        Assert.That(adopted.GasSpent, Is.EqualTo(halted.GasSpent));
+    }
+
+    [Test]
     public void Initcode_AdoptedCode_ChargesNoCodeDeposit([Values] CreationKind kind)
     {
         DeploySource();
