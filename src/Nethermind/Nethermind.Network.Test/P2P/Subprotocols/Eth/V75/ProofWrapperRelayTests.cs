@@ -321,7 +321,7 @@ public class ProofWrapperRelayTests
         Assert.That(peer.Requests, Is.EqualTo(8));
     }
 
-    /// <summary>One peer opens at most its share of fetches, so the global bound leaves room for the others.</summary>
+    /// <summary>One unproven peer opens at most its part of the shared pool, so the pool leaves room for the others.</summary>
     [Test]
     public void Announcements_BeyondAPeersShare_AreNotRecorded_AndOthersStillAre()
     {
@@ -337,35 +337,55 @@ public class ProofWrapperRelayTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(flooded, Is.EqualTo(512));
-            Assert.That(context.Relay.FetchCount, Is.EqualTo(522));
+            Assert.That(flooded, Is.EqualTo(128));
+            Assert.That(context.Relay.FetchCount, Is.EqualTo(138));
         }
     }
 
-    /// <summary>Peers that announce without delivering cannot hold every wanted wrapper: a peer within its equal share of them
-    /// displaces a waiting fetch of a peer over its share.</summary>
+    /// <summary>Peers that announce without delivering cannot hold every wanted wrapper: a proven peer within its equal share
+    /// of them displaces a waiting fetch of a proven peer over its share.</summary>
     [Test]
-    public void Announcements_SilentPeersHoldingEveryFetch_LeaveRoomForAnotherPeer()
+    public async Task Announcements_SilentPeersHoldingEveryFetch_LeaveRoomForAnotherPeer()
     {
         using Context context = new();
         Task silence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
-        for (int i = 0; i < 8; i++)
-        {
-            FakePeer silent = context.Peer();
-            silent.Gate = silence;
-            _ = context.Relay.OnAnnouncement(silent, Announcements(i * 512, 512));
-        }
+        FakePeer[] silent = await ProvenPeers(context, 7, silence);
+        FakePeer other = (await ProvenPeers(context, 1, silence, firstNonce: 200))[0];
+        for (int i = 0; i < silent.Length; i++) _ = context.Relay.OnAnnouncement(silent[i], Announcements(i * 512, 512));
 
         int filled = context.Relay.FetchCount;
-        FakePeer other = context.Peer();
-        other.Gate = silence;
         _ = context.Relay.OnAnnouncement(other, Announcements(10_000, 10));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(filled, Is.EqualTo(4096), "precondition: the silent peers hold every fetch");
-            Assert.That(context.Relay.FetchCount, Is.EqualTo(4096));
-            Assert.That(() => other.Requests, Is.EqualTo(1).After(5000, 10));
+            Assert.That(filled, Is.EqualTo(3584), "precondition: the silent peers hold every fetch outside the pool");
+            Assert.That(context.Relay.FetchCount, Is.EqualTo(3584));
+            Assert.That(() => other.Requests, Is.EqualTo(2).After(5000, 10), "the request that proved it and one displacing a fetch");
+        }
+    }
+
+    /// <summary>Unproven peers, however many, draw from one shared pool of fetches: an attacker with free identities is
+    /// bounded by it and cannot shrink a proven peer's share.</summary>
+    [Test]
+    public async Task Announcements_UnprovenPeers_ShareOnePool_AndCannotShrinkProvenShares()
+    {
+        using Context context = new();
+        Task silence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+        FakePeer proven = (await ProvenPeers(context, 1, silence))[0];
+        for (int i = 0; i < 32; i++)
+        {
+            FakePeer sybil = context.Peer();
+            sybil.Gate = silence;
+            _ = context.Relay.OnAnnouncement(sybil, Announcements(i * 512, 512));
+        }
+
+        int pooled = context.Relay.FetchCount;
+        _ = context.Relay.OnAnnouncement(proven, Announcements(100_000, 600));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pooled, Is.EqualTo(512), "the sybils' fetches are bounded by the pool");
+            Assert.That(context.Relay.FetchCount - pooled, Is.EqualTo(512), "the proven peer opens its full per-peer limit");
         }
     }
 
@@ -377,6 +397,10 @@ public class ProofWrapperRelayTests
     public async Task Announcements_SilentPeersHoldingEveryFetch_KeepOneAProvenPeerAnnounced([Values] CoAnnouncer coAnnouncer)
     {
         using Context context = new();
+        // A lapsed record is one from a window that has since passed, while the silent and displacing peers prove theirs in
+        // the next one, within which the rest of the test runs.
+        TimeSpan window = TimeSpan.FromSeconds(2);
+        if (coAnnouncer == CoAnnouncer.Lapsed) context.Relay.VerificationWindow = window;
         Task silence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
         ProofWrapper shared = context.Wrapper(Tx(0, TestItem.KeccakA));
         FakePeer honest = context.Peer();
@@ -389,6 +413,10 @@ public class ProofWrapperRelayTests
             await context.Relay.OnAnnouncement(honest, [Announcement(served)]);
         }
 
+        if (coAnnouncer == CoAnnouncer.Lapsed) await Task.Delay(window + TimeSpan.FromMilliseconds(100));
+        FakePeer[] silent = await ProvenPeers(context, 7, silence);
+        FakePeer other = (await ProvenPeers(context, 1, silence, firstNonce: 200))[0];
+
         TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         honest.Gate = release.Task;
         List<ProofWrapper> busy = [];
@@ -400,29 +428,19 @@ public class ProofWrapperRelayTests
             _ = context.Relay.OnAnnouncement(honest, [Announcement(wrapper)]);
         }
 
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < silent.Length; i++)
         {
-            FakePeer silent = context.Peer();
-            silent.Gate = silence;
             // The first silent peer's first waiting fetch, after the four requests of 32 it is sent, is the shared wrapper.
-            _ = context.Relay.OnAnnouncement(silent, i == 0
+            _ = context.Relay.OnAnnouncement(silent[i], i == 0
                 ? [.. Announcements(0, 128), Announcement(shared), .. Announcements(129, 383)]
                 : Announcements(i * 512, 512));
         }
 
         _ = context.Relay.OnAnnouncement(honest, [Announcement(shared)]);
-        if (coAnnouncer == CoAnnouncer.Lapsed)
-        {
-            context.Relay.VerificationWindow = TimeSpan.FromMilliseconds(50);
-            await Task.Delay(100);
-        }
-
-        FakePeer other = context.Peer();
-        other.Gate = silence;
         _ = context.Relay.OnAnnouncement(other, Announcements(10_000, 1));
         release.SetResult();
 
-        Assert.That(() => other.Requests, Is.EqualTo(1).After(5000, 10), "precondition: another fetch was displaced");
+        Assert.That(() => other.Requests, Is.EqualTo(2).After(5000, 10), "precondition: another fetch was displaced");
         Assert.That(() => busy.TrueForAll(w => context.Relay.TryGetHeld(w.Hash.ValueHash256, out _)), Is.True.After(5000, 10));
         Assert.That(() => context.Relay.TryGetHeld(shared.Hash.ValueHash256, out _), Is.EqualTo(coAnnouncer == CoAnnouncer.Proven).After(5000, 10));
     }
@@ -1610,6 +1628,24 @@ public class ProofWrapperRelayTests
 
     private static WrapperAnnouncement Announcement(ProofWrapper wrapper) =>
         new(wrapper.Length, wrapper.Hash.ValueHash256, wrapper.DepsHash, wrapper.TxsHash);
+
+    /// <summary>Peers that each served a valid wrapper, then wait on <paramref name="gate"/> for every later request.</summary>
+    private static async Task<FakePeer[]> ProvenPeers(Context context, int count, Task gate, ulong firstNonce = 100)
+    {
+        FakePeer[] peers = new FakePeer[count];
+        for (int i = 0; i < count; i++)
+        {
+            ulong nonce = firstNonce + (ulong)i;
+            // A message of its own, so its proof is new and verifying it credits the peer.
+            ProofWrapper wrapper = context.Wrapper(Tx(nonce, Keccak.Compute(BitConverter.GetBytes(nonce))));
+            peers[i] = context.Peer(wrapper);
+            await context.Relay.OnAnnouncement(peers[i], [Announcement(wrapper)]);
+            Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), "precondition: the peer served a valid wrapper");
+            peers[i].Gate = gate;
+        }
+
+        return peers;
+    }
 
     private sealed class Context : IDisposable
     {

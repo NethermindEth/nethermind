@@ -85,6 +85,16 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Wanted wrappers one peer may open, so that no peer fills <see cref="MaxFetches"/> alone.</summary>
     private const int MaxFetchesOpenedPerPeer = 512;
 
+    /// <summary>Wanted wrappers that nodes without a proven record open together, one node's worth of
+    /// <see cref="MaxFetchesOpenedPerPeer"/>; proven nodes split the rest of <see cref="MaxFetches"/>.</summary>
+    /// <remarks>A fresh node costs nothing to connect, so however many identities an attacker uses, its fetches stay within
+    /// this pool and cannot shrink proven nodes' shares. Honest nodes bootstrap from it until they serve a valid proof.</remarks>
+    private const int MaxPooledFetches = MaxFetchesOpenedPerPeer;
+
+    /// <summary>Pooled fetches one unproven node may open: twice the wrappers a peer is offered on connecting, so that one
+    /// node cannot close the pool to the next.</summary>
+    private const int MaxPooledFetchesPerNode = 2 * Eth75Protocol.MaxAnnouncedWrappers;
+
     /// <summary>Announcers recorded per wanted wrapper.</summary>
     private const int MaxAnnouncersPerFetch = 16;
 
@@ -125,6 +135,7 @@ public sealed class ProofWrapperRelay : IDisposable
     private long _heldProofBytes;
 
     private readonly Dictionary<ValueHash256, Fetch> _fetches = [];
+    private int _pooledFetches;
     /// <summary>Fetches deferred because their retained proof checks yielded to block work, retried at the next round.</summary>
     private readonly HashSet<ValueHash256> _yieldedToBlockWork = [];
     private readonly LruKeyCache<ValueHash256> _discarded = new(PeerRecordCapacity, "discarded proof wrappers");
@@ -250,6 +261,7 @@ public sealed class ProofWrapperRelay : IDisposable
             if (!_peers.TryGetValue(peer, out PeerState? state)) return Task.CompletedTask;
 
             bool evictable = true;
+            bool proven = IsProvenNode(state.Budget, System.Diagnostics.Stopwatch.GetTimestamp());
             foreach (WrapperAnnouncement announcement in announcements)
             {
                 state.Announced.Set(announcement.Hash, announcement);
@@ -269,11 +281,11 @@ public sealed class ProofWrapperRelay : IDisposable
                 {
                     AddAnnouncer(fetch, peer);
                 }
-                else if (state.Budget.Opened < MaxFetchesOpenedPerPeer
-                    && (_fetches.Count < MaxFetches || (evictable && (evictable = TryEvictOverShare(state.Budget)))))
+                else if (CanOpenFetch(state.Budget, proven, ref evictable))
                 {
-                    _fetches[announcement.Hash] = new Fetch(peer, state.Budget);
+                    _fetches[announcement.Hash] = new Fetch(peer, state.Budget, pooled: !proven);
                     state.Budget.Opened++;
+                    if (!proven) _pooledFetches++;
                 }
             }
         }
@@ -519,17 +531,27 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
-    /// <summary>Forgets a waiting fetch opened by a node over its equal share of <see cref="MaxFetches"/>, which no proven node
-    /// within its share announced, to make room for one of <paramref name="budget"/>'s node within its share, so that peers
-    /// announcing without delivering cannot hold them all.</summary>
+    /// <summary>Whether <paramref name="budget"/>'s node may open one more fetch: an unproven node from the shared pool, a
+    /// proven one from the rest, displacing a waiting fetch over its share once that is full.</summary>
+    /// <remarks>Called under <see cref="_lock"/>.</remarks>
+    private bool CanOpenFetch(NodeBudget budget, bool proven, ref bool evictable)
+    {
+        if (!proven) return budget.Opened < MaxPooledFetchesPerNode && _pooledFetches < MaxPooledFetches;
+        return budget.Opened < MaxFetchesOpenedPerPeer
+            && (_fetches.Count - _pooledFetches < MaxFetches - MaxPooledFetches || (evictable && (evictable = TryEvictOverShare(budget))));
+    }
+
+    /// <summary>Forgets a waiting fetch opened outside the pool by a node over its equal share of the proven nodes' fetches,
+    /// which no proven node within its share announced, to make room for one of <paramref name="budget"/>'s proven node within
+    /// its share, so that peers announcing without delivering cannot hold them all.</summary>
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
     private bool TryEvictOverShare(NodeBudget budget)
     {
-        int share = MaxFetches / Math.Max(1, _peers.Count);
+        int share = (MaxFetches - MaxPooledFetches) / Math.Max(1, ProvenNodes());
         if (budget.Opened >= share) return false;
         foreach ((ValueHash256 hash, Fetch fetch) in _fetches)
         {
-            if (fetch.Fetcher is not null || fetch.Opener.Opened <= share || HasProvenAnnouncerWithinShare(fetch, share)) continue;
+            if (fetch.Pooled || fetch.Fetcher is not null || fetch.Opener.Opened <= share || HasProvenAnnouncerWithinShare(fetch, share)) continue;
             RemoveFetch(hash);
             return true;
         }
@@ -545,19 +567,40 @@ public sealed class ProofWrapperRelay : IDisposable
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         foreach (IProofWrapperPeer announcer in fetch.Announcers)
         {
-            if (!_peers.TryGetValue(announcer, out PeerState? state)) continue;
-            NodeBudget budget = state.Budget;
-            budget.Roll(now, _verificationWindow);
-            if (budget is { Successes: > 0, Failures: 0 } && budget.Opened <= share) return true;
+            if (_peers.TryGetValue(announcer, out PeerState? state) && IsProvenNode(state.Budget, now) && state.Budget.Opened <= share) return true;
         }
 
         return false;
     }
 
+    /// <summary>The connected peers whose nodes have a proven record, which split the fetches outside the pool.</summary>
+    /// <remarks>Called under <see cref="_lock"/>.</remarks>
+    private int ProvenNodes()
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        int proven = 0;
+        foreach ((_, PeerState state) in _peers)
+        {
+            if (IsProvenNode(state.Budget, now)) proven++;
+        }
+
+        return proven;
+    }
+
+    /// <summary>Whether a node has served a valid proof in the current window, and none invalid.</summary>
+    /// <remarks>Called under <see cref="_lock"/>. Fresh nodes are not, as they cost nothing to connect.</remarks>
+    private bool IsProvenNode(NodeBudget budget, long now)
+    {
+        budget.Roll(now, _verificationWindow);
+        return budget is { Successes: > 0, Failures: 0 };
+    }
+
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
     private void RemoveFetch(in ValueHash256 hash)
     {
-        if (_fetches.Remove(hash, out Fetch? fetch)) fetch.Opener.Opened--;
+        if (!_fetches.Remove(hash, out Fetch? fetch)) return;
+        fetch.Opener.Opened--;
+        if (fetch.Pooled) _pooledFetches--;
     }
 
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
@@ -1475,12 +1518,15 @@ public sealed class ProofWrapperRelay : IDisposable
     private sealed record BlobAlternate(Transaction Transaction, ValueHash256 EncodingHash, ISparseBlobPoolPeer Peer);
 
     /// <summary>A wanted wrapper: the peers that announced it, and the one it is being fetched from, if any.</summary>
-    private sealed class Fetch(IProofWrapperPeer announcer, NodeBudget opener)
+    private sealed class Fetch(IProofWrapperPeer announcer, NodeBudget opener, bool pooled)
     {
         public List<IProofWrapperPeer> Announcers { get; } = [announcer];
 
         /// <summary>The peer whose announcement opened the fetch, which it counts against.</summary>
         public NodeBudget Opener { get; } = opener;
+
+        /// <summary>Whether its opener had no proven record, so it counts against the shared pool.</summary>
+        public bool Pooled { get; } = pooled;
         public IProofWrapperPeer? Fetcher { get; set; }
 
         /// <summary>Whether it is being fetched from a peer out of verification budget, for its proven statement only.</summary>
