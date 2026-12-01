@@ -1038,6 +1038,21 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         Metrics.DirtyNodesCount = totalDirtyNodes;
     }
 
+    /// <summary>
+    /// Copies each commit-buffer shard into the matching main shard, then rebuilds shared store totals.
+    /// Used by <see cref="CommitBuffer.FlushToDirtyNodes"/> and covered by Trie.Test.
+    /// </summary>
+    internal void FlushCommitBufferShards(TrieStoreDirtyNodesCache[] bufferShards)
+    {
+        Parallel.For(0, _shardedDirtyNodeCount, (i) =>
+        {
+            bufferShards[i].CopyTo(_dirtyNodes[i]);
+        });
+        // CopyTo updates shard locals only. Buffered SaveOrReplace may already have moved the
+        // shared totals; rebuild them from the main shards so they stay a single sum (#16169).
+        RecalculateTotalMemoryUsage();
+    }
+
     public void Dispose()
     {
         if (_logger.IsDebug) _logger.Debug("Disposing trie");
@@ -1691,13 +1706,7 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         {
             if (_logger.IsDebug) _logger.Debug("Flushing commit buffer");
             long startTime = Stopwatch.GetTimestamp();
-            Parallel.For(0, _trieStore._shardedDirtyNodeCount, (i) =>
-            {
-                _dirtyNodesBuffer[i].CopyTo(_trieStore._dirtyNodes[i]);
-            });
-            // CopyTo updates shard locals only. Buffered SaveOrReplace may already have moved the
-            // shared totals; rebuild them from the main shards so they stay a single sum (#16169).
-            _trieStore.RecalculateTotalMemoryUsage();
+            _trieStore.FlushCommitBufferShards(_dirtyNodesBuffer);
 
             int count = 0;
             while (_commitSetQueueBuffer.TryDequeue(out BlockCommitSet? commitSet))
