@@ -99,8 +99,8 @@ public sealed class AggregatingBlockImprovementContextFactory(
             second?.Dispose();
         }
 
-        /// <summary>Awaits the statement of the leanSPHINCS claims the first build left unstripped, rebuilding at once if it
-        /// is proven already.</summary>
+        /// <summary>Awaits the statement of the leanSPHINCS claims the first build left unstripped, with those it stripped, as
+        /// its build scheduled; rebuilds at once if it is proven already.</summary>
         private void OnFirstBuilt()
         {
             if (_first.Best.CurrentBestBlock is not { } block) return;
@@ -108,7 +108,8 @@ public sealed class AggregatingBlockImprovementContextFactory(
             List<AggregatedDependency> dependencies = AggregatedDependencyProof.Strippable(block.Transactions, out _);
             if (dependencies.Count == 0) return;
 
-            ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(Eip8288Dependencies.Canonicalize(dependencies));
+            ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(
+                Eip8288Dependencies.Canonicalize([.. dependencies, .. AggregatedDependencyProof.StrippedDependencies(block.Transactions)]));
             lock (_lock) _awaited = depsHash;
             if (_proofCache.TryGetProof(depsHash, out _)) Rebuild();
         }
