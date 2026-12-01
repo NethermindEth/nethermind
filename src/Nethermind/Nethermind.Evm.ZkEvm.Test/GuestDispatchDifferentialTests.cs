@@ -1434,13 +1434,13 @@ public class GuestDispatchDifferentialTests
     /// </remarks>
     [Test]
     public void Calls_match_the_shared_handlers(
-        [Values(Instruction.CALL, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op,
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op,
         [Values] CallTarget target,
         [ValueSource(nameof(StorageLoadForks))] IReleaseSpec spec,
         [Values] bool isStatic)
     {
         // A value transfer outside a static frame reads the balance, which the substitute world state cannot return by reference.
-        byte value = isStatic ? (byte)1 : (byte)0;
+        byte value = isStatic && op == Instruction.CALL ? (byte)1 : (byte)0;
         Address noCode = new("0x00000000000000000000000000000000000000aa");
         Address withCode = new("0x00000000000000000000000000000000000000bb");
         Address delegating = new("0x00000000000000000000000000000000000000cc");
@@ -1485,9 +1485,12 @@ public class GuestDispatchDifferentialTests
             if (target == CallTarget.Precompile)
             {
                 // The guest handler runs a value-less precompile call in the caller, with no frame snapshot; the shared
-                // handler's snapshot frames no state change, so only the calls between them are compared.
-                untraced = untraced with { WorldStateCalls = WithoutSnapshots(untraced.WorldStateCalls) };
-                shared = shared with { WorldStateCalls = WithoutSnapshots(shared.WorldStateCalls) };
+                // handler's snapshot frames no state change, so only the calls between them are compared. A DELEGATECALL
+                // or CALLCODE runs as the executing account, which is never dead, so the guest does not read it to see
+                // whether the call touches it.
+                bool runsAsCaller = op is Instruction.DELEGATECALL or Instruction.CALLCODE;
+                untraced = untraced with { WorldStateCalls = WithoutSnapshots(untraced.WorldStateCalls, runsAsCaller) };
+                shared = shared with { WorldStateCalls = WithoutSnapshots(shared.WorldStateCalls, runsAsCaller) };
             }
 
             // A frame entered is not a fault: the gas, stack and counter it leaves the caller at must match too.
@@ -1504,14 +1507,15 @@ public class GuestDispatchDifferentialTests
                 : EvmExceptionType.Stop));
         }
 
-        static string WithoutSnapshots(string calls) =>
-            string.Join("; ", calls.Split("; ").Where(static call => !call.StartsWith("TakeSnapshot(") && !call.StartsWith("Restore(")));
+        static string WithoutSnapshots(string calls, bool runsAsCaller) =>
+            string.Join("; ", calls.Split("; ").Where(call => !call.StartsWith("TakeSnapshot(") && !call.StartsWith("Restore(")
+                && !(runsAsCaller && (call == $"AccountExists({Address.Zero})" || call == $"IsDeadAccount({Address.Zero})"))));
 
         static byte[] Call(Instruction op, Address to, byte inputOffset, byte inputLength, byte outputOffset, byte outputLength, byte value) =>
         [
             (byte)Instruction.PUSH1, outputLength, (byte)Instruction.PUSH1, outputOffset,
             (byte)Instruction.PUSH1, inputLength, (byte)Instruction.PUSH1, inputOffset,
-            .. op != Instruction.CALL ? [] : value == 0 ? (byte[])[(byte)Instruction.PUSH0] : [(byte)Instruction.PUSH1, value],
+            .. op is not (Instruction.CALL or Instruction.CALLCODE) ? [] : value == 0 ? (byte[])[(byte)Instruction.PUSH0] : [(byte)Instruction.PUSH1, value],
             (byte)Instruction.PUSH20, .. to.Bytes, (byte)Instruction.PUSH1, 0x40, (byte)op
         ];
     }
@@ -1741,7 +1745,7 @@ public class GuestDispatchDifferentialTests
     });
 
     /// <param name="initial">The frame's full policy, whose execution gas must be <paramref name="gas"/>; by default one holding only it.</param>
-    /// <param name="codeInfoRepository">The code the calls read; without it CALL, STATICCALL and DELEGATECALL run as INVALID.</param>
+    /// <param name="codeInfoRepository">The code the calls read; without it CALL, CALLCODE, STATICCALL and DELEGATECALL run as INVALID.</param>
     /// <param name="txContext">The transaction's context, which holds the versioned blob hashes; without it BLOBHASH runs as INVALID.</param>
     /// <param name="slotStore">Whether the world state is a <see cref="IGuestSlotStore"/> for transient storage, which TLOAD then reads through.</param>
     /// <param name="onFrameGas">Runs the chain on the frame's gas, which a precompile call run in a frame refunds, as the dispatch loop does; a nested code frame needs the frame loop instead.</param>
@@ -1813,7 +1817,7 @@ public class GuestDispatchDifferentialTests
                 !(balance is not null && (Instruction)opcode == Instruction.SELFBALANCE) &&
                 !(loadsStorage && (Instruction)opcode is Instruction.SLOAD or Instruction.SSTORE or Instruction.TLOAD or Instruction.TSTORE) &&
                 !(returnData is not null && (Instruction)opcode is Instruction.RETURNDATASIZE or Instruction.RETURNDATACOPY) &&
-                !(codeInfoRepository is not null && (Instruction)opcode is Instruction.CALL or Instruction.STATICCALL or Instruction.DELEGATECALL) &&
+                !(codeInfoRepository is not null && (Instruction)opcode is Instruction.CALL or Instruction.CALLCODE or Instruction.STATICCALL or Instruction.DELEGATECALL) &&
                 !(context is not null && (Instruction)opcode is Instruction.BLOCKHASH) &&
                 !(txContext is not null && (Instruction)opcode is Instruction.BLOBHASH))
                 handlers[opcode] = handlers[(int)Instruction.INVALID];
