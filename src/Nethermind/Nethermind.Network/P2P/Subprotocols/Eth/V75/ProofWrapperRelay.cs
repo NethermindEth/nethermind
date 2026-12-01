@@ -897,7 +897,7 @@ public sealed class ProofWrapperRelay : IDisposable
         ProofWrapperMetrics.Record(verified ? ProofWrapperMetrics.ProofReused : ProofWrapperMetrics.ProofVerified);
         state.Exchange(wrapper);
         // Only a proof this node verified itself, which became new coverage, earns a place in the reserved part of the caps.
-        if (Accept(wrapper, peer, state) && !verified)
+        if (Accept(wrapper, peer, state, proofReused: verified) && !verified)
         {
             lock (_lock) state.Budget.Successes++;
         }
@@ -967,7 +967,8 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Admits a verified wrapper's transactions, and holds and relays it unless a retained proof fails.</summary>
     /// <returns>Whether the wrapper was held and admitted at least one transaction, which credits its sender; a wrapper whose
     /// transactions only await cells may still be relayed.</returns>
-    private bool Accept(ProofWrapper wrapper, IProofWrapperPeer peer, PeerState source)
+    /// <param name="proofReused">Whether the proof was verified before, so the wrapper took no verification budget.</param>
+    private bool Accept(ProofWrapper wrapper, IProofWrapperPeer peer, PeerState source, bool proofReused)
     {
         // The proof stands for its dependencies whatever the transactions' other proofs, so the transactions it admits
         // stay buildable even when the wrapper is discarded below.
@@ -1009,6 +1010,14 @@ public sealed class ProofWrapperRelay : IDisposable
         {
             // Skipped copies are no fault of the wrapper: it is left to the next announcer rather than discarded.
             if (skipped == 0) Discard(wrapper.Hash.ValueHash256, "no transaction of the wrapper is pending");
+            return false;
+        }
+
+        // A proof verified before is free, and is not bound to one set of transactions: held and relayed without anything new,
+        // it would let one proof carry unlimited wrappers past the verification budget.
+        if (proofReused && admitted == 0 && pending == 0)
+        {
+            Complete(wrapper.Hash.ValueHash256);
             return false;
         }
 
@@ -1065,7 +1074,7 @@ public sealed class ProofWrapperRelay : IDisposable
         {
             AcceptTxResult submitted = _txPool.SubmitTx(transaction, TxHandlingOptions.None);
             return (submitted == AcceptTxResult.Accepted ? Admission.Admitted
-                : submitted == AcceptTxResult.AlreadyKnown ? Admission.Known : Admission.Rejected, submitted);
+                : submitted == AcceptTxResult.AlreadyKnown && IsPending(transaction) ? Admission.Known : Admission.Rejected, submitted);
         }
 
         // A blob copy this node cannot sample cannot be validated, so it counts against the wrapper.
@@ -1086,10 +1095,14 @@ public sealed class ProofWrapperRelay : IDisposable
         _sampledEncodings.Set(txHash, encodingHash);
         AcceptTxResult? result = _sparseBlobPoolPeerRegistry.RecordTransaction(peer, transaction);
         // A copy the pool already holds is pending, so it counts as known rather than rejected.
-        if (result is { } value) return (value ? Admission.Admitted : value == AcceptTxResult.AlreadyKnown ? Admission.Known : Admission.Rejected, value);
+        if (result is { } value) return (value ? Admission.Admitted : value == AcceptTxResult.AlreadyKnown && IsPending(transaction) ? Admission.Known : Admission.Rejected, value);
         // Pending only when this wrapper started its sampling, which passed the pool's checks.
         return _sparseBlobPoolPeerRegistry.HasRecordedTransaction(txHash) ? (Admission.Pending, AcceptTxResult.Accepted) : (Admission.Skipped, AcceptTxResult.Accepted);
     }
+
+    /// <summary>Whether the pool holds <paramref name="transaction"/>: its <c>AlreadyKnown</c> also answers for a hash it
+    /// just rejected or saw included.</summary>
+    private bool IsPending(Transaction transaction) => _txPool.TryGetPendingTransaction(transaction.Hash!.ValueHash256, out _);
 
     private bool Hold(ProofWrapper wrapper)
     {
@@ -1124,7 +1137,6 @@ public sealed class ProofWrapperRelay : IDisposable
         _heldOrder.Remove(node);
         _heldBytes -= wrapper.Length;
         _heldProofBytes -= wrapper.Proof.Length;
-        foreach (byte[] encoding in wrapper.EncodedTransactions) _encodings.Remove(ProofWrapperCodec.EncodingHash(encoding));
         Decrement(_heldDigests, (wrapper.DepsHash, wrapper.TxsHash));
         foreach (Hash256 txHash in wrapper.Manifest) Decrement(_coveredTxs, txHash.ValueHash256);
     }
@@ -1504,8 +1516,8 @@ public sealed class ProofWrapperRelay : IDisposable
         if (!_enabled) return;
 
         _timer?.Dispose();
+        // Cancelled, not disposed: fetch and aggregate work still in flight reads its token.
         _shutdown.Cancel();
-        _shutdown.Dispose();
         _txPool.NewPending -= OnNewPending;
         _blockTree.BlockAddedToMain -= OnBlockAddedToMain;
     }

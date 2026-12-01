@@ -76,22 +76,27 @@ public class ProofWrapperRelayTests
     [TestCase(0, 3, 0, 0, true, TestName = "Relay_AllPending_FirstUsefulAggregateIsAnnounced")]
     [TestCase(0, 2, 2, 0, true)]
     [TestCase(1, 0, 1, 2, true, TestName = "Relay_LocalRefusalsCountAsNeither")]
-    public async Task Relay_FollowsTheEligibleAndRejectedCounts(int admitted, int pending, int rejected, int deferred, bool announced)
+    [TestCase(1, 0, 0, 0, false, 2, TestName = "Relay_KnownButNotPendingCountsAsRejected")]
+    public async Task Relay_FollowsTheEligibleAndRejectedCounts(int admitted, int pending, int rejected, int deferred, bool announced,
+        int knownNotPending = 0)
     {
         using Context context = new();
         List<Transaction> transactions = [];
-        void Add(int count, AcceptTxResult result)
+        void Add(int count, AcceptTxResult result, bool isPending = false)
         {
             for (int i = 0; i < count; i++)
             {
                 Transaction tx = Tx((ulong)transactions.Count, Keccak.Compute([(byte)transactions.Count]));
                 context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == tx.Hash), Arg.Any<TxHandlingOptions>()).Returns(result);
+                if (isPending) context.Holds(tx);
                 transactions.Add(tx);
             }
         }
 
         Add(admitted, AcceptTxResult.Accepted);
-        Add(pending, AcceptTxResult.AlreadyKnown);
+        Add(pending, AcceptTxResult.AlreadyKnown, isPending: true);
+        // The pool's hash cache answers AlreadyKnown for a hash it just rejected or saw included, too.
+        Add(knownNotPending, AcceptTxResult.AlreadyKnown);
         Add(rejected, AcceptTxResult.FeeTooLow);
         Add(deferred, AcceptTxResult.FrameSimulationDeferred);
         ProofWrapper wrapper = context.Wrapper([.. transactions]);
@@ -100,6 +105,30 @@ public class ProofWrapperRelayTests
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
 
         Assert.That(other.Announced.Select(static a => a.Hash), announced ? Contains.Item(wrapper.Hash.ValueHash256) : Is.Empty);
+    }
+
+    /// <summary>A wrapper on a proof verified before takes no verification budget, so one admitting nothing new is neither
+    /// held nor relayed: otherwise one proof could carry unlimited wrappers, each a pending transaction plus junk.</summary>
+    [Test]
+    public async Task Relay_ReusedProofAdmittingNothing_IsNeitherHeldNorRelayed()
+    {
+        using Context context = new();
+        Transaction pending = Tx(0, TestItem.KeccakA);
+        Transaction junk = Tx(1, TestItem.KeccakB);
+        context.Holds(pending);
+        context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == pending.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.AlreadyKnown);
+        context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == junk.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.InsufficientFunds);
+        ProofWrapper wrapper = context.Wrapper(pending, junk);
+        context.ProofCache.VerifyDependencyProof(wrapper.DepsHash, Eip8288Constants.AggregatedVk, wrapper.Proof);
+        FakePeer other = context.Peer();
+
+        await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.False);
+            Assert.That(other.Announced, Is.Empty);
+        }
     }
 
     public enum Mismatch { Length, DepsHash, TxsHash }
@@ -818,6 +847,7 @@ public class ProofWrapperRelayTests
         using Context context = new();
         context.TxPool.ValidateTxForBlobSampling(default!).ReturnsForAnyArgs(AcceptTxResult.AlreadyKnown);
         context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.AlreadyKnown);
+        context.TxPool.TryGetPendingTransaction(default, out _).ReturnsForAnyArgs(true);
         // Counted as rejected, the two blob copies would outnumber the one pending plain transaction and stop the relay.
         ProofWrapper wrapper = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0), FrameTxTestFrames.LeanSphincsBlobTx(1), Tx(2, TestItem.KeccakC));
         FakePeer other = context.Peer();
@@ -834,6 +864,7 @@ public class ProofWrapperRelayTests
     {
         using Context context = new();
         context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.AlreadyKnown);
+        context.TxPool.TryGetPendingTransaction(default, out _).ReturnsForAnyArgs(true);
         ProofWrapper first = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0));
         ProofWrapper second = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0), Tx(1, TestItem.KeccakC));
         await context.Relay.OnAnnouncement(context.Peer(first), [Announcement(first)]);
@@ -1832,6 +1863,14 @@ public class ProofWrapperRelayTests
         public FakeVerifier Verifier { get; } = new();
         public DependencyProofCache ProofCache { get; }
         public ProofWrapperRelay Relay { get; }
+
+        /// <summary>Has the pool find <paramref name="tx"/> among its pending transactions by hash.</summary>
+        public void Holds(Transaction tx) =>
+            TxPool.TryGetPendingTransaction(tx.Hash!.ValueHash256, out Arg.Any<Transaction?>()).Returns(call =>
+            {
+                call[1] = tx;
+                return true;
+            });
 
         /// <summary>Makes <paramref name="transactions"/> pending, by sender in nonce order.</summary>
         public void Pending(params Transaction[] transactions) =>
