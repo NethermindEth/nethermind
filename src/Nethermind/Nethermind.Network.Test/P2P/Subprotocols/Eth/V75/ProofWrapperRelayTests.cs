@@ -15,6 +15,8 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
+using Nethermind.Evm;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
 using Nethermind.Network.P2P.Subprotocols.Eth.V75;
@@ -1301,7 +1303,7 @@ public class ProofWrapperRelayTests
         using Context context = new();
         Transaction first = Tx(0, TestItem.KeccakA, withSecp256k1Claim: true);
         Transaction second = Tx(1, TestItem.KeccakB);
-        context.TxPool.GetPendingTransactions().Returns([first, second]);
+        context.Pending([first, second]);
 
         ProofWrapper wrapper = context.Relay.Aggregate()!;
 
@@ -1359,7 +1361,7 @@ public class ProofWrapperRelayTests
         Transaction light = new();
         blobTx.CopyTo(light, copyHash: true);
         light.NetworkWrapper = null;
-        context.TxPool.GetPendingTransactions().Returns(plain);
+        context.Pending(plain);
         context.TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [blobTx.SenderAddress!] = [light] });
         context.TxPool.TryGetPendingTransactionWithoutBlobs(blobTx.Hash!.ValueHash256, out Arg.Any<Transaction?>())
             .Returns(call =>
@@ -1386,7 +1388,7 @@ public class ProofWrapperRelayTests
         Transaction[] payable = new Transaction[256];
         for (int i = 0; i < payable.Length; i++) payable[i] = WithFee(Tx((ulong)i, Keccak.Compute([(byte)(i >> 8), (byte)i])), 6);
         Transaction unpayable = WithFee(Tx(1000, TestItem.KeccakE), tip: 100, maxFee: 4);
-        context.TxPool.GetPendingTransactions().Returns([unpayable, .. payable]);
+        context.Pending([unpayable, .. payable]);
 
         ProofWrapper wrapper = context.Relay.Aggregate()!;
 
@@ -1414,7 +1416,7 @@ public class ProofWrapperRelayTests
         Block block = Build.A.Block.WithTransactions(reorged, sibling).TestObject;
         List<AggregatedDependency> blockDeps = AggregatedDependencyProof.StrippedDependencies(block.Transactions);
         context.Relay.RememberBlockProof(block, context.Verifier.Prove(Eip8288Dependencies.ComputeDepsHash(blockDeps)));
-        context.TxPool.GetPendingTransactions().Returns([reorged]);
+        context.Pending([reorged]);
 
         ProofWrapper wrapper = context.Relay.Aggregate()!;
 
@@ -1437,7 +1439,51 @@ public class ProofWrapperRelayTests
         context.BlockTree.Head.Returns(Build.A.Block.WithBaseFeePerGas(64).TestObject);
         Transaction tx = Tx(0, TestItem.KeccakA);
         tx.DecodedMaxFeePerGas = maxFee;
-        context.TxPool.GetPendingTransactions().Returns([tx]);
+        context.Pending([tx]);
+
+        Assert.That(context.Relay.Aggregate() is not null, Is.EqualTo(aggregated));
+    }
+
+    /// <summary>A transaction after a nonce gap, or after one the base fee excludes, cannot be included before them, so only
+    /// those before it are proven for.</summary>
+    [TestCase(2UL, 49UL, true, TestName = "Aggregate_TransactionAfterANonceGap_IsLeftOut")]
+    [TestCase(1UL, 48UL, false, TestName = "Aggregate_TransactionAfterAnExcludedOne_IsLeftOut")]
+    public void Aggregate_LeavesOutTransactionsNotExecutableInNonceOrder(ulong secondNonce, ulong firstMaxFee, bool firstAggregated)
+    {
+        using Context context = new();
+        context.BlockTree.Head.Returns(Build.A.Block.WithBaseFeePerGas(64_000_000_000UL).TestObject);
+        Transaction first = WithFee(Tx(0, TestItem.KeccakA), tip: 1, maxFee: firstMaxFee);
+        Transaction second = WithFee(Tx(secondNonce, TestItem.KeccakB), tip: 1, maxFee: 64);
+        context.Pending(first, second);
+        context.TxPool.GetLatestPendingNonce(first.SenderAddress!).Returns(secondNonce == 1 ? 2UL : 1UL);
+
+        Assert.That(context.Relay.Aggregate()?.Manifest, firstAggregated ? Is.EqualTo(new[] { first.Hash }) : Is.Null);
+    }
+
+    /// <summary>A blob-carrying transaction whose fee budget cannot cover its blob gas at the blob base fee after two blocks
+    /// without blobs is not proven for.</summary>
+    [TestCase(0, true)]
+    [TestCase(1, false)]
+    public void Aggregate_LeavesOutABlobTransactionTheBlobBaseFeeExcludesForTwoBlocks(int belowFloor, bool aggregated)
+    {
+        using Context context = new();
+        IReleaseSpec spec = Eip8288Prototype.Instance;
+        ulong floorExcess = 10 * spec.BlobBaseFeeUpdateFraction;
+        BlobGasCalculator.TryCalculateFeePerBlobGas(floorExcess, spec.BlobBaseFeeUpdateFraction, out UInt256 floor);
+        context.BlockTree.Head.Returns(Build.A.Block.WithExcessBlobGas(floorExcess + 2 * spec.GasCosts.TargetBlobGasPerBlock).TestObject);
+        Transaction blobTx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        blobTx.MaxFee = (UInt256)blobTx.GetBlobGas() * floor - (UInt256)belowFloor;
+        blobTx.Hash = blobTx.CalculateHash();
+        Transaction light = new();
+        blobTx.CopyTo(light, copyHash: true);
+        light.NetworkWrapper = null;
+        context.TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [blobTx.SenderAddress!] = [light] });
+        context.TxPool.TryGetPendingTransactionWithoutBlobs(blobTx.Hash!.ValueHash256, out Arg.Any<Transaction?>())
+            .Returns(call =>
+            {
+                call[1] = BlobTransactionPayload.Elide(blobTx);
+                return true;
+            });
 
         Assert.That(context.Relay.Aggregate() is not null, Is.EqualTo(aggregated));
     }
@@ -1447,7 +1493,7 @@ public class ProofWrapperRelayTests
     {
         using Context context = new();
         Transaction orphan = Eip8288Dependencies.Strip(Tx(0, TestItem.KeccakA));
-        context.TxPool.GetPendingTransactions().Returns([orphan]);
+        context.Pending([orphan]);
 
         Assert.That(context.Relay.Aggregate(), Is.Null);
     }
@@ -1464,7 +1510,8 @@ public class ProofWrapperRelayTests
         {
             TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.Accepted);
             TxPool.ValidateTxForBlobSampling(default!).ReturnsForAnyArgs(AcceptTxResult.Accepted);
-            TxPool.GetPendingTransactions().Returns([]);
+            TxPool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]>());
+            TxPool.GetLatestPendingNonce(default!).ReturnsForAnyArgs(ulong.MaxValue);
             TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]>());
             ProofCache = new DependencyProofCache(Verifier, LimboLogs.Instance);
             Registry = new SparseBlobPoolPeerRegistry(TxPool, new BlobCustodyTracker(), RunImmediatelyScheduler.Instance, LimboLogs.Instance);
@@ -1483,6 +1530,11 @@ public class ProofWrapperRelayTests
         public FakeVerifier Verifier { get; } = new();
         public DependencyProofCache ProofCache { get; }
         public ProofWrapperRelay Relay { get; }
+
+        /// <summary>Makes <paramref name="transactions"/> pending, by sender in nonce order.</summary>
+        public void Pending(params Transaction[] transactions) =>
+            TxPool.GetPendingTransactionsBySender().Returns(transactions.GroupBy(static tx => tx.SenderAddress!)
+                .ToDictionary(static sender => new AddressAsKey(sender.Key), static sender => sender.OrderBy(static tx => tx.Nonce).ToArray()));
 
         public FakePeer Peer(ProofWrapper? served = null, PublicKey? nodeId = null)
         {

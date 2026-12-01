@@ -14,7 +14,9 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
+using Nethermind.Evm;
 using Nethermind.Evm.Precompiles;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
@@ -1221,25 +1223,44 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>The uncovered pending frame transactions, the blob pool's included, highest effective tip at the head's base
     /// fee first, as block production picks them; a blob pool light record is read in full, without blob data, only once it is
     /// reached.</summary>
-    /// <remarks>A transaction whose fee cap stays under the base fee after two blocks of the steepest EIP-1559 decrease
-    /// cannot be included soon, so proving it would be wasted (ethereum/EIPs#12628).</remarks>
+    /// <remarks>Only transactions executable soon are candidates, as proving the rest would be wasted (ethereum/EIPs#12628):
+    /// a transaction whose fee cap stays under the base fee after two blocks of the steepest EIP-1559 decrease, or whose fees
+    /// cannot cover its blob gas at the blob base fee after two blocks without blobs, cannot be included soon, nor can an
+    /// account-nonce transaction after a nonce gap or after such a transaction. An EIP-8250 keyed transaction is judged alone.</remarks>
     private IEnumerable<Transaction> AggregationCandidates()
     {
-        UInt256 baseFee = _blockTree.Head?.Header.BaseFeePerGas ?? UInt256.Zero;
+        BlockHeader? head = _blockTree.Head?.Header;
+        UInt256 baseFee = head?.BaseFeePerGas ?? UInt256.Zero;
         UInt256 feeFloor = baseFee * 49 / 64;
+        UInt256 blobFeeFloor = BlobFeeFloor(head);
         List<(Transaction Tx, bool Light, bool Payable, UInt256 Tip)> candidates = [];
-        void Add(Transaction tx, bool light)
+        void AddExecutable(Address sender, Transaction[] senderTxs, bool light)
         {
-            if (tx.Type != TxType.FrameTx || tx.MaxFeePerGas < feeFloor || IsCovered(tx.Hash!)) return;
-            bool payable = tx.TryCalculatePremiumPerGas(baseFee, out UInt256 tip);
-            candidates.Add((tx, light, payable, tip));
+            if (!Array.Exists(senderTxs, static tx => tx.Type == TxType.FrameTx)) return;
+            ulong? nextNonce = null;
+            bool blocked = false;
+            foreach (Transaction tx in senderTxs)
+            {
+                bool priced = tx.MaxFeePerGas >= feeFloor && tx.CanPayForBlobGas(blobFeeFloor);
+                if (KeyedNonceManager.UsesKeyedNonce(tx))
+                {
+                    if (!priced) continue;
+                }
+                else
+                {
+                    nextNonce ??= _txPool.GetLatestPendingNonce(sender);
+                    blocked |= !priced || tx.Nonce >= nextNonce;
+                    if (blocked) continue;
+                }
+
+                if (tx.Type != TxType.FrameTx || IsCovered(tx.Hash!)) continue;
+                bool payable = tx.TryCalculatePremiumPerGas(baseFee, out UInt256 tip);
+                candidates.Add((tx, light, payable, tip));
+            }
         }
 
-        foreach (Transaction tx in _txPool.GetPendingTransactions()) Add(tx, light: false);
-        foreach (Transaction[] senderTxs in _txPool.GetPendingLightBlobTransactionsBySender().Values)
-        {
-            foreach (Transaction light in senderTxs) Add(light, light: true);
-        }
+        foreach ((AddressAsKey sender, Transaction[] senderTxs) in _txPool.GetPendingTransactionsBySender()) AddExecutable(sender, senderTxs, light: false);
+        foreach ((AddressAsKey sender, Transaction[] senderTxs) in _txPool.GetPendingLightBlobTransactionsBySender()) AddExecutable(sender, senderTxs, light: true);
 
         candidates.Sort(static (left, right) =>
             right.Payable.CompareTo(left.Payable) is var byPayable and not 0 ? byPayable
@@ -1250,6 +1271,18 @@ public sealed class ProofWrapperRelay : IDisposable
             if (!light) yield return tx;
             else if (_txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Transaction? full)) yield return full;
         }
+    }
+
+    /// <summary>The head's blob base fee after two blocks without blobs, each lowering the excess blob gas by the target;
+    /// zero before EIP-4844.</summary>
+    private UInt256 BlobFeeFloor(BlockHeader? head)
+    {
+        if (head?.ExcessBlobGas is not { } excess) return UInt256.Zero;
+        IReleaseSpec spec = _specProvider.GetSpec(head);
+        if (!spec.IsEip4844Enabled) return UInt256.Zero;
+        ulong decrease = 2 * spec.GasCosts.TargetBlobGasPerBlock;
+        return BlobGasCalculator.TryCalculateFeePerBlobGas(excess > decrease ? excess - decrease : 0, spec.BlobBaseFeeUpdateFraction,
+            out UInt256 floor) ? floor : UInt256.MaxValue;
     }
 
     private void RecordAlternates()
