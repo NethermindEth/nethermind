@@ -118,6 +118,7 @@ public class GetBlobsHandlerV4Tests
         yield return Case(waiting | SyncMode.FastBodies, Syncing(100, 109, waiting | SyncMode.FastBodies), false, "waiting with bodies at +9");
         // The snapshot leaves its mode out: the waiting bit comes from the service property only.
         yield return Case(waiting | SyncMode.FastReceipts, Syncing(100, 100, SyncMode.None), true, "waiting with receipts at head via the property only");
+        yield return Case(waiting | SyncMode.FastReceipts, Syncing(100, 100, SyncMode.FastReceipts), false, "snapshot receipts at head before live mode enters waiting");
         yield return Case(waiting | SyncMode.FastReceipts, Syncing(100, 108, waiting | SyncMode.FastReceipts), true, "waiting with receipts at +8");
         yield return Case(SyncMode.StateNodes | SyncMode.FastHeaders, Syncing(0, 20_000_000, SyncMode.StateNodes | SyncMode.FastHeaders), false, "state sync far behind");
         yield return Case(SyncMode.StateNodes, Syncing(0, 8, SyncMode.StateNodes), false, "state sync on a short chain");

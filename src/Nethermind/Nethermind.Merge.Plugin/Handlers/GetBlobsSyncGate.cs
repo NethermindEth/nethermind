@@ -15,14 +15,19 @@ internal static class GetBlobsSyncGate
     /// Historical body and receipt downloads can continue while the node follows the head.
     /// Beacon control also sets <see cref="SyncMode.WaitingForBlock"/> during catch-up,
     /// so a waiting node that reports syncing can serve only within the reported head-distance tolerance.
+    /// The waiting bit comes from the report's mode, so that it matches the reported heights.
+    /// A report whose mode is <see cref="SyncMode.None"/> falls back to <see cref="IEthSyncingInfo.SyncMode"/>,
+    /// for providers that leave the mode out.
     /// </remarks>
     internal static bool IsBehindHead(IEthSyncingInfo? ethSyncingInfo)
     {
         if (ethSyncingInfo is null) return false;
 
         SyncingResult info = ethSyncingInfo.GetFullInfo();
-        return info.IsSyncing
-            && ((ethSyncingInfo.SyncMode & SyncMode.WaitingForBlock) == 0
-                || info.HighestBlock.SaturatingSub(info.CurrentBlock) > EthSyncingInfo.MaxDistanceForSynced);
+        if (!info.IsSyncing) return false;
+
+        SyncMode mode = info.SyncMode != SyncMode.None ? info.SyncMode : ethSyncingInfo.SyncMode;
+        return (mode & SyncMode.WaitingForBlock) == 0
+            || info.HighestBlock.SaturatingSub(info.CurrentBlock) > EthSyncingInfo.MaxDistanceForSynced;
     }
 }
