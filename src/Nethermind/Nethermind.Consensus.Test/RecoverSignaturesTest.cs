@@ -493,6 +493,38 @@ public class RecoverSignaturesTest
         }
     }
 
+    /// <summary>
+    /// Tracing and one-time processing must not defer to the recovery in flight, even when it is recovering the very
+    /// same transactions: they read the senders as soon as the call returns.
+    /// </summary>
+    [Test]
+    public void RecoverData_WhileTheSameTransactionsAreRecovering_RecoversEverySenderWithoutWaiting()
+    {
+        using ManualResetEventSlim gate = new();
+        Transaction[] txs = SignedTransactions(2);
+        Block block = new(Build.A.BlockHeader.TestObject, txs, []);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [txs[0].Signature!], Environment.CurrentManagedThreadId);
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        RecoverSignatures sut = new(ecdsa, specProvider, Substitute.For<ILogManager>());
+
+        sut.StartRecovery(block.Hash!, txs, spec);
+        try
+        {
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(1).After(DrainTimeoutMs, PollMs), "the worker holds the first transaction");
+            Assert.That(sut.IsRecoveryInFlight(txs), Is.True);
+
+            sut.RecoverData(block);
+
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
+        }
+    }
+
     [Test]
     public void StartRecovery_Cancelled_LeavesTheRemainingSendersToThePipeline([Values] bool parallel)
     {
@@ -615,10 +647,13 @@ public class RecoverSignaturesTest
 
             progress.HelpUntilRecovered(txs[0]);
 
+            // The helper's count is final once it returns; a worker that started late may still be on its way to the
+            // gate with what it claimed, so the parked count is waited for.
+            int helped = ecdsa.RecoveredOnUnparkedThread;
+            Assert.That(helped, Is.Positive, "the unclaimed senders are recovered here");
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(txs.Length - helped).After(DrainTimeoutMs, PollMs), "whatever no worker holds is recovered here");
             using (Assert.EnterMultipleScope())
             {
-                // A worker that started late parks on what it claims too, so whatever no worker holds is recovered here.
-                Assert.That(ecdsa.RecoveredOnUnparkedThread, Is.EqualTo(txs.Length - ecdsa.Parked).And.GreaterThan(0), "the unclaimed senders are recovered here");
                 Assert.That(txs[0].SenderAddress, Is.Null, "a held sender is left to its worker");
                 Assert.That(progress.IsCompleted, Is.False, "the parked workers still hold their claims");
             }
@@ -633,6 +668,39 @@ public class RecoverSignaturesTest
             Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(progress.Recovered, Is.EqualTo(txs.Length));
         }
+    }
+
+    /// <summary>A helper stops claiming as soon as its own sender lands, leaving later transactions to the workers.</summary>
+    [Test]
+    public void HelpUntilRecovered_StopsOnceItsOwnSenderLands()
+    {
+        using ManualResetEventSlim gate = new();
+        // Few enough to be recovered one at a time on the work item's own thread, which parks on the first.
+        Transaction[] txs = SignedTransactions(3);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [txs[0].Signature!], Environment.CurrentManagedThreadId);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        try
+        {
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(1).After(DrainTimeoutMs, PollMs), "the worker holds the first transaction");
+
+            progress.HelpUntilRecovered(txs[1]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(txs[1].SenderAddress, Is.EqualTo(TestItem.AddressA));
+                Assert.That(txs[2].SenderAddress, Is.Null, "a later transaction is left to the worker");
+                Assert.That(ecdsa.RecoveredOnUnparkedThread, Is.EqualTo(1));
+            }
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
+        }
+
+        Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
     }
 
     /// <summary>
