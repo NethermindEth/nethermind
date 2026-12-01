@@ -13,6 +13,7 @@ using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.TxPool;
 
 namespace Nethermind.Consensus.Validators;
@@ -233,7 +234,8 @@ public static class InclusionListValidator
     /// <c>TX_FRAMING_BYTES</c>, its block access list and its non-empty requests.</summary>
     public static ulong PayloadSize(Block block)
     {
-        ulong size = (ulong)(block.EncodedBlockAccessList?.Length ?? 0);
+        ulong size = (ulong)(block.EncodedBlockAccessList?.Length
+            ?? (block.BlockAccessList is { } blockAccessList ? BlockAccessListDecoder.Instance.GetLength(blockAccessList, RlpBehaviors.None) : 0));
         if (block.EncodedTransactions is { } encoded)
         {
             foreach (byte[] transaction in encoded) size += (ulong)transaction.Length + Eip7805Constants.TxFramingBytes;
