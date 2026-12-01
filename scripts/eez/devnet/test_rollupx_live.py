@@ -104,6 +104,25 @@ class NativePreparationTests(unittest.TestCase):
                     self.prepare()
                 self.assertEqual(path.read_text(), changed, "unsupported routes fail before writing the overlay")
 
+    def test_native_mtls_pins_the_upstream_client_without_changing_the_composer_route(self):
+        path = self.package / "main.star"
+        original = path.read_text().replace(
+            '    env = {"EEZ_PROVER_URL": "http://eez-proof-signer:50061"}\n',
+            '    prover_url = "https://eez-proof-signer:{}".format(PROOF_SIGNER_GRPC_PORT)\n'
+            '    env = {"EEZ_PROVER_URL": prover_url, "EEZ_PROOF_SIGNER_TLS_DIR": "/tls/server",}\n'
+            '    tls = plan.run_sh(\n'
+            '        run="bash /usr/local/bin/mint-prover-tls.sh /tls {} eez-proof-signer:{} eez-prove-capture:{} && chmod -R a+rX /tls".format(\n'
+            '            "capture" if capture else "direct", PROOF_SIGNER_GRPC_PORT, PROOF_SIGNER_GRPC_PORT,\n'
+            '        ),\n'
+            '    )\n')
+        path.write_text(original)
+        self.prepare()
+        main = path.read_text()
+        self.assertIn('prover_url = "https://eez-proof-signer:{}".format(PROOF_SIGNER_GRPC_PORT)', main)
+        self.assertIn('"EEZ_PROOF_SIGNER_TLS_DIR": "/tls/server"', main)
+        self.assertIn('cp /tls/{}/eez-proof-signer:{}/cert.pem /tls/signer/composer.pem', main)
+        self.assertIn('"capture-client" if capture else "composer", PROOF_SIGNER_GRPC_PORT', main)
+
     def test_native_large_evidence_avoids_os_argument_limits_without_changing_json(self):
         self.prepare()
         directory = self.root / "evidence with spaces"

@@ -100,7 +100,6 @@ using NSubstitute;
 using NUnit.Framework;
 using Testably.Abstractions;
 using BlockchainMetrics = Nethermind.Blockchain.Metrics;
-using Build = Nethermind.Runner.Test.Ethereum.Build;
 
 namespace Nethermind.Runner.Test;
 
@@ -465,6 +464,23 @@ public class EthereumRunnerTests
     }
 
     [Test]
+    public async Task Startup_pipeline_warmup_builds_on_genesis_with_future_timestamp()
+    {
+        using TempPath directory = TempPath.GetTempDirectory();
+        using CancellationTokenSource cancellation = new(RunnerTimeout);
+        ulong genesisTimestamp = (ulong)DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds();
+
+        // A fresh devnet starts its node before the genesis time is reached.
+        await StartupPipelineWarmer.WarmupAsync(LoadWarmupChainSpec("amsterdam", genesisTimestamp), WarmupConfig(directory.Path), false, cancellation.Token);
+    }
+
+    [TestCase(100UL, 1_000UL, ExpectedResult = 1_000UL)]
+    [TestCase(1_000UL, 100UL, ExpectedResult = 1_002UL)]
+    [TestCase(ulong.MaxValue - 1, 100UL, ExpectedResult = ulong.MaxValue)]
+    public ulong Startup_pipeline_warmup_timestamp_follows_genesis(ulong genesisTimestamp, ulong now) =>
+        StartupPipelineWarmer.WarmupTimestamp(genesisTimestamp, now);
+
+    [Test]
     public async Task Startup_pipeline_warmup_authenticates_after_slow_start()
     {
         using TempPath directory = TempPath.GetTempDirectory();
@@ -779,11 +795,11 @@ public class EthereumRunnerTests
         return builder => builder.AddSingleton(configurer);
     }
 
-    private static ChainSpec LoadWarmupChainSpec(string chain = "foundation")
+    private static ChainSpec LoadWarmupChainSpec(string chain = "foundation", ulong? genesisTimestamp = null)
     {
         if (chain is "amsterdam" or "bogota")
         {
-            using Stream source = typeof(IConfig).Assembly.GetManifestResourceStream("Nethermind.Config.chainspec.hoodi.json")!;
+            using Stream source = typeof(ChainSpecFileLoader).Assembly.GetManifestResourceStream("Nethermind.Specs.chainspec.hoodi.json")!;
             JsonNode genesis = JsonNode.Parse(source)!;
             JsonObject config = genesis["config"]!.AsObject();
             // Geth's fork order check rejects Amsterdam at genesis unless every earlier timestamp fork is there too.
@@ -791,6 +807,7 @@ public class EthereumRunnerTests
                 config[fork] = 0;
             config["amsterdamTime"] = 0;
             if (chain == "bogota") config["bogotaTime"] = 0;
+            if (genesisTimestamp is not null) genesis["timestamp"] = $"0x{genesisTimestamp:x}";
             using MemoryStream modified = new(System.Text.Encoding.UTF8.GetBytes(genesis.ToJsonString()));
             return new AutoDetectingChainSpecLoader(new EthereumJsonSerializer(), NullLogManager.Instance).Load(modified);
         }
@@ -1168,14 +1185,9 @@ public class EthereumRunnerTests
 
         INethermindApi api = runner.Api;
 
-        // They normally need the api to be populated by steps, so we mock out nethermind api here.
-        Build.MockOutNethermindApi((NethermindApi)api);
-
         api.Config<INetworkConfig>().LocalIp = "127.0.0.1";
         api.Config<INetworkConfig>().ExternalIp = "127.0.0.1";
         _ = api.Config<IHealthChecksConfig>(); // Randomly fail type discovery if not resolved early.
-
-        api.BlockProducerRunner = Substitute.For<IBlockProducerRunner>();
 
         try
         {
@@ -1483,6 +1495,8 @@ public class EthereumRunnerTests
                         .AddSingleton(Substitute.For<IReportingValidator>())
                         // Pin a deterministic node key so resolving components does not load/generate a real key file.
                         .AddKeyedSingleton<IProtectedPrivateKey>(IProtectedPrivateKey.NodeKey, new InsecureProtectedPrivateKey(TestItem.PrivateKeyA))
+                        .AddSingleton(Substitute.For<IBlockProducer>())
+                        .AddSingleton(Substitute.For<IBlockProducerRunner>())
                         ;
                 }
 

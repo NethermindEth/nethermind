@@ -11,12 +11,14 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.TxPool;
 
 namespace Nethermind.Eez.Execution.Stateless;
 
@@ -29,6 +31,8 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
 {
     private readonly EthereumEcdsa _ecdsa = new(specProvider.ChainId);
     private readonly EezTransactionProcessorFactory _transactionProcessorFactory = new(rules);
+    private readonly Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> _blockValidatorFactory =
+        CreateBlockValidatorFactory(specProvider, rules, logManager);
 
     /// <param name="window">The blocks, oldest first.</param>
     /// <param name="lastBlockCheckpoints">
@@ -102,12 +106,19 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
             TransactionProcessorFactory = processorFactory,
             WorldStateScopeProviderFactory = projection is null ? null : projection.CreateProvider,
             TxValidator = CreateTxValidator(),
-            BlockValidatorFactory = (txValidator, headerValidator, unclesValidator) => new EezBlockValidator(txValidator,
-                rules.IsRollupX ? new RollupXHeaderValidator(headerValidator, rules) : headerValidator, unclesValidator, specProvider, logManager, rules),
+            BlockValidatorFactory = _blockValidatorFactory,
             ExecutionRequestsOptions = EezExecutionRequests.For(rules),
             TransactionProcessedEventHandler = transactionProcessed,
             TransactionsExecutorDecorator = (inner, worldState) => Decorate(inner, worldState, transactionsExecutorDecorator),
             BeaconBlockRootHandlerFactory = rules.CallsBeaconRootsContract ? null : static (_, _) => NoBeaconRootsCall.Instance,
+        };
+
+    private static Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> CreateBlockValidatorFactory(
+        ISpecProvider specs, EezChainRules rules, ILogManager logs) => rules switch
+        {
+            { UsesRollup0NativeTransactions: true } => (tx, header, uncles) => new Rollup0NativeBlockValidator(tx, header, uncles, specs, logs, rules),
+            { IsRollupX: true } => (tx, header, uncles) => new EezBlockValidator(tx, new RollupXHeaderValidator(header, rules), uncles, specs, logs, rules),
+            _ => (tx, header, uncles) => new EezBlockValidator(tx, header, uncles, specs, logs, rules),
         };
 
     private IBlockProcessor.IBlockTransactionsExecutor Decorate(IBlockProcessor.IBlockTransactionsExecutor inner, IWorldState worldState,
@@ -151,7 +162,7 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
             int checkpoint = checkpoints[0] == EezTransactionCheckpoint.PreExecution ? 1 : 0;
             for (int index = 0; checkpoint < checkpoints.Length && index < block.Transactions.Length; index++)
             {
-                group = group.After(block.Transactions[index], out _);
+                group = group.After(block.Transactions[index], rules.Eezl2Address, out _);
                 if (checkpoints[checkpoint] == index)
                 {
                     group.EnsureComplete();

@@ -554,11 +554,11 @@ public sealed class BeaconP2P : IAsyncDisposable
         {
             // The candidate can be the session this dial lost, not yet dropped, so it is handed back only once its identify completes.
             if (await WhenIdentifiedAsync(_sessionInfo, raced, token) is { } identified) return identified;
-            if (e is OperationCanceledException or AggregateException { InnerExceptions.Count: 0 }) throw new PeerConnectionException($"Session with {address} closed before it was established", e);
+            if (e is OperationCanceledException or ChannelClosedException or AggregateException { InnerExceptions.Count: 0 }) throw new PeerConnectionException($"Session with {address} closed before it was established", e);
             throw;
         }
-        // Closing a session cancels the connection independently of the caller's cancellation.
-        catch (Exception e) when (!token.IsCancellationRequested && e is OperationCanceledException or AggregateException { InnerExceptions.Count: 0 })
+        // Closing a session cancels the connection independently of the caller's cancellation, or fails its identify negotiation with a closed channel.
+        catch (Exception e) when (!token.IsCancellationRequested && e is OperationCanceledException or ChannelClosedException or AggregateException { InnerExceptions.Count: 0 })
         {
             throw new PeerConnectionException($"Session with {address} closed before it was established", e);
         }

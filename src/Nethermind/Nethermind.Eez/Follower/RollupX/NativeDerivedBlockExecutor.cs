@@ -27,13 +27,14 @@ internal sealed class NativeDerivedBlockExecutor(ILifetimeScope rootLifetime, IW
             .AddScoped(captured)
             .AddScoped<IReceiptStorage>(NullReceiptStorage.Instance)
             .AddScoped<NativeDerivedSuffix>()
+            .AddScoped<NativeDerivedOrigin>()
             .AddScoped<IBlockProcessor.IBlockTransactionsExecutor, NativeDerivedTransactionsExecutor>());
         IDerivedBlockSession execution = DerivedBlockExecutor.OpenSession(scope, builder);
-        return new Session(execution, history, parents, rules, scope.Resolve<NativeDerivedSuffix>(), captured);
+        return new Session(execution, history, parents, rules, scope.Resolve<NativeDerivedOrigin>(), captured);
     }
 
     private sealed class Session(IDerivedBlockSession execution, NativeCanonicalHistory history, NativeParentHistory parents,
-        EezChainRules rules, NativeDerivedSuffix context, NativeL1HeaderChain captured) : IDerivedBlockSession
+        EezChainRules rules, NativeDerivedOrigin context, NativeL1HeaderChain captured) : IDerivedBlockSession
     {
         private NativeL1HeaderChain _evidence = captured;
         private L1Anchor? _settlement;
@@ -59,7 +60,9 @@ internal sealed class NativeDerivedBlockExecutor(ILifetimeScope rootLifetime, IW
                 context.Evidence = _evidence;
             }
             token.ThrowIfCancellationRequested();
-            return await execution.ExecuteAsync(parent, derived, token);
+            context.DeriveOrigin = derived.NativeOriginFromParent;
+            try { return await execution.ExecuteAsync(parent, derived, token); }
+            finally { context.DeriveOrigin = false; }
         }
 
         public void Dispose() => execution.Dispose();

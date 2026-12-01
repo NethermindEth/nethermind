@@ -378,7 +378,9 @@ internal sealed class StreamingSession
                 Epoch = operation.Binding.Epoch,
                 Validated = new Validated
                 {
-                    Number = block.Number, Hash = block.Hash, PostStateRoot = executed.PostStateRoot,
+                    Number = block.Number,
+                    Hash = block.Hash,
+                    PostStateRoot = executed.PostStateRoot,
                     Reused = _rules.HasNativeHistory && (operation.Duplicate >= 0 || executed.ReusedExecution),
                 },
             };

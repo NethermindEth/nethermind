@@ -4,6 +4,7 @@
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Specs;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Evm;
 using Nethermind.Evm.GasPolicy;
@@ -58,7 +59,7 @@ public sealed class EezTransactionProcessor(
         BlockHeader header = VirtualMachine.BlockExecutionContext.Header;
         NativeExecutionGroup next = default;
         if (rules.UsesNativeContract)
-            next = CurrentGroup(header).After(tx, out _);
+            next = CurrentGroup(header).After(tx, rules.Eezl2Address, out _);
         Transaction original = tx;
         NativeHistoryResultTracer? historyResult = null;
         if (tx is NativeHistoryTransaction history)
@@ -147,7 +148,7 @@ public sealed class EezTransactionProcessor(
         base.PayFees(tx, header, spec, tracer, in substate, spentGas, in premiumPerGas, in effectiveGasPrice, in blobBaseFee, statusCode);
         if (rules.UsesNativeContract)
         {
-            CurrentGroup(header).After(tx, out bool completes);
+            CurrentGroup(header).After(tx, rules.Eezl2Address, out bool completes);
             if (completes)
                 foreach (Address address in rules.ProtocolBalanceAccounts)
                 {

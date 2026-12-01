@@ -25,6 +25,7 @@ public sealed class EezChainRules
 
     /// <summary>The cap on a RollupX system transaction's gas, which otherwise takes what the block has left.</summary>
     public static readonly ulong RollupXSystemTxGasCap = Eip7825Constants.DefaultTxGasLimitCap;
+    internal static readonly ulong SystemTransactionGasCap = Eip7825Constants.DefaultTxGasLimitCap;
 
     private static readonly Address[] RollupXBurned = [EezConstants.RollupXEezl2Address, EezConstants.SystemAddress];
     private static readonly Address[] NativeRollupXBurned = [EezConstants.RollupXEezl2Address, Address.SystemUser];
@@ -113,6 +114,7 @@ public sealed class EezChainRules
     internal uint NativeHistoryOffset { get; }
     internal bool UsesNativeContract => UsesNativeSystemTransactions && NativeFormat is NativeSystemTxFormat.ContractV3 or NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7;
     internal bool UsesNativeSystemTransactions => SystemTransactionType == EezConstants.NativeSystemTxType;
+    internal bool UsesRollup0NativeTransactions => NativeFormat == NativeSystemTxFormat.Rollup0;
     internal Address SystemAddress => UsesNativeSystemTransactions ? Address.SystemUser : EezConstants.SystemAddress;
 
     public bool IsRollupX => Schedule is not null;
@@ -122,7 +124,7 @@ public sealed class EezChainRules
     /// history update: ether left on the execution manager or sent to the system address does not carry over.
     /// </summary>
     public Address[] BurnedAtBlockStart => FinalizesProtocolBalances ? [] : ProtocolBalanceAccounts;
-    internal Address[] ProtocolBalanceAccounts => UsesNativeSystemTransactions ? NativeRollupXBurned : IsRollupX ? RollupXBurned : [];
+    internal Address[] ProtocolBalanceAccounts => !IsRollupX ? [] : UsesNativeSystemTransactions ? NativeRollupXBurned : RollupXBurned;
     internal bool FinalizesProtocolBalances => UsesNativeSystemTransactions && NativeFormat.UsesProxyHistory();
 
     /// <summary>The EIP-1559 denominator the chain uses instead of the fork's, if any.</summary>
@@ -136,6 +138,12 @@ public sealed class EezChainRules
 
     internal EezChainRules WithoutConsensusLayerCalls() => new(Eezl2Address, Schedule, FeeCollector, true, SystemTransactionType, NativeFormat, NativeHistoryOffset);
 
+    internal EezChainRules WithRollup0NativeTransactions()
+    {
+        if (IsRollupX) throw new InvalidDataException("The Rollup0 native transaction profile requires a Rollup0 genesis.");
+        return new(Eezl2Address, null, FeeCollector, _skipConsensusLayerCalls, EezConstants.NativeSystemTxType, NativeSystemTxFormat.Rollup0);
+    }
+
     /// <summary>
     /// The gas a RollupX system transaction executes with, given the gas the block has used before it: what is left,
     /// up to the cap. <c>null</c> under rollup0, whose system transactions keep their fixed budget.
@@ -145,7 +153,7 @@ public sealed class EezChainRules
 
     /// <summary>Whether <paramref name="gasLimit"/> is one a system transaction of this chain can carry.</summary>
     public bool IsSystemTransactionGas(ulong gasLimit) =>
-        IsRollupX ? gasLimit <= RollupXSystemTxGasCap : gasLimit == EezConstants.SystemTxGasLimit;
+        IsRollupX || UsesRollup0NativeTransactions ? gasLimit <= RollupXSystemTxGasCap : gasLimit == EezConstants.SystemTxGasLimit;
 
     internal bool HasNativePositionGas(Transaction tx, BlockHeader header) =>
         header.GasUsed <= header.GasLimit && tx.GasLimit == Math.Min(header.GasLimit - header.GasUsed,

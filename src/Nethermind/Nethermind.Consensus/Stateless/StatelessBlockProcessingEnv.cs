@@ -23,8 +23,6 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
-using Nethermind.State;
-using Nethermind.Trie.Pruning;
 using Nethermind.TxPool;
 
 [assembly: InternalsVisibleTo("Nethermind.Stateless.Executor")]
@@ -43,6 +41,18 @@ public partial class StatelessBlockProcessingEnv(
     private StatelessBlockTree? _blockTree;
     private BlockHeader? _parentHeader;
 
+    internal StatelessBlockProcessingEnv(
+        Witness witness,
+        ISpecProvider specProvider,
+        ISealValidator sealValidator,
+        ILogManager logManager,
+        StatelessBlockTree blockTree,
+        IBlockValidator blockValidator) : this(witness, specProvider, sealValidator, logManager)
+    {
+        _blockTree = blockTree;
+        _blockValidator = blockValidator;
+    }
+
     // Per-block: StaticCodeCache.Instance would leak code across blocks and mask deliberately missing
     // witness code. The first fetch of each hash still reads through the world state.
     private readonly ICodeCache _codeCache = CreateCodeCache();
@@ -52,6 +62,17 @@ public partial class StatelessBlockProcessingEnv(
     // map takes this as its initial size and grows past it.
     private const int CodeCacheCapacity = 512;
 
+#if ZK_EVM
+    // The guest only executes Ethereum. Constants keep the host extension points out of its AOT call graph.
+    private static ExecutionRequestsOptions ExecutionRequestsOptions =>
+        Nethermind.Consensus.ExecutionRequests.ExecutionRequestsOptions.Default;
+    private const ITransactionProcessorFactory? TransactionProcessorFactory = null;
+    private const ITxValidator? TxValidator = null;
+    private const Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator>? BlockValidatorFactory = null;
+    private const BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler? TransactionProcessedEventHandler = null;
+    private const Func<IBlockProcessor.IBlockTransactionsExecutor, IWorldState, IBlockProcessor.IBlockTransactionsExecutor>? TransactionsExecutorDecorator = null;
+    private const Func<ITransactionProcessor, IWorldState, IBeaconBlockRootHandler>? BeaconBlockRootHandlerFactory = null;
+#else
     /// <summary>Controls how the request system calls treat an absent request predeploy.</summary>
     public ExecutionRequestsOptions ExecutionRequestsOptions { get; init; } = ExecutionRequestsOptions.Default;
 
@@ -75,30 +96,22 @@ public partial class StatelessBlockProcessingEnv(
 
     /// <summary>Builds the EIP-4788 beacon roots handler; the default calls the beacon roots contract.</summary>
     public Func<ITransactionProcessor, IWorldState, IBeaconBlockRootHandler>? BeaconBlockRootHandlerFactory { get; init; }
+#endif
 
     public IBlockValidator BlockValidator => _blockValidator ??= CreateBlockValidator();
 
     public IBlockProcessor BlockProcessor => _blockProcessor ??= GetProcessor();
 
-    public Func<ITrieStore, IKeyValueStoreWithBatching, IWorldStateScopeProvider>? WorldStateScopeProviderFactory { get; init; }
-
-    public IWorldState WorldState => _worldState ??= CreateWorldState();
-
-    private IWorldState CreateWorldState()
-    {
-        // Must not share nodes between lookups: the guest's TrieNode.Unseal mutates written nodes in place.
-        ITrieStore trieStore = WitnessNodeStorage.CreateTrieStore(witness.State);
-        IKeyValueStoreWithBatching codeDb = witness.CreateCodeDb();
-        IWorldStateScopeProvider scopeProvider = WorldStateScopeProviderFactory?.Invoke(trieStore, codeDb)
-            ?? new TrieStoreScopeProvider(trieStore, codeDb, UnavailableStateHeaderProvider.Instance, logManager);
-        return CreateWorldState(scopeProvider, logManager);
-    }
+    public IWorldState WorldState => _worldState ??= CreateWorldState(CreateScopeProvider(witness, logManager), logManager);
 
     /// <summary>Creates the world state over the witness, where a bytecode access fails when the witness lacks the code.</summary>
     private static partial IWorldState CreateWorldState(IWorldStateScopeProvider scopeProvider, ILogManager logManager);
 
     /// <summary>Creates the block's code cache, sized for <see cref="CodeCacheCapacity"/> codes.</summary>
     private static partial ICodeCache CreateCodeCache();
+
+    /// <summary>Creates the provider of world-state scopes over the witness.</summary>
+    private partial IWorldStateScopeProvider CreateScopeProvider(Witness witness, ILogManager logManager);
 
     private StatelessBlockTree BlockTree
     {

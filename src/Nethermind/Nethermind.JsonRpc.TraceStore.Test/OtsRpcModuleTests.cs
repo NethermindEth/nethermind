@@ -1587,7 +1587,7 @@ public class OtsRpcModuleTests
             .FindCandidates(TestItem.AddressA, 1, 3, true, 26, CancellationToken.None)!.Coverage;
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();
         logger.IsInfo.Returns(true);
-        TracePositionSidecar sidecar = new(env.Database!, f.Store, new ParityLikeTraceSerializer(LimboLogs.Instance),
+        using TracePositionSidecar sidecar = new(env.Database!, f.Store, new ParityLikeTraceSerializer(LimboLogs.Instance),
             f.Tree, f.TraceConfig, new ILogger(logger));
         Assert.That(sidecar.BuildNext(coverage, CancellationToken.None), Is.False, "Load also runs when already caught up.");
         Assert.That(sidecar.BuildNext(coverage, CancellationToken.None), Is.False);
@@ -1688,7 +1688,7 @@ public class OtsRpcModuleTests
         await using Fixture f = new(env, positions: true);
         await BuildIndex(f);
         ObservedDb source = new(f.Store);
-        TracePositionSidecar sidecar = new(env.Database!, source, new ParityLikeTraceSerializer(LimboLogs.Instance),
+        using TracePositionSidecar sidecar = new(env.Database!, source, new ParityLikeTraceSerializer(LimboLogs.Instance),
             f.Tree, f.TraceConfig, LimboLogs.Instance.GetClassLogger<TracePositionSidecar>());
         TraceAddressIndex.Checkpoint coverage = f.Container.Resolve<TraceAddressIndex>()
             .FindCandidates(TestItem.AddressA, 1, 3, true, 26, CancellationToken.None)!.Coverage;
@@ -1803,6 +1803,8 @@ public class OtsRpcModuleTests
     [TestCase("compressed-over", true, false)]
     [TestCase("gzip", false, false)]
     [TestCase("json", false, false)]
+    [TestCase("concat", true, true)]
+    [TestCase("truncated", false, false)]
     [TestCase("cancel", false, false)]
     public async Task Position_builder_bounds_and_failures_release_source(
         string state, bool advances, bool hasProof)
@@ -1814,7 +1816,7 @@ public class OtsRpcModuleTests
         TraceAddressIndex.Checkpoint coverage = index.FindCandidates(
             TestItem.AddressA, 1, 3, true, 26, CancellationToken.None)!.Coverage;
         byte[] blob = f.Store.Get(f.Blocks[1].Hash!)!;
-        if (state is "below" or "exact" or "over" or "json")
+        if (state is "below" or "exact" or "over" or "json" or "concat")
         {
             using MemoryStream compressed = new(blob, writable: false);
             using System.IO.Compression.GZipStream inflater = new(compressed, System.IO.Compression.CompressionMode.Decompress);
@@ -1822,7 +1824,7 @@ public class OtsRpcModuleTests
             inflater.CopyTo(json);
             byte[] payload = json.ToArray();
             if (state == "json") payload = "not-json"u8.ToArray();
-            else
+            else if (state != "concat")
             {
                 int length = TracePositionRecord.MaxBlobBytes + (state == "over" ? 1 : state == "below" ? -1 : 0);
                 int originalLength = payload.Length;
@@ -1830,15 +1832,27 @@ public class OtsRpcModuleTests
                 payload.AsSpan(originalLength).Fill((byte)' ');
             }
             using MemoryStream output = new();
-            using (System.IO.Compression.GZipStream deflater = new(output, System.IO.Compression.CompressionMode.Compress, leaveOpen: true))
+            if (state == "concat")
+            {
+                int split = payload.Length / 2;
+                using (System.IO.Compression.GZipStream first = new(output, System.IO.Compression.CompressionMode.Compress, leaveOpen: true))
+                    first.Write(payload.AsSpan(0, split));
+                using System.IO.Compression.GZipStream second = new(output, System.IO.Compression.CompressionMode.Compress, leaveOpen: true);
+                second.Write(payload.AsSpan(split));
+            }
+            else
+            {
+                using System.IO.Compression.GZipStream deflater = new(output, System.IO.Compression.CompressionMode.Compress, leaveOpen: true);
                 deflater.Write(payload);
+            }
             blob = output.ToArray();
         }
         if (state == "gzip") blob = new byte[] { 1, 2, 3, 4 };
+        if (state == "truncated") blob = blob[..^4];
         if (state == "compressed-over") blob = new byte[TracePositionRecord.MaxBlobBytes + 1];
         f.Store.Set(f.Blocks[1].Hash!, blob);
         ObservedDb source = new(f.Store);
-        TracePositionSidecar sidecar = new(env.Database!, source, new ParityLikeTraceSerializer(LimboLogs.Instance),
+        using TracePositionSidecar sidecar = new(env.Database!, source, new ParityLikeTraceSerializer(LimboLogs.Instance),
             f.Tree, f.TraceConfig, LimboLogs.Instance.GetClassLogger<TracePositionSidecar>());
         using CancellationTokenSource cancellation = new();
         if (state == "cancel") source.BeforeSpan = cancellation.Cancel;
@@ -1928,7 +1942,7 @@ public class OtsRpcModuleTests
         while (await index.BuildNextAsync(CancellationToken.None)) { }
         TraceAddressIndex.Checkpoint coverage = index.FindCandidates(TestItem.AddressA, 1, 3, true, 26, CancellationToken.None)!.Coverage;
         ObservedDb source = new(f.Store);
-        TracePositionSidecar sidecar = new(env.Database!, source, new ParityLikeTraceSerializer(LimboLogs.Instance),
+        using TracePositionSidecar sidecar = new(env.Database!, source, new ParityLikeTraceSerializer(LimboLogs.Instance),
             f.Tree, f.TraceConfig, LimboLogs.Instance.GetClassLogger<TracePositionSidecar>());
         source.BeforeSpan = () => Assert.Throws<InvalidOperationException>(() => sidecar.BuildNext(coverage, CancellationToken.None));
         bool built = sidecar.BuildNext(coverage, CancellationToken.None);
@@ -1971,7 +1985,7 @@ public class OtsRpcModuleTests
         await BuildIndex(f);
         TraceAddressIndex.Checkpoint coverage = f.Container.Resolve<TraceAddressIndex>()
             .FindCandidates(TestItem.AddressA, 1, 3, true, 26, CancellationToken.None)!.Coverage;
-        TracePositionSidecar sidecar = new(env.Database!, f.Store, f.Serializer, f.Tree, f.TraceConfig,
+        using TracePositionSidecar sidecar = new(env.Database!, f.Store, f.Serializer, f.Tree, f.TraceConfig,
             LimboLogs.Instance.GetClassLogger<TracePositionSidecar>());
         bool built = sidecar.BuildNext(coverage, CancellationToken.None);
         using (Assert.EnterMultipleScope())

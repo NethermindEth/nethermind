@@ -23,7 +23,8 @@ public static class EffectBinding
     /// <param name="systemTransactions">Whether each transaction of the settling block is a system transaction.</param>
     /// <exception cref="EezSettlementException">The entries do not describe the settling block's effects.</exception>
     public static BoundEffect[] Bind(PostBatch batch, RollupUpdate[] updates, ulong rollupId,
-        ReadOnlySpan<EezTransactionCheckpoint> checkpoints, ReadOnlySpan<int> effectTransactions, ReadOnlySpan<bool> systemTransactions)
+        ReadOnlySpan<EezTransactionCheckpoint> checkpoints, ReadOnlySpan<int> effectTransactions, ReadOnlySpan<bool> systemTransactions,
+        bool nativeRollup0 = false)
     {
         ExecutionEntry[] entries = batch.Entries;
         EntryShape leading = EntryShapes.Classify(entries[0], updates[0], rollupId);
@@ -58,7 +59,7 @@ public static class EffectBinding
             throw new EezSettlementException($"The anchor moves {updates[0].EtherDelta} ether.");
         }
 
-        if (claimed == 0)
+        if (claimed == 0 && !nativeRollup0)
         {
             return checkpoints.Length == 0 ? [] : throw new EezSettlementException("A batch without effects must settle a block without transactions.");
         }

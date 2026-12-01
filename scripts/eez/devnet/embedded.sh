@@ -13,6 +13,8 @@ EEZ_CANDIDATE_IMAGE="$(docker image inspect --format '{{.Id}}' "$EEZ_NETHERMIND_
 export EEZ_CANDIDATE_USER
 EEZ_CANDIDATE_USER="$(id -u):$(id -g)"
 export EEZ_CANDIDATE_SKIP_CONSENSUS_CALLS
+export EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS
+EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS="$(jq -er '(.streaming.native_system_transactions // false) | tostring' "$EEZ_CI_RESULT_DIR/upstream.json")"
 export EEZ_TEST_PROOF_SIGNER_BIN="$EEZ_RUNTIME_DIR/eez-proof-signer"
 if [[ "$EEZ_PROFILE" == rollupx ]]; then
     EEZ_CANDIDATE_SKIP_CONSENSUS_CALLS=false

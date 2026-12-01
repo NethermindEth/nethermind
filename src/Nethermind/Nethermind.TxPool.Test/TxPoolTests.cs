@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -15,6 +16,7 @@ using Nethermind.Blockchain.Spec;
 using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Transactions;
@@ -70,6 +72,7 @@ namespace Nethermind.TxPool.Test
         private TxPool _txPool;
         private TestReadOnlyStateProvider _stateProvider;
         private TestBlockTree _blockTree;
+        private BlockProcessingTracker _blockProcessing;
 
         private const int TxGasLimit = 1_000_000;
         /// <summary>Gas limit of the head the fixture starts from, which the pool reads at construction.
@@ -112,6 +115,7 @@ namespace Nethermind.TxPool.Test
             _ethereumEcdsa = new EthereumEcdsa(_specProvider.ChainId);
             _stateProvider = new TestReadOnlyStateProvider();
             _blockTree = new TestBlockTree();
+            _blockProcessing = new BlockProcessingTracker();
             Block block = Build.A.Block.WithNumber(10000000 - 1).WithBaseFeePerGas(0)
                 .WithGasLimit(FixtureHeadGasLimit).WithTimestamp(FixtureHeadTimestamp).TestObject;
             _blockTree.Head = block;
@@ -129,8 +133,7 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        internal void AssertRejectedBlobBuffersAreReusedOnlyWithoutDiscoverySubscribers(
-            int listenerMode, bool pooled, bool ownsTransaction, string rejection)
+        internal void AssertRejectedBlobBuffersAreReusedOnlyWhenOwned(bool pooled, bool ownsTransaction, string rejection)
         {
             if (rejection == "syncing")
             {
@@ -140,14 +143,6 @@ namespace Nethermind.TxPool.Test
                 rejection == "translation" ? GetOsakaSpecProvider() : null);
             Transaction tx = DecodeReceivedBlob(0x11, pooled);
             byte[] original = ((ShardBlobNetworkWrapper)tx.NetworkWrapper).Blobs[0];
-            Transaction retained = null;
-            EventHandler<TxEventArgs> listener = null;
-            listener = (_, args) =>
-            {
-                retained = args.Transaction;
-                if (listenerMode == 2) _txPool.NewDiscovered -= listener;
-            };
-            if (listenerMode != 0) _txPool.NewDiscovered += listener;
 
             AcceptTxResult result = ownsTransaction
                 ? ((IRecyclableTxPool)_txPool).SubmitOwnedTx(tx, peer: null, out _)
@@ -163,17 +158,12 @@ namespace Nethermind.TxPool.Test
             byte[] nextBlob = ((ShardBlobNetworkWrapper)next.NetworkWrapper).Blobs[0];
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(ReferenceEquals(original, nextBlob), Is.EqualTo(ownsTransaction && pooled && (listenerMode == 0 || rejection == "syncing")));
+                Assert.That(ReferenceEquals(original, nextBlob), Is.EqualTo(ownsTransaction && pooled));
                 Assert.That(nextBlob, Is.All.EqualTo(0x22));
                 if (!ownsTransaction)
                 {
                     Assert.That(((ShardBlobNetworkWrapper)tx.NetworkWrapper).Blobs[0], Is.SameAs(original));
                     Assert.That(original, Is.All.EqualTo(0x11));
-                }
-                if (listenerMode != 0 && rejection != "syncing")
-                {
-                    Assert.That(retained, Is.SameAs(tx));
-                    Assert.That(((ShardBlobNetworkWrapper)retained.NetworkWrapper).Blobs[0], Is.All.EqualTo(0x11));
                 }
             }
             TxDecoder.TxObjectPool.Return(next);
@@ -186,13 +176,11 @@ namespace Nethermind.TxPool.Test
                 _blockTree.Head = Build.A.Block.WithNumber(1).TestObject;
             }
             _txPool = CreatePool();
-            _txPool.AcceptTxWhenNotSynced = true;
             Transaction tx = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
             EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
-            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            // A local transaction is accepted while syncing, so the hash is known to a syncing pool.
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
 
-            _txPool.AcceptTxWhenNotSynced = false;
-            if (scenario == "discovery") _txPool.NewDiscovered += static (_, _) => { };
             ValueHash256 hash = scenario == "unknown" ? TestItem.KeccakH : tx.Hash!;
             long known = Metrics.PendingTransactionsKnown;
 
@@ -227,34 +215,23 @@ namespace Nethermind.TxPool.Test
             TxDecoder.TxObjectPool.Return(next);
         }
 
-        internal void AssertEarlyRejectionKeepsTransactionIntactAndReportsOwnership(int listenerMode)
+        internal void AssertEarlyRejectionKeepsTransactionIntactAndReportsOwnership()
         {
             _txPool = CreatePool(new TxPoolConfig { MaxTxSize = 1 });
             Transaction tx = Build.A.Transaction.WithNonce(17).SignedAndResolved().TestObject;
             Hash256 hash = tx.Hash;
-            Transaction retained = null;
-            EventHandler<TxEventArgs> listener = null;
-            listener = (_, args) =>
-            {
-                retained = args.Transaction;
-                if (listenerMode == 2) _txPool.NewDiscovered -= listener;
-            };
-            if (listenerMode != 0) _txPool.NewDiscovered += listener;
 
             AcceptTxResult result = ((IRecyclableTxPool)_txPool).SubmitOwnedTx(tx, peer: null, out bool canRecycle);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(result, Is.EqualTo(AcceptTxResult.MaxTxSizeExceeded));
-                Assert.That(canRecycle, Is.EqualTo(listenerMode == 0));
+                Assert.That(canRecycle, Is.True);
                 Assert.That(tx.Nonce, Is.EqualTo(17));
                 Assert.That(tx.Hash, Is.EqualTo(hash));
                 Assert.That(tx.Signature, Is.Not.Null);
-                Assert.That(retained, listenerMode == 0 ? Is.Null : Is.SameAs(tx));
             }
 
-            // Reattach the self-removing listener for the actual network submission.
-            if (listenerMode == 2) _txPool.NewDiscovered += listener;
             InterfaceLogger logger = Substitute.For<InterfaceLogger>();
             logger.IsTrace.Returns(true);
             ILogManager logManager = new OneLoggerLogManager(new ILogger(logger));
@@ -273,8 +250,8 @@ namespace Nethermind.TxPool.Test
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(logged, Is.True);
-                Assert.That(tx.Signature is null, Is.EqualTo(listenerMode == 0));
-                Assert.That(tx.Nonce, Is.EqualTo(listenerMode == 0 ? 0 : 17));
+                Assert.That(tx.Signature, Is.Null);
+                Assert.That(tx.Nonce, Is.EqualTo(0));
             }
         }
 
@@ -703,7 +680,7 @@ namespace Nethermind.TxPool.Test
             // ObserveHeadSpec and InitializeValidatedSpec see Prague; the final startup check sees Osaka.
             changingSpecProvider.GetCurrentHeadSpec().Returns(Prague.Instance, Prague.Instance, Osaka.Instance);
             changingSpecProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(Osaka.Instance);
-            ChainHeadInfoProvider headInfo = new(changingSpecProvider, _blockTree, _stateProvider);
+            ChainHeadInfoProvider headInfo = new(changingSpecProvider, _blockTree, _stateProvider, _blockProcessing);
 
             _txPool = CreatePool(
                 specProvider: new TestSpecProvider(Prague.Instance),
@@ -2650,7 +2627,7 @@ namespace Nethermind.TxPool.Test
                 callInfo.Arg<Address>() == missingSender ? throw MissingHeadState() : 0ul);
             _txPool = CreatePool(
                 specProvider: GetCancunSpecProvider(),
-                chainHeadInfoProvider: new ChainHeadInfoProvider(new ChainHeadSpecProvider(GetCancunSpecProvider(), _blockTree), _blockTree, state));
+                chainHeadInfoProvider: new ChainHeadInfoProvider(new ChainHeadSpecProvider(GetCancunSpecProvider(), _blockTree), _blockTree, state, _blockProcessing));
 
             // Nonces 1 and 2 leave a gap behind the account nonce, so the bucket update drops all four on the next
             // head. A second drop per sender takes the cached nonce, which must stay unknown for the missing sender
@@ -2691,7 +2668,7 @@ namespace Nethermind.TxPool.Test
             });
             _txPool = CreatePool(
                 specProvider: GetCancunSpecProvider(),
-                chainHeadInfoProvider: new ChainHeadInfoProvider(new ChainHeadSpecProvider(GetCancunSpecProvider(), _blockTree), _blockTree, state));
+                chainHeadInfoProvider: new ChainHeadInfoProvider(new ChainHeadSpecProvider(GetCancunSpecProvider(), _blockTree), _blockTree, state, _blockProcessing));
 
             // Nonces 1 to 3 leave a gap behind the account nonce, so the bucket update drops all three on the next head.
             Transaction[] txs = [.. Enumerable.Range(1, 3).Select(nonce => Build.A.Transaction
@@ -2730,7 +2707,7 @@ namespace Nethermind.TxPool.Test
             });
             _txPool = CreatePool(
                 specProvider: GetCancunSpecProvider(),
-                chainHeadInfoProvider: new ChainHeadInfoProvider(new ChainHeadSpecProvider(GetCancunSpecProvider(), _blockTree), _blockTree, stateReader));
+                chainHeadInfoProvider: new ChainHeadInfoProvider(new ChainHeadSpecProvider(GetCancunSpecProvider(), _blockTree), _blockTree, stateReader, _blockProcessing));
 
             // Nonce 1 leaves a gap behind the account nonce, so the bucket update drops both on the next head.
             Transaction[] txs = [.. new[] { TestItem.PrivateKeyA, TestItem.PrivateKeyB }.Select(key => Build.A.Transaction
@@ -3195,7 +3172,7 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public void should_accept_only_when_synced([Values(false, true)] bool isSynced, [Values(false, true)] bool isLocal)
+        public void should_accept_only_when_synced([Values(false, true)] bool isSynced, [Values(false, true)] bool isLocal, [Values(false, true)] bool acceptTxWhenNotSynced)
         {
             if (!isSynced)
             {
@@ -3204,7 +3181,7 @@ namespace Nethermind.TxPool.Test
                 _blockTree.Head = block;
             }
 
-            _txPool = CreatePool(null, new TestSpecProvider(Berlin.Instance));
+            _txPool = CreatePool(new TxPoolConfig { GasLimit = TxGasLimit, AcceptTxWhenNotSynced = acceptTxWhenNotSynced }, new TestSpecProvider(Berlin.Instance));
             Transaction tx = Build.A.Transaction
                 .WithChainId(TestBlockchainIds.ChainId)
                 .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
@@ -3212,8 +3189,8 @@ namespace Nethermind.TxPool.Test
             AcceptTxResult result = _txPool.SubmitTx(tx, isLocal ? TxHandlingOptions.PersistentBroadcast : TxHandlingOptions.None);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo((isSynced || isLocal) ? 1 : 0));
-                Assert.That(result, Is.EqualTo((isSynced || isLocal) ? AcceptTxResult.Accepted : AcceptTxResult.Syncing));
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo((isSynced || isLocal || acceptTxWhenNotSynced) ? 1 : 0));
+                Assert.That(result, Is.EqualTo((isSynced || isLocal || acceptTxWhenNotSynced) ? AcceptTxResult.Accepted : AcceptTxResult.Syncing));
             }
         }
 
@@ -5064,6 +5041,188 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        public enum SpentEntry { AccountNonce, KeyedNonce, AccountNonceBehindKeyed }
+
+        /// <remarks>Without <paramref name="headUpdateStarted"/> the block tree has moved to the new head, but the pool
+        /// has not started to process it yet, so its membership still holds the included transaction.</remarks>
+        [Test]
+        public async Task Production_read_after_a_new_head_uses_the_pre_head_snapshot_without_spent_entries(
+            [Values] SpentEntry spentEntry, [Values] bool headUpdateStarted)
+        {
+            ISpecProvider spec = KeyedNonceSpecProvider();
+            Address sender = TestItem.AddressA;
+            Address otherSender = TestItem.AddressB;
+            Block previous = _blockTree.Head!;
+            bool keyed = spentEntry == SpentEntry.KeyedNonce;
+            bool behindKeyed = spentEntry == SpentEntry.AccountNonceBehindKeyed;
+            // A keyed sequence starts at 0, so account nonces from 1 put the spent entry behind a usable keyed one.
+            ulong firstNonce = behindKeyed ? 1UL : 0UL;
+            Transaction included = keyed
+                ? BuildKeyedFrameTx(sender, nonceKey: 1, seq: 0, value: UInt256.Zero, maxFee: 1.GWei)
+                : Build.A.Transaction.WithNonce(firstNonce).SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            Transaction[] keyedAhead = behindKeyed
+                ? [BuildKeyedFrameTx(sender, nonceKey: 2, seq: 0, value: UInt256.Zero, maxFee: 1.GWei)]
+                : [];
+            Transaction successor = Build.A.Transaction.WithNonce(firstNonce + 1).SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            Transaction other = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB).TestObject;
+            Block head = Build.A.Block.WithParent(previous).WithGasLimit(FixtureHeadGasLimit).WithTransactions(included).TestObject;
+            BlockHeader target = Build.A.BlockHeader.WithParent(head.Header).TestObject;
+            BlockHeader otherTarget = Build.A.BlockHeader.WithParent(previous.Header).TestObject;
+            TxPoolTxSource source = null;
+            Transaction[] selected = null;
+            Transaction[] differentParent = null;
+            Exception unfilteredRead = null;
+            bool armed = false;
+            IStateReader state = Substitute.For<IStateReader>();
+            state.TryGetAccount(Arg.Any<BlockHeader>(), Arg.Any<Address>(), out Arg.Any<AccountStruct>()).Returns(call =>
+            {
+                BlockHeader block = call.Arg<BlockHeader>();
+                Address address = call.Arg<Address>();
+                if (armed && address == otherSender)
+                {
+                    armed = false;
+                    // Reading on the updater thread makes any attempt to re-enter the standard pool lock fail immediately.
+                    ReadForProduction();
+                }
+                ulong nonce = address != sender ? 0UL : firstNonce + (keyed || block == head.Header ? 1UL : 0UL);
+                call[2] = new AccountStruct(nonce, UInt256.MaxValue);
+                return true;
+            });
+            StorageCell slot = KeyedNonceManager.StorageSlot(sender, UInt256.One);
+            state.When(reader => reader.GetStorage(head.Header, slot.Address, slot.Index, out Arg.Any<UInt256>()))
+                .Do(call => call[3] = UInt256.One);
+            _txPool = CreatePool(specProvider: spec, chainHeadInfoProvider: new ChainHeadInfoProvider(
+                new ChainHeadSpecProvider(spec, _blockTree), _blockTree, state, blockProcessingTracker: _blockProcessing));
+            ITxFilterPipeline filters = Substitute.For<ITxFilterPipeline>();
+            filters.Execute(Arg.Any<Transaction>(), Arg.Any<TxFilterContext>()).Returns(call => call.Arg<Transaction>() != included);
+            source = new TxPoolTxSource(_txPool, spec, new TransactionComparerProvider(spec, _blockTree), _logManager,
+                filters, new BlocksConfig(), new SpecChangeTxValidator(_specProvider.ChainId));
+
+            foreach (Transaction tx in new[] { included, successor, other }.Concat(keyedAhead))
+            {
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            Assert.That(_txPool.GetPendingForProduction(otherTarget, true, UInt256.Zero).Transactions, Has.Count.EqualTo(2));
+            if (headUpdateStarted)
+            {
+                armed = true;
+            }
+            else
+            {
+                SetCanonicalHead(head);
+                ReadForProduction();
+            }
+            await RaiseCanonicalHeadAndWait(head);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(selected, Is.EquivalentTo(keyedAhead.Concat([successor, other])));
+                Assert.That(differentParent, Is.EqualTo(keyedAhead.Concat([included, successor])));
+                Assert.That(unfilteredRead, headUpdateStarted ? Is.TypeOf<InvalidOperationException>() : Is.Null);
+                Assert.That(source.GetTransactions(head.Header, target, target.GasLimit, filterSource: false),
+                    Is.EquivalentTo(keyedAhead.Concat([successor, other])));
+            }
+
+            void ReadForProduction()
+            {
+                selected = source.GetTransactions(head.Header, target, target.GasLimit, filterSource: true).ToArray();
+                differentParent = _txPool.GetPendingForProduction(otherTarget, true, UInt256.Zero).Transactions[sender];
+                try { _txPool.GetPendingForProduction(target, false, UInt256.Zero); }
+                catch (InvalidOperationException e) { unfilteredRead = e; }
+            }
+        }
+
+        [Test]
+        public void Production_reads_reuse_parent_nonces_until_the_parent_changes()
+        {
+            Block parent = _blockTree.Head!;
+            Block nextParent = Build.A.Block.WithParent(parent).WithGasLimit(FixtureHeadGasLimit).TestObject;
+            ConcurrentDictionary<(BlockHeader, Address), int> nonceReads = [];
+            IStateReader state = Substitute.For<IStateReader>();
+            state.TryGetAccount(Arg.Any<BlockHeader>(), Arg.Any<Address>(), out Arg.Any<AccountStruct>()).Returns(call =>
+            {
+                nonceReads.AddOrUpdate((call.Arg<BlockHeader>(), call.Arg<Address>()), 1, static (_, reads) => reads + 1);
+                call[2] = new AccountStruct(0, UInt256.MaxValue);
+                return true;
+            });
+            // A pool of one transaction caps the parent's nonce cache at one sender.
+            _txPool = CreatePool(new TxPoolConfig { Size = 1 }, chainHeadInfoProvider: new ChainHeadInfoProvider(
+                new ChainHeadSpecProvider(_specProvider, _blockTree), _blockTree, state, blockProcessingTracker: _blockProcessing));
+            Transaction txA = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            Assert.That(_txPool.SubmitTx(txA, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            nonceReads.Clear();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ReadsForProductionOn(parent, TestItem.AddressA), Is.EqualTo(1));
+                Assert.That(ReadsForProductionOn(parent, TestItem.AddressA), Is.EqualTo(1), "same parent reuses its nonces");
+                SetCanonicalHead(nextParent);
+                Assert.That(ReadsForProductionOn(nextParent, TestItem.AddressA), Is.EqualTo(1), "a new parent reads its own state");
+
+                Assert.That(_txPool.RemoveTransaction(txA.Hash), Is.True);
+                Transaction txB = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB).TestObject;
+                Assert.That(_txPool.SubmitTx(txB, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+                int readsOfB = ReadsForProductionOn(nextParent, TestItem.AddressB);
+                Assert.That(ReadsForProductionOn(nextParent, TestItem.AddressB), Is.EqualTo(readsOfB + 1), "a full cache keeps no new sender");
+            }
+
+            int ReadsForProductionOn(Block block, Address sender)
+            {
+                BlockHeader target = Build.A.BlockHeader.WithParent(block.Header).TestObject;
+                Assert.That(_txPool.GetPendingForProduction(target, true, UInt256.Zero).Transactions.ContainsKey(sender), Is.True);
+                return nonceReads.GetValueOrDefault((block.Header, sender));
+            }
+        }
+
+        /// <remarks>A fork head skips the bucket update, so the head loop is the only place that releases the
+        /// pre-head snapshot. The held fork revalidation runs outside the pool lock and has no bucket pass yet.</remarks>
+        [Test]
+        public async Task Production_read_after_a_head_without_a_bucket_update_sees_later_transactions()
+        {
+            Block head = _blockTree.Head;
+            _blockTree.BestSuggestedHeader = head.Header;
+            TestSpecProvider provider = new(Prague.Instance) { NextForkSpec = Osaka.Instance, ForkOnBlockNumber = head.Number + 1 };
+            Transaction pending = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            Transaction later = Build.A.Transaction.SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB).TestObject;
+            using ManualResetEventSlim revalidating = new();
+            using ManualResetEventSlim releaseRevalidation = new();
+            ITxValidator specChangeTxValidator = Substitute.For<ITxValidator>();
+            specChangeTxValidator.IsWellFormed(Arg.Any<Transaction>(), Arg.Any<IReleaseSpec>()).Returns(call =>
+            {
+                if (ReferenceEquals(call.Arg<IReleaseSpec>(), Osaka.Instance) && call.Arg<Transaction>() == pending)
+                {
+                    revalidating.Set();
+                    releaseRevalidation.Wait(TimeSpan.FromSeconds(10));
+                }
+
+                return ValidationResult.Success;
+            });
+            _txPool = CreatePool(specProvider: provider, specChangeTxValidator: specChangeTxValidator);
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            EnsureSenderBalance(TestItem.AddressB, UInt256.MaxValue);
+            Assert.That(_txPool.SubmitTx(pending, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Block forkBlock = Build.A.Block.WithNumber(head.Number + 1).TestObject;
+            BlockHeader target = Build.A.BlockHeader.WithParent(forkBlock.Header).TestObject;
+            _txPool.GetPendingForProduction(target, true, UInt256.Zero);
+
+            try
+            {
+                _blockTree.BestSuggestedHeader = forkBlock.Header;
+                await RaiseBlockAddedToMainAndWaitForNewHead(forkBlock);
+                if (!revalidating.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Fork revalidation did not start.");
+#pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
+                Assert.That(_txPool.SubmitTx(later, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+#pragma warning restore NUnit2045
+
+                Assert.That(_txPool.GetPendingForProduction(target, true, UInt256.Zero).Transactions.ContainsKey(TestItem.AddressB), Is.True);
+            }
+            finally
+            {
+                releaseRevalidation.Set();
+            }
+        }
+
         /// <summary>
         /// The bucket is judged on whether anything in it is includable, not on its lowest entry: a keyed frame
         /// transaction sorts ahead of the sender's ordinary ones and says nothing about their domain, so its own
@@ -6638,7 +6797,7 @@ namespace Nethermind.TxPool.Test
             IMessageHandler<PooledTransactionRequestMessage> peer = Substitute.For<IMessageHandler<PooledTransactionRequestMessage>>();
             if (announced) Assert.That(_txPool.NotifyAboutTx(tx.Hash!, peer), Is.EqualTo(AnnounceResult.RequestRequired));
             long before = Metrics.FrameTxSignatureVerificationsPreempted;
-            _blockTree.IsProcessingBlock = true;
+            _blockProcessing.IsProcessingBlock = true;
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.FrameSimulationDeferred));
@@ -6699,7 +6858,7 @@ namespace Nethermind.TxPool.Test
             Assert.That(_txPool.TryGetPendingTransaction(tx.Hash!, out _), Is.False, "the included tx must have left the pool");
 
             long before = Metrics.FrameTxSignatureVerificationsPreempted;
-            _blockTree.IsProcessingBlock = true;
+            _blockProcessing.IsProcessingBlock = true;
             await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject, blockA);
 
             using (Assert.EnterMultipleScope())
@@ -7764,7 +7923,7 @@ namespace Nethermind.TxPool.Test
             ISpecProvider specProvider = KeyedNonceSpecProvider();
             CountingReadOnlyStateProvider counting = new(_stateProvider);
             _txPool = CreatePool(null, specProvider,
-                new ChainHeadInfoProvider(new ChainHeadSpecProvider(specProvider, _blockTree), _blockTree, counting));
+                new ChainHeadInfoProvider(new ChainHeadSpecProvider(specProvider, _blockTree), _blockTree, counting, _blockProcessing));
             Address sender = TestItem.PrivateKeyA.Address;
             _stateProvider.CreateAccount(sender, 100.Ether);
 
@@ -8688,7 +8847,8 @@ namespace Nethermind.TxPool.Test
             _headInfo ??= new ChainHeadInfoProvider(
                 new ChainHeadSpecProvider(specProvider, _blockTree),
                 _blockTree,
-                _stateProvider);
+                _stateProvider,
+                blockProcessingTracker: _blockProcessing);
 
             return new TxPool(
                 ethereumEcdsa ?? _ethereumEcdsa,
@@ -9247,20 +9407,20 @@ namespace Nethermind.TxPool.Test
 
         // Asserts buffer identity through the process-wide blob buffer pool.
         [Test]
-        public Task Rejected_blob_buffers_are_reused_only_without_discovery_subscribers(
-            [Values(0, 1, 2)] int listenerMode, [Values] bool pooled, [Values] bool ownsTransaction,
+        public Task Rejected_blob_buffers_are_reused_only_when_owned(
+            [Values] bool pooled, [Values] bool ownsTransaction,
             [Values("size", "syncing", "translation")] string rejection) =>
-            Run(fixture => fixture.AssertRejectedBlobBuffersAreReusedOnlyWithoutDiscoverySubscribers(listenerMode, pooled, ownsTransaction, rejection));
+            Run(fixture => fixture.AssertRejectedBlobBuffersAreReusedOnlyWhenOwned(pooled, ownsTransaction, rejection));
 
         // Every duplicate submission increments Metrics.PendingTransactionsKnown.
         [Test]
-        public Task TrySubmitKnown_settles_only_a_known_hash_that_needs_no_body([Values("known", "unknown", "discovery", "syncing")] string scenario) =>
+        public Task TrySubmitKnown_settles_only_a_known_hash_that_needs_no_body([Values("known", "unknown", "syncing")] string scenario) =>
             Run(fixture => fixture.AssertTrySubmitKnownSettlesOnlyAKnownHashThatNeedsNoBody(scenario));
 
         // Reads a transaction after it went back to TxDecoder.TxObjectPool, where any concurrent decode can rent it.
         [Test]
-        public Task Early_rejection_keeps_transaction_intact_and_reports_ownership([Values(0, 1, 2)] int listenerMode) =>
-            Run(fixture => fixture.AssertEarlyRejectionKeepsTransactionIntactAndReportsOwnership(listenerMode));
+        public Task Early_rejection_keeps_transaction_intact_and_reports_ownership() =>
+            Run(fixture => fixture.AssertEarlyRejectionKeepsTransactionIntactAndReportsOwnership());
 
         // Both read Metrics.FrameTxSignatureVerificationsPreempted, which the first one increments.
         [TestCase(true, 2)]

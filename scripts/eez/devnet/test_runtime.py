@@ -14,12 +14,13 @@ import upstream
 
 
 class RuntimeTests(unittest.TestCase):
-    def test_runtime_requires_matching_digest_and_all_five_binaries(self):
-        for failure in (None, "digest", "missing", "duplicate", "wrong-source", "wrong-run"):
+    def test_runtime_requires_matching_digest_and_all_binaries_for_selected_source(self):
+        for failure in (None, "digest", "missing", "missing-stateful", "duplicate", "wrong-source", "wrong-run"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 blob = io.BytesIO()
                 names = list(upstream.BINARIES)
                 if failure == "missing": names.pop()
+                if failure != "missing-stateful": names.append("eez-prover-stateful")
                 if failure == "duplicate": names.append(names[0])
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", UserWarning)
@@ -38,6 +39,10 @@ class RuntimeTests(unittest.TestCase):
                 args = Args()
                 args.output = Path(directory) / "runtime"
                 args.manifest = Path(directory) / "manifest"
+                args.checkout = Path(directory) / "upstream"
+                workspace = args.checkout / "provers/stateful-ecdsa"
+                workspace.mkdir(parents=True)
+                (workspace / "Cargo.toml").touch()
                 args.manifest.write_text(json.dumps({"repository": upstream.REPOSITORY, "revision": revision}))
                 def download(command, stdout, **options):
                     self.assertFalse(options["check"])
@@ -54,8 +59,8 @@ class RuntimeTests(unittest.TestCase):
                         result = json.loads(args.manifest.read_text())["runtime"]
                         self.assertEqual(result["source"], "artifact")
                         self.assertEqual(result["run_id"], 7)
-                        self.assertEqual(set(result["binaries"]), set(upstream.BINARIES))
-                        for name in upstream.BINARIES:
+                        self.assertEqual(set(result["binaries"]), set(names))
+                        for name in names:
                             self.assertEqual((args.output / name).read_bytes(), b"binary")
                             self.assertEqual((args.output / name).stat().st_mode & 0o777, 0o555)
                         self.assertFalse((args.output / "runtime.zip").exists())

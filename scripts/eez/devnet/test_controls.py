@@ -111,11 +111,15 @@ class StreamingControlInputTests(unittest.TestCase):
                         preparation.index('Build matching runtime and test executables'))
         for profile in ('rollup0', 'rollupx'):
             self.assertIn('needs: [candidate, prepare-' + profile + ']', workflow)
-        self.assertIn("timeout-minutes: ${{ inputs.profile == 'rollupx' && matrix.suite == 'protocol' && 60 || matrix.suite == 'protocol' && 30 || matrix.suite == 'wave-mixed' && 20 || 15 }}", consumer)
+        self.assertIn("inputs.profile == 'rollupx' && matrix.suite == 'protocol' && 60", consumer)
+        self.assertIn("inputs.profile == 'rollupx' && !startsWith(matrix.suite, 'embedded-') && 24", consumer)
         self.assertIn('fromJSON(inputs.suites)', consumer)
 
     def invoke(self, directory, mode, context, failure):
         directory = Path(directory)
+        manifest = directory / 'upstream.json'
+        if not manifest.exists():
+            manifest.write_text(json.dumps({'streaming': {'wire': 'prove.v2'}}))
         context = copy.deepcopy(context)
         (directory / 'fresh-follower.json').write_text(json.dumps(context))
         nodes = {role: Node(role) for role in ('l1', 'reference')}

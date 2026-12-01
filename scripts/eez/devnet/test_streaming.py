@@ -16,7 +16,7 @@ import upstream
 
 
 class StreamingSourceTests(unittest.TestCase):
-    def invoke(self, directory, factory="EthBlockExecutorFactory", main_streaming=False, changed=False, merged=False, revision="", wire="prove.v2", provers=False):
+    def invoke(self, directory, factory="EthBlockExecutorFactory", main_streaming=False, changed=False, merged=False, revision="", wire="prove.v2", provers=False, native_system=False):
         head, core = "a" * 40, "b" * 40
         selected = revision or (head if main_streaming else upstream.REVIEWED_STREAMING_REVISION)
         client = b"StreamingProverClient .prove_stream(request)"
@@ -25,6 +25,8 @@ class StreamingSourceTests(unittest.TestCase):
         schema = ("package " + wire + ";\nservice Prover { rpc ProveStream(stream ClientFrame) returns (stream ServerFrame); }").encode()
         sources = {"crates/eez-prover-client/src/lib.rs": client, "crates/eez-evm/src/lib.rs": execution,
                    "crates/eez-control-rpc/proto/" + schema_name: schema}
+        if native_system:
+            sources["crates/eez-primitives/src/lib.rs"] = b"pub const SYSTEM_TX_TYPE: u8 = 0x45;\n"
         blobs = {hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest(): data for data in sources.values()}
         entries = [{"path": path, "type": "blob", "sha": hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()} for path, data in sources.items()]
         calls = []
@@ -59,10 +61,12 @@ class StreamingSourceTests(unittest.TestCase):
 
     def test_streaming_main_updates_automatically_and_selects_execution_from_immutable_source(self):
         with tempfile.TemporaryDirectory() as directory:
-            manifest, calls = self.invoke(Path(directory), factory="EezBlockExecutorFactory", main_streaming=True)
+            manifest, calls = self.invoke(Path(directory), factory="EezBlockExecutorFactory", main_streaming=True, native_system=True)
             self.assertEqual(manifest["revision"], "a" * 40)
             self.assertEqual(manifest["streaming"]["source"], "public-main")
             self.assertTrue(manifest["streaming"]["skip_consensus_layer_calls"])
+            self.assertTrue(manifest["streaming"]["native_system_transactions"])
+            self.assertIn("crates/eez-primitives/src/lib.rs", manifest["streaming"]["source_blobs"])
             self.assertNotIn("pulls/206", calls)
 
     def test_changed_pr_merged_missing_composer_and_unknown_execution_cannot_fall_back(self):

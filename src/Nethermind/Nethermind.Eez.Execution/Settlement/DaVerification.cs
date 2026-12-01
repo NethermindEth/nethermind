@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Eez.Execution.Settlement;
@@ -18,7 +20,24 @@ public static class DaVerification
     /// <param name="window">The window's blocks, oldest first; the last is the settling block.</param>
     /// <exception cref="EezSettlementException">The payload does not publish exactly the window and its effects.</exception>
     public static void Verify(ReadOnlyMemory<byte> payload, IReadOnlyList<Block> window, AuthorizedOutbound[] outbound, AuthorizedInbound[] inbound,
-        ulong chainId, ulong rollupId)
+        ulong chainId, ulong rollupId) =>
+        Verify(payload, window, outbound, inbound, chainId, rollupId, null, null);
+
+    internal static void VerifyNative(ReadOnlyMemory<byte> payload, IReadOnlyList<Block> window, AuthorizedOutbound[] outbound, AuthorizedInbound[] inbound,
+        ulong chainId, ulong rollupId, L1PostingTarget? target, TxReceipt[] receipts)
+    {
+        NativeLiveSource? source = null;
+        if (outbound.Length != 0 || inbound.Length != 0)
+        {
+            if (target is not { ParentHash: { } parent } || parent == Hash256.Zero)
+                throw new EezSettlementException("Native Rollup0 effects require the live L1 parent.");
+            source = new NativeLiveSource(chainId, parent.ValueHash256);
+        }
+        Verify(payload, window, outbound, inbound, chainId, rollupId, source, receipts);
+    }
+
+    private static void Verify(ReadOnlyMemory<byte> payload, IReadOnlyList<Block> window, AuthorizedOutbound[] outbound, AuthorizedInbound[] inbound,
+        ulong chainId, ulong rollupId, NativeLiveSource? source, TxReceipt[]? receipts)
     {
         DaPayload decoded = DaPayloadCodec.Decode(payload);
         if (decoded.RollupId != rollupId)
@@ -52,7 +71,7 @@ public static class DaVerification
                 throw new EezSettlementException($"The DA payload publishes {span.TransactionCounts[blockIndex]} transactions of block {block.Number}, not {expected}.");
             }
 
-            byte[][] encoded = EncodeTransactions(block);
+            byte[][] encoded = EncodeTransactions(block, source is not null);
             int nextOmitted = 0;
             for (int i = 0; i < encoded.Length; i++)
             {
@@ -87,7 +106,7 @@ public static class DaVerification
         ExecutionEntry[] outboundEntries = VerifySidecars(decoded.Actions, outbound, inbound, rollupId);
         if (omitted != 0)
         {
-            VerifySyncBlock(window[^1], settlingTransactions!, outbound, outboundEntries, inbound, chainId, rollupId);
+            VerifySyncBlock(window[^1], settlingTransactions!, outbound, outboundEntries, inbound, chainId, rollupId, source, receipts);
         }
     }
 
@@ -160,7 +179,7 @@ public static class DaVerification
     }
 
     private static void VerifySyncBlock(Block block, byte[][] encoded, AuthorizedOutbound[] outbound, ExecutionEntry[] outboundEntries, AuthorizedInbound[] inbound,
-        ulong chainId, ulong rollupId)
+        ulong chainId, ulong rollupId, NativeLiveSource? source, TxReceipt[]? receipts)
     {
         int firstSystem = outbound.Length > 0 ? outbound[0].LoadTransactionIndex : inbound[0].TransactionIndex;
         (ExecutionEntry, byte[])[] outboundInputs = new (ExecutionEntry, byte[])[outbound.Length];
@@ -178,7 +197,9 @@ public static class DaVerification
         byte[][] rebuilt;
         try
         {
-            rebuilt = SyncBlock.BuildTransactions(outboundInputs, inboundEntries, chainId, rollupId, block.Transactions[firstSystem].Nonce);
+            rebuilt = source is null
+                ? SyncBlock.BuildTransactions(outboundInputs, inboundEntries, chainId, rollupId, block.Transactions[firstSystem].Nonce)
+                : SyncBlock.BuildNativeTransactions(outboundInputs, inboundEntries, rollupId, 0, source, receipts, block.GasLimit);
         }
         catch (EezSettlementException e)
         {
@@ -198,12 +219,15 @@ public static class DaVerification
         }
     }
 
-    private static byte[][] EncodeTransactions(Block block)
+    private static byte[][] EncodeTransactions(Block block, bool nativeRollup0)
     {
         byte[][] encoded = new byte[block.Transactions.Length][];
         for (int i = 0; i < encoded.Length; i++)
         {
-            encoded[i] = TxDecoder.Instance.Encode(block.Transactions[i], RlpBehaviors.SkipTypedWrapping);
+            Transaction transaction = block.Transactions[i];
+            encoded[i] = nativeRollup0 && transaction.Type == EezConstants.NativeSystemTxType
+                ? SyncBlock.EncodeNative(transaction)
+                : TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping);
         }
 
         return encoded;

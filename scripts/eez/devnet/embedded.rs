@@ -66,8 +66,10 @@ impl Candidate {
         fs::write(directory.path().join("trusted-nodes.json"), "[]")?;
         let profile = std::env::var("EEZ_PROFILE")?;
         let native = profile == "rollupx";
+        let native_rollup0 = std::env::var("EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS").as_deref() == Ok("true");
+        let execution_profile = if native_rollup0 { "rollup0-native" } else { profile.as_str() };
         let settings = json!({
-            "profile": profile, "case": case, "l1": required("EEZ_L1_RPC_URL")?,
+            "profile": execution_profile, "case": case, "l1": required("EEZ_L1_RPC_URL")?,
             "database_id": directory.path().file_name().unwrap().to_string_lossy(),
             "l1_chain_id": required("EEZ_L1_CHAIN_ID")?,
             "registry": required("EEZ_REGISTRY_ADDRESS")?, "rollup_id": required("EEZ_ROLLUP_ID")?,
@@ -106,6 +108,8 @@ impl Candidate {
             "true".into(),
             "--Eez.SkipConsensusLayerCalls".into(),
             skip,
+            "--Eez.Rollup0NativeSystemTransactions".into(),
+            native_rollup0.to_string(),
             "--Eez.FollowerEnabled".into(),
             "true".into(),
             "--Eez.L1RpcUrl".into(),
@@ -303,6 +307,11 @@ impl Candidate {
             .await
     }
 
+    pub fn system_nonce(&self, native_calls: u64) -> String {
+        let nonce = if self.settings["profile"] == "rollup0-native" { 0 } else { native_calls };
+        format!("{nonce:#x}")
+    }
+
     pub async fn verify_unsettled(
         &self,
         reference: &str,
@@ -324,6 +333,16 @@ impl Candidate {
             minimum,
             phase,
             json!({"finalized_minimum": minimum}),
+        )
+        .await
+    }
+
+    pub async fn verify_restored_finality(&self, reference: &str, minimum: u64, hash: &str) -> Result<()> {
+        self.observe(
+            reference,
+            minimum,
+            "after-restart",
+            json!({"finalized_minimum": minimum, "finalized_expected": hash}),
         )
         .await
     }
@@ -371,7 +390,7 @@ impl Candidate {
         self.launch().await
     }
 
-    fn stop(&mut self) {
+    pub fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = Command::new("docker")
                 .args(["rm", "--force", &self.name])

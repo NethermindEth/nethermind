@@ -10,14 +10,14 @@ import subprocess
 import time
 import tomllib
 
-from verify import HEADER, Rpc, SYSTEM, equal, registry, verify_prefix
+from verify import EXECUTION_PROFILES, HEADER, Rpc, equal, registry, verify_prefix
 
 
 CASES = {
     "durability": {
         "restart_with_datadir_ahead_of_l1_retreats_before_production":
             ("unsettled-restart", ("before-restart", "after-restart")),
-        "l1_only_restart_keeps_finalized":
+        "l1_only_restart_restores_finalized":
             ("finalized-restart", ("before-restart", "after-restart")),
         "settled_safe_prefix_survives_restart_and_fresh_follower_replay":
             ("durability", ("before-restart", "after-restart", "after-new-traffic", "fresh-follower")),
@@ -63,6 +63,12 @@ def selected_cases(profile):
     if profile == "rollupx":
         return NATIVE_CASES
     raise ValueError("unexpected embedded profile")
+
+
+def observation_case(suite, name):
+    if suite == "durability" and name == "l1_only_restart_keeps_finalized":
+        return "l1_only_restart_restores_finalized"
+    return name
 
 
 def adapt_native(source):
@@ -199,7 +205,7 @@ def inventory(upstream, profile="rollup0"):
             if not re.search(r"#\[(?:tokio::)?test(?:\(|\])", attributes):
                 continue
             ignored = "#[ignore" in attributes
-            selected = path.parent == upstream / "crates/eez-node-e2e/tests" and name in selected_cases(profile).get(path.stem, {})
+            selected = path.parent == upstream / "crates/eez-node-e2e/tests" and observation_case(path.stem, name) in selected_cases(profile).get(path.stem, {})
             cases.append({"source": str(path.relative_to(upstream)), "test": name,
                           "source_sha256": digest(source), "upstream_ignored": ignored,
                           "asynchronous": "async fn " in match[0],
@@ -230,11 +236,11 @@ def adapt(suite, source):
     }.get(suite, "use std::time::Duration;")
     after(module_marker, '\n\n#[path = "nethermind/mod.rs"]\nmod nethermind;')
     if suite == "native_system":
-        after("    let withdrawal_before = l2_balance(&l1_rpc, world.withdrawal_recipient).await?;", '\n    let candidate = nethermind::Candidate::start_cross_chain("native-system", &world).await?;\n    let mut native_expected = json!({\n        "system_balance": "0x0", "system_nonce": "0x1",\n        "recipient": world.recipient, "recipient_balance": format!("{:#x}", recipient_before + deposit),\n    });')
+        after("    let withdrawal_before = l2_balance(&l1_rpc, world.withdrawal_recipient).await?;", '\n    let candidate = nethermind::Candidate::start_cross_chain("native-system", &world).await?;\n    let mut native_expected = json!({\n        "system_balance": "0x0", "system_nonce": candidate.system_nonce(1),\n        "recipient": world.recipient, "recipient_balance": format!("{:#x}", recipient_before + deposit),\n    });')
         after("    // Drain any already accepted Composer 1 bundle before switching producers.",
               '\n    candidate.verify_native(&primary_rpc, 1, "after-deposit", &native_expected).await?;')
         after("    // Joining after both native directions settled exercises reconstruction from L1 history.",
-              '\n    let native_receipt = rpc(&mirror_rpc, "eth_getTransactionReceipt", json!([outbound])).await?;\n    let native_height = u64::from_str_radix(\n        native_receipt["blockNumber"].as_str().ok_or_else(|| anyhow::anyhow!("producing Composer is missing the outbound receipt"))?.trim_start_matches("0x"),\n        16,\n    )?;\n    native_expected["system_balance"] = json!(format!("{withdrawal:#x}"));\n    native_expected["system_nonce"] = json!("0x2");\n    candidate.verify_native(&primary_rpc, native_height, "after-outbound", &native_expected).await?;')
+              '\n    let native_receipt = rpc(&mirror_rpc, "eth_getTransactionReceipt", json!([outbound])).await?;\n    let native_height = u64::from_str_radix(\n        native_receipt["blockNumber"].as_str().ok_or_else(|| anyhow::anyhow!("producing Composer is missing the outbound receipt"))?.trim_start_matches("0x"),\n        16,\n    )?;\n    native_expected["system_balance"] = json!(format!("{withdrawal:#x}"));\n    native_expected["system_nonce"] = json!(candidate.system_nonce(2));\n    candidate.verify_native(&primary_rpc, native_height, "after-outbound", &native_expected).await?;')
         after("    world.node.assert_no_divergence_failure_logs();", '\n    drop(candidate);\n    let fresh = nethermind::Candidate::start_cross_chain("native-system", &world).await?;\n    fresh.verify_native(&primary_rpc, final_height, "fresh-follower", &native_expected).await?;')
     elif suite == "contract_post":
         after("    let w = setup_cross_chain_with_env(&[external]).await.unwrap();",
@@ -259,20 +265,28 @@ def adapt(suite, source):
               '\n        candidate.verify_unsettled(&node.l2_rpc_url(), &format!("{staged_tx:#x}"), "before-restart").await.unwrap();\n        candidate.restart().await.unwrap();')
         after('        "the unfunded poster must not accidentally make the staged suffix L1-canonical"\n    );',
               '\n    candidate.verify_unsettled(&restarted.l2_rpc_url(), &format!("{staged_tx:#x}"), "after-restart").await.unwrap();')
-        marker = "    let (finalized, safe) = {"
-        addition = '    let mut candidate = nethermind::Candidate::start("finalized-restart", harness.l2_genesis_path(), &harness.follower_env().await.unwrap()).await.unwrap();\n'
-        if source.count(marker) != 1:
-            raise ValueError("upstream finality restart boundary changed")
-        source = source.replace(marker, addition + marker)
-        additions.append(addition)
-        if source.count('        node.assert_no_process_death();\n        (finalized, safe)') != 1:
-            raise ValueError("upstream finalized observation boundary changed")
-        marker = '        node.assert_no_process_death();\n        (finalized, safe)'
-        addition = '        candidate.verify_finalized(&rpc, finalized, "before-restart").await.unwrap();\n        candidate.restart().await.unwrap();\n'
-        source = source.replace(marker, addition + marker)
-        additions.append(addition)
-        after('        "finalized fell from #{finalized} to #{after} after the restart"\n    );',
-              '\n    candidate.verify_finalized(&rpc, finalized, "after-restart").await.unwrap();')
+        start = '\n    let mut candidate = nethermind::Candidate::start("finalized-restart", harness.l2_genesis_path(), &harness.follower_env().await.unwrap()).await.unwrap();'
+        if "async fn l1_only_restart_restores_finalized()" in source:
+            after("    let harness = Harness::fresh_with_slots_in_an_epoch(8).await.unwrap();", start)
+            after('        .expect("composer never finalized an L1-settled batch");',
+                  '\n        let finalized = tag_number(&rpc, BlockNumberOrTag::Finalized).await.unwrap().unwrap();\n        candidate.verify_finalized(&rpc, finalized, "before-restart").await.unwrap();\n        candidate.stop();')
+            after('        panic!("boot did not raise finalized to L1\'s finalized root {root}: {err:#}")\n    });',
+                  '\n    candidate.restart().await.unwrap();\n    let restored = tag_number(&rpc, BlockNumberOrTag::Finalized).await.unwrap().unwrap();\n    candidate.verify_restored_finality(&rpc, restored, &format!("{root:#x}")).await.unwrap();')
+        else:
+            marker = "    let (finalized, safe) = {"
+            addition = start.lstrip("\n") + "\n"
+            if source.count(marker) != 1:
+                raise ValueError("upstream finality restart boundary changed")
+            source = source.replace(marker, addition + marker)
+            additions.append(addition)
+            marker = '        node.assert_no_process_death();\n        (finalized, safe)'
+            addition = '        candidate.verify_finalized(&rpc, finalized, "before-restart").await.unwrap();\n        candidate.restart().await.unwrap();\n'
+            if source.count(marker) != 1:
+                raise ValueError("upstream finalized observation boundary changed")
+            source = source.replace(marker, addition + marker)
+            additions.append(addition)
+            after('        "finalized fell from #{finalized} to #{after} after the restart"\n    );',
+                  '\n    candidate.verify_finalized(&rpc, finalized, "after-restart").await.unwrap();')
         after("    let states_before = chain.executed_states().await.unwrap();", "\n    let mut candidate = nethermind::Candidate::start(\"durability\", harness.l2_genesis_path(), &harness.follower_env().await.unwrap()).await.unwrap();")
         after('        .expect("composer did not retain its newly settled safe block");', '\n        candidate.verify(&node.l2_rpc_url(), settled_before_restart.0, "before-restart").await.unwrap();\n        candidate.restart().await.unwrap();')
         after('    .expect("restarted composer did not restore the exact pre-crash safe prefix");', '\n    candidate.verify(&restarted.l2_rpc_url(), settled_before_restart.0, "after-restart").await.unwrap();')
@@ -419,7 +433,8 @@ def prepare(args):
         path = directory / (suite + ".rs")
         source = path.read_text()
         found = [case for case in cases if case["source"] == str(path.relative_to(upstream)) and not case["upstream_ignored"] and case["asynchronous"]]
-        if {case["test"] for case in found} != set(expected):
+        names = {observation_case(suite, case["test"]) for case in found}
+        if len(found) != len(expected) or names != set(expected):
             raise ValueError("upstream suite inventory changed; candidate observations required: " + suite)
         changed, restored = adapt_native(source) if profile == "rollupx" else adapt(suite, source)
         equal(restored, source, "all original upstream bytes and assertions must remain")
@@ -493,7 +508,8 @@ def verify(settings_path):
             continue
         finality = None
         if case == "finalized-restart":
-            finality = check_finalized(reference, candidate, settings["finalized_minimum"], int(endpoint["number"], 16), previous)
+            finality = check_finalized(reference, candidate, settings["finalized_minimum"], int(endpoint["number"], 16),
+                                       previous, settings.get("finalized_expected"))
             if finality is None:
                 time.sleep(1)
                 continue
@@ -504,13 +520,16 @@ def verify(settings_path):
             result = verify_prefix(reference, candidate, commitment, genesis, 8192, settings.get("profile", "rollup0"))
         if finality is not None:
             result.update(finality)
+            if settings.get("finalized_expected") is not None:
+                result["finalized_expected"] = settings["finalized_expected"]
         if case == "native-system":
+            profile = settings.get("profile", "rollup0")
             state = settings["native_state"]
-            check_native_state(reference, candidate, commitment, state)
             minimum = 1 if phase == "after-deposit" else 2
             if result["verified_native_transactions"] < minimum:
                 raise ValueError("native scenario did not execute the required system transactions")
-            equal(state["system_nonce"], hex(minimum), "native scenario nonce")
+            equal(state["system_nonce"], "0x0" if profile == "rollup0-native" else hex(minimum), "native scenario nonce")
+            check_native_state(reference, candidate, commitment, state, EXECUTION_PROFILES[profile][0])
             result["native_state"] = state
         equal(l1.call("eth_getBlockByNumber", snapshot["number"], False)["hash"], snapshot["hash"], "canonical L1 recheck")
         for node in (reference, candidate):
@@ -552,16 +571,20 @@ def check_unsettled(reference, candidate, genesis, transaction, phase):
             "verified_native_transactions": 0, "staged_transaction": transaction}
 
 
-def check_finalized(reference, candidate, minimum, height, previous=None):
+def check_finalized(reference, candidate, minimum, height, previous=None, expected=None):
     if not isinstance(minimum, int) or minimum <= 0:
         raise ValueError("finalized scenario needs a non-genesis anchor")
     safe = candidate.call("eth_getBlockByNumber", "safe", False)
     if safe is None or int(safe["number"], 16) > height:
         return None
     safe_height = int(safe["number"], 16)
-    if previous is not None and safe_height <= previous["safe_height"]:
-        return None
+    if previous is not None:
+        previous_safe = previous["safe_height"]
+        if safe_height < previous_safe or (safe_height == previous_safe and expected is None):
+            return None
     blocks = [node.call("eth_getBlockByNumber", "finalized", False) for node in (reference, candidate)]
+    if expected is not None and any(block is None or block["hash"] != expected for block in blocks):
+        return None
     if previous is not None:
         if blocks[1] is None or int(blocks[1]["number"], 16) < previous["finalized_height"]:
             raise AssertionError("candidate finalized head regressed after safe advanced")
@@ -582,13 +605,13 @@ def check_finalized(reference, candidate, minimum, height, previous=None):
             "finalized_anchor_height": minimum, "finalized_anchor_hash": anchor["hash"]}
 
 
-def check_native_state(reference, candidate, commitment, expected):
+def check_native_state(reference, candidate, commitment, expected, system=EXECUTION_PROFILES["rollup0"][0]):
     context = {"blockHash": commitment, "requireCanonical": True}
     for node in (reference, candidate):
-        equal(node.call("eth_getBalance", SYSTEM, "0x0"), "0x0", "native genesis balance")
-        equal(node.call("eth_getTransactionCount", SYSTEM, "0x0"), "0x0", "native genesis nonce")
-        equal(node.call("eth_getBalance", SYSTEM, context), expected["system_balance"], "native system balance")
-        equal(node.call("eth_getTransactionCount", SYSTEM, context), expected["system_nonce"], "native system nonce")
+        equal(node.call("eth_getBalance", system, "0x0"), "0x0", "native genesis balance")
+        equal(node.call("eth_getTransactionCount", system, "0x0"), "0x0", "native genesis nonce")
+        equal(node.call("eth_getBalance", system, context), expected["system_balance"], "native system balance")
+        equal(node.call("eth_getTransactionCount", system, context), expected["system_nonce"], "native system nonce")
         equal(node.call("eth_getBalance", expected["recipient"], context), expected["recipient_balance"], "native recipient balance")
 
 
@@ -601,7 +624,7 @@ def report(args):
         partition = os.environ.get("EEZ_SUITE")
         if partition and partition != "embedded-" + suite:
             continue
-        label, phases = {**CASES, **NATIVE_CASES}[suite][case["test"]]
+        label, phases = {**CASES, **NATIVE_CASES}[suite][observation_case(suite, case["test"])]
         observations = []
         for phase in phases:
             observation = json.loads((args.directory / (label + "-" + phase + ".json")).read_text())
@@ -685,10 +708,20 @@ def report(args):
             else:
                 if not 0 < before["finalized_anchor_height"] <= before["finalized_height"] <= restarted["finalized_height"]:
                     raise ValueError("candidate finalized head regressed across restart")
-                if not before["finalized_height"] <= before["safe_height"] < restarted["safe_height"] <= restarted["height"]:
-                    raise ValueError("candidate safe head did not advance after restart")
-                equal(before["finalized_anchor_height"], restarted["finalized_anchor_height"], "same finalized anchor height")
-                equal(before["finalized_anchor_hash"], restarted["finalized_anchor_hash"], "same finalized anchor hash")
+                if not before["finalized_height"] <= before["safe_height"] <= restarted["safe_height"] <= restarted["height"]:
+                    raise ValueError("candidate safe head regressed across restart")
+                if case["test"] == "l1_only_restart_restores_finalized":
+                    expected = restarted.get("finalized_expected", "")
+                    if not re.fullmatch(r"0x[a-fA-F0-9]{64}", expected) or before["finalized_height"] >= restarted["finalized_height"]:
+                        raise ValueError("candidate did not restore a later finalized block while L1 was frozen")
+                    equal(restarted["finalized_hash"], expected, "restored L1 finalized root")
+                    equal(restarted["finalized_anchor_hash"], expected, "restored L1 finalized anchor")
+                    equal(restarted["finalized_anchor_height"], restarted["finalized_height"], "restored L1 finalized height")
+                else:
+                    if before["safe_height"] == restarted["safe_height"]:
+                        raise ValueError("candidate safe head did not advance after restart")
+                    equal(before["finalized_anchor_height"], restarted["finalized_anchor_height"], "same finalized anchor height")
+                    equal(before["finalized_anchor_hash"], restarted["finalized_anchor_hash"], "same finalized anchor hash")
         if label == "durability":
             before, restarted, advanced, fresh = observations
             if before["database_id"] != restarted["database_id"] or restarted["database_id"] != advanced["database_id"] or fresh["database_id"] == before["database_id"]:
@@ -704,7 +737,8 @@ def report(args):
                 minimum = 1 if index == 0 else 2
                 if observation["verified_native_transactions"] < minimum:
                     raise ValueError("missing native scenario execution")
-                equal(observation["native_state"]["system_nonce"], hex(minimum), "native scenario nonce")
+                native_rollup0 = result["upstream"].get("streaming", {}).get("native_system_transactions", False)
+                equal(observation["native_state"]["system_nonce"], "0x0" if native_rollup0 else hex(minimum), "native scenario nonce")
         case["candidate_status"] = "passed"
         case["observations"] = observations
     if not os.environ.get("EEZ_SUITE"):

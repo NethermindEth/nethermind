@@ -44,7 +44,9 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
     private const int DepositEventIndexOffset = 512;
 
     private readonly ITransactionProcessor _transactionProcessor;
+#if !ZK_EVM
     private readonly ExecutionRequestsOptions _options;
+#endif
 
     private readonly SystemCall _withdrawalTransaction = new()
     {
@@ -89,7 +91,9 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
     public ExecutionRequestsProcessor(ITransactionProcessor transactionProcessor, ExecutionRequestsOptions? options = null)
     {
         _transactionProcessor = transactionProcessor;
+#if !ZK_EVM
         _options = options ?? ExecutionRequestsOptions.Default;
+#endif
         SetSystemCallHashes();
     }
 
@@ -152,12 +156,14 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
         if (!spec.RequestsEnabled || block.IsGenesis)
             return;
 
+#if !ZK_EVM
         if (!_options.ReadsRequests)
         {
             block.ExecutionRequests = ExecutionRequestExtensions.EmptyRequests;
             block.Header.RequestsHash = ExecutionRequestExtensions.EmptyRequestsHash;
             return;
         }
+#endif
 
         ArrayPoolListRef<byte[]> requests = new(ExecutionRequestExtensions.MaxRequestsCount);
         try
@@ -307,6 +313,9 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
     {
         if (!state.HasCode(contractAddress))
         {
+#if ZK_EVM
+            throw new InvalidBlockException(block, contractEmptyError);
+#else
             if (_options.CodelessRequestContracts == CodelessRequestContractBehavior.RejectBlock)
             {
                 throw new InvalidBlockException(block, contractEmptyError);
@@ -320,6 +329,7 @@ public partial class ExecutionRequestsProcessor : IExecutionRequestsProcessor, I
             }
 
             return;
+#endif
         }
 
         CallOutputTracer tracer = new();

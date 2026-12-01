@@ -9,7 +9,6 @@ using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Eez.Execution.Settlement;
-using Nethermind.Eez.Follower.RollupX;
 using Nethermind.Evm.State;
 using Nethermind.State;
 
@@ -32,16 +31,36 @@ public interface IDerivedBlockSession : IDisposable
 /// Builds derived blocks in their own lifetime scope, as the block producer environments do, but with the validation
 /// transactions executor: a derived transaction that is invalid fails the block instead of being left out.
 /// </summary>
-public sealed class DerivedBlockExecutor(ILifetimeScope rootLifetime, IWorldStateManager worldStateManager, DerivedBlockBuilder builder) : IDerivedBlockExecutor
+public sealed class DerivedBlockExecutor : IDerivedBlockExecutor
 {
+    private readonly ILifetimeScope _rootLifetime;
+    private readonly IWorldStateManager _worldStateManager;
+    private readonly DerivedBlockBuilder _builder;
+    private readonly Action<ContainerBuilder> _configureTransactions;
+
+    public DerivedBlockExecutor(ILifetimeScope rootLifetime, IWorldStateManager worldStateManager, DerivedBlockBuilder builder)
+        : this(rootLifetime, worldStateManager, builder, static scope =>
+            scope.AddScoped<IBlockProcessor.IBlockTransactionsExecutor, BlockProcessor.BlockValidationTransactionsExecutor>())
+    { }
+
+    internal DerivedBlockExecutor(ILifetimeScope rootLifetime, IWorldStateManager worldStateManager, DerivedBlockBuilder builder,
+        Action<ContainerBuilder> configureTransactions)
+    {
+        _rootLifetime = rootLifetime;
+        _worldStateManager = worldStateManager;
+        _builder = builder;
+        _configureTransactions = configureTransactions;
+    }
+
     public IDerivedBlockSession BeginSession()
     {
-        IWorldStateScopeProvider worldState = worldStateManager.CreateResettableWorldState();
-        ILifetimeScope scope = rootLifetime.BeginLifetimeScope(b => b
-            .AddScoped(worldState)
-            .AddScoped<IReceiptStorage>(NullReceiptStorage.Instance)
-            .AddScoped<IBlockProcessor.IBlockTransactionsExecutor, BlockProcessor.BlockValidationTransactionsExecutor>());
-        return OpenSession(scope, builder);
+        IWorldStateScopeProvider worldState = _worldStateManager.CreateResettableWorldState();
+        ILifetimeScope scope = _rootLifetime.BeginLifetimeScope(b =>
+        {
+            b.AddScoped(worldState).AddScoped<IReceiptStorage>(NullReceiptStorage.Instance);
+            _configureTransactions(b);
+        });
+        return OpenSession(scope, _builder);
     }
 
     internal static IDerivedBlockSession OpenSession(ILifetimeScope scope, DerivedBlockBuilder builder) => new Session(scope, builder);
@@ -58,7 +77,6 @@ public sealed class DerivedBlockExecutor(ILifetimeScope rootLifetime, IWorldStat
             if (_native is not null)
             {
                 _native.FirstTransaction = derived.NativeEffectsStart;
-                _native.DeriveOrigin = derived.NativeOriginFromParent;
             }
             try { return ValueTask.FromResult(builder.Build(parent, derived, _processor, _worldState).Block); }
             finally
@@ -66,7 +84,6 @@ public sealed class DerivedBlockExecutor(ILifetimeScope rootLifetime, IWorldStat
                 if (_native is not null)
                 {
                     _native.FirstTransaction = -1;
-                    _native.DeriveOrigin = false;
                 }
             }
         }

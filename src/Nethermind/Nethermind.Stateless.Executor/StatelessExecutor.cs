@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics;
+using Nethermind.Blockchain.Tracing;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm.Tracing;
@@ -31,7 +35,7 @@ public static partial class StatelessExecutor
             ReadOnlySpan<byte> consumed = data[WitnessNode.EndPlacement(data)..];
             KeccakHash.DonateConsumedInput(consumed[WitnessCode.PlaceInConsumedInput(payload.Witness.Codes, consumed)..]);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsOutOfMemory(ex))
         {
             Debug.WriteLine(ex.Message);
             return output;
@@ -61,7 +65,6 @@ public static partial class StatelessExecutor
             {
                 ISpecProvider specProvider = payload.SpecProvider;
                 IReleaseSpec spec = specProvider.GetSpec(block.Header);
-                InitializeKzg(spec);
                 if (TryRecoverSenders(transactions, payload.EncodedTransactions, specProvider, spec))
                 {
                     using Witness witness = payload.Witness.ToWitness();
@@ -71,7 +74,7 @@ public static partial class StatelessExecutor
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsOutOfMemory(ex))
         {
             Debug.WriteLine(ex.Message);
         }
@@ -85,6 +88,14 @@ public static partial class StatelessExecutor
         return output;
     }
 
+    /// <summary>Returns whether <paramref name="exception"/> is running out of memory, which the validation result must not report.</summary>
+    /// <remarks>
+    /// Memory is a limit of the machine validating the block, not a property of the block, so a valid block can run out of it.
+    /// Reporting that as an invalid block would make the guest prove a valid block invalid; letting the exception through
+    /// aborts the run instead. Inner exceptions count too, at any depth, as decoders and initializers wrap what they catch.
+    /// </remarks>
+    private static bool IsOutOfMemory(Exception exception) => exception.IsOrWraps<OutOfMemoryException>();
+
     /// <summary>Loads the KZG trusted setup the block's blob transactions need; the guest verifies none.</summary>
     static partial void InitializeKzg(IReleaseSpec spec);
 
@@ -94,14 +105,69 @@ public static partial class StatelessExecutor
     private static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider, bool validateHashes,
         IBlockTracer? blockTracer = null)
     {
-        StatelessBlockProcessingEnv blockProcessingEnv = new(witness, specProvider, Always.Valid, NullLogManager.Instance);
-        StatelessBlockProcessingResult result = blockProcessingEnv.Process(suggestedBlock, validateHashes, blockTracer);
-        if (!result.IsValid)
+        // Every entry point executes through here, so none can run a block without the setup.
+        InitializeKzg(specProvider.GetSpec(suggestedBlock.Header));
+        using ArrayPoolList<BlockHeader> headers = witness.DecodeHeaders();
+        BlockHeader parentHeader;
+
+        // The parent header must be the last one in the list
+        // and must match the parent hash of the suggested block
+        if (headers.Count > 0 && suggestedBlock.Header.ParentHash == headers[^1].Hash)
         {
-            Debug.WriteLine(result.Error);
+            parentHeader = headers[^1];
+        }
+        else
+        {
+            Debug.WriteLine("Witness is missing the parent header");
+            return false;
         }
 
-        return result.IsValid;
+        StatelessBlockTree blockTree = new(headers);
+        HeaderValidator headerValidator = new(
+            blockTree,
+            Always.Valid,
+            specProvider,
+            NullLogManager.Instance
+        );
+        BlockValidator blockValidator = new(
+            new TxValidator(specProvider.ChainId),
+            headerValidator,
+            new UnclesValidator(blockTree, headerValidator, NullLogManager.Instance),
+            specProvider,
+            NullLogManager.Instance
+        );
+
+        if (!blockValidator.ValidateSuggestedBlock(suggestedBlock, parentHeader, out string? error, validateHashes))
+        {
+            Debug.WriteLine(error);
+            return false;
+        }
+
+        StatelessBlockProcessingEnv blockProcessingEnv = new(
+            witness, specProvider, Always.Valid, NullLogManager.Instance, blockTree, blockValidator);
+
+        if (!blockProcessingEnv.WorldState.TryBeginScope(parentHeader, out IDisposable? scope))
+        {
+            Debug.WriteLine("The witness does not contain the parent state root.");
+            return false;
+        }
+
+        using IDisposable _ = scope;
+        IBlockProcessor blockProcessor = blockProcessingEnv.BlockProcessor;
+
+        (Block processedBlock, TxReceipt[] receipts) = blockProcessor.ProcessOne(
+            suggestedBlock,
+            ProcessingOptions.ReadOnlyChain,
+            blockTracer ?? NullBlockTracer.Instance,
+            specProvider.GetSpec(suggestedBlock.Header));
+
+        if (!blockValidator.ValidateProcessedBlock(processedBlock, receipts, suggestedBlock, out error))
+        {
+            Debug.WriteLine(error);
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>

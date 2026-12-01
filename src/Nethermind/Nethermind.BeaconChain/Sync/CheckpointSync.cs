@@ -350,8 +350,11 @@ public class CheckpointSync(
             ForkedBeaconState.OfGloas gloas => gloas.State.Fork!.CurrentVersion!,
             _ => throw new NotSupportedException($"Unhandled beacon state shape {state.GetType().Name}"),
         };
-        foreach (ForkScheduleEntry entry in spec.Forks)
+        int gloasIndex = spec.GloasForkEpoch == Presets.FarFutureEpoch ? -1
+            : Array.FindIndex(spec.Forks, entry => entry.Version.AsSpan().SequenceEqual(spec.GloasForkVersion));
+        for (int index = 0; index < spec.Forks.Length; index++)
         {
+            ForkScheduleEntry entry = spec.Forks[index];
             if (entry.Version.AsSpan().SequenceEqual(currentVersion))
             {
                 if (entry.Epoch < spec.ElectraForkEpoch)
@@ -364,11 +367,18 @@ public class CheckpointSync(
                     throw new NotSupportedException("Electra checkpoint upgrade not implemented yet");
                 }
 
-                // By version identity, not activation epoch: Fulu and Gloas may activate in the same epoch.
-                BeaconFork versionFork = currentVersion.AsSpan().SequenceEqual(spec.GloasForkVersion) ? BeaconFork.Gloas : BeaconFork.Fulu;
+                BeaconFork versionFork = index == gloasIndex ? BeaconFork.Gloas
+                    : gloasIndex < 0 || index < gloasIndex ? BeaconFork.Fulu
+                    : throw new NotSupportedException($"Checkpoint state fork version {currentVersion.ToHexString(true)} belongs to a fork scheduled after Gloas, which this driver does not support. {remedy}");
                 if (versionFork != state.Fork)
                 {
                     throw new InvalidDataException($"Checkpoint state at slot {state.Slot} carries the {versionFork} fork version {currentVersion.ToHexString(true)}, but its slot belongs to the {state.Fork} fork. {remedy}");
+                }
+
+                byte[] expectedVersion = spec.VersionForEpoch(spec.GetEpoch(state.Slot));
+                if (!currentVersion.AsSpan().SequenceEqual(expectedVersion))
+                {
+                    throw new InvalidDataException($"Checkpoint state at slot {state.Slot} carries fork version {currentVersion.ToHexString(true)}, but its slot requires {expectedVersion.ToHexString(true)}. {remedy}");
                 }
 
                 return;
@@ -398,18 +408,19 @@ public class CheckpointSync(
 
     /// <summary>Refuses an anchor state that belongs to another network than <paramref name="spec"/>.</summary>
     /// <param name="resumed">Whether the state is a persisted anchor, which only deleting the database replaces.</param>
-    /// <exception cref="InvalidDataException">The state's <c>genesis_validators_root</c> differs from the network's.</exception>
+    /// <remarks>Both genesis fields are compared: a reset devnet can keep its validators root while moving its genesis time.</remarks>
+    /// <exception cref="InvalidDataException">The state's <c>genesis_time</c> or <c>genesis_validators_root</c> differs from the network's.</exception>
     internal static void ThrowIfWrongNetwork(ForkedBeaconState state, BeaconChainSpec spec, bool resumed)
     {
-        Hash256 genesisValidatorsRoot = state switch
+        (ulong genesisTime, Hash256 genesisValidatorsRoot) = state switch
         {
-            ForkedBeaconState.OfFulu fulu => fulu.State.GenesisValidatorsRoot!,
-            ForkedBeaconState.OfGloas gloas => gloas.State.GenesisValidatorsRoot!,
+            ForkedBeaconState.OfFulu fulu => (fulu.State.GenesisTime, fulu.State.GenesisValidatorsRoot!),
+            ForkedBeaconState.OfGloas gloas => (gloas.State.GenesisTime, gloas.State.GenesisValidatorsRoot!),
             _ => throw new NotSupportedException($"Unhandled beacon state shape {state.GetType().Name}"),
         };
-        if (genesisValidatorsRoot != spec.GenesisValidatorsRoot)
+        if (genesisTime != spec.GenesisTime || genesisValidatorsRoot != spec.GenesisValidatorsRoot)
         {
-            throw new InvalidDataException($"The anchor state at slot {state.Slot} has genesis_validators_root {genesisValidatorsRoot}, but this network's is {spec.GenesisValidatorsRoot}; it belongs to another network. {(resumed ? "Delete the beaconChain database to checkpoint-sync this network again." : "Use a checkpoint source of this network.")}");
+            throw new InvalidDataException($"The anchor state at slot {state.Slot} has genesis_time {genesisTime} and genesis_validators_root {genesisValidatorsRoot}, but this network's are {spec.GenesisTime} and {spec.GenesisValidatorsRoot}; it belongs to another network. {(resumed ? "Delete the beaconChain database to checkpoint-sync this network again." : "Use a checkpoint source of this network.")}");
         }
     }
 
@@ -532,7 +543,7 @@ public class CheckpointSync(
             Bls.P1Affine publicKey = new(stackalloc long[Bls.P1Affine.Sz]);
             return block.ProposerIndex < (ulong)validators.Length
                 && BlsSignatureSet.TryKeyValidate(validators[(int)block.ProposerIndex].Pubkey.Bytes, publicKey)
-                && BlsSigner.Verify(publicKey, signature.Bytes, Domains.ComputeSigningRoot(blockRoot, domain).Bytes);
+                && spec.SignatureVerifier.Verify(publicKey, signature.Bytes, Domains.ComputeSigningRoot(blockRoot, domain).Bytes);
         }
     }
 

@@ -14,6 +14,12 @@ using Nethermind.Evm.State;
 
 namespace Nethermind.Eez.Follower.RollupX;
 
+internal sealed class NativeDerivedOrigin
+{
+    internal bool DeriveOrigin { get; set; }
+    internal NativeL1HeaderChain? Evidence { get; set; }
+}
+
 internal sealed class NativeNodeHistoryExecutor(
     IBlockProcessor.IBlockTransactionsExecutor inner,
     IWorldState state,
@@ -21,7 +27,7 @@ internal sealed class NativeNodeHistoryExecutor(
     EezChainRules rules,
     NativeCanonicalHistory history,
     NativeL1HeaderChain? captured = null,
-    NativeDerivedSuffix? derived = null) : IBlockProcessor.IBlockTransactionsExecutor
+    NativeDerivedOrigin? derived = null) : IBlockProcessor.IBlockTransactionsExecutor
 {
     private readonly NativeHistorySchedule _schedule = new(rules.Schedule!.GenesisTimestamp, rules.Schedule.BlockIntervalSeconds,
         rules.Schedule.SyncIntervalBlocks, rules.NativeHistoryOffset);
@@ -43,7 +49,4 @@ internal sealed class NativeNodeHistoryExecutor(
     public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(in context);
     public void PublishTransactionProcessedEvents() => inner.PublishTransactionProcessedEvents();
     public void ClearTransactionProcessedEvents() => inner.ClearTransactionProcessedEvents();
-    public void SetupTxTimingMetrics(Block block) => inner.SetupTxTimingMetrics(block);
-    public long StartTxTimer() => inner.StartTxTimer();
-    public void StopTxTimer(int index, long start) => inner.StopTxTimer(index, start);
 }

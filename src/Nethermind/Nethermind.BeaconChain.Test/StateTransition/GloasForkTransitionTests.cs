@@ -104,7 +104,7 @@ public class GloasForkTransitionTests
         Assert.That(post.BuilderPendingPayments!.All(static p => p.Weight == 0 && p.ProposerIndex == 0), Is.True);
         Assert.That(post.PtcWindow, Has.Length.EqualTo((int)Presets.PtcWindowLength));
 
-        BitArrayAllTrue(post.ExecutionPayloadAvailability!, (int)Presets.SlotsPerHistoricalRoot);
+        AssertOnlyTheForkSlotIsUnavailable(post.ExecutionPayloadAvailability!, (int)Presets.SlotsPerHistoricalRoot, forkSlotIndex: 64);
 
         ExecutionPayloadBid bid = post.LatestExecutionPayloadBid!;
         Assert.That(bid.ParentBlockHash, Is.EqualTo(pre.LatestExecutionPayloadHeader.ParentHash));
@@ -118,6 +118,26 @@ public class GloasForkTransitionTests
         Assert.That(bid.Value, Is.EqualTo(0ul));
         Assert.That(bid.ExecutionPayment, Is.EqualTo(0ul));
         Assert.That(bid.BlobKzgCommitments, Is.Empty);
+    }
+
+    // Sepolia activated Gloas under consensus-specs v1.7.0-beta.3, whose upgrade_to_gloas sets every payload-availability
+    // bit; v1.7.0-beta.5 (ethereum/consensus-specs#5808), which Hoodi activates under, unsets the fork slot's. Both
+    // fork slots (11296768 and 4595712) start a historical-roots period, so the fork slot's bit is bit 0.
+    [TestCase(true, TestName = "UpgradeToGloas_keeps_every_payload_availability_bit_set_on_sepolia")]
+    [TestCase(false, TestName = "UpgradeToGloas_unsets_the_fork_slot_payload_availability_bit_on_hoodi")]
+    public void UpgradeToGloas_unsets_the_fork_slot_payload_availability_bit_from_beta5(bool sepolia)
+    {
+        BeaconChainSpec spec = sepolia ? BeaconChainSpec.Sepolia : BeaconChainSpec.Hoodi;
+        BeaconStateFulu pre = CreateState(validatorCount: ValidatorCount);
+        pre.Slot = BeaconStateAccessors.ComputeStartSlotAtEpoch(spec.GloasForkEpoch);
+
+        BeaconStateGloas post = GloasForkTransition.UpgradeToGloas(pre, spec);
+
+        Assert.That(post.Slot % Presets.SlotsPerHistoricalRoot, Is.EqualTo(0ul));
+        if (sepolia)
+            Assert.That(post.ExecutionPayloadAvailability!.Cast<bool>(), Is.All.True);
+        else
+            AssertOnlyTheForkSlotIsUnavailable(post.ExecutionPayloadAvailability!, (int)Presets.SlotsPerHistoricalRoot, forkSlotIndex: 0);
     }
 
     // initialize_ptc_window's empty previous epoch is explicit zero vectors (specs/gloas/fork.md); the
@@ -168,9 +188,9 @@ public class GloasForkTransitionTests
         PendingDeposit[] deposits = [.. Enumerable.Range(110, 3).Select(CreateBuilderDeposit)];
         state.PendingDeposits =
         [
-            new() { Pubkey = oldKeys[1], Amount = Gwei },
+            BuilderTopUp(oldKeys[1], Gwei),
             .. deposits,
-            new() { Pubkey = deposits[0].Pubkey, Amount = 2 * Gwei },
+            BuilderTopUp(deposits[0].Pubkey, 2 * Gwei),
         ];
 
         GloasForkTransition.OnboardBuildersFromPendingDeposits(state, epoch, SyntheticSpec());
@@ -191,7 +211,7 @@ public class GloasForkTransitionTests
             Validators = [],
             Builders = [],
             GenesisValidatorsRoot = Hash256.Zero,
-            PendingDeposits = [.. deposits, .. deposits.Reverse().Select(d => new PendingDeposit { Pubkey = d.Pubkey, Amount = Gwei })],
+            PendingDeposits = [.. deposits, .. deposits.Reverse().Select(static d => BuilderTopUp(d.Pubkey, Gwei))],
         };
 
         GloasForkTransition.OnboardBuildersFromPendingDeposits(state, 2, SyntheticSpec());
@@ -209,6 +229,10 @@ public class GloasForkTransitionTests
         return new PendingDeposit { Pubkey = pubkey, WithdrawalCredentials = credentials, Amount = 32 * Gwei, Signature = signature, Slot = 40 };
     }
 
+    // Only builder-credential deposits top up a builder at the fork (specs/gloas/fork.md, v1.7.0-beta.5); the signature is not checked.
+    private static PendingDeposit BuilderTopUp(BlsPublicKey pubkey, ulong amount) =>
+        new() { Pubkey = pubkey, WithdrawalCredentials = BuilderWithdrawalCredentials(0xAB), Amount = amount };
+
     [Test]
     public void Onboarding_rechecks_an_earlier_slot_when_a_topup_wraps_its_balance_to_zero()
     {
@@ -221,7 +245,7 @@ public class GloasForkTransitionTests
             Validators = [],
             GenesisValidatorsRoot = Hash256.Zero,
             Builders = [new() { Pubkey = oldKey, Balance = ulong.MaxValue, WithdrawableEpoch = 0 }],
-            PendingDeposits = [first, new() { Pubkey = oldKey, Amount = 1 }, second],
+            PendingDeposits = [first, BuilderTopUp(oldKey, 1), second],
         };
 
         GloasForkTransition.OnboardBuildersFromPendingDeposits(state, 2, SyntheticSpec());
@@ -269,16 +293,16 @@ public class GloasForkTransitionTests
         Assert.That(builder.WithdrawableEpoch, Is.EqualTo(Presets.FarFutureEpoch));
     }
 
-    // is_pending_validator keeps builder deposits only behind an earlier valid same-pubkey deposit (specs/gloas/beacon-chain.md).
-    [TestCase(true, true, false, true, false, false, TestName = "valid_earlier_deposit_for_the_pubkey_keeps_the_builder_deposit")]
-    [TestCase(true, false, false, true, true, false, TestName = "invalid_earlier_deposit_for_the_pubkey_does_not_block_onboarding")]
-    [TestCase(false, true, false, true, true, false, TestName = "valid_earlier_deposit_for_another_pubkey_does_not_block_onboarding")]
-    [TestCase(true, true, true, true, false, false, TestName = "valid_earlier_deposit_after_an_invalid_one_for_the_pubkey_keeps_the_builder_deposit")]
-    // is_pending_validator runs before the builder deposit's signature check (specs/gloas/fork.md), so the invalid deposit is kept, not dropped.
-    [TestCase(true, true, false, false, false, false, TestName = "valid_earlier_deposit_for_the_pubkey_keeps_an_invalidly_signed_builder_deposit")]
-    [TestCase(true, true, false, true, false, true, TestName = "custom_network_valid_validator_deposit_prevents_builder_onboarding")]
-    [TestCase(true, false, false, true, true, true, TestName = "custom_network_invalid_validator_deposit_allows_builder_onboarding")]
-    public void UpgradeToGloas_onboards_a_builder_deposit_unless_a_validator_deposit_is_pending_for_its_pubkey(bool samePubkey, bool validSignature, bool precededByInvalid, bool validBuilderSignature, bool expectBuilder, bool customNetwork)
+    // onboard_builders_from_pending_deposits (specs/gloas/fork.md, v1.7.0-beta.5): an invalidly signed builder deposit
+    // stays queued only as a top-up of a validator pending under its pubkey, which is_pending_validator checks against
+    // the deposits kept so far with the deposit domain of the network.
+    [TestCase(true, true, false, true, false, TestName = "valid_earlier_deposit_for_the_pubkey_keeps_the_builder_deposit")]
+    [TestCase(true, false, false, false, false, TestName = "invalid_earlier_deposit_for_the_pubkey_drops_the_builder_deposit")]
+    [TestCase(false, true, false, false, false, TestName = "valid_earlier_deposit_for_another_pubkey_drops_the_builder_deposit")]
+    [TestCase(true, true, true, true, false, TestName = "valid_earlier_deposit_after_an_invalid_one_for_the_pubkey_keeps_the_builder_deposit")]
+    [TestCase(true, true, false, true, true, TestName = "custom_network_valid_validator_deposit_keeps_the_builder_deposit")]
+    [TestCase(true, false, false, false, true, TestName = "custom_network_invalid_validator_deposit_drops_the_builder_deposit")]
+    public void UpgradeToGloas_keeps_an_invalidly_signed_builder_deposit_only_behind_a_pending_validator(bool samePubkey, bool validSignature, bool precededByInvalid, bool expectKept, bool customNetwork)
     {
         BeaconStateFulu pre = CreateState(validatorCount: ValidatorCount);
         BeaconChainSpec spec = customNetwork ? SyntheticSpec() with { Forks = NetworkSigningDomainTests.CustomSigningSpec.Forks, GenesisValidatorsRoot = NetworkSigningDomainTests.CustomSigningSpec.GenesisValidatorsRoot } : SyntheticSpec();
@@ -288,8 +312,8 @@ public class GloasForkTransitionTests
         Hash256 validatorCredentials = EthWithdrawalCredentials(0x11);
         (BlsPublicKey validatorPubkey, BlsSignature validatorSignature) = SignDeposit(validatorKey, validatorCredentials, validSignature ? 32 * Gwei : 1 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
         Hash256 builderCredentials = BuilderWithdrawalCredentials(0xAD);
-        (BlsPublicKey builderPubkey, BlsSignature builderSignature) = SignDeposit(builderKey, builderCredentials, validBuilderSignature ? 32 * Gwei : 1 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
-        // Signed over 1 ETH while the deposit claims 32 ETH, so the signature is invalid.
+        // Signed over 1 ETH while the deposits claim 32 ETH, so these signatures are invalid.
+        (BlsPublicKey builderPubkey, BlsSignature builderSignature) = SignDeposit(builderKey, builderCredentials, 1 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
         (_, BlsSignature invalidSignature) = SignDeposit(validatorKey, validatorCredentials, 1 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
         BlsSignature[] validatorSignatures = precededByInvalid ? [invalidSignature, validatorSignature] : [validatorSignature];
         pre.PendingDeposits =
@@ -301,34 +325,67 @@ public class GloasForkTransitionTests
         BeaconStateGloas post = GloasForkTransition.UpgradeToGloas(pre, spec);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(post.Builders!.Select(static b => b.Pubkey), Is.EqualTo(expectBuilder ? new[] { builderPubkey } : []).AsCollection);
-        Assert.That(post.PendingDeposits!.Select(static d => d.Signature), Is.EqualTo(expectBuilder ? validatorSignatures : [.. validatorSignatures, builderSignature]).AsCollection,
+        Assert.That(post.Builders, Is.Empty);
+        Assert.That(post.PendingDeposits!.Select(static d => d.Signature), Is.EqualTo(expectKept ? [.. validatorSignatures, builderSignature] : validatorSignatures).AsCollection,
             "the validator deposits always stay; the builder deposit stays only while a validator is pending");
     }
 
-    // onboard_builders_from_pending_deposits (specs/gloas/fork.md) checks the builder registry before the credentials,
-    // so a later 0x01 deposit for an onboarded builder's pubkey tops the builder up instead of staying queued.
+    // onboard_builders_from_pending_deposits (specs/gloas/fork.md): v1.7.0-beta.5 (ethereum/consensus-specs#5736), which
+    // Hoodi activates under, registers a builder from a validly signed builder deposit even under the pubkey of an existing
+    // or a pending validator, whose deposits stay queued; v1.7.0-beta.3, which Sepolia activated Gloas under, keeps every
+    // deposit for an existing or pending validator queued.
     [Test]
-    public void UpgradeToGloas_tops_up_a_builder_from_a_later_validator_deposit_for_its_pubkey()
+    public void UpgradeToGloas_registers_a_builder_under_a_validator_pubkey_only_from_beta5(
+        [Values] bool sepolia, [Values] bool existingValidator, [Values] bool validBuilderSignature)
     {
+        BeaconChainSpec spec = sepolia ? BeaconChainSpec.Sepolia : BeaconChainSpec.Hoodi;
+        BeaconStateFulu pre = CreateState(validatorCount: ValidatorCount);
+        Bls.SecretKey sk = DeriveKey(108);
+        Hash256 builderCredentials = BuilderWithdrawalCredentials(0xB0);
+        Hash256 validatorCredentials = EthWithdrawalCredentials(0x13);
+        (BlsPublicKey pubkey, BlsSignature builderSignature) = SignDeposit(sk, builderCredentials, validBuilderSignature ? 32 * Gwei : Gwei,
+            genesisForkVersion: spec.GenesisForkVersion);
+        (_, BlsSignature validatorSignature) = SignDeposit(sk, validatorCredentials, 32 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
+        PendingDeposit builderDeposit = new() { Pubkey = pubkey, WithdrawalCredentials = builderCredentials, Amount = 32 * Gwei, Signature = builderSignature, Slot = pre.Slot };
+        PendingDeposit validatorDeposit = new() { Pubkey = pubkey, WithdrawalCredentials = validatorCredentials, Amount = 32 * Gwei, Signature = validatorSignature, Slot = pre.Slot };
+        if (existingValidator)
+            pre.Validators![0].Pubkey = pubkey;
+        pre.PendingDeposits = existingValidator ? [builderDeposit] : [validatorDeposit, builderDeposit];
+
+        BeaconStateGloas post = GloasForkTransition.UpgradeToGloas(pre, spec);
+
+        BlsSignature[] validatorSignatures = existingValidator ? [] : [validatorSignature];
+        bool onboarded = !sepolia && validBuilderSignature;
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(post.Builders!.Select(static b => (b.Pubkey, b.Balance)), Is.EqualTo(onboarded ? new[] { (pubkey, 32 * Gwei) } : []).AsCollection);
+        Assert.That(post.PendingDeposits!.Select(static d => d.Signature), Is.EqualTo(onboarded ? validatorSignatures : [.. validatorSignatures, builderSignature]).AsCollection);
+        Assert.That(post.Validators![0].Pubkey == pubkey, Is.EqualTo(existingValidator), "the validator registry is left intact");
+    }
+
+    // onboard_builders_from_pending_deposits (specs/gloas/fork.md): v1.7.0-beta.5 (Hoodi) checks the credentials before the
+    // builder registry, so a later 0x01 deposit for an onboarded builder's pubkey stays queued and does not top it up;
+    // v1.7.0-beta.3, which Sepolia activated Gloas under, looks up the builder registry first and tops the builder up.
+    [Test]
+    public void UpgradeToGloas_tops_up_a_builder_from_a_later_validator_deposit_only_before_beta5([Values] bool sepolia)
+    {
+        BeaconChainSpec spec = sepolia ? BeaconChainSpec.Sepolia : BeaconChainSpec.Hoodi;
         BeaconStateFulu pre = CreateState(validatorCount: ValidatorCount);
         Bls.SecretKey sk = DeriveKey(105);
         Hash256 builderCredentials = BuilderWithdrawalCredentials(0xAE);
         Hash256 validatorCredentials = EthWithdrawalCredentials(0x12);
-        (BlsPublicKey pubkey, BlsSignature builderSignature) = SignDeposit(sk, builderCredentials, 32 * Gwei);
-        (_, BlsSignature validatorSignature) = SignDeposit(sk, validatorCredentials, 3 * Gwei);
+        (BlsPublicKey pubkey, BlsSignature builderSignature) = SignDeposit(sk, builderCredentials, 32 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
+        (_, BlsSignature validatorSignature) = SignDeposit(sk, validatorCredentials, 3 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
         pre.PendingDeposits =
         [
             new PendingDeposit { Pubkey = pubkey, WithdrawalCredentials = builderCredentials, Amount = 32 * Gwei, Signature = builderSignature, Slot = pre.Slot },
             new PendingDeposit { Pubkey = pubkey, WithdrawalCredentials = validatorCredentials, Amount = 3 * Gwei, Signature = validatorSignature, Slot = pre.Slot },
         ];
 
-        BeaconStateGloas post = GloasForkTransition.UpgradeToGloas(pre, SyntheticSpec());
+        BeaconStateGloas post = GloasForkTransition.UpgradeToGloas(pre, spec);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
-        Assert.That(post.PendingDeposits, Is.Empty);
-        Assert.That(post.Builders, Has.Length.EqualTo(1));
-        Assert.That(post.Builders![0].Balance, Is.EqualTo(35 * Gwei));
+        Assert.That(post.Builders!.Select(static b => b.Balance), Is.EqualTo(new[] { sepolia ? 35 * Gwei : 32 * Gwei }).AsCollection);
+        Assert.That(post.PendingDeposits!.Select(static d => (d.Amount, d.Signature)), Is.EqualTo(sepolia ? [] : new[] { (3 * Gwei, validatorSignature) }).AsCollection);
     }
 
     // Independent compute_ptc oracle (specs/gloas/beacon-chain.md):8192validators yield two committees/slot; distinct mixes and32â€“2048ETH balances exercise seed and weighting.
@@ -400,39 +457,44 @@ public class GloasForkTransitionTests
         Assert.That(selected, Is.EqualTo(new[] { 0 }).AsCollection, "the first draw takes candidate 0; rejecting it would move on to candidate 1");
     }
 
-    // Valid signatures isolate the existing-validator and credential-prefix checks; invalid builder signatures are dropped outright.
-    [TestCase(Presets.BuilderWithdrawalPrefix, true, false, TestName = "UpgradeToGloas_leaves_a_pending_deposit_for_an_existing_validator_in_the_queue")]
-    [TestCase(Presets.BuilderWithdrawalPrefix, false, true, TestName = "UpgradeToGloas_drops_a_builder_prefixed_deposit_with_an_invalid_signature")]
-    [TestCase(Presets.BlsWithdrawalPrefix, false, false, TestName = "UpgradeToGloas_keeps_a_non_builder_prefixed_deposit_for_a_new_pubkey_in_the_queue(0)")]
-    [TestCase(Presets.EthWithdrawalPrefix, false, false, TestName = "UpgradeToGloas_keeps_a_non_builder_prefixed_deposit_for_a_new_pubkey_in_the_queue(1)")]
-    [TestCase(Presets.CompoundingWithdrawalPrefix, false, false, TestName = "UpgradeToGloas_keeps_a_non_builder_prefixed_deposit_for_a_new_pubkey_in_the_queue(2)")]
+    // An invalid builder signature keeps the deposit queued only for an existing validator; a new pubkey drops it. Valid signatures isolate the credential-prefix check.
+    [TestCase(Presets.BuilderWithdrawalPrefix, true, true, false, TestName = "UpgradeToGloas_keeps_an_invalidly_signed_builder_deposit_for_an_existing_validator_in_the_queue")]
+    [TestCase(Presets.BuilderWithdrawalPrefix, true, true, true, TestName = "UpgradeToGloas_keeps_an_invalidly_signed_builder_deposit_for_an_existing_validator_in_the_queue_on_Sepolia")]
+    [TestCase(Presets.BuilderWithdrawalPrefix, false, true, false, TestName = "UpgradeToGloas_drops_a_builder_prefixed_deposit_with_an_invalid_signature")]
+    [TestCase(Presets.BuilderWithdrawalPrefix, false, true, true, TestName = "UpgradeToGloas_drops_a_builder_prefixed_deposit_with_an_invalid_signature_on_Sepolia")]
+    [TestCase(Presets.BlsWithdrawalPrefix, false, false, false, TestName = "UpgradeToGloas_keeps_a_non_builder_prefixed_deposit_for_a_new_pubkey_in_the_queue(0)")]
+    [TestCase(Presets.EthWithdrawalPrefix, false, false, false, TestName = "UpgradeToGloas_keeps_a_non_builder_prefixed_deposit_for_a_new_pubkey_in_the_queue(1)")]
+    [TestCase(Presets.CompoundingWithdrawalPrefix, false, false, false, TestName = "UpgradeToGloas_keeps_a_non_builder_prefixed_deposit_for_a_new_pubkey_in_the_queue(2)")]
     public void UpgradeToGloas_does_not_onboard_a_deposit_with_an_existing_validator_invalid_signature_or_non_builder_prefix(
-        byte prefix, bool existingValidator, bool invalidSignature)
+        byte prefix, bool existingValidator, bool invalidSignature, bool sepolia)
     {
+        BeaconChainSpec spec = sepolia ? BeaconChainSpec.Sepolia : SyntheticSpec();
         BeaconStateFulu pre = CreateState(validatorCount: ValidatorCount);
         Hash256 withdrawalCredentials = PrefixedCredentials(prefix, existingValidator ? (byte)0xAC : invalidSignature ? (byte)0xBB : (byte)0xEE);
         (BlsPublicKey pubkey, BlsSignature signature) = invalidSignature
             ? (Pubkey(0xCC), Signature(0xDD))
-            : SignDeposit(DeriveKey(existingValidator ? 102 : 106), withdrawalCredentials, 32 * Gwei);
+            : SignDeposit(DeriveKey(existingValidator ? 102 : 106), withdrawalCredentials, 32 * Gwei, genesisForkVersion: spec.GenesisForkVersion);
         if (existingValidator)
             pre.Validators![0].Pubkey = pubkey;
         pre.PendingDeposits = [new PendingDeposit { Pubkey = pubkey, WithdrawalCredentials = withdrawalCredentials, Amount = 32 * Gwei, Signature = signature, Slot = pre.Slot }];
 
-        BeaconStateGloas post = GloasForkTransition.UpgradeToGloas(pre, SyntheticSpec());
+        BeaconStateGloas post = GloasForkTransition.UpgradeToGloas(pre, spec);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(post.Builders, Is.Empty);
-        Assert.That(post.PendingDeposits, Has.Length.EqualTo(invalidSignature ? 0 : 1),
-            "invalid builder signatures are dropped; existing validators and non-builder credentials stay queued");
+        Assert.That(post.PendingDeposits, Has.Length.EqualTo(invalidSignature && !existingValidator ? 0 : 1),
+            "invalid builder signatures are dropped unless they top up an existing validator; non-builder credentials stay queued");
         if (existingValidator)
             Assert.That(post.PendingDeposits![0].Pubkey, Is.EqualTo(pubkey));
     }
 
-    private static void BitArrayAllTrue(System.Collections.BitArray bits, int length)
+    // upgrade_to_gloas (specs/gloas/fork.md, v1.7.0-beta.5) marks every historical slot payload-delivered except the
+    // fork slot, whose bit process_slot would have cleared at the previous slot under Gloas rules.
+    private static void AssertOnlyTheForkSlotIsUnavailable(System.Collections.BitArray bits, int length, int forkSlotIndex)
     {
         Assert.That(bits.Length, Is.EqualTo(length));
         for (int i = 0; i < length; i++)
-            Assert.That(bits[i], Is.True, $"bit {i} must be set: every historical slot starts marked payload-delivered");
+            Assert.That(bits[i], Is.EqualTo(i != forkSlotIndex), $"bit {i}");
     }
 
     private static BeaconChainSpec SyntheticSpec() => GloasTestFixtures.SyntheticSpec(0, GloasVersion);

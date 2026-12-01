@@ -14,6 +14,9 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "Whether the EEZ L2 omits beacon-root updates, consensus requests and block rewards, and rejects mining fields and ommers. Select the same execution rules on every node and prover.", DefaultValue = "false")]
     bool SkipConsensusLayerCalls { get; set; }
 
+    [ConfigItem(Description = "Use source-identified 0x45 system transactions on a Rollup0 chain. Set the same profile on every follower and prover.", DefaultValue = "false")]
+    bool Rollup0NativeSystemTransactions { get; set; }
+
     [ConfigItem(Description = "Whether to follow the rollup from L1: derive every L2 block from the batches L1 settled. Requires `Eez.Enabled`. " +
         "The follower must be the only driver of the node's engine API: a consensus client that moves the forkchoice shuts the node down.", DefaultValue = "false")]
     bool FollowerEnabled { get; set; }

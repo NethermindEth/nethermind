@@ -56,6 +56,8 @@ namespace Nethermind.TxPool
         private readonly IIncomingTxFilter[] _preHashFilters;
         private readonly IIncomingTxFilter[] _hashFilters;
         private readonly IIncomingTxFilter[] _postHashFilters;
+        private readonly IIncomingTxFilter[] _samplingHashFilters;
+        private readonly IIncomingTxFilter[] _samplingPostHashFilters;
 
         private readonly HashCache _hashCache;
         private readonly TxBroadcaster _broadcaster;
@@ -74,6 +76,7 @@ namespace Nethermind.TxPool
         private readonly string? _specChangeValidationFingerprint;
         private readonly ISpecChangeValidationStorage? _specChangeValidationStorage;
         private readonly bool _blobReorgsSupportEnabled;
+        private readonly bool _acceptTxWhenNotSynced;
         private readonly IProcessedBlobTxStorage? _processedBlobTxStorage;
         private readonly IncludedBlobLocations? _includedBlobLocations;
         // Head loop only: the new head's blob txs, mapped to the copy a reorg re-add read back from the processed rows.
@@ -130,6 +133,7 @@ namespace Nethermind.TxPool
 
         internal PeerValidationShares? PeerValidationShares => _peerValidationShares;
         private long _forkStateVersion;
+        private ParentNonces? _productionParentNonces;
         private int _consecutiveRevalidationAbandonments;
         private int _consecutiveMarkerPublicationDeferrals;
 
@@ -232,7 +236,7 @@ namespace Nethermind.TxPool
                 && _specChangeValidationFingerprint is not null
                 ? blobTxStorage as ISpecChangeValidationStorage
                 : null;
-            AcceptTxWhenNotSynced = txPoolConfig.AcceptTxWhenNotSynced;
+            _acceptTxWhenNotSynced = txPoolConfig.AcceptTxWhenNotSynced;
             _blobReorgsSupportEnabled = txPoolConfig.BlobsSupport.SupportsReorgs();
             _processedBlobTxStorage = _blobReorgsSupportEnabled ? blobTxStorage as IProcessedBlobTxStorage : null;
             _includedBlobLocations = _processedBlobTxStorage is null ? null : new IncludedBlobLocations(IncludedBlobMaxBlockDistance);
@@ -412,6 +416,9 @@ namespace Nethermind.TxPool
             }
 
             _postHashFilters = postHashFilters.ToArray();
+            // Sampling precedes submission, so keep the hash unmarked and defer proofs until the cells arrive.
+            _samplingHashFilters = Array.FindAll(_hashFilters, static filter => filter is not AlreadyKnownTxFilter);
+            _samplingPostHashFilters = Array.FindAll(_postHashFilters, static filter => filter is not BlobProofsTxFilter);
 
             int? reportMinutes = txPoolConfig.ReportMinutes;
             if (_logger.IsInfo && reportMinutes.HasValue)
@@ -492,7 +499,7 @@ namespace Nethermind.TxPool
             // concrete type rather than the IDictionary the caller returns is what holds us to that guarantee.
             foreach ((AddressAsKey sender, Transaction[] bucket) in bySender)
             {
-                if (bucket.Length == 0 || !HasReadyTransaction(bucket, sender, baseFee)) bySender.Remove(sender);
+                if (bucket.Length == 0 || !HasReadyTransaction(bucket, _accounts.GetNonce(sender), baseFee, _headInfo.ReadOnlyStateProvider)) bySender.Remove(sender);
             }
 
             return bySender;
@@ -500,9 +507,9 @@ namespace Nethermind.TxPool
 
         /// <summary>Whether <paramref name="tx"/> carries the nonce its sender can consume in the next block.</summary>
         /// <remarks>An EIP-8250 keyed set does not use the account nonce, so readiness is per-key currency instead.</remarks>
-        private bool IsNonceReady(Transaction tx, ulong accountNonce) =>
+        private static bool IsNonceReady(Transaction tx, ulong accountNonce, IReadOnlyStateProvider state) =>
             KeyedNonceManager.UsesKeyedNonce(tx)
-                ? IsKeyedNonceCurrent(tx)
+                ? IsKeyedNonceCurrent(tx, state)
                 : tx.Nonce == accountNonce;
 
         /// <summary>Whether a sender's bucket holds anything includable in the next block.</summary>
@@ -513,15 +520,14 @@ namespace Nethermind.TxPool
         /// the way down. Judging one reads a NONCE_MANAGER slot per key it selects, so the whole scan is bounded by
         /// the pool's configured size times <see cref="Eip8250Constants.MaxNonceKeys"/>; a per-sender limit spreads
         /// that same total over more buckets rather than lowering it.</remarks>
-        private bool HasReadyTransaction(ReadOnlySpan<Transaction> bucket, Address sender, in UInt256 baseFee)
+        private static bool HasReadyTransaction(ReadOnlySpan<Transaction> bucket, ulong accountNonce, in UInt256 baseFee, IReadOnlyStateProvider state)
         {
-            ulong accountNonce = _accounts.GetNonce(sender);
             bool accountNonceBlocked = false;
             foreach (Transaction tx in bucket)
             {
                 bool keyed = KeyedNonceManager.UsesKeyedNonce(tx);
                 if (!keyed && accountNonceBlocked) continue;
-                if (tx.CanPayBaseFee(baseFee) && IsNonceReady(tx, accountNonce)) return true;
+                if (tx.CanPayBaseFee(baseFee) && IsNonceReady(tx, accountNonce, state)) return true;
 
                 // An entry under the account nonce is stale rather than blocking: it awaits a head change the
                 // pool has not processed yet, and the next entry may sit exactly at the nonce.
@@ -532,25 +538,56 @@ namespace Nethermind.TxPool
         }
 
         /// <summary>Keeps only the senders with something includable in the next block, leaving the snapshot intact.</summary>
-        /// <remarks>Judged by the same <see cref="HasReadyTransaction"/> bucket scan as
-        /// <see cref="DropUnreadySenders"/>, because a single-entry test on the bucket's lowest transaction cannot
-        /// answer readiness once EIP-8250 keyed sequences share the ordering. Copies rather than removes in place,
-        /// which is why this is not <see cref="DropUnreadySenders"/> itself: a production snapshot is shared with
-        /// the pool's cache and with other callers, while that one owns the dictionary it filters.
-        /// The two agree only by both calling <see cref="HasReadyTransaction"/>, so a readiness rule added to one
-        /// must be added to the other; there is no longer a call between them to enforce it.</remarks>
+        /// <remarks>Copies rather than removes in place, which is why this is not <see cref="DropUnreadySenders"/> itself:
+        /// a production snapshot is shared with the pool's cache and with other callers, while that one owns the
+        /// dictionary it filters. The two agree only by both calling <see cref="HasReadyTransaction"/>, so a readiness
+        /// rule added to one must be added to the other. Only this one trims spent entries, and only for production with
+        /// the payload parent's state: the snapshot can predate the parent's block and include an already spent entry
+        /// before a ready one, and the producer ends the sender's chain at the first rejected candidate.</remarks>
         private IDictionary<AddressAsKey, Transaction[]> SelectReadySenders(
-            IDictionary<AddressAsKey, Transaction[]> bySender, bool filterToReadyTx, in UInt256 baseFee)
+            IDictionary<AddressAsKey, Transaction[]> bySender, in UInt256 baseFee, ParentNonces? parent = null)
         {
-            if (!filterToReadyTx) return bySender;
-
+            IAccountStateProvider accounts = parent ?? _accounts;
+            IReadOnlyStateProvider? parentState = parent?.State;
+            IReadOnlyStateProvider state = parentState ?? _headInfo.ReadOnlyStateProvider;
             Dictionary<AddressAsKey, Transaction[]> ready = [with(bySender.Count)];
             foreach ((AddressAsKey sender, Transaction[] bucket) in bySender)
             {
-                if (bucket.Length != 0 && HasReadyTransaction(bucket, sender, baseFee)) ready.Add(sender, bucket);
+                if (bucket.Length == 0) continue;
+                ulong accountNonce = accounts.GetNonce(sender);
+                if (HasReadyTransaction(bucket, accountNonce, baseFee, state))
+                {
+                    ready.Add(sender, parentState is null ? bucket : WithoutSpentNonces(bucket, accountNonce, parentState));
+                }
             }
 
             return ready;
+        }
+
+        private static Transaction[] WithoutSpentNonces(Transaction[] bucket, ulong accountNonce, IReadOnlyStateProvider state)
+        {
+            bool IsSpent(Transaction tx) => KeyedNonceManager.UsesKeyedNonce(tx)
+                ? IsKeyedNonceBehind(tx, state)
+                : tx.Nonce < accountNonce;
+
+            int first = 0;
+            while (first < bucket.Length && IsSpent(bucket[first])) first++;
+
+            // Keyed sequences can interleave spent entries with independently usable ones.
+            for (int i = first + 1; i < bucket.Length; i++)
+            {
+                if (!IsSpent(bucket[i])) continue;
+
+                using ArrayPoolListRef<Transaction> kept = new(bucket.Length - first - 1);
+                kept.AddRange(bucket.AsSpan(first, i - first));
+                for (int j = i + 1; j < bucket.Length; j++)
+                {
+                    if (!IsSpent(bucket[j])) kept.Add(bucket[j]);
+                }
+                return kept.ToArray();
+            }
+
+            return first == 0 ? bucket : bucket[first..];
         }
 
         public Transaction[] GetPendingTransactionsBySender(Address address) =>
@@ -876,6 +913,7 @@ namespace Nethermind.TxPool
                         _newHeadLock.EnterWriteLock();
                         try
                         {
+                            _transactions.BeginHeadUpdate();
                             ArrayPoolList<AddressAsKey>? accountChanges = args.Block.AccountChanges;
                             // A reorg or a non-sequential block reports its own changes but not what the
                             // abandoned branch reverted, so the list does not describe everything that moved.
@@ -908,7 +946,7 @@ namespace Nethermind.TxPool
                             EvictUnreferenceableRecentRootTransactions(unreferenceable);
                             RevalidateFrameTransactions(args.Block);
 
-                            if (!_headInfo.IsSyncing || AcceptTxWhenNotSynced || reorganised)
+                            if (!_headInfo.IsSyncing || _acceptTxWhenNotSynced || reorganised)
                             {
                                 _hashCache.ClearCurrentBlockCache();
                             }
@@ -927,6 +965,7 @@ namespace Nethermind.TxPool
                         }
                         finally
                         {
+                            _transactions.EndBulkUpdate();
                             _newHeadLock.ExitWriteLock();
                         }
 
@@ -1020,7 +1059,6 @@ namespace Nethermind.TxPool
             if (previousBlock is not null)
             {
                 Metrics.TransactionsReorged += previousBlock.Transactions.Length;
-                bool isEip155Enabled = _specProvider.GetSpec(previousBlock.Header).IsEip155Enabled;
                 Transaction[] txs = previousBlock.Transactions;
                 for (int i = 0; i < txs.Length; i++)
                 {
@@ -1032,7 +1070,7 @@ namespace Nethermind.TxPool
                     {
                         continue;
                     }
-                    SubmitTx(tx, isEip155Enabled ? TxHandlingOptions.None : TxHandlingOptions.PreEip155Signing, ownsTransaction: false, peer: null, out _, reAddedFromReorg: true);
+                    SubmitTx(tx, TxHandlingOptions.None, ownsTransaction: false, peer: null, out _, reAddedFromReorg: true);
                 }
 
                 if (_blobReorgsSupportEnabled
@@ -1057,7 +1095,7 @@ namespace Nethermind.TxPool
 
                             blobTx.SenderAddress = senderAddress;
                         }
-                        SubmitTx(blobTx, isEip155Enabled ? TxHandlingOptions.None : TxHandlingOptions.PreEip155Signing, ownsTransaction: false, peer: null, out _, reAddedFromReorg: true);
+                        SubmitTx(blobTx, TxHandlingOptions.None, ownsTransaction: false, peer: null, out _, reAddedFromReorg: true);
                     }
                     if (_logger.IsTrace) _logger.Trace($"Readded txs from reorged block {previousBlock.Number} (hash {previousBlock.Hash}) to blob pool");
 
@@ -1688,7 +1726,6 @@ namespace Nethermind.TxPool
                 _logger.Trace($"Removed a peer from TX pool: {peer.Id}");
         }
 
-        public bool AcceptTxWhenNotSynced { get; set; }
         public bool SupportsBlobs { get; }
         public long PendingTransactionsAdded => Volatile.Read(ref _pendingTransactionsAdded);
 
@@ -1744,11 +1781,9 @@ namespace Nethermind.TxPool
 
         bool IRecyclableTxPool.TrySubmitKnown(in ValueHash256 hash)
         {
-            // Only what SubmitTx settles without reading the body: a syncing pool answers Syncing first,
-            // and a NewDiscovered subscriber is handed the transaction itself.
+            // Only what SubmitTx settles without reading the body: a syncing pool answers Syncing first.
             if (GetType() != typeof(TxPool)
-                || (!AcceptTxWhenNotSynced && _headInfo.IsSyncing)
-                || NewDiscovered is not null
+                || (!_acceptTxWhenNotSynced && _headInfo.IsSyncing)
                 || !_hashCache.Get(in hash))
             {
                 return false;
@@ -1770,7 +1805,7 @@ namespace Nethermind.TxPool
                                   && (handlingOptions & TxHandlingOptions.PersistentBroadcast) ==
                                   TxHandlingOptions.PersistentBroadcast;
 
-            if (!AcceptTxWhenNotSynced &&
+            if (!_acceptTxWhenNotSynced &&
                 _headInfo.IsSyncing &&
                 // If local tx allow it to be accepted even when syncing
                 !startBroadcast)
@@ -1795,14 +1830,6 @@ namespace Nethermind.TxPool
             // assign a sequence number to transaction so we can order them by arrival times when
             // gas prices are exactly the same
             tx.PoolIndex = Interlocked.Increment(ref _txIndex);
-
-            EventHandler<TxEventArgs>? discovered = NewDiscovered;
-            if (discovered is not null)
-            {
-                canRecycle = false;
-                PooledBlobBuffers.Disown(tx);
-                discovered(this, new TxEventArgs(tx));
-            }
 
             if (_logger.IsTrace)
             {
@@ -1938,7 +1965,7 @@ namespace Nethermind.TxPool
 
         public AnnounceResult NotifyAboutTx(in ValueHash256 hash, IMessageHandler<PooledTransactionRequestMessage> retryHandler)
         {
-            if (!AcceptTxWhenNotSynced && _headInfo.IsSyncing)
+            if (!_acceptTxWhenNotSynced && _headInfo.IsSyncing)
             {
                 return AnnounceResult.Delayed;
             }
@@ -1976,9 +2003,8 @@ namespace Nethermind.TxPool
                 }
             }
 
-            foreach (IIncomingTxFilter filter in _hashFilters)
+            foreach (IIncomingTxFilter filter in skipSamplingDeferredFilters ? _samplingHashFilters : _hashFilters)
             {
-                if (skipSamplingDeferredFilters && filter is AlreadyKnownTxFilter) continue;
                 AcceptTxResult accepted = filter.Accept(tx, ref state, handlingOptions);
                 if (!accepted) return accepted;
             }
@@ -1986,15 +2012,9 @@ namespace Nethermind.TxPool
             // Validators and later filters can be supplied by plugins and retain the transaction.
             canRecycle = false;
             PooledBlobBuffers.Disown(tx);
-            filters = _postHashFilters;
+            filters = skipSamplingDeferredFilters ? _samplingPostHashFilters : _postHashFilters;
             for (int i = 0; i < filters.Length; i++)
             {
-                if (skipSamplingDeferredFilters
-                    && filters[i] is BlobProofsTxFilter)
-                {
-                    continue;
-                }
-
                 AcceptTxResult accepted = filters[i].Accept(tx, ref state, handlingOptions);
 
                 if (!accepted) return accepted;
@@ -2195,9 +2215,9 @@ namespace Nethermind.TxPool
             }
         }
 
-        /// <summary>Whether every nonce key <paramref name="tx"/> selects still sits at its declared sequence in the head state; single-use sets must read 0.</summary>
-        private bool IsKeyedNonceCurrent(Transaction tx) =>
-            KeyedNonceManager.IsNonceSetValid(_headInfo.ReadOnlyStateProvider, tx.SenderAddress!, tx.NonceKeys!, tx.Nonce);
+        /// <summary>Whether every nonce key <paramref name="tx"/> selects still sits at its declared sequence in the supplied state; single-use sets must read 0.</summary>
+        private static bool IsKeyedNonceCurrent(Transaction tx, IReadOnlyStateProvider state) =>
+            KeyedNonceManager.IsNonceSetValid(state, tx.SenderAddress!, tx.NonceKeys!, tx.Nonce);
 
         /// <summary>Whether any nonce key <paramref name="tx"/> selects has advanced past its declared sequence in the head state.</summary>
         /// <remarks>A keyed sequence only ever advances, so a key already beyond the declared sequence has spent it for good on this fork.
@@ -2241,7 +2261,7 @@ namespace Nethermind.TxPool
             {
                 if (KeyedNonceManager.UsesKeyedNonce(tx))
                 {
-                    if (!IsKeyedNonceCurrent(tx))
+                    if (!IsKeyedNonceCurrent(tx, _headInfo.ReadOnlyStateProvider))
                     {
                         MarkForEviction(tx, allowLaterPoolReentrance: !IsKeyedNonceBehind(tx, _headInfo.ReadOnlyStateProvider));
                     }
@@ -2930,7 +2950,7 @@ namespace Nethermind.TxPool
             Transaction? tx = null;
             foreach (Transaction txn in transactions)
             {
-                if (KeyedNonceManager.UsesKeyedNonce(txn) ? IsKeyedNonceCurrent(txn) : txn.Nonce == currentNonce)
+                if (KeyedNonceManager.UsesKeyedNonce(txn) ? IsKeyedNonceCurrent(txn, _headInfo.ReadOnlyStateProvider) : txn.Nonce == currentNonce)
                 {
                     tx = txn;
                     break;
@@ -3079,12 +3099,46 @@ namespace Nethermind.TxPool
         public PendingTransactionsView GetPendingForProduction(BlockHeader targetBlock, bool filterToReadyTx, UInt256 baseFee)
         {
             long forkStateVersion = Volatile.Read(ref _forkStateVersion);
-            IDictionary<AddressAsKey, Transaction[]> transactions =
-                SelectReadySenders(_transactions.GetProductionSnapshot(), filterToReadyTx, baseFee);
-            IDictionary<AddressAsKey, Transaction[]> blobTransactions =
-                SelectReadySenders(_blobTransactions.GetProductionSnapshot(), filterToReadyTx, baseFee);
+            IDictionary<AddressAsKey, Transaction[]> transactions;
+            if (filterToReadyTx)
+            {
+                transactions = _transactions.GetProductionSnapshotAllowingPreUpdateMembership(out bool preUpdate);
+                // The parent's block can become head before the pool starts its update, so any lock-free read
+                // can return membership that predates the parent.
+                if (_headInfo.GetProductionParentState(targetBlock) is { } state)
+                {
+                    transactions = SelectReadySenders(transactions, baseFee, GetParentNonces(targetBlock.ParentHash!, state));
+                }
+                else if (!preUpdate)
+                {
+                    transactions = SelectReadySenders(transactions, baseFee);
+                }
+                // Without parent state, keep candidates for the producer to judge against its own state.
+            }
+            else
+            {
+                transactions = _transactions.GetProductionSnapshot();
+            }
+
+            // Blob selection reserves slots before execution, so a stale candidate can displace an includable one.
+            IDictionary<AddressAsKey, Transaction[]> blobTransactions = _blobTransactions.GetProductionSnapshot();
+            if (filterToReadyTx) blobTransactions = SelectReadySenders(blobTransactions, baseFee);
 
             return new(transactions, blobTransactions, IsRevalidatedFor(targetBlock, forkStateVersion));
+        }
+
+        /// <summary>Gets the payload parent's nonces, shared by every production read for that parent.</summary>
+        /// <remarks>The pool's account cache cannot stand in for them, even when the pool's head is the parent: it
+        /// fills from whichever block is head at read time, and a lock-free reader can store a nonce read before a
+        /// head update after that update has evicted it.</remarks>
+        private ParentNonces GetParentNonces(Hash256 parentHash, IReadOnlyStateProvider parentState)
+        {
+            ParentNonces? cached = Volatile.Read(ref _productionParentNonces);
+            if (cached is not null && cached.ParentHash == parentHash) return cached;
+
+            ParentNonces nonces = new(parentHash, parentState, _txPoolConfig.Size);
+            Volatile.Write(ref _productionParentNonces, nonces);
+            return nonces;
         }
 
         /// <summary>
@@ -3169,7 +3223,6 @@ namespace Nethermind.TxPool
 
         public bool IsKnown(in ValueHash256 hash) => _hashCache.Get(in hash) && !_hashCache.HasInvalidBlobProofs(in hash);
 
-        public event EventHandler<TxEventArgs>? NewDiscovered;
         public event EventHandler<TxEventArgs>? NewPending;
         public event EventHandler<TxEventArgs>? RemovedPending;
         public event EventHandler<TxEventArgs>? EvictedPending;
@@ -3232,6 +3285,38 @@ namespace Nethermind.TxPool
         }
 
         private sealed record HeadSpecObservation(IReleaseSpec Spec, long Generation);
+
+        /// <summary>Nonces read from the state of one block, which never changes, so they stay valid for as long as
+        /// they are kept.</summary>
+        /// <remarks>Keeps at most <paramref name="capacity"/> nonces, so senders that churn through the pool while
+        /// blocks are built on one parent cannot grow it past the pool size; later senders are read uncached.</remarks>
+        private sealed class ParentNonces(Hash256 parentHash, IReadOnlyStateProvider state, int capacity) : IAccountStateProvider
+        {
+            private readonly ConcurrentDictionary<AddressAsKey, ulong> _nonces = new();
+            private int _reserved;
+
+            public Hash256 ParentHash { get; } = parentHash;
+
+            public IReadOnlyStateProvider State { get; } = state;
+
+            public bool TryGetAccount(Address address, out AccountStruct account) => State.TryGetAccount(address, out account);
+
+            public ulong GetNonce(Address address)
+            {
+                if (_nonces.TryGetValue(address, out ulong nonce)) return nonce;
+
+                nonce = State.GetNonce(address);
+                if (Volatile.Read(ref _reserved) < capacity)
+                {
+                    if (Interlocked.Increment(ref _reserved) > capacity || !_nonces.TryAdd(address, nonce))
+                    {
+                        Interlocked.Decrement(ref _reserved);
+                    }
+                }
+
+                return nonce;
+            }
+        }
 
         internal sealed class AccountCache : IAccountStateProvider
         {

@@ -32,14 +32,18 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
 
     /// <returns>The last settlement the local chain holds, or <see langword="null"/> when none does.</returns>
     /// <exception cref="L1SourceIncompleteException">L1 cannot serve the search yet, or reorganized during it.</exception>
-    public async Task<SettledRecord?> Find(ulong l1Head, CancellationToken token)
+    public Task<SettledRecord?> Find(ulong l1Head, CancellationToken token) => Find(l1Head, deriveDescendantSeed: true, token);
+
+    internal Task<SettledRecord?> FindFinalized(ulong l1Head, CancellationToken token) => Find(l1Head, deriveDescendantSeed: false, token);
+
+    private async Task<SettledRecord?> Find(ulong l1Head, bool deriveDescendantSeed, CancellationToken token)
     {
         ulong to = l1Head;
         while (to >= deployBlock)
         {
             ulong from = to - deployBlock + 1 > scanBlocks ? to - scanBlocks + 1 : deployBlock;
             List<EezL1Log> logs = await l1.GetAllLogs(registry, L1BatchScanner.L2ExecutionPerformedTopic, _rollupTopic, from, to, token);
-            if (await LastHeld(logs, token) is { } record)
+            if (await LastHeld(logs, deriveDescendantSeed, token) is { } record)
             {
                 return record;
             }
@@ -56,7 +60,7 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
     }
 
     /// <summary>The latest L1 block among <paramref name="logs"/> whose last settled step is a block of the local chain.</summary>
-    private async Task<SettledRecord?> LastHeld(List<EezL1Log> logs, CancellationToken token)
+    private async Task<SettledRecord?> LastHeld(List<EezL1Log> logs, bool deriveDescendantSeed, CancellationToken token)
     {
         Dictionary<ulong, EezL1Log> lastPerBlock = [];
         foreach (EezL1Log log in logs)
@@ -83,7 +87,7 @@ public sealed class ResumePointFinder(IEezL1Api l1, IBlockTree blockTree, Addres
                 ?? throw new L1SourceIncompleteException(log.BlockNumber, $"L1 cannot serve block {log.BlockNumber}.");
             if (canonical.Hash == log.BlockHash)
             {
-                Hash256? seed = schedule is null ? null : await DescendantSeed(header, canonical, token);
+                Hash256? seed = schedule is not null && deriveDescendantSeed ? await DescendantSeed(header, canonical, token) : null;
                 return new SettledRecord(canonical.ToAnchor(), header, seed);
             }
         }

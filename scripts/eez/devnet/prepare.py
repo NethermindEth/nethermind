@@ -42,8 +42,14 @@ def prepare(args):
     native_prover_url = native and original.count(
         '    prover_url = "http://eez-proof-signer:{}".format(PROOF_SIGNER_GRPC_PORT)\n') == 1 and original.count(
         '"EEZ_PROVER_URL": prover_url,') == 1
-    if 'exec eez-proof-signer' not in original or not (direct_prover or native_prover_url):
+    native_mtls = native and original.count(
+        '    prover_url = "https://eez-proof-signer:{}".format(PROOF_SIGNER_GRPC_PORT)\n') == 1 and (
+        '"EEZ_PROOF_SIGNER_TLS_DIR": "/tls/server",' in original) and original.count(
+        '"EEZ_PROVER_URL": prover_url,') == 1
+    if 'exec eez-proof-signer' not in original or not (direct_prover or native_prover_url or native_mtls):
         raise ValueError("upstream prover deployment seam changed")
+    if native_mtls:
+        original = prepare_native_prover_tls(original)
     if "nethermind.add_initial" in original:
         raise ValueError("the integration overlay was already applied")
     if 'l1_el = participants[0].el_context' not in original or 'name="eez-deployments"' not in original:
@@ -137,6 +143,17 @@ def partition_observations(commands, names):
     commands = commands.replace(selected, initial + "\n" + selected)
     return commands
 
+def prepare_native_prover_tls(source):
+    # The upstream signer uses a fingerprint file. The candidate pins the same client leaf.
+    command = '&& chmod -R a+rX /tls".format(\n'
+    arguments = '            "capture" if capture else "direct", PROOF_SIGNER_GRPC_PORT, PROOF_SIGNER_GRPC_PORT,\n'
+    if source.count(command + arguments) != 1:
+        raise ValueError("upstream prover TLS artifact boundary changed")
+    return source.replace(command + arguments,
+        '&& cp /tls/{}/eez-proof-signer:{}/cert.pem /tls/signer/composer.pem && chmod -R a+rX /tls".format(\n'
+        + arguments + '            "capture-client" if capture else "composer", PROOF_SIGNER_GRPC_PORT,\n')
+
+
 def prepare_native_evidence(package):
     path = package / "scripts/verify-static-counter-l2.sh"
     text = path.read_text()
@@ -181,9 +198,12 @@ def report(args):
     log = args.directory / "eez-proof-signer.log"
     if log.stat().st_size > 64 * 1024 * 1024:
         raise ValueError("prover log exceeds its limit")
+    transport = "isolated-h2-to-mtls"
     signed = []
     with log.open() as source:
         for line in source:
+            if native and "streaming prover TLS passthrough backend is ready" in line:
+                transport = "mtls-passthrough"
             if '"event_name":"eez.proof_signer.window_signed"' not in line:
                 continue
             match = re.search(r'(\{"event_name":"eez\.proof_signer\.window_signed".*\})', line)
@@ -202,7 +222,7 @@ def report(args):
             if observation["result"] != "pass" or observation.get("verified_blocks", 0) <= 1:
                 raise ValueError("missing complete candidate prefix observation")
     report = {"result": "pass", "implementation": "Nethermind", "wire": streaming["wire"],
-        "profile": streaming["profile"], "transport": "isolated-h2-to-mtls",
+        "profile": streaming["profile"], "transport": transport,
         "candidate_revision": args.revision, "image_id": args.image_id,
         "proof_flow": counts, "signed_windows": signed}
     (args.directory / "candidate-prover.json").write_text(json.dumps(report, indent=2) + "\n")

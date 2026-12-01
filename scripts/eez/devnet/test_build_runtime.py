@@ -65,6 +65,9 @@ class RuntimeBuildTests(unittest.TestCase):
                         helper = upstream / "scripts/provers-cargo.sh"
                         helper.parent.mkdir()
                         helper.write_text('#!/bin/sh\nexec cargo "$@"\n')
+                        workspace = upstream / "provers/stateful-ecdsa"
+                        workspace.mkdir(parents=True)
+                        (workspace / "Cargo.toml").touch()
                     if failed == "signer":
                         stale = upstream / "target/ci-e2e/eez-proof-signer"
                         stale.parent.mkdir(parents=True)
@@ -83,9 +86,14 @@ class RuntimeBuildTests(unittest.TestCase):
                     result = subprocess.run(["bash", str(script)], env=environment, capture_output=True, text=True, timeout=15)
                     calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
                     builds = [call for call in calls if call[0] == "cargo"]
-                    self.assertEqual(len(builds), 2 if moved and not prebuilt and failed is not True else 1)
-                    if len(builds) == 2:
+                    expected_count = 1
+                    if moved and not prebuilt and failed is not True:
+                        expected_count = 2 if failed == "signer" else 3
+                    self.assertEqual(len(builds), expected_count)
+                    if len(builds) > 1:
                         self.assertEqual(builds[1], ["cargo", "build", "--profile", "ci-e2e", "--target-dir", "target", "-p", "eez-prover-stateless", "--bin", "eez-proof-signer"])
+                    if len(builds) == 3:
+                        self.assertEqual(builds[2], ["cargo", "--stateful", "build", "--profile", "ci-e2e", "--target-dir", "target", "-p", "eez-prover-stateful", "--bin", "eez-prover-stateful"])
                     cargo = builds[0]
                     self.assertEqual(cargo[1], "build")
                     self.assertIn("--locked", cargo)
@@ -123,8 +131,10 @@ class RuntimeBuildTests(unittest.TestCase):
                         if prebuilt:
                             self.assertEqual(composer.read_text(), "trusted imported runtime")
                         else:
+                            names = ["eez-composer", "eez-follower", "eez-proof-signer", "eez-genesis-state-root", "eez-genesis-block-hash"]
+                            if moved: names.append("eez-prover-stateful")
                             self.assertEqual(sorted(path.name for path in runtime.iterdir()),
-                                sorted(["eez-composer", "eez-follower", "eez-proof-signer", "eez-genesis-state-root", "eez-genesis-block-hash"]))
+                                sorted(names))
 
 
 DRIVER = '''
@@ -151,8 +161,9 @@ if name == "cargo":
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("compiled runtime fixture")
             path.chmod(0o555)
-    if "--bin" in sys.argv and sys.argv[sys.argv.index("--bin") + 1] == "eez-proof-signer":
-        path = Path(os.environ["EEZ_UPSTREAM"]) / "target/ci-e2e/eez-proof-signer"
+    if "--bin" in sys.argv:
+        binary = sys.argv[sys.argv.index("--bin") + 1]
+        path = Path(os.environ["EEZ_UPSTREAM"]) / "target/ci-e2e" / binary
         path.write_text("compiled signer fixture")
         path.chmod(0o555)
 '''

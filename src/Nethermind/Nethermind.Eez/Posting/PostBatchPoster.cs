@@ -3,7 +3,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
@@ -166,12 +169,26 @@ public sealed class PostBatchPoster(
         ulong block = target.IsPinned
             ? target.Block
             : ((await l1.GetLatestBlock(token))?.Number ?? throw new L1SourceIncompleteException(0, "L1 does not report its latest block.")) + NextBlockSlack;
+        try
+        {
+            await Send(bundle, block, target, token);
+        }
+        catch (Exception e) when (!token.IsCancellationRequested && e is HttpRequestException or DataException or JsonException or OperationCanceledException)
+        {
+            if (_logger.IsWarn) _logger.Warn($"Submission for L1 block {block} lost its response. Waiting for L1 settlement: {e.Message}");
+        }
+
+        return block;
+    }
+
+    private async Task Send(IReadOnlyList<byte[]> bundle, ulong block, BundleTarget target, CancellationToken token)
+    {
         if (!_bundlesUnsupported)
         {
             RpcAnswer<object> answer = await posting.SendBundle(bundle, block, target, token);
             if (!answer.IsError)
             {
-                return block;
+                return;
             }
 
             if (answer.ErrorCode != MethodNotFound)
@@ -198,8 +215,6 @@ public sealed class PostBatchPoster(
 
             if (sent.IsError && _logger.IsWarn) _logger.Warn($"L1 refused transaction {i} of the bundle for block {block}: {sent.ErrorMessage}");
         }
-
-        return block;
     }
 
     public async Task<PostResult> Observe(Hash256 postBatch, ulong targetBlock, BundleTarget target, ValueHash256 settles, CancellationToken token)

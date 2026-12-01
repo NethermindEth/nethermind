@@ -34,6 +34,8 @@ public static class Program
         {
             string chainConfig = AttesterCommandLine.Required(result, AttesterCommandLine.ChainConfig);
             (ISpecProvider specs, EezChainRules rules) = ChainConfigLoader.LoadProfile(chainConfig);
+            if (AttesterCommandLine.Boolean(result, AttesterCommandLine.Rollup0NativeSystemTransactions))
+                rules = rules.WithRollup0NativeTransactions();
             await Serve(AttesterCommandLine.Parse(result, rules), specs, rules);
         });
 

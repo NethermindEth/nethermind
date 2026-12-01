@@ -13,7 +13,11 @@ namespace Nethermind.Eez.Execution;
 /// <remarks>Envelope validation does not authorize a native occurrence or its execution position.</remarks>
 public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
 {
+    private delegate void DecodeEnvelope(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
+        ref RlpReader reader, Memory<byte> source, RlpBehaviors behaviors);
+
     private readonly NativeSystemTxFormat _format;
+    private readonly DecodeEnvelope _decode;
 
     public EezNativeSystemTxDecoder(Func<Transaction>? transactionFactory = null)
         : this(NativeSystemTxFormat.RecordedV1, transactionFactory) { }
@@ -21,8 +25,14 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
     internal EezNativeSystemTxDecoder(NativeSystemTxFormat format, Func<Transaction>? transactionFactory = null)
         : base(EezConstants.NativeSystemTxType, transactionFactory)
     {
-        if (format is not (NativeSystemTxFormat.RecordedV1 or NativeSystemTxFormat.ContractV3 or NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7))
-            throw new ArgumentOutOfRangeException(nameof(format));
+        _decode = format switch
+        {
+            NativeSystemTxFormat.Rollup0 => DecodeTransaction<Rollup0Payload>,
+            NativeSystemTxFormat.RecordedV1 => DecodeTransaction<RecordedPayload>,
+            NativeSystemTxFormat.ContractV3 or NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7 =>
+                DecodeTransaction<Payload>,
+            _ => throw new ArgumentOutOfRangeException(nameof(format)),
+        };
         _format = format;
     }
 
@@ -31,10 +41,7 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
     {
         try
         {
-            if (_format == NativeSystemTxFormat.RecordedV1)
-                DecodeTransaction<RecordedPayload>(ref transaction, transactionSequence, ref decoderContext, source, rlpBehaviors & ~RlpBehaviors.AllowExtraBytes);
-            else
-                DecodeTransaction<Payload>(ref transaction, transactionSequence, ref decoderContext, source, rlpBehaviors & ~RlpBehaviors.AllowExtraBytes);
+            _decode(ref transaction, transactionSequence, ref decoderContext, source, rlpBehaviors & ~RlpBehaviors.AllowExtraBytes);
             decoderContext.CheckEnd();
         }
         catch (Exception exception) when (exception is IndexOutOfRangeException or ArgumentOutOfRangeException)
@@ -82,7 +89,7 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
         if (transaction.ChainId is null || transaction.SourceHash is null)
             throw new RlpReaderException("Native system transaction chain ID and source hash are required.");
         ulong cap;
-        if (transaction.To == EezConstants.RollupXEezl2Address)
+        if (transaction.To == ExecutionManager(format))
             cap = EezChainRules.RollupXSystemTxGasCap;
         else if (format == NativeSystemTxFormat.RecordedV1 && transaction.To == EezConstants.L1HistoryAddress && transaction.ValueRef.IsZero)
             cap = EezConstants.L1HistoryTxGasCap;
@@ -101,8 +108,9 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
         transaction.SourceHash = decoderContext.DecodeKeccak();
         transaction.GasLimit = decoderContext.DecodeULong<TCanonicalChecks>();
         decoderContext.DecodeAddressStructRefNonNull(out AddressStructRef to);
-        if (to == EezConstants.RollupXEezl2Address)
-            transaction.To = EezConstants.RollupXEezl2Address;
+        Address executionManager = ExecutionManager(format);
+        if (to == executionManager)
+            transaction.To = executionManager;
         else if (format == NativeSystemTxFormat.RecordedV1 && to == EezConstants.L1HistoryAddress)
             transaction.To = EezConstants.L1HistoryAddress;
         else
@@ -115,6 +123,20 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
         transaction.GasPrice = 0;
         transaction.DecodedMaxFeePerGas = 0;
         transaction.Signature = null;
+    }
+
+    private static Address ExecutionManager(NativeSystemTxFormat format) =>
+        format == NativeSystemTxFormat.Rollup0 ? EezConstants.Eezl2Address : EezConstants.RollupXEezl2Address;
+
+    private readonly struct Rollup0Payload : ITxPayloadDecoder
+    {
+        public static void DecodePayload<TCanonicalChecks>(Transaction transaction, ref RlpReader decoderContext, Memory<byte> source, RlpBehaviors rlpBehaviors)
+            where TCanonicalChecks : struct, IFlag =>
+            ReadPayload<TCanonicalChecks>(transaction, ref decoderContext, source, NativeSystemTxFormat.Rollup0);
+
+        public static void DecodeTrailing<TCanonicalChecks>(Transaction transaction, ref RlpReader decoderContext, RlpBehaviors rlpBehaviors)
+            where TCanonicalChecks : struct, IFlag =>
+            throw new RlpReaderException("Native system transaction carries unexpected trailing fields.");
     }
 
     private readonly struct Payload : ITxPayloadDecoder
@@ -142,6 +164,7 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
 
 internal enum NativeSystemTxFormat
 {
+    Rollup0 = 100,
     RecordedV1 = 1,
     ContractV3 = 3,
     ContractV4 = 4,

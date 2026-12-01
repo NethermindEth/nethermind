@@ -12,12 +12,12 @@ namespace Nethermind.Eez.Execution.Settlement;
 /// <summary>What the transactions of a window's blocks show about the effects the batch may claim.</summary>
 public sealed class SettlingBlock
 {
-    private SettlingBlock(bool[] systemTransactions, InboundCandidate[] inboundCandidates, OutboundEvent[] outboundEvents)
+    private SettlingBlock(bool[] systemTransactions, InboundCandidate[] inboundCandidates, OutboundEvent[] outboundEvents, int[] effectTransactions)
     {
         SystemTransactions = systemTransactions;
         InboundCandidates = inboundCandidates;
         OutboundEvents = outboundEvents;
-        EffectTransactions = EffectTransactionsOf(systemTransactions);
+        EffectTransactions = effectTransactions;
     }
 
     /// <summary>Whether each transaction is sent by the system address.</summary>
@@ -32,7 +32,7 @@ public sealed class SettlingBlock
 
     /// <param name="receipts">The block's receipts, one per transaction.</param>
     /// <exception cref="EezSettlementException">A system transaction is malformed or reverted.</exception>
-    public static SettlingBlock Inspect(Block block, IReadOnlyList<TxReceipt> receipts, ulong rollupId)
+    public static SettlingBlock Inspect(Block block, IReadOnlyList<TxReceipt> receipts, ulong rollupId, bool nativeRollup0 = false)
     {
         Transaction[] transactions = block.Transactions;
         if (receipts.Count != transactions.Length)
@@ -41,7 +41,7 @@ public sealed class SettlingBlock
                 $"The settling block has {transactions.Length} transactions but {receipts.Count} receipts.");
         }
 
-        bool[] system = SystemTransactionsOf(block);
+        bool[] system = SystemTransactionsOf(block, nativeRollup0);
         List<InboundCandidate> candidates = [];
         for (int i = 0; i < transactions.Length; i++)
         {
@@ -67,7 +67,8 @@ public sealed class SettlingBlock
             }
         }
 
-        return new SettlingBlock(system, candidates.ToArray(), OutboundEvent.Observe(receipts));
+        int[] effects = nativeRollup0 ? NativeEffectTransactionsOf(block) : EffectTransactionsOf(system);
+        return new SettlingBlock(system, candidates.ToArray(), OutboundEvent.Observe(receipts), effects);
     }
 
     /// <summary>Blocks before the settling block carry no effects: no system transactions and no outbound calls.</summary>
@@ -96,6 +97,19 @@ public sealed class SettlingBlock
     /// </summary>
     public static int[] EffectTransactionsOf(Block block) => EffectTransactionsOf(SystemTransactionsOf(block));
 
+    internal static int[] NativeEffectTransactionsOf(Block block)
+    {
+        List<int> positions = [];
+        NativeExecutionGroup group = default;
+        for (int i = 0; i < block.Transactions.Length; i++)
+        {
+            group = group.After(block.Transactions[i], EezConstants.Eezl2Address, out bool completes);
+            if (completes) positions.Add(i);
+        }
+        group.EnsureComplete();
+        return positions.ToArray();
+    }
+
     /// <summary>
     /// The positions to checkpoint when re-executing <paramref name="block"/> as a settling block: its empty prefix, the
     /// anchor's claim, when it has transactions, then each effect transaction.
@@ -117,13 +131,13 @@ public sealed class SettlingBlock
         return positions.ToArray();
     }
 
-    private static bool[] SystemTransactionsOf(Block block)
+    private static bool[] SystemTransactionsOf(Block block, bool nativeRollup0 = false)
     {
         Transaction[] transactions = block.Transactions;
         bool[] system = new bool[transactions.Length];
         for (int i = 0; i < system.Length; i++)
         {
-            system[i] = transactions[i].SenderAddress == EezConstants.SystemAddress;
+            system[i] = transactions[i].SenderAddress == (nativeRollup0 ? Address.SystemUser : EezConstants.SystemAddress);
         }
 
         return system;

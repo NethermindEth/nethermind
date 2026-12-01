@@ -32,12 +32,6 @@ public sealed class ProtocolBalanceCleanup(
 
     public void ClearTransactionProcessedEvents() => inner.ClearTransactionProcessedEvents();
 
-    public void SetupTxTimingMetrics(Block block) => inner.SetupTxTimingMetrics(block);
-
-    public long StartTxTimer() => inner.StartTxTimer();
-
-    public void StopTxTimer(int i, long txStart) => inner.StopTxTimer(i, txStart);
-
     private void Clear(BlockHeader header)
     {
         IReleaseSpec spec = specProvider.GetSpec(header);
