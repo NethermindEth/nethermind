@@ -104,6 +104,7 @@ internal sealed class RollupXComposer(
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
+            if (_logger.IsDebug) _logger.Debug($"Settling L2 blocks {anchor.Number + 1}-{terminal} stopped with the node.");
         }
         catch (Exception e)
         {

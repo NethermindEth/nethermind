@@ -63,9 +63,9 @@ public sealed class AttestationQuorum(IReadOnlyList<IAttester> attesters, ProveR
     /// <summary>Releases the attesters' connections; the quorum owns its attesters.</summary>
     public void Dispose()
     {
-        foreach (IDisposable attester in _attesters.OfType<IDisposable>())
+        foreach (IAttester attester in _attesters)
         {
-            attester.Dispose();
+            if (attester is IDisposable disposable) disposable.Dispose();
         }
     }
 

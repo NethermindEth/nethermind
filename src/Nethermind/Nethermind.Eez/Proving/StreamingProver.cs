@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -114,8 +113,9 @@ internal readonly record struct SessionLimits(ulong Blocks, ulong RequestBytes, 
     public static async Task<SessionLimits> Of(IEnumerable<IAttester> attesters, ILogger logger, CancellationToken token)
     {
         SessionLimits limits = None;
-        foreach (StreamingAttester attester in attesters.OfType<StreamingAttester>())
+        foreach (IAttester candidate in attesters)
         {
+            if (candidate is not StreamingAttester attester) continue;
             try
             {
                 CapabilitiesResponse c = await attester.Capabilities(token);

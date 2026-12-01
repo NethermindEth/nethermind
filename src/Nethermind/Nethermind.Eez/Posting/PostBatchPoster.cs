@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
-using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -136,7 +135,10 @@ public sealed class PostBatchPoster(
         IBlobProofsManager proofs = IBlobProofsManager.For(version);
         ShardBlobNetworkWrapper sidecar = proofs.AllocateWrapper(blobs);
         proofs.ComputeProofsAndCommitments(sidecar);
-        return (sidecar, [.. proofs.ComputeHashes(sidecar).Select(static hash => new Hash256(hash))]);
+        byte[][] hashes = proofs.ComputeHashes(sidecar);
+        Hash256[] versionedHashes = new Hash256[hashes.Length];
+        for (int i = 0; i < hashes.Length; i++) versionedHashes[i] = new Hash256(hashes[i]);
+        return (sidecar, versionedHashes);
     }
 
     /// <summary>
