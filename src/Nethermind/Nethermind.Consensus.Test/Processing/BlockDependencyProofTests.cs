@@ -65,6 +65,8 @@ public class BlockDependencyProofTests
         }
     }
 
+    /// <summary>Every header but the hash mismatch's commits to another proof, so a proof refused on its size or version is
+    /// refused before it is hashed.</summary>
     [TestCase(Defect.HashMismatch, BlockDependencyProof.HashMismatch)]
     [TestCase(Defect.PastCeiling, BlockDependencyProof.TooLarge)]
     [TestCase(Defect.PastVersionBound, BlockDependencyProof.TooLarge)]
@@ -79,7 +81,7 @@ public class BlockDependencyProofTests
             Defect.UnknownVersion => [Version + 1, 0x01],
             _ => [Version, 0x01],
         };
-        Block block = BlockCommittingTo(defect == Defect.HashMismatch ? [Version, 0x02] : proof);
+        Block block = BlockCommittingTo([Version, 0x02]);
         block.DependencyProof = proof;
 
         Assert.That(() => BlockDependencyProof.Attach(block, handler, trusted: false),
