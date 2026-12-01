@@ -691,7 +691,7 @@ public static partial class EvmInstructions
 
         IReleaseSpec spec = vm.Spec;
         if (IsSystemContract(spec, vmState.Env.ExecutingAccount)) goto BadInstruction;
-        if (!RunsOwnCode(vm, vmState)) goto BadInstruction;
+        if (!RunsOwnCode(vm, vmState, out ValueHash256 accountCodeHash)) goto BadInstruction;
         // SETCODEFROM_SOURCE_GAS: the source account access plus a fixed source code validation charge.
         if (!TGasPolicy.UpdateGas(ref gas, Eip8038Constants.WarmAccess)) goto OutOfGas;
 
@@ -721,7 +721,7 @@ public static partial class EvmInstructions
         Address executingAccount = vmState.Env.ExecutingAccount;
         ValueHash256 effectiveCodeHash = vmState.AccessTracker.TryGetPendingCodeHash(executingAccount, out PendingCodeHash pending)
             ? pending.CodeHash
-            : state.GetCodeHash(executingAccount);
+            : accountCodeHash;
         if (effectiveCodeHash != codeHash)
         {
             if (!TGasPolicy.UpdateGas(ref gas, Eip8038Constants.AccountWrite)) goto OutOfGas;
@@ -746,20 +746,19 @@ public static partial class EvmInstructions
     }
 
     /// <summary>EIP-8298: whether the frame runs the executing account's own code, its delegate's code, or its initcode.</summary>
-    private static bool RunsOwnCode<TGasPolicy>(VirtualMachine<TGasPolicy> vm, VmState<TGasPolicy> vmState)
+    private static bool RunsOwnCode<TGasPolicy>(VirtualMachine<TGasPolicy> vm, VmState<TGasPolicy> vmState, out ValueHash256 accountCodeHash)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
     {
         IWorldState state = vm.WorldState;
         Address executingAccount = vmState.Env.ExecutingAccount;
-        ValueHash256 accountCodeHash = state.GetCodeHash(executingAccount);
+        accountCodeHash = state.GetCodeHash(executingAccount);
         if (accountCodeHash == ValueKeccak.OfAnEmptyString) return vmState.ExecutionType.IsAnyCreate();
 
-        Address codeAccount = vm.CodeInfoRepository.TryGetDelegation(executingAccount, vm.Spec, out Address? delegated)
-            ? delegated
-            : executingAccount;
+        bool delegating = vm.CodeInfoRepository.TryGetDelegation(executingAccount, vm.Spec, out Address? delegated);
+        Address codeAccount = delegating ? delegated! : executingAccount;
         CodeInfo frameCode = vmState.Env.CodeInfo;
         return frameCode.CodeHash != default
-            ? frameCode.CodeHash == state.GetCodeHash(codeAccount)
+            ? frameCode.CodeHash == (delegating ? state.GetCodeHash(codeAccount) : accountCodeHash)
             : frameCode.CodeSpan.SequenceEqual(state.GetCode(codeAccount).Span);
     }
 
