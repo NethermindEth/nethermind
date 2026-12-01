@@ -375,7 +375,7 @@ public partial class EngineModuleTests
             Assert.That(undecided, Is.Null);
             Assert.That(first.Data.Status, Is.EqualTo(PayloadStatus.Syncing));
             Assert.That(asked.Data.InclusionListSatisfied, Is.True);
-            Assert.That(replayer.Batches, Is.EqualTo(2));
+            Assert.That(replayer.Batches, Is.EqualTo(3));
         }
     }
 

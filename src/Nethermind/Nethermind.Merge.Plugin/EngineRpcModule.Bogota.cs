@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
+using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.JsonRpc;
@@ -17,6 +18,10 @@ namespace Nethermind.Merge.Plugin;
 public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloadV6
 {
     private readonly IInclusionChecks _inclusionChecks = inclusionChecks;
+
+    private readonly ClockCache<ValueHash256, RetainedInclusionInputs> _retainedInclusionInputs = new(64);
+
+    private readonly ClockCache<ValueHash256, bool> _inclusionVerdicts = new(1024);
 
     private readonly IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> _newPayloadWithWitnessHandlerV6 = newPayloadWithWitnessHandlerV6;
 
@@ -72,15 +77,66 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
             && executionPayloadParams is { InclusionLists: { } inclusionLists, OmissionClaims: { } claims })
         {
             statusV2.InclusionListSatisfied = await _inclusionChecks.CheckAsync(executionPayloadParams.ExecutionPayload, inclusionLists, claims, CancellationToken.None);
-            if (statusV2.InclusionListSatisfied is null)
+            if (statusV2.InclusionListSatisfied is { } satisfied)
+            {
+                _inclusionVerdicts.Set(executionPayloadParams.ExecutionPayload.BlockHash, satisfied);
+            }
+            else
             {
                 statusV2.Status = PayloadStatus.Syncing;
                 statusV2.LatestValidHash = null;
             }
         }
 
+        if (statusV2.Status is PayloadStatus.Accepted or PayloadStatus.Syncing
+            && executionPayloadParams is { InclusionLists: { } retainedLists, OmissionClaims: { } retainedClaims })
+        {
+            _retainedInclusionInputs.Set(executionPayloadParams.ExecutionPayload.BlockHash,
+                new RetainedInclusionInputs(executionPayloadParams.ExecutionPayload, retainedLists, retainedClaims));
+        }
+
         return ResultWrapper<PayloadStatusV2>.Success(statusV2);
     }
+
+    /// <summary>The inclusion verdict for a <c>VALID</c> forkchoice head, from the verdict its
+    /// <c>engine_newPayloadV6</c> returned or by checking the inclusion lists and omission claims retained when it
+    /// answered <c>ACCEPTED</c> or <c>SYNCING</c> (bogota.md engine_forkchoiceUpdatedV5 point 2).</summary>
+    /// <returns><c>null</c> when the head was not seen by <c>engine_newPayloadV6</c> or its check is undecidable.</returns>
+    private async Task<bool?> HeadInclusionVerdict(Hash256 headBlockHash)
+    {
+        if (_inclusionVerdicts.TryGet(headBlockHash, out bool cached)) return cached;
+        if (!_retainedInclusionInputs.TryGet(headBlockHash, out RetainedInclusionInputs? retained)) return null;
+
+        bool? verdict = await _inclusionChecks.CheckAsync(retained.ExecutionPayload, retained.InclusionLists, retained.OmissionClaims, CancellationToken.None);
+        if (verdict is { } satisfied)
+        {
+            _inclusionVerdicts.Set(headBlockHash, satisfied);
+            _retainedInclusionInputs.Delete(headBlockHash);
+        }
+
+        return verdict;
+    }
+
+    private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> WithHeadInclusionVerdict(Task<ResultWrapper<ForkchoiceUpdatedV1Result>> forkchoiceUpdated, Hash256 headBlockHash)
+    {
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoiceUpdated;
+        if (result.Result.ResultType != ResultType.Success) return result;
+
+        PayloadStatusV1 status = result.Data.PayloadStatus;
+        return ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result
+        {
+            PayloadId = result.Data.PayloadId,
+            PayloadStatus = new PayloadStatusV2
+            {
+                Status = status.Status,
+                LatestValidHash = status.LatestValidHash,
+                ValidationError = status.ValidationError,
+                InclusionListSatisfied = status.Status == PayloadStatus.Valid ? await HeadInclusionVerdict(headBlockHash) : null
+            }
+        });
+    }
+
+    private sealed record RetainedInclusionInputs(ExecutionPayload ExecutionPayload, byte[][][] InclusionLists, OmissionClaim[] OmissionClaims);
 
     public Task<ResultWrapper<ForkchoiceUpdatedV1Result>> engine_forkchoiceUpdatedV5(
         ForkchoiceStateV1 forkchoiceState,
@@ -104,7 +160,6 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
                 inclusionListTxSource.Set(inclusionLists, spec);
         }
 
-        // Forkchoice updates report execution validity only.
-        return ForkchoiceUpdatedV3(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5);
+        return WithHeadInclusionVerdict(ForkchoiceUpdatedV3(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5), forkchoiceState.HeadBlockHash);
     }
 }

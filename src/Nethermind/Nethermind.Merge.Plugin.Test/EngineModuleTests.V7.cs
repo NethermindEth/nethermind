@@ -43,6 +43,7 @@ using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -513,6 +514,72 @@ public partial class EngineModuleTests
             Assert.That(resubmitted.Data.Status, Is.EqualTo(PayloadStatus.Valid));
             Assert.That(resubmitted.Data.InclusionListSatisfied, Is.False);
         }
+    }
+
+    /// <summary>bogota.md engine_forkchoiceUpdatedV5 point 2: a <c>VALID</c> head reports the verdict of the inclusion
+    /// lists it was checked against.</summary>
+    [Test]
+    public async Task ForkchoiceUpdatedV5_reports_the_head_verdict_of_its_newPayloadV6([Values] bool censored)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        ExecutionPayloadV4 payload = await BuildEmptyPayload(rpc, chain.BlockTree.HeadHash);
+
+        ResultWrapper<PayloadStatusV2> newPayload = await NewPayloadV6(rpc, payload, [], censored ? [Rlp.Encode(BuildInclusionListTransfer())] : []);
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(payload.BlockHash, payload.BlockHash, payload.BlockHash));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(newPayload.Data.InclusionListSatisfied, Is.EqualTo(!censored));
+            Assert.That(fcu.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(HeadVerdict(fcu), Is.EqualTo(!censored));
+            Assert.That(new EthereumJsonSerializer().Serialize(fcu.Data), Does.Contain($"\"inclusionListSatisfied\":{(!censored).ToString().ToLowerInvariant()}"));
+        }
+    }
+
+    /// <summary>bogota.md engine_forkchoiceUpdatedV5 point 2.2: a head whose newPayloadV6 answered without a verdict
+    /// is checked against the inclusion lists and omission claims retained from that call.</summary>
+    [Test]
+    public async Task ForkchoiceUpdatedV5_checks_the_head_against_inclusion_inputs_retained_without_a_verdict()
+    {
+        HeadStateInterceptor headState = new();
+        using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState);
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        ExecutionPayloadV4 payload = await BuildEmptyPayload(rpc, chain.BlockTree.HeadHash);
+
+        headState.PrunedBlock = payload.BlockHash;
+        ResultWrapper<PayloadStatusV2> unavailable = await NewPayloadV6(rpc, payload, [], [Rlp.Encode(BuildInclusionListTransfer())]);
+        headState.PrunedBlock = null;
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(payload.BlockHash, payload.BlockHash, payload.BlockHash));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(unavailable.Data.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(fcu.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(HeadVerdict(fcu), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task ForkchoiceUpdatedV5_reports_no_verdict_for_a_head_newPayloadV6_never_checked()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
+        Hash256 head = chain.BlockTree.HeadHash;
+
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await chain.EngineRpcModule.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(head, head, head));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fcu.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(HeadVerdict(fcu), Is.Null);
+            Assert.That(new EthereumJsonSerializer().Serialize(fcu.Data), Does.Contain("\"inclusionListSatisfied\":null"));
+        }
+    }
+
+    private static bool? HeadVerdict(ResultWrapper<ForkchoiceUpdatedV1Result> fcu)
+    {
+        Assert.That(fcu.Data.PayloadStatus, Is.TypeOf<PayloadStatusV2>());
+        return ((PayloadStatusV2)fcu.Data.PayloadStatus).InclusionListSatisfied;
     }
 
     /// <summary>bogota.md engine_newPayloadV6 point 2.1: one list per committee position, each within its byte cap
