@@ -6,7 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Nethermind.Blockchain" />
     <InternalsVisibleTo Include="Nethermind.Core.Test" />
+    <InternalsVisibleTo Include="Nethermind.State" />
+    <InternalsVisibleTo Include="Nethermind.Synchronization" />
     <InternalsVisibleTo Include="Nethermind.Trie" />
     <InternalsVisibleTo Include="Nethermind.Merge.Plugin" />
     <InternalsVisibleTo Include="Nethermind.Stateless.Executor" />

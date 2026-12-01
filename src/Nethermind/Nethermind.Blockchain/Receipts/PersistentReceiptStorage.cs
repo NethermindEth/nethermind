@@ -1146,9 +1146,78 @@ namespace Nethermind.Blockchain.Receipts
             else _receiptsCache.Delete(block.Hash);
         }
 
+        internal bool CanEncodeNetworkReceipts => _storageDecoder.CanEncodeNetworkReceipts;
+
+        internal PreparedStorageReceipts PrepareNetworkReceipts(
+            BlockHeader header,
+            ReadOnlySpan<byte> blockRlp,
+            ReadOnlySpan<byte> blockReceipts,
+            bool withBloom,
+            IReleaseSpec spec)
+        {
+            ArrayPoolSpan<ValueHash256> txHashes = BlockBodyDecoder.HashTransactionsOfBlock(blockRlp);
+            try
+            {
+                ArrayPoolSpan<byte> encodedRlp = _storageDecoder.EncodeNetworkReceipts(blockReceipts, withBloom, spec.IsEip658Enabled, txHashes);
+                return new PreparedStorageReceipts
+                {
+                    Header = header,
+                    Spec = spec,
+                    EncodedRlp = encodedRlp,
+                    HasEncodedRlp = true,
+                    TxHashes = txHashes,
+                    HasTxHashes = true,
+                    IsNetworkEncoded = true,
+                };
+            }
+            catch
+            {
+                txHashes.Dispose();
+                throw;
+            }
+        }
+
+        internal PreparedStorageReceipts PrepareDecodedReceipts(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec)
+        {
+            txReceipts ??= [];
+            if (block.Transactions.Length != txReceipts.Length)
+            {
+                throw new InvalidDataException(
+                    $"Block {block.ToString(Block.Format.FullHashAndNumber)} has different numbers " +
+                    $"of transactions {block.Transactions.Length} and receipts {txReceipts.Length}.");
+            }
+
+            _receiptsRecovery.TryRecover(block, txReceipts, false);
+            if (spec.IsEip7668Enabled) txReceipts.SetZeroLengthBlooms();
+
+            RlpBehaviors behaviors = spec.IsEip658Enabled ? RlpBehaviors.Eip658Receipts | RlpBehaviors.Storage : RlpBehaviors.Storage;
+            ArrayPoolSpan<byte> encodedRlp = _storageDecoder.EncodeToArrayPoolSpan(txReceipts, behaviors);
+            try
+            {
+                ArrayPoolSpan<ValueHash256> txHashes = GetOrComputeTransactionHashes(block.Transactions);
+                return new PreparedStorageReceipts
+                {
+                    Header = block.Header,
+                    DecodedBlock = block,
+                    DecodedReceipts = txReceipts,
+                    Spec = spec,
+                    EncodedRlp = encodedRlp,
+                    HasEncodedRlp = true,
+                    TxHashes = txHashes,
+                    HasTxHashes = true,
+                    IsNetworkEncoded = false,
+                };
+            }
+            catch
+            {
+                encodedRlp.Dispose();
+                throw;
+            }
+        }
+
         public IReceiptsInsertBatch StartInsertBatch() => new ReceiptsInsertBatch(this);
 
-        private sealed class ReceiptsInsertBatch : IReceiptsInsertBatch
+        private sealed class ReceiptsInsertBatch : IPreparedReceiptsInsertBatch
         {
             private readonly PersistentReceiptStorage _storage;
             private readonly IColumnsWriteBatch<ReceiptsColumns> _batch;
@@ -1156,7 +1225,10 @@ namespace Nethermind.Blockchain.Receipts
             private readonly IWriteBatch _transactions;
             private readonly ArrayPoolList<(BlockHeader Header, TxReceipt[]? Receipts, bool Cache)> _inserted = [with(16)];
             private ulong _lowestBlockNumber = ulong.MaxValue;
+            private ulong? _lastBlockNumber;
             private bool _disposed;
+
+            private ulong LastBlockNumber => _lastBlockNumber ??= _storage._blockTree.FindBestSuggestedHeader()?.Number ?? 0UL;
 
             public ReceiptsInsertBatch(PersistentReceiptStorage storage)
             {
@@ -1170,7 +1242,7 @@ namespace Nethermind.Blockchain.Receipts
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 TxReceipt[] written = _storage.WriteBody(block, receipts, _storage._specProvider.GetSpec(block.Header), _bodies, WriteFlags.None);
-                _storage.EnsureCanonical(block, null, _transactions);
+                _storage.EnsureCanonical(block, LastBlockNumber, _transactions);
                 _inserted.Add((block.Header, written, HasAllSenders(block)));
                 _lowestBlockNumber = Math.Min(_lowestBlockNumber, block.Number);
             }
@@ -1180,11 +1252,42 @@ namespace Nethermind.Blockchain.Receipts
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 if (!_storage._storageDecoder.CanEncodeNetworkReceipts) return false;
 
-                TxReceipt[]? receipts = _storage.WriteNetworkReceipts(block, blockReceipts, withBloom, _bodies);
-                _storage.EnsureCanonical(block, null, _transactions);
+                using ArrayPoolSpan<ValueHash256> txHashes = GetOrComputeTransactionHashes(block.Transactions);
+                TxReceipt[]? receipts = _storage.WriteNetworkReceipts(block, blockReceipts, withBloom, txHashes, _bodies);
+                _storage.EnsureCanonical(block.Number, block.Hash!, txHashes, LastBlockNumber, _transactions);
                 _inserted.Add((block.Header, receipts, false));
                 _lowestBlockNumber = Math.Min(_lowestBlockNumber, block.Number);
                 return true;
+            }
+
+            [SkipLocalsInit]
+            public void InsertPrepared(ref PreparedStorageReceipts prepared)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                try
+                {
+                    BlockHeader header = prepared.Header!;
+                    Span<byte> blockNumPrefixed = stackalloc byte[40];
+                    GetBlockNumPrefixedKey(header.Number, header.Hash!, blockNumPrefixed);
+                    _bodies.PutSpan(blockNumPrefixed, prepared.EncodedRlp, WriteFlags.None);
+                    _storage.EnsureCanonical(header.Number, header.Hash!, prepared.TxHashes, LastBlockNumber, _transactions);
+
+                    if (prepared.IsNetworkEncoded)
+                    {
+                        TxReceipt[]? insertedReceipts = _storage.DecodeInsertedNetworkReceiptsIfSubscribed(header, prepared.Spec!, prepared.EncodedRlp);
+                        _inserted.Add((header, insertedReceipts, false));
+                    }
+                    else
+                    {
+                        _inserted.Add((header, prepared.DecodedReceipts, HasAllSenders(prepared.DecodedBlock!)));
+                    }
+
+                    _lowestBlockNumber = Math.Min(_lowestBlockNumber, header.Number);
+                }
+                finally
+                {
+                    prepared.Dispose();
+                }
             }
 
             public void Dispose()
@@ -1221,35 +1324,121 @@ namespace Nethermind.Blockchain.Receipts
         {
             if (!_storageDecoder.CanEncodeNetworkReceipts) return false;
 
-            TxReceipt[]? insertedReceipts = WriteNetworkReceipts(block, blockReceipts, withBloom, _receiptsDb);
+            using ArrayPoolSpan<ValueHash256> txHashes = GetOrComputeTransactionHashes(block.Transactions);
+            TxReceipt[]? insertedReceipts = WriteNetworkReceipts(block, blockReceipts, withBloom, txHashes, _receiptsDb);
             _receiptsCache.Delete(block.Hash);
-            if (ensureCanonical) EnsureCanonical(block, null);
+            if (ensureCanonical)
+            {
+                using IWriteBatch writeBatch = _transactionDb.StartWriteBatch();
+                EnsureCanonical(block.Number, block.Hash!, txHashes, null, writeBatch);
+            }
+
             LowerMigratedBlockNumber(block.Number);
             if (insertedReceipts is not null) ReceiptsInserted?.Invoke(this, new(block.Header, insertedReceipts));
             return true;
         }
 
         [SkipLocalsInit]
-        private TxReceipt[]? WriteNetworkReceipts(Block block, ReadOnlyMemory<byte> blockReceipts, bool withBloom, IWriteOnlyKeyValueStore bodies)
+        private TxReceipt[]? WriteNetworkReceipts(Block block, ReadOnlyMemory<byte> blockReceipts, bool withBloom, ReadOnlySpan<ValueHash256> txHashes, IWriteOnlyKeyValueStore bodies)
         {
             IReleaseSpec spec = _specProvider.GetSpec(block.Header);
             TxReceipt[]? insertedReceipts = null;
-            using (ArrayPoolSpan<byte> rlp = _storageDecoder.EncodeNetworkReceipts(blockReceipts.Span, withBloom, spec.IsEip658Enabled, block.Transactions))
+            using (ArrayPoolSpan<byte> rlp = _storageDecoder.EncodeNetworkReceipts(blockReceipts.Span, withBloom, spec.IsEip658Enabled, txHashes))
             {
                 Span<byte> blockNumPrefixed = stackalloc byte[40];
                 GetBlockNumPrefixedKey(block.Number, block.Hash!, blockNumPrefixed);
                 bodies.PutSpan(blockNumPrefixed, rlp, WriteFlags.None);
-
-                if (ReceiptsInserted is not null)
-                {
-                    insertedReceipts = _storageDecoder.Decode(rlp, RlpBehaviors.TrustedInput);
-                    // The block may hold the transaction hashes only, and recovery reads the recipients.
-                    _receiptsRecovery.TryRecover(_blockStore.Get(block.Number, block.Hash!, shouldCache: false) ?? block, insertedReceipts, false);
-                    if (spec.IsEip7668Enabled) insertedReceipts.SetZeroLengthBlooms();
-                }
+                insertedReceipts = DecodeInsertedNetworkReceiptsIfSubscribed(block.Header, spec, rlp, block);
             }
 
             return insertedReceipts;
+        }
+
+        private TxReceipt[]? DecodeInsertedNetworkReceiptsIfSubscribed(BlockHeader header, IReleaseSpec spec, ReadOnlySpan<byte> encodedRlp, Block? fallbackBlock = null)
+        {
+            if (ReceiptsInserted is null) return null;
+
+            TxReceipt[] insertedReceipts = _storageDecoder.Decode(in encodedRlp, RlpBehaviors.TrustedInput);
+            // The block may hold the transaction hashes only, and recovery reads the recipients.
+            Block? recoveryBlock = _blockStore.Get(header.Number, header.Hash!, shouldCache: false) ?? fallbackBlock;
+            if (recoveryBlock is not null)
+            {
+                _receiptsRecovery.TryRecover(recoveryBlock, insertedReceipts, false);
+            }
+
+            if (spec.IsEip7668Enabled) insertedReceipts.SetZeroLengthBlooms();
+            return insertedReceipts;
+        }
+
+        private static ArrayPoolSpan<ValueHash256> GetOrComputeTransactionHashes(ReadOnlySpan<Transaction> transactions)
+        {
+            if (transactions.IsEmpty) return new ArrayPoolSpan<ValueHash256>(0);
+
+            ArrayPoolSpan<ValueHash256> hashes = new(transactions.Length);
+            try
+            {
+                byte[]? sharedSource = null;
+                int batchCount = 0;
+                for (int i = 0; i < transactions.Length; i++)
+                {
+                    Transaction tx = transactions[i];
+                    if (tx.IsHashCalculated)
+                    {
+                        hashes[i] = tx.Hash!.ValueHash256;
+                        continue;
+                    }
+
+                    if (tx.PreHash.Length > 0
+                        && MemoryMarshal.TryGetArray((ReadOnlyMemory<byte>)tx.PreHash, out ArraySegment<byte> segment)
+                        && segment.Array is not null)
+                    {
+                        sharedSource ??= segment.Array;
+                        if (ReferenceEquals(sharedSource, segment.Array))
+                        {
+                            batchCount++;
+                            continue;
+                        }
+                    }
+
+                    hashes[i] = (tx.Hash ?? tx.CalculateHash()).ValueHash256;
+                }
+
+                if (batchCount > 0 && sharedSource is not null)
+                {
+                    using ArrayPoolListRef<(int Start, int Length)> ranges = new(batchCount, batchCount);
+                    using ArrayPoolListRef<ValueHash256> batchHashes = new(batchCount, batchCount);
+                    using ArrayPoolListRef<int> indices = new(batchCount, batchCount);
+                    Span<(int Start, int Length)> rangesSpan = ranges.AsSpan();
+                    Span<int> indicesSpan = indices.AsSpan();
+                    int slot = 0;
+                    for (int i = 0; i < transactions.Length; i++)
+                    {
+                        Transaction tx = transactions[i];
+                        if (!tx.IsHashCalculated
+                            && tx.PreHash.Length > 0
+                            && MemoryMarshal.TryGetArray((ReadOnlyMemory<byte>)tx.PreHash, out ArraySegment<byte> segment)
+                            && ReferenceEquals(sharedSource, segment.Array))
+                        {
+                            rangesSpan[slot] = (segment.Offset, segment.Count);
+                            indicesSpan[slot++] = i;
+                        }
+                    }
+
+                    KeccakBatch.Hash(sharedSource, rangesSpan, batchHashes.AsSpan());
+                    ReadOnlySpan<ValueHash256> computed = batchHashes.AsSpan();
+                    for (int i = 0; i < computed.Length; i++)
+                    {
+                        hashes[indicesSpan[i]] = computed[i];
+                    }
+                }
+
+                return hashes;
+            }
+            catch
+            {
+                hashes.Dispose();
+                throw;
+            }
         }
 
         private static bool HasAllSenders(Block block)
@@ -1562,6 +1751,33 @@ namespace Nethermind.Blockchain.Receipts
                     tx.Hash ??= tx.CalculateHash();
                     Hash256 hash = tx.Hash;
                     writeBatch.PutSpan(hash.Bytes, blockHash);
+                }
+            }
+        }
+
+        [SkipLocalsInit]
+        private void EnsureCanonical(ulong blockNumber, Hash256 blockHash, ReadOnlySpan<ValueHash256> txHashes, ulong? lastBlockNumber, IWriteBatch writeBatch)
+        {
+            if (txHashes.IsEmpty) return;
+
+            lastBlockNumber ??= _blockTree.FindBestSuggestedHeader()?.Number ?? 0UL;
+            if (!ShouldIndexTxs(blockNumber, lastBlockNumber.Value)) return;
+
+            if (_receiptConfig.CompactTxIndex)
+            {
+                Span<byte> buffer = stackalloc byte[Rlp.MaxLengthOfUInt64Rlp];
+                ReadOnlySpan<byte> encodedNumber = Rlp.Encode(blockNumber, buffer);
+                for (int i = 0; i < txHashes.Length; i++)
+                {
+                    writeBatch.PutSpan(txHashes[i].Bytes, encodedNumber);
+                }
+            }
+            else
+            {
+                ReadOnlySpan<byte> blockHashBytes = blockHash.Bytes;
+                for (int i = 0; i < txHashes.Length; i++)
+                {
+                    writeBatch.PutSpan(txHashes[i].Bytes, blockHashBytes);
                 }
             }
         }

@@ -19,14 +19,20 @@ public class ReceiptsRootCalculator : IReceiptsRootCalculator
     /// <inheritdoc/>
     /// <remarks>Reads the receipts with <see cref="NetworkReceipt"/>, which takes the standard receipt forms only.</remarks>
     public Hash256? GetReceiptsRoot(ReadOnlyMemory<byte> blockReceipts, bool withBloom, IReceiptSpec spec) =>
-        ReceiptTrie.TryCalculateRoot(spec, blockReceipts.Span, withBloom, out Hash256 root) ? root : null;
+        GetReceiptsRoot(blockReceipts, withBloom, spec, canBeParallel: true);
 
-    public Hash256 GetReceiptsRoot(TxReceipt[] receipts, IReceiptSpec spec, Hash256? suggestedRoot)
+    internal Hash256? GetReceiptsRoot(ReadOnlyMemory<byte> blockReceipts, bool withBloom, IReceiptSpec spec, bool canBeParallel) =>
+        ReceiptTrie.TryCalculateRoot(spec, blockReceipts.Span, withBloom, out Hash256 root, canBeParallel) ? root : null;
+
+    public Hash256 GetReceiptsRoot(TxReceipt[] receipts, IReceiptSpec spec, Hash256? suggestedRoot) =>
+        GetReceiptsRoot(receipts, spec, suggestedRoot, canBeParallel: true);
+
+    internal Hash256 GetReceiptsRoot(TxReceipt[] receipts, IReceiptSpec spec, Hash256? suggestedRoot, bool canBeParallel)
     {
-        Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(spec, receipts, _decoder);
+        Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(spec, receipts, _decoder, canBeParallel);
         if (!spec.ValidateReceipts && receiptsRoot != suggestedRoot)
         {
-            Hash256 skipStateAndStatusReceiptsRoot = ReceiptTrie.CalculateRoot(spec, receipts, _skipStateDecoder);
+            Hash256 skipStateAndStatusReceiptsRoot = ReceiptTrie.CalculateRoot(spec, receipts, _skipStateDecoder, canBeParallel);
             if (skipStateAndStatusReceiptsRoot == suggestedRoot)
             {
                 return skipStateAndStatusReceiptsRoot;

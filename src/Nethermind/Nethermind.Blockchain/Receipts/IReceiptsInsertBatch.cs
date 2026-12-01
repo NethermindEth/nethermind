@@ -3,6 +3,9 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Specs;
 
 namespace Nethermind.Blockchain.Receipts;
 
@@ -33,4 +36,37 @@ internal sealed class ImmediateReceiptsInsertBatch(IReceiptStorage receiptStorag
         receiptStorage.TryInsertNetworkReceipts(block, blockReceipts, withBloom, ensureCanonical: true);
 
     public void Dispose() { }
+}
+
+internal struct PreparedStorageReceipts : IDisposable
+{
+    public BlockHeader? Header;
+    public Block? DecodedBlock;
+    public TxReceipt[]? DecodedReceipts;
+    public IReleaseSpec? Spec;
+    public ArrayPoolSpan<byte> EncodedRlp;
+    public ArrayPoolSpan<ValueHash256> TxHashes;
+    public bool HasEncodedRlp;
+    public bool HasTxHashes;
+    public bool IsNetworkEncoded;
+
+    public void Dispose()
+    {
+        if (HasEncodedRlp)
+        {
+            HasEncodedRlp = false;
+            EncodedRlp.Dispose();
+        }
+
+        if (HasTxHashes)
+        {
+            HasTxHashes = false;
+            TxHashes.Dispose();
+        }
+    }
+}
+
+internal interface IPreparedReceiptsInsertBatch : IReceiptsInsertBatch
+{
+    void InsertPrepared(ref PreparedStorageReceipts prepared);
 }

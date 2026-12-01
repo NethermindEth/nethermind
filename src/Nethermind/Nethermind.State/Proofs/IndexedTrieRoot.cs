@@ -53,6 +53,7 @@ internal static class IndexedTrieRoot
     internal interface IValueEncoder<T>
     {
         LeafBatching Batching { get; }
+        void PreparePositions(ReadOnlySpan<T> items, int start, int end) { }
         ReadOnlySpan<byte> GetEncodedValue(T item);
         int GetLength(T item);
         void Encode(ref RlpWriter writer, T item);
@@ -204,6 +205,7 @@ internal static class IndexedTrieRoot
 
         private Hash256 CalculateMultiBlockSequential()
         {
+            encoder.PreparePositions(_items, 0, _items.Length);
             using ArrayPoolListRef<NodeReference> references = new(_items.Length, _items.Length);
             for (int start = 0; start < _items.Length; start += LeafBatchSize)
                 CalculateMultiBlockLeafBatch(start, Math.Min(start + LeafBatchSize, _items.Length), references.AsSpan());
@@ -222,6 +224,7 @@ internal static class IndexedTrieRoot
             {
                 int start = batch * LeafBatchSize;
                 int end = start + Math.Min(LeafBatchSize, inputs.Count - start);
+                leafEncoder.PreparePositions(inputs.AsSpan(), start, end);
                 Span<int> batchLengths = stackalloc int[leafEncoder.Batching == LeafBatching.MultiBlock && valueLengths is null ? LeafBatchSize : 0];
                 batchLengths.Fill(-1);
                 Calculator<T, TEncoder> calculator = new(inputs.AsSpan(), leafEncoder,
@@ -428,6 +431,7 @@ internal static class IndexedTrieRoot
 
         private Hash256 CalculateSequential(bool hasPrecomputedBranches = false)
         {
+            if (_leaves.IsEmpty) encoder.PreparePositions(_items, 0, _items.Length);
             if (_leaves.IsEmpty && KeccakHash.MaxBatchWidth != 0 && CanBatchLeavesSequentially())
                 return CalculateEncodedSequential();
             NodeReference root = _leaves.IsEmpty ? Build<OffFlag>(0, _items.Length, 0)
@@ -577,11 +581,7 @@ internal static class IndexedTrieRoot
             return length;
         }
 
-        private int GetIndex(int position)
-        {
-            int zeroPosition = Math.Min(_items.Length - 1, 127);
-            return position < zeroPosition ? position + 1 : position == zeroPosition ? 0 : position;
-        }
+        private int GetIndex(int position) => IndexedTrieRoot.GetIndex(_items.Length, position);
 
         private Key GetKey(int position)
         {
@@ -590,6 +590,12 @@ internal static class IndexedTrieRoot
             int byteCount = (32 - BitOperations.LeadingZeroCount(index) + 7) / 8;
             return new(((ulong)(128 + byteCount) << (byteCount * 8)) | index, (byteCount + 1) * 2);
         }
+    }
+
+    internal static int GetIndex(int count, int position)
+    {
+        int zeroPosition = Math.Min(count - 1, 127);
+        return position < zeroPosition ? position + 1 : position == zeroPosition ? 0 : position;
     }
 
     private static void HashMultiBlockLeaves(byte[] buffer, int paddedLength, Span<byte> hashes,
