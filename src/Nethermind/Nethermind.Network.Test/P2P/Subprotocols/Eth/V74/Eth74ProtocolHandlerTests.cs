@@ -50,6 +50,7 @@ public class Eth74ProtocolHandlerTests
     private SparseBlobPoolPeerRegistry _registry = null!;
     private IBlockFinder _blockFinder = null!;
     private DependencyProofStore _proofStore = null!;
+    private DependencyProofServingBudget _servingBudget = null!;
 
     [SetUp]
     public void Setup()
@@ -73,9 +74,10 @@ public class Eth74ProtocolHandlerTests
         _registry = new SparseBlobPoolPeerRegistry(txPool, custody, RunImmediatelyScheduler.Instance, LimboLogs.Instance);
         _blockFinder = Substitute.For<IBlockFinder>();
         _proofStore = new DependencyProofStore(new TestMemDb());
+        _servingBudget = new DependencyProofServingBudget();
         _handler = new Eth74ProtocolHandler(_session, _serializer, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
             syncServer, RunImmediatelyScheduler.Instance, txPool, Substitute.For<IGossipPolicy>(), new ForkInfo(specProvider, syncServer),
-            LimboLogs.Instance, Substitute.For<ITxPoolConfig>(), specProvider, custody, _registry, _blockFinder, _proofStore);
+            LimboLogs.Instance, Substitute.For<ITxPoolConfig>(), specProvider, custody, _registry, _blockFinder, _proofStore, _servingBudget);
         _handler.Init();
         using StatusMessage69 status = new() { ProtocolVersion = 74, GenesisHash = genesis.Hash!, LatestBlockHash = genesis.Hash! };
         Handle(status, 0);
@@ -193,6 +195,37 @@ public class Eth74ProtocolHandlerTests
             Assert.That(responses, Has.Length.EqualTo(requests), "every request is answered");
             Assert.That(responses.Count(static r => r.Proofs.Count > 0), Is.InRange(1, maxServed));
         }
+    }
+
+    // Serving is bounded across all peers: with more peers than the node-wide budget covers at the per-peer rate, a greedy
+    // peer is served no more than its equal split, however many proofs it asks for.
+    [Test]
+    public async Task Rate_limits_serving_across_peers()
+    {
+        const int peers = 16;
+        const int proofLength = 256 * 1024;
+        DependencyProofServingBudget.Allowance[] others = [.. Enumerable.Range(1, peers - 1).Select(_ => _servingBudget.Join())];
+        BlockHeader[] headers = [.. Enumerable.Range(1, Eth74Protocol.MaxProofsPerRequest).Select(i => Committed((ulong)i, [(byte)i]))];
+        foreach (BlockHeader header in headers) _proofStore.Insert(header.Number, header.Hash!, new byte[proofLength]);
+
+        const int requests = 8;
+        for (int i = 0; i < requests; i++)
+        {
+            using GetDependencyProofsMessage request = new(i, headers.Select(static h => h.Hash!).ToArray().ToPooledList(headers.Length));
+            Handle(request, Eth74MessageCode.GetDependencyProofs);
+        }
+
+        TimeSpan deadline = Eth74Protocol.MaxServeBacklog * 3;
+        for (TimeSpan waited = TimeSpan.Zero; Delivered<DependencyProofsMessage>().Length < requests && waited < deadline; waited += TimeSpan.FromMilliseconds(50))
+            await Task.Delay(50);
+
+        long served = Delivered<DependencyProofsMessage>().Sum(static r => r.Proofs.Sum(static p => (long)p.Length));
+        foreach (DependencyProofServingBudget.Allowance other in others) other.Dispose();
+        // The share refills while the per-peer limiter spaces the responses out, and each of the few it lets through may
+        // overdraw it by one proof; without the split, those responses would each carry the soft limit.
+        long share = DependencyProofServingBudget.MaxServedBytesPerSecond / peers;
+        long bound = (long)(share * (1 + 2 * Eth74Protocol.MaxServeBacklog.TotalSeconds)) + 4 * proofLength;
+        Assert.That(served, Is.InRange(1, bound));
     }
 
     [Test]
