@@ -270,8 +270,16 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             }
         }
 
+        public enum PostShrinkMigrationScenario
+        {
+            ExplicitAfterRewind,
+            AutomaticAfterRewind,
+            ExplicitAfterUnprocessedShorterReorg
+        }
+
         [Test]
-        public async Task ReceiptMigration_after_rewind_does_not_mark_levels_above_head_canonical([Values] bool explicitRange)
+        public async Task ReceiptMigration_after_canonical_shrink_does_not_mark_non_canonical_levels(
+            [Values] PostShrinkMigrationScenario scenario)
         {
             const ulong rewindHeight = 5;
             const ulong unmarkedCanonicalHeight = 3;
@@ -287,14 +295,32 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
             Block rewindTarget = blockTree.FindBlock(rewindHeight)!;
             Block rewound8 = blockTree.FindBlock(8)!;
             Block rewoundTip = blockTree.FindBlock(tipHeight)!;
-            int canonicalTxCountUpToHead = Enumerable.Range(1, (int)rewindHeight)
+            int canonicalTxCountUpToRewind = Enumerable.Range(1, (int)rewindHeight)
                 .Sum(number => blockTree.FindBlock((ulong)number)!.Transactions.Length);
 
-            // Simulate an ancient canonical level below head whose HasBlockOnMainChain flag was not yet set.
-            ChainLevelInfo levelBelowHead = chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!;
-            chainLevelInfoRepository.PersistLevel(unmarkedCanonicalHeight, new ChainLevelInfo(false, levelBelowHead.BlockInfos));
+            Block parentForNextFcu;
+            if (scenario == PostShrinkMigrationScenario.ExplicitAfterUnprocessedShorterReorg)
+            {
+                // Unprocessed shorter reorg (BlockDownloader path) clears (6, 10] and clamps the mark to 6
+                // while leaving Head parked at the now non-canonical block 10.
+                Block shorterBranchTip = Core.Test.Builders.Build.A.Block
+                    .WithNumber(rewindHeight + 1)
+                    .WithParent(rewindTarget)
+                    .WithExtraData([0xAA])
+                    .TestObject;
+                blockTree.SuggestBlock(shorterBranchTip);
+                Assert.That(blockTree.TryUpdateMainChain(shorterBranchTip.Header, wereProcessed: false, forceUpdateHeadBlock: false, preloadedBlocks: [shorterBranchTip]), Is.True);
+                parentForNextFcu = shorterBranchTip;
+            }
+            else
+            {
+                // Simulate an ancient canonical level below head whose HasBlockOnMainChain flag was not yet set.
+                ChainLevelInfo levelBelowHead = chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!;
+                chainLevelInfoRepository.PersistLevel(unmarkedCanonicalHeight, new ChainLevelInfo(false, levelBelowHead.BlockInfos));
 
-            Assert.That(blockTree.TryRewindHead(rewindTarget.Hash!), Is.True);
+                Assert.That(blockTree.TryRewindHead(rewindTarget.Hash!), Is.True);
+                parentForNextFcu = rewindTarget;
+            }
 
             InMemoryReceiptStorage outMemoryReceiptStorage = new(true) { MigratedBlockNumber = tipHeight + 1 };
             TestReceiptStorage receiptStorage = new(inMemoryReceiptStorage, outMemoryReceiptStorage);
@@ -311,32 +337,40 @@ namespace Nethermind.Runner.Test.Ethereum.Steps.Migrations
                 Substitute.For<IReceiptsRecovery>(),
                 LimboLogs.Instance);
 
-            if (explicitRange)
+            if (scenario == PostShrinkMigrationScenario.AutomaticAfterRewind)
+            {
+                await migration.Run(CancellationToken.None);
+            }
+            else
             {
                 _ = await migration.Run(0, tipHeight);
                 await migration._migrationTask!;
             }
-            else
-            {
-                await migration.Run(CancellationToken.None);
-            }
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!.HasBlockOnMainChain, Is.True, "unmarked level at or below head must still be repaired");
-                Assert.That(outMemoryReceiptStorage.Count, Is.EqualTo(canonicalTxCountUpToHead), "only canonical blocks up to head must be migrated");
-                Assert.That(blockTree.IsMainChain(rewound8.Header), Is.False, "migration must not mark rewound level 8 canonical");
-                Assert.That(blockTree.IsMainChain(rewoundTip.Header), Is.False, "migration must not mark rewound tip canonical");
+                if (scenario != PostShrinkMigrationScenario.ExplicitAfterUnprocessedShorterReorg)
+                {
+                    Assert.That(chainLevelInfoRepository.LoadLevel(unmarkedCanonicalHeight)!.HasBlockOnMainChain, Is.True, "unmarked level at or below canonical head must still be repaired");
+                }
+
+                Assert.That(outMemoryReceiptStorage.Count, Is.EqualTo(canonicalTxCountUpToRewind), "only canonical blocks must be migrated");
+                Assert.That(blockTree.IsMainChain(rewound8.Header), Is.False, "migration must not mark non-canonical level 8 canonical");
+                Assert.That(blockTree.IsMainChain(rewoundTip.Header), Is.False, "migration must not mark non-canonical tip canonical");
             }
 
-            Block block6B = Core.Test.Builders.Build.A.Block.WithNumber(rewindHeight + 1).WithParent(rewindTarget).WithExtraData([0xBB]).TestObject;
-            blockTree.SuggestBlock(block6B);
-            Assert.That(blockTree.TryUpdateMainChain(block6B.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [block6B]), Is.True);
+            Block nextBlock = Core.Test.Builders.Build.A.Block
+                .WithNumber(parentForNextFcu.Number + 1)
+                .WithParent(parentForNextFcu)
+                .WithExtraData([0xBB])
+                .TestObject;
+            blockTree.SuggestBlock(nextBlock);
+            Assert.That(blockTree.TryUpdateMainChain(nextBlock.Header, wereProcessed: true, forceUpdateHeadBlock: true, preloadedBlocks: [nextBlock]), Is.True);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(blockTree.Head!.Hash, Is.EqualTo(block6B.Hash));
-                Assert.That(blockTree.IsMainChain(block6B.Header), Is.True);
+                Assert.That(blockTree.Head!.Hash, Is.EqualTo(nextBlock.Hash));
+                Assert.That(blockTree.IsMainChain(nextBlock.Header), Is.True);
                 Assert.That(blockTree.IsMainChain(rewound8.Header), Is.False, "level 8 must not remain canonical after forced FCU");
                 Assert.That(blockTree.FindCanonicalBlockInfo(8), Is.Null);
                 Assert.That(blockTree.FindCanonicalBlockInfo(tipHeight), Is.Null);

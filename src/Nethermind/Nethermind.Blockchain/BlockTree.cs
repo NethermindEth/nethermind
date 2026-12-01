@@ -1749,9 +1749,15 @@ namespace Nethermind.Blockchain
             return true;
         }
 
+        private void UpdateHeadBlock(Block block)
+        {
+            BlockEventArgs args = SetHeadBlock(block);
+            NewHeadBlock?.Invoke(this, args);
+        }
+
         // Mutates Head and writes the head hash without raising NewHeadBlock.
-        // TryUpdateMainChain and DeleteChainSliceCore raise the event themselves after the ChainLevelInfoRepository
-        // write batch has been disposed (and therefore flushed) so subscribers always observe committed state.
+        // TryUpdateMainChain raises the event itself after the ChainLevelInfoRepository write batch
+        // has been disposed (and therefore flushed) so subscribers always observe committed state.
         private BlockEventArgs SetHeadBlock(Block block)
         {
             if (block.Hash is null)
@@ -2167,7 +2173,6 @@ namespace Nethermind.Blockchain
                     ?? throw new InvalidOperationException("The replacement head block is unavailable.");
             }
 
-            BlockEventArgs? headEventArgs = null;
             using (BatchWrite batch = _chainLevelInfoRepository.StartBatch())
             {
                 (ulong observedHighWater, long observedGeneration) = SnapshotHighestCanonicalLevel();
@@ -2209,15 +2214,11 @@ namespace Nethermind.Blockchain
                     }
                 }
 
-                if (newHeadBlock is not null)
+                if (newHeadBlock is not null && sweptAboveNewHead)
                 {
-                    headEventArgs = SetHeadBlock(newHeadBlock);
-                    if (sweptAboveNewHead)
-                    {
-                        ClampHighestCanonicalLevel(newHeadBlock.Number, observedGeneration);
-                    }
+                    ClampHighestCanonicalLevel(newHeadBlock.Number, observedGeneration);
                 }
-                else if (endNumber.Value >= observedHighWater)
+                else if (newHeadBlock is null && endNumber.Value >= observedHighWater)
                 {
                     ClampHighestCanonicalLevel(startNumber - 1, observedGeneration);
                 }
@@ -2239,8 +2240,8 @@ namespace Nethermind.Blockchain
                 LowestInsertedBeaconHeader = null;
             if (LowestInsertedHeader?.Number >= startNumber && LowestInsertedHeader.Number <= endNumber)
                 LowestInsertedHeader = null;
-            if (headEventArgs is not null)
-                NewHeadBlock?.Invoke(this, headEventArgs);
+            if (newHeadBlock is not null)
+                UpdateHeadBlock(newHeadBlock);
 
             return deleted;
         }
