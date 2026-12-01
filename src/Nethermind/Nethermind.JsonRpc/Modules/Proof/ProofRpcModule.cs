@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
@@ -91,10 +89,10 @@ namespace Nethermind.JsonRpc.Modules.Proof
 
             (Block block, int txIndex) = resolved;
             TxReceipt[] storedReceipts = receiptFinder.Get(block);
-            TxReceipt? receipt = (uint)txIndex < (uint)storedReceipts.Length && storedReceipts[txIndex]?.TxHash == txHash
+            TxReceipt? storedReceipt = (uint)txIndex < (uint)storedReceipts.Length && storedReceipts[txIndex]?.TxHash == txHash
                 ? storedReceipts[txIndex]
                 : storedReceipts.ForTransaction(txHash);
-            if (receipt is null)
+            if (storedReceipt is null)
             {
                 // Only a stored receipt set gets here: with receipt regeneration on, the read above has already served the
                 // receipt, or failed with 4444, for a block whose receipts are not stored.
@@ -106,7 +104,12 @@ namespace Nethermind.JsonRpc.Modules.Proof
             Transaction[] txs = block.Transactions;
             IReleaseSpec spec = specProvider.GetSpec(block.Header);
 
-            if (!TryBuildStoredReceiptProofs(spec, block.Header, storedReceipts, txs.Length, txIndex, out byte[][]? receiptProof))
+            TxReceipt[] verifiedReceipts;
+            if (TryBuildReceiptProofs(spec, block.Header, txs, storedReceipts, txIndex, out byte[][]? receiptProof))
+            {
+                verifiedReceipts = storedReceipts;
+            }
+            else
             {
                 // Without the parent's state the retrace fails on its first transaction with a misleading execution error.
                 if (!tracerEnv.TryBuildAndOverrideAtTarget(block.Header, null, null, out Scope<ITracer>? scope))
@@ -122,21 +125,21 @@ namespace Nethermind.JsonRpc.Modules.Proof
                     tracedReceipts = scope.Component.TraceReceipts(block);
                 }
 
-                // Backstop: a retrace that does not reproduce every transaction would still yield a proof of the wrong trie.
-                if (tracedReceipts.Length != txs.Length)
+                // Backstop: a retrace that does not reproduce the block's receipts root would yield a proof of the wrong trie.
+                if (!TryBuildReceiptProofs(spec, block.Header, txs, tracedReceipts, txIndex, out receiptProof))
                 {
                     return ResultWrapper<ReceiptWithProof>.Fail(
                         $"Unable to re-execute block {block.Header.ToString(BlockHeader.Format.Short)} for a receipt proof",
                         ErrorCodes.ResourceUnavailable);
                 }
 
-                receiptProof = BuildReceiptProofs(spec, tracedReceipts, txIndex);
+                verifiedReceipts = tracedReceipts;
             }
 
             ReceiptWithProof receiptWithProof = new();
-            int logIndexStart = spec.IsEip8116Enabled ? 0 : GetLogIndexStart(txs, storedReceipts, txIndex);
+            int logIndexStart = spec.IsEip8116Enabled ? 0 : GetLogIndexStart(verifiedReceipts, txIndex);
 
-            TxReceipt provenReceipt = new(receipt) { Index = txIndex, BlockHash = block.Hash, BlockNumber = block.Number };
+            TxReceipt provenReceipt = BuildProvenReceipt(spec, block, txs[txIndex], txHash, verifiedReceipts, txIndex);
             receiptWithProof.Receipt = new ReceiptForRpc(
                 txHash,
                 provenReceipt,
@@ -232,34 +235,15 @@ namespace Nethermind.JsonRpc.Modules.Proof
         }
 
         /// <summary>
-        /// Counts the logs the block emits ahead of the transaction at <paramref name="txIndex"/>, over the stored
-        /// receipts the served logs themselves come from.
+        /// Counts the logs emitted ahead of <paramref name="txIndex"/> in a block-aligned receipt array verified
+        /// against <see cref="BlockHeader.ReceiptsRoot"/>.
         /// </summary>
-        /// <remarks>
-        /// Matches by transaction hash rather than using <see cref="ReceiptsExtensions.GetBlockLogFirstIndex"/>,
-        /// which trusts each stored <c>Index</c> and so miscounts when those indices are stale.
-        /// </remarks>
-        private static int GetLogIndexStart(Transaction[] txs, TxReceipt[] storedReceipts, int txIndex)
+        private static int GetLogIndexStart(TxReceipt[] receipts, int txIndex)
         {
-            if (txIndex == 0) return 0;
-
-            if (storedReceipts.Length != txs.Length)
-            {
-                return GetUnalignedLogIndexStart(txs, storedReceipts, txIndex);
-            }
-
             int count = 0;
             for (int i = 0; i < txIndex; i++)
             {
-                Hash256? txHash = txs[i].Hash;
-                TxReceipt? receipt = storedReceipts[i];
-                Hash256? receiptTxHash = receipt?.TxHash;
-                if (!ReferenceEquals(receiptTxHash, txHash) && receiptTxHash != txHash)
-                {
-                    return GetUnalignedLogIndexStart(txs, storedReceipts, txIndex);
-                }
-
-                if (receipt?.Logs is { } logs)
+                if (receipts[i]?.Logs is { } logs)
                 {
                     count += logs.Length;
                 }
@@ -268,42 +252,57 @@ namespace Nethermind.JsonRpc.Modules.Proof
             return count;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static int GetUnalignedLogIndexStart(Transaction[] txs, TxReceipt[] storedReceipts, int txIndex)
+        private TxReceipt BuildProvenReceipt(
+            IReleaseSpec spec,
+            Block block,
+            Transaction transaction,
+            Hash256 txHash,
+            TxReceipt[] receipts,
+            int txIndex)
         {
-            HashSet<Hash256> preceding = [with(txIndex)];
-            for (int i = 0; i < txIndex; i++)
+            TxReceipt provenReceipt = new(receipts[txIndex])
             {
-                preceding.Add(txs[i].Hash!);
+                TxHash = txHash,
+                Index = txIndex,
+                BlockHash = block.Hash,
+                BlockNumber = block.Number
+            };
+
+            provenReceipt.Sender ??= transaction.SenderAddress ?? blockchainBridge.RecoverTxSender(transaction);
+            if (provenReceipt.Recipient is null && !transaction.IsContractCreation)
+            {
+                provenReceipt.Recipient = transaction.To;
             }
 
-            int logIndexStart = 0;
-            foreach (TxReceipt storedReceipt in storedReceipts)
+            if (provenReceipt.ContractAddress is null && transaction.CreatesTopLevelContract && provenReceipt.Sender is not null)
             {
-                if (storedReceipt.TxHash is not null && preceding.Contains(storedReceipt.TxHash))
-                {
-                    logIndexStart += storedReceipt.Logs?.Length ?? 0;
-                }
+                provenReceipt.ContractAddress = ContractAddress.From(provenReceipt.Sender, transaction.Nonce);
             }
 
-            return logIndexStart;
+            ulong gasUsedBefore = txIndex > 0 && !spec.IsEip8116Enabled ? receipts[txIndex - 1].GasUsedTotal : 0;
+            if (provenReceipt.GasUsed == 0 && provenReceipt.GasUsedTotal >= gasUsedBefore)
+            {
+                provenReceipt.GasUsed = provenReceipt.GasUsedTotal - gasUsedBefore;
+            }
+
+            return provenReceipt;
         }
 
-        private bool TryBuildStoredReceiptProofs(
+        private bool TryBuildReceiptProofs(
             IReleaseSpec spec,
             BlockHeader header,
-            TxReceipt[] storedReceipts,
-            int txCount,
+            Transaction[] txs,
+            TxReceipt[] receipts,
             int txIndex,
             [NotNullWhen(true)] out byte[][]? receiptProof)
         {
-            if (storedReceipts.Length != txCount || !CanEncodeReceiptsForTrie(storedReceipts))
+            if (receipts.Length != txs.Length || !CanEncodeReceiptsForTrie(txs, receipts))
             {
                 receiptProof = null;
                 return false;
             }
 
-            byte[][] candidate = ReceiptTrie.CalculateReceiptProofs(spec, storedReceipts, txIndex, _receiptTrieDecoder, out Hash256 root);
+            byte[][] candidate = ReceiptTrie.CalculateReceiptProofs(spec, receipts, txIndex, _receiptTrieDecoder, out Hash256 root);
             if (root != header.ReceiptsRoot)
             {
                 receiptProof = null;
@@ -314,20 +313,47 @@ namespace Nethermind.JsonRpc.Modules.Proof
             return true;
         }
 
-        private static bool CanEncodeReceiptsForTrie(TxReceipt[] receipts)
+        private static bool CanEncodeReceiptsForTrie(Transaction[] txs, TxReceipt[] receipts)
         {
-            foreach (TxReceipt? receipt in receipts)
+            for (int i = 0; i < receipts.Length; i++)
             {
+                TxReceipt? receipt = receipts[i];
                 if (receipt?.Logs is null) return false;
-                if (receipt.TxType == TxType.FrameTx && receipt.FrameReceipts is null) return false;
+                if (receipt.TxHash is not null && receipt.TxHash != txs[i].Hash) return false;
+                if (receipt.TxType == TxType.FrameTx && !CanEncodeFrameReceipt(receipt)) return false;
+            }
+
+            return true;
+        }
+
+        private static bool CanEncodeFrameReceipt(TxReceipt receipt)
+        {
+            if (receipt.Payer is null || receipt.FrameReceipts is not { Length: > 0 and <= Eip8141Constants.MaxFrames } frames)
+            {
+                return false;
+            }
+
+            int logsLimit = RlpLimit.ReceiptLogs.Limit;
+            int totalLogs = 0;
+            for (int i = 0; i < frames.Length; i++)
+            {
+                TxFrameReceipt? frame = frames[i];
+                if (frame?.Logs is null ||
+                    frame.Status is not (TxFrameReceipt.StatusFailure or TxFrameReceipt.StatusSuccess or TxFrameReceipt.StatusSkipped))
+                {
+                    return false;
+                }
+
+                totalLogs += frame.Logs.Length;
+                if (totalLogs > logsLimit)
+                {
+                    return false;
+                }
             }
 
             return true;
         }
 
         private static byte[][] BuildTxProofs(Transaction[] txs, int index) => TxTrie.CalculateProof(txs, index);
-
-        private byte[][] BuildReceiptProofs(IReleaseSpec spec, TxReceipt[] receipts, int index) =>
-            ReceiptTrie.CalculateReceiptProofs(spec, receipts, index, _receiptTrieDecoder);
     }
 }
