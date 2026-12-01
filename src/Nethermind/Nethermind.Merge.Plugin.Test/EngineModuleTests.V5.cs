@@ -317,6 +317,8 @@ public partial class EngineModuleTests
         yield return (SyncMode.Full, true, false);
         yield return (SyncMode.WaitingForBlock | SyncMode.FastBodies | SyncMode.FastReceipts, true, true);
         yield return (SyncMode.WaitingForBlock, false, true);
+        yield return (SyncMode.Disconnected, false, true);
+        yield return (SyncMode.Disconnected, true, false);
     }
 
     [Test]
@@ -341,7 +343,7 @@ public partial class EngineModuleTests
         byte[][] blobVersionedHashes = blobTx.BlobVersionedHashes!.Select(static h => h!).ToArray();
         Task<ResultWrapper<IReadOnlyList<BlobAndProofV2?>?>> GetBlobs(byte[][] hashes) =>
             version == 2 ? rpcModule.engine_getBlobsV2(hashes) : rpcModule.engine_getBlobsV3(hashes);
-        ResultWrapper<IReadOnlyList<BlobAndProofV2?>?> result = await GetBlobs(blobVersionedHashes);
+        using ResultWrapper<IReadOnlyList<BlobAndProofV2?>?> result = await GetBlobs(blobVersionedHashes);
         // The size check runs before the sync check, and the sync check before the answer to an empty request.
         ResultWrapper<IReadOnlyList<BlobAndProofV2?>?> empty = await GetBlobs([]);
         ResultWrapper<IReadOnlyList<BlobAndProofV2?>?> tooLarge = await GetBlobs(Enumerable.Repeat(blobVersionedHashes[0], 129).ToArray());

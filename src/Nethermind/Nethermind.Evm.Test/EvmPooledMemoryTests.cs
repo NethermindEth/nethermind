@@ -1285,6 +1285,94 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         }
     }
 
+    public enum MemoryBacking
+    {
+        Array,
+        ReusedInline,
+        FreshInline
+    }
+
+    [Test]
+    public void GetActiveInitializedByte_changes_only_its_byte_and_rejects_past_size(
+        [Values] MemoryBacking backing, [Values(0, 512, 2048)] int start)
+    {
+        const int length = 3 * EvmPooledMemory.WordSize;
+        byte[] pattern = CreatePattern(length, 0x31);
+        byte[] expected = new byte[start + length];
+        pattern.CopyTo(expected, start);
+
+        using EvmFrameMemory owner = new();
+        bool fresh = backing == MemoryBacking.FreshInline;
+        if (fresh) owner.GetSpan().Clear(); else owner.GetSpan().Fill(0xa7);
+        EvmPooledMemory memory = backing == MemoryBacking.Array ? default : new(owner, fresh);
+        try
+        {
+            for (int i = 0; i < length; i += EvmPooledMemory.WordSize)
+            {
+                UInt256 wordLocation = (UInt256)(start + i);
+                memory.CalculateMemoryCost(in wordLocation, (ulong)EvmPooledMemory.WordSize, out bool outOfGas);
+                Assert.That(outOfGas, Is.False);
+                StoreWord(ref memory, in wordLocation, pattern[i..(i + EvmPooledMemory.WordSize)], nativeWord: false);
+            }
+
+            Assert.That(Unsafe.IsNullRef(ref memory.GetActiveInitializedByte((ulong)(start + length))), Is.True);
+
+            for (int i = 0; i < length; i++)
+            {
+                byte value = (byte)~expected[start + i];
+                expected[start + i] = value;
+                ref byte target = ref memory.GetActiveInitializedByte((ulong)(start + i));
+                Assert.That(Unsafe.IsNullRef(ref target), Is.False, $"byte {i}");
+                target = value;
+                Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected), $"byte {i}");
+            }
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
+    [TestCase(0, 5)]
+    [TestCase(0, 31)]
+    [TestCase(40, 50)]
+    public void Byte_store_into_partly_initialized_word_keeps_both_bytes(int first, int second)
+    {
+        using EvmFrameMemory owner = new();
+        owner.GetSpan().Fill(0xa7);
+        EvmPooledMemory memory = new(owner, isFresh: false);
+        try
+        {
+            UInt256 firstLocation = (UInt256)first;
+            memory.CalculateMemoryCost(in firstLocation, 1, out bool outOfGas);
+            Assert.That(outOfGas, Is.False);
+            memory.StoreByteAfterGas(in firstLocation, 0x11);
+
+            Assert.That(Unsafe.IsNullRef(ref memory.GetActiveInitializedByte((ulong)second)), Is.True);
+
+            UInt256 secondLocation = (UInt256)second;
+            memory.CalculateMemoryCost(in secondLocation, 1, out outOfGas);
+            Assert.That(outOfGas, Is.False);
+            memory.StoreByteAfterGas(in secondLocation, 0x22);
+
+            ref byte firstByte = ref memory.GetActiveInitializedByte((ulong)first);
+            ref byte secondByte = ref memory.GetActiveInitializedByte((ulong)second);
+            byte[] expected = new byte[AlignToWord(second + 1)];
+            expected[first] = 0x11;
+            expected[second] = 0x22;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Unsafe.IsNullRef(ref firstByte), Is.False);
+                Assert.That(Unsafe.IsNullRef(ref secondByte), Is.False);
+                Assert.That(ReadVisibleMemory(ref memory), Is.EqualTo(expected));
+            }
+        }
+        finally
+        {
+            memory.Dispose();
+        }
+    }
+
     [TestCase(0, TestName = "SaveAfterGas_contiguous_overwrite_leaves_later_memory_lazy")]
     [TestCase(5000, TestName = "SaveAfterGas_jump_clears_only_the_gap")]
     public void Full_overwrite_materializes_only_gap_and_written_range_on_dirty_reuse(int offset)

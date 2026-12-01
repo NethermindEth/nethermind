@@ -336,15 +336,20 @@ foreach (var (client, payload, layout, source, expected) in new (string, string,
         var start = renderer.IndexOf("snapshot_source=\"$(", StringComparison.Ordinal);
         var end = renderer.IndexOf("echo \"expected_amount=", start, StringComparison.Ordinal);
         var mock = Path.Combine(tests.DirectoryPath, "checkpoint-yq");
-        CiWorkflow.Executable(mock, "printf '%s\\n' \"${MOCK_SOURCE}\"\n");
+        var calls = Path.Combine(tests.DirectoryPath, "checkpoint-yq-" + Guid.NewGuid().ToString("N"));
+        CiWorkflow.Executable(mock, "echo \"$*\" >> \"${MOCK_CALLS}\"\nprintf '%s\\n' \"${MOCK_SOURCE}\"\n");
         var fixture = source.StartsWith("/data/", StringComparison.Ordinal) || source.StartsWith("/mnt/sda/nethermind-flat-", StringComparison.Ordinal) ? source : "/mnt/sda/nethermind-flat-25490000";
         var (code, values, log) = Run("scenario_key=\"test\"\n" + renderer[start..end], new()
         {
-            ["YQ"] = mock, ["RENDERED_CONFIG_FILE"] = "unused.yaml", ["MOCK_SOURCE"] = source, ["CLIENT"] = client,
+            ["YQ"] = mock, ["RENDERED_CONFIG_FILE"] = "unused.yaml", ["MOCK_SOURCE"] = source, ["MOCK_CALLS"] = calls, ["CLIENT"] = client,
             ["PAYLOAD_SET"] = payload, ["STATE_LAYOUT"] = layout, ["FLAT_SNAPSHOT_BLOCK_DIR"] = fixture
         });
         if (expected is null) { Require(code != 0 && !values.ContainsKey("startup_block"), "invalid fixture accepted"); Contains(log, "has no numeric block suffix"); }
-        else Require(code == 0 && values["startup_block"] == expected, log);
+        else
+        {
+            Require(code == 0 && values["startup_block"] == expected, log);
+            Require(File.ReadAllText(calls).Contains("startup_wait_for_head = true", StringComparison.Ordinal) == (client == "nethermind" && expected.Length == 0), log);
+        }
     });
 tests.Case("checkpoint connects render install and launch", () =>
 {
