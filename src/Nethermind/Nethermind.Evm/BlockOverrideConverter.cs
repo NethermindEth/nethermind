@@ -11,11 +11,11 @@ using Nethermind.Serialization.Json;
 
 namespace Nethermind.Evm;
 
-/// <summary>
-/// Reads a <see cref="BlockOverride"/> and rejects a key that names no field of it, or two keys that name the same
-/// field, as the BlockOverrides schema requires. Keys match fields case-insensitively. <c>difficulty</c> is not a
-/// supported field, so it is rejected (see #16378).
-/// </summary>
+/// <summary>Reads and writes a <see cref="BlockOverride"/>.</summary>
+/// <remarks>
+/// Rejects a key that names no field of it, or two keys that name the same field, as the BlockOverrides schema
+/// requires. Keys match fields case-insensitively. <c>difficulty</c> is not a supported field, so it is rejected.
+/// </remarks>
 public sealed class BlockOverrideConverter : JsonConverter<BlockOverride>
 {
     private const int Number = 0;
@@ -90,23 +90,24 @@ public sealed class BlockOverrideConverter : JsonConverter<BlockOverride>
 
     public override void Write(Utf8JsonWriter writer, BlockOverride value, JsonSerializerOptions options)
     {
-        bool skipNull = options.DefaultIgnoreCondition == JsonIgnoreCondition.WhenWritingNull;
+        bool skipNullOrDefault = options.DefaultIgnoreCondition is JsonIgnoreCondition.WhenWritingNull
+            or JsonIgnoreCondition.WhenWritingDefault;
         writer.WriteStartObject();
-        WriteProperty(writer, nameof(BlockOverride.Number), value.Number, skipNull, options);
-        WriteProperty(writer, nameof(BlockOverride.PrevRandao), value.PrevRandao, skipNull, options);
-        WriteProperty(writer, nameof(BlockOverride.Time), value.Time, skipNull, options);
-        WriteProperty(writer, nameof(BlockOverride.GasLimit), value.GasLimit, skipNull, options);
-        WriteProperty(writer, nameof(BlockOverride.FeeRecipient), value.FeeRecipient, skipNull, options);
-        WriteProperty(writer, nameof(BlockOverride.BaseFeePerGas), value.BaseFeePerGas, skipNull, options);
-        WriteProperty(writer, nameof(BlockOverride.BlobBaseFee), value.BlobBaseFee, skipNull, options);
-        WriteProperty(writer, nameof(BlockOverride.Withdrawals), value.Withdrawals, skipNull, options);
-        WriteProperty(writer, nameof(BlockOverride.BeaconRoot), value.BeaconRoot, skipNull, options);
+        WriteProperty(writer, nameof(BlockOverride.Number), value.Number, skipNullOrDefault, options);
+        WriteProperty(writer, nameof(BlockOverride.PrevRandao), value.PrevRandao, skipNullOrDefault, options);
+        WriteProperty(writer, nameof(BlockOverride.Time), value.Time, skipNullOrDefault, options);
+        WriteProperty(writer, nameof(BlockOverride.GasLimit), value.GasLimit, skipNullOrDefault, options);
+        WriteProperty(writer, nameof(BlockOverride.FeeRecipient), value.FeeRecipient, skipNullOrDefault, options);
+        WriteProperty(writer, nameof(BlockOverride.BaseFeePerGas), value.BaseFeePerGas, skipNullOrDefault, options);
+        WriteProperty(writer, nameof(BlockOverride.BlobBaseFee), value.BlobBaseFee, skipNullOrDefault, options);
+        WriteProperty(writer, nameof(BlockOverride.Withdrawals), value.Withdrawals, skipNullOrDefault, options);
+        WriteProperty(writer, nameof(BlockOverride.BeaconRoot), value.BeaconRoot, skipNullOrDefault, options);
         writer.WriteEndObject();
     }
 
-    private static void WriteProperty<TValue>(Utf8JsonWriter writer, string name, TValue value, bool skipNull, JsonSerializerOptions options)
+    private static void WriteProperty<TValue>(Utf8JsonWriter writer, string name, TValue value, bool skipNullOrDefault, JsonSerializerOptions options)
     {
-        if (value is null && skipNull) return;
+        if (value is null && skipNullOrDefault) return;
 
         writer.WritePropertyName(options.PropertyNamingPolicy?.ConvertName(name) ?? name);
         TypeInfoJsonSerializer.Serialize(writer, value, options);

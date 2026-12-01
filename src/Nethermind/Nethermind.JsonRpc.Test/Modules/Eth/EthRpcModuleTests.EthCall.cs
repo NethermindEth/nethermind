@@ -2508,6 +2508,26 @@ public partial class EthRpcModuleTests
         { TestName = "Blob: blob base fee overflow reports 256-bit limit" };
     }
 
+    // #16378: unknown block override keys must surface as -32602 on the call/trace/estimate entry points.
+    [TestCase("eth_call")]
+    [TestCase("eth_estimateGas")]
+    [TestCase("debug_traceCall")]
+    public async Task Rpc_rejects_unknown_block_override_keys(string method)
+    {
+        using Context ctx = await Context.Create();
+        object transaction = JsonSerializer.Deserialize<object>("""{"to":"0xc200000000000000000000000000000000000000"}""")!;
+        object unknown = JsonSerializer.Deserialize<object>("""{"fooBar":"0x1"}""")!;
+
+        string serialized = method == "debug_traceCall"
+            ? await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method, transaction, "latest",
+                new { blockOverrides = unknown })
+            : await ctx.Test.TestEthRpc(method, transaction, "latest", null, unknown);
+
+        // The binder surfaces the rejection as InvalidParams (-32602). The exact message can be the converter's
+        // "unknown field" text or the argument-index wrapper, depending on where the exception is caught.
+        Assert.That(JToken.Parse(serialized)["error"]!["code"]!.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams), serialized);
+    }
+
     // EIP-1474: QUANTITY fields in BlockOverrides must not have leading zero digits.
     [TestCase("""{"number":"0x0b"}""", TestName = "leading zero in number")]
     [TestCase("""{"time":"0x0b"}""", TestName = "leading zero in time")]

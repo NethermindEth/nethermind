@@ -50,21 +50,32 @@ public class BlockOverrideConverterTests
         }
     }
 
-    [TestCase("""{"fooBar":"0x1"}""")]
-    [TestCase("""{"difficulty":"0x1"}""")]
-    public void Converter_rejects_unknown_keys(string json)
+    [TestCase("""{"fooBar":"0x1"}""", "unknown field")]
+    [TestCase("""{"difficulty":"0x1"}""", "unknown field")]
+    [TestCase("""{"time":"0x1","Time":"0x1"}""", "name the same field")]
+    public void Converter_rejects_unknown_and_case_duplicate_keys(string json, string expectedMessage)
     {
         EthereumJsonSerializer serializer = new();
         Assert.That(() => serializer.Deserialize<BlockOverride>(json), Throws.TypeOf<JsonException>()
-            .With.Message.Contain("unknown field"));
+            .With.Message.Contain(expectedMessage));
     }
 
     [Test]
-    public void Converter_rejects_case_duplicate_keys()
+    public void Converter_writes_empty_object_under_WhenWritingDefault()
     {
-        EthereumJsonSerializer serializer = new();
-        const string json = """{"time":"0x1","Time":"0x1"}""";
-        Assert.That(() => serializer.Deserialize<BlockOverride>(json), Throws.TypeOf<JsonException>()
-            .With.Message.Contain("name the same field"));
+        JsonSerializerOptions options = new(EthereumJsonSerializer.JsonOptions)
+        {
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault,
+        };
+
+        string empty = JsonSerializer.Serialize(new BlockOverride(), options);
+        string zeroNumber = JsonSerializer.Serialize(new BlockOverride { Number = 0 }, options);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(empty, Is.EqualTo("{}"));
+            Assert.That(zeroNumber, Does.Contain("\"number\""));
+            Assert.That(zeroNumber, Does.Contain("0x0"));
+        }
     }
 }
