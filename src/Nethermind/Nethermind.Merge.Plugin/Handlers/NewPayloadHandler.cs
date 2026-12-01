@@ -547,18 +547,19 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     {
         state = state as CachedAccountStateProvider ?? new CachedAccountStateProvider(state);
         replayer = replayer is null or RequestReplayer ? replayer : new RequestReplayer(replayer);
+        ulong payloadSize = InclusionListValidator.PayloadSize(block);
         // EIP-8037 stores max(execution, state). Appendability decreases as either used dimension increases.
         try
         {
             block.Header.GasUsedPerDimension = (block.GasUsed, block.GasUsed);
-            bool? atMaximum = InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, InclusionListValidator.PayloadSize(block));
+            bool? atMaximum = InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, payloadSize);
             if (atMaximum is not true) return atMaximum;
 
             block.Header.GasUsedPerDimension = (block.GasUsed, 0);
-            if (InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, InclusionListValidator.PayloadSize(block)) is not true) return null;
+            if (InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, payloadSize) is not true) return null;
 
             block.Header.GasUsedPerDimension = (0, block.GasUsed);
-            return InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, InclusionListValidator.PayloadSize(block)) is true ? true : null;
+            return InclusionListValidator.Evaluate(block, inclusionLists, state, spec, _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims, replayer, gasUsedBefore, payloadSize) is true ? true : null;
         }
         finally
         {
