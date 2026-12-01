@@ -167,9 +167,6 @@ internal sealed class RollupXObservationReplay
             public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(in context);
             public void PublishTransactionProcessedEvents() => inner.PublishTransactionProcessedEvents();
             public void ClearTransactionProcessedEvents() => inner.ClearTransactionProcessedEvents();
-            public void SetupTxTimingMetrics(Block block) => inner.SetupTxTimingMetrics(block);
-            public long StartTxTimer() => inner.StartTxTimer();
-            public void StopTxTimer(int i, long txStart) => inner.StopTxTimer(i, txStart);
         }
     }
 }

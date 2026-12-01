@@ -168,11 +168,9 @@ internal sealed partial class RollupXObservationCall(
     {
         public ref readonly BlockExecutionContext BlockExecutionContext => ref inner.BlockExecutionContext;
         public ref readonly TxExecutionContext TxExecutionContext => ref inner.TxExecutionContext;
-        public int OpCodeCount => inner.OpCodeCount;
 
         public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(in context);
         public void SetTxExecutionContext(in TxExecutionContext context) => inner.SetTxExecutionContext(in context);
-        public void FlushMetricsCounters() => inner.FlushMetricsCounters();
 
         public TransactionSubstate ExecuteTransaction<TTracingInst>(VmState<EthereumGasPolicy> state,
             IWorldState stateProvider, ITxTracer tracer) where TTracingInst : struct, IFlag

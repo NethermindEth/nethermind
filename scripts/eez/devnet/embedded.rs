@@ -328,6 +328,16 @@ impl Candidate {
         .await
     }
 
+    pub async fn verify_restored_finality(&self, reference: &str, minimum: u64, hash: &str) -> Result<()> {
+        self.observe(
+            reference,
+            minimum,
+            "after-restart",
+            json!({"finalized_minimum": minimum, "finalized_expected": hash}),
+        )
+        .await
+    }
+
     async fn observe(
         &self,
         reference: &str,
@@ -371,7 +381,7 @@ impl Candidate {
         self.launch().await
     }
 
-    fn stop(&mut self) {
+    pub fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = Command::new("docker")
                 .args(["rm", "--force", &self.name])

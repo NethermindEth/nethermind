@@ -23,7 +23,6 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
-using Nethermind.State;
 using Nethermind.Trie.Pruning;
 using Nethermind.TxPool;
 
@@ -82,23 +81,21 @@ public partial class StatelessBlockProcessingEnv(
 
     public Func<ITrieStore, IKeyValueStoreWithBatching, IWorldStateScopeProvider>? WorldStateScopeProviderFactory { get; init; }
 
-    public IWorldState WorldState => _worldState ??= CreateWorldState();
+    public IWorldState WorldState => _worldState ??= CreateWorldState(CreateWitnessScopeProvider(), logManager);
 
-    private IWorldState CreateWorldState()
-    {
-        // Must not share nodes between lookups: the guest's TrieNode.Unseal mutates written nodes in place.
-        ITrieStore trieStore = WitnessNodeStorage.CreateTrieStore(witness.State);
-        IKeyValueStoreWithBatching codeDb = witness.CreateCodeDb();
-        IWorldStateScopeProvider scopeProvider = WorldStateScopeProviderFactory?.Invoke(trieStore, codeDb)
-            ?? new TrieStoreScopeProvider(trieStore, codeDb, UnavailableStateHeaderProvider.Instance, logManager);
-        return CreateWorldState(scopeProvider, logManager);
-    }
+    private IWorldStateScopeProvider CreateWitnessScopeProvider() =>
+        WorldStateScopeProviderFactory is { } factory
+            ? factory(WitnessNodeStorage.CreateTrieStore(witness.State), witness.CreateCodeDb())
+            : CreateScopeProvider(witness, logManager);
 
     /// <summary>Creates the world state over the witness, where a bytecode access fails when the witness lacks the code.</summary>
     private static partial IWorldState CreateWorldState(IWorldStateScopeProvider scopeProvider, ILogManager logManager);
 
     /// <summary>Creates the block's code cache, sized for <see cref="CodeCacheCapacity"/> codes.</summary>
     private static partial ICodeCache CreateCodeCache();
+
+    /// <summary>Creates the provider of world-state scopes over the witness.</summary>
+    private static partial IWorldStateScopeProvider CreateScopeProvider(Witness witness, ILogManager logManager);
 
     private StatelessBlockTree BlockTree
     {

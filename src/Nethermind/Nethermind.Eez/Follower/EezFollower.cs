@@ -64,6 +64,7 @@ public sealed class EezFollower(
     private EezL1Block _lastScanned;
     private Hash256? _followedLatest;
     private ulong _nextL1;
+    private bool _restoreFinalized;
 
     internal FollowerHeads Heads => _heads;
 
@@ -264,11 +265,18 @@ public sealed class EezFollower(
             eligible++;
         }
 
-        if (last is not null && last.L2End.Number > _heads.Finalized.Number && last.L2End.Number <= _heads.Safe.Number)
+        BlockHeader? endpoint = last?.L2End;
+        if (endpoint is null && _restoreFinalized && _settled.TryPeek(out SettledRecord? resume))
         {
-            await _heads.AdvanceFinalized(last.L2End);
+            endpoint = await ResumeFinalized(resume, finalized, token);
         }
 
+        if (endpoint is not null && endpoint.Number > _heads.Finalized.Number && endpoint.Number <= _heads.Safe.Number)
+        {
+            await _heads.AdvanceFinalized(endpoint);
+        }
+
+        _restoreFinalized = false;
         for (int i = 0; i < eligible; i++)
         {
             _settled.Dequeue();
@@ -285,14 +293,34 @@ public sealed class EezFollower(
         if (stateRecovery is not null)
         {
             await stateRecovery.Restore(endpoint, token);
-            if (record is not null && !await IsCanonical(record.L1Number, record.L1Hash, token))
+        }
+
+        BlockHeader finalized = _heads.Finalized;
+        bool restoreFinalized = record is not null && record.L2End.Number > finalized.Number;
+        if (restoreFinalized && record is not null)
+        {
+            try
             {
-                l1History?.Invalidate();
-                throw new L1SourceIncompleteException(record.L1Number, "L1 reorganized during native checkpoint recovery.");
+                if (await l1.GetFinalizedBlock(token) is { } l1Finalized)
+                {
+                    finalized = await ResumeFinalized(record, l1Finalized, token);
+                    restoreFinalized = false;
+                }
+            }
+            catch (Exception e) when (IsTransient(e, token))
+            {
+                if (_logger.IsWarn) _logger.Warn($"EEZ follower will retry finalized checkpoint recovery: {e.Message}");
             }
         }
+
+        if (record is not null && !await IsCanonical(record.L1Number, record.L1Hash, token))
+        {
+            l1History?.Invalidate();
+            throw new L1SourceIncompleteException(record.L1Number, "L1 reorganized during checkpoint recovery.");
+        }
+
         l1History?.Invalidate();
-        await _heads.Reset(endpoint);
+        await _heads.Reset(endpoint, finalized);
 
         _settled.Clear();
         if (record is not null)
@@ -304,7 +332,33 @@ public sealed class EezFollower(
         _nextL1 = next;
         _lastScanned = lastScanned;
         _followedLatest = null;
+        _restoreFinalized = restoreFinalized;
         if (_logger.IsInfo) _logger.Info($"EEZ follower resumes from L2 block {endpoint.ToString(BlockHeader.Format.Short)} at L1 block {next}.");
+    }
+
+    private async Task<BlockHeader> ResumeFinalized(SettledRecord safe, EezL1Block l1Finalized, CancellationToken token)
+    {
+        BlockHeader current = _heads.Finalized;
+        if (safe.L2End.Number <= current.Number)
+        {
+            return current;
+        }
+
+        SettledRecord? record = safe.L1Number <= l1Finalized.Number ? safe : await resumePoints.FindFinalized(l1Finalized.Number, token);
+        if (record is null || record.L2End.Number <= current.Number)
+        {
+            return current;
+        }
+
+        bool settlementMatches = record.L1Number == l1Finalized.Number
+            ? record.L1Hash == l1Finalized.Hash
+            : record == safe || await IsCanonical(record.L1Number, record.L1Hash, token);
+        if (!settlementMatches || !await IsCanonical(l1Finalized.Number, l1Finalized.Hash, token))
+        {
+            throw new L1SourceIncompleteException(l1Finalized.Number, "L1 reorganized during finalized checkpoint recovery.");
+        }
+
+        return record.L2End;
     }
 
     /// <summary>Takes the sequencer's blocks as the unsafe head; its failures never hold back what L1 settled.</summary>

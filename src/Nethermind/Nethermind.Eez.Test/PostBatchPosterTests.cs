@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Consensus;
@@ -121,6 +123,39 @@ public class PostBatchPosterTests
 
         await Assert.ThrowsAsync<PostException>(() => Poster().Submit([[0x01]], new BundleTarget(11, 1_000), CancellationToken.None),
             "a refusal other than an unknown method is the batch's failure, not a reason to leave the builder");
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Submit_BuilderResponseLost_ObservesTheInclusionWithoutBroadcastingAgain(bool malformed)
+    {
+        BundleTarget target = new(11, 1_000);
+        Hash256 landedIn = Keccak.Compute("L1 block 11");
+        _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), 11, target, Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<RpcAnswer<object>>(malformed ? new JsonException("invalid response") : new HttpRequestException("response lost")));
+        _posting.GetReceipt(PostBatch, Arg.Any<CancellationToken>())
+            .Returns(new EezL1Receipt { BlockHash = landedIn, BlockNumber = 11, Status = 1 });
+        _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId), 11, 11, Arg.Any<CancellationToken>())
+            .Returns([new EezL1Log { BlockHash = landedIn, BlockNumber = 11, Data = [.. SyncBlock.ToByteArray(), .. new byte[32]] }]);
+        PostBatchPoster poster = Poster();
+
+        ulong block = await poster.Submit([[0x01]], target, CancellationToken.None);
+        PostResult result = await poster.Observe(PostBatch, block, target, SyncBlock, CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo(new PostResult(PostOutcome.Settled, 11)));
+        await _posting.DidNotReceiveWithAnyArgs().SendRawTransaction(default!, default);
+    }
+
+    [Test]
+    public void Submit_CallerCancellation_IsNotAnAmbiguousResponse()
+    {
+        BundleTarget target = new(11, 1_000);
+        using CancellationTokenSource caller = new();
+        caller.Cancel();
+        _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), 11, target, caller.Token)
+            .Returns(Task.FromCanceled<RpcAnswer<object>>(caller.Token));
+
+        Assert.CatchAsync<System.OperationCanceledException>(() => Poster().Submit([[0x01]], target, caller.Token));
     }
 
     [TestCase(true, PostOutcome.Settled, TestName = "StoresTheSyncBlock")]

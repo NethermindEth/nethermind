@@ -94,6 +94,39 @@ public class EezFollowerTests
         Assert.That(_follower.Heads.Finalized.Number, Is.EqualTo(2), "a settlement in a finalized L1 block finalizes its L2 block");
     }
 
+    [TestCase(2UL, 2UL, false)]
+    [TestCase(3UL, 4UL, false)]
+    [TestCase(2UL, 2UL, true)]
+    public async Task Boot_FinalizedSettlementAheadOfPersistedFinality_RestoresItWithoutNewL1Blocks(
+        ulong l1Finalized, ulong l2Finalized, bool retry)
+    {
+        _chain.ForkChoiceUpdated(finalizedBlockHash: L2(1).Hash!, safeBlockBlockHash: L2(4).Hash!);
+        Task<EezL1Block?> finalized = Task.FromResult<EezL1Block?>(L1Block(l1Finalized));
+        _l1.GetFinalizedBlock(Arg.Any<CancellationToken>()).Returns(
+            retry ? Task.FromException<EezL1Block?>(new HttpRequestException("finalized temporarily unavailable")) : finalized,
+            finalized);
+        _l1.GetLogs(Registry, L1BatchScanner.L2ExecutionPerformedTopic, L1BatchScanner.RollupTopic(RollupId),
+            Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(call =>
+            [
+                .. new[] { SettledRoot(2, 2), SettledRoot(3, 4) }.Where(log =>
+                    log.BlockNumber >= call.ArgAt<ulong>(3) && log.BlockNumber <= call.ArgAt<ulong>(4)),
+            ]);
+
+        await _follower.Boot(CancellationToken.None);
+        if (retry)
+        {
+            Assert.That(_engine.Forkchoices.Single(), Is.EqualTo((L2(4).Hash, L2(4).Hash, L2(1).Hash)));
+            await _follower.Poll(CancellationToken.None);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_follower.Heads.Safe.Hash, Is.EqualTo(L2(4).Hash));
+            Assert.That(_follower.Heads.Finalized.Hash, Is.EqualTo(L2(l2Finalized).Hash));
+            Assert.That(_engine.Forkchoices[^1].Finalized, Is.EqualTo(L2(l2Finalized).Hash));
+        }
+    }
+
     [Test]
     public async Task Poll_FinalizationEngineBusyOnce_RetriesWithoutAnotherSettlement()
     {

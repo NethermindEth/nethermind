@@ -25,14 +25,16 @@ public sealed class FollowerHeads(IEezL2Engine engine, IBlockTree blockTree, Blo
     public BlockHeader Finalized { get; private set; } = finalized;
 
     /// <summary>Starts over from <paramref name="safe"/>, which is also the head: nothing above it is settled any more.</summary>
-    public Task Reset(BlockHeader safe)
+    public Task Reset(BlockHeader safe) => Reset(safe, Finalized);
+
+    internal Task Reset(BlockHeader safe, BlockHeader finalized)
     {
-        if (safe.Number < Finalized.Number)
+        if (finalized.Number < Finalized.Number || safe.Number < finalized.Number)
         {
             throw Refused($"L1 no longer settles the finalized L2 block {Finalized.ToString(BlockHeader.Format.Short)}");
         }
 
-        return Apply(safe, safe, Finalized);
+        return Apply(safe, safe, finalized);
     }
 
     public Task SetHead(BlockHeader head)

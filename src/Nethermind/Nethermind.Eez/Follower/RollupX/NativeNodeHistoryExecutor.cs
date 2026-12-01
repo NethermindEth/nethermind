@@ -43,7 +43,4 @@ internal sealed class NativeNodeHistoryExecutor(
     public void SetBlockExecutionContext(in BlockExecutionContext context) => inner.SetBlockExecutionContext(in context);
     public void PublishTransactionProcessedEvents() => inner.PublishTransactionProcessedEvents();
     public void ClearTransactionProcessedEvents() => inner.ClearTransactionProcessedEvents();
-    public void SetupTxTimingMetrics(Block block) => inner.SetupTxTimingMetrics(block);
-    public long StartTxTimer() => inner.StartTxTimer();
-    public void StopTxTimer(int index, long start) => inner.StopTxTimer(index, start);
 }

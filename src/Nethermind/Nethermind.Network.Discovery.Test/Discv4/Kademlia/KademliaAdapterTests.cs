@@ -8,12 +8,10 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
-using Autofac;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Kademlia;
 using Nethermind.Logging;
@@ -436,11 +434,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
         public async Task Ping_uses_the_current_resolved_source_after_address_rotation(CancellationToken token)
         {
             await _adapter.DisposeAsync();
-            using IContainer container = new ContainerBuilder()
-                .AddModule(new TestNethermindModule())
-                .AddSingleton(_ipResolver)
-                .Build();
-            NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
+            NetworkListenerState listenerState = new(new NetworkConfig(), _ipResolver, LimboLogs.Instance);
             listenerState.SetDiscoveryAddress(IPAddress.IPv6Any);
             listenerState.SetRlpxAddress(IPAddress.IPv6Any);
             IPAddress firstAddress = IPAddress.Parse("2001:db8::10");
@@ -1416,7 +1410,7 @@ namespace Nethermind.Network.Discovery.Test.Discv4.Kademlia
 
             if (Socket.OSSupportsIPv6)
             {
-                Assert.That(RlpxHost.TryCreateAlternateDialNode(peerNode, true, out Node? alternate), Is.True);
+                Assert.That(RlpxDialPolicy.TryCreateAlternateDialNode(peerNode, true, out Node? alternate), Is.True);
                 using (Assert.EnterMultipleScope())
                 {
                     Assert.That(alternate!.Address, Is.EqualTo(new IPEndPoint(ipv6Address, 30305)));

@@ -6,6 +6,7 @@ using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm.Tracing;
@@ -31,7 +32,7 @@ public static partial class StatelessExecutor
             ReadOnlySpan<byte> consumed = data[WitnessNode.EndPlacement(data)..];
             KeccakHash.DonateConsumedInput(consumed[WitnessCode.PlaceInConsumedInput(payload.Witness.Codes, consumed)..]);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsOutOfMemory(ex))
         {
             Debug.WriteLine(ex.Message);
             return output;
@@ -61,7 +62,6 @@ public static partial class StatelessExecutor
             {
                 ISpecProvider specProvider = payload.SpecProvider;
                 IReleaseSpec spec = specProvider.GetSpec(block.Header);
-                InitializeKzg(spec);
                 if (TryRecoverSenders(transactions, payload.EncodedTransactions, specProvider, spec))
                 {
                     using Witness witness = payload.Witness.ToWitness();
@@ -71,7 +71,7 @@ public static partial class StatelessExecutor
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsOutOfMemory(ex))
         {
             Debug.WriteLine(ex.Message);
         }
@@ -85,6 +85,14 @@ public static partial class StatelessExecutor
         return output;
     }
 
+    /// <summary>Returns whether <paramref name="exception"/> is running out of memory, which the validation result must not report.</summary>
+    /// <remarks>
+    /// Memory is a limit of the machine validating the block, not a property of the block, so a valid block can run out of it.
+    /// Reporting that as an invalid block would make the guest prove a valid block invalid; letting the exception through
+    /// aborts the run instead. Inner exceptions count too, at any depth, as decoders and initializers wrap what they catch.
+    /// </remarks>
+    private static bool IsOutOfMemory(Exception exception) => exception.IsOrWraps<OutOfMemoryException>();
+
     /// <summary>Loads the KZG trusted setup the block's blob transactions need; the guest verifies none.</summary>
     static partial void InitializeKzg(IReleaseSpec spec);
 
@@ -94,6 +102,7 @@ public static partial class StatelessExecutor
     private static bool Execute(Block suggestedBlock, Witness witness, ISpecProvider specProvider, bool validateHashes,
         IBlockTracer? blockTracer = null)
     {
+        InitializeKzg(specProvider.GetSpec(suggestedBlock.Header));
         StatelessBlockProcessingEnv blockProcessingEnv = new(witness, specProvider, Always.Valid, NullLogManager.Instance);
         StatelessBlockProcessingResult result = blockProcessingEnv.Process(suggestedBlock, validateHashes, blockTracer);
         if (!result.IsValid)

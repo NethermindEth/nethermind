@@ -485,11 +485,32 @@ fi
                     self.assertIsNone(embedded.check_finalized(reference, candidate, 3, 6, previous))
                     candidate.call.assert_called_once_with("eth_getBlockByNumber", "safe", False)
 
+    def test_frozen_l1_restart_requires_exact_restored_finality_without_a_new_safe_block(self):
+        previous = {"safe_height": 5, "finalized_height": 3, "finalized_hash": "block-3"}
+        for finalized in (3, 4, 5):
+            with self.subTest(finalized=finalized):
+                def node(finalized_height):
+                    def lookup(method, tag, full):
+                        self.assertEqual("eth_getBlockByNumber", method)
+                        number = 5 if tag == "safe" else finalized_height if tag == "finalized" else int(tag, 16)
+                        return {"hash": f"block-{number}", "number": hex(number)}
+                    return Mock(call=Mock(side_effect=lookup))
+
+                result = embedded.check_finalized(node(4), node(finalized), 4, 5, previous, "block-4")
+                if finalized == 4:
+                    self.assertEqual("block-4", result["finalized_hash"])
+                else:
+                    self.assertIsNone(result)
+
     def test_new_durability_cases_require_own_restart_and_exact_state_evidence(self):
         revision, image = "a" * 40, "sha256:" + "b" * 64
         cases = {name: config for name, config in embedded.CASES["durability"].items() if config[0] != "durability"}
+        cases["l1_only_restart_keeps_finalized"] = cases["l1_only_restart_restores_finalized"]
         for name, (label, phases) in cases.items():
             failures = (None, "database", "container", "missing-phase", "no-blocks", "source", "state")
+            frozen = name == "l1_only_restart_restores_finalized"
+            if frozen:
+                failures += ("missing-root", "wrong-root")
             for failure in failures:
                 with self.subTest(label=label, failure=failure), tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
@@ -505,8 +526,14 @@ fi
                             "staged_transaction": "0x" + "12" * 32,
                             "finalized_anchor_height": 2, "finalized_anchor_hash": "0x" + "34" * 32,
                             "finalized_height": 3, "finalized_hash": "0x" + "56" * 32,
-                            "safe_height": 3 + index, "safe_hash": "0x" + "78" * 32}
+                            "safe_height": 4 if frozen else 3 + index, "safe_hash": "0x" + "78" * 32}
                         if index == 1:
+                            if frozen:
+                                root_hash = "0x" + "89" * 32
+                                observation.update(finalized_anchor_height=4, finalized_height=4,
+                                                   finalized_anchor_hash=root_hash, finalized_hash=root_hash)
+                                if failure != "missing-root":
+                                    observation["finalized_expected"] = ("0x" + "aa" * 32) if failure == "wrong-root" else root_hash
                             if failure == "database": observation["database_id"] = "fresh"
                             if failure == "container": observation["container"] = "before"
                             if failure == "missing-phase": continue

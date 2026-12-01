@@ -401,6 +401,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
         try { await StopAsync(); }
         finally
         {
+            _positions?.Dispose();
             try { await ((IAsyncDisposable)_storage).DisposeAsync(); }
             finally { _stop.Dispose(); }
         }

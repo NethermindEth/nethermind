@@ -549,10 +549,28 @@ public partial struct EvmPooledMemory
     /// </remarks>
     [Experimental("NMEVM0001")]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ref byte GetActiveInitializedWord(ulong offset)
+    public ref byte GetActiveInitializedWord(ulong offset) => ref GetActiveInitialized(offset, WordSize);
+
+    /// <summary>
+    /// Returns the byte at <paramref name="offset"/> when it lies inside both the active and the initialized memory,
+    /// or a null reference when it does not.
+    /// </summary>
+    /// <param name="offset">
+    /// The byte offset, which the caller must keep at most <see cref="uint.MaxValue"/>: the bound is asserted only
+    /// in debug builds, and a larger offset wraps the bounds check and reaches outside the memory.
+    /// </param>
+    /// <remarks>
+    /// A byte there needs no expansion gas and no initialization, so writing it in place is the whole access.
+    /// The same caveat as <see cref="Load32BytesAfterGas"/> applies to the returned ref.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte GetActiveInitializedByte(ulong offset) => ref GetActiveInitialized(offset, 1);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte GetActiveInitialized(ulong offset, ulong length)
     {
         Debug.Assert(offset <= uint.MaxValue);
-        ulong end = offset + WordSize;
+        ulong end = offset + length;
         if (end > Size || end > _initializedSize) return ref Unsafe.NullRef<byte>();
         return ref Unsafe.Add(ref GetBackingReference(), (nint)offset);
     }
