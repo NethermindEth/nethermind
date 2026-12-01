@@ -38,7 +38,7 @@ public static class Eip8288Dependencies
         frame.IsProof
         && (frame.Flags & TxFrame.ProofFlagsMask) == 0
         && frame.Target == Eip8141Constants.LeanSphincsVerifierAddress
-        && frame.Data.Length == TxFrame.ClaimLength + Eip8141Constants.LeanSphincsSignatureSize
+        && frame.DataLength == TxFrame.ClaimLength + Eip8141Constants.LeanSphincsSignatureSize
         && frame.ExecutionGasLimit >= StrippedFrameMinGas;
 
     /// <summary>Whether <paramref name="tx"/> has an aggregatable proof frame that still carries its proof.</summary>
@@ -72,15 +72,9 @@ public static class Eip8288Dependencies
     }
 
     /// <summary>The stripped form of <paramref name="frame"/>, see <see cref="TxFrame.IsProofStripped"/>.</summary>
-    public static TxFrame Strip(TxFrame frame)
-    {
-        byte[] data = new byte[frame.Data.Length];
-        frame.Data.Span[..TxFrame.ClaimLength].CopyTo(data);
-        return new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value, data)
-        {
-            IsProofStripped = true
-        };
-    }
+    public static TxFrame Strip(TxFrame frame) =>
+        TxFrame.CreateStripped(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value,
+            frame.Data[..TxFrame.ClaimLength].ToArray(), frame.Proof.Length);
 
     /// <summary>Maps an aggregatable proof frame's claim, its key and resolved message, to its EIP-8288 dependency.</summary>
     /// <remarks>A proof frame's <c>(verifier, msg, key)</c> is EIP-8288's <c>(scheme, data_hash, verification_key_hash)</c>,

@@ -694,9 +694,9 @@ public static class FrameTxValidation
             // as if every byte were non-zero.
             tokens += frame.IsProof
                 ? CountCalldataTokens(frame.Data.Span[..Math.Min(frame.Data.Length, TxFrame.ClaimLength)], spec)
-                  + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
+                  + (ulong)frame.ProofLength * spec.GasCosts.TxDataNonZeroMultiplier
                 : CountCalldataTokens(frame.Data.Span, spec);
-            dataLength += (ulong)frame.Data.Length;
+            dataLength += (ulong)frame.DataLength;
 
             ulong frameGas = frame.ExecutionGasLimit + frame.StateGasLimit;
             ulong accumulated = totalFrameGas + frameGas;
