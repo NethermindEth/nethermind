@@ -2830,7 +2830,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             _waiter = 0;
             _active = 0;
             _helpers = 0;
-            return initialJobs + (recovery is null ? 0 : _remainingUnclaimed);
+            return initialJobs + _remainingUnclaimed;
         }
 
         public void RunWorkers(int count)
@@ -3030,6 +3030,11 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
         }
 
         private bool HasPendingLateJobs() => Volatile.Read(ref _lateJobNext) < Volatile.Read(ref _totalJobCount);
+
+        public bool HasRemainingLateWork =>
+            Volatile.Read(ref _remainingUnclaimed) != 0
+            || Volatile.Read(ref _regrouping) != 0
+            || HasPendingLateJobs();
 
         private bool ShouldRegroup()
         {
@@ -3415,17 +3420,22 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 // The jobs are all handed out: the refresh worker takes what this worker leaves idle.
                 preWarmer.StartRefreshing(queue.BlockState);
 
-                if (far || queue.BlockState.Recovery is null) return;
+                if (far) return;
+
+                // When no recovery is tracked (e.g. a displaced background recovery still landing senders during the
+                // initial pass), still do one forced sweep if unclaimed transactions remain, then exit without waiting.
+                bool noRecovery = queue.BlockState.Recovery is null;
+                if (noRecovery && !queue.HasRemainingLateWork) return;
 
                 bool waiter = false;
-                bool forceRegroup = false;
+                bool forceRegroup = noRecovery;
                 while (!token.IsCancellationRequested)
                 {
                     if (WarmLate(ref forceRegroup)) continue;
 
                     // Nothing is ready: one worker stays for stragglers, the rest are parked rather than left waiting
                     // on the pool while the recovery they would wait for needs it.
-                    if (!waiter && !(waiter = queue.TryBecomeWaiter())) return;
+                    if (noRecovery || (!waiter && !(waiter = queue.TryBecomeWaiter()))) return;
                     if (!queue.WaitForArrival()) return;
                     forceRegroup = true;
                 }

@@ -2623,7 +2623,7 @@ public class BlockCachePreWarmerTests
     /// </summary>
     [Test]
     [CancelAfter(15_000)]
-    public void PreWarmCaches_WarmsATransactionWhoseSenderArrivesDuringTheFanOut(CancellationToken testToken)
+    public void PreWarmCaches_WarmsATransactionWhoseSenderArrivesDuringTheFanOut([Values] bool hasInFlightRecovery, CancellationToken testToken)
     {
         Transaction late = GroupingTx(TestItem.PrivateKeyB, nonce: 0, gasLimit: 100_000);
         late.SenderAddress = null;
@@ -2635,8 +2635,17 @@ public class BlockCachePreWarmerTests
             .WithGasLimit(30_000_000)
             .TestObject;
 
-        FakeSenderRecovery recovery = new();
-        int warmedTxs = RunGatedFanOut(block, testToken, whileParked: () => recovery.Publish(late, TestItem.AddressB), recovery: recovery);
+        FakeSenderRecovery? recovery = hasInFlightRecovery ? new FakeSenderRecovery() : null;
+        int warmedTxs = RunGatedFanOut(
+            block,
+            testToken,
+            whileParked: () =>
+            {
+                if (recovery is not null) recovery.Publish(late, TestItem.AddressB);
+                else late.SenderAddress = TestItem.AddressB;
+            },
+            recovery: recovery,
+            withRecovery: hasInFlightRecovery);
 
         Assert.That(warmedTxs, Is.EqualTo(3), "the transaction whose sender arrived late must be warmed by the running fan-out");
     }
@@ -2682,14 +2691,20 @@ public class BlockCachePreWarmerTests
     /// </summary>
     [Test]
     [CancelAfter(15_000)]
-    public void PreWarmCaches_AWaveOfLateSendersAfterTheWorkersRanDry_IsWarmedInParallel([Values] bool callerRunsDry, CancellationToken testToken)
+    public void PreWarmCaches_AWaveOfLateSendersAfterTheWorkersRanDry_IsWarmedInParallel(
+        [Values] bool callerRunsDry,
+        [Values] bool sameHeavySender,
+        CancellationToken testToken)
     {
-        Transaction lateB = GroupingTx(TestItem.PrivateKeyB, nonce: 0, gasLimit: 100_000);
-        Transaction lateC = GroupingTx(TestItem.PrivateKeyC, nonce: 0, gasLimit: 100_000);
-        lateB.SenderAddress = null;
-        lateC.SenderAddress = null;
+        Transaction lateFirst = GroupingTx(TestItem.PrivateKeyB, nonce: 0, gasLimit: sameHeavySender ? 3_000_000UL : 100_000UL);
+        Transaction lateSecond = sameHeavySender
+            ? GroupingTx(TestItem.PrivateKeyB, nonce: 1, gasLimit: 3_000_000UL)
+            : GroupingTx(TestItem.PrivateKeyC, nonce: 0, gasLimit: 100_000UL);
+        Address lateSecondSender = sameHeavySender ? TestItem.AddressB : TestItem.AddressC;
+        lateFirst.SenderAddress = null;
+        lateSecond.SenderAddress = null;
         Block block = Build.A.Block
-            .WithTransactions(GroupingTx(TestItem.PrivateKeyA, nonce: 0, gasLimit: 100_000), lateB, lateC)
+            .WithTransactions(GroupingTx(TestItem.PrivateKeyA, nonce: 0, gasLimit: 100_000), lateFirst, lateSecond)
             .WithGasLimit(30_000_000)
             .TestObject;
 
@@ -2702,7 +2717,7 @@ public class BlockCachePreWarmerTests
             {
                 Assert.That(workerLeftDry.Wait(TimeSpan.FromSeconds(10), testToken), Is.True,
                     "precondition: a worker must have run dry and left before the wave lands");
-                recovery.PublishWave((lateB, TestItem.AddressB), (lateC, TestItem.AddressC));
+                recovery.PublishWave((lateFirst, TestItem.AddressB), (lateSecond, lateSecondSender));
             },
             workerLeftDry: workerLeftDry,
             recovery: recovery,
@@ -2717,8 +2732,8 @@ public class BlockCachePreWarmerTests
     /// warm has started, waits until <paramref name="parkedScopes"/> workers are parked inside a job's scope, runs
     /// <paramref name="whileParked"/>, releases them and returns how many transactions were warmed. A worker that
     /// returns its env without ever building a scope ran dry and left; <paramref name="workerLeftDry"/> is set when
-    /// one does. The warm always has a recovery in flight to wait on, <paramref name="recovery"/> or one nobody
-    /// publishes through, since without one no worker waits at all.
+    /// one does. When <paramref name="withRecovery"/> is <see langword="true"/>, the warm has a recovery in flight to
+    /// wait on (<paramref name="recovery"/> or one nobody publishes through).
     /// </summary>
     private int RunGatedFanOut(
         Block block,
@@ -2730,9 +2745,10 @@ public class BlockCachePreWarmerTests
         Action? beforeParked = null,
         ManualResetEventSlim? workerLeftDry = null,
         FakeSenderRecovery? recovery = null,
-        bool callerRunsDry = false)
+        bool callerRunsDry = false,
+        bool withRecovery = true)
     {
-        recovery ??= new FakeSenderRecovery();
+        if (withRecovery) recovery ??= new FakeSenderRecovery();
         PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
         NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
@@ -2750,7 +2766,7 @@ public class BlockCachePreWarmerTests
             logger.When(l => l.Debug(Arg.Is<string>(message => message.StartsWith("Started pre-warming"))))
                 .Do(_ => Volatile.Write(ref coordinatorThread, Environment.CurrentManagedThreadId));
             logManager = new OneLoggerLogManager(new(logger));
-            recovery.OnWait = recoveryWaiting.Set;
+            recovery!.OnWait = recoveryWaiting.Set;
         }
         TxWarmGatePolicy policy = new(envFactory, preBlockCaches, gate, txScopesInFlight,
             onTxScope: static () => { },
@@ -2779,20 +2795,35 @@ public class BlockCachePreWarmerTests
         BlockHeader parent = BuildParentHeader();
         using (mainWorldState.BeginScope(parent))
         {
-            Task warmTask = StartPrewarming(preWarmer, block, parent, Osaka.Instance);
+            using CancellationTokenSource warmCts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+            Task warmTask = StartPrewarming(preWarmer, block, parent, Osaka.Instance, warmCts.Token);
+            bool completed = false;
             try
             {
-                beforeParked?.Invoke();
-                Assert.That(txScopesInFlight.Wait(TimeSpan.FromSeconds(10), testToken), Is.True,
-                    $"precondition: {parkedScopes} workers must be parked inside a job's scope setup");
-                whileParked();
+                try
+                {
+                    beforeParked?.Invoke();
+                    Assert.That(txScopesInFlight.Wait(TimeSpan.FromSeconds(10), testToken), Is.True,
+                        $"precondition: {parkedScopes} workers must be parked inside a job's scope setup");
+                    whileParked();
+                }
+                finally
+                {
+                    gate.Set();
+                }
+
+                completed = warmTask.Wait(TimeSpan.FromSeconds(10), testToken);
             }
             finally
             {
-                gate.Set();
+                if (!completed)
+                {
+                    warmCts.Cancel();
+                    warmTask.Wait(TimeSpan.FromSeconds(5), CancellationToken.None);
+                }
             }
 
-            warmTask.GetAwaiter().GetResult();
+            Assert.That(completed, Is.True, "warming must terminate");
         }
 
         return warmedTxs;
@@ -4369,6 +4400,126 @@ public class BlockCachePreWarmerTests
             Assert.That(senderAOrder, Is.EqualTo(new ulong[] { 0, 1, 2 }), "same-sender txs in a late wave stay grouped in ascending order");
             Assert.That(senderAScopes.Count, Is.EqualTo(1), "an unsplit same-sender late group warms on one worker scope");
             Assert.That(maxActiveWarmups, Is.LessThanOrEqualTo(concurrency), "late recruitment must never exceed the fan-out degree");
+        }
+    }
+
+    /// <summary>
+    /// When recovery progress advances while the waiter is busy warming an earlier late job, a non-waiter worker
+    /// leaving its initial jobs sweeps and warms the newly arrived wave via progress-triggered regrouping instead of
+    /// exiting and waiting for the waiter to return.
+    /// </summary>
+    [Test]
+    [CancelAfter(15_000)]
+    public void PreWarmCaches_ProgressTriggeredRegroup_SweepsNewWaveWhileWaiterIsBusy(CancellationToken testToken)
+    {
+        Transaction tx0 = GroupingTx(TestItem.PrivateKeyA, nonce: 0, gasLimit: 100_000);
+        Transaction tx1 = GroupingTx(TestItem.PrivateKeyB, nonce: 0, gasLimit: 100_000);
+        Transaction tx2 = GroupingTx(TestItem.PrivateKeyC, nonce: 0, gasLimit: 100_000);
+        tx1.SenderAddress = null;
+        tx2.SenderAddress = null;
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(tx0, tx1, tx2).WithGasLimit(30_000_000).TestObject;
+
+        PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
+        PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
+        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
+        FakeSenderRecovery recovery = new();
+
+        using ManualResetEventSlim openGate = new(initialState: true);
+        using ManualResetEventSlim gate0 = new(initialState: false);
+        using ManualResetEventSlim gate1 = new(initialState: false);
+        using ManualResetEventSlim tx0InFlight = new(initialState: false);
+        using ManualResetEventSlim tx1InFlight = new(initialState: false);
+        using ManualResetEventSlim tx2Warmed = new(initialState: false);
+        using ManualResetEventSlim waiterWaiting = new(initialState: false);
+        recovery.OnWait = waiterWaiting.Set;
+
+        ConcurrentDictionary<Transaction, int> warmCounts = new(ReferenceEqualityComparer.Instance);
+        using CancellationTokenSource warmCts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+        WarmupCountingPolicy policy = new(envFactory, preBlockCaches, openGate,
+            onWarmup: static () => { },
+            onWarmupTx: (tx, _) =>
+            {
+                warmCounts.AddOrUpdate(tx, 1, static (_, count) => count + 1);
+                if (ReferenceEquals(tx, tx0))
+                {
+                    tx0InFlight.Set();
+                    gate0.Wait(warmCts.Token);
+                }
+                else if (ReferenceEquals(tx, tx1))
+                {
+                    tx1InFlight.Set();
+                    gate1.Wait(warmCts.Token);
+                }
+                else if (ReferenceEquals(tx, tx2))
+                {
+                    tx2Warmed.Set();
+                }
+            });
+
+        using BlockCachePreWarmer preWarmer = new(
+            policy,
+            minPoolSize: 4,
+            concurrency: 2,
+            parallelExecutionBatchRead: true,
+            nodeStorageCache,
+            preBlockCaches,
+            LimboLogs.Instance,
+            senderRecovery: recovery);
+
+        BlockHeader parent = BuildParentHeader();
+        using (_processingScope.Resolve<IWorldState>().BeginScope(parent))
+        {
+            Task warmTask = StartPrewarming(preWarmer, block, parent, Osaka.Instance, warmCts.Token);
+            bool completed = false;
+            try
+            {
+                try
+                {
+                    using (Assert.EnterMultipleScope())
+                    {
+                        Assert.That(tx0InFlight.Wait(TimeSpan.FromSeconds(10), testToken), Is.True,
+                            "precondition: worker 0 must be parked inside tx0");
+                        Assert.That(waiterWaiting.Wait(TimeSpan.FromSeconds(10), testToken), Is.True,
+                            "precondition: worker 1 must claim the waiter role before Wave 1 lands");
+                    }
+
+                    recovery.Publish(tx1, TestItem.AddressB);
+                    Assert.That(tx1InFlight.Wait(TimeSpan.FromSeconds(10), testToken), Is.True,
+                        "precondition: the waiter must pick up Wave 1 and park inside tx1");
+
+                    // Publish Wave 2 while the waiter is still held in tx1, then release the non-waiter from tx0.
+                    recovery.Publish(tx2, TestItem.AddressC);
+                    gate0.Set();
+
+                    Assert.That(tx2Warmed.Wait(TimeSpan.FromSeconds(5), testToken), Is.True,
+                        "the non-waiter worker must sweep and warm Wave 2 via progress-triggered regrouping while the waiter is busy");
+                }
+                finally
+                {
+                    gate0.Set();
+                    gate1.Set();
+                    recovery.Complete();
+                }
+
+                completed = warmTask.Wait(TimeSpan.FromSeconds(10), testToken);
+            }
+            finally
+            {
+                if (!completed)
+                {
+                    warmCts.Cancel();
+                    warmTask.Wait(TimeSpan.FromSeconds(5), CancellationToken.None);
+                }
+            }
+
+            Assert.That(completed, Is.True, "warming must terminate");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(warmCounts.GetValueOrDefault(tx0), Is.EqualTo(1));
+            Assert.That(warmCounts.GetValueOrDefault(tx1), Is.EqualTo(1));
+            Assert.That(warmCounts.GetValueOrDefault(tx2), Is.EqualTo(1));
         }
     }
 
