@@ -176,7 +176,7 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
-    public async Task Code_adopted_by_SETCODEFROM_is_read_back_after_the_old_code_ran(
+    public async Task Code_adopted_by_SETCODEFROM_is_not_read_back_before_the_call_ends(
         [Values("eth_call", "eth_estimateGas")] string method,
         [Values("Amsterdam", "Amsterdam+EIP-7906")] string fork)
     {
@@ -184,12 +184,12 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(new TestSpecProvider(spec));
         bool revertOnMismatch = method != "eth_call";
 
-        // The first call resolves the adopter's code, which then replaces itself with the source's through the world
-        // state, not the code repository; the reads after it must see the adopted code.
+        // The first call resolves the adopter's code and records the source's; the write waits for the top-level call to
+        // end, so the reads after it still see the adopter's code and the static call into it halts on SETCODEFROM.
         Address adopter = AdoptingProbe;
         byte[] adopterCode = Prepare.EvmCode.SETCODEFROM(AdoptedSource).Op(Instruction.POP)
             .PushData(7).PushData(0).Op(Instruction.MSTORE).Return(32, 0).Done;
-        byte[][] expected = [((UInt256)ProbeRuntime.Length).ToBigEndian(), ProbeRuntime.PadRight(32), ((UInt256)42).ToBigEndian()];
+        byte[][] expected = [((UInt256)adopterCode.Length).ToBigEndian(), adopterCode.PadRight(32)[..32], new byte[32]];
         Prepare probe = Prepare.EvmCode.Call(adopter, 300_000).Op(Instruction.POP);
         StoreCodeSize(probe, adopter, 0);
         probe.PushData(32).PushData(0).PushData(ProbeWord(1)).PushData(adopter).Op(Instruction.EXTCODECOPY)

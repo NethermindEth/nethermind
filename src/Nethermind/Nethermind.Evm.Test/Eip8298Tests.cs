@@ -657,8 +657,6 @@ public class Eip8298Tests : VirtualMachineTestsBase
         }
     }
 
-    // Adopts the source's code, stores the EXTCODEHASH it then observes for itself, and returns data starting
-    // with firstByte that creation would otherwise validate, install and charge code deposit for.
     private static byte[] SecondRunAdopts(Address delegateCallTarget)
     {
         byte[] firstRun = Prepare.EvmCode
@@ -669,6 +667,8 @@ public class Eip8298Tests : VirtualMachineTestsBase
             .. firstRun, .. Prepare.EvmCode.Op(Instruction.JUMPDEST).SETCODEFROM(Source).STOP().Done];
     }
 
+    // Adopts the source's code, stores the EXTCODEHASH it then observes for itself, and returns returnSize bytes
+    // starting with 0xef that creation would otherwise validate, install and charge code deposit for.
     private static byte[] AdoptingInitCode(int returnSize = 0, Address? source = null) => Prepare.EvmCode
         .SETCODEFROM(source ?? Source).POP()
         .ADDRESS().Op(Instruction.EXTCODEHASH).PushData(0).Op(Instruction.SSTORE)

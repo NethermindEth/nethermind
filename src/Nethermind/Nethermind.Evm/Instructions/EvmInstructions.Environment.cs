@@ -754,12 +754,13 @@ public static partial class EvmInstructions
         ValueHash256 accountCodeHash = state.GetCodeHash(executingAccount);
         if (accountCodeHash == ValueKeccak.OfAnEmptyString) return vmState.ExecutionType.IsAnyCreate();
 
-        ValueHash256 expectedCodeHash = vm.CodeInfoRepository.TryGetDelegation(executingAccount, vm.Spec, out Address? delegated)
-            ? state.GetCodeHash(delegated)
-            : accountCodeHash;
+        Address codeAccount = vm.CodeInfoRepository.TryGetDelegation(executingAccount, vm.Spec, out Address? delegated)
+            ? delegated
+            : executingAccount;
         CodeInfo frameCode = vmState.Env.CodeInfo;
-        ValueHash256 frameCodeHash = frameCode.CodeHash != default ? frameCode.CodeHash : ValueKeccak.Compute(frameCode.CodeSpan);
-        return frameCodeHash == expectedCodeHash;
+        return frameCode.CodeHash != default
+            ? frameCode.CodeHash == state.GetCodeHash(codeAccount)
+            : frameCode.CodeSpan.SequenceEqual(state.GetCode(codeAccount).Span);
     }
 
     /// <summary>EIP-8298: an account the protocol calls from <c>SYSTEM_ADDRESS</c> during block processing; the EIP-6110 deposit contract is not one.</summary>

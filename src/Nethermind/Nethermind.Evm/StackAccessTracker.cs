@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -23,8 +24,8 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly JournalSet<Address> DestroyList => _trackingState.DestroyList;
     public readonly HashSet<AddressAsKey> CreateList => _trackingState.CreateList;
 
-    /// <summary>EIP-8298 <c>SETCODEFROM</c> recordings not yet written, oldest first; a later one for an account replaces an earlier one.</summary>
-    public readonly JournalCollection<PendingCodeHash> PendingCodeHashes => _trackingState.PendingCodeHashes;
+    /// <summary>EIP-8298 <c>SETCODEFROM</c> recordings not yet written; a later one for an account replaces an earlier one.</summary>
+    internal readonly PendingCodeHashJournal PendingCodeHashes => _trackingState.PendingCodeHashes;
 
     private bool _isTracingAccess = isTracingAccess;
     private TrackingState _trackingState = TrackingState.RentState();
@@ -66,24 +67,11 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
 
     public readonly void WasCreated(Address address) => _trackingState.CreateList.Add(address);
 
-    public readonly void RecordPendingCodeHash(Address address, in ValueHash256 codeHash, ReadOnlyMemory<byte> code)
-        => _trackingState.PendingCodeHashes.Add(new PendingCodeHash(address, codeHash, code));
+    internal readonly void RecordPendingCodeHash(Address address, in ValueHash256 codeHash, ReadOnlyMemory<byte> code)
+        => _trackingState.PendingCodeHashes.Record(new PendingCodeHash(address, codeHash, code));
 
-    public readonly bool TryGetPendingCodeHash(Address address, out PendingCodeHash pending)
-    {
-        ReadOnlySpan<PendingCodeHash> recorded = _trackingState.PendingCodeHashes.AsSpan();
-        for (int i = recorded.Length - 1; i >= 0; i--)
-        {
-            if (recorded[i].Address == address)
-            {
-                pending = recorded[i];
-                return true;
-            }
-        }
-
-        pending = default;
-        return false;
-    }
+    internal readonly bool TryGetPendingCodeHash(Address address, out PendingCodeHash pending)
+        => _trackingState.PendingCodeHashes.TryGetLatest(address, out pending);
 
     /// <summary>
     /// EIP-8360 <c>TCREATE</c> accounts of the current transaction, with the balance each had at the start of the transaction,
@@ -179,7 +167,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public JournalCollection<LogEntry> Logs { get; } = [];
         public JournalSet<Address> DestroyList { get; } = new(Address.EqualityComparer);
         public HashSet<AddressAsKey> CreateList { get; } = [with(AddressAsKey.EqualityComparer)];
-        public JournalCollection<PendingCodeHash> PendingCodeHashes { get; } = [];
+        public PendingCodeHashJournal PendingCodeHashes { get; } = new();
         public Dictionary<AddressAsKey, UInt256>? TransientCreates;
 
         private StorageCell _lastWarmCell;
@@ -238,4 +226,63 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
 }
 
 /// <summary>An EIP-8298 pending code hash and the code behind it, kept so the hash resolves when it is written.</summary>
-public readonly record struct PendingCodeHash(Address Address, ValueHash256 CodeHash, ReadOnlyMemory<byte> Code);
+internal readonly record struct PendingCodeHash(Address Address, ValueHash256 CodeHash, ReadOnlyMemory<byte> Code);
+
+/// <summary>
+/// EIP-8298 pending code hashes in recording order, indexed by account so a lookup and a snapshot restore
+/// cost no more than the recordings they touch.
+/// </summary>
+internal sealed class PendingCodeHashJournal
+{
+    private readonly List<(PendingCodeHash Pending, int Previous)> _recorded = [];
+    private readonly Dictionary<AddressAsKey, int> _latest = [];
+
+    public int Count => _recorded.Count;
+
+    /// <summary>The index of the latest recording of each account.</summary>
+    public Dictionary<AddressAsKey, int>.ValueCollection LatestIndices => _latest.Values;
+
+    public PendingCodeHash this[int index] => _recorded[index].Pending;
+
+    public int TakeSnapshot() => _recorded.Count;
+
+    /// <summary>Drops the recordings made after <paramref name="snapshot"/>; a snapshot taken before a <see cref="Clear"/> drops nothing.</summary>
+    public void Restore(int snapshot)
+    {
+        if (snapshot >= _recorded.Count) return;
+
+        for (int i = _recorded.Count - 1; i >= snapshot; i--)
+        {
+            (PendingCodeHash pending, int previous) = _recorded[i];
+            if (previous < 0) _latest.Remove(pending.Address);
+            else _latest[pending.Address] = previous;
+        }
+
+        _recorded.RemoveRange(snapshot, _recorded.Count - snapshot);
+    }
+
+    public void Record(in PendingCodeHash pending)
+    {
+        ref int latest = ref CollectionsMarshal.GetValueRefOrAddDefault(_latest, pending.Address, out bool exists);
+        _recorded.Add((pending, exists ? latest : -1));
+        latest = _recorded.Count - 1;
+    }
+
+    public bool TryGetLatest(Address address, out PendingCodeHash pending)
+    {
+        if (_latest.TryGetValue(address, out int index))
+        {
+            pending = _recorded[index].Pending;
+            return true;
+        }
+
+        pending = default;
+        return false;
+    }
+
+    public void Clear()
+    {
+        _recorded.Clear();
+        _latest.Clear();
+    }
+}

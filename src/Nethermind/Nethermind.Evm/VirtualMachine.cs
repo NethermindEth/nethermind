@@ -805,28 +805,20 @@ public partial class VirtualMachine<TGasPolicy>(
             executionDepositCost, stateDepositCost, invalidCode, callResult.Output);
     }
 
-    /// <summary>EIP-8298: writes the latest pending code hash of every account, as the top-level frame ends successfully.</summary>
+    /// <summary>EIP-8298: writes the latest pending code hash of every account, then clears them, as the top-level frame ends successfully.</summary>
     private void WritePendingCodeHashes(VmState<TGasPolicy> topLevelState)
     {
-        ReadOnlySpan<PendingCodeHash> recorded = topLevelState.AccessTracker.PendingCodeHashes.AsSpan();
-        if (recorded.IsEmpty) return;
+        PendingCodeHashJournal recorded = topLevelState.AccessTracker.PendingCodeHashes;
+        if (recorded.Count == 0) return;
 
         IReleaseSpec spec = BlockExecutionContext.Spec;
-        for (int i = 0; i < recorded.Length; i++)
+        foreach (int index in recorded.LatestIndices)
         {
-            if (!IsReplacedLater(recorded, i)) WritePendingCodeHash(spec, in recorded[i]);
+            PendingCodeHash pending = recorded[index];
+            WritePendingCodeHash(spec, in pending);
         }
 
-        static bool IsReplacedLater(ReadOnlySpan<PendingCodeHash> recorded, int index)
-        {
-            Address address = recorded[index].Address;
-            for (int i = index + 1; i < recorded.Length; i++)
-            {
-                if (recorded[i].Address == address) return true;
-            }
-
-            return false;
-        }
+        recorded.Clear();
     }
 
     private void WritePendingCodeHash(IReleaseSpec spec, in PendingCodeHash pending)

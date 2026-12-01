@@ -649,6 +649,35 @@ jobs:
               )
             fi
           fi
+          if { [ "$TEST_TYPE" = "frameTest" ] || [ "$TEST_TYPE" = "frameBlockTest" ]; } && [ "$RESOLVED_EEST_VERSION" = "tests-bogota-devnet@v2.0.0" ]; then
+            KNOWN_FAILURES+=(
+              # EIP-8298 SETCODEFROM v1 fixtures: v2 defers the code write to the end of the top-level
+              # frame and checks the frame runs the account's own code. Remove when v2 fixtures ship.
+              'test_migrated_eoa_withheld_from_ecrecover\[fork_Bogota-'
+              'test_adopt_code_owner\[fork_Bogota-'
+              'test_initcode_reentrant_call_sees_adopted_code\[fork_Bogota-'
+              'test_initcode_return_data_ignored\[fork_Bogota-'
+              'test_initcode_return_data_not_in_caller_buffer\[fork_Bogota-'
+              'test_initcode_revert_after_adopt\[fork_Bogota-'
+              'test_initcode_self_inspection\[fork_Bogota-'
+              'test_initcode_self_inspection_create_opcodes\[fork_Bogota-'
+              'test_system_contract_as_current_account\[fork_Bogota-'
+              'test_initcode_adoption_gas\[fork_Bogota-'
+              'test_adopted_account_as_delegation_target\[fork_Bogota-'
+              'test_created_adopter_selfdestructed\[fork_Bogota-'
+              'test_inner_adoption_reverts_outer_kept\[fork_Bogota-'
+              'test_later_call_runs_adopted_code\[fork_Bogota-'
+              'test_parent_revert\[fork_Bogota-'
+              'test_reentrant_adoption\[fork_Bogota-'
+              'test_revert_after_adopt\[fork_Bogota-'
+              'test_revert_restores_same_tx_delegation\[fork_Bogota-'
+              'test_self_inspection_after_adopt\[fork_Bogota-'
+              'test_system_contract_source\[fork_Bogota-'
+              'test_transitive_adopt_same_tx\[fork_Bogota-'
+              'test_two_adoptions_same_frame\[fork_Bogota-'
+              'test_call_opcodes\[fork_Bogota-call_opcode_(CALLCODE|DELEGATECALL)-'
+            )
+          fi
           if [ "${#KNOWN_FAILURES[@]}" -gt 0 ]; then
             EXCLUSIONS="$(IFS='|'; echo "${KNOWN_FAILURES[*]}")"
             echo "extra_filter=(?!(?:$EXCLUSIONS)).*" >> "$GITHUB_OUTPUT"
