@@ -539,6 +539,17 @@ namespace Nethermind.Trie
             Keccak = GenerateKey(tree, ref path, bufferPool, canBeParallel);
         }
 
+        public void ResolveExpectedKey(ITrieNodeResolver resolver, ref TreePath path, Hash256 expected)
+        {
+            Hash256? actual = Keccak ?? GenerateKey(resolver, ref path);
+            if (actual != expected)
+            {
+                throw new InvalidOperationException($"Persisted node at {path} has hash {actual}, expected {expected}.");
+            }
+
+            Keccak = expected;
+        }
+
         public Hash256? GenerateKey(ITrieNodeResolver tree, ref TreePath path,
             ICappedArrayPool? bufferPool = null, bool canBeParallel = true)
         {

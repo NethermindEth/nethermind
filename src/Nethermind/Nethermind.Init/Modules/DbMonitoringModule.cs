@@ -58,7 +58,7 @@ public class DbMonitoringModule : Module
                 next(context);
                 if (context.Instance is FullPruningDb db)
                 {
-                    context.Resolve<DbTracker>().AddDb("State", db);
+                    context.Resolve<DbTracker>().AddDb(db.Name, db);
                 }
             });
             break;

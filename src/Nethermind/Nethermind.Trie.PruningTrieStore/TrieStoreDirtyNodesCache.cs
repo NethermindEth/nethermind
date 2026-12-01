@@ -416,12 +416,7 @@ internal class TrieStoreDirtyNodesCache
         void GenerateKeccak(in Key key, TrieNode node)
         {
             TreePath path2 = key.Path;
-            node.ResolveKey(_trieStore.GetTrieStore(key.Address), ref path2);
-            Hash256 keccak = node.Keccak ?? ThrowUnableToGenerateKeccak(key, node);
-            if (keccak != key.Keccak)
-            {
-                ThrowPersistedNodeDoesNotMatch(key, node, keccak);
-            }
+            node.ResolveExpectedKey(_trieStore.GetTrieStore(key.Address), ref path2, key.Keccak);
         }
 
         void RemoveNodeFromCache(in Key key, TrieNode node, ref long metric)
@@ -445,14 +440,6 @@ internal class TrieStoreDirtyNodesCache
 
         [DoesNotReturn, StackTraceHidden]
         static void ThrowKeccakIsNull(TrieNode node) => throw new InvalidOperationException($"Removed {node}");
-
-        [DoesNotReturn, StackTraceHidden]
-        static void ThrowPersistedNodeDoesNotMatch(in Key key, TrieNode node, Hash256 keccak)
-            => throw new InvalidOperationException($"Persisted {node} {key} != {keccak}");
-
-        [DoesNotReturn, StackTraceHidden]
-        static Hash256 ThrowUnableToGenerateKeccak(in Key key, TrieNode node)
-            => throw new InvalidOperationException($"Unable to generate Keccak for persisted {node} {key}");
     }
 
     private void Delete(Key key, ConcurrentNodeWriteBatcher? writeBatch)
