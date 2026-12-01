@@ -3666,6 +3666,79 @@ public class TransportTests
 
     [Test]
     [CancelAfter(5000)]
+    public async Task Missing_block_payload_refreshes_supplier_selection_once(
+        [Values(AllocationContexts.Bodies, AllocationContexts.Receipts)] AllocationContexts context,
+        [Values] bool becomesAvailable, CancellationToken token)
+    {
+        await using ExecutionPeers peers = new(1);
+        int attempts = 0;
+        peers.Ordered[0].BeforeResponse = (_, _) =>
+            Interlocked.Increment(ref attempts) == 1 || !becomesAvailable
+                ? Task.FromException(new ExecutionDataUnavailableException("The block payload is unavailable."))
+                : Task.CompletedTask;
+
+        Task request = peers.Request(context, token);
+        peers.Clock.Advance(TimeSpan.FromMilliseconds(999));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(request.IsCompleted, Is.False);
+            Assert.That(peers.Counts(context), Is.EqualTo(new[] { 1 }));
+        }
+
+        peers.Clock.Advance(TimeSpan.FromMilliseconds(1));
+        if (becomesAvailable)
+            await request.WaitAsync(token);
+        else
+            Assert.That(async () => await request.WaitAsync(token), Throws.TypeOf<ExecutionDataUnavailableException>());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peers.Counts(context), Is.EqualTo(new[] { 2 }));
+            Assert.That(peers.Clock.ActiveTimerCount, Is.Zero);
+            Assert.That(HistoryCooldowns(peers).Count, Is.Zero);
+        }
+    }
+
+    [Test]
+    [CancelAfter(5000)]
+    public async Task Missing_block_payload_remains_unavailable_when_retry_deadline_expires(
+        [Values(AllocationContexts.Bodies, AllocationContexts.Receipts)] AllocationContexts context,
+        [Values] bool retryStarts, CancellationToken token)
+    {
+        await using ExecutionPeers peers = new(1);
+        ExecutionPeer peer = peers.Ordered[0];
+        ExecutionDataUnavailableException missing = new("The block payload is unavailable.");
+        TaskCompletionSource retryScheduled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int attempts = 0;
+        peer.BeforeResponse = (_, stopping) =>
+        {
+            if (Interlocked.Increment(ref attempts) != 1) return Task.Delay(Timeout.InfiniteTimeSpan, stopping);
+            peers.Clock.AfterNextTimer = retryScheduled.SetResult;
+            return Task.FromException(missing);
+        };
+        peers.Pool.RemovePeer(peer.SyncPeer);
+
+        Task request = peers.Request(context, token);
+        peers.Clock.Advance(TimeSpan.FromSeconds(retryStarts ? 27 : 28));
+        peers.Pool.AddPeer(peer.SyncPeer);
+        peers.Clock.Advance(TimeSpan.FromSeconds(1));
+        await peers.Started.Reader.ReadAsync(token);
+        await retryScheduled.Task.WaitAsync(token);
+
+        peers.Clock.Advance(TimeSpan.FromSeconds(1));
+        if (retryStarts)
+        {
+            await peers.Started.Reader.ReadAsync(token);
+            peers.Clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        Assert.That(async () => await request.WaitAsync(token),
+            Throws.TypeOf<ExecutionDataUnavailableException>().With.Message.EqualTo(missing.Message));
+        Assert.That(attempts, Is.EqualTo(retryStarts ? 2 : 1));
+    }
+
+    [Test]
+    [CancelAfter(5000)]
     public async Task Bulk_replacement_uses_the_remaining_round_grace(CancellationToken token)
     {
         await using ExecutionPeers peers = new(3);
@@ -6793,6 +6866,7 @@ public class TransportTests
         private readonly List<ClockTimer> _timers = [];
         private long _ticks;
         internal Action? BeforeNextTimer;
+        internal Action? AfterNextTimer;
         internal int ActiveTimerCount { get { lock (_lock) return _timers.Count; } }
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() { lock (_lock) return _ticks; }
@@ -6805,6 +6879,7 @@ public class TransportTests
                 _timers.Add(timer);
                 timer.Change(dueTime, period);
             }
+            Interlocked.Exchange(ref AfterNextTimer, null)?.Invoke();
             return timer;
         }
 

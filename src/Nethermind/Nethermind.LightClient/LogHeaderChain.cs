@@ -11,7 +11,7 @@ namespace Nethermind.LightClient;
 
 internal static class LogHeaderChain
 {
-    internal const int MaxBlocks = 512;
+    internal const int MaxBlocks = 4_096;
     internal const int HistoryCapacity = 262_144;
     private const int MaxOptimisticDepth = 512;
 
@@ -21,7 +21,7 @@ internal static class LogHeaderChain
         Func<VerifiedHead, ulong, ulong, CancellationToken, Task<BlockHeader[]>>? optimisticHeaders = null)
     {
         if (first > last || last > anchor.Number) throw new RpcException(-32602, "Invalid log block range.");
-        if (last - first >= MaxBlocks) throw new RpcException(-32001, "Verified log queries are limited to 512 blocks.");
+        if (last - first >= MaxBlocks) throw new RpcException(-32001, $"Verified log queries are limited to {MaxBlocks} blocks.");
         if (anchor.Number < finalized.Number || finalized.Number > first && finalized.Number - first >= HistoryCapacity)
             throw new RpcException(-32001, "Block is outside the verified log history window.");
         if (anchor.Number == finalized.Number && anchor.BlockHash != finalized.BlockHash)
