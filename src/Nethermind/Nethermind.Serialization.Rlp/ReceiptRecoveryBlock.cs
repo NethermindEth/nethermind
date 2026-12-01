@@ -22,6 +22,7 @@ public struct ReceiptRecoveryBlock
     private readonly MemoryManager<byte>? _memoryOwner; // Can be null if loaded without span
     private readonly Memory<byte> _transactionData;
     private readonly RlpBehaviors _inputMode;
+    private readonly TxDecoder? _transactionDecoder;
     private int _currentTransactionPosition = 0;
 
     private readonly Transaction[]? _transactions = null;
@@ -33,8 +34,11 @@ public struct ReceiptRecoveryBlock
     // Use a buffer to avoid reallocation. Surprisingly significant. May produce incorrect transaction, but for recovery, it is correct.
     private Transaction? _txBuffer;
 
-    public ReceiptRecoveryBlock(Block block)
+    public ReceiptRecoveryBlock(Block block) : this(block, TxDecoder.Instance) { }
+
+    public ReceiptRecoveryBlock(Block block, TxDecoder transactionDecoder)
     {
+        _transactionDecoder = transactionDecoder;
         Header = block.Header;
         _transactions = block.Transactions;
         TransactionCount = _transactions.Length;
@@ -42,12 +46,17 @@ public struct ReceiptRecoveryBlock
 
     /// <param name="inputMode"><see cref="RlpBehaviors.TrustedInput"/> when <paramref name="transactionData"/> comes from this node's database.</param>
     public ReceiptRecoveryBlock(MemoryManager<byte>? memoryOwner, BlockHeader header, Memory<byte> transactionData, int transactionCount, RlpBehaviors inputMode = RlpBehaviors.None)
+        : this(memoryOwner, header, transactionData, transactionCount, inputMode, TxDecoder.Instance) { }
+
+    internal ReceiptRecoveryBlock(MemoryManager<byte>? memoryOwner, BlockHeader header, Memory<byte> transactionData, int transactionCount,
+        RlpBehaviors inputMode, TxDecoder transactionDecoder)
     {
         Header = header;
         _memoryOwner = memoryOwner;
         _transactionData = transactionData;
         TransactionCount = transactionCount;
         _inputMode = inputMode & RlpBehaviors.TrustedInput;
+        _transactionDecoder = transactionDecoder;
     }
 
     public Transaction GetNextTransaction()
@@ -59,7 +68,7 @@ public struct ReceiptRecoveryBlock
 
         Memory<byte> transactionData = _transactionData[_currentTransactionPosition..];
         RlpReader decoderContext = new(transactionData.Span);
-        TxDecoder.Instance.Decode(ref decoderContext, ref _txBuffer, RlpBehaviors.AllowUnsigned | _inputMode, transactionData);
+        _transactionDecoder!.Decode(ref decoderContext, ref _txBuffer, RlpBehaviors.AllowUnsigned | _inputMode, transactionData);
         Transaction tx = _txBuffer ?? throw new RlpReaderException("Transaction decoding returned null.");
         Hash256? _ = tx.Hash; // Force Hash evaluation
         _currentTransactionPosition += decoderContext.BytesRead;
@@ -78,7 +87,7 @@ public struct ReceiptRecoveryBlock
         RlpReader reader = new(_transactionData.Span);
         for (int i = 0; i < index; i++) reader.SkipItem();
         Transaction? transaction = new();
-        TxDecoder.Instance.Decode(ref reader, ref transaction, _inputMode);
+        _transactionDecoder!.Decode(ref reader, ref transaction, _inputMode);
         return transaction ?? throw new RlpReaderException("Transaction decoding returned null.");
     }
 
@@ -103,7 +112,7 @@ public struct ReceiptRecoveryBlock
         Hash256? transactionHash = transaction.Hash;
         if (transactionHash is null)
         {
-            transaction.Hash = transactionHash = TxDecoder.Instance.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
+            transaction.Hash = transactionHash = _transactionDecoder!.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
         }
 
         return transactionHash;
