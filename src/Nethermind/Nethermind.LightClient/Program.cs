@@ -55,6 +55,7 @@ if (Array.Exists(args, static arg => arg is "--help" or "-h"))
     Console.WriteLine("Nethermind light client\n" +
         "Optional: --checkpoint <trusted beacon block root> or --checkpoint-url <trusted HTTPS Beacon API>\n" +
         "          --checkpoint-check-url <independent trusted HTTPS Beacon API>\n" +
+        "          --checkpoint-timeout <seconds> (checkpoint provider HTTP timeout, default 10, max 3600)\n" +
         "Optional: --network mainnet|hoodi|sepolia|gnosis (default mainnet) --urls http://127.0.0.1:8545\n" +
         "          --AllowedHosts <host1;host2> (RPC DNS names, default localhost and *.localhost)\n" +
         "          --data-dir src/Nethermind/artifacts/lightclient\n" +
@@ -158,6 +159,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
     SendPolicyRelay? sendPolicy = sendPolicyRules is null ? null : new(sendPolicyRules, rpcChainId, logManager);
     string? checkpointValue = builder.Configuration["checkpoint"];
     string? checkpointCheckUrl = builder.Configuration["checkpoint-check-url"];
+    TimeSpan checkpointTimeout = LightClientHost.ReadCheckpointTimeout(builder.Configuration);
     string dataDirectory = builder.Configuration["data-dir"] ?? Path.Combine("src", "Nethermind", "artifacts", "lightclient");
     if (!LightClientHost.TryPrepareDataDirectory(dataDirectory, out string? dataDirectoryError))
     {
@@ -226,8 +228,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
             checkpoint = new(checkpointValue);
             if (checkpointCheckUrl is not null)
             {
-                using HttpClientHandler handler = new() { AllowAutoRedirect = false };
-                using HttpClient client = new(handler) { Timeout = TimeSpan.FromSeconds(10) };
+                using HttpClient client = LightClientHost.CreateCheckpointClient(checkpointTimeout);
                 await CheckpointSource.CrossCheckAsync(client, checkpointCheckUrl, checkpoint, spec, startupToken);
             }
         }
@@ -235,8 +236,7 @@ async Task RunClientAsync(CancellationToken stoppingToken)
         {
             string checkpointUrl = builder.Configuration["checkpoint-url"] ?? CheckpointSource.DefaultUrl(network)
                 ?? throw new ArgumentException("Mainnet requires --checkpoint or --checkpoint-url; no public EF mainnet checkpoint endpoint is available.");
-            using HttpClientHandler handler = new() { AllowAutoRedirect = false };
-            using HttpClient client = new(handler) { Timeout = TimeSpan.FromSeconds(10) };
+            using HttpClient client = LightClientHost.CreateCheckpointClient(checkpointTimeout);
             CheckpointSelection selection = await CheckpointSource.ResolveAsync(client, checkpointUrl, network, dataDirectory,
                 spec, CurrentSlot(), checkpointCheckUrl, startupToken);
             checkpoint = selection.Root;

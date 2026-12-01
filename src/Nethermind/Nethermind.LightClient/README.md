@@ -65,9 +65,10 @@ cancels the operation. Individual peer requests retain bounded timeouts.
 The example mainnet URL is operated by Sigma Prime, not the EF. The client
 fetches its finalized checkpoint through the standard
 [`finality_checkpoints` Beacon API](https://github.com/ethereum/beacon-APIs/blob/master/apis/beacon/states/finality_checkpoints.yaml)
-over HTTPS with a 10-second timeout and a 4 KiB response limit. It does not
-follow redirects. `--checkpoint` takes precedence over `--checkpoint-url` and
-avoids the primary provider HTTP requests. Add `--checkpoint-check-url
+over HTTPS with a 10-second timeout (`--checkpoint-timeout <seconds>`, up to
+3600) and a 4 KiB response limit. It does not follow redirects. `--checkpoint`
+takes precedence over `--checkpoint-url` and avoids the primary provider HTTP
+requests. Add `--checkpoint-check-url
 https://ANOTHER-BEACON-API` to require a separately chosen provider to report
 the selected root as canonical and finalized on the same network. For a
 provider-selected root, the cross-check must use a different host. This is

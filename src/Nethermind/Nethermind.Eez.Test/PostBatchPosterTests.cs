@@ -147,7 +147,7 @@ public class PostBatchPosterTests
     }
 
     [Test]
-    public void Submit_CallerCancellation_IsNotAnAmbiguousResponse()
+    public async Task Submit_CallerCancellation_IsNotAnAmbiguousResponse()
     {
         BundleTarget target = new(11, 1_000);
         using CancellationTokenSource caller = new();
@@ -155,7 +155,7 @@ public class PostBatchPosterTests
         _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), 11, target, caller.Token)
             .Returns(Task.FromCanceled<RpcAnswer<object>>(caller.Token));
 
-        Assert.CatchAsync<System.OperationCanceledException>(() => Poster().Submit([[0x01]], target, caller.Token));
+        await Assert.CatchAsync<System.OperationCanceledException>(() => Poster().Submit([[0x01]], target, caller.Token));
     }
 
     [TestCase(true, PostOutcome.Settled, TestName = "StoresTheSyncBlock")]
