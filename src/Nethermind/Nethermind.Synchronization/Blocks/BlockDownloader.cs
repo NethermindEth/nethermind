@@ -829,7 +829,7 @@ namespace Nethermind.Synchronization.Blocks
                 {
                     // Unlike an access list, a proof has no fallback, so a block whose proof no peer serves stalls sync.
                     if (entry.RecordMissingDependencyProof() && _logger.IsWarn)
-                        _logger.Warn($"No peer has served the dependency proof of block {header.ToString(BlockHeader.Format.Short)}; sync waits for one that does.");
+                        _logger.Warn($"The dependency proof of block {header.ToString(BlockHeader.Format.Short)} is not yet served; sync waits for it.");
                     entry.RetryDependencyProofRequest();
                     continue;
                 }
