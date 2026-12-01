@@ -8,7 +8,6 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Precompiles;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 
 namespace Ethereum.Test.Base;
@@ -102,9 +101,7 @@ public abstract class TransactionTestBase
                 return false;
             }
 
-            // A frame transaction travels with its segregated proofs in the pooled form, the only one that carries them.
-            RlpBehaviors behaviors = bytes[0] == (byte)TxType.FrameTx ? RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm : RlpBehaviors.SkipTypedWrapping;
-            tx = Rlp.Decode<Transaction>(bytes, behaviors);
+            tx = JsonToEthereumTest.DecodeRawTransaction(bytes);
             return tx is not null;
         }
         catch (Exception ex)
