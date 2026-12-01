@@ -1,11 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Proving;
+using Nethermind.Serialization.Json;
 using NUnit.Framework;
 
 namespace Nethermind.Eez.Test.RollupX;
@@ -25,6 +33,13 @@ public class StreamingEvidenceTests
         Assert.That(ranges, Is.EqualTo(expected));
     }
 
+    [TestCase("""{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"unknown block"}}""", 1024, typeof(InvalidDataException),
+        TestName = "FrontWitness_Read_ErrorReply_Throws")]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"result":{"state":["0x0102030405060708"],"codes":[],"keys":[],"headers":[]}}""", 16, typeof(HttpRequestException),
+        TestName = "FrontWitness_Read_ReplyOverTheLimit_ThrowsBeforeDecoding")]
+    public void FrontWitness_Read_Refused_Throws(string reply, long maxBytes, Type expected) =>
+        Assert.That(() => ReadWitness(reply, maxBytes), Throws.TypeOf(expected));
+
     [TestCase(9UL, 12UL, TestName = "L1Ranges_ImportBelowTheEndpoint_Throws")]
     [TestCase(12UL, 11UL, TestName = "L1Ranges_TargetBelowTheImport_Throws")]
     public void L1Ranges_Inconsistent_Throws(ulong import, ulong through) =>
@@ -32,4 +47,16 @@ public class StreamingEvidenceTests
 
     private static Block Importing(params ulong[] last) => new(Build.A.BlockHeader.TestObject, last.Length == 0 ? [] :
         [new NativeHistoryTransaction(NativeHistoryEnvelope.CreateBlocks(1, [new NativeHistoryBlock(last[0], TestItem.KeccakA.ValueHash256)]))], []);
+
+    private static async Task<FrontWitness?> ReadWitness(string reply, long maxBytes)
+    {
+        using HttpClient front = new(new Reply(reply)) { BaseAddress = new Uri("http://front.invalid") };
+        return await FrontWitness.Read(front, new EthereumJsonSerializer(), Keccak.Compute("block"), maxBytes, CancellationToken.None);
+    }
+
+    private sealed class Reply(string json) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+    }
 }

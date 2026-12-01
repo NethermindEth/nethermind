@@ -62,12 +62,18 @@ public sealed class QuorumRegistrationReader(IEezL1Api l1, Address registry, ulo
         }
     }
 
-    private async Task<Address> Manager(CancellationToken token)
+    /// <summary>The calldata of the registry's <c>rollups(rollupId)</c>, which answers the rollup's contract, root and ether balance.</summary>
+    internal static byte[] RollupsCall(ulong rollupId)
     {
         byte[] data = new byte[4 + 32];
         RollupsSelector.CopyTo(data, 0);
         BinaryPrimitives.WriteUInt64BigEndian(data.AsSpan(4 + 24), rollupId);
-        byte[] result = await Read(registry, data, 3 * 32, token);
+        return data;
+    }
+
+    private async Task<Address> Manager(CancellationToken token)
+    {
+        byte[] result = await Read(registry, RollupsCall(rollupId), 3 * 32, token);
         Address manager = new(result.AsSpan(12, 20));
         return manager == Address.Zero
             ? throw new ProveException(ProveFailureKind.Retryable, $"Rollup {rollupId} has no manager in registry {registry} yet.")

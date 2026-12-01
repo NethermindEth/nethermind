@@ -220,8 +220,9 @@ public class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInitConfig in
             _ when config.MaxBlocksPerBatch < rules.Schedule!.SyncIntervalBlocks =>
                 $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.MaxBlocksPerBatch)} of at least one Sync interval, the shortest batch it settles",
             { ProofTimeMs: 0 } => $"requires a positive {nameof(IEezConfig)}.{nameof(IEezConfig.ProofTimeMs)}",
-            _ when (ulong)config.ProofTimeMs + config.SubmissionSlackMs >= config.L1BlockTimeMs =>
-                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.ProofTimeMs)} plus {nameof(IEezConfig)}.{nameof(IEezConfig.SubmissionSlackMs)} below the L1 block time",
+            _ when (ulong)config.ProofTimeMs + config.SubmissionSlackMs >= rules.Schedule!.L1SlotSeconds * 1000 =>
+                $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.ProofTimeMs)} plus {nameof(IEezConfig)}.{nameof(IEezConfig.SubmissionSlackMs)} below the L1 slot",
+            { L1BuilderRpcUrl: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.L1BuilderRpcUrl)}, which pins a batch to the slot it was proven for",
             _ => PostingViolation(config, keyStoreConfig) ?? ProversViolation(config.Provers),
         };
         if (violation is not null)

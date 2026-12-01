@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -83,7 +84,8 @@ public class RollupXDevnetTests
     {
         private readonly Config _config;
         private readonly EthereumJsonSerializer _serializer = new();
-        private readonly BasicJsonRpcClient _l1, _l2, _front, _builder;
+        private readonly BasicJsonRpcClient _l1, _l2, _builder;
+        private readonly HttpClient _witnesses;
         private readonly CancellationTokenSource _timeout = new(TimeSpan.FromMinutes(3));
 
         private Devnet(Config config)
@@ -91,7 +93,7 @@ public class RollupXDevnetTests
             _config = config;
             _l1 = new(config.L1Rpc, _serializer, LimboLogs.Instance);
             _l2 = new(config.L2Rpc, _serializer, LimboLogs.Instance);
-            _front = new(config.L2Front, _serializer, LimboLogs.Instance);
+            _witnesses = new() { BaseAddress = config.L2Front };
             _builder = new(config.Builder, _serializer, LimboLogs.Instance);
             ProofSystems = [.. config.Provers.Select(static p => p.ProofSystem).Order()];
         }
@@ -127,7 +129,7 @@ public class RollupXDevnetTests
             for (ulong n = anchor + 1; n <= terminal; n++)
             {
                 (Block block, byte[] rlp) = await RawBlock(n);
-                span.Add((block, rlp, await FrontWitness.Read(_front, block.Hash!, Token) ?? throw new InvalidOperationException($"no witness of {n}")));
+                span.Add((block, rlp, await FrontWitness.Read(_witnesses, _serializer, block.Hash!, int.MaxValue, Token) ?? throw new InvalidOperationException($"no witness of {n}")));
             }
 
             UInt256 endpoint = new(Bytes.FromHexString((await _l2.Post<string>("eth_getStorageAt", EezConstants.L1HistoryAddress, "0x1", anchorBlock.Hash!))!), true);
@@ -200,7 +202,8 @@ public class RollupXDevnetTests
         public ValueTask DisposeAsync()
         {
             TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
-            foreach (BasicJsonRpcClient client in (BasicJsonRpcClient[])[_l1, _l2, _front, _builder]) client.Dispose();
+            foreach (BasicJsonRpcClient client in (BasicJsonRpcClient[])[_l1, _l2, _builder]) client.Dispose();
+            _witnesses.Dispose();
             _timeout.Dispose();
             return ValueTask.CompletedTask;
         }

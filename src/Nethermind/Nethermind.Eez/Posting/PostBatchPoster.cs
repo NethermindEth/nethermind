@@ -57,7 +57,8 @@ public interface IPostBatchPoster
 /// poster's pending nonce, a gas limit of the whole postBatch budget and a fee cap of twice the base fee plus the tip.
 /// A bundle goes to the builder pinned to its block and timestamp, so it lands whole in its slot or not at all; a
 /// builder without <c>eth_sendBundle</c> falls back to sending each transaction to the mempool, in order, which loses
-/// that atomicity. A batch counts as settled only when L1 stores the Sync block it settles, whatever the receipt says.
+/// that atomicity, unless <see cref="PostingSettings.BundlesOnly"/> refuses it. A batch counts as settled only when L1
+/// stores the Sync block it settles, whatever the receipt says.
 /// </summary>
 public sealed class PostBatchPoster(
     IL1PostingApi posting,
@@ -179,7 +180,12 @@ public sealed class PostBatchPoster(
             }
 
             _bundlesUnsupported = true;
-            if (_logger.IsWarn) _logger.Warn("The builder does not serve eth_sendBundle; batches go to the mempool, without atomicity or a slot pin.");
+            if (!settings.BundlesOnly && _logger.IsWarn) _logger.Warn("The builder does not serve eth_sendBundle; batches go to the mempool, without atomicity or a slot pin.");
+        }
+
+        if (settings.BundlesOnly)
+        {
+            throw new PostException($"No builder takes bundles, and the batch for L1 block {block} must not land unpinned.");
         }
 
         for (int i = 0; i < bundle.Count; i++)
@@ -258,7 +264,9 @@ public sealed class PostBatchPoster(
 
 /// <summary>How the sequencer posts its batches.</summary>
 /// <param name="HasBuilder">Whether a builder RPC takes bundles; without one, batches go to the mempool.</param>
-public sealed record PostingSettings(ulong ChainId, Address Registry, ulong RollupId, Address Poster, UInt256 PriorityFee, ulong GasLimit, bool HasBuilder);
+/// <param name="BundlesOnly">Whether a batch goes only as a bundle pinned to its slot, never to the mempool, since in another block it reverts.</param>
+public sealed record PostingSettings(ulong ChainId, Address Registry, ulong RollupId, Address Poster, UInt256 PriorityFee, ulong GasLimit, bool HasBuilder,
+    bool BundlesOnly = false);
 
 /// <summary>L1 refused a batch transaction outright.</summary>
 public sealed class PostException(string message) : Exception(message);

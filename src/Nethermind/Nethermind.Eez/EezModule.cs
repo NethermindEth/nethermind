@@ -215,7 +215,7 @@ public partial class EezModule(IEezConfig config, EezChainRules rules) : Module
     }
 
     /// <summary>The attesters' quorum and the poster that submits what they sign.</summary>
-    private void LoadPosting(ContainerBuilder builder, RollupTiming timing, Func<IAttester[]> attesters) => builder
+    private void LoadPosting(ContainerBuilder builder, RollupTiming timing, Func<IAttester[]> attesters, bool bundlesOnly = false) => builder
         .AddSingleton<AttestationQuorum, ITimestamper, ILogManager>((clock, logManager) =>
             new AttestationQuorum(attesters(), new ProveRetry(timing, clock), TimeSpan.FromMilliseconds(config.AttestationGraceMs), logManager))
         .AddSingleton<IQuorumRegistrationReader, IEezL1Api, ILogManager>((l1, logManager) =>
@@ -232,7 +232,7 @@ public partial class EezModule(IEezConfig config, EezChainRules rules) : Module
         .AddSingleton<IPostBatchPoster, IL1PostingApi, IEezL1Api, IKeyStore, ILogManager>((posting, l1, keyStore, logManager) =>
             new PostBatchPoster(posting, l1, PosterSigner(keyStore, logManager),
                 new PostingSettings(config.L1ChainId, new Address(config.RegistryAddress!), config.RollupId, new Address(config.PosterAddress!),
-                    config.PostBatchPriorityFee, config.MaxPostBatchGas, !string.IsNullOrEmpty(config.L1BuilderRpcUrl)), logManager));
+                    config.PostBatchPriorityFee, config.MaxPostBatchGas, !string.IsNullOrEmpty(config.L1BuilderRpcUrl), bundlesOnly), logManager));
 
     /// <summary>
     /// The poster key, read from the keystore with its own password file into a signer only the sequencer holds, so no

@@ -216,7 +216,8 @@ public class EezPluginTests
     [TestCase("settle", nameof(IEezConfig.ComposerSettleBlocks), TestName = "EnsureComposerConfig_NeverDue_RefusesToStart")]
     [TestCase("batch", nameof(IEezConfig.MaxBlocksPerBatch), TestName = "EnsureComposerConfig_BatchShorterThanASyncInterval_RefusesToStart")]
     [TestCase("poster", nameof(IEezConfig.PosterAddress), TestName = "EnsureComposerConfig_NoPoster_RefusesToStart")]
-    [TestCase("slot", nameof(IEezConfig.SubmissionSlackMs), TestName = "EnsureComposerConfig_ProofAndSlackFillTheSlot_RefusesToStart")]
+    [TestCase("slot", nameof(IEezConfig.SubmissionSlackMs), TestName = "EnsureComposerConfig_ProofAndSlackFillTheNativeSlot_RefusesToStart")]
+    [TestCase("builder", nameof(IEezConfig.L1BuilderRpcUrl), TestName = "EnsureComposerConfig_NoBuilderToPinTheSlot_RefusesToStart")]
     public void EnsureComposerConfig_FieldMissingOrInvalid(string spoil, string field)
     {
         EezConfig config = ComposerConfig();
@@ -229,14 +230,17 @@ public class EezPluginTests
             case "settle": config.ComposerSettleBlocks = 0; break;
             case "batch": config.MaxBlocksPerBatch = NativeRollupX.Schedule!.SyncIntervalBlocks - 1; break;
             case "poster": config.PosterAddress = null; break;
-            case "slot": (config.ProofTimeMs, config.SubmissionSlackMs) = (4_500, 7_500); break;
+            case "slot": (config.ProofTimeMs, config.SubmissionSlackMs, config.L1BlockTimeMs) = (4_500, 7_500, 60_000); break;
+            case "builder": config.L1BuilderRpcUrl = null; break;
         }
 
         Assert.That(() => EezPlugin.EnsureComposerConfig(config, spoil == "chain" ? RollupX : NativeRollupX, new KeyStoreConfig()),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(field));
     }
 
-    private static readonly EezChainRules NativeRollupX = EezChainRules.NativeRollupX(RollupX.Schedule!, TestItem.AddressD, NativeSystemTxFormat.ContractV7);
+    /// <summary>A native chain on 12 s L1 slots of six 2 s blocks.</summary>
+    private static readonly EezChainRules NativeRollupX =
+        EezChainRules.NativeRollupX(RollupX.Schedule! with { BlockIntervalSeconds = 2, SyncIntervalBlocks = 6 }, TestItem.AddressD, NativeSystemTxFormat.ContractV7);
 
     private static EezConfig ComposerConfig()
     {
@@ -244,6 +248,7 @@ public class EezPluginTests
         (config.SequencerEnabled, config.ComposerEnabled) = (false, true);
         config.SequencerRpcUrl = "http://127.0.0.1:18688";
         config.WitnessRpcUrl = "http://127.0.0.1:18998";
+        config.L1BuilderRpcUrl = "http://127.0.0.1:18999";
         return config;
     }
 

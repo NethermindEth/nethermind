@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -11,6 +12,7 @@ using Grpc.Net.Client;
 using Address = Nethermind.Core.Address;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Prove.V2;
+using Nethermind.Logging;
 using BlockWitness = Nethermind.Eez.Prove.BlockWitness;
 
 namespace Nethermind.Eez.Proving;
@@ -99,8 +101,39 @@ internal sealed class StreamingProver(Prover.ProverClient client)
     }
 }
 
+/// <summary>What one <c>prove.v2</c> session may carry, as its attester advertises.</summary>
+/// <param name="Blocks">The most blocks a window holds.</param>
+/// <param name="RequestBytes">The most bytes the frames of a session hold together.</param>
+/// <param name="WitnessItems">The most witness items the blocks of a session hold together.</param>
+/// <param name="MessageBytes">The most bytes one frame holds.</param>
+internal readonly record struct SessionLimits(ulong Blocks, ulong RequestBytes, ulong WitnessItems, ulong MessageBytes)
+{
+    public static SessionLimits None => new(ulong.MaxValue, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
+
+    /// <summary>The tightest limits of the attesters that answer; one that does not could not attest either.</summary>
+    public static async Task<SessionLimits> Of(IEnumerable<IAttester> attesters, ILogger logger, CancellationToken token)
+    {
+        SessionLimits limits = None;
+        foreach (StreamingAttester attester in attesters.OfType<StreamingAttester>())
+        {
+            try
+            {
+                CapabilitiesResponse c = await attester.Capabilities(token);
+                limits = new(Math.Min(limits.Blocks, c.MaxWindowBlocks), Math.Min(limits.RequestBytes, c.MaxRequestBytes),
+                    Math.Min(limits.WitnessItems, c.MaxRequestWitnessItems), Math.Min(limits.MessageBytes, c.MaxMessageBytes));
+            }
+            catch (ProveException e)
+            {
+                if (logger.IsDebug) logger.Debug($"Attester {attester.ProofSystem} does not advertise its limits: {e.Message}");
+            }
+        }
+
+        return limits;
+    }
+}
+
 /// <summary>An attester behind <c>prove.v2</c>, signing RollupX windows.</summary>
-/// <remarks>The validation identity is the one the attester advertises, read once.</remarks>
+/// <remarks>The capabilities are the ones the attester advertises, read once.</remarks>
 internal sealed class StreamingAttester(GrpcChannel channel, Address proofSystem, Address signer) : IAttester, IDisposable
 {
     /// <summary>The client's ceiling on a frame; the attester may advertise a lower one.</summary>
@@ -109,7 +142,7 @@ internal sealed class StreamingAttester(GrpcChannel channel, Address proofSystem
     private const int MaxResponseBytes = 64 * 1024;
 
     private readonly StreamingProver _prover = new(new Prover.ProverClient(channel));
-    private ByteString? _identity;
+    private CapabilitiesResponse? _capabilities;
 
     public StreamingAttester(Uri endpoint, Address proofSystem, Address signer)
         : this(GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions { MaxSendMessageSize = MaxRequestBytes, MaxReceiveMessageSize = MaxResponseBytes }),
@@ -124,15 +157,7 @@ internal sealed class StreamingAttester(GrpcChannel channel, Address proofSystem
     public async Task<byte[]> Prove(ProveRequest request, CancellationToken token)
     {
         RollupXEvidence evidence = request.RollupX ?? throw new ProveException(ProveFailureKind.Backend, "A prove.v2 attester needs RollupX evidence.");
-        try
-        {
-            _identity ??= (await _prover.Capabilities(token)).ValidationIdentity;
-        }
-        catch (RpcException e)
-        {
-            throw StreamingProver.Failure(e, "Capabilities", token);
-        }
-
+        ByteString identity = (await Capabilities(token)).ValidationIdentity;
         Finalize finalize = new()
         {
             FromBlock = request.FromBlock,
@@ -145,8 +170,21 @@ internal sealed class StreamingAttester(GrpcChannel channel, Address proofSystem
             finalize.Settlement.Blobs.Add(UnsafeByteOperations.UnsafeWrap(blob));
         }
 
-        Proof proof = await _prover.Prove(new StreamingProveRequest(evidence.Begin, evidence.Blocks, finalize), _identity, token);
+        Proof proof = await _prover.Prove(new StreamingProveRequest(evidence.Begin, evidence.Blocks, finalize), identity, token);
         return proof.Proof_.ToByteArray();
+    }
+
+    /// <exception cref="ProveException">The attester does not answer.</exception>
+    internal async Task<CapabilitiesResponse> Capabilities(CancellationToken token)
+    {
+        try
+        {
+            return _capabilities ??= await _prover.Capabilities(token);
+        }
+        catch (RpcException e)
+        {
+            throw StreamingProver.Failure(e, "Capabilities", token);
+        }
     }
 
     public void Dispose() => channel.Dispose();

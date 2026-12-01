@@ -157,6 +157,19 @@ public class PostBatchPosterTests
         await _posting.Received(1).SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
     }
 
+    [TestCase(true, TestName = "Submit_BundlesOnlyAndTheBuilderLacksBundles_ThrowsWithoutTheMempool")]
+    [TestCase(false, TestName = "Submit_BundlesOnlyWithoutABuilder_ThrowsWithoutTheMempool")]
+    public async Task Submit_BundlesOnlyWithNoBundleSupport_ThrowsWithoutTheMempool(bool hasBuilder)
+    {
+        _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
+            .Returns(new RpcAnswer<object>(null, -32601, "method not found"));
+        PostBatchPoster poster = Poster(bundlesOnly: true, hasBuilder);
+
+        Assert.That(() => poster.Submit([[0x01]], new BundleTarget(11, 1_000), CancellationToken.None), Throws.TypeOf<PostException>());
+        await _posting.Received(hasBuilder ? 1 : 0).SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+        await _posting.DidNotReceiveWithAnyArgs().SendRawTransaction(default!, default);
+    }
+
     [Test]
     public async Task Submit_BuilderRefusesTheBundle_Throws()
     {
@@ -195,7 +208,7 @@ public class PostBatchPosterTests
 
     private static Transaction Decode(SignedPostBatch signed) => TxDecoder.Instance.Decode(signed.Raw, RlpBehaviors.SkipTypedWrapping)!;
 
-    private PostBatchPoster Poster() =>
-        new(_posting, _l1, new Signer(ChainId, PosterKey, LimboLogs.Instance), new PostingSettings(ChainId, Registry, RollupId, PosterKey.Address, Tip, 16_777_216, true),
-            LimboLogs.Instance);
+    private PostBatchPoster Poster(bool bundlesOnly = false, bool hasBuilder = true) =>
+        new(_posting, _l1, new Signer(ChainId, PosterKey, LimboLogs.Instance),
+            new PostingSettings(ChainId, Registry, RollupId, PosterKey.Address, Tip, 16_777_216, hasBuilder, bundlesOnly), LimboLogs.Instance);
 }

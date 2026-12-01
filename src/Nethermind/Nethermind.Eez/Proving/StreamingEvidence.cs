@@ -3,6 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Net.Http.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -10,6 +13,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.JsonRpc.Client;
+using Nethermind.Serialization.Json;
 using BlockWitness = Nethermind.Eez.Prove.BlockWitness;
 using ExecutionWitness = Nethermind.Eez.Prove.ExecutionWitness;
 
@@ -20,8 +24,28 @@ internal sealed record FrontWitness(byte[][] State, byte[][] Codes, byte[][] Key
 {
     public const string Method = "eez_executionWitnessByBlockHash";
 
-    public static Task<FrontWitness?> Read(IJsonRpcClient front, Hash256 hash, CancellationToken token) =>
-        front.Post<FrontWitness?>(Method, hash.ToString()).WaitAsync(token);
+    /// <param name="maxBytes">The most bytes of the reply read, so an oversized witness is refused before it is decoded.</param>
+    /// <returns>The witness, or <see langword="null"/> when the front does not hold the block.</returns>
+    /// <exception cref="HttpRequestException">The front failed, or its reply exceeds <paramref name="maxBytes"/>.</exception>
+    /// <exception cref="InvalidDataException">The front answered with an error or not as JSON-RPC.</exception>
+    /// <remarks>The client's timeout bounds reading the body too, which <see cref="HttpCompletionOption.ResponseHeadersRead"/> leaves out.</remarks>
+    public static async Task<FrontWitness?> Read(HttpClient front, IJsonSerializer serializer, Hash256 hash, long maxBytes, CancellationToken token)
+    {
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(front.Timeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromSeconds(100) : front.Timeout);
+        using HttpRequestMessage request = new(HttpMethod.Post, "")
+        {
+            Content = JsonContent.Create(new { jsonrpc = "2.0", id = 1, method = Method, @params = new[] { hash.ToString() } }),
+        };
+        using HttpResponseMessage response = await front.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(maxBytes, deadline.Token);
+        using Stream body = await response.Content.ReadAsStreamAsync(deadline.Token);
+        JsonRpcResponse<FrontWitness?>? reply = serializer.Deserialize<JsonRpcResponse<FrontWitness?>>(body);
+        return reply is null || reply.Id is not 1L || reply.JsonRpc != "2.0" ? throw new InvalidDataException($"The witness RPC answered block {hash} not as JSON-RPC.")
+            : reply.Error is { } error ? throw new InvalidDataException($"The witness RPC refused block {hash}: {error.Message}")
+            : reply.Result;
+    }
 }
 
 /// <summary>Builds the per-block <c>prove.v2</c> evidence of a RollupX span.</summary>
