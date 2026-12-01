@@ -1706,7 +1706,7 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
             {
                 if (bufferNode is not null)
                 {
-                    return _trieStore.CloneForReadOnly(key, bufferNode);
+                    return bufferNode.CloneForReadOnly(_trieStore.GetTrieStore(key.Address), key.Path, key.Keccak);
                 }
 
                 return mainShard.FromCachedRlpOrUnknown(key);
@@ -1738,24 +1738,6 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
 
             return bufferNode ?? bufferShard.FindCachedOrUnknown(key);
         }
-    }
-
-    internal TrieNode CloneForReadOnly(in TrieStoreDirtyNodesCache.Key key, TrieNode node)
-    {
-        CappedArray<byte> fullRlp = node.FullRlp;
-        if (fullRlp.IsNull)
-        {
-            // // this happens in SyncProgressResolver
-            // throw new InvalidAsynchronousStateException("Read only trie store is trying to read a transient node.");
-            return new TrieNode(NodeType.Unknown, key.Keccak);
-        }
-
-        // AsSpan forces an owned copy via the ReadOnlySpan ctor overload: node.FullRlp may be
-        // pool-backed and returned to the pool while this read-only clone is still in use.
-        TrieNode trieNode = new(NodeType.Unknown, key.Keccak, fullRlp.AsSpan());
-        trieNode.ResolveNode(GetTrieStore(key.Address), key.Path);
-        trieNode.Keccak = key.Keccak;
-        return trieNode;
     }
 
     /// <summary>

@@ -121,7 +121,7 @@ namespace Nethermind.Trie
             void ThrowAlreadySealed() => throw new InvalidOperationException($"{nameof(TrieNode)} {this} is already sealed.");
         }
 
-        public Hash256? Keccak { get; set; }
+        public Hash256? Keccak { get; internal set; }
 
         public bool HasRlp => ReadRlpArray() is not null;
 
@@ -921,6 +921,24 @@ namespace Nethermind.Trie
         {
             TrieNode trieNode = Clone();
             trieNode.Key = key;
+            return trieNode;
+        }
+
+        public TrieNode CloneForReadOnly(ITrieNodeResolver resolver, in TreePath path, Hash256 keccak)
+        {
+            CappedArray<byte> fullRlp = FullRlp;
+            if (fullRlp.IsNull)
+            {
+                // // this happens in SyncProgressResolver
+                // throw new InvalidAsynchronousStateException("Read only trie store is trying to read a transient node.");
+                return new TrieNode(NodeType.Unknown, keccak);
+            }
+
+            // AsSpan forces an owned copy via the ReadOnlySpan ctor overload: FullRlp may be
+            // pool-backed and returned to the pool while this read-only clone is still in use.
+            TrieNode trieNode = new(NodeType.Unknown, keccak, fullRlp.AsSpan());
+            trieNode.ResolveNode(resolver, path);
+            trieNode.Keccak = keccak;
             return trieNode;
         }
 

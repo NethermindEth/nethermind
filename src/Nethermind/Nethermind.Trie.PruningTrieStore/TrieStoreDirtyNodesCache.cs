@@ -105,7 +105,7 @@ internal class TrieStoreDirtyNodesCache
         // ReSharper disable once ConditionIsAlwaysTrueOrFalse
         if (TryGetValue(key, out TrieNode? trieNode))
         {
-            trieNode = _trieStore.CloneForReadOnly(key, trieNode);
+            trieNode = trieNode.CloneForReadOnly(_trieStore.GetTrieStore(key.Address), key.Path, key.Keccak);
 
             Metrics.IncrementLoadedFromCacheNodesCount();
         }
@@ -364,7 +364,7 @@ internal class TrieStoreDirtyNodesCache
                     {
                         if (_logger.IsTrace) LogPersistedNodeRemoval(node);
 
-                        Hash256? keccak = (node.Keccak ??= GenerateKeccak(key, node));
+                        if (node.Keccak is null) GenerateKeccak(key, node);
                         RemoveNodeFromCache(key, node, ref Metrics.PrunedPersistedNodesCount);
                         continue;
                     }
@@ -396,17 +396,15 @@ internal class TrieStoreDirtyNodesCache
 
         return (totalMemory, dirtyMemory, totalNode, dirtyNode);
 
-        Hash256 GenerateKeccak(in Key key, TrieNode node)
+        void GenerateKeccak(in Key key, TrieNode node)
         {
-            Hash256 keccak;
             TreePath path2 = key.Path;
-            keccak = node.GenerateKey(_trieStore.GetTrieStore(key.Address), ref path2) ?? ThrowUnableToGenerateKeccak(key, node);
+            node.ResolveKey(_trieStore.GetTrieStore(key.Address), ref path2);
+            Hash256 keccak = node.Keccak ?? ThrowUnableToGenerateKeccak(key, node);
             if (keccak != key.Keccak)
             {
                 ThrowPersistedNodeDoesNotMatch(key, node, keccak);
             }
-
-            return keccak;
         }
 
         void RemoveNodeFromCache(in Key key, TrieNode node, ref long metric)
