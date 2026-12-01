@@ -294,6 +294,28 @@ public class AggregatedDependencyProofTests
         }
     }
 
+    /// <summary>Under a deadline, a build whose claims grew past every proven statement strips those the largest one covers,
+    /// keeping the new ones inline, and a receiving node accepts it.</summary>
+    [Test]
+    public void Production_BuilderOnly_UnderADeadline_StripsTheClaimsAProvenStatementCovers()
+    {
+        FakeLeanProofVerifier verifier = new();
+        DependencyProofCache cache = new(verifier, LimboLogs.Instance);
+        Produce(DependencyProofAggregation.BuilderOnly, verifier, deadline: true, cache);
+        Assert.That(() => !cache.IsScheduled && verifier.ProofCalls > 0, Is.True.After(5000, 10));
+
+        Block produced = Produce(DependencyProofAggregation.BuilderOnly, verifier, deadline: true, cache, MixedTx(), OtherTx());
+        Block received = Rlp.Decode<Block>(Rlp.Encode(produced))!;
+        Commit(received, produced.DependencyProof!);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(produced.Transactions[0].Frames!.Count(static f => f.IsProofStripped), Is.EqualTo(2));
+            Assert.That(produced.Transactions[1].Frames!.Count(static f => f.IsProofStripped), Is.Zero, "a claim no proven statement covers stays inline");
+            Assert.That(() => Verify(received, verifier), Throws.Nothing);
+        }
+    }
+
     /// <summary>A payload built once over a quiet pool keeps its proofs inline, and is rebuilt stripped once the proof its
     /// build scheduled is ready, not when an unrelated statement proven before it completes.</summary>
     [Test]
@@ -413,9 +435,10 @@ public class AggregatedDependencyProofTests
 
     /// <summary>Produces a block of <see cref="MixedTx()"/> through the aggregating decorator, its inner processor committing
     /// the header to the empty proof, as production does.</summary>
-    private static Block Produce(DependencyProofAggregation mode, FakeLeanProofVerifier verifier, bool deadline, DependencyProofCache? cache = null)
+    private static Block Produce(DependencyProofAggregation mode, FakeLeanProofVerifier verifier, bool deadline, DependencyProofCache? cache = null,
+        params Transaction[] transactions)
     {
-        Block block = Build.A.Block.WithTransactions(MixedTx()).TestObject;
+        Block block = Build.A.Block.WithTransactions(transactions.Length == 0 ? [MixedTx()] : transactions).TestObject;
         IBlockProcessor inner = Substitute.For<IBlockProcessor>();
         inner.ProcessOne(default!, default, default!, default!, default).ReturnsForAnyArgs(call =>
         {

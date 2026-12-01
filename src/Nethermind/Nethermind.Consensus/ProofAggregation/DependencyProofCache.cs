@@ -28,7 +28,7 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     private readonly LinkedList<ValueHash256> _verifiedOrder = [];
     private readonly LinkedList<Statement> _statements = [];
     private long _statementBytes;
-    private Task? _scheduled;
+    private bool _running;
     private PendingStatement? _pending;
 
     /// <summary>A proven statement: the dependencies a proof covers.</summary>
@@ -122,6 +122,31 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         return best;
     }
 
+    /// <summary>The proven statement with the most dependencies, all of them in <paramref name="available"/>.</summary>
+    public Statement? LargestWithin(IReadOnlySet<AggregatedDependency> available)
+    {
+        Statement? best = null;
+        lock (_cacheLock)
+        {
+            foreach (Statement statement in _statements)
+            {
+                if (statement.Deps.Count <= (best?.Deps.Count ?? 0)) continue;
+
+                bool within = true;
+                foreach (AggregatedDependency dependency in statement.Deps)
+                {
+                    if (available.Contains(dependency)) continue;
+                    within = false;
+                    break;
+                }
+
+                if (within) best = statement;
+            }
+        }
+
+        return best;
+    }
+
     /// <summary>Records a proven statement for reuse.</summary>
     public void Remember(IReadOnlyList<AggregatedDependency> deps, in ValueHash256 depsHash, byte[] proof)
     {
@@ -143,7 +168,13 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     public event Action<ValueHash256>? ScheduledProofCompleted;
 
     /// <summary>Whether a scheduled statement is still being proven.</summary>
-    public bool IsScheduled => Volatile.Read(ref _scheduled) is { IsCompleted: false };
+    public bool IsScheduled
+    {
+        get
+        {
+            lock (_cacheLock) return _running;
+        }
+    }
 
     /// <summary>Proves a production statement in the background and remembers it for the next build of the same block.</summary>
     /// <remarks>At most one statement runs at a time. A running statement is never cancelled: one that takes longer than a
@@ -154,15 +185,17 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         PendingStatement statement = new(deps, depsHash, input);
         lock (_cacheLock)
         {
-            if (_scheduled is { IsCompleted: false }) _pending = statement;
+            // Tracked under the lock rather than by task completion, which lags the end of Run and would strand the statement.
+            if (_running) _pending = statement;
             else Start(statement);
         }
     }
 
     private void Start(PendingStatement statement)
     {
+        _running = true;
         using (ExecutionContext.SuppressFlow())
-            _scheduled = Task.Factory.StartNew(() => Run(statement), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            _ = Task.Factory.StartNew(() => Run(statement), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     private void Run(PendingStatement statement)
@@ -193,6 +226,10 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
                 {
                     _pending = null;
                     Start(next);
+                }
+                else
+                {
+                    _running = false;
                 }
             }
         }
