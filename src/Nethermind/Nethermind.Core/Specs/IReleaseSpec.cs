@@ -328,6 +328,12 @@ namespace Nethermind.Core.Specs
         bool IsEip8141Enabled { get; }
 
         /// <summary>
+        /// EIP-8141: blocks carry a <c>dependency_proof</c>, which the header commits to by <c>dependency_proof_hash</c>.
+        /// </summary>
+        /// <remarks>Enabled by the EIP that defines the proof's version.</remarks>
+        bool IsDependencyProofEnabled { get; }
+
+        /// <summary>
         /// EIP-8250: keyed nonces for frame transactions.
         /// </summary>
         bool IsEip8250Enabled { get; }
