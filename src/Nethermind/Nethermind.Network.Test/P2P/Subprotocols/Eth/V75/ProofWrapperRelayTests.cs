@@ -1273,6 +1273,28 @@ public class ProofWrapperRelayTests
         Assert.That(sender.Requests, Is.Zero);
     }
 
+    /// <summary>Serving is bounded across all peers: each draws an equal split of the node's budget, so more peers do not
+    /// multiply it and a greedy one cannot spend another's share.</summary>
+    [Test]
+    public void Serve_IsBoundedAcrossPeers_AndSplitEqually()
+    {
+        using Context context = new();
+        FakePeer[] peers = [.. Enumerable.Range(0, 8).Select(_ => context.Peer())];
+        ProofWrapper wrapper = context.Wrapper(Tx(0, TestItem.KeccakA));
+        context.Relay.AddLocal(wrapper);
+        ValueHash256[] hashes = [.. Enumerable.Repeat(wrapper.Hash.ValueHash256, 4096)];
+        long Serve(FakePeer peer) => context.Relay.ServeWrappers(peer, hashes, compact: false).Sum(static w => (long)w.Item.Length);
+
+        long greedy = 0;
+        for (int i = 0; i < 64; i++) greedy += Serve(peers[0]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(greedy, Is.LessThanOrEqualTo(2 * ProofWrapperRelay.MaxServedBytesPerSecond / peers.Length));
+            Assert.That(Serve(peers[^1]), Is.Positive, "another peer still gets its share");
+        }
+    }
+
     [Test]
     public void Serve_OnlyAnnouncedWrappers_AndReferencesEncodingsThePeerHolds()
     {

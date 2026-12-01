@@ -94,6 +94,10 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>The retries about a second apart a fetch gets after yielding to block work, before it waits a whole window.</summary>
     private const int MaxBlockWorkRetries = 3;
 
+    /// <summary>Wrapper and manifest bytes this node serves per second across all peers, split equally between them: four
+    /// peers' worth of <see cref="Eth75Protocol.MaxServedRequestsPerSecond"/> full responses.</summary>
+    internal const long MaxServedBytesPerSecond = 4L * Eth75Protocol.MaxServedRequestsPerSecond * Eth75Protocol.SoftResponseLimit;
+
     /// <summary>EIP-8141 <c>MAX_VERIFY_GAS</c>: the retained proof work one wrapper transaction may ask of this node.</summary>
     private const ulong MaxRetainedProofGas = Eip8141Constants.MaxVerifyGas;
 
@@ -281,10 +285,11 @@ public sealed class ProofWrapperRelay : IDisposable
         List<ServedWrapper> served = [];
         if (!IsActive || !_peers.TryGetValue(peer, out PeerState? state)) return served;
 
+        long limit = ReserveServing(state);
         long size = 0;
         foreach (ValueHash256 hash in hashes)
         {
-            if (size >= Eth75Protocol.SoftResponseLimit) break;
+            if (size >= limit) break;
             if (!state.AnnouncedTo.Get(hash) || !TryGetHeld(hash, out ProofWrapper? wrapper)) continue;
 
             byte[] item = compact
@@ -296,6 +301,7 @@ public sealed class ProofWrapperRelay : IDisposable
             state.Exchange(wrapper);
         }
 
+        ReturnServing(state, limit - size);
         ProofWrapperMetrics.Record(ProofWrapperMetrics.Served, served.Count);
         return served;
     }
@@ -307,10 +313,11 @@ public sealed class ProofWrapperRelay : IDisposable
         List<ServedManifest> served = [];
         if (!IsActive || !_peers.TryGetValue(peer, out PeerState? state)) return served;
 
+        long limit = ReserveServing(state);
         long size = 0;
         foreach (ValueHash256 hash in hashes)
         {
-            if (size >= Eth75Protocol.SoftResponseLimit) break;
+            if (size >= limit) break;
             if (!state.AnnouncedTo.Get(hash) || !TryGetHeld(hash, out ProofWrapper? wrapper)) continue;
 
             ValueHash256[] manifest = new ValueHash256[wrapper!.Manifest.Length];
@@ -319,8 +326,35 @@ public sealed class ProofWrapperRelay : IDisposable
             size += manifest.Length * ValueHash256.MemorySize;
         }
 
+        ReturnServing(state, limit - size);
         ProofWrapperMetrics.Record(ProofWrapperMetrics.ManifestsServed, served.Count);
         return served;
+    }
+
+    /// <summary>Takes the bytes <paramref name="state"/>'s peer may be served in one response from its serving allowance.</summary>
+    /// <remarks>The allowance refills at the peer's equal split of <see cref="MaxServedBytesPerSecond"/>, up to one second's
+    /// worth, so more peers do not multiply the serving cost and none can spend another's share. A response may overdraw it by
+    /// its last item, which later responses repay.</remarks>
+    /// <returns>The response's byte limit, at most <see cref="Eth75Protocol.SoftResponseLimit"/>; zero once it is spent.</returns>
+    private long ReserveServing(PeerState state)
+    {
+        double share = (double)MaxServedBytesPerSecond / Math.Max(1, _peers.Count);
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            double refill = state.ServeRefilledAt == 0 ? share : (now - state.ServeRefilledAt) * share / System.Diagnostics.Stopwatch.Frequency;
+            state.ServeRefilledAt = now;
+            state.ServeAllowance = Math.Min(share, state.ServeAllowance + refill);
+            long reserved = (long)Math.Clamp(state.ServeAllowance, 0, Eth75Protocol.SoftResponseLimit);
+            state.ServeAllowance -= reserved;
+            return reserved;
+        }
+    }
+
+    /// <summary>Returns the unserved part of a reservation, negative when the response overdrew it.</summary>
+    private void ReturnServing(PeerState state, long unserved)
+    {
+        lock (_lock) state.ServeAllowance += unserved;
     }
 
     /// <summary>Holds a wrapper this node built and announces it.</summary>
@@ -1427,6 +1461,11 @@ public sealed class ProofWrapperRelay : IDisposable
     private sealed class PeerState(NodeBudget budget)
     {
         public NodeBudget Budget { get; } = budget;
+
+        /// <summary>Bytes this node may still serve the peer, and when it was last refilled, in timestamp ticks.</summary>
+        /// <remarks>Guarded by the relay's lock.</remarks>
+        public double ServeAllowance;
+        public long ServeRefilledAt;
 
         /// <summary>The connection as EIP-8070 cell sampling knows it, for blob-carrying transactions it delivers.</summary>
         public ISparseBlobPoolPeer? SparsePeer { get; init; }
