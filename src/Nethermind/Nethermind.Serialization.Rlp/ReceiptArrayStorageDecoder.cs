@@ -7,6 +7,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Serialization.FluentRlp;
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -149,8 +150,11 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
         }
     }
 
-    /// <summary>Whether <see cref="EncodeNetworkReceipts"/> encodes for this decoder: it writes the compact form only.</summary>
+    /// <summary>Whether <see cref="EncodeNetworkReceipts(ReadOnlySpan{byte}, bool, bool, ReadOnlySpan{Transaction})"/> encodes for this decoder: it writes the compact form only.</summary>
     public bool CanEncodeNetworkReceipts => compactEncoding;
+
+    /// <summary>Whether <see cref="EncodeNetworkReceipts(ReadOnlySpan{byte}, bool, bool, ReadOnlySpan{Transaction})"/> writes transaction hashes into the stored value.</summary>
+    internal bool StoresTxHashes => compactEncoding && storeTxHashes;
 
     /// <summary>
     /// Encodes for storage the receipts of one block as a receipts message carries them, as <see cref="Encode"/> with
@@ -169,8 +173,8 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
     public ArrayPoolSpan<byte> EncodeNetworkReceipts(ReadOnlySpan<byte> blockReceipts, bool withBloom, bool eip658, ReadOnlySpan<Transaction> transactions) =>
         EncodeNetworkReceiptsCore(blockReceipts, withBloom, eip658, transactions.Length, transactions, default);
 
-    internal ArrayPoolSpan<byte> EncodeNetworkReceipts(ReadOnlySpan<byte> blockReceipts, bool withBloom, bool eip658, ReadOnlySpan<ValueHash256> txHashes) =>
-        EncodeNetworkReceiptsCore(blockReceipts, withBloom, eip658, txHashes.Length, default, txHashes);
+    internal ArrayPoolSpan<byte> EncodeNetworkReceipts(ReadOnlySpan<byte> blockReceipts, bool withBloom, bool eip658, int expectedCount, ReadOnlySpan<ValueHash256> txHashes) =>
+        EncodeNetworkReceiptsCore(blockReceipts, withBloom, eip658, expectedCount, default, txHashes);
 
     private ArrayPoolSpan<byte> EncodeNetworkReceiptsCore(ReadOnlySpan<byte> blockReceipts, bool withBloom, bool eip658,
         int expectedCount, ReadOnlySpan<Transaction> transactions, ReadOnlySpan<ValueHash256> txHashes)
@@ -219,10 +223,12 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
                 writer.StartByteArray(count * Hash256.Size, false);
                 if (!txHashes.IsEmpty)
                 {
+                    Debug.Assert(txHashes.Length == count);
                     writer.WriteEncoded(MemoryMarshal.AsBytes(txHashes));
                 }
                 else
                 {
+                    Debug.Assert(transactions.Length == count);
                     foreach (Transaction transaction in transactions) writer.WriteEncoded(transaction.Hash!.Bytes);
                 }
             }

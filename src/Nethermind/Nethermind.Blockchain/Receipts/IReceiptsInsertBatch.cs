@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -12,9 +14,6 @@ namespace Nethermind.Blockchain.Receipts;
 /// <summary>Receipts of several canonical blocks that are stored together when the batch is disposed.</summary>
 public interface IReceiptsInsertBatch : IDisposable
 {
-    /// <summary>Whether this batch can encode receipts on worker threads ahead of <see cref="InsertPrepared"/>.</summary>
-    bool CanPrepare => false;
-
     /// <summary>Adds the receipts of a canonical block to the batch.</summary>
     void Insert(Block block, TxReceipt[]? receipts);
 
@@ -29,7 +28,20 @@ public interface IReceiptsInsertBatch : IDisposable
     /// <returns><see langword="false"/> when the store does not take encoded receipts and adds nothing; the caller then
     /// decodes the receipts and adds them with <see cref="Insert"/>.</returns>
     bool TryInsertNetworkReceipts(Block block, ReadOnlyMemory<byte> blockReceipts, bool withBloom);
+}
 
+/// <summary>
+/// Optional capability on an <see cref="IReceiptsInsertBatch"/> that encodes canonical block receipts on worker
+/// threads ahead of sequential batch insertion.
+/// </summary>
+/// <remarks>
+/// <see cref="PreparedReceiptsInsert"/> holds internal storage buffers built by <see cref="PersistentReceiptStorage"/>,
+/// so standalone external stores cannot construct payloads directly. External <see cref="IReceiptStorage"/> decorators
+/// preserve this capability by delegating <see cref="IReceiptStorage.StartInsertBatch"/> to the wrapped storage, and
+/// batch decorators can forward all three members to an inner <see cref="IPreparedReceiptsInsertBatch"/>.
+/// </remarks>
+public interface IPreparedReceiptsInsertBatch : IReceiptsInsertBatch
+{
     /// <summary>
     /// Recovers and encodes a canonical block's decoded receipts into pooled buffers without mutating the batch.
     /// </summary>
@@ -38,11 +50,7 @@ public interface IReceiptsInsertBatch : IDisposable
     /// <param name="spec">The release spec of <paramref name="block"/>.</param>
     /// <param name="prepared">The prepared payload, which must be passed to <see cref="InsertPrepared"/> or disposed.</param>
     /// <returns><see langword="true"/> when the receipts were prepared; otherwise <see langword="false"/>.</returns>
-    bool TryPrepare(Block block, TxReceipt[]? receipts, IReleaseSpec spec, out PreparedReceiptsInsert prepared)
-    {
-        prepared = default;
-        return false;
-    }
+    bool TryPrepare(Block block, TxReceipt[]? receipts, IReleaseSpec spec, [NotNullWhen(true)] out PreparedReceiptsInsert? prepared);
 
     /// <summary>
     /// Encodes a canonical block's network receipts and hashes its RLP-encoded transactions into pooled buffers without
@@ -62,18 +70,15 @@ public interface IReceiptsInsertBatch : IDisposable
         ReadOnlyMemory<byte> blockReceipts,
         bool withBloom,
         IReleaseSpec spec,
-        out PreparedReceiptsInsert prepared)
-    {
-        prepared = default;
-        return false;
-    }
+        [NotNullWhen(true)] out PreparedReceiptsInsert? prepared);
 
     /// <summary>
     /// Adds receipts prepared by <see cref="TryPrepare"/> or <see cref="TryPrepareNetworkReceipts"/> to the batch and
     /// releases their pooled buffers.
     /// </summary>
     /// <param name="prepared">The prepared receipts to add.</param>
-    void InsertPrepared(ref PreparedReceiptsInsert prepared) => prepared.Dispose();
+    /// <exception cref="ObjectDisposedException">The batch or <paramref name="prepared"/> has already been disposed or consumed.</exception>
+    void InsertPrepared(PreparedReceiptsInsert prepared);
 }
 
 internal sealed class ImmediateReceiptsInsertBatch(IReceiptStorage receiptStorage) : IReceiptsInsertBatch
@@ -86,32 +91,67 @@ internal sealed class ImmediateReceiptsInsertBatch(IReceiptStorage receiptStorag
     public void Dispose() { }
 }
 
-/// <summary>Holds pooled encoded receipt bytes and transaction hashes prepared on a worker thread for <see cref="IReceiptsInsertBatch.InsertPrepared"/>.</summary>
-public struct PreparedReceiptsInsert : IDisposable
+/// <summary>
+/// Single-owner handle to pooled encoded receipt bytes and transaction hashes prepared on a worker thread for
+/// <see cref="IPreparedReceiptsInsertBatch.InsertPrepared"/>.
+/// </summary>
+/// <remarks>
+/// Created only by <see cref="PersistentReceiptStorage"/>. Buffer ownership is released at most once across
+/// <see cref="Dispose"/> and <see cref="IPreparedReceiptsInsertBatch.InsertPrepared"/>.
+/// </remarks>
+public sealed class PreparedReceiptsInsert : IDisposable
 {
-    internal BlockHeader? Header;
-    internal Block? DecodedBlock;
-    internal TxReceipt[]? DecodedReceipts;
-    internal IReleaseSpec? Spec;
-    internal ArrayPoolSpan<byte> EncodedRlp;
-    internal ArrayPoolSpan<ValueHash256> TxHashes;
-    internal bool HasEncodedRlp;
-    internal bool HasTxHashes;
-    internal bool IsNetworkEncoded;
+    private ArrayPoolSpan<byte> _encodedRlp;
+    private ArrayPoolSpan<ValueHash256> _txHashes;
+    private int _released;
+
+    internal PersistentReceiptStorage Storage { get; }
+    internal BlockHeader Header { get; }
+    internal Block? DecodedBlock { get; }
+    internal TxReceipt[]? DecodedReceipts { get; }
+    internal IReleaseSpec Spec { get; }
+    internal bool IsNetworkEncoded { get; }
+
+    internal PreparedReceiptsInsert(
+        PersistentReceiptStorage storage,
+        BlockHeader header,
+        IReleaseSpec spec,
+        ArrayPoolSpan<byte> encodedRlp,
+        ArrayPoolSpan<ValueHash256> txHashes,
+        bool isNetworkEncoded,
+        Block? decodedBlock = null,
+        TxReceipt[]? decodedReceipts = null)
+    {
+        Storage = storage;
+        Header = header;
+        Spec = spec;
+        _encodedRlp = encodedRlp;
+        _txHashes = txHashes;
+        IsNetworkEncoded = isNetworkEncoded;
+        DecodedBlock = decodedBlock;
+        DecodedReceipts = decodedReceipts;
+    }
+
+    internal void ConsumeBuffers(out ArrayPoolSpan<byte> encodedRlp, out ArrayPoolSpan<ValueHash256> txHashes)
+    {
+        ObjectDisposedException.ThrowIf(Interlocked.Exchange(ref _released, 1) != 0, this);
+        encodedRlp = _encodedRlp;
+        txHashes = _txHashes;
+        _encodedRlp = default;
+        _txHashes = default;
+    }
 
     /// <inheritdoc/>
     public void Dispose()
     {
-        if (HasEncodedRlp)
+        if (Interlocked.Exchange(ref _released, 1) == 0)
         {
-            HasEncodedRlp = false;
-            EncodedRlp.Dispose();
-        }
-
-        if (HasTxHashes)
-        {
-            HasTxHashes = false;
-            TxHashes.Dispose();
+            ArrayPoolSpan<byte> encodedRlp = _encodedRlp;
+            ArrayPoolSpan<ValueHash256> txHashes = _txHashes;
+            _encodedRlp = default;
+            _txHashes = default;
+            encodedRlp.Dispose();
+            txHashes.Dispose();
         }
     }
 }

@@ -247,7 +247,7 @@ namespace Nethermind.Synchronization.FastBlocks
             public BlockHeader? Header;
             public IReleaseSpec? Spec;
             public TxReceipt[]? Receipts;
-            public PreparedReceiptsInsert StorageWrite;
+            public PreparedReceiptsInsert? StorageWrite;
         }
 
         private PreparedReceipts PrepareReceipts(BlockInfo blockInfo, IOwnedReadOnlyList<TxReceipt[]?> response, int index)
@@ -413,7 +413,7 @@ namespace Nethermind.Synchronization.FastBlocks
             bool stoppedAtNullInfo = workCount < workLimit;
             if (workCount > 0)
             {
-                bool canPrepare = insertBatch.CanPrepare;
+                IPreparedReceiptsInsertBatch? preparedBatch = insertBatch as IPreparedReceiptsInsertBatch;
                 BatchItemResult[] items = ArrayPool<BatchItemResult>.Shared.Rent(workCount);
                 items.AsSpan(0, workCount).Clear();
                 try
@@ -421,7 +421,7 @@ namespace Nethermind.Synchronization.FastBlocks
                     int firstInvalidIndex = int.MaxValue;
                     if (workCount == 1)
                     {
-                        PrepareBatchItem(blockInfos[0]!, response!, 0, insertBatch, canPrepare, ref firstInvalidIndex, ref items[0]);
+                        PrepareBatchItem(blockInfos[0]!, response!, 0, preparedBatch, ref firstInvalidIndex, ref items[0]);
                     }
                     else
                     {
@@ -430,7 +430,7 @@ namespace Nethermind.Synchronization.FastBlocks
                             ? ParallelUnbalancedWork.BeginWorkerScope(processorCount)
                             : null;
                         ParallelUnbalancedWork.For(0, workCount, i =>
-                            PrepareBatchItem(blockInfos[i]!, response!, i, insertBatch, canPrepare, ref firstInvalidIndex, ref items[i]));
+                            PrepareBatchItem(blockInfos[i]!, response!, i, preparedBatch, ref firstInvalidIndex, ref items[i]));
                     }
 
                     for (int i = 0; i < workCount; i++)
@@ -439,7 +439,7 @@ namespace Nethermind.Synchronization.FastBlocks
                         ref BatchItemResult item = ref items[i];
                         if (hasBreachedProtocol)
                         {
-                            item.StorageWrite.Dispose();
+                            item.StorageWrite?.Dispose();
                             _syncStatusList.MarkPending(blockInfo);
                             continue;
                         }
@@ -449,7 +449,7 @@ namespace Nethermind.Synchronization.FastBlocks
                             case BatchItemOutcome.PreparedStorage:
                                 try
                                 {
-                                    insertBatch.InsertPrepared(ref item.StorageWrite);
+                                    preparedBatch!.InsertPrepared(item.StorageWrite!);
                                     insertedBlocks.Add(blockInfo.BlockNumber);
                                     validResponsesCount++;
                                 }
@@ -530,7 +530,7 @@ namespace Nethermind.Synchronization.FastBlocks
                 {
                     for (int i = 0; i < workCount; i++)
                     {
-                        items[i].StorageWrite.Dispose();
+                        items[i].StorageWrite?.Dispose();
                     }
 
                     ArrayPool<BatchItemResult>.Shared.Return(items, clearArray: true);
@@ -563,8 +563,7 @@ namespace Nethermind.Synchronization.FastBlocks
             BlockInfo blockInfo,
             IOwnedReadOnlyList<TxReceipt[]?> response,
             int index,
-            IReceiptsInsertBatch insertBatch,
-            bool canPrepare,
+            IPreparedReceiptsInsertBatch? preparedBatch,
             ref int firstInvalidIndex,
             ref BatchItemResult result)
         {
@@ -587,7 +586,7 @@ namespace Nethermind.Synchronization.FastBlocks
                 return;
             }
 
-            if (!canPrepare)
+            if (preparedBatch is null)
             {
                 result.Outcome = prepared.Outcome == ReceiptPreparationOutcome.Encoded
                     ? BatchItemOutcome.ReadyEncoded
@@ -611,7 +610,7 @@ namespace Nethermind.Synchronization.FastBlocks
                     using MemoryManager<byte>? blockRlp = _blockStore.GetOwnedRlp(blockInfo.BlockNumber, blockInfo.BlockHash);
                     if (blockRlp is not null)
                     {
-                        if (insertBatch.TryPrepareNetworkReceipts(
+                        if (preparedBatch.TryPrepareNetworkReceipts(
                             prepared.Header!, blockRlp.Memory, network.GetEncoded(index), network.WithBloom, prepared.Spec!, out result.StorageWrite))
                         {
                             result.Outcome = BatchItemOutcome.PreparedStorage;
@@ -632,7 +631,7 @@ namespace Nethermind.Synchronization.FastBlocks
                 TxReceipt[] receipts = prepared.Outcome == ReceiptPreparationOutcome.Encoded
                     ? DecodeKeptEncoded(prepared.Spec!, (NetworkBlockReceipts)response, index)
                     : prepared.Receipts!;
-                if (insertBatch.TryPrepare(block, receipts, prepared.Spec!, out result.StorageWrite))
+                if (preparedBatch.TryPrepare(block, receipts, prepared.Spec!, out result.StorageWrite))
                 {
                     result.Outcome = BatchItemOutcome.PreparedStorage;
                     return;

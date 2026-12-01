@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
@@ -837,7 +838,8 @@ public class ReceiptsSyncFeedTests
     [Test]
     public async Task Syncs_eth69_encoded_batch_into_persistent_storage_and_stops_at_first_breach(
         [Values(-1, 0, 5)] int invalidBlockIndex,
-        [Values] bool decorateStorage)
+        [Values] bool decorateStorage,
+        [Values] bool compactStorage)
     {
         using MemColumnsDb<ReceiptsColumns> receiptsDb = new();
         EthereumEcdsa ecdsa = new(_specProvider.ChainId);
@@ -847,7 +849,8 @@ public class ReceiptsSyncFeedTests
             new ReceiptsRecovery(ecdsa, _specProvider),
             _blockTree,
             _blockStore,
-            new ReceiptConfig());
+            new ReceiptConfig(),
+            new ReceiptArrayStorageDecoder(compactEncoding: compactStorage));
         _receiptStorage = decorateStorage ? new DelegatingReceiptStorage(persistentStorage) : persistentStorage;
 
         Scenario scenario = new(_specProvider, nonEmptyBlocks: 16, txPerBlock: 0);
@@ -896,11 +899,16 @@ public class ReceiptsSyncFeedTests
             ranges[i] = new Range(start, buffer.Count);
         }
 
+        int decodeCalls = 0;
         batch.Response = (IOwnedReadOnlyList<TxReceipt[]?>)(object)NetworkBlockReceipts.FromBuffer(
             buffer,
             ranges,
             withBloom: false,
-            (ref RlpReader reader) => reader.DecodeNonNullArray((ref RlpReader item) => decoder69.Decode(ref item, RlpBehaviors.Eip658Receipts))!);
+            (ref RlpReader reader) =>
+            {
+                Interlocked.Increment(ref decodeCalls);
+                return reader.DecodeNonNullArray((ref RlpReader item) => decoder69.Decode(ref item, RlpBehaviors.Eip658Receipts))!;
+            });
         PeerInfo peerInfo = new(Substitute.For<ISyncPeer>());
         batch.ResponseSourcePeer = peerInfo;
 
@@ -911,6 +919,17 @@ public class ReceiptsSyncFeedTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(expectedResult));
+            if (compactStorage)
+            {
+                Assert.That(decodeCalls, Is.EqualTo(invalidBlockIndex < 0 ? 0 : 1), "encoded path must decode only the invalid block");
+            }
+            else
+            {
+                Assert.That(
+                    decodeCalls,
+                    invalidBlockIndex < 0 ? Is.EqualTo(count) : Is.InRange(invalidBlockIndex + 1, count),
+                    "non-compact storage must fall back to decoded preparation");
+            }
             for (int i = 0; i < expectedStoredPrefix; i++)
             {
                 Block block = scenario.BlocksByHash[batch.Infos[i]!.BlockHash];

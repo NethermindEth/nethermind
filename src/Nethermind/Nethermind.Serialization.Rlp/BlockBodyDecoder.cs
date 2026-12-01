@@ -299,7 +299,7 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
         items.SkipItem();
         RlpReader txs = items.EnterSequence(out int txSeqLength);
         int count = txs.CountItems<OnFlag>(TransactionsCountLimit);
-        if (count == 0) return new ArrayPoolSpan<ValueHash256>(0);
+        if (count == 0) return default;
 
         ref byte baseRef = ref MemoryMarshal.GetReference(block);
         using ArrayPoolListRef<(int Start, int Length)> ranges = new(count, count);
