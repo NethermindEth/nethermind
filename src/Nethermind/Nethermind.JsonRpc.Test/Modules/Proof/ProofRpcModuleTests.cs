@@ -690,6 +690,73 @@ public class ProofRpcModuleTests
         }
     }
 
+    [Test]
+    public void When_skip_state_receipts_root_is_used_proof_follows_validate_receipts(
+        [Values] bool validateReceipts,
+        [Values] bool storedMatchesRoot)
+    {
+        Block block = _blockTree.FindBlock(1)!;
+        const int txIndex = 1;
+        Hash256 txHash = block.Transactions[txIndex].Hash!;
+        ReleaseSpec spec = new() { IsEip658Enabled = true, ValidateReceipts = validateReceipts };
+        _specProvider = new TestSpecProvider(spec);
+
+        TxReceipt[] canonicalReceipts =
+        [
+            new TxReceipt { TxHash = block.Transactions[0].Hash, StatusCode = StatusCode.Success, GasUsed = 21_000, GasUsedTotal = 21_000, Logs = [] },
+            new TxReceipt { TxHash = txHash, StatusCode = StatusCode.Success, GasUsed = 21_000, GasUsedTotal = 42_000, Logs = [] }
+        ];
+        ReceiptMessageDecoder skipStateDecoder = new(skipStateAndStatus: true);
+        block.Header.ReceiptsRoot = ReceiptTrie.CalculateRoot(spec, canonicalReceipts, skipStateDecoder);
+
+        TxReceipt[] storedReceipts = storedMatchesRoot
+            ? canonicalReceipts
+            : [new TxReceipt(canonicalReceipts[0]) { GasUsedTotal = 1 }, new TxReceipt(canonicalReceipts[1]) { GasUsedTotal = 2 }];
+
+        ITracer tracer = Substitute.For<ITracer>();
+        tracer.TraceReceipts(Arg.Is<Block>(candidate => candidate.Hash == block.Hash)).Returns(canonicalReceipts);
+        IDisposable scopeCloser = Substitute.For<IDisposable>();
+        IOverridableEnv<ITracer> tracerEnv = Substitute.For<IOverridableEnv<ITracer>>();
+        tracerEnv.TryBuildAndOverrideAtTarget(null!, null, null, out _).ReturnsForAnyArgs(call =>
+        {
+            call[3] = new Scope<ITracer>(tracer, scopeCloser);
+            return true;
+        });
+        ArrangeReceiptFinder(block, txHash, storedReceipts, tracerEnv);
+
+        ResultWrapper<ReceiptWithProof?> result = _proofRpcModule.proof_getTransactionReceipt(txHash, false);
+
+        if (!validateReceipts)
+        {
+            if (storedMatchesRoot)
+            {
+                tracerEnv.DidNotReceiveWithAnyArgs().TryBuildAndOverrideAtTarget(null!, null, null, out _);
+            }
+            else
+            {
+                tracer.Received(1).TraceReceipts(Arg.Is<Block>(candidate => candidate.Hash == block.Hash));
+            }
+
+            Assert.That(result.Data, Is.Not.Null);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+                Assert.That(Keccak.Compute(result.Data.ReceiptProof[0]), Is.EqualTo(block.Header.ReceiptsRoot));
+                Assert.That(result.Data.ReceiptProof, Is.EqualTo(ReceiptTrie.CalculateReceiptProofs(spec, canonicalReceipts, txIndex, skipStateDecoder)));
+                Assert.That(result.Data.Receipt.CumulativeGasUsed, Is.EqualTo(canonicalReceipts[txIndex].GasUsedTotal));
+            }
+        }
+        else
+        {
+            tracer.Received(1).TraceReceipts(Arg.Is<Block>(candidate => candidate.Hash == block.Hash));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Failure));
+                Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.ResourceUnavailable));
+            }
+        }
+    }
+
     /// <remarks>
     /// Runs the real tracer environment when stored receipts do not match <c>receiptsRoot</c>. Without the parent check,
     /// an unknown parent retraces over empty state and fails on the first transaction with "insufficient funds", and a

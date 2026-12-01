@@ -41,6 +41,7 @@ namespace Nethermind.JsonRpc.Modules.Proof
         // Registry-resolved so AuRa chains encode headers with step + signature (see AuRaHeaderModule).
         private readonly IRlpDecoder<BlockHeader> _headerDecoder = Rlp.GetDecoderOrThrow<BlockHeader>();
         private readonly IRlpDecoder<TxReceipt> _receiptTrieDecoder = Rlp.GetDecoderOrThrow<TxReceipt>(RlpDecoderKey.Trie);
+        private static ReceiptMessageDecoder SkipStateReceiptDecoder => field ??= new(skipStateAndStatus: true);
         private readonly WitnessCall _witnessCall = new(blockFinder, blockchainBridge, specProvider, poSSwitcher, jsonRpcConfig);
 
         public ResultWrapper<CallResultWithProof> proof_call(TransactionForRpc tx, BlockParameter blockParameter, CancellationToken cancellationToken = default) =>
@@ -303,6 +304,12 @@ namespace Nethermind.JsonRpc.Modules.Proof
             }
 
             byte[][] candidate = ReceiptTrie.CalculateReceiptProofs(spec, receipts, txIndex, _receiptTrieDecoder, out Hash256 root);
+            if (root != header.ReceiptsRoot && !spec.ValidateReceipts)
+            {
+                // Matches ReceiptsRootCalculator: pre-validateReceiptsTransition blocks may omit state root and status.
+                candidate = ReceiptTrie.CalculateReceiptProofs(spec, receipts, txIndex, SkipStateReceiptDecoder, out root);
+            }
+
             if (root != header.ReceiptsRoot)
             {
                 receiptProof = null;
