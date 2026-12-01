@@ -541,26 +541,33 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <summary>Whether <paramref name="budget"/>'s node may open one more fetch: an unproven node from the shared pool, a
-    /// proven one from the rest, displacing a waiting fetch over its share once that is full.</summary>
+    /// proven one from the rest, displacing a fetch of a node over its share once its part is full.</summary>
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
     private bool CanOpenFetch(NodeBudget budget, bool proven, ref bool evictable)
     {
-        if (!proven) return budget.Opened < MaxPooledFetchesPerNode && _pooledFetches < MaxPooledFetches;
-        return budget.Opened < MaxFetchesOpenedPerPeer
-            && (_fetches.Count - _pooledFetches < MaxFetches - MaxPooledFetches || (evictable && (evictable = TryEvictOverShare(budget))));
+        bool hasRoom = proven
+            ? budget.Opened < MaxFetchesOpenedPerPeer && _fetches.Count - _pooledFetches < MaxFetches - MaxPooledFetches
+            : budget.Opened < MaxPooledFetchesPerNode && _pooledFetches < MaxPooledFetches;
+        return hasRoom || (budget.Opened < (proven ? MaxFetchesOpenedPerPeer : MaxPooledFetchesPerNode)
+            && evictable && (evictable = TryEvictOverShare(budget, pooled: !proven)));
     }
 
-    /// <summary>Forgets a waiting fetch opened outside the pool by a node over its equal share of the proven nodes' fetches,
-    /// which no proven node within its share announced, to make room for one of <paramref name="budget"/>'s proven node within
-    /// its share, so that peers announcing without delivering cannot hold them all.</summary>
-    /// <remarks>Called under <see cref="_lock"/>.</remarks>
-    private bool TryEvictOverShare(NodeBudget budget)
+    /// <summary>Forgets a fetch of the pool, or outside it, opened by a node over its equal share of that part, which no proven
+    /// node within its share announced, to make room for one of <paramref name="budget"/>'s node within its share, so that
+    /// peers announcing without delivering cannot hold them all.</summary>
+    /// <remarks>Called under <see cref="_lock"/>. Proven nodes split the fetches outside the pool and unproven ones the pool.
+    /// Outside the pool only a waiting fetch is forgotten; a pooled one may be in flight, as fresh nodes cost nothing to connect
+    /// and could otherwise hold the pool until their requests time out. A request still in flight is handled when it ends.</remarks>
+    private bool TryEvictOverShare(NodeBudget budget, bool pooled)
     {
-        int share = (MaxFetches - MaxPooledFetches) / Math.Max(1, ProvenNodes());
+        int proven = ProvenNodes();
+        int provenShare = (MaxFetches - MaxPooledFetches) / Math.Max(1, proven);
+        int share = pooled ? MaxPooledFetches / Math.Max(1, _peers.Count - proven) : provenShare;
         if (budget.Opened >= share) return false;
         foreach ((ValueHash256 hash, Fetch fetch) in _fetches)
         {
-            if (fetch.Pooled || fetch.Fetcher is not null || fetch.Opener.Opened <= share || HasProvenAnnouncerWithinShare(fetch, share)) continue;
+            if (fetch.Pooled != pooled || (!pooled && fetch.Fetcher is not null) || fetch.Opener.Opened <= share
+                || HasProvenAnnouncerWithinShare(fetch, provenShare)) continue;
             RemoveFetch(hash);
             return true;
         }
@@ -1508,18 +1515,21 @@ public sealed class ProofWrapperRelay : IDisposable
         public int Opened;
         public int Verifications;
 
-        /// <summary>Valid proofs the node served in the current window that this node verified and kept as new coverage, which
-        /// admit it to the reserved part of the global caps.</summary>
+        /// <summary>Valid proofs the node served that this node verified and kept as new coverage, halved with each window that
+        /// passes, which admit it to the reserved part of the global caps.</summary>
+        /// <remarks>A node with a record of several outlasts an idle window; one success lapses with its window.</remarks>
         public int Successes;
         private long _windowStart;
 
         /// <summary>Starts a new verification window once the current one has passed.</summary>
         public void Roll(long now, long window)
         {
-            if (now - _windowStart < window) return;
+            long elapsed = now - _windowStart;
+            if (elapsed < window) return;
+            long windows = elapsed / window;
             _windowStart = now;
             Verifications = 0;
-            Successes = 0;
+            Successes = windows >= 31 ? 0 : Successes >> (int)windows;
         }
     }
 

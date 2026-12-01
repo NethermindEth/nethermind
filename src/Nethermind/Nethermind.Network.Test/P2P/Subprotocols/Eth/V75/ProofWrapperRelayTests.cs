@@ -389,6 +389,58 @@ public class ProofWrapperRelayTests
         }
     }
 
+    /// <summary>Sybils filling the shared pool cannot lock out an honest unproven peer: one within its equal share of the pool
+    /// displaces a waiting pooled fetch of one over its share.</summary>
+    [Test]
+    public void Announcements_SybilsFillingThePool_LeaveRoomForAnUnprovenPeer()
+    {
+        using Context context = new();
+        Task silence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+        for (int i = 0; i < 8; i++)
+        {
+            FakePeer sybil = context.Peer();
+            sybil.Gate = silence;
+            _ = context.Relay.OnAnnouncement(sybil, Announcements(i * 512, 512));
+        }
+
+        int filled = context.Relay.FetchCount;
+        FakePeer honest = context.Peer();
+        honest.Gate = silence;
+        _ = context.Relay.OnAnnouncement(honest, Announcements(10_000, 10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(filled, Is.EqualTo(512), "precondition: the sybils fill the pool");
+            Assert.That(context.Relay.FetchCount, Is.EqualTo(512));
+            Assert.That(() => honest.Requests, Is.EqualTo(1).After(5000, 10));
+        }
+    }
+
+    /// <summary>A node that served several valid proofs stays proven through a window in which it served none, while a single
+    /// success lapses with its window.</summary>
+    [Test]
+    public async Task Budget_ProvenRecord_OutlastsAnIdleWindow()
+    {
+        using Context context = new();
+        TimeSpan window = TimeSpan.FromMilliseconds(300);
+        context.Relay.VerificationWindow = window;
+        Task silence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+        FakePeer peer = context.Peer();
+        peer.ServeAll = true;
+        for (ulong nonce = 300; nonce < 302; nonce++)
+        {
+            ProofWrapper wrapper = context.Wrapper(Tx(nonce, Keccak.Compute(BitConverter.GetBytes(nonce))));
+            peer.Held.Add(wrapper);
+            await context.Relay.OnAnnouncement(peer, [Announcement(wrapper)]);
+        }
+
+        peer.Gate = silence;
+        await Task.Delay(window + TimeSpan.FromMilliseconds(50));
+        _ = context.Relay.OnAnnouncement(peer, Announcements(0, 200));
+
+        Assert.That(context.Relay.FetchCount, Is.EqualTo(200), "opened outside the pool, beyond an unproven node's part of it");
+    }
+
     public enum CoAnnouncer { Fresh, Proven, Lapsed }
 
     /// <summary>A waiting fetch a proven peer within its share also announced is not displaced, though its opener is over its
