@@ -44,10 +44,11 @@ public class Eth75ProtocolHandler(
     ISparseBlobPoolPeerRegistry sparseBlobPoolPeerRegistry,
     IBlockFinder blockFinder,
     IDependencyProofStore proofStore,
+    DependencyProofServingBudget servingBudget,
     ProofWrapperRelay relay,
     ITxGossipPolicy? transactionsGossipPolicy = null)
     : Eth74ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo,
-        logManager, txPoolConfig, specProvider, blobCustodyTracker, sparseBlobPoolPeerRegistry, blockFinder, proofStore, transactionsGossipPolicy),
+        logManager, txPoolConfig, specProvider, blobCustodyTracker, sparseBlobPoolPeerRegistry, blockFinder, proofStore, servingBudget, transactionsGossipPolicy),
     IStaticProtocolInfo, IProofWrapperPeer
 {
     private static readonly Func<ProofWrappersMessage, int, ProofWrappersMessage> SelectWrappers = static (message, _) => message;

@@ -28,6 +28,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72;
 using Nethermind.Network.P2P.Subprotocols.Eth.V72.Messages;
+using Nethermind.Network.P2P.Subprotocols.Eth.V74;
 using Nethermind.Network.P2P.Subprotocols.Eth.V75;
 using Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 using Nethermind.Network.Rlpx;
@@ -101,7 +102,7 @@ public class Eth75ProtocolHandlerTests
         _handler = new Eth75ProtocolHandler(_session, _serializer, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
             syncServer, RunImmediatelyScheduler.Instance, _txPool, Substitute.For<IGossipPolicy>(), new ForkInfo(specProvider, syncServer),
             LimboLogs.Instance, new TxPoolConfig { BlobsSupport = BlobsSupportMode.StorageWithReorgs }, specProvider, custody, _registry, Substitute.For<IBlockFinder>(),
-            new DependencyProofStore(new TestMemDb()), _relay);
+            new DependencyProofStore(new TestMemDb()), new DependencyProofServingBudget(), _relay);
         _handler.Init();
         using StatusMessage69 status = new() { ProtocolVersion = 75, GenesisHash = genesis.Hash!, LatestBlockHash = genesis.Hash! };
         Handle(status, 0);

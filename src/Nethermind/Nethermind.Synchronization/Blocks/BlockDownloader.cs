@@ -68,6 +68,9 @@ namespace Nethermind.Synchronization.Blocks
         // Downloaded access lists stay in the buffer until suggestion. Their kilobytes per block count as transactions.
         private int _estimateAccessListKbPerBlock;
 
+        // Downloaded dependency proofs stay in the buffer until suggestion too, and may reach MAX_DEPENDENCY_PROOF_BYTES each.
+        private int _estimateDependencyProofKbPerBlock;
+
         // On the off chance that something goes wrong somewhere, request completely hang for example. Retry
         // the request.
         private static readonly TimeSpan RequestHardTimeout = TimeSpan.FromSeconds(30);
@@ -77,7 +80,7 @@ namespace Nethermind.Synchronization.Blocks
 
         // The forward lookup size determine the buffer size of concurrent download. Estimated from the _maxTxInBuffer
         // and _estimateTxPerBlock. It is capped because of memory limit and to reduce workload by `_forwardHeaderProvider`.
-        private int HeaderLookupSize => Math.Min(_maxTxInBuffer / (_estimateTxPerBlock + _estimateAccessListKbPerBlock), MaxHeaderLookup);
+        private int HeaderLookupSize => Math.Min(_maxTxInBuffer / (_estimateTxPerBlock + _estimateAccessListKbPerBlock + _estimateDependencyProofKbPerBlock), MaxHeaderLookup);
 
         private readonly ConcurrentDictionary<Hash256, BlockEntry> _downloadRequests = new();
         public int DownloadRequestBufferSize => _downloadRequests.Count;
@@ -399,6 +402,7 @@ namespace Nethermind.Synchronization.Blocks
             ulong? blockAccessListsPeerHead = null;
             bool blockAccessListsPeerHeadKnown = false;
             bool accessListsInBuffer = false;
+            bool dependencyProofsInBuffer = false;
             int receiptsRequestSize =
                 (await _syncPeerPool.EstimateRequestLimit(RequestType.Receipts, BlocksSyncPeerAllocationStrategyFactory.ReceiptsAllocationStrategy, AllocationContexts.Blocks, cancellation))
                 ?? GethSyncLimits.MaxReceiptFetch;
@@ -461,6 +465,7 @@ namespace Nethermind.Synchronization.Blocks
                 // EIP-8512: a proof is requested only once its block has a body, and in requests of its own, so a slow proof
                 // response neither holds back nor re-triggers the body request. Only a block that will be processed needs it:
                 // proofs may be pruned, so an inserted block must not wait on peers that no longer hold them.
+                dependencyProofsInBuffer |= entry.DependencyProof is { Length: > 0 } || (shouldProcess && !entry.HasDependencyProof);
                 if (shouldProcess && (requestContentType is null or BlocksRequestContentType.DependencyProofs) && entry.NeedDependencyProofDownload
                     && dependencyProofsToDownload.Count < BlocksRequest.MaxDependencyProofsPerRequest)
                 {
@@ -499,6 +504,12 @@ namespace Nethermind.Synchronization.Blocks
             if (!accessListsInBuffer && bodiesToDownload.Count < bodiesRequestSize && receiptsToDownload.Count < receiptsRequestSize)
             {
                 _estimateAccessListKbPerBlock = 0;
+            }
+
+            if (!dependencyProofsInBuffer && bodiesToDownload.Count < bodiesRequestSize && receiptsToDownload.Count < receiptsRequestSize
+                && (blockAccessListsRequestSize is null || blockAccessListsToDownload.Count < blockAccessListsRequestSize.Value))
+            {
+                _estimateDependencyProofKbPerBlock = 0;
             }
 
             if (_logger.IsTrace) _logger.Trace($"Assembled request of {bodiesToDownload.Count} bodies, {blockAccessListsToDownload.Count} access lists and {receiptsToDownload.Count} receipts.");
@@ -819,6 +830,7 @@ namespace Nethermind.Synchronization.Blocks
             }
 
             int taken = 0;
+            long takenBytes = 0;
             for (int i = 0; i < response.DependencyProofsRequests.Count; i++)
             {
                 BlockHeader header = response.DependencyProofsRequests[i];
@@ -845,8 +857,10 @@ namespace Nethermind.Synchronization.Blocks
                 entry.DependencyProof = proof;
                 if (entry.Block is not null) entry.Block.DependencyProof = proof;
                 taken++;
+                takenBytes += proof.Length;
             }
 
+            if (taken > 0) _estimateDependencyProofKbPerBlock = (int)(takenBytes / taken / 1000);
             return taken;
         }
 

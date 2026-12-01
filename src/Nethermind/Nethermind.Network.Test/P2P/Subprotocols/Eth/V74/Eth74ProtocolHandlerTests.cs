@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using Nethermind.Core.Extensions;
 using Nethermind.Stats.Model;
@@ -50,6 +51,8 @@ public class Eth74ProtocolHandlerTests
     private SparseBlobPoolPeerRegistry _registry = null!;
     private IBlockFinder _blockFinder = null!;
     private DependencyProofStore _proofStore = null!;
+    private DependencyProofServingBudget _servingBudget = null!;
+    private Func<ISession, Eth74ProtocolHandler> _connect = null!;
 
     [SetUp]
     public void Setup()
@@ -60,10 +63,7 @@ public class Eth74ProtocolHandlerTests
             .With(new DependencyProofsMessageSerializer())
             .TestObject;
         _delivered = [];
-        _session = Substitute.For<ISession>();
-        _session.Node.Returns(new Node(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Broadcast, 30303)));
-        _session.When(static s => s.DeliverMessage(Arg.Any<P2PMessage>()))
-            .Do(c => { lock (_delivered) _delivered.Add(c.Arg<P2PMessage>()); });
+        _session = Session();
         ISyncServer syncServer = Substitute.For<ISyncServer>();
         Block genesis = Build.A.Block.Genesis.TestObject;
         syncServer.Head.Returns(genesis.Header);
@@ -73,12 +73,27 @@ public class Eth74ProtocolHandlerTests
         _registry = new SparseBlobPoolPeerRegistry(txPool, custody, RunImmediatelyScheduler.Instance, LimboLogs.Instance);
         _blockFinder = Substitute.For<IBlockFinder>();
         _proofStore = new DependencyProofStore(new TestMemDb());
-        _handler = new Eth74ProtocolHandler(_session, _serializer, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
-            syncServer, RunImmediatelyScheduler.Instance, txPool, Substitute.For<IGossipPolicy>(), new ForkInfo(specProvider, syncServer),
-            LimboLogs.Instance, Substitute.For<ITxPoolConfig>(), specProvider, custody, _registry, _blockFinder, _proofStore);
-        _handler.Init();
-        using StatusMessage69 status = new() { ProtocolVersion = 74, GenesisHash = genesis.Hash!, LatestBlockHash = genesis.Hash! };
-        Handle(status, 0);
+        _servingBudget = new DependencyProofServingBudget();
+        _connect = session =>
+        {
+            Eth74ProtocolHandler handler = new(session, _serializer, new NodeStatsManager(Substitute.For<ITimerFactory>(), LimboLogs.Instance),
+                syncServer, RunImmediatelyScheduler.Instance, txPool, Substitute.For<IGossipPolicy>(), new ForkInfo(specProvider, syncServer),
+                LimboLogs.Instance, Substitute.For<ITxPoolConfig>(), specProvider, custody, _registry, _blockFinder, _proofStore, _servingBudget);
+            handler.Init();
+            using StatusMessage69 status = new() { ProtocolVersion = 74, GenesisHash = genesis.Hash!, LatestBlockHash = genesis.Hash! };
+            Handle(status, 0, handler);
+            return handler;
+        };
+        _handler = _connect(_session);
+    }
+
+    private ISession Session()
+    {
+        ISession session = Substitute.For<ISession>();
+        session.Node.Returns(new Node(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Broadcast, 30303)));
+        session.When(static s => s.DeliverMessage(Arg.Any<P2PMessage>()))
+            .Do(c => { lock (_delivered) _delivered.Add(c.Arg<P2PMessage>()); });
+        return session;
     }
 
     [TearDown]
@@ -139,6 +154,23 @@ public class Eth74ProtocolHandlerTests
         Assert.That(Delivered<DependencyProofsMessage>().Single().Proofs, Has.Count.EqualTo(2));
     }
 
+    // EIP-8512 leaves the request count to implementations and allows a response covering a prefix, so a request above this
+    // node's per-request limit is answered for its first hashes rather than treated as a breach.
+    [Test]
+    public void Serves_a_prefix_of_a_request_over_the_per_request_limit()
+    {
+        Hash256[] hashes = [.. Enumerable.Range(0, 1024).Select(static i => Keccak.Compute(BitConverter.GetBytes(i)))];
+
+        using GetDependencyProofsMessage request = new(9, hashes.ToPooledList(hashes.Length));
+        Handle(request, Eth74MessageCode.GetDependencyProofs);
+
+        using (Assert.EnterMultipleScope())
+        {
+            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(default, default);
+            Assert.That(Delivered<DependencyProofsMessage>().Single().Proofs, Has.Count.EqualTo(Eth74Protocol.MaxProofsPerRequest));
+        }
+    }
+
     // The largest response this responder builds, entries just under the soft limit then one MAX_DEPENDENCY_PROOF_BYTES proof,
     // fits the cap checked before decompression.
     [Test]
@@ -195,6 +227,88 @@ public class Eth74ProtocolHandlerTests
         }
     }
 
+    // Serving is bounded across all peers: with more requesting peers than the node-wide budget covers at the per-peer rate,
+    // a greedy peer is served no more than its equal split, however many proofs it asks for.
+    [Test]
+    public async Task Rate_limits_serving_across_peers()
+    {
+        const int peers = 16;
+        const int proofLength = 256 * 1024;
+        DependencyProofServingBudget.Allowance[] others = [.. Enumerable.Range(1, peers - 1).Select(_ => _servingBudget.Join())];
+        using CancellationTokenSource done = new();
+        Task othersRequesting = Task.Run(async () =>
+        {
+            while (!done.IsCancellationRequested)
+            {
+                foreach (DependencyProofServingBudget.Allowance other in others) other.Return(other.Reserve());
+                await Task.Delay(100);
+            }
+        });
+        BlockHeader[] headers = [.. Enumerable.Range(1, Eth74Protocol.MaxProofsPerRequest).Select(i => Committed((ulong)i, [(byte)i]))];
+        foreach (BlockHeader header in headers) _proofStore.Insert(header.Number, header.Hash!, new byte[proofLength]);
+
+        const int requests = 8;
+        for (int i = 0; i < requests; i++)
+        {
+            using GetDependencyProofsMessage request = new(i, headers.Select(static h => h.Hash!).ToArray().ToPooledList(headers.Length));
+            Handle(request, Eth74MessageCode.GetDependencyProofs);
+        }
+
+        TimeSpan deadline = Eth74Protocol.MaxServeBacklog * 3;
+        for (TimeSpan waited = TimeSpan.Zero; Delivered<DependencyProofsMessage>().Length < requests && waited < deadline; waited += TimeSpan.FromMilliseconds(50))
+            await Task.Delay(50);
+
+        await done.CancelAsync();
+        await othersRequesting;
+        long served = Delivered<DependencyProofsMessage>().Sum(static r => r.Proofs.Sum(static p => (long)p.Length));
+        foreach (DependencyProofServingBudget.Allowance other in others) other.Dispose();
+        // The share refills while the per-peer limiter spaces the responses out, and each of the few it lets through may
+        // overdraw it by one proof; without the split, those responses would each carry the soft limit.
+        long share = DependencyProofServingBudget.MaxServedBytesPerSecond / peers;
+        long bound = (long)(share * (1 + 2 * Eth74Protocol.MaxServeBacklog.TotalSeconds)) + 4 * proofLength;
+        Assert.That(served, Is.InRange(1, bound));
+    }
+
+    // The node-wide rate is a hard cap: many fresh connections, each with credit of its own, cannot together be served
+    // more than it, beyond the one proof that may take the node's budget below zero.
+    [Test]
+    public void Fresh_peers_together_are_served_no_more_than_the_node_wide_cap()
+    {
+        const int peers = 64;
+        const int proofLength = 256 * 1024;
+        BlockHeader[] headers = [.. Enumerable.Range(1, 8).Select(i => Committed((ulong)i, [(byte)i]))];
+        foreach (BlockHeader header in headers) _proofStore.Insert(header.Number, header.Hash!, new byte[proofLength]);
+        Eth74ProtocolHandler[] connections = [.. Enumerable.Range(0, peers).Select(_ => _connect(Session()))];
+
+        long started = Stopwatch.GetTimestamp();
+        foreach (Eth74ProtocolHandler connection in connections)
+        {
+            using GetDependencyProofsMessage request = new(1, headers.Select(static h => h.Hash!).ToArray().ToPooledList(headers.Length));
+            Handle(request, Eth74MessageCode.GetDependencyProofs, connection);
+        }
+
+        double elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
+        long served = Delivered<DependencyProofsMessage>().Sum(static r => r.Proofs.Sum(static p => (long)p.Length));
+        foreach (Eth74ProtocolHandler connection in connections) connection.Dispose();
+        long cap = DependencyProofServingBudget.MaxServedBytesPerSecond;
+        Assert.That(served, Is.InRange(1, cap + (long)(cap * elapsed) + proofLength));
+    }
+
+    // Only peers requesting proofs split the budget, so connections that ask for nothing do not shorten another's responses.
+    [Test]
+    public void Idle_peers_leave_their_share_to_requesting_ones()
+    {
+        DependencyProofServingBudget.Allowance[] idle = [.. Enumerable.Range(0, 15).Select(_ => _servingBudget.Join())];
+        BlockHeader[] headers = [.. Enumerable.Range(1, 8).Select(i => Committed((ulong)i, [(byte)i]))];
+        foreach (BlockHeader header in headers) _proofStore.Insert(header.Number, header.Hash!, new byte[Eth74Protocol.SoftResponseLimit / 8]);
+
+        using GetDependencyProofsMessage request = new(3, headers.Select(static h => h.Hash!).ToArray().ToPooledList(headers.Length));
+        Handle(request, Eth74MessageCode.GetDependencyProofs);
+        foreach (DependencyProofServingBudget.Allowance allowance in idle) allowance.Dispose();
+
+        Assert.That(Delivered<DependencyProofsMessage>().Single().Proofs, Has.Count.EqualTo(headers.Length));
+    }
+
     [Test]
     public async Task Requests_and_receives_proofs([Values] bool viaSyncPeerInterface)
     {
@@ -221,13 +335,13 @@ public class Eth74ProtocolHandlerTests
         return header;
     }
 
-    private void Handle<T>(T message, int code) where T : P2PMessage
+    private void Handle<T>(T message, int code, Eth74ProtocolHandler? handler = null) where T : P2PMessage
     {
         IByteBuffer buffer = _serializer.ZeroSerialize(message);
         try
         {
             buffer.ReadByte();
-            _handler.HandleMessage(new NettyBufferPacket(buffer) { PacketType = (byte)code });
+            (handler ?? _handler).HandleMessage(new NettyBufferPacket(buffer) { PacketType = (byte)code });
         }
         finally { buffer.Release(); }
     }

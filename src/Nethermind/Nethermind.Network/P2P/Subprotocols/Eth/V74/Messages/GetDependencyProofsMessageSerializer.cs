@@ -12,7 +12,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V74.Messages;
 public class GetDependencyProofsMessageSerializer : Eth66SerializerBase<GetDependencyProofsMessage>
 {
     private static readonly RlpLimit RlpLimit = RlpLimit.For<GetDependencyProofsMessage>(
-        Eth74Protocol.MaxProofsPerRequest, nameof(GetDependencyProofsMessage.Hashes));
+        Eth74Protocol.MaxRequestedHashes, nameof(GetDependencyProofsMessage.Hashes));
 
     protected override void SerializeInternal(ref RlpWriter writer, GetDependencyProofsMessage message)
     {
