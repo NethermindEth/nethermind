@@ -589,9 +589,9 @@
         "dependencies": {
           "BouncyCastle.Cryptography": "[2.7.0, )",
           "Ckzg.Bindings": "[2.1.8.1680, )",
+          "Ethereum.LeanPq": "[0.19.2, )",
           "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Crypto.Bls": "[0.3.17.15, )",
-          "Nethermind.Crypto.Lean": "[0.24.0.134, )",
           "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.0, )"
         }
@@ -1286,6 +1286,12 @@
         "resolved": "1.8.0",
         "contentHash": "RRwtaCXkXWsx0mmsReGDqCbRLtItfUbkRJlet1FpdciVhyMGKcPd57T1+8Jki9ojHlq9fntVhXQroOOgRak8DQ=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.19.2, )",
+        "resolved": "0.19.2",
+        "contentHash": "6J/boauzVluKmQMk0WuAzOtOLsVv5kFmh+ikWICjU+Jhsqz2J4rUQAMlmBoHWHhWT1FDWl4ZwVKoWZbFlPj7oQ=="
+      },
       "FastEnum": {
         "type": "CentralTransitive",
         "requested": "[2.0.8, )",
@@ -1436,12 +1442,6 @@
         "requested": "[0.3.17.15, )",
         "resolved": "0.3.17.15",
         "contentHash": "+xr/mF5oUDoh6z1e71p3wBmO9QcOD6hYNFrx04iEhxHWzfIa9E5+/qS5nS1XX5faKaw5s6PWNIxLVg9HUkVCxQ=="
-      },
-      "Nethermind.Crypto.Lean": {
-        "type": "CentralTransitive",
-        "requested": "[0.24.0.134, )",
-        "resolved": "0.24.0.134",
-        "contentHash": "F0I2He3nfL70bIdLvg+OJH81P/ekvT8gyrEI9N3VabK4m4sQZvAOb/0ZN2DmEbH+FcVJ4A/KO0xTzcnxj8RnPQ=="
       },
       "Nethermind.Crypto.SecP256k1": {
         "type": "CentralTransitive",
@@ -1758,6 +1758,12 @@
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.19.2, )",
+        "resolved": "0.19.2",
+        "contentHash": "6J/boauzVluKmQMk0WuAzOtOLsVv5kFmh+ikWICjU+Jhsqz2J4rUQAMlmBoHWHhWT1FDWl4ZwVKoWZbFlPj7oQ=="
+      },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
         "requested": "[7.5.1.1, )",
@@ -1799,12 +1805,6 @@
         "requested": "[0.3.17.15, )",
         "resolved": "0.3.17.15",
         "contentHash": "+xr/mF5oUDoh6z1e71p3wBmO9QcOD6hYNFrx04iEhxHWzfIa9E5+/qS5nS1XX5faKaw5s6PWNIxLVg9HUkVCxQ=="
-      },
-      "Nethermind.Crypto.Lean": {
-        "type": "CentralTransitive",
-        "requested": "[0.24.0.134, )",
-        "resolved": "0.24.0.134",
-        "contentHash": "F0I2He3nfL70bIdLvg+OJH81P/ekvT8gyrEI9N3VabK4m4sQZvAOb/0ZN2DmEbH+FcVJ4A/KO0xTzcnxj8RnPQ=="
       },
       "Nethermind.Crypto.SecP256k1": {
         "type": "CentralTransitive",
@@ -1860,6 +1860,12 @@
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.19.2, )",
+        "resolved": "0.19.2",
+        "contentHash": "6J/boauzVluKmQMk0WuAzOtOLsVv5kFmh+ikWICjU+Jhsqz2J4rUQAMlmBoHWHhWT1FDWl4ZwVKoWZbFlPj7oQ=="
+      },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
         "requested": "[7.5.1.1, )",
@@ -1901,12 +1907,6 @@
         "requested": "[0.3.17.15, )",
         "resolved": "0.3.17.15",
         "contentHash": "+xr/mF5oUDoh6z1e71p3wBmO9QcOD6hYNFrx04iEhxHWzfIa9E5+/qS5nS1XX5faKaw5s6PWNIxLVg9HUkVCxQ=="
-      },
-      "Nethermind.Crypto.Lean": {
-        "type": "CentralTransitive",
-        "requested": "[0.24.0.134, )",
-        "resolved": "0.24.0.134",
-        "contentHash": "F0I2He3nfL70bIdLvg+OJH81P/ekvT8gyrEI9N3VabK4m4sQZvAOb/0ZN2DmEbH+FcVJ4A/KO0xTzcnxj8RnPQ=="
       },
       "Nethermind.Crypto.SecP256k1": {
         "type": "CentralTransitive",
@@ -1962,6 +1962,12 @@
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.19.2, )",
+        "resolved": "0.19.2",
+        "contentHash": "6J/boauzVluKmQMk0WuAzOtOLsVv5kFmh+ikWICjU+Jhsqz2J4rUQAMlmBoHWHhWT1FDWl4ZwVKoWZbFlPj7oQ=="
+      },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
         "requested": "[7.5.1.1, )",
@@ -2003,12 +2009,6 @@
         "requested": "[0.3.17.15, )",
         "resolved": "0.3.17.15",
         "contentHash": "+xr/mF5oUDoh6z1e71p3wBmO9QcOD6hYNFrx04iEhxHWzfIa9E5+/qS5nS1XX5faKaw5s6PWNIxLVg9HUkVCxQ=="
-      },
-      "Nethermind.Crypto.Lean": {
-        "type": "CentralTransitive",
-        "requested": "[0.24.0.134, )",
-        "resolved": "0.24.0.134",
-        "contentHash": "F0I2He3nfL70bIdLvg+OJH81P/ekvT8gyrEI9N3VabK4m4sQZvAOb/0ZN2DmEbH+FcVJ4A/KO0xTzcnxj8RnPQ=="
       },
       "Nethermind.Crypto.SecP256k1": {
         "type": "CentralTransitive",
@@ -2064,6 +2064,12 @@
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.19.2, )",
+        "resolved": "0.19.2",
+        "contentHash": "6J/boauzVluKmQMk0WuAzOtOLsVv5kFmh+ikWICjU+Jhsqz2J4rUQAMlmBoHWHhWT1FDWl4ZwVKoWZbFlPj7oQ=="
+      },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
         "requested": "[7.5.1.1, )",
@@ -2105,12 +2111,6 @@
         "requested": "[0.3.17.15, )",
         "resolved": "0.3.17.15",
         "contentHash": "+xr/mF5oUDoh6z1e71p3wBmO9QcOD6hYNFrx04iEhxHWzfIa9E5+/qS5nS1XX5faKaw5s6PWNIxLVg9HUkVCxQ=="
-      },
-      "Nethermind.Crypto.Lean": {
-        "type": "CentralTransitive",
-        "requested": "[0.24.0.134, )",
-        "resolved": "0.24.0.134",
-        "contentHash": "F0I2He3nfL70bIdLvg+OJH81P/ekvT8gyrEI9N3VabK4m4sQZvAOb/0ZN2DmEbH+FcVJ4A/KO0xTzcnxj8RnPQ=="
       },
       "Nethermind.Crypto.SecP256k1": {
         "type": "CentralTransitive",
@@ -2166,6 +2166,12 @@
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.19.2, )",
+        "resolved": "0.19.2",
+        "contentHash": "6J/boauzVluKmQMk0WuAzOtOLsVv5kFmh+ikWICjU+Jhsqz2J4rUQAMlmBoHWHhWT1FDWl4ZwVKoWZbFlPj7oQ=="
+      },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
         "requested": "[7.5.1.1, )",
@@ -2207,12 +2213,6 @@
         "requested": "[0.3.17.15, )",
         "resolved": "0.3.17.15",
         "contentHash": "+xr/mF5oUDoh6z1e71p3wBmO9QcOD6hYNFrx04iEhxHWzfIa9E5+/qS5nS1XX5faKaw5s6PWNIxLVg9HUkVCxQ=="
-      },
-      "Nethermind.Crypto.Lean": {
-        "type": "CentralTransitive",
-        "requested": "[0.24.0.134, )",
-        "resolved": "0.24.0.134",
-        "contentHash": "F0I2He3nfL70bIdLvg+OJH81P/ekvT8gyrEI9N3VabK4m4sQZvAOb/0ZN2DmEbH+FcVJ4A/KO0xTzcnxj8RnPQ=="
       },
       "Nethermind.Crypto.SecP256k1": {
         "type": "CentralTransitive",
@@ -2268,6 +2268,12 @@
         "resolved": "2.1.8.1680",
         "contentHash": "SSJpHH7aXLUgCV4ism0fS91GyCDJ71JISXZfQcCoaYVaNDahgIQxWTQwj4vCnA85Inh3jr3sAn5Yt12vNthlBA=="
       },
+      "Ethereum.LeanPq": {
+        "type": "CentralTransitive",
+        "requested": "[0.19.2, )",
+        "resolved": "0.19.2",
+        "contentHash": "6J/boauzVluKmQMk0WuAzOtOLsVv5kFmh+ikWICjU+Jhsqz2J4rUQAMlmBoHWHhWT1FDWl4ZwVKoWZbFlPj7oQ=="
+      },
       "Microsoft.ClearScript.V8.Native.linux-arm64": {
         "type": "CentralTransitive",
         "requested": "[7.5.1.1, )",
@@ -2309,12 +2315,6 @@
         "requested": "[0.3.17.15, )",
         "resolved": "0.3.17.15",
         "contentHash": "+xr/mF5oUDoh6z1e71p3wBmO9QcOD6hYNFrx04iEhxHWzfIa9E5+/qS5nS1XX5faKaw5s6PWNIxLVg9HUkVCxQ=="
-      },
-      "Nethermind.Crypto.Lean": {
-        "type": "CentralTransitive",
-        "requested": "[0.24.0.134, )",
-        "resolved": "0.24.0.134",
-        "contentHash": "F0I2He3nfL70bIdLvg+OJH81P/ekvT8gyrEI9N3VabK4m4sQZvAOb/0ZN2DmEbH+FcVJ4A/KO0xTzcnxj8RnPQ=="
       },
       "Nethermind.Crypto.SecP256k1": {
         "type": "CentralTransitive",

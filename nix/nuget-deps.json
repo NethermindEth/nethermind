@@ -85,6 +85,11 @@
     "hash": "sha256-Xc8BOCI9M8gSM5raVnPezA4yeO1eoyxXPPn9jh5/RaY="
   },
   {
+    "pname": "Ethereum.LeanPq",
+    "version": "0.19.2",
+    "hash": "sha256-7JoIRtBZqFI4Nlr2yTT0gHEl9zn4GfSCs7aXGlK2+wY="
+  },
+  {
     "pname": "FastEnum",
     "version": "2.0.8",
     "hash": "sha256-s5kKCO7MqMso/yUjCC9zLmT8uY1f+QXN7vcXx/nTwok="
@@ -493,12 +498,6 @@
     "pname": "Nethermind.Crypto.Bls",
     "version": "0.3.17.15",
     "hash": "sha256-xw0BGEyPo9WTDj70Rme4eD/ISp7yEmvWSrln2xN0S6Y="
-  },
-  {
-    "pname": "Nethermind.Crypto.Lean",
-    "version": "0.24.0.134",
-    "hash": "sha256-cbpY3wkdAr3eh6COEZDAHep/bINqFuF94TCr4eqfFrY=",
-    "url": "https://apiint.nugettest.org/v3-flatcontainer/nethermind.crypto.lean/0.24.0.134/nethermind.crypto.lean.0.24.0.134.nupkg"
   },
   {
     "pname": "Nethermind.Crypto.SecP256k1",
