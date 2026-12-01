@@ -8,6 +8,7 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Serialization.Rlp;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Blockchain.Test.Blocks;
@@ -38,5 +39,23 @@ public class DependencyProofBlockStoreTests
 
         store.Delete(block.Number, block.Hash!);
         Assert.That(proofs.Get(block.Number, block.Hash!), Is.Null);
+    }
+
+    /// <summary>The empty proof needs no carrying, so a block committing to it is neither read for nor copied.</summary>
+    [Test]
+    public void Block_committing_to_the_empty_proof_is_returned_as_it_is()
+    {
+        IDependencyProofStore proofs = Substitute.For<IDependencyProofStore>();
+        Block block = Build.A.Block.WithNumber(1).TestObject;
+        block.Header.DependencyProofHash = Keccak.OfAnEmptyString;
+        block.Header.Hash = block.Header.CalculateHash();
+
+        Block withProof = proofs.WithProof(block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(withProof, Is.SameAs(block));
+            proofs.DidNotReceiveWithAnyArgs().Get(default, default!);
+        }
     }
 }

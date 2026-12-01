@@ -48,8 +48,8 @@ public static class BlockDependencyProof
         }
         else if (!trusted)
         {
+            // The cheap checks run first, so a proof refused on its size or version is never hashed.
             if (proof.Length > Eip8141Constants.MaxDependencyProofBytes) throw new InvalidBlockException(block, TooLarge);
-            if (proofHash != Keccak.Compute(proof)) throw new InvalidBlockException(block, HashMismatch);
             if (proof.Length != 0)
             {
                 // A node that cannot read the proof has no verdict on the block, which may well be valid.
@@ -57,6 +57,8 @@ public static class BlockDependencyProof
                 if (proof[0] != handler.Version) throw new InvalidBlockException(block, UnsupportedVersion);
                 if (proof.Length > handler.MaxBytes) throw new InvalidBlockException(block, TooLarge);
             }
+
+            if (proofHash != Keccak.Compute(proof)) throw new InvalidBlockException(block, HashMismatch);
         }
 
         return handler?.Attach(block, proof, trusted);
