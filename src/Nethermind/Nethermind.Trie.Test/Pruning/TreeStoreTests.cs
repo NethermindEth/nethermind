@@ -235,12 +235,11 @@ namespace Nethermind.Trie.Test.Pruning
             t2.Start();
             Assert.That(ready.Wait(TimeSpan.FromSeconds(5)), Is.True);
             go.Set();
-            Assert.That(t1.Join(TimeSpan.FromSeconds(5)), Is.True);
-            Assert.That(t2.Join(TimeSpan.FromSeconds(5)), Is.True);
-            Assert.That(fault, Is.Null);
-
             using (Assert.EnterMultipleScope())
             {
+                Assert.That(t1.Join(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(t2.Join(TimeSpan.FromSeconds(5)), Is.True);
+                Assert.That(fault, Is.Null);
                 Assert.That(trieStore.CachedNodesCount, Is.EqualTo(1));
                 Assert.That(trieStore.MemoryUsedByDirtyCache, Is.EqualTo(startSize + oneNodeSize));
             }
