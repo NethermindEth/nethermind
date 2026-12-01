@@ -52,10 +52,22 @@ public sealed class TxTrie : PatriciaTrie<Transaction>
 
     public static byte[][] CalculateProof(ReadOnlySpan<Transaction> transactions, int index)
     {
-        bool canBeParallel = transactions.Length > MinItemsForParallelRootHash;
-        using TrackingCappedArrayPool cappedArray = new(transactions.Length * 4, canBeParallel: canBeParallel);
-        byte[][] rootHash = new TxTrie(transactions, canBuildProof: true, bufferPool: cappedArray, canBeParallel: canBeParallel).BuildProof(index);
-        return rootHash;
+        if (transactions.IsEmpty) return [];
+        if ((uint)index >= (uint)transactions.Length)
+        {
+            bool canBeParallel = transactions.Length > MinItemsForParallelRootHash;
+            using TrackingCappedArrayPool cappedArray = new(transactions.Length * 4, canBeParallel: canBeParallel);
+            return new TxTrie(transactions, canBuildProof: true, bufferPool: cappedArray, canBeParallel: canBeParallel).BuildProof(index);
+        }
+
+        if (RuntimeInformation.IsSingleProcessor || transactions.Length <= MinItemsForParallelRootHash)
+        {
+            return new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, default)
+                .CalculateProof(index, out _, canBeParallel: false);
+        }
+
+        _ = CalculateParallel(transactions, index, out byte[][]? proof);
+        return proof!;
     }
 
     public static Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions) =>
@@ -64,9 +76,9 @@ public sealed class TxTrie : PatriciaTrie<Transaction>
     internal static Hash256 CalculateRoot(ReadOnlySpan<Transaction> transactions, bool canBeParallel) =>
         !canBeParallel || RuntimeInformation.IsSingleProcessor || transactions.Length <= MinItemsForParallelRootHash
             ? new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, default).Calculate(canBeParallel: false)
-            : CalculateParallelRoot(transactions);
+            : CalculateParallel(transactions, proofIndex: -1, out _);
 
-    private static Hash256 CalculateParallelRoot(ReadOnlySpan<Transaction> transactions)
+    private static Hash256 CalculateParallel(ReadOnlySpan<Transaction> transactions, int proofIndex, out byte[][]? proof)
     {
         using ArrayPoolList<ReadOnlyMemory<byte>> encoded = new(transactions.Length, transactions.Length);
         using ArrayPoolList<int> lengths = new(transactions.Length, transactions.Length);
@@ -77,7 +89,17 @@ public sealed class TxTrie : PatriciaTrie<Transaction>
             ReadOnlyMemory<byte> value = transaction.PreHash;
             int length = value.IsEmpty ? _txDecoder.GetLength(transaction, RlpBehaviors.SkipTypedWrapping) : value.Length;
             if (length > Array.MaxLength - totalLength)
-                return new IndexedTrieRoot.Calculator<Transaction, TransactionEncoder>(transactions, default).Calculate(canBeParallel: false);
+            {
+                IndexedTrieRoot.Calculator<Transaction, TransactionEncoder> sequential = new(transactions, default);
+                if (proofIndex < 0)
+                {
+                    proof = null;
+                    return sequential.Calculate(canBeParallel: false);
+                }
+
+                proof = sequential.CalculateProof(proofIndex, out Hash256 sequentialRoot, canBeParallel: false);
+                return sequentialRoot;
+            }
             lengths[i] = length;
             totalLength += length;
         }
@@ -105,7 +127,16 @@ public sealed class TxTrie : PatriciaTrie<Transaction>
             encoded[i] = value;
             offset += length;
         }
-        return new IndexedTrieRoot.Calculator<ReadOnlyMemory<byte>, EncodedMemoryEncoder>(encoded.AsSpan(), default).Calculate();
+
+        IndexedTrieRoot.Calculator<ReadOnlyMemory<byte>, EncodedMemoryEncoder> calculator = new(encoded.AsSpan(), default);
+        if (proofIndex < 0)
+        {
+            proof = null;
+            return calculator.Calculate();
+        }
+
+        proof = calculator.CalculateProof(proofIndex, out Hash256 root);
+        return root;
     }
 
     public static Hash256 CalculateRoot(ReadOnlySpan<byte[]> encodedTransactions)

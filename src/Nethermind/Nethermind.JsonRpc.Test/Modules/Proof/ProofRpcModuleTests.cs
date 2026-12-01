@@ -27,6 +27,7 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Db;
 using Nethermind.Core.Test.Modules;
 using Nethermind.JsonRpc.Modules;
+using Nethermind.Serialization.Rlp;
 using Nethermind.State;
 using Nethermind.State.OverridableEnv;
 using Nethermind.State.Proofs;
@@ -340,9 +341,8 @@ public class ProofRpcModuleTests
     {
         Block block = _blockTree.FindBlock(1)!;
         Hash256 txHash = block.Transactions[StaleReceiptIndexTxIndex].Hash!;
-        // Ground truth for the proof content: the receipt trie is rebuilt from a fresh block retrace
-        // (see BuildReceiptProofs), never from the (possibly stale) IReceiptFinder, so this unsubstituted
-        // call for the same tx pins the same proof the stale-index arrangement below must still produce.
+        // Force the baseline call onto the same retrace path as the three-receipt stale-index arrangement below.
+        ArrangeReceiptFinder(block, txHash, [_receiptStorage.Get(block)[StaleReceiptIndexTxIndex]]);
         byte[][] expectedReceiptProof = _proofRpcModule.proof_getTransactionReceipt(txHash, false).Data!.ReceiptProof;
 
         ArrangeStaleReceiptIndex(scenario);
@@ -408,8 +408,8 @@ public class ProofRpcModuleTests
             call[3] = new Scope<ITracer>(tracer, scopeCloser);
             return true;
         });
-        // Only the retrace is substituted: the block and the stored receipts it is asked to prove are both real.
-        ArrangeReceiptFinder(block, txHash, _receiptStorage.Get(block), tracerEnv);
+        // A single stored receipt forces the retrace fallback while keeping the block and its hash intact.
+        ArrangeReceiptFinder(block, txHash, [_receiptStorage.Get(block)[0]], tracerEnv);
 
         string response = await RpcTest.TestSerializedRequest(_proofRpcModule, "proof_getTransactionReceipt", txHash, false);
 
@@ -419,19 +419,127 @@ public class ProofRpcModuleTests
             """{"jsonrpc":"2.0","error":{"code":-32002,"message":"Unable to re-execute block 1 (0xda4b91...9f813d) for a receipt proof"},"id":67}"""));
     }
 
-    /// <remarks>
-    /// Runs the real tracer environment. Without the parent check, an unknown parent retraces over empty state and
-    /// fails on the first transaction with "insufficient funds", and a pruned one with a missing trie node.
-    /// </remarks>
     [Test]
-    public void When_parent_state_is_unavailable_transaction_receipt_fails_with_resource_unavailable([Values] bool parentHeaderKnown)
+    public void When_stored_receipts_match_receipts_root_transaction_receipt_skips_retrace([Values(0, 1)] int txIndex, [Values] bool staleReceiptIndex)
     {
         Block block = _blockTree.FindBlock(1)!;
-        Hash256 txHash = block.Transactions[0].Hash!;
+        Hash256 txHash = block.Transactions[txIndex].Hash!;
+        TxReceipt[] storedReceipts = _receiptStorage.Get(block);
+        TxReceipt[] servedReceipts =
+        [
+            new TxReceipt(storedReceipts[0]) { Index = staleReceiptIndex ? 1 : 0 },
+            new TxReceipt(storedReceipts[1]) { Index = staleReceiptIndex ? 0 : 1 }
+        ];
+        IOverridableEnv<ITracer> tracerEnv = Substitute.For<IOverridableEnv<ITracer>>();
+        ArrangeReceiptFinder(block, txHash, servedReceipts, tracerEnv);
+
+        ReceiptWithProof? result = _proofRpcModule.proof_getTransactionReceipt(txHash, false).Data;
+
+        tracerEnv.DidNotReceiveWithAnyArgs().TryBuildAndOverrideAtTarget(null!, null, null, out _);
+        Assert.That(result, Is.Not.Null);
+        byte[][] expectedProof = ReceiptTrie.CalculateReceiptProofs(
+            London.Instance,
+            servedReceipts,
+            txIndex,
+            Rlp.GetDecoderOrThrow<TxReceipt>(RlpDecoderKey.Trie));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Receipt.TransactionIndex, Is.EqualTo(txIndex));
+            Assert.That(Keccak.Compute(result.ReceiptProof[0]), Is.EqualTo(block.Header.ReceiptsRoot));
+            Assert.That(result.ReceiptProof, Is.EqualTo(expectedProof));
+            Assert.That(Keccak.Compute(result.TxProof[0]), Is.EqualTo(block.Header.TxRoot));
+        }
+    }
+
+    [Test]
+    public void When_parent_state_is_unavailable_and_stored_receipts_match_root_transaction_receipt_succeeds(
+        [Values] bool parentHeaderKnown,
+        [Values(0, 1)] int txIndex)
+    {
+        Block block = _blockTree.FindBlock(1)!;
+        Hash256 txHash = block.Transactions[txIndex].Hash!;
 
         IReceiptFinder receiptFinder = Substitute.For<IReceiptFinder>();
         receiptFinder.FindBlockHash(txHash).Returns(block.Hash);
         receiptFinder.Get(Arg.Any<Block>()).Returns(_receiptStorage.Get(block));
+        IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
+        blockFinder.FindBlock(Arg.Any<BlockParameter>()).Returns(block);
+        _stateHeaderProvider.Parent = parentHeaderKnown
+            ? Build.A.BlockHeader.WithNumber(0).WithHash(block.ParentHash!).WithStateRoot(TestItem.KeccakH).TestObject
+            : null;
+        RebuildContainerWith(receiptFinder, blockFinder: blockFinder);
+
+        ResultWrapper<ReceiptWithProof?> result = _proofRpcModule.proof_getTransactionReceipt(txHash, false);
+
+        Assert.That(result.Data, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(result.Data.Receipt.TransactionIndex, Is.EqualTo(txIndex));
+            Assert.That(Keccak.Compute(result.Data.ReceiptProof[0]), Is.EqualTo(block.Header.ReceiptsRoot));
+            Assert.That(Keccak.Compute(result.Data.TxProof[0]), Is.EqualTo(block.Header.TxRoot));
+        }
+    }
+
+    [Test]
+    public void When_stored_receipts_omit_trie_fields_transaction_receipt_falls_back_to_retrace()
+    {
+        Block block = _blockTree.FindBlock(1)!;
+        Hash256 txHash = block.Transactions[0].Hash!;
+        TxReceipt[] tracedReceipts =
+        [
+            new TxReceipt { TxHash = txHash, PostTransactionState = TestItem.KeccakA, GasUsedTotal = 21_000, Logs = [] },
+            new TxReceipt { TxHash = block.Transactions[1].Hash, PostTransactionState = TestItem.KeccakB, GasUsedTotal = 42_000, Logs = [] }
+        ];
+        IRlpDecoder<TxReceipt> trieDecoder = Rlp.GetDecoderOrThrow<TxReceipt>(RlpDecoderKey.Trie);
+        _specProvider = new TestSpecProvider(Frontier.Instance);
+        block.Header.ReceiptsRoot = ReceiptTrie.CalculateRoot(Frontier.Instance, tracedReceipts, trieDecoder);
+
+        // Compact eth/69-synced pre-Byzantium receipts omit PostTransactionState, mismatching ReceiptsRoot.
+        TxReceipt[] strippedStored =
+        [
+            new TxReceipt { TxHash = txHash, GasUsedTotal = 21_000, Logs = [] },
+            new TxReceipt { TxHash = block.Transactions[1].Hash, GasUsedTotal = 42_000, Logs = [] }
+        ];
+        ITracer tracer = Substitute.For<ITracer>();
+        tracer.TraceReceipts(Arg.Is<Block>(candidate => candidate.Hash == block.Hash)).Returns(tracedReceipts);
+        IDisposable scopeCloser = Substitute.For<IDisposable>();
+        IOverridableEnv<ITracer> tracerEnv = Substitute.For<IOverridableEnv<ITracer>>();
+        tracerEnv.TryBuildAndOverrideAtTarget(null!, null, null, out _).ReturnsForAnyArgs(call =>
+        {
+            call[3] = new Scope<ITracer>(tracer, scopeCloser);
+            return true;
+        });
+        ArrangeReceiptFinder(block, txHash, strippedStored, tracerEnv);
+
+        ReceiptWithProof? result = _proofRpcModule.proof_getTransactionReceipt(txHash, false).Data;
+
+        tracer.Received(1).TraceReceipts(Arg.Is<Block>(candidate => candidate.Hash == block.Hash));
+        scopeCloser.Received(1).Dispose();
+        Hash256? proofRoot = result?.ReceiptProof is { Length: > 0 } nodes ? Keccak.Compute(nodes[0]) : null;
+        Assert.That(proofRoot, Is.EqualTo(block.Header.ReceiptsRoot));
+    }
+
+    /// <remarks>
+    /// Runs the real tracer environment when stored receipts do not match <c>receiptsRoot</c>. Without the parent check,
+    /// an unknown parent retraces over empty state and fails on the first transaction with "insufficient funds", and a
+    /// pruned one with a missing trie node.
+    /// </remarks>
+    [Test]
+    public void When_parent_state_is_unavailable_transaction_receipt_fails_with_resource_unavailable(
+        [Values] bool parentHeaderKnown,
+        [Values] bool countMismatch)
+    {
+        Block block = _blockTree.FindBlock(1)!;
+        Hash256 txHash = block.Transactions[0].Hash!;
+        TxReceipt[] stored = _receiptStorage.Get(block);
+        TxReceipt[] mismatched = countMismatch
+            ? [stored[0]]
+            : [new TxReceipt(stored[0]) { GasUsedTotal = 1 }, new TxReceipt(stored[1]) { GasUsedTotal = 2 }];
+
+        IReceiptFinder receiptFinder = Substitute.For<IReceiptFinder>();
+        receiptFinder.FindBlockHash(txHash).Returns(block.Hash);
+        receiptFinder.Get(Arg.Any<Block>()).Returns(mismatched);
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
         blockFinder.FindBlock(Arg.Any<BlockParameter>()).Returns(block);
         // A known parent whose state root the node no longer holds, or no parent at all. The header must carry the
@@ -707,8 +815,8 @@ public class ProofRpcModuleTests
         Assert.That(response.Contains($"{ErrorCodes.InvalidParams}"), Is.True, "missing");
     }
 
-    [TestCase(true, "{\"jsonrpc\":\"2.0\",\"result\":{\"receipt\":{\"transactionHash\":\"0x9d335cdd632432bc4181dabfc07b9a614f1fcf9f0d2c0c1340e35a403875fdb1\",\"transactionIndex\":\"0x0\",\"blockHash\":\"0xda4b917515655b1aabcc9b01125df34a76c6ebb3e7e2f2b060d4daa70d9f813d\",\"blockNumber\":\"0x1\",\"cumulativeGasUsed\":\"0x0\",\"gasUsed\":\"0x0\",\"effectiveGasPrice\":\"0x1\",\"from\":\"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099\",\"to\":\"0x0000000000000000000000000000000000000000\",\"contractAddress\":null,\"logs\":[],\"logsBloom\":\"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"status\":\"0x0\",\"type\":\"0x0\"},\"txProof\":[\"0xf851a06117a58d8edcda760c88d4bddab0071e70676d4ff1593954cb01a66fad5fd2de80808080808080a0850e08970f6beee9bd3687c74e591429cf6f65d5faf9db298ddc627ac4a26a1b8080808080808080\",\"0xf86530b862f860800182a41094000000000000000000000000000000000000000001818026a0e4830571029d291f22478cbb60a04115f783fb687f9c3a98bf9d4a008f909817a010f0f7a1c274747616522ea29771cb026bf153362227563e2657d25fa57816bd\"],\"receiptProof\":[\"0xf851a0970464c5f98c507970da7d4e5fc0600a9927d9563cf08ed113dc42772e3ff11080808080808080a07e2d58ec5d664555812c48866e548a5e2e5d51dd5b0540d0c59b6c08932e80818080808080808080\",\"0xf9010f30b9010bf9010801825218b9010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c0\"],\"blockHeader\":\"0xf901f9a0a3e31eb259593976b3717142a5a9e90637f614d33e2ad13f01134ea00c24ca5aa01dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347940000000000000000000000000000000000000000a056e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421a009e11c477e0a0dfdfe036492b9bce7131991eb23bcf9575f9bff1e4016f90447a0e1b1585a222beceb3887dc6701802facccf186c2d0f6aa69e26ae0c431fc2b5db9010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000830f424001833d090080830f424183010203a02ba5557a4c62a513c7e56d1bf13373e0da6bec016755483e91589fe1c6d212e28800000000000003e8\"},\"id\":67}")]
-    [TestCase(false, "{\"jsonrpc\":\"2.0\",\"result\":{\"receipt\":{\"transactionHash\":\"0x9d335cdd632432bc4181dabfc07b9a614f1fcf9f0d2c0c1340e35a403875fdb1\",\"transactionIndex\":\"0x0\",\"blockHash\":\"0xda4b917515655b1aabcc9b01125df34a76c6ebb3e7e2f2b060d4daa70d9f813d\",\"blockNumber\":\"0x1\",\"cumulativeGasUsed\":\"0x0\",\"gasUsed\":\"0x0\",\"effectiveGasPrice\":\"0x1\",\"from\":\"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099\",\"to\":\"0x0000000000000000000000000000000000000000\",\"contractAddress\":null,\"logs\":[],\"logsBloom\":\"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"status\":\"0x0\",\"type\":\"0x0\"},\"txProof\":[\"0xf851a06117a58d8edcda760c88d4bddab0071e70676d4ff1593954cb01a66fad5fd2de80808080808080a0850e08970f6beee9bd3687c74e591429cf6f65d5faf9db298ddc627ac4a26a1b8080808080808080\",\"0xf86530b862f860800182a41094000000000000000000000000000000000000000001818026a0e4830571029d291f22478cbb60a04115f783fb687f9c3a98bf9d4a008f909817a010f0f7a1c274747616522ea29771cb026bf153362227563e2657d25fa57816bd\"],\"receiptProof\":[\"0xf851a0970464c5f98c507970da7d4e5fc0600a9927d9563cf08ed113dc42772e3ff11080808080808080a07e2d58ec5d664555812c48866e548a5e2e5d51dd5b0540d0c59b6c08932e80818080808080808080\",\"0xf9010f30b9010bf9010801825218b9010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c0\"]},\"id\":67}")]
+    [TestCase(true, "{\"jsonrpc\":\"2.0\",\"result\":{\"receipt\":{\"transactionHash\":\"0x9d335cdd632432bc4181dabfc07b9a614f1fcf9f0d2c0c1340e35a403875fdb1\",\"transactionIndex\":\"0x0\",\"blockHash\":\"0xda4b917515655b1aabcc9b01125df34a76c6ebb3e7e2f2b060d4daa70d9f813d\",\"blockNumber\":\"0x1\",\"cumulativeGasUsed\":\"0x0\",\"gasUsed\":\"0x0\",\"effectiveGasPrice\":\"0x1\",\"from\":\"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099\",\"to\":\"0x0000000000000000000000000000000000000000\",\"contractAddress\":null,\"logs\":[],\"logsBloom\":\"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"status\":\"0x0\",\"type\":\"0x0\"},\"txProof\":[\"0xf851a06117a58d8edcda760c88d4bddab0071e70676d4ff1593954cb01a66fad5fd2de80808080808080a0850e08970f6beee9bd3687c74e591429cf6f65d5faf9db298ddc627ac4a26a1b8080808080808080\",\"0xf86530b862f860800182a41094000000000000000000000000000000000000000001818026a0e4830571029d291f22478cbb60a04115f783fb687f9c3a98bf9d4a008f909817a010f0f7a1c274747616522ea29771cb026bf153362227563e2657d25fa57816bd\"],\"receiptProof\":[\"0xf851a0213320528b4b7a3aa33cbfa2743ca6f283acafb9aed6ff6a361733b44638c06d80808080808080a0357ae583b7567c56529c20ab3542313db4fcd58db87fb19f6b4b32c804a59e618080808080808080\",\"0xf9010d30b90109f901068080b9010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c0\"],\"blockHeader\":\"0xf901f9a0a3e31eb259593976b3717142a5a9e90637f614d33e2ad13f01134ea00c24ca5aa01dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347940000000000000000000000000000000000000000a056e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421a009e11c477e0a0dfdfe036492b9bce7131991eb23bcf9575f9bff1e4016f90447a0e1b1585a222beceb3887dc6701802facccf186c2d0f6aa69e26ae0c431fc2b5db9010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000830f424001833d090080830f424183010203a02ba5557a4c62a513c7e56d1bf13373e0da6bec016755483e91589fe1c6d212e28800000000000003e8\"},\"id\":67}")]
+    [TestCase(false, "{\"jsonrpc\":\"2.0\",\"result\":{\"receipt\":{\"transactionHash\":\"0x9d335cdd632432bc4181dabfc07b9a614f1fcf9f0d2c0c1340e35a403875fdb1\",\"transactionIndex\":\"0x0\",\"blockHash\":\"0xda4b917515655b1aabcc9b01125df34a76c6ebb3e7e2f2b060d4daa70d9f813d\",\"blockNumber\":\"0x1\",\"cumulativeGasUsed\":\"0x0\",\"gasUsed\":\"0x0\",\"effectiveGasPrice\":\"0x1\",\"from\":\"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099\",\"to\":\"0x0000000000000000000000000000000000000000\",\"contractAddress\":null,\"logs\":[],\"logsBloom\":\"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"status\":\"0x0\",\"type\":\"0x0\"},\"txProof\":[\"0xf851a06117a58d8edcda760c88d4bddab0071e70676d4ff1593954cb01a66fad5fd2de80808080808080a0850e08970f6beee9bd3687c74e591429cf6f65d5faf9db298ddc627ac4a26a1b8080808080808080\",\"0xf86530b862f860800182a41094000000000000000000000000000000000000000001818026a0e4830571029d291f22478cbb60a04115f783fb687f9c3a98bf9d4a008f909817a010f0f7a1c274747616522ea29771cb026bf153362227563e2657d25fa57816bd\"],\"receiptProof\":[\"0xf851a0213320528b4b7a3aa33cbfa2743ca6f283acafb9aed6ff6a361733b44638c06d80808080808080a0357ae583b7567c56529c20ab3542313db4fcd58db87fb19f6b4b32c804a59e618080808080808080\",\"0xf9010d30b90109f901068080b9010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c0\"]},\"id\":67}")]
     public async Task Can_get_receipt(bool withHeader, string expectedResult)
     {
         Hash256 txHash = _blockTree.FindBlock(1)!.Transactions[0].Hash!;
@@ -717,6 +825,8 @@ public class ProofRpcModuleTests
         {
             Assert.That(receiptWithProof.Receipt, Is.Not.Null);
             Assert.That(receiptWithProof.ReceiptProof.Length, Is.EqualTo(2));
+            Assert.That(Keccak.Compute(receiptWithProof.ReceiptProof[0]), Is.EqualTo(_blockTree.FindBlock(1)!.Header.ReceiptsRoot),
+                "the receipt proof proves against the block's receipts root");
             Assert.That(Keccak.Compute(receiptWithProof.TxProof[0]), Is.EqualTo(_blockTree.FindBlock(1)!.Header.TxRoot),
                 "the transaction proof proves against the block's transactions root");
 

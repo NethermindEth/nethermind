@@ -26,21 +26,22 @@ internal static class IndexedTrieRoot
 {
     internal const int LeafBatchSize = 16;
     private const int PrecomputedBranchLength = -Keccak.Size;
+    private const int BranchPrefixLength = 3;
+    private const int BranchChildCount = 16;
+    private const int MaxBranchContentLength = BranchChildCount * Rlp.LengthOfKeccakRlp + 1;
+    private const int MaxBranchLength = BranchPrefixLength + MaxBranchContentLength;
     private const int MaxHashBatchSize = 8;
     private const int MinHashBatchSize = 2;
     private const int KeccakRate = 136;
     private const int MaxEncodedPathLength = 6;
+    private const int MaxProofDepth = 12;
     private const int VectorByteLength = 32;
     private const int LeafBatchBufferLength = MaxHashBatchSize * (KeccakRate + Keccak.Size + 2 * sizeof(int)) + MaxEncodedPathLength;
     private const int MultiBlockLeafBufferLength = LeafBatchSize * (3 * sizeof(int) + MaxEncodedPathLength) + MaxHashBatchSize * (Keccak.Size + 2 * sizeof(int));
     private const int BranchBatchBufferLength = MaxHashBatchSize * (KeccakHash.Hash532InputLength + Keccak.Size + sizeof(int));
+    private const int BranchNodeBufferLength = MaxBranchLength + MaxEncodedPathLength;
     internal const int MinItemsForParallelRootHash = 64;
     internal const int MinReceiptsForParallelRootHash = LeafBatchSize;
-
-    private readonly struct PrecomputedBranches : IFlag
-    {
-        public static bool IsActive => true;
-    }
 
     internal enum LeafBatching
     {
@@ -79,22 +80,75 @@ internal static class IndexedTrieRoot
         private Vector256<byte> _element0;
     }
 
-    internal readonly ref struct Calculator<T, TEncoder>(ReadOnlySpan<T> items, TEncoder encoder,
-        ReadOnlySpan<NodeReference> leaves = default, Span<int> valueLengths = default, int valueLengthsStart = 0) where TEncoder : struct, IValueEncoder<T>
+    /// <summary>Holds one encoded branch or extension node and its encoded path.</summary>
+    [InlineArray((BranchNodeBufferLength + VectorByteLength - 1) / VectorByteLength)]
+    private struct BranchNodeBuffer
     {
-        private const int BranchPrefixLength = 3;
-        private const int BranchChildCount = 16;
+        private Vector256<byte> _element0;
+    }
+
+    [InlineArray(MinItemsForParallelRootHash)]
+    private struct SequentialLeafBuffer
+    {
+        private NodeReference _element0;
+    }
+
+    [InlineArray(MaxProofDepth)]
+    private struct ProofNodes
+    {
+        private byte[] _element0;
+    }
+
+    private struct ProofState
+    {
+        public ProofNodes Nodes;
+        public int Count;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void Record(ReadOnlySpan<byte> encoded) => Nodes[Count++] = encoded.ToArray();
+
+        public readonly byte[][] ToArray()
+        {
+            int count = Count;
+            byte[][] result = new byte[count][];
+            ref byte[] dst = ref MemoryMarshal.GetArrayDataReference(result);
+            for (int i = 0; i < count; i++)
+            {
+                Unsafe.Add(ref dst, i) = Nodes[count - 1 - i];
+            }
+            return result;
+        }
+    }
+
+    internal readonly ref struct Calculator<T, TEncoder>(ReadOnlySpan<T> items, TEncoder encoder,
+        ReadOnlySpan<NodeReference> leaves = default, Span<int> valueLengths = default, int valueLengthsStart = 0,
+        int proofTarget = 0) where TEncoder : struct, IValueEncoder<T>
+    {
         private const int MinimumBranchBatch = 2;
         private const int FullBranchLength = KeccakHash.Hash532InputLength;
-        private const int MaxBranchContentLength = 16 * Rlp.LengthOfKeccakRlp + 1;
         // A 136-byte Keccak rate block leaves 11 bytes for the longest RLP/path prefix and one for padding.
         private const int MaxSingleBlockValueLength = 124;
         private const int MaxMultiBlockValueLength = 16 * KeccakRate - 12;
         private readonly ReadOnlySpan<T> _items = items;
         private readonly ReadOnlySpan<NodeReference> _leaves = leaves;
         private readonly Span<int> _valueLengths = valueLengths;
+        // One-based target position so a default-constructed Calculator (0) disables proof collection.
+        private readonly int _proofTarget = proofTarget;
 
-        public Hash256 Calculate(bool canBeParallel = true, int minItemsForParallel = MinItemsForParallelRootHash)
+        public Hash256 Calculate(bool canBeParallel = true, int minItemsForParallel = MinItemsForParallelRootHash) =>
+            CalculateCore(ref Unsafe.NullRef<ProofState>(), canBeParallel, minItemsForParallel);
+
+        public byte[][] CalculateProof(int index, out Hash256 root, bool canBeParallel = true, int minItemsForParallel = MinItemsForParallelRootHash)
+        {
+            Debug.Assert((uint)index < (uint)_items.Length);
+            ProofState proof = default;
+            int target = GetPosition(index, _items.Length) + 1;
+            root = new Calculator<T, TEncoder>(_items, encoder, _leaves, _valueLengths, valueLengthsStart, target)
+                .CalculateCore(ref proof, canBeParallel, minItemsForParallel);
+            return proof.ToArray();
+        }
+
+        private Hash256 CalculateCore(ref ProofState proof, bool canBeParallel, int minItemsForParallel)
         {
             if (_items.IsEmpty) return Keccak.EmptyTreeHash;
             if (KeccakHash.MaxBatchWidth != 0 && _leaves.IsEmpty && _items.Length is >= MaxHashBatchSize and <= MinItemsForParallelRootHash
@@ -103,25 +157,26 @@ internal static class IndexedTrieRoot
                 Span<int> lengths = stackalloc int[_items.Length];
                 lengths.Fill(-1);
                 bool canBatch = TryGetMultiBlockLengths(lengths);
-                Calculator<T, TEncoder> calculator = new(_items, encoder, valueLengths: lengths);
-                return canBatch ? calculator.CalculateMultiBlockSequential() : calculator.CalculateRegular(canBeParallel, minItemsForParallel);
+                Calculator<T, TEncoder> calculator = new(_items, encoder, valueLengths: lengths, proofTarget: _proofTarget);
+                return canBatch ? calculator.CalculateMultiBlockSequential(ref proof) : calculator.CalculateRegular(ref proof, canBeParallel, minItemsForParallel);
             }
-            return CalculateRegular(canBeParallel, minItemsForParallel);
+            return CalculateRegular(ref proof, canBeParallel, minItemsForParallel);
         }
 
-        private Hash256 CalculateRegular(bool canBeParallel, int minItemsForParallel)
+        private Hash256 CalculateRegular(ref ProofState proof, bool canBeParallel, int minItemsForParallel)
         {
             // One batch is the floor: below it there is no fan-out, and a lone leaf gets the wrong depth.
             if (!canBeParallel || RuntimeInformation.IsSingleProcessor || _items.Length <= Math.Max(LeafBatchSize, minItemsForParallel))
-                return CalculateSequential();
-            return CalculateParallel();
+                return CalculateSequential(ref proof);
+            return CalculateParallel(ref proof);
         }
 
         internal bool TryGetMultiBlockLengths(Span<int> lengths)
         {
-            for (int position = 0; position < _items.Length; position++)
+            int count = _items.Length;
+            for (int position = 0; position < count; position++)
             {
-                int length = encoder.GetLength(_items[GetIndex(position)]);
+                int length = encoder.GetLength(_items[GetIndex(position, count)]);
                 lengths[position] = length;
                 if (length is <= MaxSingleBlockValueLength or > MaxMultiBlockValueLength) return false;
             }
@@ -139,11 +194,14 @@ internal static class IndexedTrieRoot
             Span<byte> hashes = memory.Slice(blocks.Length, batchSize * Keccak.Size);
             Span<int> positions = MemoryMarshal.Cast<byte, int>(memory.Slice(blocks.Length + hashes.Length, batchSize * sizeof(int)));
             int pending = 0;
+            int itemCount = _items.Length;
+            int proofPosition = _proofTarget - 1;
             for (int start = 0; start <= references.Length - BranchChildCount; start++)
             {
                 // Sixteen aligned consecutive indices share every RLP key nibble except the last.
-                int index = GetIndex(start);
-                if ((index & 15) != 0 || GetIndex(start + BranchChildCount - 1) != index + BranchChildCount - 1) continue;
+                int index = GetIndex(start, itemCount);
+                if ((index & 15) != 0 || GetIndex(start + BranchChildCount - 1, itemCount) != index + BranchChildCount - 1) continue;
+                if ((uint)(proofPosition - start) < BranchChildCount) continue;
                 bool allHashed = true;
                 for (int j = 0; j < BranchChildCount; j++)
                 {
@@ -195,22 +253,24 @@ internal static class IndexedTrieRoot
             return true;
         }
 
-        private Hash256 CalculateEncodedSequential()
+        private Hash256 CalculateEncodedSequential(ref ProofState proof)
         {
             using ArrayPoolList<NodeReference> references = new(_items.Length, _items.Length);
             CalculateEncodedLeafBatch(0, _items.Length, references.AsSpan());
-            return new Calculator<T, TEncoder>(_items, encoder, references.AsSpan()).CalculateSequential();
+            return new Calculator<T, TEncoder>(_items, encoder, references.AsSpan(),
+                _valueLengths, valueLengthsStart, _proofTarget).CalculateSequential(ref proof);
         }
 
-        private Hash256 CalculateMultiBlockSequential()
+        private Hash256 CalculateMultiBlockSequential(ref ProofState proof)
         {
             using ArrayPoolListRef<NodeReference> references = new(_items.Length, _items.Length);
             for (int start = 0; start < _items.Length; start += LeafBatchSize)
                 CalculateMultiBlockLeafBatch(start, Math.Min(start + LeafBatchSize, _items.Length), references.AsSpan());
-            return new Calculator<T, TEncoder>(_items, encoder, references.AsSpan()).CalculateSequential();
+            return new Calculator<T, TEncoder>(_items, encoder, references.AsSpan(),
+                _valueLengths, valueLengthsStart, _proofTarget).CalculateSequential(ref proof);
         }
 
-        private Hash256 CalculateParallel()
+        private Hash256 CalculateParallel(ref ProofState proof)
         {
             Debug.Assert(_items.Length > 1);
             using ArrayPoolList<T> inputs = new(_items);
@@ -220,8 +280,9 @@ internal static class IndexedTrieRoot
             TEncoder leafEncoder = encoder;
             ParallelUnbalancedWork.For(0, (_items.Length - 1) / LeafBatchSize + 1, RuntimeInformation.ParallelOptionsLogicalCores, batch =>
             {
+                int count = inputs.Count;
                 int start = batch * LeafBatchSize;
-                int end = start + Math.Min(LeafBatchSize, inputs.Count - start);
+                int end = start + Math.Min(LeafBatchSize, count - start);
                 Span<int> batchLengths = stackalloc int[leafEncoder.Batching == LeafBatching.MultiBlock && valueLengths is null ? LeafBatchSize : 0];
                 batchLengths.Fill(-1);
                 Calculator<T, TEncoder> calculator = new(inputs.AsSpan(), leafEncoder,
@@ -235,7 +296,7 @@ internal static class IndexedTrieRoot
                 }
                 if (KeccakHash.MaxBatchWidth != 0 && leafEncoder.Batching == LeafBatching.Encoded)
                 {
-                    int valueLength = leafEncoder.GetEncodedValue(inputs[calculator.GetIndex(start)]).Length;
+                    int valueLength = leafEncoder.GetEncodedValue(inputs[GetIndex(start, count)]).Length;
                     if (valueLength is >= Keccak.Size and <= MaxSingleBlockValueLength)
                     {
                         calculator.CalculateEncodedLeafBatch(start, end, references.AsSpan());
@@ -249,11 +310,8 @@ internal static class IndexedTrieRoot
                 }
                 for (int position = start; position < end; position++)
                 {
-                    Key key = calculator.GetKey(position);
-                    int depth = position == 0 ? 0 : CommonPrefix(key, calculator.GetKey(position - 1), 0);
-                    if (position + 1 < inputs.Count)
-                        depth = Math.Max(depth, CommonPrefix(key, calculator.GetKey(position + 1), 0));
-                    references[position] = calculator.Leaf(key, depth + 1, position);
+                    Key key = GetKey(position, count);
+                    references[position] = calculator.Leaf(key, GetLeafDepth(key, position, count), position);
                 }
             });
             // Indices 0-15 never form a batchable branch, so this is the smallest root holding a batch.
@@ -261,7 +319,8 @@ internal static class IndexedTrieRoot
             bool batchBranches = KeccakHash.MaxBatchWidth != 0 && _items.Length >= (MinimumBranchBatch + 1) * BranchChildCount
                 && references[BranchChildCount - 1].Length == Keccak.Size;
             if (batchBranches) BatchTerminalBranches(references.AsSpan());
-            return new Calculator<T, TEncoder>(_items, encoder, references.AsSpan()).CalculateSequential(batchBranches);
+            return new Calculator<T, TEncoder>(_items, encoder, references.AsSpan(),
+                valueLengths is null ? default : valueLengths.AsSpan(), 0, _proofTarget).CalculateSequential(ref proof, batchBranches);
         }
 
         [SkipLocalsInit]
@@ -281,24 +340,23 @@ internal static class IndexedTrieRoot
             Span<int> pathLengths = MemoryMarshal.Cast<byte, int>(storage.Slice(2 * metadataLength, metadataLength));
             Span<byte> paths = storage.Slice(3 * metadataLength, pathsLength);
             int maxPaddedLength = 0;
+            int itemCount = _items.Length;
             for (int position = start; position < end; position++)
             {
                 int slot = position - start;
-                Key key = GetKey(position);
-                int depth = position == 0 ? 0 : CommonPrefix(key, GetKey(position - 1), 0);
-                if (position + 1 < _items.Length)
-                    depth = Math.Max(depth, CommonPrefix(key, GetKey(position + 1), 0));
-                T item = _items[GetIndex(position)];
+                Key key = GetKey(position, itemCount);
+                int leafDepth = GetLeafDepth(key, position, itemCount);
+                T item = _items[GetIndex(position, itemCount)];
                 ReadOnlySpan<byte> value = encoder.GetEncodedValue(item);
                 int valueLength = value.IsEmpty ? GetLength(position) : value.Length;
                 paddedLengths[slot] = 0;
                 if (valueLength <= MaxSingleBlockValueLength || valueLength > MaxMultiBlockValueLength)
                 {
-                    references[position] = Leaf(key, depth + 1, position);
+                    references[position] = Leaf(key, leafDepth, position);
                     continue;
                 }
                 Span<byte> path = paths.Slice(slot * MaxEncodedPathLength, MaxEncodedPathLength);
-                int pathLength = EncodePath(key, depth + 1, key.Length - depth - 1, isLeaf: true, path);
+                int pathLength = EncodePath(key, leafDepth, key.Length - leafDepth, isLeaf: true, path);
                 int contentLength = Rlp.LengthOf(path[..pathLength]) + Rlp.LengthOfByteString(valueLength, 128);
                 int paddedLength = (Rlp.LengthOfSequence(contentLength) / KeccakRate + 1) * KeccakRate;
                 paddedLengths[slot] = paddedLength;
@@ -321,7 +379,7 @@ internal static class IndexedTrieRoot
                     if (paddedLengths[slot] != paddedLength) continue;
                     paddedLengths[slot] = 0;
                     int position = start + slot;
-                    T item = _items[GetIndex(position)];
+                    T item = _items[GetIndex(position, itemCount)];
                     ReadOnlySpan<byte> value = encoder.GetEncodedValue(item);
                     ReadOnlySpan<byte> path = paths.Slice(slot * MaxEncodedPathLength, pathLengths[slot]);
                     int valueLength = valueLengths[slot];
@@ -371,21 +429,20 @@ internal static class IndexedTrieRoot
             Span<int> lengths = MemoryMarshal.Cast<byte, int>(storage.Slice(blocksLength + hashesLength + indicesLength, indicesLength));
             Span<byte> path = storage.Slice(blocksLength + hashesLength + 2 * indicesLength, 6);
             int pending = 0;
+            int itemCount = _items.Length;
             for (int position = start; position < end; position++)
             {
-                Key key = GetKey(position);
-                int depth = position == 0 ? 0 : CommonPrefix(key, GetKey(position - 1), 0);
-                if (position + 1 < _items.Length)
-                    depth = Math.Max(depth, CommonPrefix(key, GetKey(position + 1), 0));
-                T item = _items[GetIndex(position)];
+                Key key = GetKey(position, itemCount);
+                int leafDepth = GetLeafDepth(key, position, itemCount);
+                T item = _items[GetIndex(position, itemCount)];
                 ReadOnlySpan<byte> value = encoder.GetEncodedValue(item);
                 int valueLength = value.IsEmpty ? GetLength(position) : value.Length;
                 if (valueLength < (encoder.Batching == LeafBatching.SmallValues ? 2 : Keccak.Size) || valueLength > MaxSingleBlockValueLength)
                 {
-                    references[position] = Leaf(key, depth + 1, position);
+                    references[position] = Leaf(key, leafDepth, position);
                     continue;
                 }
-                int pathLength = EncodePath(key, depth + 1, key.Length - depth - 1, isLeaf: true, path);
+                int pathLength = EncodePath(key, leafDepth, key.Length - leafDepth, isLeaf: true, path);
                 Span<byte> block = blocks.Slice(pending * rate, rate);
                 block.Clear();
                 RlpWriter writer = RlpWriter.ContentWriter(block);
@@ -426,100 +483,65 @@ internal static class IndexedTrieRoot
             }
         }
 
-        private Hash256 CalculateSequential(bool hasPrecomputedBranches = false)
+        private Hash256 CalculateSequential(ref ProofState proof, bool hasPrecomputedBranches = false)
         {
-            if (_leaves.IsEmpty && KeccakHash.MaxBatchWidth != 0 && CanBatchLeavesSequentially())
-                return CalculateEncodedSequential();
-            NodeReference root = _leaves.IsEmpty ? Build<OffFlag>(0, _items.Length, 0)
-                : hasPrecomputedBranches ? Build<PrecomputedBranches>(0, _items.Length, 0)
-                : Build<OnFlag>(0, _items.Length, 0);
-            return root.Length == 32 ? new Hash256(root.Value) : Keccak.Compute(root.Value.Bytes[..root.Length]);
+            if (_leaves.IsEmpty)
+                return CalculateUnbatchedSequential(ref proof);
+            if (_proofTarget != 0)
+            {
+                int proofPosition = _proofTarget - 1;
+                Key key = GetKey(proofPosition, _items.Length);
+                int depth = _items.Length == 1 ? 0 : GetLeafDepth(key, proofPosition, _items.Length);
+                _ = ProofLeaf(key, depth, proofPosition, precomputed: true, ref proof);
+            }
+            return BuildRoot(_leaves, hasPrecomputedBranches, _proofTarget, ref proof);
         }
 
         [SkipLocalsInit]
-        private NodeReference Build<TPrecomputed>(int start, int end, int depth) where TPrecomputed : struct, IFlag
+        private Hash256 CalculateUnbatchedSequential(ref ProofState proof)
         {
-            Key first = GetKey(start);
-            if (end - start == 1)
-                return TPrecomputed.IsActive ? _leaves[start] : Leaf(first, depth, start);
-
-            Key last = GetKey(end - 1);
-            int commonDepth = CommonPrefix(first, last, depth);
-
-            Span<byte> encoded = stackalloc byte[BranchPrefixLength + MaxBranchContentLength];
-            if (commonDepth != depth)
+            if (_items.Length == 1)
             {
-                Span<byte> path = stackalloc byte[6];
-                int pathLength = EncodePath(first, depth, commonDepth - depth, isLeaf: false, path);
-                NodeReference child = Build<TPrecomputed>(start, end, commonDepth);
-                int contentLength = Rlp.LengthOf(path[..pathLength]) + child.EncodedLength;
-                int position = Rlp.StartSequence(encoded, 0, contentLength);
-                position = Rlp.Encode(encoded, position, path[..pathLength]);
-                position += child.WriteTo(encoded[position..]);
-                return NodeReference.FromRlp(encoded[..position]);
+                Key key = GetKey(0, 1);
+                NodeReference single = _proofTarget == 0
+                    ? Leaf(key, 0, 0)
+                    : ProofLeaf(key, 0, 0, precomputed: false, ref proof);
+                return ToRootHash(single);
             }
 
-            // A completed terminal branch replaces its first leaf; extension paths above it still apply.
-            if (typeof(TPrecomputed) == typeof(PrecomputedBranches) && end - start == BranchChildCount && _leaves[start].Length == PrecomputedBranchLength)
-                return new NodeReference(_leaves[start].Value, Keccak.Size);
-            int offset = BranchPrefixLength;
-            if (TPrecomputed.IsActive && first.Length == depth + 1 && last.Length == first.Length)
-            {
-                // Within a fixed-length RLP prefix, indexed keys have consecutive final nibbles.
-                int firstNibble = first.Nibble(depth);
-                Debug.Assert(end - start == last.Nibble(depth) - firstNibble + 1);
-                encoded.Slice(offset, firstNibble).Fill(Rlp.EmptyByteArrayByte);
-                offset += firstNibble;
-                foreach (NodeReference child in _leaves.Slice(start, end - start))
-                    offset += child.WriteTo(encoded[offset..]);
-                int emptyChildren = 16 - firstNibble - (end - start);
-                encoded.Slice(offset, emptyChildren).Fill(Rlp.EmptyByteArrayByte);
-                offset += emptyChildren;
-            }
-            else
-            {
-                int cursor = start;
-                for (int nibble = 0; nibble < 16; nibble++)
-                {
-                    if (cursor == end || GetKey(cursor).Nibble(depth) != nibble)
-                    {
-                        encoded[offset++] = Rlp.EmptyByteArrayByte;
-                        continue;
-                    }
+            if (KeccakHash.MaxBatchWidth != 0 && CanBatchLeavesSequentially())
+                return CalculateEncodedSequential(ref proof);
 
-                    int next = cursor + 1;
-                    if (end - cursor >= 32)
-                    {
-                        int upper = end;
-                        while (next < upper)
-                        {
-                            int middle = next + ((upper - next) >> 1);
-                            if (GetKey(middle).Nibble(depth) == nibble) next = middle + 1;
-                            else upper = middle;
-                        }
-                    }
-                    else
-                    {
-                        while (next < end && GetKey(next).Nibble(depth) == nibble) next++;
-                    }
-                    NodeReference child = Build<TPrecomputed>(cursor, next, depth + 1);
-                    offset += child.WriteTo(encoded[offset..]);
-                    cursor = next;
-                }
+            int count = _items.Length;
+            Unsafe.SkipInit(out SequentialLeafBuffer stackLeaves);
+            using ArrayPoolListRef<NodeReference> pooledLeaves = count > MinItemsForParallelRootHash ? new(count, count) : default;
+            Span<NodeReference> leaves = count <= MinItemsForParallelRootHash
+                ? ((Span<NodeReference>)stackLeaves)[..count]
+                : pooledLeaves.AsSpan();
+            int proofPosition = _proofTarget - 1;
+            for (int position = 0; position < count; position++)
+            {
+                Key key = GetKey(position, count);
+                int depth = GetLeafDepth(key, position, count);
+                leaves[position] = position == proofPosition
+                    ? ProofLeaf(key, depth, position, precomputed: false, ref proof)
+                    : Leaf(key, depth, position);
             }
-            encoded[offset++] = Rlp.EmptyByteArrayByte;
-            int branchLength = offset - BranchPrefixLength;
-            int prefixLength = Rlp.StartSequence(encoded, 0, branchLength);
-            Debug.Assert(branchLength <= MaxBranchContentLength);
-            Debug.Assert(prefixLength <= BranchPrefixLength);
-            encoded.Slice(BranchPrefixLength, branchLength).CopyTo(encoded[prefixLength..]);
-            return NodeReference.FromRlp(encoded[..(prefixLength + branchLength)]);
+            return BuildRoot(leaves, hasPrecomputedBranches: false, _proofTarget, ref proof);
         }
 
         [SkipLocalsInit]
-        private NodeReference Leaf(Key key, int depth, int position)
+        private NodeReference Leaf(Key key, int depth, int position) =>
+            EncodeLeaf(key, depth, position, precomputed: false, collectProof: false, ref Unsafe.NullRef<ProofState>());
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private NodeReference ProofLeaf(Key key, int depth, int position, bool precomputed, ref ProofState proof) =>
+            EncodeLeaf(key, depth, position, precomputed, collectProof: true, ref proof);
+
+        [SkipLocalsInit]
+        private NodeReference EncodeLeaf(Key key, int depth, int position, bool precomputed, bool collectProof, ref ProofState proof)
         {
-            T item = _items[GetIndex(position)];
+            T item = _items[GetIndex(position, _items.Length)];
             Span<byte> path = stackalloc byte[6];
             int pathLength = EncodePath(key, depth, key.Length - depth, isLeaf: true, path);
             ReadOnlySpan<byte> encodedValue = encoder.GetEncodedValue(item);
@@ -559,7 +581,10 @@ internal static class IndexedTrieRoot
             }
             writer.EndSequence(sequence);
             Debug.Assert(writer.Length == totalLength);
-            NodeReference reference = NodeReference.FromRlp(buffer[..writer.Length]);
+            if (collectProof && (depth == 0 || writer.Length >= Keccak.Size))
+                proof.Record(buffer[..writer.Length]);
+            NodeReference reference = precomputed ? _leaves[position] : NodeReference.FromRlp(buffer[..writer.Length]);
+            Debug.Assert(!precomputed || reference == NodeReference.FromRlp(buffer[..writer.Length]));
 
             if (rented is not null) SafeArrayPool<byte>.Shared.Return(rented);
 
@@ -571,25 +596,166 @@ internal static class IndexedTrieRoot
 
         private int GetLength(int position)
         {
-            if (_valueLengths.IsEmpty) return encoder.GetLength(_items[GetIndex(position)]);
+            if (_valueLengths.IsEmpty) return encoder.GetLength(_items[GetIndex(position, _items.Length)]);
             ref int length = ref _valueLengths[position - valueLengthsStart];
-            if (length < 0) length = encoder.GetLength(_items[GetIndex(position)]);
+            if (length < 0) length = encoder.GetLength(_items[GetIndex(position, _items.Length)]);
             return length;
         }
+    }
 
-        private int GetIndex(int position)
+    private static Hash256 ToRootHash(in NodeReference root) =>
+        root.Length == Keccak.Size ? new Hash256(root.Value) : Keccak.Compute(root.Value.Bytes[..root.Length]);
+
+    private static Hash256 BuildRoot(ReadOnlySpan<NodeReference> leaves, bool hasPrecomputedBranches, int proofTarget, ref ProofState proof)
+    {
+        if (leaves.Length == 1)
+            return ToRootHash(leaves[0]);
+        int proofPosition = proofTarget - 1;
+        NodeReference root = proofTarget == 0
+            ? (hasPrecomputedBranches
+                ? Build<OnFlag, OffFlag>(leaves, 0, leaves.Length, 0, -1, ref proof)
+                : Build<OffFlag, OffFlag>(leaves, 0, leaves.Length, 0, -1, ref proof))
+            : (hasPrecomputedBranches
+                ? Build<OnFlag, OnFlag>(leaves, 0, leaves.Length, 0, proofPosition, ref proof)
+                : Build<OffFlag, OnFlag>(leaves, 0, leaves.Length, 0, proofPosition, ref proof));
+        return ToRootHash(root);
+    }
+
+    [SkipLocalsInit]
+    private static NodeReference Build<THasBranches, TProof>(
+        ReadOnlySpan<NodeReference> leaves, int start, int end, int depth, int proofPosition, ref ProofState proof)
+        where THasBranches : struct, IFlag
+        where TProof : struct, IFlag
+    {
+        Debug.Assert(end - start > 1);
+        int zeroPosition = Math.Min(leaves.Length - 1, 127);
+        Key first = GetKeyFromZeroPosition(start, zeroPosition);
+        Key last = GetKeyFromZeroPosition(end - 1, zeroPosition);
+        int commonDepth = CommonPrefix(first, last);
+
+        Unsafe.SkipInit(out BranchNodeBuffer buffer);
+        Span<byte> encoded = MemoryMarshal.AsBytes((Span<Vector256<byte>>)buffer);
+        if (commonDepth != depth)
         {
-            int zeroPosition = Math.Min(_items.Length - 1, 127);
-            return position < zeroPosition ? position + 1 : position == zeroPosition ? 0 : position;
+            int pathLength = EncodePath(first, depth, commonDepth - depth, isLeaf: false, encoded[MaxBranchLength..]);
+            ReadOnlySpan<byte> path = encoded.Slice(MaxBranchLength, pathLength);
+            NodeReference child = Build<THasBranches, TProof>(leaves, start, end, commonDepth, proofPosition, ref proof);
+            int contentLength = Rlp.LengthOf(path) + child.EncodedLength;
+            int position = Rlp.StartSequence(encoded, 0, contentLength);
+            position = Rlp.Encode(encoded, position, path);
+            position += child.WriteTo(encoded[position..]);
+            if (TProof.IsActive && (uint)(proofPosition - start) < (uint)(end - start) && (depth == 0 || position >= Keccak.Size))
+                proof.Record(encoded[..position]);
+            return NodeReference.FromRlp(encoded[..position]);
         }
 
-        private Key GetKey(int position)
+        // A completed terminal branch replaces its first leaf; extension paths above it still apply.
+        if (THasBranches.IsActive && end - start == BranchChildCount && leaves[start].Length == PrecomputedBranchLength)
         {
-            uint index = (uint)GetIndex(position);
-            if (index < 128) return new(index == 0 ? 128 : index, 2);
-            int byteCount = (32 - BitOperations.LeadingZeroCount(index) + 7) / 8;
-            return new(((ulong)(128 + byteCount) << (byteCount * 8)) | index, (byteCount + 1) * 2);
+            Debug.Assert(!TProof.IsActive || (uint)(proofPosition - start) >= BranchChildCount);
+            return new NodeReference(leaves[start].Value, Keccak.Size);
         }
+
+        int offset = BranchPrefixLength;
+        if (first.Length == depth + 1 && last.Length == first.Length)
+        {
+            // Within a fixed-length RLP prefix, indexed keys have consecutive final nibbles.
+            int firstNibble = first.Nibble(depth);
+            Debug.Assert(end - start == last.Nibble(depth) - firstNibble + 1);
+            encoded.Slice(offset, firstNibble).Fill(Rlp.EmptyByteArrayByte);
+            offset += firstNibble;
+            foreach (NodeReference child in leaves.Slice(start, end - start))
+                offset += child.WriteTo(encoded[offset..]);
+            int emptyChildren = 16 - firstNibble - (end - start);
+            encoded.Slice(offset, emptyChildren).Fill(Rlp.EmptyByteArrayByte);
+            offset += emptyChildren;
+        }
+        else
+        {
+            int cursor = start;
+            for (int nibble = 0; nibble < 16; nibble++)
+            {
+                if (cursor == end || GetKeyFromZeroPosition(cursor, zeroPosition).Nibble(depth) != nibble)
+                {
+                    encoded[offset++] = Rlp.EmptyByteArrayByte;
+                    continue;
+                }
+
+                int next = cursor + 1;
+                if (end - cursor >= 32)
+                {
+                    int upper = end;
+                    while (next < upper)
+                    {
+                        int middle = next + ((upper - next) >> 1);
+                        if (GetKeyFromZeroPosition(middle, zeroPosition).Nibble(depth) == nibble) next = middle + 1;
+                        else upper = middle;
+                    }
+                }
+                else
+                {
+                    while (next < end && GetKeyFromZeroPosition(next, zeroPosition).Nibble(depth) == nibble) next++;
+                }
+                NodeReference child = next - cursor == 1
+                    ? leaves[cursor]
+                    : Build<THasBranches, TProof>(leaves, cursor, next, depth + 1, proofPosition, ref proof);
+                offset += child.WriteTo(encoded[offset..]);
+                cursor = next;
+            }
+        }
+        encoded[offset++] = Rlp.EmptyByteArrayByte;
+        int branchLength = offset - BranchPrefixLength;
+        int prefixLength = Rlp.StartSequence(encoded, 0, branchLength);
+        Debug.Assert(branchLength <= MaxBranchContentLength);
+        Debug.Assert(prefixLength <= BranchPrefixLength);
+        encoded.Slice(BranchPrefixLength, branchLength).CopyTo(encoded[prefixLength..]);
+        int totalBranchLength = prefixLength + branchLength;
+        if (TProof.IsActive && (uint)(proofPosition - start) < (uint)(end - start) && (depth == 0 || totalBranchLength >= Keccak.Size))
+            proof.Record(encoded[..totalBranchLength]);
+        return NodeReference.FromRlp(encoded[..totalBranchLength]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetIndex(int position, int count) =>
+        GetIndexFromZeroPosition(position, Math.Min(count - 1, 127));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetIndexFromZeroPosition(int position, int zeroPosition) =>
+        position < zeroPosition ? position + 1 : position == zeroPosition ? 0 : position;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetPosition(int index, int count)
+    {
+        int zeroPosition = Math.Min(count - 1, 127);
+        return index == 0 ? zeroPosition : index <= zeroPosition ? index - 1 : index;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Key GetKey(int position, int count) =>
+        GetKeyFromZeroPosition(position, Math.Min(count - 1, 127));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Key GetKeyFromZeroPosition(int position, int zeroPosition)
+    {
+        uint index = (uint)GetIndexFromZeroPosition(position, zeroPosition);
+        return index < 128 ? new(((index == 0 ? 128UL : index) << 56) | 2) : GetMultiByteKey(index);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Key GetMultiByteKey(uint index)
+    {
+        int byteCount = (int)((uint)(39 - BitOperations.LeadingZeroCount(index)) >> 3);
+        return new(((ulong)(128 + byteCount) << 56) | ((ulong)index << (56 - byteCount * 8)) | (uint)((byteCount + 1) * 2));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetLeafDepth(Key key, int position, int count)
+    {
+        int zeroPosition = Math.Min(count - 1, 127);
+        int depth = position == 0 ? 0 : CommonPrefix(key, GetKeyFromZeroPosition(position - 1, zeroPosition));
+        if (position + 1 < count)
+            depth = Math.Max(depth, CommonPrefix(key, GetKeyFromZeroPosition(position + 1, zeroPosition)));
+        return depth + 1;
     }
 
     private static void HashMultiBlockLeaves(byte[] buffer, int paddedLength, Span<byte> hashes,
@@ -625,10 +791,11 @@ internal static class IndexedTrieRoot
             references[positions[i]] = new NodeReference(hashes[i], Keccak.Size);
     }
 
-    private static int CommonPrefix(Key first, Key last, int depth)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CommonPrefix(Key first, Key last)
     {
-        while (depth < Math.Min(first.Length, last.Length) && first.Nibble(depth) == last.Nibble(depth)) depth++;
-        return depth;
+        Debug.Assert(first != last);
+        return BitOperations.LeadingZeroCount(first.Packed ^ last.Packed) >> 2;
     }
 
     private static int EncodePath(Key key, int depth, int length, bool isLeaf, Span<byte> output)
@@ -645,9 +812,10 @@ internal static class IndexedTrieRoot
         return position;
     }
 
-    private readonly record struct Key(ulong Value, int Length)
+    private readonly record struct Key(ulong Packed)
     {
-        public int Nibble(int depth) => (int)(Value >> ((Length - depth - 1) * 4)) & 15;
+        public int Length => (int)(byte)Packed;
+        public int Nibble(int depth) => (int)((Packed << (depth << 2)) >> 60);
     }
 
     private static void HashTerminalBranches(Span<byte> blocks, Span<byte> hashes, ReadOnlySpan<int> positions,
