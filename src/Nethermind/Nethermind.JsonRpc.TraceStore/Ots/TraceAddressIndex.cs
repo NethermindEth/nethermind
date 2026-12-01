@@ -6,6 +6,7 @@ using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.ServiceStopper;
 using Nethermind.Db;
@@ -26,6 +27,8 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
     private const byte CheckpointFlagRewardsIndexed = 1;
     private const int RewardAuthorTopicIndex = 0;
     private const int MaxConcurrentIterators = 32;
+    private const int MinIntersectionWindow = 64;
+    private const int MaxIntersectionWindow = 16_384;
     private readonly IDb _traces;
     private readonly ITraceSerializer<ParityLikeTxTrace> _serializer;
     private readonly IBlockFinder _blocks;
@@ -455,7 +458,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
                 if (current == expectedCoverage || !IsCanonical(current)) Invalidate("canonical checkpoint changed");
                 return null;
             }
-            if (from > to || from < expectedCoverage.From || to > expectedCoverage.To) return null;
+            if (limit <= 0 || from > to || from < expectedCoverage.From || to > expectedCoverage.To) return null;
 
             (int[] Blocks, bool HasMore)? enumerated = query.IsIntersection
                 ? EnumerateIntersection(query.Sources, query.IntersectionToSources!, from, to, limit, ct)
@@ -489,7 +492,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
 
         using (stream)
         {
-            List<int> blocks = [];
+            using ArrayPoolListRef<int> blocks = new(limit);
             bool hasMore = false;
             while (stream.TryMoveNext(this, out int block, ct))
             {
@@ -508,32 +511,138 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
 
     private (int[] Blocks, bool HasMore)? EnumerateUnionLarge(PostingSource[] sources, int lower, int upper, int limit, CancellationToken ct)
     {
-        SortedSet<int> top = [];
-        int currentUpper = upper;
-        bool hasMore = false;
+        using ArrayPoolList<int> ownedCur = new(limit);
+        using ArrayPoolList<int> ownedScratch = new(limit);
+        ArrayPoolList<int> cur = ownedCur;
+        ArrayPoolList<int> scratch = ownedScratch;
+        return TryFillUnionLarge(sources, lower, upper, limit, ref cur, ref scratch, out bool hasMore, ct)
+            ? (cur.AsSpan().ToArray(), hasMore)
+            : null;
+    }
+
+    private bool TryFillUnionLarge(
+        PostingSource[] sources,
+        int lower,
+        int upper,
+        int limit,
+        ref ArrayPoolList<int> cur,
+        ref ArrayPoolList<int> scratch,
+        out bool hasMore,
+        CancellationToken ct)
+    {
+        cur.Clear();
+        hasMore = false;
+        if (lower > upper) return true;
+
         for (int i = 0; i < sources.Length; i++)
         {
             ct.ThrowIfCancellationRequested();
-            if (_stopped) return null;
-            using IEnumerator<int> e = OpenEnumerator(sources[i], lower, currentUpper);
-            while (e.MoveNext())
+            if (_stopped) return false;
+            if (hasMore && (long)cur[cur.Count - 1] == (long)lower + limit - 1) break;
+
+            int searchUpper = hasMore ? cur[cur.Count - 1] - 1 : upper;
+            using IEnumerator<int> e = OpenEnumerator(sources[i], lower, searchUpper);
+            if (!e.MoveNext()) continue;
+
+            int block = e.Current;
+            if (block > searchUpper) continue;
+
+            if (cur.Count == 0)
+            {
+                do
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (_stopped) return false;
+                    if (cur.Count == limit)
+                    {
+                        hasMore = true;
+                        break;
+                    }
+                    cur.Add(block);
+                }
+                while (MoveNextBounded(e, searchUpper, out block));
+                continue;
+            }
+
+            if (cur.Count == limit && block > cur[cur.Count - 1])
+            {
+                hasMore = true;
+                continue;
+            }
+
+            scratch.Clear();
+            ReadOnlySpan<int> existing = cur.AsSpan();
+            int existingIdx = existing.BinarySearch(block);
+            if (existingIdx < 0) existingIdx = ~existingIdx;
+            if (existingIdx > 0)
+            {
+                scratch.AddRange(existing[..existingIdx]);
+            }
+
+            bool hasEnum = true;
+            while (existingIdx < existing.Length && hasEnum)
             {
                 ct.ThrowIfCancellationRequested();
-                if (_stopped) return null;
-                int block = e.Current;
-                if (block > currentUpper) break;
-                if (top.Add(block) && top.Count > limit)
+                if (_stopped) return false;
+                if (scratch.Count == limit)
                 {
-                    top.Remove(top.Max);
                     hasMore = true;
-                    currentUpper = top.Max;
+                    break;
                 }
+
+                int existingBlock = existing[existingIdx];
+                if (existingBlock <= block)
+                {
+                    scratch.Add(existingBlock);
+                    existingIdx++;
+                    if (existingBlock < block) continue;
+                }
+                else
+                {
+                    scratch.Add(block);
+                }
+
+                hasEnum = MoveNextBounded(e, searchUpper, out block);
             }
+
+            while (existingIdx < existing.Length)
+            {
+                if (scratch.Count == limit)
+                {
+                    hasMore = true;
+                    break;
+                }
+                scratch.Add(existing[existingIdx++]);
+            }
+
+            while (hasEnum)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_stopped) return false;
+                if (scratch.Count == limit)
+                {
+                    hasMore = true;
+                    break;
+                }
+                scratch.Add(block);
+                hasEnum = MoveNextBounded(e, searchUpper, out block);
+            }
+
+            (cur, scratch) = (scratch, cur);
         }
 
-        int[] result = new int[top.Count];
-        top.CopyTo(result);
-        return (result, hasMore);
+        return true;
+    }
+
+    private static bool MoveNextBounded(IEnumerator<int> enumerator, int upper, out int block)
+    {
+        if (enumerator.MoveNext())
+        {
+            block = enumerator.Current;
+            if (block <= upper) return true;
+        }
+        block = 0;
+        return false;
     }
 
     private (int[] Blocks, bool HasMore)? EnumerateIntersection(
@@ -562,7 +671,7 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
 
             using (toStream)
             {
-                List<int> blocks = [];
+                using ArrayPoolListRef<int> blocks = new(limit);
                 bool hasMore = false;
                 bool hasTo = toStream.TryMoveNext(this, out int t, ct);
                 while (hasFrom && hasTo)
@@ -598,51 +707,105 @@ public sealed class TraceAddressIndex : IStoppableService, IAsyncDisposable
     private (int[] Blocks, bool HasMore)? EnumerateIntersectionLarge(
         PostingSource[] fromSources, PostingSource[] toSources, int lower, int upper, int limit, CancellationToken ct)
     {
-        PostingSource[] smaller = fromSources.Length <= toSources.Length ? fromSources : toSources;
-        PostingSource[] larger = ReferenceEquals(smaller, fromSources) ? toSources : fromSources;
+        PostingSource[] sideA = fromSources.Length <= toSources.Length ? fromSources : toSources;
+        PostingSource[] sideB = ReferenceEquals(sideA, fromSources) ? toSources : fromSources;
 
-        HashSet<int> filterSet = [];
-        for (int i = 0; i < smaller.Length; i++)
+        int windowLimit = (int)Math.Clamp((long)limit + 1, MinIntersectionWindow, MaxIntersectionWindow);
+        using ArrayPoolList<int> ownedA = new(windowLimit);
+        using ArrayPoolList<int> ownedB = new(windowLimit);
+        using ArrayPoolList<int> ownedScratch = new(windowLimit);
+        ArrayPoolList<int> bufA = ownedA;
+        ArrayPoolList<int> bufB = ownedB;
+        ArrayPoolList<int> scratch = ownedScratch;
+        using ArrayPoolListRef<int> results = new(limit);
+
+        if (!TryRefillSide(sideA, lower, ref bufA, out bool hasMoreA)) return null;
+        if (bufA.Count == 0) return ([], false);
+
+        if (!TryRefillSide(sideB, bufA[0], ref bufB, out bool hasMoreB)) return null;
+        if (bufB.Count == 0) return ([], false);
+
+        int idxA = 0;
+        int idxB = 0;
+        while (true)
         {
-            ct.ThrowIfCancellationRequested();
-            if (_stopped) return null;
-            using IEnumerator<int> e = OpenEnumerator(smaller[i], lower, upper);
-            while (e.MoveNext())
+            ReadOnlySpan<int> spanA = bufA.AsSpan();
+            ReadOnlySpan<int> spanB = bufB.AsSpan();
+            while (idxA < spanA.Length && idxB < spanB.Length)
             {
-                ct.ThrowIfCancellationRequested();
-                if (_stopped) return null;
-                filterSet.Add(e.Current);
-            }
-        }
-
-        if (filterSet.Count == 0) return ([], false);
-
-        SortedSet<int> top = [];
-        int currentUpper = upper;
-        bool hasMore = false;
-        for (int i = 0; i < larger.Length; i++)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (_stopped) return null;
-            using IEnumerator<int> e = OpenEnumerator(larger[i], lower, currentUpper);
-            while (e.MoveNext())
-            {
-                ct.ThrowIfCancellationRequested();
-                if (_stopped) return null;
-                int block = e.Current;
-                if (block > currentUpper) break;
-                if (filterSet.Contains(block) && top.Add(block) && top.Count > limit)
+                int a = spanA[idxA];
+                int b = spanB[idxB];
+                if (a == b)
                 {
-                    top.Remove(top.Max);
-                    hasMore = true;
-                    currentUpper = top.Max;
+                    if (results.Count == limit)
+                    {
+                        return (results.ToArray(), true);
+                    }
+                    results.Add(a);
+                    idxA++;
+                    idxB++;
+                }
+                else if (a < b)
+                {
+                    idxA++;
+                }
+                else
+                {
+                    idxB++;
                 }
             }
+
+            if (windowLimit < MaxIntersectionWindow)
+            {
+                windowLimit = Math.Min(MaxIntersectionWindow, windowLimit * 2);
+            }
+
+            if (idxA == bufA.Count && idxB == bufB.Count)
+            {
+                int last = bufA[bufA.Count - 1];
+                if (!hasMoreA || !hasMoreB || last >= upper) return (results.ToArray(), false);
+
+                if (!TryRefillSide(sideA, last + 1, ref bufA, out hasMoreA)) return null;
+                if (bufA.Count == 0) return (results.ToArray(), false);
+
+                if (!TryRefillSide(sideB, bufA[0], ref bufB, out hasMoreB)) return null;
+                if (bufB.Count == 0) return (results.ToArray(), false);
+
+                idxA = 0;
+                idxB = 0;
+            }
+            else if (idxA == bufA.Count)
+            {
+                int nextStart = bufB[idxB];
+                if (!hasMoreA || nextStart > upper) return (results.ToArray(), false);
+
+                if (!TryRefillSide(sideA, nextStart, ref bufA, out hasMoreA)) return null;
+                if (bufA.Count == 0) return (results.ToArray(), false);
+                idxA = 0;
+            }
+            else
+            {
+                int nextStart = bufA[idxA];
+                if (!hasMoreB || nextStart > upper) return (results.ToArray(), false);
+
+                if (!TryRefillSide(sideB, nextStart, ref bufB, out hasMoreB)) return null;
+                if (bufB.Count == 0) return (results.ToArray(), false);
+                idxB = 0;
+            }
         }
 
-        int[] result = new int[top.Count];
-        top.CopyTo(result);
-        return (result, hasMore);
+        bool TryRefillSide(PostingSource[] sources, int start, ref ArrayPoolList<int> buf, out bool hasMore)
+        {
+            if (!TryFillUnionLarge(sources, start, upper, windowLimit, ref buf, ref scratch, out hasMore, ct))
+            {
+                return false;
+            }
+            if (buf.Count > 0 && !hasMore)
+            {
+                upper = Math.Min(upper, buf[buf.Count - 1]);
+            }
+            return true;
+        }
     }
 
     private IEnumerator<int> OpenEnumerator(PostingSource source, int lower, int upper) =>

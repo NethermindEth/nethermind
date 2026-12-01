@@ -1229,40 +1229,118 @@ public class TraceStoreRpcModuleTests
     [Test]
     public async Task trace_filter_with_address_index_paginates_across_batches_with_after_and_count([Values] bool streaming)
     {
+        Address tailTarget = new("0x000000000000000000000000000000000000cafe");
+        Address[] filler = TestItem.Addresses
+            .Where(a => a != TestItem.AddressA && a != TestItem.AddressB && a != TestItem.AddressC
+                && a != TestItem.AddressD && a != TestItem.AddressE && a != TestItem.AddressF && a != tailTarget)
+            .ToArray();
+
         await using IndexedTraceFilterContext indexed = new(streaming: streaming, enableIndex: true, parallelization: 1);
         await using IndexedTraceFilterContext unindexed = new(streaming: streaming, enableIndex: false, parallelization: 1);
-        for (int i = 0; i < 270; i++)
+        for (int i = 0; i < 310; i++)
         {
-            ParityTraceAction action = i % 10 == 5 ? Call(TestItem.AddressD, TestItem.AddressE) : Call(TestItem.AddressA, TestItem.AddressB);
+            ParityTraceAction action = i == 304
+                ? Call(TestItem.AddressA, tailTarget)
+                : (i % 31) switch
+                {
+                    5 => Call(TestItem.AddressD, TestItem.AddressE),
+                    10 => Call(TestItem.AddressC, TestItem.AddressF),
+                    15 => Call(TestItem.AddressA, TestItem.AddressE),
+                    20 => Call(TestItem.AddressD, TestItem.AddressB),
+                    _ => Call(TestItem.AddressA, TestItem.AddressB),
+                };
+            action.Value = (UInt256)(i + 1);
             indexed.AddBlock([action]);
             unindexed.AddBlock([action]);
         }
 
         await indexed.BuildIndexAsync();
 
-        // Full range spans > 256 candidates (exercises multi-batch cursor loop).
-        TraceFilterForRpc full = new() { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA] };
-        JToken expectedFull = await unindexed.FilterResultAsync(full);
-        JToken actualFull = await indexed.FilterResultAsync(full);
+        Address[] largeUnionTo = [.. filler.Take(20), TestItem.AddressF];
+        Address[] manyFrom = [.. filler.Take(19), TestItem.AddressC, TestItem.AddressA];
+        Address[] manyTo = [.. filler.Skip(19).Take(19), TestItem.AddressF, TestItem.AddressB];
+        Address[] skewedTo = [.. filler.Skip(38).Take(34), tailTarget];
 
-        // Small page stops after the first stored read window instead of scanning all batches.
+        (string Name, int ExpectedCount, TraceFilterForRpc Query)[] modes =
+        [
+            ("from-only", 280, new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA] }),
+            ("small-intersection", 279, new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA, TestItem.AddressC], ToAddress = [TestItem.AddressB, TestItem.AddressF], Mode = TraceFilterMode.Intersection }),
+            ("large-union", 290, new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA], ToAddress = largeUnionTo, Mode = TraceFilterMode.Union }),
+            ("large-intersection", 279, new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = manyFrom, ToAddress = manyTo, Mode = TraceFilterMode.Intersection }),
+        ];
+
+        foreach ((string modeName, int expectedCount, TraceFilterForRpc query) in modes)
+        {
+            JToken expectedFull = await unindexed.FilterResultAsync(query);
+            JToken actualFull = await indexed.FilterResultAsync(query);
+
+            TraceFilterForRpc boundaryPage = new()
+            {
+                FromBlock = query.FromBlock,
+                ToBlock = query.ToBlock,
+                FromAddress = query.FromAddress,
+                ToAddress = query.ToAddress,
+                Mode = query.Mode,
+                After = 255,
+                Count = 5,
+            };
+            JToken expectedBoundary = await unindexed.FilterResultAsync(boundaryPage);
+            JToken actualBoundary = await indexed.FilterResultAsync(boundaryPage);
+
+            indexed.Serializer.Reset();
+            TraceFilterForRpc earlyPage = new()
+            {
+                FromBlock = query.FromBlock,
+                ToBlock = query.ToBlock,
+                FromAddress = query.FromAddress,
+                ToAddress = query.ToAddress,
+                Mode = query.Mode,
+                After = 2,
+                Count = 5,
+            };
+            JToken expectedEarly = await unindexed.FilterResultAsync(earlyPage);
+            JToken actualEarly = await indexed.FilterResultAsync(earlyPage);
+            int earlyReads = indexed.Serializer.DeserializeCount;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(actualFull.Count(), Is.EqualTo(expectedCount), modeName);
+                Assert.That(actualFull, Is.EqualTo(expectedFull).Using(JToken.EqualityComparer), modeName);
+                Assert.That(actualFull.ElementAtOrDefault(256), Is.EqualTo(expectedFull[256]).Using(JToken.EqualityComparer), $"{modeName} entry after 256 boundary");
+                Assert.That(actualBoundary.Count(), Is.EqualTo(5), $"{modeName} boundary page count");
+                Assert.That(actualBoundary, Is.EqualTo(expectedBoundary).Using(JToken.EqualityComparer), $"{modeName} boundary page");
+                Assert.That(actualBoundary.ElementAtOrDefault(1), Is.EqualTo(expectedFull[256]).Using(JToken.EqualityComparer), $"{modeName} boundary page entry 257");
+                Assert.That(actualEarly, Is.EqualTo(expectedEarly).Using(JToken.EqualityComparer), $"{modeName} early page");
+                Assert.That(earlyReads, Is.LessThanOrEqualTo(64), $"{modeName} early page reads");
+            }
+        }
+
+        // Skewed >32-source intersection: 1 busy sender across 280 blocks vs 35 recipients with a single match near the tail.
         indexed.Serializer.Reset();
-        TraceFilterForRpc paged = new() { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA], After = 2, Count = 5 };
-        JToken expectedPaged = await unindexed.FilterResultAsync(paged);
-        JToken actualPaged = await indexed.FilterResultAsync(paged);
-        int pagedReads = indexed.Serializer.DeserializeCount;
+        TraceFilterForRpc skewed = new()
+        {
+            FromBlock = new(1),
+            ToBlock = BlockParameter.Latest,
+            FromAddress = [TestItem.AddressA],
+            ToAddress = skewedTo,
+            Mode = TraceFilterMode.Intersection,
+            Count = 1,
+        };
+        JToken expectedSkewed = await unindexed.FilterResultAsync(skewed);
+        JToken actualSkewed = await indexed.FilterResultAsync(skewed);
+        int skewedReads = indexed.Serializer.DeserializeCount;
 
         // Zero count reads nothing.
         indexed.Serializer.Reset();
-        TraceFilterForRpc zero = new() { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA], Count = 0 };
+        TraceFilterForRpc zero = new() { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = manyFrom, ToAddress = manyTo, Mode = TraceFilterMode.Intersection, Count = 0 };
         JToken actualZero = await indexed.FilterResultAsync(zero);
         int zeroReads = indexed.Serializer.DeserializeCount;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(actualFull, Is.EqualTo(expectedFull).Using(JToken.EqualityComparer));
-            Assert.That(actualPaged, Is.EqualTo(expectedPaged).Using(JToken.EqualityComparer));
-            Assert.That(pagedReads, Is.LessThanOrEqualTo(64));
+            Assert.That(actualSkewed.Count(), Is.EqualTo(1));
+            Assert.That(actualSkewed, Is.EqualTo(expectedSkewed).Using(JToken.EqualityComparer));
+            Assert.That(skewedReads, Is.EqualTo(1));
             Assert.That(actualZero.Count(), Is.Zero);
             Assert.That(zeroReads, Is.Zero);
         }
