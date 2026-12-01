@@ -23,7 +23,7 @@ public class PersistWindowReadTests
     private static StateId State(ulong n) => n == 0 ? new StateId(0, Keccak.EmptyTreeHash) : new StateId(n, Keccak.Compute($"persist-window-{n}"));
 
     [Test]
-    public void Read_of_the_previous_persisted_block_during_a_persist_is_not_mixed_with_the_new_state()
+    public void Read_of_the_previous_persisted_block_during_a_persist_is_not_mixed_with_the_new_state([Values] bool leaseBeforePersist)
     {
         FlatDbConfig config = new()
         {
@@ -76,6 +76,8 @@ public class PersistWindowReadTests
             Assert.That(database.GetAccount(TestItem.AddressB)!.Balance, Is.EqualTo((UInt256)1000));
         }
 
+        using ReadOnlySnapshotBundle? before = leaseBeforePersist ? manager.GatherReadOnlySnapshotBundle(State(3)) : null;
+
         // Persist block 4 and publish it, then read block 3 before its snapshots are pruned.
         PersistPersistedChunk(4, prune: false);
 
@@ -88,11 +90,19 @@ public class PersistWindowReadTests
         catch (StateNotRetainedException)
         {
             // Block 3 is below the database state now: no state is a valid answer, a mixed one is not.
+            // Even a primed cache can be cleared by the background timer; the held lease is checked below.
         }
 
         Assert.That(manager.HasStateForBlock(State(3)), Is.False);
 
         repository.RemoveStatesUntil(4);
+        manager.DropStateNotReachableFrom(State(4));
+
+        if (before is not null)
+        {
+            Assert.That(before.GetAccount(TestItem.AddressB)?.Balance, Is.EqualTo((UInt256)1000),
+                "a block 3 bundle leased before the persist must still read block 3 after the prune");
+        }
 
         void PersistPersistedChunk(ulong n, bool prune)
         {
