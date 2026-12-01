@@ -3,7 +3,6 @@
 
 using System.Collections.Generic;
 using System.IO;
-using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Json;
@@ -30,7 +29,7 @@ internal sealed partial class NativeL1Rules
 
     private static NativeL1Rules LoadChiado()
     {
-        using Stream input = typeof(IConfig).Assembly.GetManifestResourceStream("Nethermind.Config.chainspec.chiado.json")
+        using Stream input = typeof(ChainSpecFileLoader).Assembly.GetManifestResourceStream("Nethermind.Specs.chainspec.chiado.json")
             ?? throw Invalid("missing embedded Chiado preset");
         using MemoryStream original = new();
         input.CopyTo(original);
@@ -62,11 +61,8 @@ internal sealed partial class NativeL1Rules
             DepositContractAddress = parameters.DepositContractAddress,
         };
         GethGenesisJson genesis = ChiadoExecutionGenesis(preset, config);
-        using MemoryStream encoded = new();
-        serializer.Serialize(encoded, genesis);
-        encoded.Position = 0;
         // The network profile commits an execution-envelope genesis; L1 evidence is post-merge only.
-        ChainSpec spec = new GethGenesisLoader(serializer).Load(encoded);
+        ChainSpec spec = new GethGenesisLoader(serializer).Load(genesis);
         spec.Parameters.FeeCollector = parameters.FeeCollector;
         spec.Parameters.Eip1559FeeCollectorTransition = parameters.Eip1559FeeCollectorTransition;
         spec.Parameters.Eip4844FeeCollectorTransitionTimestamp = parameters.Eip4844FeeCollectorTransitionTimestamp;
