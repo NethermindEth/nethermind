@@ -5,7 +5,6 @@ using System;
 using System.Net.Http;
 using Autofac;
 using Nethermind.Api;
-using Nethermind.Api.Extensions;
 using Nethermind.Config;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;

@@ -28,4 +28,7 @@ jq -n --arg node "$(docker image inspect --format '{{.Id}}' "$node_image")" \
     --arg deploy "$(docker image inspect --format '{{.Id}}' "$deploy_image")" \
     '{node: $node, deploy: $deploy}' > "$EEZ_CI_RESULT_DIR/prepared-images.json"
 docker save "$node_image" "$deploy_image" | zstd -T0 -3 > "$EEZ_CI_RESULT_DIR/upstream-images.tar.zst"
+for tool in forge cast anvil; do
+    install -m 755 "$(command -v "$tool")" "$EEZ_RUNTIME_DIR/$tool"
+done
 python3 "$HERE/bundle.py" pack --directory "$EEZ_CI_RESULT_DIR"

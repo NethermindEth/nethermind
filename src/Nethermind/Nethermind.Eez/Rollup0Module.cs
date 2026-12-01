@@ -5,7 +5,6 @@ using System;
 using System.Security;
 using Autofac;
 using Nethermind.Api;
-using Nethermind.Api.Extensions;
 using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus;

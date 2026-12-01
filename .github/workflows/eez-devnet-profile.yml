@@ -25,7 +25,7 @@ jobs:
       ${{ inputs.profile == 'rollupx' && matrix.suite == 'protocol' && 60
           || matrix.suite == 'protocol' && 30
           || inputs.profile == 'rollupx' && !startsWith(matrix.suite, 'embedded-') && 24
-          || matrix.suite == 'wave-mixed' && 20 || 15 }}
+          || (matrix.suite == 'wave-mixed' || matrix.suite == 'wave-state-chaining') && 20 || 15 }}
     env:
       EEZ_PROFILE: ${{ inputs.profile }}
       EEZ_SUITE: ${{ matrix.suite }}
@@ -62,10 +62,6 @@ jobs:
           echo "$EEZ_RUNTIME_DIR" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$EEZ_RUNTIME_DIR/lib" >> "$GITHUB_ENV"
           echo 'RUST_MIN_STACK=16777216' >> "$GITHUB_ENV"
-      - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@b00af27efadbc7b4ca8b82abbd903b17cc874d2a
-        with:
-          version: v1.7.1
       - name: Install Kurtosis
         if: matrix.suite != 'contracts' && !startsWith(matrix.suite, 'embedded-')
         run: |
