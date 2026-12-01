@@ -544,7 +544,8 @@ namespace Nethermind.Facade
             try
             {
                 txProcessor.SetBlockExecutionContext(in blockContext);
-                return txProcessor.Process(transaction, tracer, ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp);
+                return txProcessor.Process(transaction, tracer,
+                    ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees);
             }
             catch (InsufficientBalanceException)
             {

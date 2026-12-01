@@ -661,5 +661,46 @@ namespace Nethermind.Core.Test.Crypto
 
             Assert.That(authority, Is.EqualTo(signer.Address));
         }
+
+        [Test]
+        public void RecoverAddress_AuthorizationTuple_uses_sender_cache_and_separates_fields()
+        {
+            EthereumEcdsa ecdsa = new(BlockchainIds.Sepolia);
+            PrivateKey signer = Build.A.PrivateKey.TestObject;
+            ulong nonce = TestContext.CurrentContext.Random.NextULong(ulong.MaxValue / 2);
+            AuthorizationTuple tuple = ecdsa.Sign(signer, BlockchainIds.Sepolia, TestItem.AddressB, nonce);
+            AuthorizationTuple differentNonce = new(tuple.ChainId, tuple.CodeAddress, nonce + 1, tuple.AuthoritySignature);
+
+            Address? recovered = ecdsa.RecoverAddress(tuple);
+            Address? cached = NonRecoveringEcdsa(ecdsa.ChainId).RecoverAddress(tuple);
+            Address? differentCached = NonRecoveringEcdsa(ecdsa.ChainId).RecoverAddress(differentNonce);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(recovered, Is.EqualTo(signer.Address));
+                Assert.That(cached, Is.EqualTo(signer.Address));
+                Assert.That(differentCached, Is.Null);
+            }
+        }
+
+        [Test]
+        public void RecoverAddressCached_compact_signature_uses_sender_cache()
+        {
+            EthereumEcdsa ecdsa = new(BlockchainIds.Sepolia);
+            PrivateKey signer = Build.A.PrivateKey.TestObject;
+            ValueHash256 message = ValueKeccak.Compute(signer.PublicKey.Bytes);
+            Signature signature = ecdsa.Sign(signer, in message);
+
+            Address? recovered = ecdsa.RecoverAddressCached(signature.Bytes, signature.RecoveryId, in message);
+            Address? cached = NonRecoveringEcdsa(ecdsa.ChainId).RecoverAddressCached(signature.Bytes, signature.RecoveryId, in message);
+            Address? otherParity = NonRecoveringEcdsa(ecdsa.ChainId).RecoverAddressCached(signature.Bytes, (byte)(signature.RecoveryId ^ 1), in message);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(recovered, Is.EqualTo(signer.Address));
+                Assert.That(cached, Is.EqualTo(signer.Address));
+                Assert.That(otherParity, Is.Null);
+            }
+        }
     }
 }

@@ -3572,7 +3572,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 gas += (nuint)VeryLowGasCost.GasCost;
             }
 
-            nint shared = Entry(&ExecuteOpcode<MStore8Opcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+            nint shared = Entry(&ExecuteOpcode<MStore8Opcode<OffFlag, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 

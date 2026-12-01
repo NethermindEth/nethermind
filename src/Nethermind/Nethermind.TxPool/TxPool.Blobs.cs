@@ -7,6 +7,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Threading;
 using Nethermind.Int256;
 using Nethermind.TxPool.Collections;
 using System;
@@ -89,14 +90,7 @@ namespace Nethermind.TxPool
         public int TryGetBlobCellsAndProofsV1(byte[][] requestedBlobVersionedHashes, BlobCellMask requestedMask,
             BlobCellMask[] availableMasks, byte[][]?[] cells, byte[][]?[] proofs)
         {
-            int found = 0;
-            for (int i = 0; i < requestedBlobVersionedHashes.Length; i++)
-            {
-                if (_blobTransactions.TryGetBlobCellsAndProofsV1(requestedBlobVersionedHashes[i], requestedMask, out availableMasks[i], out cells[i], out proofs[i]))
-                {
-                    found++;
-                }
-            }
+            int found = _blobTransactions.TryGetBlobCellsAndProofsV1(requestedBlobVersionedHashes, requestedMask, availableMasks, cells, proofs);
 
             return found == requestedBlobVersionedHashes.Length || _includedBlobLocations is null
                 ? found
@@ -287,27 +281,77 @@ namespace Nethermind.TxPool
 
         private readonly record struct IncludedBlobRead(int OutputIndex, int RowIndex, int BlobIndex);
 
+        private readonly record struct ServableIncludedBlob(int OutputIndex, ShardBlobNetworkWrapper Wrapper, int BlobIndex);
+
         /// <summary>Fills the entries the blob pool left empty from the processed rows of recently included transactions.</summary>
         /// <returns>The number of entries filled.</returns>
         private int FillIncludedBlobCellsAndProofsV1(byte[][] requestedBlobVersionedHashes, BlobCellMask requestedMask,
-            Span<BlobCellMask> availableMasks, Span<byte[][]?> cells, Span<byte[][]?> proofs)
+            BlobCellMask[] availableMasks, byte[][]?[] cells, byte[][]?[] proofs)
         {
             using ArrayPoolListRef<IncludedBlobRead> reads = new(requestedBlobVersionedHashes.Length, requestedBlobVersionedHashes.Length);
             using ArrayPoolListRef<MempoolTransaction?> rows = ReadIncludedBlobRows(requestedBlobVersionedHashes, cells, reads.AsSpan(), out int readCount);
 
-            int filled = 0;
+            if (readCount == 0)
+            {
+                return 0;
+            }
+
+            if (readCount == 1 || !BlobTxDistinctSortedPool.HasExtendedCells(requestedMask) || !BlobTxDistinctSortedPool.CanParallelizePeerKzg)
+            {
+                int filled = 0;
+                foreach (IncludedBlobRead read in reads.AsSpan()[..readCount])
+                {
+                    int i = read.OutputIndex;
+                    if (TryGetServableIncludedBlob(rows[read.RowIndex], requestedBlobVersionedHashes[i], read.BlobIndex,
+                            ProofVersion.V1, out ShardBlobNetworkWrapper? wrapper)
+                        && TryBuildIncludedBlobCellsAndProofs(wrapper, read.BlobIndex, requestedBlobVersionedHashes[i], requestedMask, out availableMasks[i], out cells[i], out proofs[i]))
+                    {
+                        filled++;
+                    }
+                }
+
+                return filled;
+            }
+
+            ServableIncludedBlob[] servable = new ServableIncludedBlob[readCount];
+            int servableCount = 0;
             foreach (IncludedBlobRead read in reads.AsSpan()[..readCount])
             {
                 int i = read.OutputIndex;
                 if (TryGetServableIncludedBlob(rows[read.RowIndex], requestedBlobVersionedHashes[i], read.BlobIndex,
-                        ProofVersion.V1, out ShardBlobNetworkWrapper? wrapper)
-                    && TryBuildIncludedBlobCellsAndProofs(wrapper, read.BlobIndex, requestedMask, out availableMasks[i], out cells[i], out proofs[i]))
+                        ProofVersion.V1, out ShardBlobNetworkWrapper? wrapper))
                 {
-                    filled++;
+                    servable[servableCount++] = new ServableIncludedBlob(i, wrapper, read.BlobIndex);
                 }
             }
 
-            return filled;
+            if (servableCount == 0)
+            {
+                return 0;
+            }
+
+            if (servableCount == 1)
+            {
+                ServableIncludedBlob item = servable[0];
+                return TryBuildIncludedBlobCellsAndProofs(item.Wrapper, item.BlobIndex, requestedBlobVersionedHashes[item.OutputIndex], requestedMask,
+                    out availableMasks[item.OutputIndex], out cells[item.OutputIndex], out proofs[item.OutputIndex])
+                    ? 1
+                    : 0;
+            }
+
+            int parallelFilled = 0;
+            ParallelUnbalancedWork.For(0, servableCount, BlobTxDistinctSortedPool.PeerKzgParallelOptions, index =>
+            {
+                ServableIncludedBlob item = servable[index];
+                int i = item.OutputIndex;
+                if (TryBuildIncludedBlobCellsAndProofs(item.Wrapper, item.BlobIndex, requestedBlobVersionedHashes[i], requestedMask,
+                        out availableMasks[i], out cells[i], out proofs[i]))
+                {
+                    Interlocked.Increment(ref parallelFilled);
+                }
+            });
+
+            return parallelFilled;
         }
 
         /// <summary>Gets the requested cells and their proofs of a blob from the processed row of a recently included transaction.</summary>
@@ -316,7 +360,7 @@ namespace Nethermind.TxPool
         {
             if (TryGetIncludedBlob(blobVersionedHash, ProofVersion.V1, out ShardBlobNetworkWrapper? wrapper, out int blobIndex))
             {
-                return TryBuildIncludedBlobCellsAndProofs(wrapper, blobIndex, requestedMask, out availableMask, out cells, out proofs);
+                return TryBuildIncludedBlobCellsAndProofs(wrapper, blobIndex, blobVersionedHash, requestedMask, out availableMask, out cells, out proofs);
             }
 
             availableMask = default;
@@ -327,11 +371,17 @@ namespace Nethermind.TxPool
 
         /// <summary>Builds the requested cells and their proofs of the blob at <paramref name="blobIndex"/> of an included transaction's wrapper.</summary>
         /// <remarks>The row holds the full blob, so the cells are computed from that blob alone, as the blob pool does for its full-blob transactions.</remarks>
-        private static bool TryBuildIncludedBlobCellsAndProofs(ShardBlobNetworkWrapper wrapper, int blobIndex, BlobCellMask requestedMask,
+        private bool TryBuildIncludedBlobCellsAndProofs(ShardBlobNetworkWrapper wrapper, int blobIndex, byte[] blobVersionedHash, BlobCellMask requestedMask,
             out BlobCellMask availableMask, [NotNullWhen(true)] out byte[][]? cells, [NotNullWhen(true)] out byte[][]? proofs)
         {
             if (!BlobTxDistinctSortedPool.TryBuildBlobCellsAndProofsResponse(
-                    [new BlobTxDistinctSortedPool.BlobCellsCandidate(wrapper, blobIndex)], requestedMask, out availableMask, out cells, out proofs)
+                    [new BlobTxDistinctSortedPool.BlobCellsCandidate(wrapper, blobIndex)],
+                    blobVersionedHash,
+                    requestedMask,
+                    _blobTransactions.ExtendedCellsCache,
+                    out availableMask,
+                    out cells,
+                    out proofs)
                 // Never null on success; TryBuildBlobCellsAndProofsResponse does not annotate its outs, so these satisfy the [NotNullWhen] contract.
                 || cells is null
                 || proofs is null)

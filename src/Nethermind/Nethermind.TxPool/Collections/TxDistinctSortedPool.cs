@@ -203,12 +203,20 @@ namespace Nethermind.TxPool.Collections
         private protected void UpdatePoolNonLocked(IAccountStateProvider accounts, UpdateGroupDelegate updateElements)
         {
             EnsureCapacity();
-            foreach ((AddressAsKey address, EnhancedSortedSet<MempoolTransaction> bucket) in _buckets)
+            BeginBulkUpdate();
+            try
             {
-                Debug.Assert(bucket.Count > 0);
+                foreach ((AddressAsKey address, EnhancedSortedSet<MempoolTransaction> bucket) in _buckets)
+                {
+                    Debug.Assert(bucket.Count > 0);
 
-                accounts.TryGetAccount(address, out AccountStruct account);
-                UpdateGroupNonLocked(account, bucket, updateElements);
+                    accounts.TryGetAccount(address, out AccountStruct account);
+                    UpdateGroupNonLocked(account, bucket, updateElements);
+                }
+            }
+            finally
+            {
+                EndBulkUpdate();
             }
         }
 
