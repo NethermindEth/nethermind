@@ -3183,6 +3183,27 @@ public partial class FrameTxProcessorTests
         }
     }
 
+    /// <summary>A processor whose repository cannot be overridden records a verified P256 result on the entry, in
+    /// ordinary execution and in the validation prefix, so later validations of the entry can reuse it.</summary>
+    [Test]
+    public void ProtocolProcessor_RecordsP256Result([Values] bool prefixOnly)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        TxFrameSignature signed = FrameTxTestFrames.FreshP256DigestSignature();
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        tx.FrameSignatures = [signed];
+        TxFrameSignature.SignerRecovery? before = signed.Recovered;
+
+        TransactionResult result = prefixOnly ? SimulateValidationPrefix(tx) : Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before, Is.Null);
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(signed.Recovered?.Signer, Is.EqualTo(signed.Signer), "the protocol processor records its result on the entry");
+        }
+    }
+
     /// <summary>A repository whose precompile, unlike the spec's, has been moved to another address.</summary>
     private OverridableCodeInfoRepository MovedPrecompile(Address precompile, Address movedTo)
     {
