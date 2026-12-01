@@ -342,6 +342,33 @@ public class ProofWrapperRelayTests
         }
     }
 
+    /// <summary>Peers that announce without delivering cannot hold every wanted wrapper: a peer within its equal share of them
+    /// displaces a waiting fetch of a peer over its share.</summary>
+    [Test]
+    public void Announcements_SilentPeersHoldingEveryFetch_LeaveRoomForAnotherPeer()
+    {
+        using Context context = new();
+        Task silence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+        for (int i = 0; i < 8; i++)
+        {
+            FakePeer silent = context.Peer();
+            silent.Gate = silence;
+            _ = context.Relay.OnAnnouncement(silent, Announcements(i * 512, 512));
+        }
+
+        int filled = context.Relay.FetchCount;
+        FakePeer other = context.Peer();
+        other.Gate = silence;
+        _ = context.Relay.OnAnnouncement(other, Announcements(10_000, 10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(filled, Is.EqualTo(4096), "precondition: the silent peers hold every fetch");
+            Assert.That(context.Relay.FetchCount, Is.EqualTo(4096));
+            Assert.That(() => other.Requests, Is.EqualTo(1).After(5000, 10));
+        }
+    }
+
     /// <summary>With its announcers full, a wanted wrapper takes a new announcer in place of one that failed.</summary>
     [Test]
     public async Task Announcers_WhenFull_ReplaceAFailedOne()

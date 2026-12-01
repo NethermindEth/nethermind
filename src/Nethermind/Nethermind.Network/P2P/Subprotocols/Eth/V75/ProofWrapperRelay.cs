@@ -249,6 +249,7 @@ public sealed class ProofWrapperRelay : IDisposable
             // RemovePeer, which takes the lock once the peer is gone.
             if (!_peers.TryGetValue(peer, out PeerState? state)) return Task.CompletedTask;
 
+            bool evictable = true;
             foreach (WrapperAnnouncement announcement in announcements)
             {
                 state.Announced.Set(announcement.Hash, announcement);
@@ -268,7 +269,8 @@ public sealed class ProofWrapperRelay : IDisposable
                 {
                     AddAnnouncer(fetch, peer);
                 }
-                else if (_fetches.Count < MaxFetches && state.Budget.Opened < MaxFetchesOpenedPerPeer)
+                else if (state.Budget.Opened < MaxFetchesOpenedPerPeer
+                    && (_fetches.Count < MaxFetches || (evictable && (evictable = TryEvictOverShare(state.Budget)))))
                 {
                     _fetches[announcement.Hash] = new Fetch(peer, state.Budget);
                     state.Budget.Opened++;
@@ -515,6 +517,23 @@ public sealed class ProofWrapperRelay : IDisposable
                 return;
             }
         }
+    }
+
+    /// <summary>Forgets a waiting fetch opened by a node over its equal share of <see cref="MaxFetches"/>, to make room for one
+    /// of <paramref name="budget"/>'s node within its share, so that peers announcing without delivering cannot hold them all.</summary>
+    /// <remarks>Called under <see cref="_lock"/>.</remarks>
+    private bool TryEvictOverShare(NodeBudget budget)
+    {
+        int share = MaxFetches / Math.Max(1, _peers.Count);
+        if (budget.Opened >= share) return false;
+        foreach ((ValueHash256 hash, Fetch fetch) in _fetches)
+        {
+            if (fetch.Fetcher is not null || fetch.Opener.Opened <= share) continue;
+            RemoveFetch(hash);
+            return true;
+        }
+
+        return false;
     }
 
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
