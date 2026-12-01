@@ -114,6 +114,7 @@ public class Eth74ProtocolHandler(
         for (int i = 0; i < served && totalSize < limit && !cancellationToken.IsCancellationRequested; i++)
         {
             byte[] proof = GetProof(hashes[i]);
+            if (!servingBudget.TryTake(Rlp.LengthOf(proof))) break;
             proofs.Add(proof);
             totalSize += Rlp.LengthOf(proof);
 
