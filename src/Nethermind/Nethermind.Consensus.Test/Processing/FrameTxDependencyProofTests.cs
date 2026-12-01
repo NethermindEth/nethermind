@@ -123,6 +123,24 @@ public class FrameTxDependencyProofTests
         }
     }
 
+    /// <summary>Sender recovery runs before the proofs are re-joined, so the re-joined secp256k1 proof frames have their
+    /// signers recovered here, off the execution thread.</summary>
+    [Test]
+    public void Attach_RecoversTheSignersOfTheRejoinedSecp256k1Proofs()
+    {
+        Block received = ReceivedCopy(ProducedBlock());
+
+        using IDisposable attached = BlockDependencyProof.Attach(
+            received, new FrameTxDependencyProof(new EthereumEcdsa(BlockchainIds.GenericNonRealNetwork)), trusted: false);
+
+        TxFrame frame = received.Transactions[0].Frames![0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frame.TryGetSecp256k1Recovery(new ValueHash256(frame.GetProofMsg()), out Address signer), Is.True);
+            Assert.That(signer, Is.EqualTo(TestItem.PrivateKeyB.Address));
+        }
+    }
+
     /// <summary>A frame that still carries its proof, as in a block the node produced, takes the block's proof once its
     /// length and digest match.</summary>
     [Test]
@@ -203,6 +221,21 @@ public class FrameTxDependencyProofTests
         {
             Assert.That(() => Attach(received), Throws.Nothing);
         }
+    }
+
+    /// <summary>The proofs a dependency proof lists are counted against the block's segregated proof frames before any
+    /// is decoded, so a proof listing far more allocates nothing for them.</summary>
+    [Test]
+    public void Attach_ProofListingMoreProofsThanFrames_IsRefusedWithoutDecodingThem()
+    {
+        const int listed = 1 << 20;
+        Block received = ReceivedCopy(ProducedBlock());
+        byte[] dependencyProof = Encode(Array.ConvertAll(new byte[listed][], static _ => Array.Empty<byte>()));
+
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        Assert.That(() => Handler.Attach(received, dependencyProof, trusted: false),
+            Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(FrameTxDependencyProof.ProofCountMismatch));
+        Assert.That(GC.GetAllocatedBytesForCurrentThread() - allocated, Is.LessThan(listed));
     }
 
     [Test]

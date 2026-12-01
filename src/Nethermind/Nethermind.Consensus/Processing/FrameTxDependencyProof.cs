@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Threading;
+using Nethermind.Crypto;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 
@@ -18,7 +20,9 @@ namespace Nethermind.Consensus.Processing;
 /// <remarks>Encoded as <c>DEPENDENCY_PROOF_VERSION_RAW || rlp([proof, ...])</c>, the proofs in block order: transaction
 /// order, then frame order, one per proof frame without <c>PROOF_READ_FLAG</c>, with no deduplication. A block without
 /// such a frame carries the empty proof.</remarks>
-public sealed class FrameTxDependencyProof : IDependencyProofHandler
+/// <param name="ecdsa">Recovers the signers of the re-joined secp256k1 proofs ahead of execution; without it they are
+/// recovered as they execute.</param>
+public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDependencyProofHandler
 {
     public const string Malformed = "dependency proof is malformed";
     public const string ProofCountMismatch = "dependency proof must carry exactly one proof per segregated proof frame";
@@ -90,6 +94,8 @@ public sealed class FrameTxDependencyProof : IDependencyProofHandler
         // Each segregated proof frame is charged its full limit, so a valid block never needs more verifier gas than its
         // own gas limit; checked before any verifier runs, as a bound on their work.
         if (ExceedsGasLimit(block)) throw new InvalidBlockException(block, VerifierGasExceedsBlockGasLimit);
+        // Counted before decoding, so a proof listing more proofs than the block has frames for allocates nothing for them.
+        if (CountProofs(proof) is { } listed && listed != CountSegregatedProofs(block)) throw new InvalidBlockException(block, ProofCountMismatch);
         if (!TryDecode(proof, out byte[][] proofs)) throw new InvalidBlockException(block, Malformed);
 
         Transaction[] transactions = block.Transactions;
@@ -124,6 +130,8 @@ public sealed class FrameTxDependencyProof : IDependencyProofHandler
             transactions[i].ClearLengthCache();
         }
 
+        // Sender recovery ran on the elided frames, which have no signature to recover.
+        if (ecdsa is not null) RecoverSecp256k1Proofs(ecdsa, transactions, originals);
         return new Restore(transactions, originals);
     }
 
@@ -169,6 +177,13 @@ public sealed class FrameTxDependencyProof : IDependencyProofHandler
 
         return proofs;
     }
+
+    private static void RecoverSecp256k1Proofs(IEthereumEcdsa ecdsa, Transaction[] transactions, TxFrame[]?[] rejoined) =>
+        ParallelUnbalancedWork.For(0, transactions.Length, (ecdsa, transactions, rejoined), static (i, state) =>
+        {
+            if (state.rejoined[i] is not null) RecoverSignatures.RecoverSecp256k1Proofs(state.ecdsa, state.transactions[i]);
+            return state;
+        });
 
     /// <summary>Gives the transactions back the frames <see cref="Attach"/> replaced, so the block, which caches and
     /// lookups share, keeps no proof it did not arrive with.</summary>
@@ -222,6 +237,39 @@ public sealed class FrameTxDependencyProof : IDependencyProofHandler
 
         /// <summary>Records the proofs a transaction added once it is in the block.</summary>
         public void Include(int addedLength) => _contentLength += addedLength;
+    }
+
+    /// <returns>The number of proofs <paramref name="dependencyProof"/> lists, or <see langword="null"/> when it is malformed.</returns>
+    private static int? CountProofs(byte[] dependencyProof)
+    {
+        if (dependencyProof.Length == 0) return 0;
+        if (dependencyProof.Length < 2 || dependencyProof[0] != Eip8141Constants.DependencyProofVersionRaw) return null;
+
+        try
+        {
+            RlpReader reader = new(dependencyProof.AsSpan(1));
+            return reader.EnterSequence(out _).CountItems(ProofsCountLimit);
+        }
+        catch (RlpReaderException)
+        {
+            return null;
+        }
+    }
+
+    private static int CountSegregatedProofs(Block block)
+    {
+        int count = 0;
+        foreach (Transaction tx in block.Transactions)
+        {
+            if (!tx.SupportsFrames) continue;
+
+            foreach (TxFrame frame in tx.Frames ?? [])
+            {
+                if (frame.IsProofSegregated) count++;
+            }
+        }
+
+        return count;
     }
 
     private static bool ExceedsGasLimit(Block block)
