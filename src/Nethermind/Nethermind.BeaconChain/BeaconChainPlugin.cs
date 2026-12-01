@@ -17,6 +17,7 @@ using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -81,6 +82,7 @@ public class BeaconChainModule : Module
             .AddSingleton<DataColumnSidecarPool>()
             .AddSingleton<ExecutionPayloadEnvelopePool>()
             .AddSingleton<BeaconP2P>()
+            .Bind<IGossipPublisher, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
             .AddSingleton<GossipRouter>()
             .AddSingleton<GossipMessageValidator>()
@@ -92,6 +94,7 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconSyncOrchestrator>()
             .AddSingleton<ForkChoiceSnapshotHolder>()
             .AddSingleton<ProposerLookaheadHolder>()
+            .AddSingleton<IBeaconNodeValidatorApi, BeaconNodeValidatorApi>()
             .AddSingleton<FailedBlockRoots>()
             .AddSingleton<IBlockImporterFactory, BlockImporterFactory>()
             .AddSingleton<INodeColumnCustodySource, BeaconDiscovery>(discovery => new DiscoveryNodeCustodySource(discovery))
