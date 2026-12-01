@@ -377,7 +377,7 @@ public partial class EngineModuleTests
     [Test]
     public async Task Eip8141_payload_round_trips_its_dependency_proof_through_getPayloadV7_and_newPayloadV7()
     {
-        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsEip8288Enabled = true };
+        IReleaseSpec spec = new OverridableReleaseSpec(Bogota.Instance) { IsDependencyProofEnabled = true };
         using MergeTestBlockchain chain = await CreateBlockchain(spec, new MergeConfig { TerminalTotalDifficulty = "0" });
         IEngineRpcModule rpc = chain.EngineRpcModule;
         Hash256 head = chain.BlockTree.HeadHash;
@@ -394,7 +394,7 @@ public partial class EngineModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(v6.ErrorCode, Is.EqualTo(MergeErrorCodes.UnsupportedFork));
-            Assert.That(executionPayload.DependencyProof, Is.Empty);
+            Assert.That(executionPayload.DependencyProof, Is.EqualTo(Array.Empty<byte>()));
             Assert.That(newPayload.Data.Status, Is.EqualTo(PayloadStatus.Valid), newPayload.Data.ValidationError);
         }
     }

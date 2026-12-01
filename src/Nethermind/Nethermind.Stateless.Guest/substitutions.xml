@@ -40,11 +40,11 @@
     </type>
   </assembly>
   <assembly fullname="Nethermind.Consensus">
-    <!-- EIP-8288: the guest's input carries no dependency proof and BlockProcessor skips both behind ZkEvmFlag,
-         but the scanner still walks them into the aggregation closure. -->
-    <type fullname="Nethermind.Consensus.Processing.FrameTxDependencyProof">
-      <method signature="System.Void Verify(Nethermind.Core.Block,Nethermind.Core.Crypto.ILeanProofVerifier,System.Boolean)" body="remove" />
-      <method signature="System.Void Commit(Nethermind.Core.Block)" body="remove" />
+    <!-- EIP-8141: the guest's input carries no dependency proof and BlockProcessor skips it behind ZkEvmFlag,
+         but the scanner still walks the proof's transport into the closure. -->
+    <type fullname="Nethermind.Consensus.Processing.BlockDependencyProof">
+      <method signature="System.IDisposable Attach(Nethermind.Core.Block,Nethermind.Consensus.Processing.IDependencyProofHandler,System.Boolean)" body="remove" />
+      <method signature="System.Void Build(Nethermind.Core.Block,Nethermind.Consensus.Processing.IDependencyProofHandler)" body="remove" />
     </type>
   </assembly>
 </linker>

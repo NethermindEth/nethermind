@@ -49,7 +49,7 @@ public class AggregatedTxProductionTests
         }
 
         Block received = Received(produced);
-        Assert.That(() => FrameTxDependencyProof.Verify(received, verifier), Throws.Nothing);
+        Assert.That(() => BlockDependencyProof.Attach(received, new AggregatedDependencyProofHandler(verifier), trusted: false), Throws.Nothing);
         Assert.That(received.Transactions.SelectMany(static tx => tx.Frames!).Where(static f => f.IsProofStripped),
             Has.All.Matches<TxFrame>(static f => f!.IsProofAggregated));
     }
@@ -160,7 +160,7 @@ public class AggregatedTxProductionTests
         inner.ProcessOne(default!, default, default!, default!, default).ReturnsForAnyArgs(call =>
         {
             Block processed = call.Arg<Block>();
-            FrameTxDependencyProof.Commit(processed);
+            BlockDependencyProof.Build(processed, handler: null);
             inner.TransactionsExecuted += Raise.Event<Action<Block>>(processed);
             return (processed, Array.Empty<TxReceipt>());
         });

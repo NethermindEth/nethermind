@@ -19,18 +19,21 @@ public static class Eth74Protocol
     /// <summary>Hashes per <c>GetDependencyProofs</c>, an implementation-defined limit.</summary>
     public const int MaxProofsPerRequest = BlocksRequest.MaxDependencyProofsPerRequest;
 
-    /// <summary><c>GetDependencyProofs</c> requests served per second per peer, at most
-    /// <see cref="SoftResponseLimit"/> of proofs each.</summary>
-    public const int MaxServedRequestsPerSecond = 4;
+    /// <summary>The serving budget per peer, in <see cref="ServeBudgetUnit"/>s per second: a request costs one unit and each
+    /// further unit of proofs it is served one more.</summary>
+    public const int MaxServedUnitsPerSecond = 4;
+
+    /// <summary>The proof bytes one unit of the serving budget pays for (1 MiB).</summary>
+    public const int ServeBudgetUnit = 1024 * 1024;
 
     /// <summary>How long a peer's requests may queue before further ones are answered with no proofs.</summary>
     public static readonly TimeSpan MaxServeBacklog = TimeSpan.FromSeconds(1);
 
     /// <summary>The largest valid <c>DependencyProofs</c> message data, checked before decompression.</summary>
     /// <remarks>A responder adds no proof once its entries reach <see cref="SoftResponseLimit"/>, so the last one may take them
-    /// past the limit by at most one EIP-8288 <c>MAX_DEPENDENCY_PROOF_BYTES</c> proof and its 4-byte prefix; the rest is the request ID
+    /// past the limit by at most one EIP-8141 <c>MAX_DEPENDENCY_PROOF_BYTES</c> proof and its 4-byte prefix; the rest is the request ID
     /// and the two list prefixes. Peers with a larger soft limit exceed this local cap.</remarks>
-    public const int LocalMaxResponseBytes = SoftResponseLimit + Eip8288Constants.MaxDependencyProofBytes + 4 + 19;
+    public const int LocalMaxResponseBytes = SoftResponseLimit + Eip8141Constants.MaxDependencyProofBytes + 4 + 19;
 
     /// <summary>Whether an advertised uncompressed size exceeds this client's cap for an <c>eth/74</c> message, checked before
     /// decompression.</summary>

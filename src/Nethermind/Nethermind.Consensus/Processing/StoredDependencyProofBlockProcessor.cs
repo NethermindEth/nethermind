@@ -10,7 +10,7 @@ using Nethermind.Evm.Tracing;
 
 namespace Nethermind.Consensus.Processing;
 
-/// <summary>Gives a block read back without its EIP-8288 dependency proof the proof stored for it, so its claims can be
+/// <summary>Gives a block read back without its EIP-8141 dependency proof the proof stored for it, so it can be
 /// checked.</summary>
 /// <remarks>Blocks are cached and read back without their proofs, which are kept apart from the bodies.</remarks>
 public sealed class StoredDependencyProofBlockProcessor(IBlockProcessor inner, IDependencyProofStore proofStore) : IBlockProcessor
@@ -23,5 +23,5 @@ public sealed class StoredDependencyProofBlockProcessor(IBlockProcessor inner, I
 
     public (Block Block, TxReceipt[] Receipts) ProcessOne(Block suggestedBlock, ProcessingOptions options, IBlockTracer blockTracer,
         IReleaseSpec spec, CancellationToken token = default) =>
-        inner.ProcessOne(spec.IsEip8288Enabled ? proofStore.WithProof(suggestedBlock) : suggestedBlock, options, blockTracer, spec, token);
+        inner.ProcessOne(spec.IsDependencyProofEnabled ? proofStore.WithProof(suggestedBlock) : suggestedBlock, options, blockTracer, spec, token);
 }

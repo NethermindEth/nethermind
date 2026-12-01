@@ -251,6 +251,79 @@ internal class FrameTxProofFilterTests
         }
     }
 
+    // Explicit digests, so editing one frame leaves the other claim's resolved input, and with it its cache key, unchanged.
+    [Test]
+    public void Accept_HeldClaimResubmittedBesideAlteredClaim_VerifiesOnlyTheAlteredClaim()
+    {
+        CountingPrecompile secp256k1 = new(Secp256k1VerifierPrecompile.Instance);
+        FrameTxProofFilter filter = CreateFilter(verifierPrecompiles: _ => secp256k1);
+        TxFrame held = DigestProof(TestItem.PrivateKeyB, 1);
+        TxFrame other = DigestProof(TestItem.PrivateKeyC, 2);
+        Assert.That(Accept(filter, FrameTx(TestItem.AddressA, held, other, SelfVerify(PrefixFrameGas))), Is.EqualTo(AcceptTxResult.Accepted));
+
+        TxFrame altered = WithProofByte(other, Eip8141Constants.Secp256k1ProofLength - 1, static b => (byte)(b ^ 1));
+        int runs = secp256k1.Runs;
+        AcceptTxResult result = Accept(filter, FrameTx(TestItem.AddressA, held, altered, SelfVerify(PrefixFrameGas)));
+        int alteredRuns = secp256k1.Runs - runs;
+        Accept(filter, FrameTx(TestItem.AddressA, held, altered, SelfVerify(PrefixFrameGas)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.ToString(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
+            Assert.That(alteredRuns, Is.EqualTo(1), "only the altered claim is verified");
+            Assert.That(secp256k1.Runs - runs, Is.EqualTo(2), "a claim that does not hold is not remembered");
+        }
+    }
+
+    [Test]
+    public void Accept_HeldClaimWithLowerGasLimit_IsVerifiedAgain()
+    {
+        FrameTxProofFilter filter = CreateFilter();
+        Assert.That(Accept(filter, FrameTx(TestItem.AddressA, DigestProof(TestItem.PrivateKeyB, 1), SelfVerify(PrefixFrameGas))),
+            Is.EqualTo(AcceptTxResult.Accepted));
+
+        AcceptTxResult starved = Accept(filter,
+            FrameTx(TestItem.AddressA, DigestProof(TestItem.PrivateKeyB, 1, Secp256k1ProofGas - 1), SelfVerify(PrefixFrameGas)));
+
+        Assert.That(starved.ToString(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
+    }
+
+    // Without EIP-2929 the verifier's access is free, so a frame limit of exactly the precompile's cost holds only before
+    // the head moves to a spec that charges the access.
+    [Test]
+    public void Accept_HeldClaimAfterTheVerificationCostRises_IsVerifiedAgain()
+    {
+        IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
+        specProvider.GetCurrentHeadSpec().Returns(new FreeAccessSpec(Eip8141Prototype.Instance), Eip8141Prototype.Instance);
+        FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>());
+        static Transaction Tx() => FrameTx(TestItem.AddressA, DigestProof(TestItem.PrivateKeyB, 1, Eip8141Constants.Secp256k1VerifierGasCost), SelfVerify(PrefixFrameGas));
+        Assert.That(Accept(filter, Tx()), Is.EqualTo(AcceptTxResult.Accepted));
+
+        AcceptTxResult result = Accept(filter, Tx());
+
+        Assert.That(result.ToString(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
+    }
+
+    private sealed class FreeAccessSpec(IReleaseSpec spec) : ReleaseSpecDecorator(spec)
+    {
+        public override bool IsEip2929Enabled => false;
+    }
+
+    private sealed class CountingPrecompile(IPrecompile inner) : IPrecompile
+    {
+        public int Runs { get; private set; }
+
+        public ulong BaseGasCost(IReleaseSpec releaseSpec) => inner.BaseGasCost(releaseSpec);
+
+        public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => inner.DataGasCost(inputData, releaseSpec);
+
+        public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
+        {
+            Runs++;
+            return inner.Run(inputData, releaseSpec);
+        }
+    }
+
     /// <summary>A leanSPHINCS verifier that cannot reach a verdict defers the transaction without one, so a node missing
     /// the native backend neither rejects a valid claim nor charges the peer for it.</summary>
     [Test]
@@ -399,11 +472,17 @@ internal class FrameTxProofFilterTests
         return result;
     }
 
-    private static FrameTxProofFilter CreateFilter(IChainHeadInfoProvider? headInfo = null)
+    private static AcceptTxResult Accept(FrameTxProofFilter filter, Transaction tx)
+    {
+        TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
+        return filter.Accept(tx, ref state, TxHandlingOptions.None);
+    }
+
+    private static FrameTxProofFilter CreateFilter(IChainHeadInfoProvider? headInfo = null, Func<Address, IPrecompile?>? verifierPrecompiles = null)
     {
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
-        return new FrameTxProofFilter(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(), headInfo);
+        return new FrameTxProofFilter(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(), headInfo, verifierPrecompiles);
     }
 
     /// <summary>A default-code self relay by <see cref="TestItem.AddressA"/> on its secp256k1 proof frame, led by

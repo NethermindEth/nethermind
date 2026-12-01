@@ -1444,7 +1444,7 @@ public class BlockchainProcessorTests
             .OnBlockProcessing(block =>
             {
                 if (block.Hash == _block1D2.Hash && !proofAvailable)
-                    throw new FrameTxDependencyProof.UnavailableException(FrameTxDependencyProof.Unavailable);
+                    throw new BlockDependencyProof.UnavailableException(BlockDependencyProof.Unavailable);
             });
         ProcessingResult? result = null;
         context.OnBlockRemoved((_, args) =>
@@ -1458,7 +1458,7 @@ public class BlockchainProcessorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(ProcessingResult.Exception));
-            Assert.That(logger.LogList, Has.None.Contains(FrameTxDependencyProof.Unavailable));
+            Assert.That(logger.LogList, Has.None.Contains(BlockDependencyProof.Unavailable));
         }
         context.IsInTree(_block1D2);
         proofAvailable = true;

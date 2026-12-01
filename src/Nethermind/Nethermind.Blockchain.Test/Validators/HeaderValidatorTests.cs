@@ -232,7 +232,7 @@ public class HeaderValidatorTests
     [TestCase(false, false, BlockErrorMessages.MissingDependencyProofHash)]
     public void When_orphaned_eip8141_header_dependency_proof_hash_presence_matches_fork(bool withHash, bool expectedResult, string? expectedError)
     {
-        TestSpecProvider specProvider = new(Eip8288Prototype.Instance);
+        TestSpecProvider specProvider = new(new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsDependencyProofEnabled = true });
         _validator = new HeaderValidator(_blockTree, Always.Valid, specProvider,
             new OneLoggerLogManager(new(_testLogger)));
 

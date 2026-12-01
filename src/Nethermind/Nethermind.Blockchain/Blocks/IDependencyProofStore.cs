@@ -6,7 +6,7 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Blockchain.Blocks;
 
-/// <summary>Stores EIP-8288 <c>dependency_proof</c>s by block number and hash, apart from the block bodies.</summary>
+/// <summary>Stores EIP-8141 <c>dependency_proof</c>s by block number and hash, apart from the block bodies.</summary>
 /// <remarks>
 /// A proof is kept for as long as its block body: full validation needs it and it cannot be re-derived.
 /// A missing proof for a block whose header commits to one means the data is not available, not that the block is invalid.
@@ -39,10 +39,26 @@ public static class DependencyProofStoreExtensions
             return block;
         }
 
-        Block withProof = block.WithReplacedBody(block.Body);
+        // Its frame transactions are copies, so readying them with the proof leaves the cached instance as it was.
+        Block withProof = block.WithReplacedBody(block.Body.WithChangedTransactions(CopyFrameTransactions(block.Transactions)));
         withProof.DependencyProof = proof;
         // The proof is not part of the block's encoding, so the stored size stands.
         withProof.EncodedSize = block.EncodedSize;
         return withProof;
+    }
+
+    private static Transaction[] CopyFrameTransactions(Transaction[] transactions)
+    {
+        Transaction[] copies = (Transaction[])transactions.Clone();
+        for (int i = 0; i < copies.Length; i++)
+        {
+            if (!copies[i].SupportsFrames) continue;
+
+            Transaction copy = new();
+            copies[i].CopyTo(copy, copyHash: true);
+            copies[i] = copy;
+        }
+
+        return copies;
     }
 }

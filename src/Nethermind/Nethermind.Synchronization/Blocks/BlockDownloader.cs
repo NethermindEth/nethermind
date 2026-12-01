@@ -652,7 +652,7 @@ namespace Nethermind.Synchronization.Blocks
                     EncodedBlockAccessList = entry.EncodedAccessList,
                     // A block committing to the empty proof carries it, so it is stored and served as for a block from newPayload.
                     DependencyProof = entry.DependencyProof
-                        ?? (entry.Header.DependencyProofHash == Keccak.OfAnEmptyString ? [] : null)
+                        ?? (entry.Header.DependencyProofHash == Keccak.OfAnEmptyString ? Array.Empty<byte>() : null)
                 };
 
                 if (_logger.IsTrace) _logger.Trace($"Adding block to requests map {entry.Header.Number}");
@@ -803,7 +803,7 @@ namespace Nethermind.Synchronization.Blocks
             return result;
         }
 
-        /// <summary>Takes the EIP-8288 dependency proofs of a response, by EIP-8512 rules.</summary>
+        /// <summary>Takes the EIP-8141 dependency proofs of a response, by EIP-8512 rules.</summary>
         /// <remarks>An empty entry, or one past a response the soft limit cut short, is requested again without penalty; a
         /// non-empty proof not hashing to its header's <c>dependency_proof_hash</c> is a breach of protocol.</remarks>
         /// <returns>How many proofs were taken.</returns>
@@ -987,7 +987,7 @@ namespace Nethermind.Synchronization.Blocks
                 return null;
             }
 
-            // A block inserted by newPayload has its EIP-8288 dependency proof in the proof store.
+            // A block inserted by newPayload has its EIP-8141 dependency proof in the proof store.
             return new Block(header, localBlock.Body)
             {
                 DependencyProof = header.DependencyProofHash is null ? null : _proofStore.Get(header.Number, header.Hash!)

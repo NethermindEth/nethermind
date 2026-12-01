@@ -97,7 +97,7 @@ public class BlockHeader
     public ulong? ExcessBlobGas { get; set; }
     public ulong? SlotNumber { get; set; }
 
-    /// <summary>EIP-8288 <c>dependency_proof_hash</c>: the Keccak-256 of the block's dependency proof.</summary>
+    /// <summary>EIP-8141 <c>dependency_proof_hash</c>: the Keccak-256 of the block's dependency proof.</summary>
     public Hash256? DependencyProofHash { get; set; }
 
     public bool HasBody => (TxRoot is not null && TxRoot != Keccak.EmptyTreeHash)

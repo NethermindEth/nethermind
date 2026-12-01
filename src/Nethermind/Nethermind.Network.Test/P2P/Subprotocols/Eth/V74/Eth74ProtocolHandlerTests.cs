@@ -146,7 +146,7 @@ public class Eth74ProtocolHandlerTests
     {
         BlockHeader[] headers = [Committed(1, [1]), Committed(2, [2])];
         _proofStore.Insert(headers[0].Number, headers[0].Hash!, new byte[Eth74Protocol.SoftResponseLimit - 5]);
-        _proofStore.Insert(headers[1].Number, headers[1].Hash!, new byte[Eip8288Constants.MaxDependencyProofBytes]);
+        _proofStore.Insert(headers[1].Number, headers[1].Hash!, new byte[Eip8141Constants.MaxDependencyProofBytes]);
 
         using GetDependencyProofsMessage request = new(long.MaxValue, headers.Select(static h => h.Hash!).ToArray().ToPooledList(2));
         Handle(request, Eth74MessageCode.GetDependencyProofs);
@@ -164,13 +164,17 @@ public class Eth74ProtocolHandlerTests
         finally { buffer.Release(); }
     }
 
-    // EIP-8512 asks responders to rate limit: a burst beyond the per-peer backlog is answered with no proofs.
-    [Test]
-    public async Task Rate_limits_serving_per_peer()
+    // EIP-8512 asks responders to rate limit against amplification: a burst beyond the per-peer byte budget is answered
+    // with no proofs, so large proofs are served less often than small ones.
+    [TestCase(3, 1)]
+    [TestCase(3 * Eth74Protocol.ServeBudgetUnit, 3)]
+    public async Task Rate_limits_serving_per_peer(int proofLength, int unitsPerResponse)
     {
         const int requests = 20;
-        BlockHeader stored = Committed(1, [7, 8, 9]);
-        _proofStore.Insert(stored.Number, stored.Hash!, [7, 8, 9]);
+        byte[] proof = new byte[proofLength];
+        proof[0] = 7;
+        BlockHeader stored = Committed(1, proof);
+        _proofStore.Insert(stored.Number, stored.Hash!, proof);
 
         for (int i = 0; i < requests; i++)
         {
@@ -183,7 +187,7 @@ public class Eth74ProtocolHandlerTests
             await Task.Delay(50);
 
         DependencyProofsMessage[] responses = Delivered<DependencyProofsMessage>();
-        int maxServed = 1 + (int)(Eth74Protocol.MaxServeBacklog.TotalSeconds * Eth74Protocol.MaxServedRequestsPerSecond) + 1;
+        int maxServed = 1 + (int)(Eth74Protocol.MaxServeBacklog.TotalSeconds * Eth74Protocol.MaxServedUnitsPerSecond) / unitsPerResponse + 1;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(responses, Has.Length.EqualTo(requests), "every request is answered");

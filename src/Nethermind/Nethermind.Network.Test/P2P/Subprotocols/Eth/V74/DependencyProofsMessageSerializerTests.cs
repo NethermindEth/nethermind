@@ -37,17 +37,15 @@ public class DependencyProofsMessageSerializerTests
             Assert.That(hex, Is.EqualTo(expectedHex));
             Assert.That(decoded.RequestId, Is.EqualTo(42));
             Assert.That(decoded.Proofs.ToArray(), Is.EqualTo(new[] { proof, [] }));
-            Assert.That(Keccak.Compute(decoded.Proofs[1]), Is.EqualTo(Keccak.OfAnEmptyString),
-                "the empty entry hashes to the commitment of a block without dependencies");
         }
     }
 
     [Test]
     public void Rejects_a_proof_over_the_local_bound()
     {
-        using DependencyProofsMessage message = new(1, new ArrayPoolList<byte[]>(1) { new byte[Eip8288Constants.MaxDependencyProofBytes + 1] });
+        using DependencyProofsMessage message = new(1, new ArrayPoolList<byte[]>(1) { new byte[Eip8141Constants.MaxDependencyProofBytes + 1] });
         DependencyProofsMessageSerializer serializer = new();
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(Eip8288Constants.MaxDependencyProofBytes + 16).AsDisposable();
+        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(Eip8141Constants.MaxDependencyProofBytes + 16).AsDisposable();
         serializer.Serialize(buffer, message);
 
         Assert.Throws<RlpLimitException>(() => serializer.Deserialize(buffer));

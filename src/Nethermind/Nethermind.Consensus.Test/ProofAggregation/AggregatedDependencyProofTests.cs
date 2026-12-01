@@ -87,7 +87,7 @@ public class AggregatedDependencyProofTests
         FakeLeanProofVerifier verifier = new();
         Block received = ReceivedAggregated();
 
-        FrameTxDependencyProof.Verify(received, verifier);
+        Verify(received, verifier);
 
         TxFrame[] frames = received.Transactions[0].Frames!;
         using (Assert.EnterMultipleScope())
@@ -104,9 +104,9 @@ public class AggregatedDependencyProofTests
     [TestCase(Defect.Malformed, AggregatedDependencyProof.Malformed)]
     // A header committing to the empty proof over stripped frames, as a synced block defaults to.
     [TestCase(Defect.EmptyProof, AggregatedDependencyProof.Malformed)]
-    [TestCase(Defect.NothingStripped, FrameTxDependencyProof.Malformed)]
-    [TestCase(Defect.TooLarge, FrameTxDependencyProof.TooLarge)]
-    [TestCase(Defect.HashMismatch, FrameTxDependencyProof.HashMismatch)]
+    [TestCase(Defect.NothingStripped, AggregatedDependencyProofHandler.UnexpectedProof)]
+    [TestCase(Defect.TooLarge, BlockDependencyProof.TooLarge)]
+    [TestCase(Defect.HashMismatch, BlockDependencyProof.HashMismatch)]
     public void Verify_ProofThatDoesNotFit_InvalidatesTheBlock(Defect defect, string expectedError)
     {
         FakeLeanProofVerifier verifier = new() { Reject = defect == Defect.StarkRejected };
@@ -117,7 +117,7 @@ public class AggregatedDependencyProofTests
                 Commit(received, AggregatedDependencyProof.Encode(Stark(Build.A.Block.WithTransactions(Eip8288Dependencies.Strip(OtherTx())).TestObject)));
                 break;
             case Defect.Malformed:
-                Commit(received, [Eip8288Constants.DependencyProofVersionAggregated + 1, 1]);
+                Commit(received, [Eip8288Constants.DependencyProofVersionAggregated]);
                 break;
             case Defect.EmptyProof:
                 Commit(received, []);
@@ -126,7 +126,9 @@ public class AggregatedDependencyProofTests
                 Commit(received, AggregatedDependencyProof.Encode([1]));
                 break;
             case Defect.TooLarge:
-                Commit(received, new byte[Eip8288Constants.MaxDependencyProofBytes + 1]);
+                byte[] tooLarge = new byte[Eip8288Constants.MaxDependencyProofBytes + 1];
+                tooLarge[0] = Eip8288Constants.DependencyProofVersionAggregated;
+                Commit(received, tooLarge);
                 break;
             case Defect.HashMismatch:
                 received.Header.DependencyProofHash = Keccak.OfAnEmptyString;
@@ -135,13 +137,13 @@ public class AggregatedDependencyProofTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(() => FrameTxDependencyProof.Verify(received, verifier),
+            Assert.That(() => Verify(received, verifier),
                 Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(expectedError));
             Assert.That(received.Transactions[0].Frames!, Has.All.Matches<TxFrame>(static f => !f!.IsProofAggregated));
         }
     }
 
-    /// <summary>A verifier that fails rather than reject, or none at all, reaches no verdict, so the block is not marked invalid.</summary>
+    /// <summary>A verifier that fails rather than reject, or no handler at all, reaches no verdict, so the block is not marked invalid.</summary>
     [Test]
     public void Verify_VerifierFault_ReachesNoVerdict()
     {
@@ -149,8 +151,8 @@ public class AggregatedDependencyProofTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(() => FrameTxDependencyProof.Verify(received, new FakeLeanProofVerifier { Fault = true }), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
-            Assert.That(() => FrameTxDependencyProof.Verify(received, leanProofVerifier: null), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
+            Assert.That(() => Verify(received, new FakeLeanProofVerifier { Fault = true }), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
+            Assert.That(() => BlockDependencyProof.Attach(received, handler: null, trusted: false), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
         }
     }
 
@@ -166,9 +168,9 @@ public class AggregatedDependencyProofTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(() => FrameTxDependencyProof.Verify(stripped, new FakeLeanProofVerifier()), Throws.InstanceOf<FrameTxDependencyProof.UnavailableException>());
-            Assert.That(() => FrameTxDependencyProof.Verify(plain, new FakeLeanProofVerifier()), Throws.Nothing);
-            Assert.That(() => FrameTxDependencyProof.Verify(stripped, leanProofVerifier: null, trustBlock: true), Throws.Nothing);
+            Assert.That(() => Verify(stripped, new FakeLeanProofVerifier()), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
+            Assert.That(() => Verify(plain, new FakeLeanProofVerifier()), Throws.Nothing);
+            Assert.That(() => Verify(stripped, new FakeLeanProofVerifier { Fault = true }, trusted: true), Throws.Nothing);
             Assert.That(stripped.Transactions[0].Frames![0].IsProofAggregated, Is.True);
         }
     }
@@ -280,7 +282,7 @@ public class AggregatedDependencyProofTests
             Assert.That(produced.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(produced.Transactions)));
             Assert.That(produced.Transactions[0].Hash, Is.EqualTo(complete.CalculateHash()));
             Assert.That(produced.Transactions[0].Frames!.Select(static f => f.IsProofStripped), Is.EqualTo(new[] { true, false, true, false }));
-            Assert.That(() => FrameTxDependencyProof.Verify(received, verifier), Throws.Nothing);
+            Assert.That(() => Verify(received, verifier), Throws.Nothing);
         }
     }
 
@@ -537,7 +539,7 @@ public class AggregatedDependencyProofTests
         inner.ProcessOne(default!, default, default!, default!, default).ReturnsForAnyArgs(call =>
         {
             Block processed = call.Arg<Block>();
-            FrameTxDependencyProof.Commit(processed);
+            BlockDependencyProof.Build(processed, new AggregatedDependencyProofHandler(verifier));
             inner.TransactionsExecuted += Raise.Event<Action<Block>>(processed);
             return (processed, Array.Empty<TxReceipt>());
         });
@@ -564,6 +566,9 @@ public class AggregatedDependencyProofTests
     private static byte[] Stark(Block block) =>
         new FakeLeanProofVerifier().ProveDependencyProof(Eip8288Dependencies.ComputeDepsHash(AggregatedDependencyProof.StrippedDependencies(block.Transactions)),
             Eip8288Constants.AggregatedVk, new AggregationInput());
+
+    private static void Verify(Block block, FakeLeanProofVerifier verifier, bool trusted = false) =>
+        BlockDependencyProof.Attach(block, new AggregatedDependencyProofHandler(verifier), trusted);
 
     private static void Commit(Block block, byte[] proof)
     {
