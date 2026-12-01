@@ -506,7 +506,8 @@ namespace Nethermind.Synchronization.Blocks
                 _estimateAccessListKbPerBlock = 0;
             }
 
-            if (!dependencyProofsInBuffer && bodiesToDownload.Count < bodiesRequestSize && receiptsToDownload.Count < receiptsRequestSize)
+            if (!dependencyProofsInBuffer && bodiesToDownload.Count < bodiesRequestSize && receiptsToDownload.Count < receiptsRequestSize
+                && (blockAccessListsRequestSize is null || blockAccessListsToDownload.Count < blockAccessListsRequestSize.Value))
             {
                 _estimateDependencyProofKbPerBlock = 0;
             }
