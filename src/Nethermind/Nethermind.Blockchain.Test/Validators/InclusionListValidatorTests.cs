@@ -7,6 +7,7 @@ using System.Linq;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -588,19 +589,26 @@ public class InclusionListValidatorTests
             _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims: null, payloadSize: 8_384_512UL - entryLength - 4 + excess);
     }
 
-    [TestCase(0UL, ExpectedResult = false, TestName = "Omitted payload size is taken from the block: entry exactly at the limit is appendable")]
-    [TestCase(1UL, ExpectedResult = true, TestName = "Omitted payload size is taken from the block: entry one byte past the limit is excused")]
-    public bool Omitted_payload_size_is_computed_from_the_block(ulong excess)
+    [Test]
+    public void Omitted_payload_size_is_computed_from_the_block([Values(0UL, 1UL)] ulong excess, [Values] bool decodedBlockAccessListOnly)
     {
         Block block = Build.A.Block
             .WithGasLimit(30_000_000)
             .WithGasUsed(1_000_000)
             .TestObject;
+        ReadOnlyBlockAccessList blockAccessList = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges.WithAddress(TestItem.AddressA).TestObject)
+            .TestObject;
+        byte[] encodedBlockAccessList = Rlp.Encode(blockAccessList);
+        if (decodedBlockAccessListOnly) block.BlockAccessList = blockAccessList;
+        else block.EncodedBlockAccessList = encodedBlockAccessList;
         ulong entryLength = (ulong)TxDecoder.Instance.GetLength(_validTx, RlpBehaviors.SkipTypedWrapping);
-        block.EncodedBlockAccessList = new byte[8_384_512UL - entryLength - 4 + excess];
+        block.ExecutionRequests = [new byte[8_384_512UL - entryLength - 4 + excess - (ulong)encodedBlockAccessList.Length]];
 
-        return InclusionListValidator.IsSatisfied(block, AtPositions([_validTx]), StateWith(TestItem.AddressA, 10.Ether, 0), _specProvider.GetSpec(block.Header),
+        bool satisfied = InclusionListValidator.IsSatisfied(block, AtPositions([_validTx]), StateWith(TestItem.AddressA, 10.Ether, 0), _specProvider.GetSpec(block.Header),
             _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims: null);
+
+        Assert.That(satisfied, Is.EqualTo(excess > 0));
     }
 
     [Test]
