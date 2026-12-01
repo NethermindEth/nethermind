@@ -671,7 +671,6 @@ public class PersistentBlobTxDistinctSortedPool : BlobTxDistinctSortedPool, IDis
             requestedBlobVersionedHash,
             requestedMask,
             ExtendedCellsCache,
-            validateCanonical: false,
             out availableMask,
             out cells,
             out proofs);

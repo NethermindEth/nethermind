@@ -154,6 +154,37 @@ public class BlobProofsManagerTests
         }
     }
 
+    [TestCase(0, TestName = "Accepts_max_canonical_field_element_in_requested_cell")]
+    [TestCase(10 * Ckzg.BytesPerCell, TestName = "Accepts_max_canonical_field_element_in_unrequested_cell")]
+    [TestCase(63 * Ckzg.BytesPerCell + (Ckzg.BytesPerCell - Ckzg.BytesPerFieldElement), TestName = "Accepts_max_canonical_field_element_in_last_element")]
+    public void TryGetFlattenedCells_accepts_max_canonical_blob_on_systematic_fast_path(int elementOffset)
+    {
+        byte[] blob = new byte[Ckzg.BytesPerBlob];
+        KzgPolynomialCommitments.BlsModulusBigEndian.CopyTo(blob.AsSpan(elementOffset, Ckzg.BytesPerFieldElement));
+        blob[elementOffset + Ckzg.BytesPerFieldElement - 1]--;
+
+        int[] requestedIndices = [0, 63];
+        ShardBlobNetworkWrapper wrapper = IBlobProofsManager.For(ProofVersion.V1).AllocateWrapper(blob);
+        BlobCellMask systematicMask = BlobCellMask.FromIndices(requestedIndices);
+
+        bool isCanonical = KzgPolynomialCommitments.IsCanonicalBlob(blob);
+        bool ok = BlobCellsHelper.TryGetFlattenedCells(wrapper, systematicMask, out byte[][] cells);
+        byte[] expectedAllCells = new byte[Ckzg.CellsPerExtBlob * Ckzg.BytesPerCell];
+        KzgPolynomialCommitments.ComputeCells(blob, expectedAllCells);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isCanonical, Is.True);
+            Assert.That(ok, Is.True);
+            Assert.That(cells, Has.Length.EqualTo(requestedIndices.Length));
+            for (int i = 0; i < Math.Min(cells.Length, requestedIndices.Length); i++)
+            {
+                byte[] expected = expectedAllCells.AsSpan(requestedIndices[i] * Ckzg.BytesPerCell, Ckzg.BytesPerCell).ToArray();
+                Assert.That(cells[i], Is.EqualTo(expected));
+            }
+        }
+    }
+
     [TestCase(0, false, TestName = "Rejects_field_element_equal_to_modulus_in_requested_cell")]
     [TestCase(10 * Ckzg.BytesPerCell, false, TestName = "Rejects_field_element_equal_to_modulus_in_unrequested_cell")]
     [TestCase(63 * Ckzg.BytesPerCell + (Ckzg.BytesPerCell - Ckzg.BytesPerFieldElement), true, TestName = "Rejects_field_element_above_modulus_in_last_element")]

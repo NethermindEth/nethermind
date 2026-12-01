@@ -3,6 +3,7 @@
 
 using CkzgLib;
 using Nethermind.Core.Collections;
+using Nethermind.Core.Cpu;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 
@@ -22,6 +23,12 @@ namespace Nethermind.BeaconChain.DataAvailability;
 /// </remarks>
 public static class DataColumnReconstruction
 {
+    // Mirrors KzgPolynomialCommitments.PeerParallelOptions (internal to avoid exposing mutable ParallelOptions):
+    // half the logical cores so beacon API blob rebuilds do not starve block processing.
+    private static bool CanParallelizeApiKzg => RuntimeInformation.ProcessorCount >= 4;
+    private static ParallelOptions ApiKzgParallelOptions =>
+        field ??= new() { MaxDegreeOfParallelism = Math.Max(1, RuntimeInformation.ProcessorCount / 2) };
+
     /// <summary>
     /// Attempts to recover the full 128-column matrix from <paramref name="heldColumns"/>.
     /// </summary>
@@ -230,17 +237,20 @@ public static class DataColumnReconstruction
         }
 
         DasKzg.EnsureInitialized();
-        if (rows.Count == 1)
+        if (rows.Count == 1 || !CanParallelizeApiKzg)
         {
-            if (!TryRecoverBlobRow(cellsByColumn, heldColumnIndices, rows[0], out recovered[0]))
+            for (int i = 0; i < rows.Count; i++)
             {
-                return false;
+                if (!TryRecoverBlobRow(cellsByColumn, heldColumnIndices, rows[i], out recovered[i]))
+                {
+                    return false;
+                }
             }
         }
         else if (rows.Count > 1)
         {
             int failed = 0;
-            ParallelUnbalancedWork.For(0, rows.Count, i =>
+            ParallelUnbalancedWork.For(0, rows.Count, ApiKzgParallelOptions, i =>
             {
                 if (Volatile.Read(ref failed) != 0)
                 {

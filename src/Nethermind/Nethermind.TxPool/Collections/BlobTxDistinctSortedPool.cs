@@ -304,7 +304,6 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
             requestedBlobVersionedHash,
             requestedMask,
             ExtendedCellsCache,
-            validateCanonical: false,
             out availableMask,
             out cells,
             out proofs);
@@ -380,7 +379,6 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
                         requestedBlobVersionedHashes[i],
                         requestedMask,
                         ExtendedCellsCache,
-                        validateCanonical: false,
                         out availableMasks[i],
                         out cells[i],
                         out proofs[i]))
@@ -401,7 +399,6 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
                     requestedBlobVersionedHashes[i],
                     requestedMask,
                     ExtendedCellsCache,
-                    validateCanonical: false,
                     out availableMasks[i],
                     out cells[i],
                     out proofs[i]))
@@ -631,28 +628,11 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         return false;
     }
 
-    protected internal static bool TryBuildBlobCellsAndProofsResponse(
-        List<BlobCellsCandidate>? candidates,
-        BlobCellMask requestedMask,
-        out BlobCellMask availableMask,
-        out byte[][]? cells,
-        out byte[][]? proofs) =>
-        TryBuildBlobCellsAndProofsResponse(
-            candidates,
-            blobVersionedHash: null,
-            requestedMask,
-            extendedCellsCache: null,
-            validateCanonical: true,
-            out availableMask,
-            out cells,
-            out proofs);
-
     internal static bool TryBuildBlobCellsAndProofsResponse(
         List<BlobCellsCandidate>? candidates,
         byte[]? blobVersionedHash,
         BlobCellMask requestedMask,
         LruCache<ValueHash256, ExtendedBlobCells>? extendedCellsCache,
-        bool validateCanonical,
         out BlobCellMask availableMask,
         out byte[][]? cells,
         out byte[][]? proofs)
@@ -722,7 +702,6 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
                     selectedMask,
                     blobVersionedHash,
                     extendedCellsCache,
-                    validateCanonical,
                     out byte[][]? selectedCells))
             {
                 availableMask = default;
@@ -752,27 +731,12 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         return true;
     }
 
-    protected static bool TryGetFlattenedCellsForBlob(
-        ShardBlobNetworkWrapper wrapper,
-        int blobIndex,
-        BlobCellMask requestedMask,
-        [NotNullWhen(true)] out byte[][]? cells) =>
-        TryGetFlattenedCellsForBlob(
-            wrapper,
-            blobIndex,
-            requestedMask,
-            blobVersionedHash: null,
-            extendedCellsCache: null,
-            validateCanonical: true,
-            out cells);
-
     private static bool TryGetFlattenedCellsForBlob(
         ShardBlobNetworkWrapper wrapper,
         int blobIndex,
         BlobCellMask requestedMask,
         byte[]? blobVersionedHash,
         LruCache<ValueHash256, ExtendedBlobCells>? extendedCellsCache,
-        bool validateCanonical,
         [NotNullWhen(true)] out byte[][]? cells)
     {
         if ((uint)blobIndex >= (uint)wrapper.Commitments.Length)
@@ -795,19 +759,6 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
             if (wrapper.Blobs.Length != wrapper.Commitments.Length
                 || wrapper.Blobs[blobIndex] is not { Length: Ckzg.BytesPerBlob } blob)
             {
-                cells = default;
-                return false;
-            }
-
-            if (validateCanonical)
-            {
-                ShardBlobNetworkWrapper singleBlobWrapper = new([blob], [wrapper.Commitments[blobIndex]], [], wrapper.Version);
-                if (BlobCellsHelper.TryGetFlattenedCells(singleBlobWrapper, availableMask, out byte[][] uncachedCells))
-                {
-                    cells = uncachedCells;
-                    return true;
-                }
-
                 cells = default;
                 return false;
             }

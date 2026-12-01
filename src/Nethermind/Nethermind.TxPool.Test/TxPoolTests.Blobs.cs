@@ -7412,15 +7412,25 @@ namespace Nethermind.TxPool.Test
 
                 int systematicFound = blobPool.TryGetBlobCellsAndProofsV1(hashes, systematicMask, masks, batchCells, batchProofs);
                 bool systematicGetCells = blobPool.TryGetCells(tx.Hash!.ValueHash256, systematicMask, out BlobCellMask systematicAvail, out byte[][] flattenedSystematic);
+                bool expectedSystematicOk = BlobCellsHelper.TryGetFlattenedCells(wrapper, systematicMask, out byte[][] expectedSystematic);
 
                 using (Assert.EnterMultipleScope())
                 {
+                    Assert.That(expectedSystematicOk, Is.True);
                     Assert.That(systematicFound, Is.EqualTo(hashes.Length));
                     Assert.That(systematicGetCells, Is.True);
                     Assert.That(systematicAvail, Is.EqualTo(systematicMask));
                     Assert.That(blobPool.ExtendedCellsCache.Count, Is.Zero, "systematic-only requests must not run or cache extended FFTs");
-                    Assert.That(BlobCellsHelper.TryGetFlattenedCells(wrapper, systematicMask, out byte[][] expectedSystematic), Is.True);
                     Assert.That(flattenedSystematic, Is.EqualTo(expectedSystematic));
+                    for (int b = 0; b < hashes.Length; b++)
+                    {
+                        Assert.That(masks[b], Is.EqualTo(systematicMask));
+                        Assert.That(batchProofs[b], Is.EqualTo(BlobCellsHelper.SelectProofs(wrapper, b, systematicMask)));
+                        for (int c = 0; c < systematicMask.Count; c++)
+                        {
+                            Assert.That(batchCells[b]![c], Is.EqualTo(expectedSystematic[b * systematicMask.Count + c]));
+                        }
+                    }
                 }
 
                 BlobCellMask mixedMask = BlobCellMask.FromIndices([0, 63, 64, 127]);

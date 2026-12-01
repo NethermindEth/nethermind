@@ -379,7 +379,6 @@ namespace Nethermind.TxPool
                     blobVersionedHash,
                     requestedMask,
                     _blobTransactions.ExtendedCellsCache,
-                    validateCanonical: false,
                     out availableMask,
                     out cells,
                     out proofs)
