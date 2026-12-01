@@ -764,7 +764,7 @@ public class FrameTxSignatureValidatorTests
         return new TxFrameSignature(TxFrameSignature.SchemeP256, signer, explicitMsg ? digest.ToByteArray() : default, raw);
     }
 
-    private sealed class CountingPrecompile(IPrecompile inner) : IPrecompile
+    internal sealed class CountingPrecompile(IPrecompile inner) : IPrecompile
     {
         public int Calls;
         public string Name => inner.Name;
