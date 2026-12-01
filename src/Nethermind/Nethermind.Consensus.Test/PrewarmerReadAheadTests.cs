@@ -983,8 +983,6 @@ public class PrewarmerReadAheadTests
         public int Recovered => Volatile.Read(ref _recovered);
         public bool IsCompleted => false;
 
-        void ISenderRecoveryProgress.HelpUntilRecovered(Transaction tx) { }
-
         public bool WaitForCompletion(int millisecondsTimeout)
         {
             lock (_gate)

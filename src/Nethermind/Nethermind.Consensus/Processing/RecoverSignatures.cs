@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
@@ -177,23 +176,25 @@ namespace Nethermind.Consensus.Processing
         /// <inheritdoc/>
         /// <remarks>
         /// A <see cref="Block"/> may hold a copy of the transaction array, so only the shared transaction objects
-        /// can identify the recovery. The test is a heuristic, not an identity: a payload-improvement build reuses
-        /// pooled transaction objects, so a different array of the same length starting with the same transaction
-        /// matches. A false positive costs <see cref="RecoverDataForQueuedProcessing"/> no more than the inline
-        /// fallbacks it already relies on — <c>TransactionProcessor</c> for the senders, <c>ProcessDelegations</c>
-        /// for the authorities. The prewarmer's waits then key off a foreign recovery: its completion ends them for
-        /// the block, and a sender of this block that lands afterwards is not warmed. What is lost is speculative
-        /// warming for the rest of that block, nothing else.
+        /// can identify the recovery, and every one of them must match: the processing thread helps the recovery it
+        /// finds (see <see cref="ISenderRecoveryProgress.HelpUntilRecovered"/>), so a recovery of another block would
+        /// cost it that block's work. An array holding the same objects in the same order, as a payload-improvement
+        /// build that reuses pooled transactions produces, is the same work and matches.
         /// </remarks>
         public ISenderRecoveryProgress? GetInFlight(Transaction[] txs)
         {
             Recovery? current = Volatile.Read(ref _current);
-            return current is not null
-                && !current.IsCompleted
-                && current.Transactions.Length == txs.Length
-                && ReferenceEquals(current.Transactions[0], txs[0])
-                ? current
-                : null;
+            if (current is null || current.IsCompleted || current.Transactions.Length != txs.Length)
+                return null;
+
+            Transaction[] recovering = current.Transactions;
+            for (int i = 0; i < txs.Length; i++)
+            {
+                if (!ReferenceEquals(recovering[i], txs[i]))
+                    return null;
+            }
+
+            return current;
         }
 
         /// <summary>Recovers senders and EIP-7702 authorities for transactions not yet attached to a <see cref="Block"/>.</summary>
@@ -303,7 +304,6 @@ namespace Nethermind.Consensus.Processing
             }
         }
 
-
         /// <summary>
         /// One block's background recovery, and the progress its consumers wait on. Each worker publishes its count
         /// in batches sized from its share of the block and the remainder when it leaves, so the shared counter is
@@ -317,9 +317,6 @@ namespace Nethermind.Consensus.Processing
         /// </remarks>
         private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, int concurrency, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
         {
-            /// <summary>The inverse of how long, in seconds, a helper waits on a sender a worker holds: 200 microseconds, a few recoveries.</summary>
-            private const int HelperWaitPerSecond = 5_000;
-
             private readonly object _gate = new();
             private readonly int _progressBatch = Math.Max(1, txs.Length / (concurrency * ProgressPublicationsPerWorker));
             private int _recovered;
@@ -346,33 +343,18 @@ namespace Nethermind.Consensus.Processing
             {
                 // Counted, so the recovery cannot complete while a sender this thread claimed is still missing.
                 Interlocked.Increment(ref _helpers);
-                int recovered = 0;
                 try
                 {
-                    SpinWait spinner = default;
-                    long deadline = 0;
-                    while (tx.SenderAddress is null)
-                    {
-                        // Waiting on the worker that holds the transaction would leave this core idle; any unclaimed
-                        // transaction is work the block needs anyway.
-                        if (TryRecoverNext())
-                        {
-                            recovered++;
-                            continue;
-                        }
-
-                        if (IsCancellationRequested) break;
-                        // Nothing left to claim: a worker holds it and lands it within one recovery. A sender that never
-                        // lands is an invalid signature, which the caller's own attempt rejects.
-                        long now = Stopwatch.GetTimestamp();
-                        if (deadline == 0) deadline = now + Stopwatch.Frequency / HelperWaitPerSecond;
-                        else if (now > deadline) break;
-                        spinner.SpinOnce(sleep1Threshold: -1);
-                    }
+                    Work(until: tx);
+                }
+                catch (Exception e)
+                {
+                    // Helping is best effort: the caller still recovers its own sender, so a failure on another
+                    // transaction must not reach the block the caller is processing.
+                    if (owner._logger.IsError) owner._logger.Error("Sender recovery on the processing thread failed.", e);
                 }
                 finally
                 {
-                    if (recovered > 0) Interlocked.Add(ref _recovered, recovered);
                     Interlocked.Decrement(ref _helpers);
                     CompleteIfLast();
                 }
@@ -390,13 +372,13 @@ namespace Nethermind.Consensus.Processing
                         // One claim loop per worker, never more than there are transactions to claim.
                         ParallelUnbalancedWork.For(0, Math.Min(concurrency, txs.Length), this, static (_, recovery) =>
                         {
-                            recovery.Work();
+                            recovery.Work(until: null);
                             return recovery;
                         });
                     }
                     else
                     {
-                        Work();
+                        Work(until: null);
                     }
                 }
                 catch (Exception e)
@@ -417,12 +399,17 @@ namespace Nethermind.Consensus.Processing
 
             private void Recover(int i) => owner.TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
 
-            private void Work()
+            /// <summary>Claims and recovers transactions until none is left or <paramref name="until"/> has its sender.</summary>
+            /// <remarks>
+            /// A helper stops claiming once its own sender lands; with none left to claim, a worker holds it and the
+            /// helper's caller recovers it inline, as it did before helpers existed.
+            /// </remarks>
+            private void Work(Transaction? until)
             {
                 int pending = 0;
                 try
                 {
-                    while (TryRecoverNext())
+                    while (until?.SenderAddress is null && TryRecoverNext())
                     {
                         if (++pending == _progressBatch)
                         {
