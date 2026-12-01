@@ -248,6 +248,8 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <summary>Records <paramref name="peer"/>'s announcements and fetches the wrappers that may add coverage.</summary>
+    /// <remarks>Only an announcement that opens a fetch or adds an announcer schedules, so repeated ones cost no scan of the
+    /// waiting fetches; those wait for the next round.</remarks>
     /// <returns>The fetches started, for callers that wait on them.</returns>
     internal Task OnAnnouncement(IProofWrapperPeer peer, IReadOnlyList<WrapperAnnouncement> announcements)
     {
@@ -261,6 +263,7 @@ public sealed class ProofWrapperRelay : IDisposable
             if (!_peers.TryGetValue(peer, out PeerState? state)) return Task.CompletedTask;
 
             bool evictable = true;
+            bool changed = false;
             bool proven = IsProvenNode(state.Budget, System.Diagnostics.Stopwatch.GetTimestamp());
             foreach (WrapperAnnouncement announcement in announcements)
             {
@@ -279,15 +282,18 @@ public sealed class ProofWrapperRelay : IDisposable
                 if (state.Budget.Failures >= MaxFailuresPerPeer) continue;
                 if (_fetches.TryGetValue(announcement.Hash, out Fetch? fetch))
                 {
-                    AddAnnouncer(fetch, peer);
+                    changed |= AddAnnouncer(fetch, peer);
                 }
                 else if (CanOpenFetch(state.Budget, proven, ref evictable))
                 {
                     _fetches[announcement.Hash] = new Fetch(peer, state.Budget, pooled: !proven);
                     state.Budget.Opened++;
                     if (!proven) _pooledFetches++;
+                    changed = true;
                 }
             }
+
+            if (!changed) return Task.CompletedTask;
         }
 
         return Schedule();
@@ -509,14 +515,15 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Adds <paramref name="peer"/> as an announcer; when they are full, in place of one that failed before or is
     /// busy, so that peers announcing first cannot shut out the rest.</summary>
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
-    private void AddAnnouncer(Fetch fetch, IProofWrapperPeer peer)
+    /// <returns>Whether <paramref name="peer"/> was added.</returns>
+    private bool AddAnnouncer(Fetch fetch, IProofWrapperPeer peer)
     {
         List<IProofWrapperPeer> announcers = fetch.Announcers;
-        if (announcers.Contains(peer)) return;
+        if (announcers.Contains(peer)) return false;
         if (announcers.Count < MaxAnnouncersPerFetch)
         {
             announcers.Add(peer);
-            return;
+            return true;
         }
 
         for (int i = announcers.Count - 1; i >= 0; i--)
@@ -526,9 +533,11 @@ public sealed class ProofWrapperRelay : IDisposable
                 || !CanVerify(state.Budget))
             {
                 announcers[i] = peer;
-                return;
+                return true;
             }
         }
+
+        return false;
     }
 
     /// <summary>Whether <paramref name="budget"/>'s node may open one more fetch: an unproven node from the shared pool, a

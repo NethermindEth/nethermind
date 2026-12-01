@@ -652,6 +652,24 @@ public class ProofWrapperRelayTests
             Is.True.After(5000, 10));
     }
 
+    /// <summary>An announcement that opens no fetch and adds no announcer schedules nothing, so repeating one costs no scan of
+    /// the waiting fetches.</summary>
+    [Test]
+    public async Task Announcement_ChangingNoFetch_SchedulesNothing()
+    {
+        using Context context = new();
+        FakePeer peer = await SpentBudgetPeer(context);
+        ProofWrapper wrapper = context.Wrapper(Tx(100, TestItem.KeccakB));
+        peer.Served = wrapper;
+        await context.Relay.OnAnnouncement(peer, [Announcement(wrapper)]);
+        context.Relay.VerificationWindow = TimeSpan.FromMilliseconds(1);
+        await Task.Delay(10);
+
+        await context.Relay.OnAnnouncement(peer, [Announcement(wrapper)]);
+
+        Assert.That(peer.Requests, Is.EqualTo(30), "the waiting fetch is left to the next round");
+    }
+
     /// <summary>With its announcers full, a wanted wrapper takes a new announcer in place of one out of verification budget.</summary>
     [Test]
     public async Task Announcers_WhenFull_ReplaceOneOutOfVerificationBudget()
