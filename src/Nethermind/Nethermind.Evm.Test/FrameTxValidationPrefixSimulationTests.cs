@@ -362,6 +362,27 @@ public class FrameTxValidationPrefixSimulationTests
         Assert.That(tracer.Violated, Is.EqualTo(violates), tracer.ViolationReason);
     }
 
+    [Test]
+    public void Simulate_ReplayCodeLimits_SkipACodeReadThatRunsOutOfGas()
+    {
+        byte[] helperB = Prepare.EvmCode.PushData(TestItem.AddressC).Op(Instruction.EXTCODESIZE).Op(Instruction.STOP).Done;
+        DeployContract(TestItem.AddressB, helperB);
+        DeployContract(TestItem.AddressC, [(byte)Instruction.PUSH1, 2, (byte)Instruction.STOP]);
+        byte[] senderCode = Prepare.EvmCode.StaticCall(TestItem.AddressB, 100).Op(Instruction.POP)
+            .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+        DeployContract(Sender, senderCode, 1.Ether);
+        FrameTxValidationTracer tracer = new(Sender, Eip8141Constants.ExpiryVerifierAddress, _stateProvider, Spec, maxCodeBodies: 2);
+
+        TransactionResult result = Run(FrameTx(nonce: 0, SelfVerifyFrame()), tracer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracer.Violated, Is.False, tracer.ViolationReason);
+            Assert.That(result.TransactionExecuted, Is.True);
+            Assert.That(tracer.Payer, Is.EqualTo(Sender));
+        }
+    }
+
     // A body is counted once however often execution returns to its first instruction: a loop jumping back to
     // offset 0, or the body re-entered through a self-call, must not rehash a large body per iteration.
     [TestCase(false, TestName = "A loop back to offset 0 hashes a large body at most once")]

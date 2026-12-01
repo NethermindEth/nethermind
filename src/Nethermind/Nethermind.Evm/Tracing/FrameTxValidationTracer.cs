@@ -183,6 +183,7 @@ public sealed class FrameTxValidationTracer(
         _targetStackIndex = -1;
         _valueStackIndex = -1;
         SettleCreate();
+        SettleCodeRead();
         if (Violated) return;
 
         _codeReadPending = false;
@@ -305,12 +306,7 @@ public sealed class FrameTxValidationTracer(
             if (stack.Count <= index) return;
 
             Address target = stack.PeekAddress(index);
-            if (_codeReadPending)
-            {
-                ValueHash256 codeHash = state.GetCodeHash(target);
-                if (codeHash != Keccak.OfAnEmptyString.ValueHash256 && !_codeBodies!.Contains(codeHash)) LoadCode(codeHash, state.GetCode(in codeHash).Length);
-                if (Violated) return;
-            }
+            if (_codeReadPending) _codeReadTarget = target;
 
             if (IsForbiddenCallTarget(target))
             {
@@ -345,6 +341,23 @@ public sealed class FrameTxValidationTracer(
     private CodeInfo? _executingCode;
     private long _codeBytes;
     private bool _codeReadPending;
+
+    /// <summary>The target of an <c>EXTCODESIZE</c> or <c>EXTCODECOPY</c> whose outcome is not yet known.</summary>
+    private Address? _codeReadTarget;
+
+    public override void ReportOperationError(EvmExceptionType error) => _codeReadTarget = null;
+
+    /// <summary>EIP-7805: counts the body an <c>EXTCODESIZE</c> or <c>EXTCODECOPY</c> read, once the opcode has paid its
+    /// gas and memory charges and completed.</summary>
+    private void SettleCodeRead()
+    {
+        if (_codeReadTarget is not { } target) return;
+        _codeReadTarget = null;
+        if (Violated) return;
+
+        ValueHash256 codeHash = state.GetCodeHash(target);
+        if (codeHash != Keccak.OfAnEmptyString.ValueHash256 && !_codeBodies!.Contains(codeHash)) LoadCode(codeHash, state.GetCode(in codeHash).Length);
+    }
 
     /// <summary>Bodies hashed because their code carried no stamped hash, which only initcode should need.</summary>
     internal int CodeHashComputations { get; private set; }
@@ -437,6 +450,7 @@ public sealed class FrameTxValidationTracer(
         // The prefix ends here, so anything still owed a creation frame has to be settled before the payer
         // stands -- otherwise a trailing CREATE that opened none would be admitted rather than reported.
         SettleCreate();
+        SettleCodeRead();
         Payer = payer;
     }
 
