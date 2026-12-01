@@ -203,9 +203,10 @@ public class GuestDispatchDifferentialTests
     }
 
     /// <remarks>
-    /// A frame with its own address, caller and value calls a child that returns its ADDRESS, CALLER, CALLVALUE, ORIGIN and
-    /// GASPRICE, then stores its own ADDRESS, CALLER and CALLVALUE. The child runs nested in the caller's dispatch chain, so a word
-    /// read from the wrong frame shows in the child's words, or in the caller's words after the child returns.
+    /// A frame with its own address, caller and value reads its ADDRESS and CALLER, calls a child that returns its ADDRESS,
+    /// CALLER, CALLVALUE, ORIGIN and GASPRICE, then stores its own ADDRESS, CALLER and CALLVALUE. The child runs nested in the
+    /// caller's dispatch chain, so a word read from the wrong frame, or kept from the other frame's read, shows in the child's
+    /// words, or in the caller's words after the child returns.
     /// </remarks>
     [Test]
     public void Frame_words_follow_nested_frames([Values(Instruction.CALL, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call)
@@ -219,6 +220,7 @@ public class GuestDispatchDifferentialTests
         ];
         byte[] parentCode =
         [
+            (byte)Instruction.ADDRESS, (byte)Instruction.CALLER, (byte)Instruction.POP, (byte)Instruction.POP,
             (byte)Instruction.PUSH1, childOutputSize, (byte)Instruction.PUSH0, (byte)Instruction.PUSH0, (byte)Instruction.PUSH0,
             .. call is Instruction.CALL ? [(byte)Instruction.PUSH0] : (byte[])[],
             (byte)Instruction.PUSH20, .. child.Bytes, (byte)Instruction.GAS, (byte)call, (byte)Instruction.POP,
@@ -238,6 +240,43 @@ public class GuestDispatchDifferentialTests
             AddressWord(ContextAccount), AddressWord(ContextCaller), ContextCallValue
         ];
         Assert.That(Convert.ToHexString(output), Is.EqualTo(string.Concat(expected.Select(static word => Convert.ToHexString(word.ToBigEndian())))));
+
+        static UInt256 AddressWord(Address address) => new(address.Bytes, isBigEndian: true);
+    }
+
+    /// <remarks>
+    /// A frame calls a child that returns its ADDRESS and CALLER, then delegates to it, so the second child frame can run in
+    /// the environment the first one returned to the pool, with another account and caller than those it read.
+    /// </remarks>
+    [Test]
+    public void Frame_words_follow_reused_environments()
+    {
+        Address child = ContextAddress(0xb0);
+        const byte childOutputSize = 2 * EvmStack.WordSize;
+        byte[] childCode =
+        [
+            .. StoreWords([Instruction.ADDRESS, Instruction.CALLER], 0),
+            (byte)Instruction.PUSH1, childOutputSize, (byte)Instruction.PUSH0, (byte)Instruction.RETURN
+        ];
+        byte[] parentCode =
+        [
+            .. CallChild(Instruction.CALL, 0),
+            .. CallChild(Instruction.DELEGATECALL, childOutputSize),
+            (byte)Instruction.PUSH1, 2 * childOutputSize, (byte)Instruction.PUSH0, (byte)Instruction.RETURN
+        ];
+
+        GuestTransactionVirtualMachine vm = new(childCode, ContextOrigin, ContextGasPrice);
+        byte[] output = vm.Call(parentCode, 1_000_000, ContextAccount, ContextCaller, ContextCallValue);
+
+        UInt256[] expected = [AddressWord(child), AddressWord(ContextAccount), AddressWord(ContextAccount), AddressWord(ContextCaller)];
+        Assert.That(Convert.ToHexString(output), Is.EqualTo(string.Concat(expected.Select(static word => Convert.ToHexString(word.ToBigEndian())))));
+
+        byte[] CallChild(Instruction call, byte outputOffset) =>
+        [
+            (byte)Instruction.PUSH1, childOutputSize, (byte)Instruction.PUSH1, outputOffset, (byte)Instruction.PUSH0, (byte)Instruction.PUSH0,
+            .. call is Instruction.CALL ? [(byte)Instruction.PUSH0] : (byte[])[],
+            (byte)Instruction.PUSH20, .. child.Bytes, (byte)Instruction.GAS, (byte)call, (byte)Instruction.POP
+        ];
 
         static UInt256 AddressWord(Address address) => new(address.Bytes, isBigEndian: true);
     }
