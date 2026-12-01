@@ -44,6 +44,8 @@ public partial class EngineRpcModule : IEngineRpcModule
 
     private readonly IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> _newPayloadWithWitnessHandlerV6 = newPayloadWithWitnessHandlerV6;
     private readonly IAsyncHandler<byte[], GetPayloadV7Result?> _getPayloadHandlerV7 = getPayloadHandlerV7;
+    private readonly IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV3Result?>> _getPayloadBodiesByHashV3Handler = getPayloadBodiesByHashV3Handler;
+    private readonly IGetPayloadBodiesByRangeV3Handler _getPayloadBodiesByRangeV3Handler = getPayloadBodiesByRangeV3Handler;
 
     public Task<ResultWrapper<InclusionListBytes>> engine_getInclusionListV1(Hash256? parentBlockHash = null)
         => getInclusionListTransactionsHandler.Handle(parentBlockHash);
@@ -60,6 +62,12 @@ public partial class EngineRpcModule : IEngineRpcModule
 
     public Task<ResultWrapper<GetPayloadV7Result?>> engine_getPayloadV7(byte[] payloadId)
         => _getPayloadHandlerV7.HandleAsync(payloadId);
+
+    public Task<ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV3Result?>>> engine_getPayloadBodiesByHashV3(IReadOnlyList<Hash256> blockHashes)
+        => _getPayloadBodiesByHashV3Handler.Handle(blockHashes);
+
+    public Task<ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV3Result?>>> engine_getPayloadBodiesByRangeV3(ulong start, ulong count)
+        => _getPayloadBodiesByRangeV3Handler.Handle(start, count);
 
     public Task<ResultWrapper<NewPayloadWithWitnessV1Result>> engine_newPayloadWithWitnessV6(
         ExecutionPayloadV4 executionPayload,
