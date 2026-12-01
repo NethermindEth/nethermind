@@ -1446,8 +1446,8 @@ public class ProofWrapperRelayTests
         Assert.That(sender.Requests, Is.Zero);
     }
 
-    /// <summary>Serving is bounded across all peers: each draws an equal split of the node's budget, so more peers do not
-    /// multiply it and a greedy one cannot spend another's share.</summary>
+    /// <summary>Serving is bounded across all peers: each requesting one draws an equal split of the node's budget, so more
+    /// peers do not multiply it and a greedy one cannot spend another's share.</summary>
     [Test]
     public void Serve_IsBoundedAcrossPeers_AndSplitEqually()
     {
@@ -1457,6 +1457,7 @@ public class ProofWrapperRelayTests
         context.Relay.AddLocal(wrapper);
         ValueHash256[] hashes = [.. Enumerable.Repeat(wrapper.Hash.ValueHash256, 4096)];
         long Serve(FakePeer peer) => context.Relay.ServeWrappers(peer, hashes, compact: false).Sum(static w => (long)w.Item.Length);
+        foreach (FakePeer peer in peers[1..]) context.Relay.ServeWrappers(peer, [wrapper.Hash.ValueHash256], compact: false);
 
         long greedy = 0;
         for (int i = 0; i < 64; i++) greedy += Serve(peers[0]);
@@ -1466,6 +1467,47 @@ public class ProofWrapperRelayTests
             Assert.That(greedy, Is.LessThanOrEqualTo(2 * ProofWrapperRelay.MaxServedBytesPerSecond / peers.Length));
             Assert.That(Serve(peers[^1]), Is.Positive, "another peer still gets its share");
         }
+    }
+
+    /// <summary>The node-wide rate is a hard cap: connections that each start with credit of their own, such as one peer
+    /// reconnecting, cannot together be served more than it, beyond the item that takes the node's budget below zero.</summary>
+    [Test]
+    public void Serve_ReconnectingPeers_AreBoundedByTheNodeWideCap()
+    {
+        using Context context = new();
+        long served = 0;
+        long largest = 0;
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (int i = 0; i < 64; i++)
+        {
+            FakePeer peer = context.Peer();
+            ProofWrapper wrapper = context.Wrapper(Tx((ulong)i, TestItem.KeccakA));
+            context.Relay.AddLocal(wrapper);
+            largest = Math.Max(largest, wrapper.Length);
+            served += context.Relay.ServeWrappers(peer, [.. Enumerable.Repeat(wrapper.Hash.ValueHash256, 4096)], compact: false)
+                .Sum(static w => (long)w.Item.Length);
+            context.Relay.RemovePeer(peer);
+        }
+
+        double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
+        long cap = ProofWrapperRelay.MaxServedBytesPerSecond;
+        Assert.That(served, Is.InRange(1, cap + (long)(cap * elapsed) + largest));
+    }
+
+    /// <summary>Only peers requesting wrappers split the budget, so connections that ask for nothing do not shorten another's
+    /// responses.</summary>
+    [Test]
+    public void Serve_IdlePeers_LeaveTheirShareToRequestingOnes()
+    {
+        using Context context = new();
+        FakePeer[] peers = [.. Enumerable.Range(0, 32).Select(_ => context.Peer())];
+        ProofWrapper wrapper = context.Wrapper(Tx(0, TestItem.KeccakA));
+        context.Relay.AddLocal(wrapper);
+
+        long served = context.Relay.ServeWrappers(peers[0], [.. Enumerable.Repeat(wrapper.Hash.ValueHash256, 16384)], compact: false)
+            .Sum(static w => (long)w.Item.Length);
+
+        Assert.That(served, Is.GreaterThanOrEqualTo(Eth75Protocol.SoftResponseLimit));
     }
 
     [Test]

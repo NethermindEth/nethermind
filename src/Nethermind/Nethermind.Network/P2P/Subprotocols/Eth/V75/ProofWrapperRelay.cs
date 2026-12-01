@@ -104,8 +104,8 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>The retries about a second apart a fetch gets after yielding to block work, before it waits a whole window.</summary>
     private const int MaxBlockWorkRetries = 3;
 
-    /// <summary>Wrapper and manifest bytes this node serves per second across all peers, split equally between them: four
-    /// peers' worth of <see cref="Eth75Protocol.MaxServedRequestsPerSecond"/> full responses.</summary>
+    /// <summary>Wrapper and manifest bytes this node serves per second across all peers, a hard cap split equally between the
+    /// requesting ones: four peers' worth of <see cref="Eth75Protocol.MaxServedRequestsPerSecond"/> full responses.</summary>
     internal const long MaxServedBytesPerSecond = 4L * Eth75Protocol.MaxServedRequestsPerSecond * Eth75Protocol.SoftResponseLimit;
 
     /// <summary>EIP-8141 <c>MAX_VERIFY_GAS</c>: the retained proof work one wrapper transaction may ask of this node.</summary>
@@ -146,6 +146,8 @@ public sealed class ProofWrapperRelay : IDisposable
     private readonly LruCache<PublicKey, NodeBudget> _budgets = new(NodeBudgetCapacity, "proof wrapper node budgets");
     private readonly NodeBudget _global = new();
     private int _requests;
+    private double _servingBytes = MaxServedBytesPerSecond;
+    private long _servingRefilledAt = System.Diagnostics.Stopwatch.GetTimestamp();
     private long _verificationWindow = (long)(DefaultVerificationWindow.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Timer? _timer;
@@ -316,6 +318,7 @@ public sealed class ProofWrapperRelay : IDisposable
                 ? ProofWrapperCodec.Encode(wrapper!.EncodedTransactions, wrapper.Deps, wrapper.Proof,
                     transaction => state.Encodings.Get(ProofWrapperCodec.EncodingHash(transaction)))
                 : wrapper!.Encoded;
+            if (!TryTakeServing(item.Length)) break;
             served.Add(new ServedWrapper(hash, item));
             size += item.Length;
             state.Exchange(wrapper);
@@ -340,7 +343,8 @@ public sealed class ProofWrapperRelay : IDisposable
             if (size >= limit) break;
             if (!state.AnnouncedTo.Get(hash) || !TryGetHeld(hash, out ProofWrapper? wrapper)) continue;
 
-            ValueHash256[] manifest = new ValueHash256[wrapper!.Manifest.Length];
+            if (!TryTakeServing(wrapper!.Manifest.Length * ValueHash256.MemorySize)) break;
+            ValueHash256[] manifest = new ValueHash256[wrapper.Manifest.Length];
             for (int i = 0; i < manifest.Length; i++) manifest[i] = wrapper.Manifest[i].ValueHash256;
             served.Add(new ServedManifest(hash, manifest));
             size += manifest.Length * ValueHash256.MemorySize;
@@ -352,19 +356,23 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <summary>Takes the bytes <paramref name="state"/>'s peer may be served in one response from its serving allowance.</summary>
-    /// <remarks>The allowance refills at the peer's equal split of <see cref="MaxServedBytesPerSecond"/>, up to one second's
-    /// worth, so more peers do not multiply the serving cost and none can spend another's share. A response may overdraw it by
-    /// its last item, which later responses repay.</remarks>
+    /// <remarks>The allowance refills at the peer's equal split of <see cref="MaxServedBytesPerSecond"/> between the peers
+    /// that requested within the last second, up to one second's worth, so none can spend another's share and idle peers leave
+    /// theirs to the rest; a new connection starts with one response's worth at most. A response may overdraw it by its last
+    /// item, which later responses repay. The cap itself is kept by <see cref="TryTakeServing"/>.</remarks>
     /// <returns>The response's byte limit, at most <see cref="Eth75Protocol.SoftResponseLimit"/>; zero once it is spent.</returns>
     private long ReserveServing(PeerState state)
     {
-        double share = (double)MaxServedBytesPerSecond / Math.Max(1, _peers.Count);
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         lock (_lock)
         {
-            double refill = state.ServeRefilledAt == 0 ? share : (now - state.ServeRefilledAt) * share / System.Diagnostics.Stopwatch.Frequency;
-            state.ServeRefilledAt = now;
-            state.ServeAllowance = Math.Min(share, state.ServeAllowance + refill);
+            bool first = state.ServeRequestedAt == 0;
+            long elapsed = now - state.ServeRequestedAt;
+            state.ServeRequestedAt = now;
+            double share = (double)MaxServedBytesPerSecond / ServeRequesters(now);
+            state.ServeAllowance = first
+                ? Math.Min(share, Eth75Protocol.SoftResponseLimit)
+                : Math.Min(share, state.ServeAllowance + (double)elapsed * share / System.Diagnostics.Stopwatch.Frequency);
             long reserved = (long)Math.Clamp(state.ServeAllowance, 0, Eth75Protocol.SoftResponseLimit);
             state.ServeAllowance -= reserved;
             return reserved;
@@ -375,6 +383,36 @@ public sealed class ProofWrapperRelay : IDisposable
     private void ReturnServing(PeerState state, long unserved)
     {
         lock (_lock) state.ServeAllowance += unserved;
+    }
+
+    /// <summary>The connected peers that requested wrappers or manifests within the last second.</summary>
+    /// <remarks>Called under <see cref="_lock"/>.</remarks>
+    private int ServeRequesters(long now)
+    {
+        int requesters = 0;
+        foreach ((_, PeerState state) in _peers)
+        {
+            if (state.ServeRequestedAt != 0 && now - state.ServeRequestedAt < System.Diagnostics.Stopwatch.Frequency) requesters++;
+        }
+
+        return Math.Max(1, requesters);
+    }
+
+    /// <summary>Takes <paramref name="length"/> served bytes from the node-wide budget, refilled at
+    /// <see cref="MaxServedBytesPerSecond"/> up to one second's worth, unless it is spent.</summary>
+    /// <remarks>Only the item that spends it takes it below zero, so the rate is a hard cap however many connections serve.</remarks>
+    private bool TryTakeServing(long length)
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            _servingBytes = Math.Min(MaxServedBytesPerSecond,
+                _servingBytes + (double)(now - _servingRefilledAt) * MaxServedBytesPerSecond / System.Diagnostics.Stopwatch.Frequency);
+            _servingRefilledAt = now;
+            if (_servingBytes <= 0) return false;
+            _servingBytes -= length;
+            return true;
+        }
     }
 
     /// <summary>Holds a wrapper this node built and announces it.</summary>
@@ -1564,10 +1602,10 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         public NodeBudget Budget { get; } = budget;
 
-        /// <summary>Bytes this node may still serve the peer, and when it was last refilled, in timestamp ticks.</summary>
+        /// <summary>Bytes this node may still serve the peer, and when it last requested, in timestamp ticks.</summary>
         /// <remarks>Guarded by the relay's lock.</remarks>
         public double ServeAllowance;
-        public long ServeRefilledAt;
+        public long ServeRequestedAt;
 
         /// <summary>The connection as EIP-8070 cell sampling knows it, for blob-carrying transactions it delivers.</summary>
         public ISparseBlobPoolPeer? SparsePeer { get; init; }
