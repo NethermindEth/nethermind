@@ -12,7 +12,6 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
 using Nethermind.Logging;
-using Nethermind.Specs.Forks;
 using Nethermind.State;
 using NSubstitute;
 using NUnit.Framework;
@@ -66,37 +65,6 @@ public class WorldStateDecoratorTests
                 Assert.That(actual, Is.SameAs(backedByWorldState ? expected : null));
                 if (!backedByWorldState) leaf.DidNotReceive().HintBal(Arg.Any<ReadOnlyBlockAccessList>());
             }
-        }
-    }
-
-    [TestCase(0)]
-    [TestCase(1)]
-    [TestCase(2)]
-    public void Commit_starts_write_batch_only_when_accounts_or_storage_changed(int mutationKind)
-    {
-        IWorldStateScopeProvider.IScope scope = Substitute.For<IWorldStateScopeProvider.IScope>();
-        IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = Substitute.For<IWorldStateScopeProvider.IWorldStateWriteBatch>();
-        scope.StartWriteBatch(Arg.Any<int>()).Returns(writeBatch);
-        writeBatch.CreateStorageWriteBatch(Arg.Any<Address>(), Arg.Any<int>())
-            .Returns(Substitute.For<IWorldStateScopeProvider.IStorageWriteBatch>());
-        scope.Get(TestItem.AddressA).Returns(new Account(nonce: 1, balance: 10));
-        scope.CreateStorageTree(TestItem.AddressA).Returns(Substitute.For<IWorldStateScopeProvider.IStorageTree>());
-
-        WorldState state = CreateScopedWorldState(scope, out IDisposable closer);
-        using (closer)
-        {
-            if (mutationKind == 1)
-            {
-                state.AddToBalance(TestItem.AddressA, 5, Amsterdam.Instance);
-            }
-            else if (mutationKind == 2)
-            {
-                state.Set(new StorageCell(TestItem.AddressA, 1), 7);
-            }
-
-            state.Commit(Amsterdam.Instance);
-
-            scope.Received(mutationKind == 0 ? 0 : 1).StartWriteBatch(Arg.Any<int>());
         }
     }
 

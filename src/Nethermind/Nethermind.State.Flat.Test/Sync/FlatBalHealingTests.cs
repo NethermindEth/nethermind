@@ -571,6 +571,27 @@ public class FlatBalHealingTests
     }
 
     [Test]
+    public async Task Apply_aborts_write_batch_when_chunk_commit_faults()
+    {
+        SeedInitialState(Acc(TestItem.AddressA, 100), Acc(TestItem.AddressB, 200));
+        _codeDb.WriteFunc = static (_, _) => throw new InvalidOperationException("code write failed");
+
+        BlockHeader firstPivot = Pivot(10, TestItem.KeccakA);
+        BlockHeader lastPivot = SetupBlock(firstPivot, TestItem.KeccakB, Bal(
+            Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithBalanceChanges(new BalanceChange(0, 150)).TestObject,
+            Build.An.AccountChanges.WithAddress(TestItem.AddressB).WithNonceChanges(new NonceChange(0, 1)).WithCodeChanges(new CodeChange(0, DeployedCode)).TestObject));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RunOnce(_healing, firstPivot, lastPivot, [], default));
+
+        using IPersistence.IPersistenceReader reader = _persistence.CreateReader(ReaderFlags.Sync);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.GetAccount(TestItem.AddressA)!.Balance, Is.EqualTo((UInt256)100), "earlier account write in the faulted batch was aborted");
+            _syncStore.DidNotReceive().FinalizeSync(Arg.Any<BlockHeader>());
+        }
+    }
+
+    [Test]
     public async Task Apply_propagates_cancellation()
     {
         SeedInitialState(Acc(TestItem.AddressA, 100));
@@ -763,6 +784,82 @@ public class FlatBalHealingTests
 
         Assert.That(result, Is.True);
         AssertColumnsEqual(expectedDb, Enum.GetValues<FlatDbColumns>());
+    }
+
+    private static long _uncachedSlotSalt;
+
+    [Test]
+    public async Task Heals_bulk_storage_writes_with_uncached_slot_keys([Values(17, 19, 65)] int uncachedSlotCount)
+    {
+        ulong salt = (ulong)Interlocked.Increment(ref _uncachedSlotSalt);
+        SeedInitialState(Acc(TestItem.AddressA, 100, nonce: 1, slots: [new Slot(1, [0x05]), new Slot(2, [0x06])]));
+
+        AccountChangesBuilder changes = Build.An.AccountChanges
+            .WithAddress(TestItem.AddressA)
+            .WithStorageChanges(1, new StorageChange(0, UInt256.Zero))
+            .WithStorageChanges(2, new StorageChange(0, (UInt256)9));
+
+        List<Slot> finalSlots = [with(uncachedSlotCount + 1), new Slot(2, [0x09])];
+        UInt256[] uncachedKeys = new UInt256[uncachedSlotCount];
+        for (int s = 0; s < uncachedSlotCount; s++)
+        {
+            UInt256 key = new(u0: (ulong)(s + 1), u1: salt, u2: 1, u3: 1);
+            uncachedKeys[s] = key;
+            UInt256 val = s == 0 ? UInt256.Zero : (UInt256)(2000 + s);
+            changes.WithStorageChanges(key, new StorageChange(0, val));
+            if (!val.IsZero)
+            {
+                finalSlots.Add(new Slot(key, val.ToBigEndian().SkipWhile(static b => b == 0).ToArray()));
+            }
+        }
+
+        AccountSpec finalAccount = Acc(TestItem.AddressA, 100, nonce: 1, slots: finalSlots.ToArray());
+        Hash256 expectedRoot = BuildRootWithoutKeyCache(finalAccount);
+        BlockHeader firstPivot = Pivot(0, TestItem.KeccakA);
+        BlockHeader lastPivot = SetupBlock(firstPivot, expectedRoot, Bal(changes.TestObject));
+
+        Assert.That(uncachedKeys.Any(static key => StorageTree.TryGetCachedKey(key, out _, out _)), Is.False, "uncached slot keys must miss KeccakCache before healing");
+
+        bool result = await RunOnce(_healing, firstPivot, lastPivot, [StorageOf(TestItem.AddressA)], default);
+
+        Assert.That(result, Is.True);
+        using SnapshotableMemColumnsDb<FlatDbColumns> expectedDb = new();
+        RocksDbPersistence expectedPersistence = new(expectedDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        CommitState(expectedPersistence, [finalAccount]);
+        AssertColumnsEqual(expectedDb, Enum.GetValues<FlatDbColumns>());
+    }
+
+    private static Hash256 BuildRootWithoutKeyCache(params AccountSpec[] accounts)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> db = new();
+        RocksDbPersistence persistence = new(db, LimboLogs.Instance, NullTrieNodeLog.Instance);
+        using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
+        using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        StateTree stateTree = new(new PersistenceTrieStoreAdapter(reader, batch, enableDoubleWriteCheck: false), LimboLogs.Instance);
+        Span<byte> preimage = stackalloc byte[32];
+        foreach (AccountSpec spec in accounts)
+        {
+            Account account = new(spec.Nonce, spec.Balance, Keccak.EmptyTreeHash, spec.Code is { } code ? Keccak.Compute(code) : Keccak.OfAnEmptyString);
+            if (spec.Slots is { Length: > 0 } slots)
+            {
+                StorageTree storage = new(
+                    new PersistenceStorageTrieStoreAdapter(reader, batch, spec.Address.ToAccountPath.ToCommitment(), enableDoubleWriteCheck: false),
+                    LimboLogs.Instance);
+                foreach (Slot slot in slots)
+                {
+                    slot.Key.ToBigEndian(preimage);
+                    storage.Set(ValueKeccak.Compute(preimage), slot.Value);
+                }
+
+                storage.Commit();
+                account = account.WithChangedStorageRoot(storage.RootHash);
+            }
+
+            stateTree.Set(spec.Address, account);
+        }
+
+        stateTree.Commit();
+        return stateTree.RootHash;
     }
 
     private static Hash256 ApplySpecsSerially(RocksDbPersistence persistence, Hash256 baseRoot, AccountSpec[] finalSpecs, int slotsPerContract)

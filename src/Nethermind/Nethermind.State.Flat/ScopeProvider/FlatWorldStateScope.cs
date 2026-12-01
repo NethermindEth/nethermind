@@ -271,11 +271,10 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         bool readSlots = sink is not null && !writesOnly;
 
         // Copy the span into a pooled array so the Task.Run body can capture it.
-        ArrayPoolList<ReadOnlyAccountChanges> accountChanges = CopyHintAccounts(bal.AccountChanges.AsSpan(), writesOnly);
+        ArrayPoolList<ReadOnlyAccountChanges> accountChanges = IBalHintOptions.CopyAccounts(bal.AccountChanges.AsSpan(), writesOnly);
         int accountCount = accountChanges.Count;
         if (accountCount == 0)
         {
-            _warmupWriteSet = null;
             _prefetchedBal = bal;
             accountChanges.Dispose();
             return Task.CompletedTask;
@@ -398,19 +397,6 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         });
     }
 
-    private static ArrayPoolList<ReadOnlyAccountChanges> CopyHintAccounts(ReadOnlySpan<ReadOnlyAccountChanges> accounts, bool writesOnly)
-    {
-        if (!writesOnly) return [with(accounts)];
-
-        ArrayPoolList<ReadOnlyAccountChanges> filtered = [with(accounts.Length)];
-        for (int i = 0; i < accounts.Length; i++)
-        {
-            if (accounts[i].HasStateChanges) filtered.Add(accounts[i]);
-        }
-
-        return filtered;
-    }
-
     /// <summary>
     /// Starts asynchronous batched reads of every account and slot the access list names, so their blocks are in
     /// the RocksDB block cache before the warmup and execution read them one at a time. The reads that follow are
@@ -491,13 +477,18 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         }
 
         Address[] accounts = ArrayPool<Address>.Shared.Rent(changesSpan.Length);
-        if (CollectBalKeys(accountChanges, accounts, [], cancellationToken, out int accountCount, out _, IPersistence.PrefetchColumns.Accounts))
+        try
         {
-            _snapshotBundle.Prefetch(IPersistence.PrefetchColumns.Accounts, accounts.AsSpan(0, accountCount), default, cancellationToken);
-            if (!cancellationToken.IsCancellationRequested) _prefetchedBal = bal;
+            if (CollectBalKeys(accountChanges, accounts, [], cancellationToken, out int accountCount, out _, IPersistence.PrefetchColumns.Accounts))
+            {
+                _snapshotBundle.Prefetch(IPersistence.PrefetchColumns.Accounts, accounts.AsSpan(0, accountCount), default, cancellationToken);
+                if (!cancellationToken.IsCancellationRequested) _prefetchedBal = bal;
+            }
         }
-
-        ArrayPool<Address>.Shared.Return(accounts, clearArray: true);
+        finally
+        {
+            ArrayPool<Address>.Shared.Return(accounts, clearArray: true);
+        }
     }
 
     // How many slots are copied between cancellation checks, so one account with a large slot list still stops soon.

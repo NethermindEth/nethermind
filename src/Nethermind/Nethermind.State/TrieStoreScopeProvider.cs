@@ -168,7 +168,7 @@ public partial class TrieStoreScopeProvider(
             }
 
             // Copy the span into a pooled array so the parallel loop can capture it.
-            ArrayPoolList<ReadOnlyAccountChanges> accountChanges = CopyHintAccounts(bal.AccountChanges.AsSpan(), writesOnly);
+            ArrayPoolList<ReadOnlyAccountChanges> accountChanges = IBalHintOptions.CopyAccounts(bal.AccountChanges.AsSpan(), writesOnly);
             if (accountChanges.Count == 0)
             {
                 accountChanges.Dispose();
@@ -200,19 +200,6 @@ public partial class TrieStoreScopeProvider(
                     accountChanges.Dispose();
                 }
             });
-        }
-
-        private static ArrayPoolList<ReadOnlyAccountChanges> CopyHintAccounts(ReadOnlySpan<ReadOnlyAccountChanges> accounts, bool writesOnly)
-        {
-            if (!writesOnly) return [with(accounts)];
-
-            ArrayPoolList<ReadOnlyAccountChanges> filtered = [with(accounts.Length)];
-            for (int i = 0; i < accounts.Length; i++)
-            {
-                if (accounts[i].HasStateChanges) filtered.Add(accounts[i]);
-            }
-
-            return filtered;
         }
 
         private void WarmAccount(IWorldStateScopeProvider.IAsyncBalReaderSink sink, bool writesOnly, in ReadOnlyAccountChanges ac)

@@ -1473,3 +1473,71 @@ public class CodeDbTests
         Assert.That(read.IsNull(), Is.True);
     }
 }
+
+[TestFixture]
+[Parallelizable(ParallelScope.All)]
+public class WorldStateTests
+{
+    [Test]
+    public void Commit_starts_write_batch_only_when_accounts_or_storage_changed(
+        [Values] bool changeAccount,
+        [Values] bool changeStorage)
+    {
+        IWorldStateScopeProvider.IScope scope = Substitute.For<IWorldStateScopeProvider.IScope>();
+        IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = Substitute.For<IWorldStateScopeProvider.IWorldStateWriteBatch>();
+        scope.StartWriteBatch(Arg.Any<int>()).Returns(writeBatch);
+        writeBatch.CreateStorageWriteBatch(Arg.Any<Address>(), Arg.Any<int>())
+            .Returns(Substitute.For<IWorldStateScopeProvider.IStorageWriteBatch>());
+        scope.Get(TestItem.AddressA).Returns(new Account(nonce: 1, balance: 10));
+        scope.CreateStorageTree(TestItem.AddressA).Returns(Substitute.For<IWorldStateScopeProvider.IStorageTree>());
+
+        IWorldStateScopeProvider provider = Substitute.For<IWorldStateScopeProvider>();
+        provider.TryBeginScope(Arg.Any<BlockHeader?>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope?>())
+            .Returns(call =>
+            {
+                call[2] = scope;
+                return true;
+            });
+
+        WorldState state = new(provider, LimboLogs.Instance);
+        using (state.BeginScope(IWorldState.PreGenesis))
+        {
+            if (changeAccount) state.AddToBalance(TestItem.AddressA, 5, Amsterdam.Instance);
+            if (changeStorage) state.Set(new StorageCell(TestItem.AddressA, 1), 7);
+
+            state.Commit(Amsterdam.Instance);
+
+            scope.Received(changeAccount || changeStorage ? 1 : 0).StartWriteBatch(Arg.Any<int>());
+        }
+    }
+
+    [Test]
+    public void CopyAccounts_right_sizes_pooled_buffer_for_writes_only([Values(0, 3, 64)] int changedCount, [Values] bool writesOnly)
+    {
+        const int totalCount = 64;
+        ReadOnlyAccountChanges[] source = new ReadOnlyAccountChanges[totalCount];
+        for (int i = 0; i < totalCount; i++)
+        {
+            AccountChangesBuilder builder = Build.An.AccountChanges.WithAddress(Address.FromNumber((UInt256)(i + 1)));
+            if (i < changedCount) builder.WithNonceChanges(new NonceChange(0, 1));
+            else builder.WithStorageReads(1);
+            source[i] = builder.TestObject;
+        }
+
+        using Nethermind.Core.Collections.ArrayPoolList<ReadOnlyAccountChanges> copied = IBalHintOptions.CopyAccounts(source, writesOnly);
+
+        int expectedCount = writesOnly ? changedCount : totalCount;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(copied.Count, Is.EqualTo(expectedCount));
+            if (writesOnly && changedCount == 0)
+            {
+                Assert.That(copied.UnsafeGetInternalArray(), Is.Empty);
+            }
+            else if (writesOnly && changedCount < totalCount)
+            {
+                Assert.That(copied.UnsafeGetInternalArray().Length, Is.LessThan(totalCount));
+            }
+        }
+    }
+}

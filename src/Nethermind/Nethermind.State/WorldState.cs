@@ -413,6 +413,12 @@ namespace Nethermind.State
             return _currentScope.HintBal(bal, WritesOnlyBalReaderSink.Instance);
         }
 
+        /// <summary>Starts writes-only BAL warming when <paramref name="state"/> wraps a <see cref="WorldState"/>.</summary>
+        /// <remarks>
+        /// Unwraps <see cref="WorldStateDecorator"/> layers to avoid adding public <see cref="IWorldState"/> surface;
+        /// non-<see cref="WorldState"/> implementations and custom wrappers that do not derive from
+        /// <see cref="WorldStateDecorator"/> skip warming and return <see langword="null"/>.
+        /// </remarks>
         internal static Task? HintBalWrites(IWorldState state, ReadOnlyBlockAccessList bal)
         {
             while (state is WorldStateDecorator decorator) state = decorator.InnerState;
@@ -589,6 +595,30 @@ namespace Nethermind.State
     internal interface IBalHintOptions
     {
         bool WritesOnly { get; }
+
+        public static ArrayPoolList<ReadOnlyAccountChanges> CopyAccounts(ReadOnlySpan<ReadOnlyAccountChanges> accounts, bool writesOnly)
+        {
+            if (!writesOnly) return [with(accounts)];
+
+            const int initialWriteCapacity = 32;
+            for (int i = 0; i < accounts.Length; i++)
+            {
+                if (accounts[i].HasStateChanges)
+                {
+                    ArrayPoolList<ReadOnlyAccountChanges> filtered = [with(Math.Min(accounts.Length - i, initialWriteCapacity))];
+                    filtered.Add(accounts[i]);
+                    for (i++; i < accounts.Length; i++)
+                    {
+                        ReadOnlyAccountChanges account = accounts[i];
+                        if (account.HasStateChanges) filtered.Add(account);
+                    }
+
+                    return filtered;
+                }
+            }
+
+            return ArrayPoolList<ReadOnlyAccountChanges>.Empty();
+        }
     }
 
     internal sealed class WritesOnlyBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink, IBalHintOptions

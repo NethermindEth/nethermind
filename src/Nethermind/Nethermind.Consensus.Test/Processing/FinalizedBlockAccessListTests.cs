@@ -4,9 +4,11 @@
 #nullable enable
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
@@ -344,7 +346,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
     }
 
     [Test]
-    public void Reconstruction_starts_writes_only_warmup_before_receipts_and_awaits_it_even_on_early_exit(
+    public async Task Reconstruction_starts_writes_only_warmup_before_receipts_and_awaits_it_even_on_early_exit(
         [Values] bool withTransaction,
         [Values] bool cancelBeforeCommit)
     {
@@ -356,22 +358,22 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
         env.ReceiptConfig.StoreReceipts = withTransaction;
         if (withTransaction) env.Receipts.Insert(block, receipts, ensureCanonical: false);
 
-        List<string> events = [];
-        System.Threading.Tasks.TaskCompletionSource warmupCompleted = new(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrentQueue<string> events = new();
+        TaskCompletionSource warmupCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using CancellationTokenSource cts = new();
 
         IWorldStateScopeProvider.IScope scope = Substitute.For<IWorldStateScopeProvider.IScope>();
         scope.RootHash.Returns(block.StateRoot!);
         scope.HintBal(block.BlockAccessList!, WritesOnlyBalReaderSink.Instance).Returns(_ =>
         {
-            events.Add("hint-started");
+            events.Enqueue("hint-started");
             if (!withTransaction && !cancelBeforeCommit) warmupCompleted.TrySetResult();
             return warmupCompleted.Task;
         });
         scope.When(s => s.ApplyBal(block.BlockAccessList!, Arg.Any<CancellationToken>())).Do(_ =>
         {
             Assert.That(warmupCompleted.Task.IsCompleted, Is.True, "warmup must finish before ApplyBal");
-            events.Add("apply");
+            events.Enqueue("apply");
         });
 
         IWorldStateScopeProvider scopeProvider = Substitute.For<IWorldStateScopeProvider>();
@@ -388,7 +390,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
         receiptStorage.HasBlock(block.Number, block.Hash!).Returns(true);
         receiptStorage.Get(block).Returns(_ =>
         {
-            events.Add("receipts-loaded");
+            events.Enqueue("receipts-loaded");
             if (!cancelBeforeCommit) warmupCompleted.TrySetResult();
             return receipts;
         });
@@ -399,14 +401,25 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
             processor.TransactionsExecuted += b =>
             {
                 cts.Cancel();
-                _ = System.Threading.Tasks.Task.Run(() => warmupCompleted.TrySetResult());
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(100);
+                    events.Enqueue("warmup-done");
+                    warmupCompleted.TrySetResult();
+                });
             };
 
             Assert.That(() => processor.ProcessOne(block, ProcessingOptions.None, NullBlockTracer.Instance, Amsterdam.Instance, cts.Token),
                 Throws.InstanceOf<OperationCanceledException>());
+            events.Enqueue("returned");
+            await warmupCompleted.Task;
+
+            string[] expected = withTransaction
+                ? ["hint-started", "receipts-loaded", "warmup-done", "returned"]
+                : ["hint-started", "warmup-done", "returned"];
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(warmupCompleted.Task.IsCompleted, Is.True, "warmup must be awaited on exceptional exit");
+                Assert.That(events.ToArray(), Is.EqualTo(expected), "warmup must finish before cancelled ProcessOne returns");
                 scope.DidNotReceive().ApplyBal(Arg.Any<ReadOnlyBlockAccessList>(), Arg.Any<CancellationToken>());
             }
         }
@@ -418,7 +431,7 @@ public class FinalizedBlockAccessListTests(bool useFlatDb)
                 : ["hint-started", "apply"];
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(events, Is.EqualTo(expected));
+                Assert.That(events.ToArray(), Is.EqualTo(expected));
                 scope.DidNotReceive().StartWriteBatch(Arg.Any<int>());
             }
         }
