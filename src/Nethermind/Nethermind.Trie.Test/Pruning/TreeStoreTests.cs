@@ -1996,24 +1996,21 @@ namespace Nethermind.Trie.Test.Pruning
         }
 
         [Test]
-        public void CopyTo_counts_moved_dirty_nodes_in_the_destination_cache([Values] bool storeByHash)
+        public void CopyTo_counts_moved_dirty_nodes_in_the_destination_cache()
         {
-            using TrieStore trieStore = new(
-                new NodeStorage(new TestMemDb(), INodeStorage.KeyScheme.HalfPath, requirePath: true),
-                No.Pruning,
-                No.Persistence,
-                new TestFinalizedStateProvider(0),
-                new PruningConfig { TrackPastKeys = false },
-                LimboLogs.Instance);
-            TrieStoreDirtyNodesCache buffer = new(trieStore, storeByHash, keepRoot: false, LimboLogs.Instance.GetClassLogger<TrieStoreDirtyNodesCache>());
-            TrieStoreDirtyNodesCache main = new(trieStore, storeByHash, keepRoot: false, LimboLogs.Instance.GetClassLogger<TrieStoreDirtyNodesCache>());
+            using TrieStore trieStore = CreateFewShardTrieStore();
+            TrieStoreDirtyNodesCache.Key key = new(null, TreePath.Empty, TestItem.KeccakA);
+            TrieStoreDirtyNodesCache main = trieStore.GetDirtyNodeShard(key);
+            // Match the main shard's keying; HalfPath stores by path, not by hash.
+            TrieStoreDirtyNodesCache buffer = new(trieStore, storeByHash: false, keepRoot: false, LimboLogs.Instance.GetClassLogger<TrieStoreDirtyNodesCache>());
 
             TrieNode dirty = CreateNode(TestItem.KeccakA, isPersisted: false);
-            buffer.GetOrAdd(new TrieStoreDirtyNodesCache.Key(null, TreePath.Empty, TestItem.KeccakA), CreateRecord(dirty, 1));
-            // Buffer insert does not count; CopyTo must, or DirtyMemoryUsedByDirtyCache stays low after a flush (#16169).
+            buffer.GetOrAdd(key, CreateRecord(dirty, 1));
+            // Bare buffer insert does not count; CopyTo updates destination locals, then the flush recounts the store (#16169).
             Assert.That(buffer.TotalDirtyMemory, Is.Zero);
 
             buffer.CopyTo(main);
+            trieStore.RecalculateTotalMemoryUsage();
 
             long expected = dirty.GetMemorySize(false) + main.KeyMemoryUsage;
             using (Assert.EnterMultipleScope())
@@ -2024,6 +2021,89 @@ namespace Nethermind.Trie.Test.Pruning
                 Assert.That(trieStore.DirtyMemoryUsedByDirtyCache, Is.EqualTo(expected));
             }
         }
+
+        [Test]
+        public void CopyTo_leaves_totals_unchanged_when_destination_already_has_the_same_node()
+        {
+            using TrieStore trieStore = CreateFewShardTrieStore();
+            TrieStoreDirtyNodesCache.Key key = new(null, TreePath.Empty, TestItem.KeccakA);
+            TrieStoreDirtyNodesCache main = trieStore.GetDirtyNodeShard(key);
+            TrieStoreDirtyNodesCache buffer = new(trieStore, storeByHash: false, keepRoot: false, LimboLogs.Instance.GetClassLogger<TrieStoreDirtyNodesCache>());
+
+            TrieNode dirty = CreateNode(TestItem.KeccakA, isPersisted: false);
+            // Production path: the node is already counted in the main shard, then FindCachedOrUnknown
+            // copies that same TrieNode reference into the commit buffer without recounting it.
+            main.GetOrAdd(key, CreateRecord(dirty, 1));
+            main.IncrementMemory(dirty);
+            trieStore.RecalculateTotalMemoryUsage();
+            buffer.GetOrAdd(key, CreateRecord(dirty, ulong.MaxValue));
+
+            long expected = dirty.GetMemorySize(false) + main.KeyMemoryUsage;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(main.Count, Is.EqualTo(1));
+                Assert.That(main.TotalDirtyMemory, Is.EqualTo(expected));
+                Assert.That(trieStore.DirtyMemoryUsedByDirtyCache, Is.EqualTo(expected));
+            }
+
+            buffer.CopyTo(main);
+            trieStore.RecalculateTotalMemoryUsage();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(buffer.Count, Is.Zero);
+                Assert.That(main.Count, Is.EqualTo(1));
+                Assert.That(main.TotalDirtyMemory, Is.EqualTo(expected));
+                Assert.That(trieStore.DirtyMemoryUsedByDirtyCache, Is.EqualTo(expected));
+                Assert.That(trieStore.MemoryUsedByDirtyCache, Is.EqualTo(expected));
+            }
+        }
+
+        [Test]
+        public void CopyTo_after_buffered_write_and_store_recount_matches_destination_shard_totals()
+        {
+            using TrieStore trieStore = CreateFewShardTrieStore();
+            TrieStoreDirtyNodesCache.Key key = new(null, TreePath.Empty, TestItem.KeccakA);
+            TrieStoreDirtyNodesCache main = trieStore.GetDirtyNodeShard(key);
+            TrieStoreDirtyNodesCache buffer = new(trieStore, storeByHash: false, keepRoot: false, LimboLogs.Instance.GetClassLogger<TrieStoreDirtyNodesCache>());
+
+            // Pruning's global recount leaves store totals equal to the sum of the main shards.
+            trieStore.RecalculateTotalMemoryUsage();
+            Assert.That(trieStore.DirtyMemoryUsedByDirtyCache, Is.Zero);
+
+            TrieNode dirty = CreateNode(TestItem.KeccakA, isPersisted: false);
+            // SaveOrReplaceInDirtyNodesCache on the commit buffer increments the shared store totals.
+            buffer.GetOrAdd(key, CreateRecord(dirty, 1));
+            buffer.IncrementMemory(dirty);
+            long expected = dirty.GetMemorySize(false) + buffer.KeyMemoryUsage;
+            Assert.That(trieStore.DirtyMemoryUsedByDirtyCache, Is.EqualTo(expected));
+
+            // Another recount (still under buffer mode) rebuilds totals from the main shards only,
+            // so the buffered write's contribution to the store is gone until flush.
+            trieStore.RecalculateTotalMemoryUsage();
+            Assert.That(trieStore.DirtyMemoryUsedByDirtyCache, Is.Zero);
+
+            buffer.CopyTo(main);
+            trieStore.RecalculateTotalMemoryUsage();
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(buffer.Count, Is.Zero);
+                Assert.That(main.Count, Is.EqualTo(1));
+                Assert.That(main.TotalDirtyMemory, Is.EqualTo(expected));
+                Assert.That(trieStore.DirtyMemoryUsedByDirtyCache, Is.EqualTo(main.TotalDirtyMemory));
+                Assert.That(trieStore.MemoryUsedByDirtyCache, Is.EqualTo(main.TotalMemory));
+            }
+        }
+
+        private static TrieStore CreateFewShardTrieStore() =>
+            new(
+                new NodeStorage(new TestMemDb(), INodeStorage.KeyScheme.HalfPath, requirePath: true),
+                No.Pruning,
+                No.Persistence,
+                new TestFinalizedStateProvider(0),
+                new PruningConfig { TrackPastKeys = false, DirtyNodeShardBit = 1 },
+                LimboLogs.Instance);
 
         [Test]
         public void Persisted_hash_recorder_handles_revisited_keys([Values] bool deleteOldNodes)
