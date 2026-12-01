@@ -537,14 +537,18 @@ public sealed class ProofWrapperRelay : IDisposable
         return false;
     }
 
-    /// <summary>Whether a node within its share that has served a valid proof and none invalid announced <paramref name="fetch"/>.</summary>
+    /// <summary>Whether a node within its share that has served a valid proof in the current window, and none invalid, announced
+    /// <paramref name="fetch"/>.</summary>
     /// <remarks>Called under <see cref="_lock"/>. Fresh nodes do not count, as they cost nothing to connect.</remarks>
     private bool HasProvenAnnouncerWithinShare(Fetch fetch, int share)
     {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
         foreach (IProofWrapperPeer announcer in fetch.Announcers)
         {
-            if (_peers.TryGetValue(announcer, out PeerState? state) && state.Budget is { Successes: > 0, Failures: 0 } budget
-                && budget.Opened <= share) return true;
+            if (!_peers.TryGetValue(announcer, out PeerState? state)) continue;
+            NodeBudget budget = state.Budget;
+            budget.Roll(now, _verificationWindow);
+            if (budget is { Successes: > 0, Failures: 0 } && budget.Opened <= share) return true;
         }
 
         return false;

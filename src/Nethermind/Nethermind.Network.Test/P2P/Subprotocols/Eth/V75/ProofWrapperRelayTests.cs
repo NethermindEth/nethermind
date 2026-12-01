@@ -369,10 +369,12 @@ public class ProofWrapperRelayTests
         }
     }
 
+    public enum CoAnnouncer { Fresh, Proven, Lapsed }
+
     /// <summary>A waiting fetch a proven peer within its share also announced is not displaced, though its opener is over its
-    /// share; a fresh co-announcer, which costs nothing to connect, does not protect it.</summary>
+    /// share; a fresh co-announcer, which costs nothing to connect, or one proven only in a past window, does not protect it.</summary>
     [Test]
-    public async Task Announcements_SilentPeersHoldingEveryFetch_KeepOneAProvenPeerAnnounced([Values] bool proven)
+    public async Task Announcements_SilentPeersHoldingEveryFetch_KeepOneAProvenPeerAnnounced([Values] CoAnnouncer coAnnouncer)
     {
         using Context context = new();
         Task silence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
@@ -380,7 +382,7 @@ public class ProofWrapperRelayTests
         FakePeer honest = context.Peer();
         honest.ServeAll = true;
         honest.Held.Add(shared);
-        if (proven)
+        if (coAnnouncer != CoAnnouncer.Fresh)
         {
             ProofWrapper served = context.Wrapper(Tx(20, TestItem.KeccakA));
             honest.Held.Add(served);
@@ -409,6 +411,12 @@ public class ProofWrapperRelayTests
         }
 
         _ = context.Relay.OnAnnouncement(honest, [Announcement(shared)]);
+        if (coAnnouncer == CoAnnouncer.Lapsed)
+        {
+            context.Relay.VerificationWindow = TimeSpan.FromMilliseconds(50);
+            await Task.Delay(100);
+        }
+
         FakePeer other = context.Peer();
         other.Gate = silence;
         _ = context.Relay.OnAnnouncement(other, Announcements(10_000, 1));
@@ -416,7 +424,7 @@ public class ProofWrapperRelayTests
 
         Assert.That(() => other.Requests, Is.EqualTo(1).After(5000, 10), "precondition: another fetch was displaced");
         Assert.That(() => busy.TrueForAll(w => context.Relay.TryGetHeld(w.Hash.ValueHash256, out _)), Is.True.After(5000, 10));
-        Assert.That(() => context.Relay.TryGetHeld(shared.Hash.ValueHash256, out _), Is.EqualTo(proven).After(5000, 10));
+        Assert.That(() => context.Relay.TryGetHeld(shared.Hash.ValueHash256, out _), Is.EqualTo(coAnnouncer == CoAnnouncer.Proven).After(5000, 10));
     }
 
     /// <summary>With its announcers full, a wanted wrapper takes a new announcer in place of one that failed.</summary>
