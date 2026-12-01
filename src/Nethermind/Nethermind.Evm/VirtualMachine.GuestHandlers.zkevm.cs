@@ -2021,6 +2021,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
+        /// <summary>Widens a non-negative native-width value to 64 bits.</summary>
+        /// <remarks>
+        /// A 64-bit target keeps the register as it is. A 32-bit target goes through <see cref="uint"/>, so the upper
+        /// half is a constant zero; a signed widening there would spend an instruction sign-extending it.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong ZeroExtendNative(nint value) =>
+            IntPtr.Size == sizeof(ulong) ? (ulong)value : (uint)value;
+
         /// <summary>A value of base cost that <see cref="ExecutePushValue{TValue}"/> pushes.</summary>
         internal interface IStackValue
         {
@@ -2051,7 +2060,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Entry(&ExecuteOpcode<EnvUInt32Opcode<EvmInstructions.OpCallDataSize<TGasPolicy>, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => (ulong)stack.InputDataLength;
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => ZeroExtendNative(stack.InputDataLength);
         }
 
         /// <summary>GAS: the gas left once its own charge is paid.</summary>
@@ -2071,7 +2080,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Entry(&ExecuteOpcode<ReturnDataSizeOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => (uint)state.Vm.ReturnDataBuffer.Length;
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => ZeroExtendNative(state.Vm.ReturnDataBuffer.Length);
         }
 
         /// <summary>MCOPY (EIP-5656) from a range the memory holds initialized, with the operands read in their stack slots.</summary>
