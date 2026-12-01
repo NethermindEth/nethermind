@@ -84,6 +84,8 @@ public sealed class PayloadBodiesV2DirectResponse : IStreamableResult, IReadOnly
         private readonly ReadOnlyMemory<byte> _blockRlp;
         private readonly Withdrawal[]? _withdrawals;
         private readonly ReadOnlyMemory<byte>? _blockAccessList;
+        private readonly ReadOnlyMemory<byte>? _dependencyProof;
+        private readonly bool _includeDependencyProof;
 
         public PayloadBody(Transaction[] transactions, Withdrawal[]? withdrawals, ReadOnlyMemory<byte>? blockAccessList)
         {
@@ -101,11 +103,19 @@ public sealed class PayloadBodiesV2DirectResponse : IStreamableResult, IReadOnly
             _blockAccessList = blockAccessList;
         }
 
+        /// <summary>Creates an <see cref="ExecutionPayloadBodyV3Result"/> body, which carries the <c>dependencyProof</c> key.</summary>
+        public PayloadBody(ReadOnlyMemory<byte> blockRlp, ReadOnlyMemory<byte>? blockAccessList, ReadOnlyMemory<byte>? dependencyProof)
+            : this(blockRlp, blockAccessList)
+        {
+            _dependencyProof = dependencyProof;
+            _includeDependencyProof = true;
+        }
+
         public void WriteTo(PipeWriter writer)
         {
             if (_transactions is null)
             {
-                PayloadBodiesDirectResponseWriter.WritePayloadBody(writer, _blockRlp.Span, _blockAccessList, includeBlockAccessList: true);
+                PayloadBodiesDirectResponseWriter.WritePayloadBody(writer, _blockRlp.Span, _blockAccessList, includeBlockAccessList: true, _dependencyProof, _includeDependencyProof);
             }
             else
             {
@@ -118,11 +128,9 @@ public sealed class PayloadBodiesV2DirectResponse : IStreamableResult, IReadOnly
             if (_transactions is null)
             {
                 (byte[][] transactions, Withdrawal[]? withdrawals) = PayloadBodiesDirectResponseWriter.DecodePayloadBody(_blockRlp.Span);
-                ExecutionPayloadBodyV2Result result = new([], withdrawals, _blockAccessList?.ToArray())
-                {
-                    Transactions = transactions
-                };
-                return result;
+                return _includeDependencyProof
+                    ? new ExecutionPayloadBodyV3Result([], withdrawals, _blockAccessList?.ToArray(), _dependencyProof?.ToArray()) { Transactions = transactions }
+                    : new ExecutionPayloadBodyV2Result([], withdrawals, _blockAccessList?.ToArray()) { Transactions = transactions };
             }
 
             return new ExecutionPayloadBodyV2Result(_transactions!, _withdrawals, _blockAccessList?.ToArray());

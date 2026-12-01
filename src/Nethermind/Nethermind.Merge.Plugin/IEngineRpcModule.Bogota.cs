@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core.Crypto;
@@ -37,6 +38,18 @@ public partial interface IEngineRpcModule : IRpcModule
         IsSharable = true,
         IsImplemented = true)]
     Task<ResultWrapper<GetPayloadV7Result?>> engine_getPayloadV7(byte[] payloadId);
+
+    [JsonRpcMethod(
+        Description = "Returns an array of execution payload bodies, each with its EIP-8141 dependency proof, for the list of provided block hashes.",
+        IsSharable = true,
+        IsImplemented = true)]
+    Task<ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV3Result?>>> engine_getPayloadBodiesByHashV3(IReadOnlyList<Hash256> blockHashes);
+
+    [JsonRpcMethod(
+        Description = "Returns an array of execution payload bodies, each with its EIP-8141 dependency proof, for the provided number range.",
+        IsSharable = true,
+        IsImplemented = true)]
+    Task<ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV3Result?>>> engine_getPayloadBodiesByRangeV3(ulong start, ulong count);
 
     [JsonRpcMethod(
         Description = "Verifies the payload according to the execution environment rules and returns the verification status, hash of the last valid block, and the execution witness when the payload is valid.",
