@@ -594,6 +594,9 @@ public class FrameTxSignatureValidatorTests
         nonCanonical.FrameSignatures = [new TxFrameSignature(original.Scheme, original.Signer, original.Msg, highS)];
         bool highSValid = FrameTxSignatureValidator.Validate(nonCanonical, _ethereumEcdsa, precompile, _spec, out string? highSError);
 
+        long recoveredHitAllocated = MeasureMinAllocatedBytes(() => FrameTxSignatureValidator.Validate(first, _ethereumEcdsa, precompile, _spec, out _));
+        long mismatchAllocated = MeasureMinAllocatedBytes(() => FrameTxSignatureValidator.Validate(wrongSigner, _ethereumEcdsa, precompile, _spec, out _));
+
         using (Assert.EnterMultipleScope())
         {
             Assert.That(cachedValid, Is.True, cachedError);
@@ -605,7 +608,23 @@ public class FrameTxSignatureValidatorTests
             Assert.That(mismatchError, Is.EqualTo(FrameTxSignatureValidator.InvalidP256Signer));
             Assert.That(highSValid, Is.False);
             Assert.That(highSError, Is.EqualTo(FrameTxSignatureValidator.NonCanonicalP256Signature));
+            Assert.That(recoveredHitAllocated, Is.Zero, "recovered P256 validation must not allocate");
+            Assert.That(mismatchAllocated, Is.Zero, "P256 signer shape check must not allocate");
         }
+    }
+
+    private static long MeasureMinAllocatedBytes(Action action)
+    {
+        action();
+        long allocated = long.MaxValue;
+        for (int window = 0; window < 5; window++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            action();
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        return allocated;
     }
 
     [Test]

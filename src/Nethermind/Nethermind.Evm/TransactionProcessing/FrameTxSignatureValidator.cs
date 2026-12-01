@@ -315,8 +315,7 @@ public static class FrameTxSignatureValidator
         if (r.IsZero || r >= SecP256r1Curve.N || s.IsZero || s > SecP256r1Curve.HalfN) return NonCanonicalP256Signature;
 
         ReadOnlySpan<byte> publicKey = raw[64..128]; // qx || qy
-        Address derived = new(ValueKeccak.Compute(publicKey).Bytes[12..]);
-        if (derived != resolvedSigner) return InvalidP256Signer;
+        if (!resolvedSigner.Equals(ValueKeccak.Compute(publicKey).Bytes[12..])) return InvalidP256Signer;
 
         // Verified through the EVM's own P256VERIFY so semantics stay byte-identical.
         return p256Precompile is null ? P256NotSupported : null;
