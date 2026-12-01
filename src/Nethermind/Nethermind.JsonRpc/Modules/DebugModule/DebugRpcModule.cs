@@ -683,9 +683,12 @@ public class DebugRpcModule(
         return Task.FromResult(ResultWrapper<bool>.Success(true));
     }
 
-    public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlock(byte[] blockRlp, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlock(byte[] blockRlp, GethTraceOptions options = null, CancellationToken cancellationToken = default) =>
+        TraceBlockRlp(blockRlp, options, cancellationToken, redactDecodingDiagnostic: false);
+
+    private ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> TraceBlockRlp(byte[] blockRlp, GethTraceOptions options, CancellationToken cancellationToken, bool redactDecodingDiagnostic)
     {
-        Block? block = TryGetBlockAndCheckState(blockRlp, out ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>? blockError, requireCompleteInput: true);
+        Block? block = TryGetBlockAndCheckState(blockRlp, out ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>? blockError, requireCompleteInput: true, redactDecodingDiagnostic);
         if (blockError is not null)
         {
             return blockError;
@@ -733,7 +736,7 @@ public class DebugRpcModule(
         }
         catch (RlpReaderException exception)
         {
-            return GetRlpDecodingFailureResult<IReadOnlyCollection<GethLikeTxTrace>>(exception.Message);
+            return GetRlpDecodingFailureResult<IReadOnlyCollection<GethLikeTxTrace>>(exception.Message, redactDecodingDiagnostic);
         }
         catch (ArgumentNullException)
         {
@@ -767,18 +770,23 @@ public class DebugRpcModule(
             }
 
             blockRlp = new byte[length];
-            stream.ReadExactly(blockRlp);
+            // Read in chunks so a slow file system cannot hold the request past its deadline.
+            for (int read = 0; read < blockRlp.Length;)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int chunk = stream.Read(blockRlp, read, Math.Min(blockRlp.Length - read, FileReadChunkSize));
+                if (chunk == 0) throw new EndOfStreamException();
+                read += chunk;
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail($"could not read file: {exception.Message}", ErrorCodes.InvalidInput);
         }
 
-        ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> result = debug_traceBlock(blockRlp, options, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         // RLP diagnostics quote input bytes, which here come from a file the caller may not otherwise be able to read.
-        return result.Result.Error?.StartsWith("could not decode block", StringComparison.Ordinal) == true
-            ? ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail("could not decode block", ErrorCodes.InvalidInput)
-            : result;
+        return TraceBlockRlp(blockRlp, options, cancellationToken, redactDecodingDiagnostic: true);
     }
 
     public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByNumber(BlockParameter blockNumber, GethTraceOptions options = null, CancellationToken cancellationToken = default)
@@ -1280,11 +1288,15 @@ public class DebugRpcModule(
 
     private const string ExistingFileError = "location would overwrite an existing file";
     private const string AbsoluteLocalPathError = "file path must be an absolute local path";
+    private const int FileReadChunkSize = 1 << 20;
 
     // Non-string arguments arrive as their raw JSON text, so a relative path could be "123" or "{}".
-    // Two leading separators make a UNC or device path on Windows, which would open a connection to another host.
+    // Only a drive root is local on Windows: UNC and device forms such as \\host\share or \??\UNC\host\share open a
+    // connection to another host. POSIX leaves a leading "//" implementation-defined, so it is refused too.
     private static bool IsAbsoluteLocalPath(string path) =>
-        Path.IsPathFullyQualified(path) && path is not ['/' or '\\', '/' or '\\', ..];
+        OperatingSystem.IsWindows()
+            ? path is [var drive, ':', '/' or '\\', ..] && char.IsAsciiLetter(drive)
+            : path is ['/', ..] and not ['/', '/', ..];
 
     public ResultWrapper<IEnumerable<BadBlock>> debug_getBadBlocks(string? file = null)
     {
@@ -1591,8 +1603,8 @@ public class DebugRpcModule(
     private static ResultWrapper<TResult> GetStateFailureResult<TResult>(BlockHeader header) =>
         ResultWrapper<TResult>.Fail($"No state available for block {header.ToString(BlockHeader.Format.FullHashAndNumber)}", ErrorCodes.ResourceUnavailable);
 
-    private static ResultWrapper<TResult> GetRlpDecodingFailureResult<TResult>(string diagnostic) =>
-        ResultWrapper<TResult>.Fail($"could not decode block: {diagnostic}", ErrorCodes.InvalidInput);
+    private static ResultWrapper<TResult> GetRlpDecodingFailureResult<TResult>(string diagnostic, bool redactDiagnostic = false) =>
+        ResultWrapper<TResult>.Fail(redactDiagnostic ? "could not decode block" : $"could not decode block: {diagnostic}", ErrorCodes.InvalidInput);
 
     /// <summary>
     /// Resolves the header for <paramref name="blockParameter"/>, without checking state availability.
@@ -1723,7 +1735,7 @@ public class DebugRpcModule(
         return blockchainBridge.HasStateForBlock(parent) ? null : GetStateFailureResult<TResult>(parent);
     }
 
-    private Block? TryGetBlockAndCheckState<TResult>(byte[] blockRlp, out ResultWrapper<TResult>? error, bool requireCompleteInput = false)
+    private Block? TryGetBlockAndCheckState<TResult>(byte[] blockRlp, out ResultWrapper<TResult>? error, bool requireCompleteInput = false, bool redactDecodingDiagnostic = false)
     {
         Block? block;
         bool decodingBlock = false;
@@ -1732,7 +1744,7 @@ public class DebugRpcModule(
         {
             if (blockRlp.Length == 0)
             {
-                error = GetRlpDecodingFailureResult<TResult>("EOF");
+                error = GetRlpDecodingFailureResult<TResult>("EOF", redactDecodingDiagnostic);
                 return null;
             }
 
@@ -1761,7 +1773,7 @@ public class DebugRpcModule(
             block = requireCompleteInput ? _blockDecoder.DecodeComplete(ref context) : _blockDecoder.Decode(ref context);
             if (block is null)
             {
-                error = GetRlpDecodingFailureResult<TResult>("rlp: too few elements for types.extblock");
+                error = GetRlpDecodingFailureResult<TResult>("rlp: too few elements for types.extblock", redactDecodingDiagnostic);
                 return null;
             }
 
@@ -1774,7 +1786,7 @@ public class DebugRpcModule(
         {
             string diagnostic = !decodingBlock && exception.Message == "RLP data is truncated: not enough bytes for the declared length prefix"
                 ? "rlp: value size exceeds available input length" : exception.Message;
-            error = GetRlpDecodingFailureResult<TResult>(diagnostic);
+            error = GetRlpDecodingFailureResult<TResult>(diagnostic, redactDecodingDiagnostic);
             return null;
         }
 

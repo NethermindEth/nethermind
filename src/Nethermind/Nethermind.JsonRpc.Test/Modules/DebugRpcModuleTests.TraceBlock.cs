@@ -3498,16 +3498,20 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceBlockFromFile_matches_debug_traceBlock([Values("head", "genesis")] string content)
+    public async Task Debug_traceBlockFromFile_matches_debug_traceBlock([Values("head", "genesis", "tracer-error")] string content)
     {
         using Context context = await Context.Create();
         await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
-        byte[] blockRlp = Rlp.Encode(content == "head" ? context.Blockchain.BlockTree.Head : context.Blockchain.BlockTree.FindBlock(0));
+        byte[] blockRlp = Rlp.Encode(content == "genesis" ? context.Blockchain.BlockTree.FindBlock(0) : context.Blockchain.BlockTree.Head);
         string fileName = Path.GetTempFileName();
         try
         {
             await File.WriteAllBytesAsync(fileName, blockRlp);
-            GethTraceOptions options = new() { Tracer = "callTracer" };
+            // A tracer error that reads like a decoding failure must not be taken for one.
+            const string script = "{fault:function(){},setup:function(){throw 'could not decode block metadata';},result:function(){return {};}}";
+            object options = content == "tracer-error"
+                ? new Dictionary<string, object> { ["tracer"] = "muxTracer", ["tracerConfig"] = new Dictionary<string, object> { [script] = new { } } }
+                : new GethTraceOptions { Tracer = "callTracer" };
 
             string expected = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlock", blockRlp.ToHexString(true), options);
             string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlockFromFile", fileName, options);
@@ -3527,6 +3531,7 @@ public partial class DebugRpcModuleTests
     [TestCase("oversized", ErrorCodes.InvalidInput, "could not read file: larger than 2 bytes")]
     [TestCase("relative", ErrorCodes.InvalidParams, "file path must be an absolute local path")]
     [TestCase("unc", ErrorCodes.InvalidParams, "file path must be an absolute local path")]
+    [TestCase("device-unc", ErrorCodes.InvalidParams, "file path must be an absolute local path")]
     // RLP diagnostics would quote the file's bytes.
     [TestCase("garbage", ErrorCodes.InvalidInput, "could not decode block")]
     public async Task Debug_traceBlockFromFile_fails(string kind, int code, string message)
@@ -3540,6 +3545,7 @@ public partial class DebugRpcModuleTests
             "oversized" or "garbage" => Path.GetTempFileName(),
             "relative" => Path.GetRandomFileName(),
             "unc" => "//localhost/share/block.rlp",
+            "device-unc" => @"\??\UNC\localhost\share\block.rlp",
             _ => Path.Combine(Path.GetTempPath(), Path.GetRandomFileName())
         };
         try
@@ -3559,6 +3565,25 @@ public partial class DebugRpcModuleTests
         finally
         {
             if (kind is "oversized" or "garbage") File.Delete(fileName);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceBlockFromFile_observes_request_deadline()
+    {
+        using Context context = await Context.Create();
+        await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
+        string fileName = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(fileName, Rlp.Encode(context.Blockchain.BlockTree.Head));
+
+            Assert.Throws<OperationCanceledException>(() =>
+                context.DebugRpcModule.debug_traceBlockFromFile(fileName, new GethTraceOptions(), new CancellationToken(canceled: true)));
+        }
+        finally
+        {
+            File.Delete(fileName);
         }
     }
 
