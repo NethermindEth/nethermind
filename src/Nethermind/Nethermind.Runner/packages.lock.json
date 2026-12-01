@@ -653,10 +653,17 @@
           "Nethermind.Merge.Plugin": "[2.4.0-preview, )"
         }
       },
+      "nethermind.eez.core": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Core": "[2.4.0-preview, )"
+        }
+      },
       "nethermind.eez.execution": {
         "type": "Project",
         "dependencies": {
-          "Nethermind.Consensus": "[2.4.0-preview, )"
+          "Nethermind.Consensus": "[2.4.0-preview, )",
+          "Nethermind.Eez.Core": "[2.4.0-preview, )"
         }
       },
       "nethermind.eez.prove": {

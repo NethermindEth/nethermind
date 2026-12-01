@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Nethermind.Consensus\Nethermind.Consensus.csproj" />
+    <ProjectReference Include="..\Nethermind.Eez.Core\Nethermind.Eez.Core.csproj" />
   </ItemGroup>
 
 </Project>
