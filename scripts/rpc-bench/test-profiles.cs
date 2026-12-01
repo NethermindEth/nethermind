@@ -60,6 +60,12 @@ tests.Case("profile comparison ignores padding before the sample count", () =>
         rows[0].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) is ["100.00%", "100.00%", "+0.00"] &&
         result.Output.Contains("Hot Path"), result.ToString());
 });
+tests.Case("aggregation ignores tabs and mixed padding before the sample count", () =>
+{
+    var path = tests.Write("mixed-padding.folded", "root;Hot Path 5\nroot;Hot Path\t\t3\nroot;Hot Path \t 2\n");
+    var (counts, total) = Profiles.Aggregate(path, false);
+    RpcScriptTests.Assert(total == 10 && counts.GetValueOrDefault("Hot Path") == 10, "padding split or dropped samples");
+});
 foreach (var (name, contents) in new[] { ("empty", ""), ("whitespace", " \t\n\n"), ("zero", ".NET;Frame 0\n") })
     tests.Case($"validator rejects {name}", () =>
     {
