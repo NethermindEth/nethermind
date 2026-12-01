@@ -14,6 +14,7 @@ using Nethermind.Facade.Eth;
 using Nethermind.JsonRpc;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
+using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
@@ -53,7 +54,8 @@ public class GetBlobsHandlerV4Tests
         Metrics.GetBlobsRequestsSuccessTotal = 0;
         Metrics.GetBlobsRequestsFailureTotal = 0;
 
-        GetBlobsHandlerV4 handler = CreateHandler(Substitute.For<ITxPool>());
+        // Behind the head: parameter validation still comes first.
+        GetBlobsHandlerV4 handler = CreateHandler(Substitute.For<ITxPool>(), SyncMode.Full, isSyncing: true);
         BlobCellMask requestedMask = BlobCellMask.FromIndices([0]);
         GetBlobsHandlerV4Request request = new([null!, [1]], ToBitArray(requestedMask));
 
@@ -96,6 +98,39 @@ public class GetBlobsHandlerV4Tests
         }
     }
 
+    [TestCase(SyncMode.StateNodes | SyncMode.FastHeaders, true, false)]
+    [TestCase(SyncMode.Full, true, false)]
+    [TestCase(SyncMode.WaitingForBlock | SyncMode.FastBodies, true, true)]
+    [TestCase(SyncMode.WaitingForBlock | SyncMode.FastReceipts, true, true)]
+    [TestCase(SyncMode.WaitingForBlock, false, true)]
+    [TestCase(SyncMode.WaitingForBlock, true, true)]
+    [TestCase(SyncMode.Disconnected, false, true)]
+    [TestCase(SyncMode.Disconnected, true, false)]
+    public async Task HandleAsync_should_return_null_only_while_behind_head(SyncMode syncMode, bool isSyncing, bool serves)
+    {
+        ITxPool txPool = Substitute.For<ITxPool>();
+        BlobCellMask requestedMask = BlobCellMask.FromIndices([3]);
+        byte[] cell = new byte[Ckzg.BytesPerCell];
+        byte[] proof = new byte[Ckzg.BytesPerProof];
+        ReturnFromPool(txPool, requestedMask, requestedMask, [cell], [proof]);
+        GetBlobsHandlerV4 handler = CreateHandler(txPool, syncMode, isSyncing);
+        byte[][] hashes = [new byte[Hash256.Size], new byte[Hash256.Size]];
+
+        using ResultWrapper<IReadOnlyList<BlobCellsAndProofs?>?> result = await handler.HandleAsync(new(hashes, ToBitArray(requestedMask)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Result, Is.EqualTo(Result.Success));
+            Assert.That(result.Data?.Select(entry => (ReferenceEquals(entry?.BlobCells?[0], cell), ReferenceEquals(entry?.Proofs?[0], proof))),
+                serves ? Is.EqualTo(new[] { (true, true), (true, true) }) : Is.Null, "the arranged cell and proof in each entry");
+            Assert.That((Metrics.GetBlobsRequestsTotal - _getBlobsRequestsTotal, Metrics.GetBlobsRequestsInBlobpoolTotal - _getBlobsRequestsInBlobpoolTotal,
+                    Metrics.GetBlobsRequestsSuccessTotal - _getBlobsRequestsSuccessTotal, Metrics.GetBlobsRequestsFailureTotal - _getBlobsRequestsFailureTotal),
+                Is.EqualTo(serves ? (2, 2, 1, 0) : (2, 0, 0, 1)), "counter deltas: total, in pool, success, failure");
+            txPool.ReceivedWithAnyArgs(serves ? 1 : 0).TryGetBlobCellsAndProofsV1(default!, default, default!, default!, default!);
+            txPool.Received(serves ? 1 : 0).TryGetBlobCellsAndProofsV1(hashes, requestedMask, Arg.Any<BlobCellMask[]>(), Arg.Any<byte[][]?[]>(), Arg.Any<byte[][]?[]>());
+        }
+    }
+
     [Test]
     public async Task HandleAsync_should_reuse_immutable_pool_cells_and_proofs()
     {
@@ -104,7 +139,8 @@ public class GetBlobsHandlerV4Tests
         byte[] cell = new byte[Ckzg.BytesPerCell];
         byte[] proof = new byte[Ckzg.BytesPerProof];
         ReturnFromPool(txPool, requestedMask, requestedMask, [cell], [proof]);
-        GetBlobsHandlerV4 handler = CreateHandler(txPool);
+        // The legacy constructor: no sync service.
+        GetBlobsHandlerV4 handler = new(txPool);
         GetBlobsHandlerV4Request request = new([new byte[Hash256.Size]], ToBitArray(requestedMask));
 
         ResultWrapper<IReadOnlyList<BlobCellsAndProofs?>?> result = await handler.HandleAsync(request);
@@ -161,10 +197,11 @@ public class GetBlobsHandlerV4Tests
         }
     }
 
-    private static GetBlobsHandlerV4 CreateHandler(ITxPool txPool)
+    private static GetBlobsHandlerV4 CreateHandler(ITxPool txPool, SyncMode syncMode = SyncMode.None, bool isSyncing = false)
     {
         IEthSyncingInfo syncingInfo = Substitute.For<IEthSyncingInfo>();
-        syncingInfo.IsSyncing().Returns(false);
+        syncingInfo.SyncMode.Returns(syncMode);
+        syncingInfo.IsSyncing().Returns(isSyncing);
         return new GetBlobsHandlerV4(txPool, syncingInfo);
     }
 
