@@ -136,9 +136,9 @@ env:
   # means Amsterdam plus EIP-7805; nothing inside a fixture
   # separates the two, so the lane names the fork it means through the runner's --forkAlias.
   FRAMES_VERSION: ${{ inputs.frames_version || 'tests-bogota-devnet@v2.0.0' }}
-  # Minimum cases the pinned release ships across the frame lanes, set to the exact counts it holds.
+  # Minimum cases the pinned release runs across the frame lanes, set to the exact counts left after the known-failure exclusions.
   # Asserted so a scope resolving to nothing, or to fewer cases, fails rather than reporting a clean run.
-  FRAME_MIN_CASES: '1391'
+  FRAME_MIN_CASES: '1284'
   # The same floor for the frame transaction-test lane, whose subtree is a much smaller fixture set.
   FRAME_TX_MIN_CASES: '94'
   # nethtest runs with the server GC from its project. A workstation GC + GCConserveMemory=9 override spent more
@@ -699,6 +699,7 @@ jobs:
           FORK_ALIAS: ${{ steps.fixtures.outputs.fork_alias }}
         run: |
           # An explicit `filter` input wins; otherwise fall back to the known-failure exclusions.
+          EXPLICIT_FILTER="$FILTER"
           [ -z "$FILTER" ] && FILTER="$EXTRA_FILTER"
           FILTER_ARG=""
           if [ -n "$FILTER" ]; then
@@ -1002,13 +1003,13 @@ jobs:
             fi
 
             # A scope that resolved to nothing reports no failures, so the narrowed lanes assert they
-            # actually ran their fixtures. Only an unfiltered, single-chunk run has a known count.
+            # actually ran their fixtures. Only a single-chunk run without an explicit filter has a known count.
             MIN_CASES=""
             case "$TEST_TYPE" in
               frameTest|frameBlockTest) MIN_CASES="$FRAME_MIN_CASES" ;;
               frameTxTest)              MIN_CASES="$FRAME_TX_MIN_CASES" ;;
             esac
-            if [ -n "$MIN_CASES" ] && [ "$CHUNK" = "1of1" ] && [ -z "$FILTER" ] && [ $rc -eq 0 ]; then
+            if [ -n "$MIN_CASES" ] && [ "$CHUNK" = "1of1" ] && [ -z "$EXPLICIT_FILTER" ] && [ $rc -eq 0 ]; then
               RAN=$(jq 'length' "$RESULTS_FILE" 2>/dev/null || echo 0)
               if [ "$RAN" -lt "$MIN_CASES" ]; then
                 echo "::error::$TEST_TYPE ran $RAN cases, fewer than the $MIN_CASES expected; the fixture scope or the release pin has moved"
