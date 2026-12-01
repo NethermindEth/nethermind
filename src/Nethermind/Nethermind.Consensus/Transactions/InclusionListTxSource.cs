@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using Nethermind.Consensus.Decoders;
 using Nethermind.Consensus.Processing;
@@ -53,7 +52,15 @@ public class InclusionListTxSource(
         if (!Eip8369Profile2.IsActive(decoded.Spec)) return decoded.ForProduction;
 
         IReadOnlySet<Hash256AsKey>? admitted = GetProfile2Candidates(payloadAttributes);
-        return decoded.ForProduction.Where(tx => !tx.SupportsFrames || (admitted is not null && tx.Hash is not null && admitted.Contains(tx.Hash)));
+        return WithoutUnadmittedFrameTransactions(decoded.ForProduction, admitted);
+    }
+
+    private static IEnumerable<Transaction> WithoutUnadmittedFrameTransactions(Transaction[] transactions, IReadOnlySet<Hash256AsKey>? admitted)
+    {
+        foreach (Transaction tx in transactions)
+        {
+            if (!tx.SupportsFrames || (admitted is not null && tx.Hash is not null && admitted.Contains(tx.Hash))) yield return tx;
+        }
     }
 
     public IReadOnlySet<Hash256AsKey>? GetProfile2Candidates(PayloadAttributes? payloadAttributes)
