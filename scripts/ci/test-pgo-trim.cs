@@ -19,11 +19,12 @@ try
     var output = Path.Combine(temporary.FullName, "trimmed.jit.gz");
     File.WriteAllLines(input,
     [
-        "*** START PGO Data, max index = 4 ***",
+        "*** START PGO Data, max index = 5 ***",
         Record(1, "HotTyped", 100, "System.String"),
         Record(2, "HotNull", 100, "NULL"),
         Record(3, "ColdTyped", 1, "System.String"),
         Record(4, "ColdNull", 1, "NULL"),
+        Record(5, "HotInt", 100, "System.Int32"),
         "*** END PGO Data ***"
     ]);
     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
@@ -34,10 +35,11 @@ try
     using var data = new StreamReader(new GZipStream(File.OpenRead(output), CompressionMode.Decompress));
     var report = await data.ReadToEndAsync(timeout.Token);
     if (!report.Contains("MethodName: HotTyped", StringComparison.Ordinal) || !report.Contains("MethodName: HotNull", StringComparison.Ordinal) ||
+        !report.Contains("MethodName: HotInt", StringComparison.Ordinal) || !report.Contains("TypeHandle: System.Int32", StringComparison.Ordinal) ||
         report.Contains("MethodName: Cold", StringComparison.Ordinal) || !report.Contains("TypeHandle: System.String", StringComparison.Ordinal) ||
-        !report.Contains("TypeHandle: NULL", StringComparison.Ordinal) || report.AsSpan().Count("Schema InstrumentationKind 195 ") != 2)
+        !report.Contains("TypeHandle: NULL", StringComparison.Ordinal) || report.AsSpan().Count("Schema InstrumentationKind 195 ") != 3)
         throw new InvalidOperationException($"Trimmed profile has the wrong records:\n{report}");
-    if (!result.Output.Contains("Histograms: 2 total (1 with types, 1 all-NULL)", StringComparison.Ordinal))
+    if (!result.Output.Contains("Histograms: 3 total (2 with types, 1 all-NULL)", StringComparison.Ordinal))
         throw new InvalidOperationException($"Summary did not count only emitted histograms:\n{result.Output}");
     Console.WriteLine("PASS summary_counts_only_emitted_histograms");
     Console.WriteLine("Passed 1 tests.");
