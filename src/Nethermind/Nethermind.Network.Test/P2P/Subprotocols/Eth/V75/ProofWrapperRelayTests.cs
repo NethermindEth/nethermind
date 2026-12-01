@@ -441,6 +441,29 @@ public class ProofWrapperRelayTests
         Assert.That(context.Relay.FetchCount, Is.EqualTo(200), "opened outside the pool, beyond an unproven node's part of it");
     }
 
+    /// <summary>A node's fetches count against the part they were opened from: those a node opened while proven do not shut it
+    /// out of the pool once its record lapses.</summary>
+    [Test]
+    public async Task Announcements_LapsedNode_StillOpensFromThePool()
+    {
+        using Context context = new();
+        TimeSpan window = TimeSpan.FromMilliseconds(300);
+        context.Relay.VerificationWindow = window;
+        Task silence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+        FakePeer peer = (await ProvenPeers(context, 1, silence))[0];
+        _ = context.Relay.OnAnnouncement(peer, Announcements(0, 200));
+        int opened = context.Relay.FetchCount;
+
+        await Task.Delay(window + TimeSpan.FromMilliseconds(50));
+        _ = context.Relay.OnAnnouncement(peer, Announcements(1000, 10));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(opened, Is.EqualTo(200), "precondition: opened while proven");
+            Assert.That(context.Relay.FetchCount, Is.EqualTo(210));
+        }
+    }
+
     public enum CoAnnouncer { Fresh, Proven, Lapsed }
 
     /// <summary>A waiting fetch a proven peer within its share also announced is not displaced, though its opener is over its

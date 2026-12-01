@@ -289,8 +289,16 @@ public sealed class ProofWrapperRelay : IDisposable
                 else if (CanOpenFetch(state.Budget, proven, ref evictable))
                 {
                     _fetches[announcement.Hash] = new Fetch(peer, state.Budget, pooled: !proven);
-                    state.Budget.Opened++;
-                    if (!proven) _pooledFetches++;
+                    if (proven)
+                    {
+                        state.Budget.Opened++;
+                    }
+                    else
+                    {
+                        state.Budget.PooledOpened++;
+                        _pooledFetches++;
+                    }
+
                     changed = true;
                 }
             }
@@ -588,8 +596,8 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         bool hasRoom = proven
             ? budget.Opened < MaxFetchesOpenedPerPeer && _fetches.Count - _pooledFetches < MaxFetches - MaxPooledFetches
-            : budget.Opened < MaxPooledFetchesPerNode && _pooledFetches < MaxPooledFetches;
-        return hasRoom || (budget.Opened < (proven ? MaxFetchesOpenedPerPeer : MaxPooledFetchesPerNode)
+            : budget.PooledOpened < MaxPooledFetchesPerNode && _pooledFetches < MaxPooledFetches;
+        return hasRoom || ((proven ? budget.Opened < MaxFetchesOpenedPerPeer : budget.PooledOpened < MaxPooledFetchesPerNode)
             && evictable && (evictable = TryEvictOverShare(budget, pooled: !proven)));
     }
 
@@ -604,10 +612,10 @@ public sealed class ProofWrapperRelay : IDisposable
         int proven = ProvenNodes();
         int provenShare = (MaxFetches - MaxPooledFetches) / Math.Max(1, proven);
         int share = pooled ? MaxPooledFetches / Math.Max(1, _peers.Count - proven) : provenShare;
-        if (budget.Opened >= share) return false;
+        if ((pooled ? budget.PooledOpened : budget.Opened) >= share) return false;
         foreach ((ValueHash256 hash, Fetch fetch) in _fetches)
         {
-            if (fetch.Pooled != pooled || (!pooled && fetch.Fetcher is not null) || fetch.Opener.Opened <= share
+            if (fetch.Pooled != pooled || (!pooled && fetch.Fetcher is not null) || (pooled ? fetch.Opener.PooledOpened : fetch.Opener.Opened) <= share
                 || HasProvenAnnouncerWithinShare(fetch, provenShare)) continue;
             RemoveFetch(hash);
             return true;
@@ -656,8 +664,15 @@ public sealed class ProofWrapperRelay : IDisposable
     private void RemoveFetch(in ValueHash256 hash)
     {
         if (!_fetches.Remove(hash, out Fetch? fetch)) return;
-        fetch.Opener.Opened--;
-        if (fetch.Pooled) _pooledFetches--;
+        if (fetch.Pooled)
+        {
+            fetch.Opener.PooledOpened--;
+            _pooledFetches--;
+        }
+        else
+        {
+            fetch.Opener.Opened--;
+        }
     }
 
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
@@ -1553,7 +1568,9 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         public int Requests;
         public int Failures;
+        /// <summary>Fetches the node opened outside the pool, and from it.</summary>
         public int Opened;
+        public int PooledOpened;
         public int Verifications;
 
         /// <summary>Valid proofs the node served that this node verified and kept as new coverage, halved with each window that
