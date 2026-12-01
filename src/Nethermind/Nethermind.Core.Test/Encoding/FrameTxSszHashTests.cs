@@ -68,16 +68,17 @@ public class FrameTxSszHashTests
     }
 
     /// <remarks>Computed from the schema by an independent implementation, so it pins the field order, selectors and
-    /// packing, which the shape check and the differential cases cannot.</remarks>
-    [Test]
-    public void FixedTransaction_KnownAnswer()
+    /// packing, which the shape check and the differential cases cannot. The second case reaches every union arm.</remarks>
+    [TestCase(false, "0x5dd95cd4b83d8d978f406a4068d53331df337e273f3e82b27ee8d54f208f4da8", "0xf7d353014ab2e94cd9a119e8bd7a509854a77ca8c76e859b1c21d54341b6e96d")]
+    [TestCase(true, "0xbd0a67a1edc52704680656780e9978005f113427ff11be2e4e04f2896331caca", "0x37856706e4efca3a1cfefa424f5e5c106c95c0c193a83acb3ca780a547cb875b")]
+    public void FixedTransaction_KnownAnswer(bool everyBranch, string txHash, string sigHash)
     {
-        Transaction tx = Build();
+        Transaction tx = KnownAnswerTransaction(everyBranch);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(FrameTxSszHash.ComputeTxHash(tx), Is.EqualTo(new ValueHash256("0x5dd95cd4b83d8d978f406a4068d53331df337e273f3e82b27ee8d54f208f4da8")));
-            Assert.That(FrameTxSszHash.ComputeSigHash(tx), Is.EqualTo(new ValueHash256("0xf7d353014ab2e94cd9a119e8bd7a509854a77ca8c76e859b1c21d54341b6e96d")));
+            Assert.That(FrameTxSszHash.ComputeTxHash(tx), Is.EqualTo(new ValueHash256(txHash)));
+            Assert.That(FrameTxSszHash.ComputeSigHash(tx), Is.EqualTo(new ValueHash256(sigHash)));
         }
     }
 
@@ -309,6 +310,36 @@ public class FrameTxSszHashTests
             new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressC, 50_000, 0, 0, Filled(100, 0x33)),
         ],
     };
+
+    /// <summary>The transaction of <see cref="FixedTransaction_KnownAnswer"/>, kept apart from <see cref="Build"/> so
+    /// the pinned roots do not move with the shared fixture.</summary>
+    /// <param name="everyBranch">Adds nonce keys and a blob hash, and gives the call frame no target, a value and state gas.</param>
+    private static Transaction KnownAnswerTransaction(bool everyBranch)
+    {
+        byte[] blobHash = Filled(32, 0xaa);
+        blobHash[0] = 0x01;
+        return new Transaction
+        {
+            Type = TxType.FrameTx,
+            ChainId = 1,
+            Nonce = 7,
+            SenderAddress = TestItem.AddressA,
+            MaxFee = 1_000_000,
+            GasPrice = 2,
+            NonceKeys = everyBranch ? [1, UInt256.One << 200] : null,
+            BlobVersionedHashes = everyBranch ? [blobHash] : null,
+            Frames =
+            [
+                new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress, 10_000, 0, 0,
+                    FrameTxTestFrames.ProofData(TestItem.AddressA.Bytes, default, Filled(65, 0x11))),
+                new TxFrame(FrameMode.Proof, FrameFlags.ProofCommit, Eip8141Constants.Secp256k1VerifierAddress, 10_000, 0, 0,
+                    FrameTxTestFrames.ProofData(TestItem.AddressB.Bytes, Filled(32, 0xab), Filled(65, 0x22))),
+                everyBranch
+                    ? new TxFrame(FrameMode.Default, FrameFlags.None, null, 50_000, 7, 5, Filled(100, 0x33))
+                    : new TxFrame(FrameMode.Default, FrameFlags.None, TestItem.AddressC, 50_000, 0, 0, Filled(100, 0x33)),
+            ],
+        };
+    }
 
     private static byte[] Filled(int length, byte fill)
     {
