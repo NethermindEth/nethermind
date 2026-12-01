@@ -3919,6 +3919,51 @@ public class TraceRpcModuleTests
         }
     }
 
+    [TestCase("all")]
+    [TestCase("trace,rewards")]
+    public async Task Streaming_replayBlockTransactions_with_rewards_matches_buffered(string typesCsv)
+    {
+        using Context context = new();
+        await context.Build();
+        IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
+        string[] types = typesCsv.Split(',');
+
+        config.EnableTracingStreamMode = false;
+        string buffered = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayBlockTransactions", "latest", types);
+
+        config.EnableTracingStreamMode = true;
+        string streamed = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayBlockTransactions", "latest", types);
+
+        JToken bufferedToken = JToken.Parse(buffered);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bufferedToken["result"]!.Children().Any(static t => t["trace"]?[0]?["type"]?.Value<string>() == "reward"), Is.True, buffered);
+            Assert.That(JToken.Parse(streamed), Is.EqualTo(bufferedToken).Using(JToken.EqualityComparer));
+        }
+    }
+
+    [Test]
+    public async Task Streaming_replayTransaction_with_rewards_matches_buffered()
+    {
+        using Context context = new();
+        await context.Build();
+        IJsonRpcConfig config = context.Blockchain.Container.Resolve<IJsonRpcConfig>();
+        Hash256 txHash = context.Blockchain.BlockTree.Head!.Transactions[0].Hash!;
+
+        config.EnableTracingStreamMode = false;
+        string buffered = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayTransaction", txHash, new[] { "rewards" });
+
+        config.EnableTracingStreamMode = true;
+        string streamed = await RpcTest.TestSerializedRequest(context.TraceRpcModule, "trace_replayTransaction", txHash, new[] { "rewards" });
+
+        JToken bufferedToken = JToken.Parse(buffered);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bufferedToken["result"]?["trace"]?[0]?["type"]?.Value<string>(), Is.EqualTo("reward"), buffered);
+            Assert.That(JToken.Parse(streamed), Is.EqualTo(bufferedToken).Using(JToken.EqualityComparer));
+        }
+    }
+
     [Test]
     public async Task Streaming_vmTrace_matches_buffered_with_real_opcodes()
     {
