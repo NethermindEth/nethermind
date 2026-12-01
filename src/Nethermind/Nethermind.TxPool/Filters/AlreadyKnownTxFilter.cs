@@ -22,22 +22,25 @@ namespace Nethermind.TxPool.Filters
 
         public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
         {
-            // EIP-8141: the hash of a frame transaction does not commit to its segregated proofs, so a copy rejected for
-            // a bad proof is remembered by its inline hash, leaving a copy with another proof to be judged on its own.
-            state.SeenKey = tx.SupportsFrames && FrameTxValidation.HasSegregatedProof(tx) && !FrameTxValidation.HasElidedProof(tx)
-                ? FrameTxSigHash.ComputeInlineHash(tx)
-                : tx.Hash!.ValueHash256;
-
-            if (_hashCache.Get(tx.Hash!) || _hashCache.Get(state.SeenKey))
+            if (!_hashCache.Get(tx.Hash!))
             {
-                if (_logger.IsTrace) _logger.Trace($"Found tx in _hashCache. TxHash: {tx?.Hash}, Tx: {tx}");
-                Metrics.PendingTransactionsKnown++;
-                return AcceptTxResult.AlreadyKnown;
+                // EIP-8141: the hash of a frame transaction does not commit to its segregated proofs, so a copy rejected for
+                // a bad proof is remembered by its inline hash, leaving a copy with another proof to be judged on its own.
+                // Computed only past the id, which pooled and included transactions are remembered by.
+                state.SeenKey = tx.SupportsFrames && FrameTxValidation.HasSegregatedProof(tx) && !FrameTxValidation.HasElidedProof(tx)
+                    ? FrameTxSigHash.ComputeInlineHash(tx)
+                    : tx.Hash!.ValueHash256;
+
+                if (!_hashCache.Get(state.SeenKey))
+                {
+                    _hashCache.SetForCurrentBlock(state.SeenKey);
+                    return AcceptTxResult.Accepted;
+                }
             }
 
-            _hashCache.SetForCurrentBlock(state.SeenKey);
-
-            return AcceptTxResult.Accepted;
+            if (_logger.IsTrace) _logger.Trace($"Found tx in _hashCache. TxHash: {tx?.Hash}, Tx: {tx}");
+            Metrics.PendingTransactionsKnown++;
+            return AcceptTxResult.AlreadyKnown;
         }
     }
 }
