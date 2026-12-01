@@ -568,6 +568,32 @@ public class FilterManagerTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void block_filter_does_not_wait_for_canonical_receipts()
+    {
+        BlockFilter earlyFilter = new(_currentFilterId++);
+        _filterStore.SaveFilter(earlyFilter);
+        CreateFilterManager();
+        (Block parent, TxReceipt[] parentReceipts) = RaiseChainBlockProcessed(null);
+        (Block child, _) = RaiseChainBlockProcessed(parent);
+        RaiseCanonicalReceipts(parent, parentReceipts);
+
+        // The receipt monitor dispatches the child's receipts later, or not at all when reading them fails
+        RaiseBlockTreeAddedToMain(child);
+        Assert.That(Drain(_filterManager.PollBlockHashes(earlyFilter.Id)), Is.EqualTo(new[] { parent.Hash, child.Hash }));
+
+        RaiseBlockTreeRemovedFromMain(child);
+        RaiseBlockTreeAddedToMain(parent);
+        BlockFilter blockFilter = new(_currentFilterId++);
+        _filterStore.SaveFilter(blockFilter);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Drain(_filterManager.PollBlockHashes(earlyFilter.Id)), Is.Empty, "the re-announced parent is not reported again");
+            Assert.That(Drain(_filterManager.PollBlockHashes(blockFilter.Id)), Is.EqualTo(new[] { parent.Hash }), "the removed tip is not reported");
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void block_filter_polled_before_any_new_block_returns_the_last_processed_block_once()
     {
         CreateFilterManager();
@@ -842,8 +868,17 @@ public class FilterManagerTests
         return block;
     }
 
-    private void RaiseCanonicalReceipts(Block block, TxReceipt[] receipts) =>
+    private void RaiseCanonicalReceipts(Block block, TxReceipt[] receipts)
+    {
+        RaiseBlockTreeAddedToMain(block);
         _receiptMonitor.ReceiptsInserted += Raise.EventWith(_receiptMonitor, new ReceiptsEventArgs(block, receipts));
+    }
+
+    private void RaiseBlockTreeAddedToMain(Block block) =>
+        _blockTree.BlockAddedToMain += Raise.EventWith(_blockTree, new BlockReplacementEventArgs(block));
+
+    private void RaiseBlockTreeRemovedFromMain(Block block) =>
+        _blockTree.BlockRemovedFromMain += Raise.EventWith(_blockTree, new BlockHeaderEventArgs(block.Header));
 
     private (Block Block, TxReceipt[] Receipts) RaiseChainBlockProcessed(Block? parent, byte variant = 0)
     {
@@ -862,15 +897,14 @@ public class FilterManagerTests
         if (storeReceipts)
             RaiseCanonicalReceipts(block, receipts);
         else
-            _blockTree.BlockAddedToMain += Raise.EventWith(_blockTree, new BlockReplacementEventArgs(block));
+            RaiseBlockTreeAddedToMain(block);
     }
 
     private void RaiseRemovedFromMain(bool storeReceipts, Block block, TxReceipt[] receipts)
     {
+        RaiseBlockTreeRemovedFromMain(block);
         if (storeReceipts)
             _receiptMonitor.ReceiptsInserted += Raise.EventWith(_receiptMonitor, new ReceiptsEventArgs(block, receipts, wasRemoved: true));
-        else
-            _blockTree.BlockRemovedFromMain += Raise.EventWith(_blockTree, new BlockHeaderEventArgs(block.Header));
     }
 
     private Block RaiseBlockProcessedOnly(params TxReceipt[] receipts)
