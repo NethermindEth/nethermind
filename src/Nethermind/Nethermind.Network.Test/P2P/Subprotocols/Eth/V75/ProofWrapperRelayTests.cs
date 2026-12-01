@@ -123,12 +123,33 @@ public class ProofWrapperRelayTests
         FakePeer other = context.Peer();
 
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
+        FakePeer again = context.Peer(wrapper);
+        await context.Relay.OnAnnouncement(again, [Announcement(wrapper)]);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.False);
             Assert.That(other.Announced, Is.Empty);
+            Assert.That(again.Requests, Is.Zero, "refused once, it is not fetched again");
         }
+    }
+
+    /// <summary>A blob-carrying copy an earlier wrapper sent to sampling, still awaiting its cells, counts as neither eligible
+    /// nor rejected.</summary>
+    [Test]
+    public async Task Relay_BlobTransactionStillAwaitingCells_CountsAsNeither()
+    {
+        using Context context = new();
+        ProofWrapper first = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0));
+        Transaction rejected = Tx(1, TestItem.KeccakC);
+        context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == rejected.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.FeeTooLow);
+        ProofWrapper second = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0), rejected);
+        await context.Relay.OnAnnouncement(context.Peer(first), [Announcement(first)]);
+        FakePeer other = context.Peer();
+
+        await context.Relay.OnAnnouncement(context.Peer(second), [Announcement(second)]);
+
+        Assert.That(other.Announced.Select(a => a.Hash), Does.Not.Contain(second.Hash.ValueHash256));
     }
 
     public enum Mismatch { Length, DepsHash, TxsHash }

@@ -1017,7 +1017,7 @@ public sealed class ProofWrapperRelay : IDisposable
         // it would let one proof carry unlimited wrappers past the verification budget.
         if (proofReused && admitted == 0 && pending == 0)
         {
-            Complete(wrapper.Hash.ValueHash256);
+            Discard(wrapper.Hash.ValueHash256, "admits nothing new on a proof verified before");
             return false;
         }
 
@@ -1090,7 +1090,8 @@ public sealed class ProofWrapperRelay : IDisposable
             return (Admission.Skipped, AcceptTxResult.Accepted);
         }
 
-        if (recordedAlready) return (Admission.Known, AcceptTxResult.AlreadyKnown);
+        // A copy still awaiting its cells is neither pending nor rejected.
+        if (recordedAlready) return IsPending(transaction) ? (Admission.Known, AcceptTxResult.AlreadyKnown) : (Admission.Skipped, AcceptTxResult.Accepted);
 
         _sampledEncodings.Set(txHash, encodingHash);
         AcceptTxResult? result = _sparseBlobPoolPeerRegistry.RecordTransaction(peer, transaction);
