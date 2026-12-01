@@ -41,6 +41,8 @@ namespace Nethermind.Evm.Tracing;
 /// more violates the prefix.</param>
 /// <param name="refuseMutableCode">Whether a target whose code holds <c>SETCODEFROM</c> is refused, as the public mempool must;
 /// a replay judges one fixed state, so it refuses only <c>SETCODEFROM</c> run in the prefix.</param>
+/// <param name="requireJointApproval">Whether the payer must be set by one <c>APPROVE</c> of execution and payment together,
+/// as EIP-7805 Profile 2 requires.</param>
 public sealed class FrameTxValidationTracer(
     Address sender,
     Address expiryVerifier,
@@ -57,7 +59,8 @@ public sealed class FrameTxValidationTracer(
     bool createInDeployFrame = false,
     int maxCodeBodies = 0,
     long maxCodeBytes = 0,
-    bool refuseMutableCode = true)
+    bool refuseMutableCode = true,
+    bool requireJointApproval = false)
     : TxTracer, ITxTracer, IFrameTxReceiptTracer, IFrameTxPrefixTracer, IInstructionTracingFilter
 {
     /// <summary>The opcodes that reach <see cref="StartOperation"/>; every other opcode runs untraced.</summary>
@@ -130,6 +133,8 @@ public sealed class FrameTxValidationTracer(
     public Address? Payer { get; private set; }
 
     public ulong MaxVerifyGas => maxVerifyGas;
+
+    public bool RequiresJointApproval => requireJointApproval;
 
     /// <summary>Accounts the prefix relied on whose code could change: EIP-8298 targets reachable through DELEGATECALL or
     /// CALLCODE, and accounts EIP-8151 ecRecover returned.</summary>

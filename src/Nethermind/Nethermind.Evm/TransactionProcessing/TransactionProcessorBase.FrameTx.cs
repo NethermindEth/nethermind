@@ -738,6 +738,11 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
                 // Simulation stops at the first payer, once its frame has completed successfully.
                 if (frameContext.Payer is not null)
                 {
+                    if (prefixTracer?.RequiresJointApproval == true && !frameContext.ApprovedJointly)
+                    {
+                        return TransactionResult.ErrorType.MalformedTransaction.WithDetail("frame transaction validation prefix approved execution and payment separately");
+                    }
+
                     if (tracer is IFrameTxReceiptTracer receiptTracer)
                     {
                         receiptTracer.ReportFrameTxReceipt(frameContext.Payer, []);

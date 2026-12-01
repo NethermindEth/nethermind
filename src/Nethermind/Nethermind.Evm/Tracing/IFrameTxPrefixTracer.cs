@@ -21,4 +21,8 @@ public interface IFrameTxPrefixTracer
 
     /// <summary>The <c>MAX_VERIFY_GAS</c> budget the prefix simulation runs under.</summary>
     ulong MaxVerifyGas => Eip8141Constants.MaxVerifyGas;
+
+    /// <summary>Whether the prefix must set its payer with one <c>APPROVE</c> of execution and payment together,
+    /// as EIP-7805 Profile 2 requires; EIP-8141 itself also accepts the two approvals apart.</summary>
+    bool RequiresJointApproval => false;
 }

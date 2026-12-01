@@ -103,6 +103,30 @@ public class Profile2EligibilityReplayerTests
         Assert.That(IsEligible(replayer, ChildOfHead(chain, new ReadOnlyBlockAccessList([Changes()], 1)), tx, 0), Is.False);
     }
 
+    /// <summary>EIP-7805 § Profile 2 predicates takes one successful <c>APPROVE(0x3)</c>, so a prefix reaching the same
+    /// approval in two calls is ineligible, though EIP-8141 accepts it.</summary>
+    [TestCase(FrameFlags.ApproveExecutionAndPayment, false, true, TestName = "Joint approval from a DELEGATECALL helper is eligible")]
+    [TestCase(FrameFlags.ApproveExecution, true, false, TestName = "Execution approval from a DELEGATECALL helper then payment approval is ineligible")]
+    public async Task Approval_must_be_joint(FrameFlags helperScope, bool approvePaymentAfter, bool eligible)
+    {
+        Address helper = TestItem.AddressE;
+        byte[] senderCode =
+        [
+            (byte)Instruction.PUSH1, 0, (byte)Instruction.PUSH1, 0, (byte)Instruction.PUSH1, 0, (byte)Instruction.PUSH1, 0,
+            (byte)Instruction.PUSH20, .. helper.Bytes,
+            (byte)Instruction.GAS, (byte)Instruction.DELEGATECALL, (byte)Instruction.POP,
+            .. approvePaymentAfter ? Approve(FrameFlags.ApprovePayment) : [(byte)Instruction.STOP],
+        ];
+        using BasicTestBlockchain chain = await CreateChain(senderCode, worldState =>
+        {
+            worldState.CreateAccount(helper, UInt256.Zero);
+            worldState.InsertCode(helper, Approve(helperScope), Spec);
+        });
+        IProfile2EligibilityReplayer replayer = chain.Container.Resolve<IProfile2EligibilityReplayer>();
+
+        Assert.That(IsEligible(replayer, ChildOfHead(chain, new ReadOnlyBlockAccessList([Changes()], 1)), FrameTx(), 0), Is.EqualTo(eligible));
+    }
+
     /// <summary>The payer is held to the <c>max_cost</c> execution escrows at the block's base fee, not to <c>max_fee</c>,
     /// so a candidate the block could have included at this index is never judged ineligible.</summary>
     [TestCase(0, true, TestName = "Payer holding exactly the escrow at the block's base fee is eligible")]
