@@ -257,9 +257,8 @@ public class ProofWrapperTests
         Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: true, (TestItem.KeccakA, TestItem.KeccakB));
         Transaction broken = Decode(ProofWrapperCodec.Normalize(tx)!);
         TxFrame secp256k1 = broken.Frames![1];
-        broken.Frames[1] = new TxFrame(secp256k1.Mode, secp256k1.Flags, secp256k1.Target, secp256k1.ExecutionGasLimit, secp256k1.StateGasLimit,
-            secp256k1.Value, secp256k1.Data)
-        { IsProofStripped = true };
+        broken.Frames[1] = TxFrame.CreateStripped(secp256k1.Mode, secp256k1.Flags, secp256k1.Target, secp256k1.ExecutionGasLimit, secp256k1.StateGasLimit,
+            secp256k1.Value, secp256k1.Data[..TxFrame.ClaimLength], secp256k1.Proof.Length);
         byte[] encoded = ProofWrapperCodec.Encode([TxDecoder.Instance.Encode(broken, ProofWrapperCodec.TransactionBehaviors)],
             Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx)), [1, 2, 3]);
 

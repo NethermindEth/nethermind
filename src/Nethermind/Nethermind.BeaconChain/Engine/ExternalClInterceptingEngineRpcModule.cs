@@ -149,6 +149,12 @@ public sealed class ExternalClInterceptingEngineRpcModule : IEngineRpcModule
     public Task<ResultWrapper<GetPayloadV7Result?>> engine_getPayloadV7(byte[] payloadId)
         => _engine.engine_getPayloadV7(payloadId);
 
+    public Task<ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV3Result?>>> engine_getPayloadBodiesByHashV3(IReadOnlyList<Hash256> blockHashes)
+        => _engine.engine_getPayloadBodiesByHashV3(blockHashes);
+
+    public Task<ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV3Result?>>> engine_getPayloadBodiesByRangeV3(ulong start, ulong count)
+        => _engine.engine_getPayloadBodiesByRangeV3(start, count);
+
     public ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV1Result?>> engine_getPayloadBodiesByHashV1(IReadOnlyList<Hash256> blockHashes)
         => _engine.engine_getPayloadBodiesByHashV1(blockHashes);
 

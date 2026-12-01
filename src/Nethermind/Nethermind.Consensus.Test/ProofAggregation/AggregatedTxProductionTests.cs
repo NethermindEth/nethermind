@@ -60,7 +60,8 @@ public class AggregatedTxProductionTests
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
         AggregatedTxProduction production = new();
-        Transaction aggregated = Covered(cache, verifier, FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB)));
+        Transaction aggregated = CoveredPiecewise(cache, verifier,
+            FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB), (TestItem.KeccakE, TestItem.KeccakF)));
         Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, (TestItem.KeccakC, TestItem.KeccakD));
 
         Assert.That(() => Produce(cache, production, deadline: true, aggregated, raw), Throws.InstanceOf<AggregatedProofNotReadyException>());
@@ -73,6 +74,25 @@ public class AggregatedTxProductionTests
         {
             Assert.That(production.ExcludeAggregatedFor, Is.Null);
             Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+        }
+    }
+
+    /// <summary>Under a deadline, a wrapper transaction one proven statement covers lands at once with that proof, the raw
+    /// transaction's claims staying inline.</summary>
+    [Test]
+    public void Production_AggregatedTx_UnderADeadline_LandsWithTheStatementCoveringIt()
+    {
+        FakeLeanProofVerifier verifier = new();
+        DependencyProofCache cache = new(verifier, LimboLogs.Instance);
+        Transaction aggregated = Covered(cache, verifier, FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB)));
+        Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, (TestItem.KeccakC, TestItem.KeccakD));
+
+        Block produced = Produce(cache, new AggregatedTxProduction(), deadline: true, aggregated, raw);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+            Assert.That(produced.Transactions[1].Frames!.Any(static f => f.IsProofStripped), Is.False, "the raw claims stay inline");
         }
     }
 
@@ -138,6 +158,20 @@ public class AggregatedTxProductionTests
     internal static Transaction Covered(DependencyProofCache cache, FakeLeanProofVerifier verifier, Transaction tx)
     {
         Remember(cache, verifier, tx);
+        Transaction stripped = Eip8288Dependencies.Strip(tx);
+        Eip8288Dependencies.MarkAggregated(stripped);
+        return stripped;
+    }
+
+    /// <summary>As <see cref="Covered"/>, but with one proof per claim, so no proven statement alone covers the transaction.</summary>
+    internal static Transaction CoveredPiecewise(DependencyProofCache cache, FakeLeanProofVerifier verifier, Transaction tx)
+    {
+        foreach (AggregatedDependency dependency in ProofWrapperCodec.AggregatedDependencies(tx))
+        {
+            ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash([dependency]);
+            cache.Remember([dependency], depsHash, verifier.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput()));
+        }
+
         Transaction stripped = Eip8288Dependencies.Strip(tx);
         Eip8288Dependencies.MarkAggregated(stripped);
         return stripped;

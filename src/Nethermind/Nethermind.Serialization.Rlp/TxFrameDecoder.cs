@@ -50,31 +50,34 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         UInt256 value = fields.DecodeUInt256<TCanonicalChecks>();
         // The zkEVM guest verifies no dependency proof, so it reads a stripped proof as malformed.
         bool isStripped = !ZkEvmFlag.IsActive && fields.IsNextSequence;
+        int strippedProofLength = 0;
         ReadOnlyMemory<byte> data = isStripped
-            ? DecodeStrippedData<TCanonicalChecks>(ref fields)
+            ? DecodeStrippedData<TCanonicalChecks>(ref fields, out strippedProofLength)
             : fields.DecodeByteArrayMemory<TCanonicalChecks>(source, _dataRlpLimit);
 
         reader.ExitSequence(in fields, itemLength, rlpBehaviors);
 
         // Unchecked on purpose: an out-of-range mode or a reserved flag bit from a peer is rejected by
         // FrameTxValidation.IsWellFormed, not here, so the decode stays a pure structural read.
-        TxFrame frame = new((FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value, data) { IsProofStripped = isStripped };
-        if (isStripped && !Eip8288Dependencies.IsAggregatable(frame)) ThrowNotStrippable();
+        if (!isStripped) return new((FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value, data);
+
+        TxFrame frame = TxFrame.CreateStripped((FrameMode)mode, (FrameFlags)flags, target, executionGasLimit, stateGasLimit, value, data, strippedProofLength);
+        if (!Eip8288Dependencies.IsAggregatable(frame)) ThrowNotStrippable();
         return frame;
     }
 
-    /// <summary>Reads a stripped proof frame's <c>[claim, len(proof)]</c> into the claim followed by zeros of that length.</summary>
-    /// <remarks>Only a leanSPHINCS proof is stripped, so the length is that of its signature, which also bounds the allocation.</remarks>
-    private static byte[] DecodeStrippedData<TCanonicalChecks>(ref RlpReader reader) where TCanonicalChecks : struct, IFlag
+    /// <summary>Reads a stripped proof frame's <c>[claim, len(proof)]</c> into the claim and the proof's length.</summary>
+    /// <remarks>Only a leanSPHINCS proof is stripped, so the length is that of its signature.</remarks>
+    private static byte[] DecodeStrippedData<TCanonicalChecks>(ref RlpReader reader, out int proofLength) where TCanonicalChecks : struct, IFlag
     {
         RlpReader elided = reader.EnterSequence<TCanonicalChecks>(out int elidedLength);
         ReadOnlySpan<byte> claim = elided.ReadBytes();
-        ulong proofLength = elided.DecodeULong<TCanonicalChecks>();
-        if (claim.Length != TxFrame.ClaimLength || proofLength != Eip8141Constants.LeanSphincsSignatureSize) ThrowNotStrippable();
+        ulong length = elided.DecodeULong<TCanonicalChecks>();
+        if (claim.Length != TxFrame.ClaimLength || length != Eip8141Constants.LeanSphincsSignatureSize) ThrowNotStrippable();
 
-        byte[] data = new byte[TxFrame.ClaimLength + Eip8141Constants.LeanSphincsSignatureSize];
-        claim.CopyTo(data);
+        byte[] data = claim.ToArray();
         reader.ExitSequence(in elided, elidedLength);
+        proofLength = (int)length;
         return data;
     }
 
@@ -106,7 +109,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
             ReadOnlyMemory<byte> proof = item.Proof;
             RlpSequence elided = writer.StartSequence(GetElidedDataContentLength(item));
             writer.Encode(item.Data[..(item.Data.Length - proof.Length)]);
-            writer.Encode((ulong)proof.Length);
+            writer.Encode((ulong)item.ProofLength);
             if (IsCommitted(item))
             {
                 writer.Encode(ValueKeccak.Compute(proof.Span).Bytes);
@@ -164,13 +167,10 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         + Rlp.LengthOf(item.Value)
         + (elideProof ? Rlp.LengthOfSequence(GetElidedDataContentLength(item)) : Rlp.LengthOf(item.Data));
 
-    private static int GetElidedDataContentLength(TxFrame item)
-    {
-        int proofLength = item.Proof.Length;
-        return Rlp.LengthOf(item.Data.Span[..(item.Data.Length - proofLength)])
-            + Rlp.LengthOf((ulong)proofLength)
-            + (IsCommitted(item) ? Rlp.LengthOfKeccakRlp : 0);
-    }
+    private static int GetElidedDataContentLength(TxFrame item) =>
+        Rlp.LengthOf(item.Data.Span[..(item.Data.Length - item.Proof.Length)])
+        + Rlp.LengthOf((ulong)item.ProofLength)
+        + (IsCommitted(item) ? Rlp.LengthOfKeccakRlp : 0);
 
     private static bool IsCommitted(TxFrame item) => (item.Flags & FrameFlags.ProofCommit) != 0;
 

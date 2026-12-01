@@ -39,7 +39,8 @@ public class StrippedProofFrameTests
         {
             Assert.That(decoded.Frames!.Select(static f => f.IsProofStripped), Is.EqualTo(new[] { true, false, true, false }), "the secp256k1 proof stays inline");
             Assert.That(decoded.Frames![0].Data.ToArray(), Is.EqualTo(Eip8288Dependencies.Strip(complete.Frames![0]).Data.ToArray()));
-            Assert.That(decoded.Frames[0].Data.Length, Is.EqualTo(complete.Frames[0].Data.Length), "the length, and so the charge, is kept");
+            Assert.That(decoded.Frames[0].DataLength, Is.EqualTo(complete.Frames[0].Data.Length), "the length, and so the charge, is kept");
+            Assert.That(decoded.Frames[0].Data.Length, Is.EqualTo(TxFrame.ClaimLength), "only the claim is held, not zeros for the proof");
             Assert.That(Encode(stripped), Has.Length.LessThan(Encode(complete).Length));
             Assert.That(FrameTxSigHash.ComputeValue(decoded), Is.EqualTo(FrameTxSigHash.ComputeValue(complete)));
             Assert.That(decoded.Hash, Is.EqualTo(complete.Hash));
@@ -82,14 +83,11 @@ public class StrippedProofFrameTests
     public void Decode_refuses_a_stripped_frame_that_cannot_be_aggregated([Values] Defect defect)
     {
         TxFrame lean = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, default);
-        TxFrame frame = new(FrameMode.Proof,
+        TxFrame frame = TxFrame.CreateStripped(FrameMode.Proof,
             defect switch { Defect.ReadFlag => FrameFlags.ProofRead, Defect.CommitFlag => FrameFlags.ProofCommit, _ => FrameFlags.None },
             defect == Defect.OtherVerifier ? Eip8141Constants.P256VerifierAddress : lean.Target,
             defect == Defect.GasBelowVerifierCost ? Eip8288Dependencies.StrippedFrameMinGas - 1 : lean.ExecutionGasLimit,
-            0, UInt256.Zero, defect == Defect.ShortProof ? lean.Data[..^1] : lean.Data)
-        {
-            IsProofStripped = true
-        };
+            0, UInt256.Zero, lean.Data[..TxFrame.ClaimLength], defect == Defect.ShortProof ? lean.Proof.Length - 1 : lean.Proof.Length);
         Transaction tx = FrameTxTestFrames.FrameTx(frame, FrameTxTestFrames.SelfVerify());
         tx.ChainId = 1;
 

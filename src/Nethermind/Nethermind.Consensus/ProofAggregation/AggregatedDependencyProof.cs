@@ -113,6 +113,30 @@ public static class AggregatedDependencyProof
         }
     }
 
+    /// <summary>A copy of <paramref name="tx"/>, with its hash, whose aggregatable proof frames with a dependency in
+    /// <paramref name="covered"/> are stripped; the transaction itself when it has none.</summary>
+    public static Transaction StripCovered(Transaction tx, IReadOnlySet<AggregatedDependency> covered)
+    {
+        if (tx.Type != TxType.FrameTx) return tx;
+
+        TxFrame[]? frames = null;
+        ValueHash256? sigHash = null;
+        for (int i = 0; i < tx.Frames!.Length; i++)
+        {
+            TxFrame frame = tx.Frames[i];
+            if (frame.IsProofStripped || !Eip8288Dependencies.IsAggregatable(frame) || !covered.Contains(Dependency(tx, frame, ref sigHash))) continue;
+            (frames ??= (TxFrame[])tx.Frames.Clone())[i] = Eip8288Dependencies.Strip(frame);
+        }
+
+        if (frames is null) return tx;
+
+        Transaction stripped = new();
+        tx.CopyTo(stripped, copyHash: true);
+        stripped.Frames = frames;
+        stripped.ClearLengthCache();
+        return stripped;
+    }
+
     /// <summary>The dependency of an aggregatable proof frame of <paramref name="tx"/>, its zero <c>msg</c> resolved to
     /// <paramref name="sigHash"/>, which is computed once per transaction.</summary>
     internal static AggregatedDependency Dependency(Transaction tx, TxFrame frame, ref ValueHash256? sigHash)

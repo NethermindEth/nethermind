@@ -327,8 +327,12 @@ namespace Nethermind.TxPool
                 for (int i = 0; i < frames.Length; i++)
                 {
                     TxFrame frame = frames[i];
-                    if (frame.IsProofStripped)
-                        frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value, frame.Data);
+                    if (!frame.IsProofStripped) continue;
+
+                    // A stripped frame holds only its claim; the complete form is measured with the proof's length.
+                    byte[] data = new byte[frame.DataLength];
+                    frame.Data.Span.CopyTo(data);
+                    frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value, data);
                 }
 
                 complete.Frames = frames;
