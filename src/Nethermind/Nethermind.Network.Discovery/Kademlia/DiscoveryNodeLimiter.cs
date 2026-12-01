@@ -191,8 +191,11 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
     /// keeps the active entry, so an identity already present in <paramref name="bucketNodes"/> that holds
     /// no charge (a revoked exemption was never charged) must start consuming its subnet slot. The charge
     /// lands on the incumbent's stored subnet — the refused refresh's subnet hosts nothing. Identities
-    /// already held under any key keep their existing charge and are left untouched. Callers have already
-    /// established that the identity is not currently exempt.
+    /// already held under any key keep their existing charge and are left untouched. Exemption is
+    /// re-checked on the retained instance: the caller checked only the incoming node, and
+    /// <see cref="Node.IsStatic"/> and <see cref="Node.IsTrusted"/> are per-instance flags that a
+    /// wire-built instance of the same identity does not carry, so the stored incumbent can be exempt
+    /// while the refused refresh is not.
     /// </summary>
     private void ChargeRetainedIncumbent(PublicKey identity, ReadOnlySpan<Node> bucketNodes)
     {
@@ -201,6 +204,8 @@ internal sealed class DiscoveryNodeLimiter : IRoutingTableNodeLimiter<Node>
         foreach (Node bucketNode in bucketNodes)
         {
             if (!bucketNode.Id.Equals(identity)) continue;
+
+            if (IsExempt(bucketNode)) return;
 
             // The stored endpoint decides the subnet: it is the one the table keeps. A LAN-stored
             // incumbent is uncounted by design and stays that way.

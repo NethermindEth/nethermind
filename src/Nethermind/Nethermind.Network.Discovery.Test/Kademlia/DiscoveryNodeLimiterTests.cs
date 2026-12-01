@@ -401,6 +401,32 @@ public class DiscoveryNodeLimiterTests
         Assert.That(limiter.TryAdmit(CreateNode(TestItem.PrivateKeys[21].PublicKey, "192.0.2.200"), []), Is.True);
     }
 
+    [Test]
+    public void Exempt_retained_incumbent_is_not_charged_when_an_unflagged_instance_is_refused()
+    {
+        DiscoveryNodeLimiter limiter = CreateLimiter();
+        AdmitNodes(limiter, 9);
+
+        // The stored incumbent is exempt by its static flag, seated in the saturated bucket without
+        // consuming a slot; the exemption is never revoked.
+        Node incumbent = new(TestItem.PrivateKeys[50].PublicKey, "192.0.2.50", 30303, isStatic: true);
+        Node[] saturatedBucket =
+        [
+            CreateNode(TestItem.PrivateKeys[0].PublicKey, "192.0.2.1"),
+            CreateNode(TestItem.PrivateKeys[1].PublicKey, "192.0.2.2"),
+            incumbent
+        ];
+        Assert.That(limiter.TryAdmit(incumbent, saturatedBucket), Is.True);
+
+        // A wire-built instance of the same identity carries no flags, so the saturated bucket
+        // refuses it as an ordinary node.
+        Node unflaggedRefresh = CreateNode(TestItem.PrivateKeys[50].PublicKey, "192.0.2.50");
+        Assert.That(limiter.TryAdmit(unflaggedRefresh, saturatedBucket), Is.False);
+
+        // The exempt incumbent never holds a charge, so the tenth slot in its subnet is still free.
+        Assert.That(limiter.TryAdmit(CreateNode(TestItem.PrivateKeys[20].PublicKey, "192.0.2.200"), []), Is.True);
+    }
+
     private static void AdmitNodes(
         DiscoveryNodeLimiter limiter,
         int count = DiscoveryNodeLimiter.TableLimit,
