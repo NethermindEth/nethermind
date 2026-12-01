@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics;
+using System.Globalization;
 using Microsoft.Diagnostics.NETCore.Client;
 using Nethermind.Tools.ProfilingMcp.Analysis;
 using Nethermind.Tools.ProfilingMcp.EventPipe;
@@ -202,12 +203,7 @@ public class NativeSamplerTests
     [CancelAfter(120_000)]
     public async Task Keeps_a_perf_map_that_was_on_before_the_sample(CancellationToken cancellationToken)
     {
-        string? path = Environment.GetEnvironmentVariable("PATH");
-        if (!OperatingSystem.IsLinux() || path is null || !path.Split(':').Any(static folder => File.Exists(Path.Combine(folder, "perf"))))
-            Assert.Ignore("perf runs on Linux only and is not installed here.");
-        // Above 2, only root, or a process with CAP_PERFMON, may record even its own processes.
-        if (Environment.UserName != "root" && int.Parse(File.ReadAllText("/proc/sys/kernel/perf_event_paranoid")) > 2)
-            Assert.Ignore("perf_event_paranoid does not allow this user to record.");
+        RequirePerf();
 
         DiagnosticsClient runtime = new(Environment.ProcessId);
         runtime.EnablePerfMap(PerfMapType.PerfMap);
@@ -231,6 +227,39 @@ public class NativeSamplerTests
             if (perfMap is not null)
                 File.Delete(perfMap);
         }
+    }
+
+    [Test]
+    [CancelAfter(120_000)]
+    public async Task Leaves_out_children_the_process_starts_during_the_sample(CancellationToken cancellationToken)
+    {
+        RequirePerf();
+
+        // An idle parent that starts a busy child once perf is attached.
+        using Process parent = Process.Start("sh", ["-c", "sleep 0.5; (while :; do :; done) & sleep 3; kill $!"]);
+        string output = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}{NativeSampler.Extension}");
+        try
+        {
+            await NativeSampler.CollectAsync(parent.Id, TimeSpan.FromSeconds(2), output, cancellationToken);
+
+            long samples = File.ReadLines(output).Sum(static line => long.Parse(line[(line.LastIndexOf(' ') + 1)..], CultureInfo.InvariantCulture));
+            Assert.That(samples, Is.LessThan(NativeSampler.Hz / 10), "the child's busy loop was charged to its parent");
+        }
+        finally
+        {
+            parent.Kill(entireProcessTree: true);
+            File.Delete(output);
+        }
+    }
+
+    private static void RequirePerf()
+    {
+        string? path = Environment.GetEnvironmentVariable("PATH");
+        if (!OperatingSystem.IsLinux() || path is null || !path.Split(':').Any(static folder => File.Exists(Path.Combine(folder, "perf"))))
+            Assert.Ignore("perf runs on Linux only and is not installed here.");
+        // Above 2, only root, or a process with CAP_PERFMON, may record even its own processes.
+        if (Environment.UserName != "root" && int.Parse(File.ReadAllText("/proc/sys/kernel/perf_event_paranoid")) > 2)
+            Assert.Ignore("perf_event_paranoid does not allow this user to record.");
     }
 
     private const string KernelSymbolWarning = "Couldn't record kernel reference relocation symbol\nSymbol resolution may be skewed if relocation was used (e.g. kexec).\nCheck /proc/kallsyms permission or run as root.";

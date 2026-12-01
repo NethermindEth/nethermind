@@ -68,7 +68,8 @@ public static class NativeSampler
 
             JitMap jit = isDotNet ? JitMap.Load(perfMap) : JitMap.Empty;
             PerfScriptFolder folder = new(jit);
-            await RunPerfAsync(["script", "--input", data, "-F", "comm,tid,ip,sym,dso"], folder.Add, cancellationToken);
+            // perf record -p also follows children started during the sample; --pid keeps the threads of the process itself, new ones included.
+            await RunPerfAsync(["script", "--input", data, "--pid", pid.ToString(CultureInfo.InvariantCulture), "-F", "comm,tid,ip,sym,dso"], folder.Add, cancellationToken);
             await File.WriteAllLinesAsync(output, folder.Fold(), cancellationToken);
             return isDotNet ? (perfMap, jit.Count, leaveOn) : null;
         }
