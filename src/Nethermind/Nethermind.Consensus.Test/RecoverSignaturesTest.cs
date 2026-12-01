@@ -367,15 +367,18 @@ public class RecoverSignaturesTest
     }
 
     /// <summary>
-    /// Background recovery starts on every core. Once warming follows it, the recovery keeps half of the workers while
-    /// it leads execution, and takes every core again when execution catches up with it.
+    /// Background recovery starts on every core of its budget. Once warming follows it, the recovery keeps half of the
+    /// workers while it leads execution, and takes the whole budget again when execution catches up with it. Inside a
+    /// worker group, as newPayload starts it, the budget is the group's.
     /// </summary>
     [Test]
-    public void Follow_KeepsHalfTheWorkersWhileAhead_AndWidensWhenExecutionCatchesUp([Values] bool caughtUp)
+    public void Follow_KeepsHalfTheWorkersWhileAhead_AndWidensWhenExecutionCatchesUp([Values] bool caughtUp, [Values] bool inGroup)
     {
-        int all = Environment.ProcessorCount;
-        int half = Math.Max(1, all / 2);
-        Assume.That(all, Is.GreaterThan(half), "a single core has nothing to pace");
+        int budget = Environment.ProcessorCount;
+        int half = Math.Max(1, budget / 2);
+        // A group runs its work on its runners, and the one running the recovery claims too: one fewer than the budget.
+        int all = inGroup ? budget - 1 : budget;
+        Assume.That(all, Is.GreaterThan(half), "too few cores to pace");
         using ManualResetEventSlim gate = new();
         // The recovery runs free up to a lead well past the narrowing one, then every worker parks on its next claim.
         int parkFrom = 5 * half + all;
@@ -392,7 +395,8 @@ public class RecoverSignaturesTest
         });
         RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
 
-        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        ParallelUnbalancedWork.WorkerGroup? group = inGroup ? new(budget) : null;
+        using (group?.Enter()) sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
         ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
         try
         {

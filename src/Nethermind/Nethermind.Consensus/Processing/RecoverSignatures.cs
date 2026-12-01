@@ -142,7 +142,8 @@ namespace Nethermind.Consensus.Processing
             if (current is not null && !current.IsCompleted && current.BlockHash == blockHash)
                 return;
 
-            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, group?.Concurrency ?? Environment.ProcessorCount, group?.Concurrency ?? Math.Max(1, Environment.ProcessorCount / 2), cancellationToken);
+            int concurrency = group?.Concurrency ?? Environment.ProcessorCount;
+            Recovery recovery = new(this, blockHash, txs, AlignedEncodings(txs, encodedTransactions), releaseSpec, group, concurrency, Math.Max(1, concurrency / 2), cancellationToken);
             Volatile.Write(ref _current, recovery);
             try
             {
@@ -303,7 +304,7 @@ namespace Nethermind.Consensus.Processing
         /// transactions from one ascending cursor, so a worker over the target leaves after its current transaction,
         /// and the last worker to leave completes the recovery.
         /// </remarks>
-        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, int concurrency, int paceTo, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
+        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, ParallelUnbalancedWork.WorkerGroup? group, int concurrency, int paceTo, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
         {
             /// <summary>
             /// How many times <c>paceTo</c> transactions the recovery may lead execution by before it gives its extra
@@ -464,8 +465,16 @@ namespace Nethermind.Consensus.Processing
                     int queued = Volatile.Read(ref _queuedWorkers);
                     if (Volatile.Read(ref _activeWorkers) + queued >= concurrency) return;
                     if (Interlocked.CompareExchange(ref _queuedWorkers, queued + 1, queued) != queued) continue;
-                    ThreadPool.UnsafeQueueUserWorkItem(static recovery => recovery.WorkAsJoined(), this, preferLocal: false);
+                    // Inside a group the joined worker waits for a free runner, so it stays within the budget
+                    // warming and execution share.
+                    if (group is null) ThreadPool.UnsafeQueueUserWorkItem(static recovery => recovery.WorkAsJoined(), this, preferLocal: false);
+                    else group.Queue(new JoinedWorker(this));
                 }
+            }
+
+            private sealed class JoinedWorker(Recovery recovery) : IThreadPoolWorkItem
+            {
+                public void Execute() => recovery.WorkAsJoined();
             }
 
             /// <summary>Recovers the next unclaimed transaction; <c>false</c> once none is left or the recovery is cancelled.</summary>
