@@ -287,7 +287,7 @@ try
     }) Check($"head wait without a checkpoint {client}/{source}", () =>
     {
         var original = new JsonObject { ["scenarios"] = new JsonObject { ["nethermind"] = new JsonObject { ["snapshot_source"] = source } } };
-        var (config, name) = Driver(("CLIENT", client), ("STATE_LAYOUT", "flat"), ("FLAT_SNAPSHOT_BLOCK_DIR", "/mnt/sda/nethermind-flat-25490000"),
+        var (config, name) = Driver(("CLIENT", client), ("STATE_LAYOUT", "flat"), ("FLAT_SNAPSHOT_DIR", "/mnt/sda/nethermind-flat-snapshot"), ("FLAT_SNAPSHOT_BLOCK_DIR", "/mnt/sda/nethermind-flat-25490000"),
             ("CLIENT_SNAPSHOT_DIR", "/snapshot"), ("SNAPSHOT_MOUNT_PATH", "/execution-data")).Render(original, image, 1);
         Equal(config["scenarios"]![name]!["startup_wait_for_head"]?.GetValue<bool>() ?? false, waits);
     });
