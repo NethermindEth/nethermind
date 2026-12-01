@@ -15,7 +15,6 @@ using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Threading;
-using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Logging;
 
