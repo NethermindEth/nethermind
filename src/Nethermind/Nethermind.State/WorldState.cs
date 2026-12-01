@@ -24,7 +24,6 @@ using Nethermind.Logging;
 [assembly: InternalsVisibleTo("Nethermind.State.Test")]
 [assembly: InternalsVisibleTo("Nethermind.State.ZkEvm.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Benchmark")]
-[assembly: InternalsVisibleTo("Nethermind.Blockchain")]
 [assembly: InternalsVisibleTo("Nethermind.Blockchain.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Synchronization.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Synchronization")]

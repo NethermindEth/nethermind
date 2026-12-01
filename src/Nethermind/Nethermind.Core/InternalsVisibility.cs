@@ -23,6 +23,5 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Nethermind.Serialization.Rlp")]
 [assembly: InternalsVisibleTo("Nethermind.Serialization.Json")]
 [assembly: InternalsVisibleTo("Nethermind.Network")]
-[assembly: InternalsVisibleTo("Nethermind.Synchronization")]
 [assembly: InternalsVisibleTo("Nethermind.TxPool")]
 [assembly: InternalsVisibleTo("nethermind")]

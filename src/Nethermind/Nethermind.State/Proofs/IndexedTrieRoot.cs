@@ -53,7 +53,7 @@ internal static class IndexedTrieRoot
     internal interface IValueEncoder<T>
     {
         LeafBatching Batching { get; }
-        void PreparePositions(ReadOnlySpan<T> items, int start, int end) { }
+        void PreparePositions(ReadOnlySpan<T> items, int start, int end);
         ReadOnlySpan<byte> GetEncodedValue(T item);
         int GetLength(T item);
         void Encode(ref RlpWriter writer, T item);

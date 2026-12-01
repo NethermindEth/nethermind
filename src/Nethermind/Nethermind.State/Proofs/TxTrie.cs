@@ -138,6 +138,7 @@ public sealed class TxTrie : PatriciaTrie<Transaction>
     private readonly struct TransactionEncoder : IndexedTrieRoot.IValueEncoder<Transaction>
     {
         public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.None;
+        public void PreparePositions(ReadOnlySpan<Transaction> items, int start, int end) { }
         public ReadOnlySpan<byte> GetEncodedValue(Transaction item) => item.PreHash.Span;
         public int GetLength(Transaction item) => _txDecoder.GetLength(item, RlpBehaviors.SkipTypedWrapping);
         public void Encode(ref RlpWriter writer, Transaction item) => _txDecoder.Encode(ref writer, item, RlpBehaviors.SkipTypedWrapping);
@@ -146,6 +147,7 @@ public sealed class TxTrie : PatriciaTrie<Transaction>
     private readonly struct EncodedTransactionEncoder : IndexedTrieRoot.IValueEncoder<byte[]>
     {
         public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.Encoded;
+        public void PreparePositions(ReadOnlySpan<byte[]> items, int start, int end) { }
         public ReadOnlySpan<byte> GetEncodedValue(byte[] item) => item;
         public int GetLength(byte[] item) => item.Length;
         public void Encode(ref RlpWriter writer, byte[] item) => writer.WriteEncoded(item);
@@ -154,6 +156,7 @@ public sealed class TxTrie : PatriciaTrie<Transaction>
     private readonly struct EncodedMemoryEncoder : IndexedTrieRoot.IValueEncoder<ReadOnlyMemory<byte>>
     {
         public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.Encoded;
+        public void PreparePositions(ReadOnlySpan<ReadOnlyMemory<byte>> items, int start, int end) { }
         public ReadOnlySpan<byte> GetEncodedValue(ReadOnlyMemory<byte> item) => item.Span;
         public int GetLength(ReadOnlyMemory<byte> item) => item.Length;
         public void Encode(ref RlpWriter writer, ReadOnlyMemory<byte> item) => writer.WriteEncoded(item.Span);

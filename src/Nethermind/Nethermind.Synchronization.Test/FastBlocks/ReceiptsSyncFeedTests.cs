@@ -835,7 +835,9 @@ public class ReceiptsSyncFeedTests
     }
 
     [Test]
-    public async Task Syncs_eth69_encoded_batch_into_persistent_storage_and_stops_at_first_breach([Values(-1, 0, 5)] int invalidBlockIndex)
+    public async Task Syncs_eth69_encoded_batch_into_persistent_storage_and_stops_at_first_breach(
+        [Values(-1, 0, 5)] int invalidBlockIndex,
+        [Values] bool decorateStorage)
     {
         using MemColumnsDb<ReceiptsColumns> receiptsDb = new();
         EthereumEcdsa ecdsa = new(_specProvider.ChainId);
@@ -846,7 +848,7 @@ public class ReceiptsSyncFeedTests
             _blockTree,
             _blockStore,
             new ReceiptConfig());
-        _receiptStorage = persistentStorage;
+        _receiptStorage = decorateStorage ? new DelegatingReceiptStorage(persistentStorage) : persistentStorage;
 
         Scenario scenario = new(_specProvider, nonEmptyBlocks: 16, txPerBlock: 0);
         Block parent = Build.A.Block.WithNumber((long)ScenarioPivotNumber - 16).TestObject;
@@ -938,5 +940,36 @@ public class ReceiptsSyncFeedTests
             using ReceiptsSyncBatch retry = (await _feed.PrepareRequest())!;
             Assert.That(retry.Infos[0]!.BlockNumber, Is.EqualTo(batch.Infos[invalidBlockIndex]!.BlockNumber));
         }
+    }
+
+    private sealed class DelegatingReceiptStorage(IReceiptStorage inner) : IReceiptStorage
+    {
+        public event EventHandler<BlockReplacementEventArgs>? NewCanonicalReceipts
+        {
+            add => inner.NewCanonicalReceipts += value;
+            remove => inner.NewCanonicalReceipts -= value;
+        }
+
+        public event EventHandler<ReceiptsEventArgs>? ReceiptsInserted
+        {
+            add => inner.ReceiptsInserted += value;
+            remove => inner.ReceiptsInserted -= value;
+        }
+
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => inner.Get(block, recover, recoverSender);
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => inner.Get(blockHash, recover);
+        public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
+        public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator) =>
+            inner.TryGetReceiptsIterator(blockNumber, blockHash, out iterator);
+        public void Insert(Block block, TxReceipt[]? txReceipts, bool ensureCanonical, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null) =>
+            inner.Insert(block, txReceipts, ensureCanonical, writeFlags, lastBlockNumber);
+        public void Insert(Block block, TxReceipt[]? txReceipts, IReleaseSpec spec, bool ensureCanonical, WriteFlags writeFlags = WriteFlags.None, ulong? lastBlockNumber = null) =>
+            inner.Insert(block, txReceipts, spec, ensureCanonical, writeFlags, lastBlockNumber);
+        public IReceiptsInsertBatch StartInsertBatch() => inner.StartInsertBatch();
+        public bool TryInsertNetworkReceipts(Block block, ReadOnlyMemory<byte> blockReceipts, bool withBloom, bool ensureCanonical) =>
+            inner.TryInsertNetworkReceipts(block, blockReceipts, withBloom, ensureCanonical);
+        public bool HasBlock(ulong blockNumber, Hash256 hash) => inner.HasBlock(blockNumber, hash);
+        public void RemoveReceipts(Block block) => inner.RemoveReceipts(block);
     }
 }

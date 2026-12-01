@@ -367,7 +367,7 @@ public partial class Bloom : IEquatable<Bloom>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AddAddress(scoped ReadOnlySpan<byte> address, scoped Span<byte> bloom, scoped Span<byte> masterBloom = default)
         {
-            if (KeccakHash.MaxBatchWidth == 0)
+            if (KeccakHash.MaxBatchWidth == 0 || address.Length != Address.Size)
             {
                 AddScalar(address, bloom, masterBloom);
                 return;
@@ -388,7 +388,7 @@ public partial class Bloom : IEquatable<Bloom>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AddTopic(scoped ReadOnlySpan<byte> topic, scoped Span<byte> bloom, scoped Span<byte> masterBloom = default)
         {
-            if (KeccakHash.MaxBatchWidth == 0)
+            if (KeccakHash.MaxBatchWidth == 0 || topic.Length != Hash256.Size)
             {
                 AddScalar(topic, bloom, masterBloom);
                 return;
@@ -409,7 +409,7 @@ public partial class Bloom : IEquatable<Bloom>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AddAddressAtOffset(scoped ReadOnlySpan<byte> address, int bloomOffset, scoped Span<byte> targetBuffer)
         {
-            if (KeccakHash.MaxBatchWidth == 0)
+            if (KeccakHash.MaxBatchWidth == 0 || address.Length != Address.Size)
             {
                 AddScalar(address, targetBuffer.Slice(bloomOffset, ByteLength), default);
                 return;
@@ -431,7 +431,7 @@ public partial class Bloom : IEquatable<Bloom>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AddTopicAtOffset(scoped ReadOnlySpan<byte> topic, int bloomOffset, scoped Span<byte> targetBuffer)
         {
-            if (KeccakHash.MaxBatchWidth == 0)
+            if (KeccakHash.MaxBatchWidth == 0 || topic.Length != Hash256.Size)
             {
                 AddScalar(topic, targetBuffer.Slice(bloomOffset, ByteLength), default);
                 return;
@@ -448,6 +448,40 @@ public partial class Bloom : IEquatable<Bloom>
             {
                 _pending = pending;
             }
+        }
+
+        internal void AddWithForcedWidth(scoped ReadOnlySpan<byte> item, int forcedWidth, scoped Span<byte> bloom, scoped Span<byte> masterBloom = default)
+        {
+            if (forcedWidth == 0 || (item.Length != Address.Size && item.Length != Hash256.Size))
+            {
+                AddScalar(item, bloom, masterBloom);
+                return;
+            }
+
+            int pending = _pending;
+            if (item.Length == Address.Size) StageAddress(item, (uint)pending);
+            else StageTopic(item, (uint)pending);
+
+            if (++pending == forcedWidth)
+            {
+                _pending = 0;
+                KeccakHash.ComputeShortBatchPrefixes(ref _lanes[0], forcedWidth, ref _prefixes[0]);
+                ApplyBatch(forcedWidth, bloom, masterBloom);
+            }
+            else
+            {
+                _pending = pending;
+            }
+        }
+
+        internal void FlushWithForcedWidth(int forcedWidth, scoped Span<byte> bloom, scoped Span<byte> masterBloom = default)
+        {
+            int count = _pending;
+            if (count == 0) return;
+            _pending = 0;
+
+            KeccakHash.ComputeShortBatchPrefixes(ref _lanes[0], forcedWidth, ref _prefixes[0]);
+            ApplyBatch(count, bloom, masterBloom);
         }
 
         public void Flush(scoped Span<byte> bloom, scoped Span<byte> masterBloom = default)

@@ -591,6 +591,15 @@ namespace Nethermind.Synchronization.Blocks
             int requestedBodiesCount = response.BodiesRequests.Count;
             int receivedBodiesCount = bodies?.Length ?? 0;
             int speculativeBodyCount = Math.Min(requestedBodiesCount, receivedBodiesCount);
+            int requestedReceiptsCount = response.ReceiptsRequests.Count;
+            int receiptsServed = response.Receipts?.Count ?? 0;
+            int preparedReceiptsCount = Math.Min(requestedReceiptsCount, receiptsServed);
+            int processorCount = Environment.ProcessorCount;
+            using ParallelUnbalancedWork.WorkerScope? workerScope =
+                (speculativeBodyCount >= 2 || preparedReceiptsCount >= 2) && processorCount > 1
+                    ? ParallelUnbalancedWork.BeginWorkerScope(processorCount)
+                    : null;
+
             int firstBodyMismatch = 0;
             if (speculativeBodyCount >= 2)
             {
@@ -602,7 +611,7 @@ namespace Nethermind.Synchronization.Blocks
                     if (candidate is null) return;
                     if (!_blockValidator.ValidateBodyAgainstHeader(response.BodiesRequests[i], candidate, out string? ignoredError))
                     {
-                        UpdateMin(ref firstBodyMismatch, i);
+                        InterlockedEx.Min(ref firstBodyMismatch, i);
                     }
                 });
 
@@ -708,9 +717,6 @@ namespace Nethermind.Synchronization.Blocks
                 }
             }
 
-            int requestedReceiptsCount = response.ReceiptsRequests.Count;
-            int receiptsServed = response.Receipts?.Count ?? 0;
-            int preparedReceiptsCount = Math.Min(requestedReceiptsCount, receiptsServed);
             if (preparedReceiptsCount > 0)
             {
                 ReceiptValidationItem[] items = ArrayPool<ReceiptValidationItem>.Shared.Rent(preparedReceiptsCount);
@@ -719,17 +725,12 @@ namespace Nethermind.Synchronization.Blocks
                 {
                     if (preparedReceiptsCount == 1)
                     {
-                        PrepareReceiptItem(response.ReceiptsRequests[0], response.Receipts!, 0, canBeParallel: true, ref items[0]);
+                        PrepareReceiptItem(response.ReceiptsRequests[0], response.Receipts!, 0, ref items[0]);
                     }
                     else
                     {
-                        int processorCount = Environment.ProcessorCount;
-                        bool innerCanBeParallel = preparedReceiptsCount < processorCount;
-                        using ParallelUnbalancedWork.WorkerScope? workerScope = innerCanBeParallel && processorCount > 1
-                            ? ParallelUnbalancedWork.BeginWorkerScope(processorCount)
-                            : null;
                         ParallelUnbalancedWork.For(0, preparedReceiptsCount, i =>
-                            PrepareReceiptItem(response.ReceiptsRequests[i], response.Receipts!, i, innerCanBeParallel, ref items[i]));
+                            PrepareReceiptItem(response.ReceiptsRequests[i], response.Receipts!, i, ref items[i]));
                     }
 
                     for (int i = 0; i < preparedReceiptsCount; i++)
@@ -974,7 +975,6 @@ namespace Nethermind.Synchronization.Blocks
             BlockHeader header,
             IOwnedReadOnlyList<TxReceipt[]?> responseReceipts,
             int index,
-            bool canBeParallel,
             ref ReceiptValidationItem result)
         {
             if (!_downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry))
@@ -1016,7 +1016,7 @@ namespace Nethermind.Synchronization.Blocks
                 return;
             }
 
-            if (!ValidateReceiptsRoot(block, receipts, responseReceipts, index, canBeParallel))
+            if (!ValidateReceiptsRoot(block, receipts, responseReceipts, index))
             {
                 result.Outcome = ReceiptItemOutcome.InvalidRoot;
                 return;
@@ -1030,8 +1030,7 @@ namespace Nethermind.Synchronization.Blocks
             Block block,
             TxReceipt[] blockReceipts,
             IOwnedReadOnlyList<TxReceipt[]?> responseReceipts,
-            int index,
-            bool canBeParallel)
+            int index)
         {
             IReleaseSpec spec = _specProvider.GetSpec(block.Header);
             if (block.ReceiptsRoot == Keccak.EmptyTreeHash)
@@ -1040,25 +1039,14 @@ namespace Nethermind.Synchronization.Blocks
             }
 
             if (responseReceipts is NetworkBlockReceipts { WithBloom: false } network
-                && ReceiptTrie.TryCalculateRoot(spec, network.GetEncoded(index).Span, withBloom: false, out Hash256 encodedRoot, canBeParallel)
+                && ReceiptTrie.TryCalculateRoot(spec, network.GetEncoded(index).Span, withBloom: false, out Hash256 encodedRoot)
                 && encodedRoot == block.ReceiptsRoot)
             {
                 return true;
             }
 
-            Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(spec, blockReceipts, _receiptEncoder, canBeParallel);
+            Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(spec, blockReceipts, _receiptEncoder);
             return receiptsRoot == block.ReceiptsRoot;
-        }
-
-        private static void UpdateMin(ref int location, int value)
-        {
-            int current = Volatile.Read(ref location);
-            while (value < current)
-            {
-                int previous = Interlocked.CompareExchange(ref location, value, current);
-                if (previous == current) return;
-                current = previous;
-            }
         }
 
         /// <summary>Whether this header requires a BAL before suggestion.</summary>

@@ -11,4 +11,3 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Nethermind.JsonRpc")]
 [assembly: InternalsVisibleTo("Nethermind.JsonRpc.Test")]
 [assembly: InternalsVisibleTo("Nethermind.LightClient")]
-[assembly: InternalsVisibleTo("Nethermind.Synchronization")]

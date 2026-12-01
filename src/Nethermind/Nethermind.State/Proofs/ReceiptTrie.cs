@@ -64,10 +64,7 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
         return trie.BuildProof(index);
     }
 
-    public static Hash256 CalculateRoot(IReceiptSpec receiptSpec, ReadOnlySpan<TxReceipt> txReceipts, IRlpDecoder<TxReceipt> decoder) =>
-        CalculateRoot(receiptSpec, txReceipts, decoder, canBeParallel: true);
-
-    internal static Hash256 CalculateRoot(IReceiptSpec receiptSpec, ReadOnlySpan<TxReceipt> txReceipts, IRlpDecoder<TxReceipt> decoder, bool canBeParallel)
+    public static Hash256 CalculateRoot(IReceiptSpec receiptSpec, ReadOnlySpan<TxReceipt> txReceipts, IRlpDecoder<TxReceipt> decoder)
     {
         ArgumentNullException.ThrowIfNull(receiptSpec);
         ArgumentNullException.ThrowIfNull(decoder);
@@ -77,14 +74,14 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
         // The streamed builder requires ReceiptMessageDecoder's nonempty encodings, including null receipts.
         if (decoder is not ReceiptMessageDecoder receiptDecoder)
         {
-            bool parallel = canBeParallel && txReceipts.Length > MinItemsForParallelRootHash;
-            using TrackingCappedArrayPool pool = new(txReceipts.Length * 4, canBeParallel: parallel);
-            return new ReceiptTrie(receiptSpec, txReceipts, decoder, pool, canBeParallel: parallel).RootHash;
+            bool canBeParallel = txReceipts.Length > MinItemsForParallelRootHash;
+            using TrackingCappedArrayPool pool = new(txReceipts.Length * 4, canBeParallel: canBeParallel);
+            return new ReceiptTrie(receiptSpec, txReceipts, decoder, pool, canBeParallel: canBeParallel).RootHash;
         }
 
         RlpBehaviors behavior = GetBehavior(receiptSpec);
         return new IndexedTrieRoot.Calculator<TxReceipt, ReceiptEncoder>(txReceipts, new(receiptDecoder, behavior))
-            .Calculate(canBeParallel, minItemsForParallel: IndexedTrieRoot.MinReceiptsForParallelRootHash);
+            .Calculate(minItemsForParallel: IndexedTrieRoot.MinReceiptsForParallelRootHash);
     }
 
     /// <summary>Computes the receipts root of a block's receipts as a receipts message carries them.</summary>
@@ -97,10 +94,7 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
     /// <param name="root">The receipts root.</param>
     /// <returns><see langword="false"/> when a receipt has a zero-length bloom before EIP-7668, which the decoder takes as received.</returns>
     /// <exception cref="RlpReaderException">A receipt is not one <see cref="NetworkReceipt.TryRead"/> reads.</exception>
-    public static bool TryCalculateRoot(IReceiptSpec spec, ReadOnlySpan<byte> blockReceipts, bool withBloom, out Hash256 root) =>
-        TryCalculateRoot(spec, blockReceipts, withBloom, out root, canBeParallel: true);
-
-    internal static bool TryCalculateRoot(IReceiptSpec spec, ReadOnlySpan<byte> blockReceipts, bool withBloom, out Hash256 root, bool canBeParallel)
+    public static bool TryCalculateRoot(IReceiptSpec spec, ReadOnlySpan<byte> blockReceipts, bool withBloom, out Hash256 root)
     {
         bool eip7668 = spec.IsEip7668Enabled;
         root = Keccak.EmptyTreeHash;
@@ -148,7 +142,7 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
             {
                 SliceLeafEncoder encoder = new((nint)receiptsPtr, blockReceipts.Length, buffer, eip7668);
                 root = new IndexedTrieRoot.Calculator<ReceiptSlice, SliceLeafEncoder>(slices.AsSpan(), encoder)
-                    .Calculate(canBeParallel, minItemsForParallel: IndexedTrieRoot.MinReceiptsForParallelRootHash);
+                    .Calculate(minItemsForParallel: IndexedTrieRoot.MinReceiptsForParallelRootHash);
             }
         }
 
@@ -246,6 +240,7 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
     private readonly struct ReceiptEncoder(ReceiptMessageDecoder decoder, RlpBehaviors behavior) : IndexedTrieRoot.IValueEncoder<TxReceipt>
     {
         public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.MultiBlock;
+        public void PreparePositions(ReadOnlySpan<TxReceipt> items, int start, int end) { }
         public ReadOnlySpan<byte> GetEncodedValue(TxReceipt item) => default;
         public int GetLength(TxReceipt item) => decoder.GetLength(item, behavior);
         public void Encode(ref RlpWriter writer, TxReceipt item) => decoder.Encode(ref writer, item, behavior);

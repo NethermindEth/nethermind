@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.ObjectPool;
@@ -114,6 +115,46 @@ namespace Nethermind.Core
         /// <summary>Computes and memoizes the hash, holding whatever exclusion the target needs.</summary>
         /// <remarks>Split per target: see <c>Transaction.std.cs</c> and <c>Transaction.zkevm.cs</c>.</remarks>
         private partial Hash256 CalculateHashSynchronized();
+
+        internal bool TryGetUnownedPreHash(ref byte[]? sharedSource, out ArraySegment<byte> preHash, out Hash256? hash)
+        {
+            hash = _hash;
+            if (hash is not null)
+            {
+                preHash = default;
+                return false;
+            }
+
+            return TryGetUnownedPreHashSynchronized(ref sharedSource, out preHash, out hash);
+        }
+
+        private partial bool TryGetUnownedPreHashSynchronized(ref byte[]? sharedSource, out ArraySegment<byte> preHash, out Hash256? hash);
+
+        private bool TryGetUnownedPreHashCore(ref byte[]? sharedSource, out ArraySegment<byte> preHash, out Hash256? hash)
+        {
+            hash = _hash;
+            if (hash is not null)
+            {
+                preHash = default;
+                return false;
+            }
+
+            if (_preHashMemoryOwner is null
+                && _preHash.Length > 0
+                && MemoryMarshal.TryGetArray((ReadOnlyMemory<byte>)_preHash, out preHash)
+                && preHash.Array is not null)
+            {
+                sharedSource ??= preHash.Array;
+                if (ReferenceEquals(sharedSource, preHash.Array))
+                {
+                    return true;
+                }
+            }
+
+            preHash = default;
+            hash = ComputeAndMemoizeHash();
+            return false;
+        }
 
         /// <summary>The memoizing computation itself, with no exclusion of its own.</summary>
         private Hash256 ComputeAndMemoizeHash()

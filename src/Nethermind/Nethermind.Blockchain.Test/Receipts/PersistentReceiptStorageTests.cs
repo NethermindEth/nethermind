@@ -2399,4 +2399,96 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         return (block, receipts);
     }
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Concurrent_transaction_hash_calculation_during_network_receipt_insert_preserves_tx_index()
+    {
+        if (!useCompactReceipts) return;
+
+        EthereumEcdsa ecdsa = new(_specProvider.ChainId);
+        ReceiptMessageDecoder decoder = new();
+        const int txCount = 24;
+
+        for (int iteration = 0; iteration < 16; iteration++)
+        {
+            Transaction[] sourceTxs = new Transaction[txCount];
+            TxReceipt[] receipts = new TxReceipt[txCount];
+            Hash256[] expectedTxHashes = new Hash256[txCount];
+            byte[][] encodedReceipts = new byte[txCount][];
+
+            for (int i = 0; i < txCount; i++)
+            {
+                Transaction signed = Build.A.Transaction
+                    .WithNonce((ulong)(iteration * txCount + i))
+                    .WithGasLimit(21_000)
+                    .SignedAndResolved(ecdsa, TestItem.PrivateKeyA)
+                    .TestObject;
+                expectedTxHashes[i] = signed.CalculateHash();
+                sourceTxs[i] = signed;
+
+                TxReceipt receipt = Build.A.Receipt
+                    .WithStatusCode(StatusCode.Success)
+                    .WithGasUsedTotal((ulong)(i + 1) * 21_000)
+                    .WithBloom(Bloom.Empty)
+                    .WithLogs([])
+                    .TestObject;
+                receipts[i] = receipt;
+                encodedReceipts[i] = decoder.Encode(receipt, RlpBehaviors.Eip658Receipts);
+            }
+
+            Hash256 receiptsRoot = ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, _specProvider.GenesisSpec, null);
+            Block encodedSourceBlock = Build.A.Block
+                .WithNumber(100 + iteration)
+                .WithTransactions(sourceTxs)
+                .WithReceiptsRoot(receiptsRoot)
+                .TestObject;
+            byte[] blockRlp = new BlockDecoder().Encode(encodedSourceBlock);
+            Transaction[] decodedTxs = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(blockRlp);
+            // Mix pooled-owner PreHash entries with shared-array PreHash entries to exercise both paths under contention.
+            for (int i = 0; i < txCount; i += 3)
+            {
+                byte[] standaloneTxRlp = TxDecoder.Instance.Encode(sourceTxs[i]);
+                decodedTxs[i].SetPreHash(standaloneTxRlp);
+            }
+
+            try
+            {
+                Block targetBlock = new(encodedSourceBlock.Header, new BlockBody(decodedTxs, []));
+                _blockTree.FindBlockHash(targetBlock.Number).Returns(targetBlock.Hash);
+                byte[] networkReceiptsRlp = RlpTestHelper.EncodeSequence(encodedReceipts);
+
+                using ManualResetEventSlim startGate = new(false);
+                Task racer = Task.Run(() =>
+                {
+                    startGate.Wait();
+                    for (int i = 0; i < decodedTxs.Length; i++)
+                    {
+                        _ = decodedTxs[i].Hash;
+                    }
+                });
+
+                using (IReceiptsInsertBatch batch = _storage.StartInsertBatch())
+                {
+                    startGate.Set();
+                    Assert.That(batch.TryInsertNetworkReceipts(targetBlock, networkReceiptsRlp, withBloom: true), Is.True);
+                }
+
+                racer.GetAwaiter().GetResult();
+
+                TxReceipt[] storedReceipts = _storage.Get(encodedSourceBlock);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(storedReceipts, Has.Length.EqualTo(txCount), $"iter {iteration} receipt count");
+                    for (int i = 0; i < txCount; i++)
+                    {
+                        Assert.That(_storage.FindBlockHash(expectedTxHashes[i]), Is.EqualTo(targetBlock.Hash), $"iter {iteration} tx index {i}");
+                        Assert.That(storedReceipts[i].TxHash, Is.EqualTo(expectedTxHashes[i]), $"iter {iteration} stored receipt tx hash {i}");
+                    }
+                }
+            }
+            finally
+            {
+                foreach (Transaction tx in decodedTxs) TxDecoder.TxObjectPool.Return(tx);
+            }
+        }
+    }
 }
