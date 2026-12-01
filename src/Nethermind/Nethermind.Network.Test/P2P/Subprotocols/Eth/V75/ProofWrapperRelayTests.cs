@@ -369,9 +369,10 @@ public class ProofWrapperRelayTests
         }
     }
 
-    /// <summary>A waiting fetch a peer within its share also announced is not displaced, though its opener is over its share.</summary>
+    /// <summary>A waiting fetch a proven peer within its share also announced is not displaced, though its opener is over its
+    /// share; a fresh co-announcer, which costs nothing to connect, does not protect it.</summary>
     [Test]
-    public void Announcements_SilentPeersHoldingEveryFetch_KeepOneAPeerWithinItsShareAnnounced()
+    public async Task Announcements_SilentPeersHoldingEveryFetch_KeepOneAProvenPeerAnnounced([Values] bool proven)
     {
         using Context context = new();
         Task silence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
@@ -379,13 +380,22 @@ public class ProofWrapperRelayTests
         FakePeer honest = context.Peer();
         honest.ServeAll = true;
         honest.Held.Add(shared);
+        if (proven)
+        {
+            ProofWrapper served = context.Wrapper(Tx(20, TestItem.KeccakA));
+            honest.Held.Add(served);
+            await context.Relay.OnAnnouncement(honest, [Announcement(served)]);
+        }
+
         TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         honest.Gate = release.Task;
+        List<ProofWrapper> busy = [];
         for (int i = 0; i < 4; i++)
         {
-            ProofWrapper busy = context.Wrapper(Tx((ulong)(10 + i), TestItem.KeccakA));
-            honest.Held.Add(busy);
-            _ = context.Relay.OnAnnouncement(honest, [Announcement(busy)]);
+            ProofWrapper wrapper = context.Wrapper(Tx((ulong)(10 + i), TestItem.KeccakA));
+            busy.Add(wrapper);
+            honest.Held.Add(wrapper);
+            _ = context.Relay.OnAnnouncement(honest, [Announcement(wrapper)]);
         }
 
         for (int i = 0; i < 8; i++)
@@ -404,11 +414,9 @@ public class ProofWrapperRelayTests
         _ = context.Relay.OnAnnouncement(other, Announcements(10_000, 1));
         release.SetResult();
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(() => other.Requests, Is.EqualTo(1).After(5000, 10), "precondition: another fetch was displaced");
-            Assert.That(() => context.Relay.TryGetHeld(shared.Hash.ValueHash256, out _), Is.True.After(5000, 10));
-        }
+        Assert.That(() => other.Requests, Is.EqualTo(1).After(5000, 10), "precondition: another fetch was displaced");
+        Assert.That(() => busy.TrueForAll(w => context.Relay.TryGetHeld(w.Hash.ValueHash256, out _)), Is.True.After(5000, 10));
+        Assert.That(() => context.Relay.TryGetHeld(shared.Hash.ValueHash256, out _), Is.EqualTo(proven).After(5000, 10));
     }
 
     /// <summary>With its announcers full, a wanted wrapper takes a new announcer in place of one that failed.</summary>

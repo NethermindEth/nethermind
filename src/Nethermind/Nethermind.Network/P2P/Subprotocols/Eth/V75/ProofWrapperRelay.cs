@@ -519,9 +519,9 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
-    /// <summary>Forgets a waiting fetch that only nodes over their equal share of <see cref="MaxFetches"/> announced, to make
-    /// room for one of <paramref name="budget"/>'s node within its share, so that peers announcing without delivering cannot
-    /// hold them all.</summary>
+    /// <summary>Forgets a waiting fetch opened by a node over its equal share of <see cref="MaxFetches"/>, which no proven node
+    /// within its share announced, to make room for one of <paramref name="budget"/>'s node within its share, so that peers
+    /// announcing without delivering cannot hold them all.</summary>
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
     private bool TryEvictOverShare(NodeBudget budget)
     {
@@ -529,7 +529,7 @@ public sealed class ProofWrapperRelay : IDisposable
         if (budget.Opened >= share) return false;
         foreach ((ValueHash256 hash, Fetch fetch) in _fetches)
         {
-            if (fetch.Fetcher is not null || fetch.Opener.Opened <= share || HasAnnouncerWithinShare(fetch, share)) continue;
+            if (fetch.Fetcher is not null || fetch.Opener.Opened <= share || HasProvenAnnouncerWithinShare(fetch, share)) continue;
             RemoveFetch(hash);
             return true;
         }
@@ -537,12 +537,14 @@ public sealed class ProofWrapperRelay : IDisposable
         return false;
     }
 
-    /// <remarks>Called under <see cref="_lock"/>.</remarks>
-    private bool HasAnnouncerWithinShare(Fetch fetch, int share)
+    /// <summary>Whether a node within its share that has served a valid proof and none invalid announced <paramref name="fetch"/>.</summary>
+    /// <remarks>Called under <see cref="_lock"/>. Fresh nodes do not count, as they cost nothing to connect.</remarks>
+    private bool HasProvenAnnouncerWithinShare(Fetch fetch, int share)
     {
         foreach (IProofWrapperPeer announcer in fetch.Announcers)
         {
-            if (_peers.TryGetValue(announcer, out PeerState? state) && state.Budget.Opened <= share) return true;
+            if (_peers.TryGetValue(announcer, out PeerState? state) && state.Budget is { Successes: > 0, Failures: 0 } budget
+                && budget.Opened <= share) return true;
         }
 
         return false;
