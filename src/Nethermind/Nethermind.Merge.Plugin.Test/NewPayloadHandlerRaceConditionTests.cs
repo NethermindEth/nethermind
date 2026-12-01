@@ -904,7 +904,12 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         Assert.That(timedOut.Data.Status, Is.EqualTo(PayloadStatus.Syncing), "the first request gives up while its copy waits for a verdict");
         TimeoutField!.SetValue(handler, TimeSpan.FromMilliseconds(LongRequestBudgetMs));
         HeldVerdict first = await verdicts.Queued(1).WaitAsync(TimeSpan.FromSeconds(10));
-        if (firstCopyAnswered) first.Executed();
+        if (firstCopyAnswered)
+        {
+            first.Executed();
+            // Enqueue runs via Task.Run, so the tracked verdict task completes asynchronously after first.Executed().
+            await GetQueuedCopyVerdict(handler, block.Hash!).WaitAsync(AnswerWait);
+        }
 
         Task<ResultWrapper<PayloadStatusV1>> resent = handler.HandleAsync(payload);
         await logger.Received(2).WaitAsync(AnswerWait);
@@ -1306,6 +1311,15 @@ public class NewPayloadHandlerRaceConditionTests : BaseEngineModuleTests
         return [.. ((IList)QueuedCopiesField!.GetValue(handler)!).Cast<object>().Where(copy =>
             (Hash256)copy.GetType().GetProperty("BlockHash")!.GetValue(copy)! == blockHash
             && !((Task)copy.GetType().GetProperty("Left")!.GetValue(copy)!).IsCompleted)];
+    }
+
+    private static Task GetQueuedCopyVerdict(NewPayloadHandler handler, Hash256 blockHash)
+    {
+        object copy = GetQueuedCopies(handler, blockHash).Single();
+        Task? verdict = (Task?)copy.GetType().GetProperty("Verdict")?.GetValue(copy);
+        Assert.That(verdict, Is.Not.Null, "QueuedCopy.Verdict property not found - was it renamed?");
+
+        return verdict!;
     }
 
     private static Task WaitForEarlierCopies(NewPayloadHandler handler, Hash256 blockHash)
