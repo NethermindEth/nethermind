@@ -35,7 +35,7 @@ public static class InclusionListValidator
     /// <seealso cref="Evaluate"/>
     public static bool IsSatisfied(Block block, IReadOnlyList<Transaction[]> inclusionLists, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator,
         ulong maxVerifyGasPerTx, OmissionClaim[]? claims, IProfile2EligibilityReplayer? replayer = null, IReadOnlyList<(ulong Execution, ulong State)>? gasUsedBefore = null,
-        ulong payloadSize = 0) =>
+        ulong? payloadSize = null) =>
         Evaluate(block, inclusionLists, state, spec, txValidator, maxVerifyGasPerTx, claims, replayer, gasUsedBefore, payloadSize) is true;
 
     /// <summary>Whether <paramref name="block"/> honours EIP-7805's separate inclusion lists under the builder's
@@ -53,10 +53,11 @@ public static class InclusionListValidator
     /// one entry per transaction, which a Profile 2 candidate claimed before the end of the payload must fit;
     /// <c>null</c> judges that fit against the whole block's gas, which only excuses more.</param>
     /// <param name="payloadSize">EIP-7805 <c>payload_size(B)</c>, as <see cref="PayloadSize"/> computes it; an omitted
-    /// entry whose bytes would take the payload past <c>IL_PAYLOAD_SIZE_LIMIT</c> is excused.</param>
+    /// entry whose bytes would take the payload past <c>IL_PAYLOAD_SIZE_LIMIT</c> is excused; <c>null</c> computes it
+    /// from <paramref name="block"/>.</param>
     public static bool? Evaluate(Block block, IReadOnlyList<Transaction[]> inclusionLists, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator,
         ulong maxVerifyGasPerTx, OmissionClaim[]? claims, IProfile2EligibilityReplayer? replayer = null, IReadOnlyList<(ulong Execution, ulong State)>? gasUsedBefore = null,
-        ulong payloadSize = 0)
+        ulong? payloadSize = null)
     {
         if (!spec.InclusionListsEnabled) return true;
         Transaction[] il = InclusionLists.Distinct(inclusionLists);
@@ -81,7 +82,7 @@ public static class InclusionListValidator
             if (gasUsedBefore is not null && gasUsedBefore.Count != block.Transactions.Length) gasUsedBefore = null;
             Profile2Inputs profile2 = new(profile2Active, maxVerifyGasPerTx, inclusionLists,
                 ClaimedIndices(claims, block.Transactions.Length), replayer, gasUsedBefore);
-            return Evaluate(block, il, included, state, spec, txValidator, in profile2, payloadSize);
+            return Evaluate(block, il, included, state, spec, txValidator, in profile2, payloadSize ?? PayloadSize(block));
         }
         finally
         {
