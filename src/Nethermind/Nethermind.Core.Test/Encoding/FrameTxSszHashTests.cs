@@ -67,6 +67,20 @@ public class FrameTxSszHashTests
         }
     }
 
+    /// <remarks>Computed from the schema by an independent implementation, so it pins the field order, selectors and
+    /// packing, which the shape check and the differential cases cannot.</remarks>
+    [Test]
+    public void FixedTransaction_KnownAnswer()
+    {
+        Transaction tx = Build();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FrameTxSszHash.ComputeTxHash(tx), Is.EqualTo(new ValueHash256("0x5dd95cd4b83d8d978f406a4068d53331df337e273f3e82b27ee8d54f208f4da8")));
+            Assert.That(FrameTxSszHash.ComputeSigHash(tx), Is.EqualTo(new ValueHash256("0xf7d353014ab2e94cd9a119e8bd7a509854a77ca8c76e859b1c21d54341b6e96d")));
+        }
+    }
+
     [Test]
     public void StrippedProofs_KeepTxHash([Values(ProofIndex, CommittedProofIndex)] int strippedIndex)
     {
