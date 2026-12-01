@@ -122,7 +122,7 @@ public static class InclusionListValidator
                 if (il[i].Hash is not { } frameHash || ilByHash[frameHash] != i) continue;
                 // EIP-7805 § Evaluation index: the builder's claim, if it is the hash's only one, else the end of the payload.
                 int index = profile2.ClaimedIndices?.TryGetValue(frameHash, out int? claimed) == true && claimed is { } at ? at : block.Transactions.Length;
-                if (!IsReplayableOmission(il[i], index, block, spec, txValidator, in profile2, ref admitted)) continue;
+                if (!IsReplayableOmission(il[i], index, block, spec, txValidator, in profile2, payloadSize, ref admitted)) continue;
                 if (profile2.Replayer is null) return false;
                 (toReplay ??= []).Add((il[i], index));
                 continue;
@@ -143,7 +143,7 @@ public static class InclusionListValidator
         Dictionary<Hash256AsKey, int?>? ClaimedIndices, IProfile2EligibilityReplayer? Replayer, IReadOnlyList<(ulong Execution, ulong State)>? GasUsedBefore);
 
     /// <summary>Whether an omitted Profile 2 candidate passes every check but the replay at its evaluation index:
-    /// the static, fee and gas-fit conditions, and admission by some committee position's VERIFY budget fill.</summary>
+    /// the static, fee, gas-fit and payload-size conditions, and admission by some committee position's VERIFY budget fill.</summary>
     /// <remarks>Only these reach the replay, so replay work is bounded by the per-IL budgets. The payer's balance is
     /// left to the replay, which collects the maximum cost from the state at <paramref name="index"/>.</remarks>
     private static bool IsReplayableOmission(
@@ -153,10 +153,12 @@ public static class InclusionListValidator
         IReleaseSpec spec,
         ITxValidator txValidator,
         in Profile2Inputs profile2,
+        ulong payloadSize,
         ref HashSet<Hash256AsKey>? admitted)
     {
         if (tx.Hash is null || tx.SenderAddress is null) return false;
         if (!FitsRemainingBlockGas(tx, block, spec, GasUsedBefore(block, index, profile2.GasUsedBefore))) return false;
+        if (!FitsRemainingPayloadSize(tx, spec, payloadSize)) return false;
         if (!txValidator.IsWellFormed(tx, spec, block.GasLimit)) return false;
         if (tx.MaxFeePerGas < block.BaseFeePerGas) return false;
         if (!FrameTxValidation.TryCalculateGasBudget(tx, spec, out _, out _, out _) || !FrameTxValidation.TryCalculateMaxCost(tx, spec, out _)) return false;

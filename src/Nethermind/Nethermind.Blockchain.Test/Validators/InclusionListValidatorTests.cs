@@ -571,9 +571,9 @@ public class InclusionListValidatorTests
     /// <summary>A block with the separate lists and claims it is checked against.</summary>
     private sealed record Profile2Case(Block Block, Transaction[][] Lists, OmissionClaim[]? Claims);
 
-    private static bool IsSatisfied(Profile2Case profile2, IProfile2EligibilityReplayer replayer, (ulong, ulong)[]? gasUsedBefore = null) =>
+    private static bool IsSatisfied(Profile2Case profile2, IProfile2EligibilityReplayer replayer, (ulong, ulong)[]? gasUsedBefore = null, ulong? payloadSize = null) =>
         InclusionListValidator.IsSatisfied(profile2.Block, profile2.Lists, StateWith(TestItem.AddressA, 10.Ether, 0), _frameSpecProvider.GetSpec(profile2.Block.Header),
-            _txValidator, Eip8369Constants.MaxVerifyGasPerTx, profile2.Claims, replayer, gasUsedBefore);
+            _txValidator, Eip8369Constants.MaxVerifyGasPerTx, profile2.Claims, replayer, gasUsedBefore, payloadSize);
 
     [TestCase(0UL, ExpectedResult = false, TestName = "Entry that lands exactly on the payload size limit is appendable")]
     [TestCase(1UL, ExpectedResult = true, TestName = "Entry one byte past the payload size limit is excused")]
@@ -588,6 +588,40 @@ public class InclusionListValidatorTests
         return InclusionListValidator.IsSatisfied(block, AtPositions([_validTx]), StateWith(TestItem.AddressA, 10.Ether, 0), _specProvider.GetSpec(block.Header),
             _txValidator, Eip8369Constants.MaxVerifyGasPerTx, claims: null, payloadSize: 8_384_512UL - entryLength - 4 + excess);
     }
+
+    [TestCase(0UL, 1, ExpectedResult = false, TestName = "Profile 2 candidate that lands exactly on the payload size limit is replayed")]
+    [TestCase(1UL, 0, ExpectedResult = true, TestName = "Profile 2 candidate one byte past the payload size limit is excused without a replay")]
+    public bool Profile_2_candidate_is_judged_against_the_payload_size_limit(ulong excess, int replays)
+    {
+        Profile2Case profile2 = Profile2Block([_candidate], blockTxCount: 0);
+        FakeReplayer replayer = new((_, _) => true);
+
+        bool satisfied = IsSatisfied(profile2, replayer, payloadSize: PayloadSizeLeavingRoomFor(_candidate) + excess);
+
+        Assert.That(replayer.ReplayedAt, Has.Count.EqualTo(replays));
+        return satisfied;
+    }
+
+    [Test]
+    public void Profile_2_candidate_past_the_payload_size_limit_still_debits_its_verify_budget()
+    {
+        Transaction oversized = Candidate(4, 250_000, signatures: 1);
+        Transaction last = Candidate(5, 200_000);
+        Profile2Case profile2 = Profile2Block([[Candidate(1, 200_000), Candidate(2, 200_000), Candidate(3, 200_000), oversized, last]], blockTxCount: 0);
+        FakeReplayer replayer = new((tx, _) => ReferenceEquals(tx, last));
+
+        bool satisfied = IsSatisfied(profile2, replayer, payloadSize: PayloadSizeLeavingRoomFor(last));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(satisfied, Is.True);
+            Assert.That(replayer.ReplayedAt, Has.Count.EqualTo(3));
+        }
+    }
+
+    private static ulong PayloadSizeLeavingRoomFor(Transaction tx) =>
+        (ulong)Eip8369Prototype.Instance.Eip7934MaxRlpBlockSize - Eip7805Constants.PayloadSizeMargin - Eip7805Constants.TxFramingBytes
+        - (ulong)TxDecoder.Instance.GetLength(tx, RlpBehaviors.SkipTypedWrapping);
 
     [Test]
     public void Omitted_payload_size_is_computed_from_the_block([Values(0UL, 1UL)] ulong excess, [Values] bool decodedBlockAccessListOnly)
