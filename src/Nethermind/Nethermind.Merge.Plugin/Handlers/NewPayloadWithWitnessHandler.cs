@@ -65,20 +65,7 @@ public sealed class NewPayloadWithWitnessHandler(
         HandleAsync(
             request,
             nameof(IEngineRpcModule.engine_newPayloadWithWitnessV6),
-            static async (module, payload) =>
-            {
-                if (module is IExecutionOnlyNewPayloadV6 executionOnly)
-                    return await executionOnly.NewPayloadV6WithoutInclusionCheck(payload);
-
-                ResultWrapper<PayloadStatusV2> result = await module.engine_newPayloadV6(
-                    payload.ExecutionPayload,
-                    payload.BlobVersionedHashes!,
-                    payload.ParentBeaconBlockRoot,
-                    payload.ExecutionRequests,
-                    payload.InclusionLists,
-                    payload.OmissionClaims);
-                return ResultWrapper<PayloadStatusV1>.From(result);
-            });
+            static (module, payload) => module.NewPayloadV6WithoutInclusionCheck(payload));
 
     private async Task<ResultWrapper<NewPayloadWithWitnessV1Result>> HandleAsync<TExecutionPayload>(
         ExecutionPayloadParams<TExecutionPayload> request,
