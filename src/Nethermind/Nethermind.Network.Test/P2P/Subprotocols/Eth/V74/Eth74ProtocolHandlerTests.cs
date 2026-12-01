@@ -50,6 +50,7 @@ public class Eth74ProtocolHandlerTests
     private Eth74ProtocolHandler _handler = null!;
     private SparseBlobPoolPeerRegistry _registry = null!;
     private IBlockFinder _blockFinder = null!;
+    private TestMemDb _proofDb = null!;
     private DependencyProofStore _proofStore = null!;
     private DependencyProofServingBudget _servingBudget = null!;
     private Func<ISession, Eth74ProtocolHandler> _connect = null!;
@@ -72,7 +73,8 @@ public class Eth74ProtocolHandlerTests
         ITxPool txPool = Substitute.For<ITxPool>();
         _registry = new SparseBlobPoolPeerRegistry(txPool, custody, RunImmediatelyScheduler.Instance, LimboLogs.Instance);
         _blockFinder = Substitute.For<IBlockFinder>();
-        _proofStore = new DependencyProofStore(new TestMemDb());
+        _proofDb = new TestMemDb();
+        _proofStore = new DependencyProofStore(_proofDb);
         _servingBudget = new DependencyProofServingBudget();
         _connect = session =>
         {
@@ -87,10 +89,10 @@ public class Eth74ProtocolHandlerTests
         _handler = _connect(_session);
     }
 
-    private ISession Session()
+    private ISession Session(PublicKey? nodeId = null)
     {
         ISession session = Substitute.For<ISession>();
-        session.Node.Returns(new Node(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Broadcast, 30303)));
+        session.Node.Returns(new Node(nodeId ?? TestItem.PublicKeyA, new IPEndPoint(IPAddress.Broadcast, 30303)));
         session.When(static s => s.DeliverMessage(Arg.Any<P2PMessage>()))
             .Do(c => { lock (_delivered) _delivered.Add(c.Arg<P2PMessage>()); });
         return session;
@@ -103,6 +105,7 @@ public class Eth74ProtocolHandlerTests
         _handler.Dispose();
         _session.Dispose();
         _registry.Dispose();
+        _proofDb.Dispose();
     }
 
     [Test]
@@ -234,7 +237,7 @@ public class Eth74ProtocolHandlerTests
     {
         const int peers = 16;
         const int proofLength = 256 * 1024;
-        DependencyProofServingBudget.Allowance[] others = [.. Enumerable.Range(1, peers - 1).Select(_ => _servingBudget.Join())];
+        DependencyProofServingBudget.Allowance[] others = [.. Enumerable.Range(1, peers - 1).Select(_ => _servingBudget.Join(new PrivateKeyGenerator().Generate().PublicKey))];
         using CancellationTokenSource done = new();
         Task othersRequesting = Task.Run(async () =>
         {
@@ -269,36 +272,83 @@ public class Eth74ProtocolHandlerTests
         Assert.That(served, Is.InRange(1, bound));
     }
 
-    // The node-wide rate is a hard cap: many fresh connections, each with credit of its own, cannot together be served
-    // more than it, beyond the one proof that may take the node's budget below zero.
+    // The node-wide rate is a hard cap: many fresh nodes cannot together be served more than it, beyond the one proof that
+    // may take the node's budget below zero, and one node reconnecting gets no fresh credit.
     [Test]
-    public void Fresh_peers_together_are_served_no_more_than_the_node_wide_cap()
+    public void Fresh_or_reconnecting_peers_are_served_no_more_than_the_node_wide_cap([Values] bool reconnecting)
     {
-        const int peers = 64;
+        const int connections = 64;
         const int proofLength = 256 * 1024;
         BlockHeader[] headers = [.. Enumerable.Range(1, 8).Select(i => Committed((ulong)i, [(byte)i]))];
         foreach (BlockHeader header in headers) _proofStore.Insert(header.Number, header.Hash!, new byte[proofLength]);
-        Eth74ProtocolHandler[] connections = [.. Enumerable.Range(0, peers).Select(_ => _connect(Session()))];
 
         long started = Stopwatch.GetTimestamp();
-        foreach (Eth74ProtocolHandler connection in connections)
+        for (int i = 0; i < connections; i++)
         {
+            using Eth74ProtocolHandler connection = _connect(Session(reconnecting ? TestItem.PublicKeyB : new PrivateKeyGenerator().Generate().PublicKey));
             using GetDependencyProofsMessage request = new(1, headers.Select(static h => h.Hash!).ToArray().ToPooledList(headers.Length));
             Handle(request, Eth74MessageCode.GetDependencyProofs, connection);
         }
 
         double elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
         long served = Delivered<DependencyProofsMessage>().Sum(static r => r.Proofs.Sum(static p => (long)p.Length));
-        foreach (Eth74ProtocolHandler connection in connections) connection.Dispose();
         long cap = DependencyProofServingBudget.MaxServedBytesPerSecond;
-        Assert.That(served, Is.InRange(1, cap + (long)(cap * elapsed) + proofLength));
+        long bound = reconnecting ? Eth74Protocol.SoftResponseLimit + proofLength + (long)(cap * elapsed) : cap + (long)(cap * elapsed) + proofLength;
+        Assert.That(served, Is.InRange(1, bound));
+    }
+
+    // A greedy peer cannot spend the node-wide budget a light peer needs: each draws at most its share, which leaves room
+    // for a newcomer, so the light peer is served in full during the flood.
+    [Test]
+    public async Task Light_peer_is_served_in_full_while_another_floods()
+    {
+        const int proofLength = 256 * 1024;
+        BlockHeader[] headers = [.. Enumerable.Range(1, 8).Select(i => Committed((ulong)i, [(byte)i]))];
+        foreach (BlockHeader header in headers) _proofStore.Insert(header.Number, header.Hash!, new byte[proofLength]);
+        for (int i = 0; i < 20; i++)
+        {
+            using GetDependencyProofsMessage flood = new(i, headers.Select(static h => h.Hash!).ToArray().ToPooledList(headers.Length));
+            Handle(flood, Eth74MessageCode.GetDependencyProofs);
+        }
+
+        await Task.Delay(Eth74Protocol.MaxServeBacklog);
+        using Eth74ProtocolHandler light = _connect(Session(TestItem.PublicKeyC));
+        lock (_delivered) _delivered.Clear();
+        using GetDependencyProofsMessage request = new(100, headers.Select(static h => h.Hash!).ToArray().ToPooledList(headers.Length));
+        Handle(request, Eth74MessageCode.GetDependencyProofs, light);
+
+        Assert.That(() => Delivered<DependencyProofsMessage>().Any(static r => r.RequestId == 100 && r.Proofs.Count == 8), Is.True.After(2000, 20));
+    }
+
+    // A proof is read only while the node-wide budget has room, so a spent budget costs no disk read.
+    [Test]
+    public void Reads_no_proof_once_the_node_wide_budget_is_spent()
+    {
+        BlockHeader stored = Committed(1, [7]);
+        _proofStore.Insert(stored.Number, stored.Hash!, [7]);
+        _servingBudget.TryTake(DependencyProofServingBudget.MaxServedBytesPerSecond + Eth74Protocol.SoftResponseLimit);
+        int reads = 0;
+        _proofDb.ReadFunc = _ =>
+        {
+            reads++;
+            return [7];
+        };
+
+        using GetDependencyProofsMessage request = new(4, new[] { stored.Hash! }.ToPooledList(1));
+        Handle(request, Eth74MessageCode.GetDependencyProofs);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reads, Is.Zero);
+            Assert.That(Delivered<DependencyProofsMessage>().Single().Proofs, Is.Empty);
+        }
     }
 
     // Only peers requesting proofs split the budget, so connections that ask for nothing do not shorten another's responses.
     [Test]
     public void Idle_peers_leave_their_share_to_requesting_ones()
     {
-        DependencyProofServingBudget.Allowance[] idle = [.. Enumerable.Range(0, 15).Select(_ => _servingBudget.Join())];
+        DependencyProofServingBudget.Allowance[] idle = [.. Enumerable.Range(0, 15).Select(_ => _servingBudget.Join(new PrivateKeyGenerator().Generate().PublicKey))];
         BlockHeader[] headers = [.. Enumerable.Range(1, 8).Select(i => Committed((ulong)i, [(byte)i]))];
         foreach (BlockHeader header in headers) _proofStore.Insert(header.Number, header.Hash!, new byte[Eth74Protocol.SoftResponseLimit / 8]);
 
