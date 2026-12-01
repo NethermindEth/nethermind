@@ -356,25 +356,27 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <summary>Takes the bytes <paramref name="state"/>'s peer may be served in one response from its serving allowance.</summary>
-    /// <remarks>The allowance refills at the peer's equal split of <see cref="MaxServedBytesPerSecond"/> between the peers
-    /// that requested within the last second, up to one second's worth, so none can spend another's share and idle peers leave
-    /// theirs to the rest; a new connection starts with one response's worth at most. A response may overdraw it by its last
-    /// item, which later responses repay. The cap itself is kept by <see cref="TryTakeServing"/>.</remarks>
+    /// <remarks>The allowance is the node's, kept across reconnections. It refills at an equal split of
+    /// <see cref="MaxServedBytesPerSecond"/> between the connected peers that requested within the last second and one
+    /// newcomer, up to one second's worth, so none can spend another's share, idle peers leave theirs to the rest and a
+    /// newcomer finds room; a new node starts with one response's worth at most. A response may overdraw it by its last item,
+    /// which later responses repay. The cap itself is kept by <see cref="TryTakeServing"/>.</remarks>
     /// <returns>The response's byte limit, at most <see cref="Eth75Protocol.SoftResponseLimit"/>; zero once it is spent.</returns>
     private long ReserveServing(PeerState state)
     {
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        NodeBudget budget = state.Budget;
         lock (_lock)
         {
-            bool first = state.ServeRequestedAt == 0;
-            long elapsed = now - state.ServeRequestedAt;
-            state.ServeRequestedAt = now;
+            bool first = budget.ServeRequestedAt == 0;
+            long elapsed = now - budget.ServeRequestedAt;
+            budget.ServeRequestedAt = now;
             double share = (double)MaxServedBytesPerSecond / ServeRequesters(now);
-            state.ServeAllowance = first
+            budget.ServeAllowance = first
                 ? Math.Min(share, Eth75Protocol.SoftResponseLimit)
-                : Math.Min(share, state.ServeAllowance + (double)elapsed * share / System.Diagnostics.Stopwatch.Frequency);
-            long reserved = (long)Math.Clamp(state.ServeAllowance, 0, Eth75Protocol.SoftResponseLimit);
-            state.ServeAllowance -= reserved;
+                : Math.Min(share, budget.ServeAllowance + (double)elapsed * share / System.Diagnostics.Stopwatch.Frequency);
+            long reserved = (long)Math.Clamp(budget.ServeAllowance, 0, Eth75Protocol.SoftResponseLimit);
+            budget.ServeAllowance -= reserved;
             return reserved;
         }
     }
@@ -382,20 +384,21 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Returns the unserved part of a reservation, negative when the response overdrew it.</summary>
     private void ReturnServing(PeerState state, long unserved)
     {
-        lock (_lock) state.ServeAllowance += unserved;
+        lock (_lock) state.Budget.ServeAllowance += unserved;
     }
 
-    /// <summary>The connected peers that requested wrappers or manifests within the last second.</summary>
+    /// <summary>The connected peers that requested wrappers or manifests within the last second, and one newcomer.</summary>
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
     private int ServeRequesters(long now)
     {
-        int requesters = 0;
+        int requesters = 1;
         foreach ((_, PeerState state) in _peers)
         {
-            if (state.ServeRequestedAt != 0 && now - state.ServeRequestedAt < System.Diagnostics.Stopwatch.Frequency) requesters++;
+            long requestedAt = state.Budget.ServeRequestedAt;
+            if (requestedAt != 0 && now - requestedAt < System.Diagnostics.Stopwatch.Frequency) requesters++;
         }
 
-        return Math.Max(1, requesters);
+        return requesters;
     }
 
     /// <summary>Takes <paramref name="length"/> served bytes from the node-wide budget, refilled at
@@ -1559,6 +1562,10 @@ public sealed class ProofWrapperRelay : IDisposable
         public int Successes;
         private long _windowStart;
 
+        /// <summary>Bytes this node may still serve the node, and when it last requested, in timestamp ticks.</summary>
+        public double ServeAllowance;
+        public long ServeRequestedAt;
+
         /// <summary>Starts a new verification window once the current one has passed.</summary>
         public void Roll(long now, long window)
         {
@@ -1601,11 +1608,6 @@ public sealed class ProofWrapperRelay : IDisposable
     private sealed class PeerState(NodeBudget budget)
     {
         public NodeBudget Budget { get; } = budget;
-
-        /// <summary>Bytes this node may still serve the peer, and when it last requested, in timestamp ticks.</summary>
-        /// <remarks>Guarded by the relay's lock.</remarks>
-        public double ServeAllowance;
-        public long ServeRequestedAt;
 
         /// <summary>The connection as EIP-8070 cell sampling knows it, for blob-carrying transactions it delivers.</summary>
         public ISparseBlobPoolPeer? SparsePeer { get; init; }

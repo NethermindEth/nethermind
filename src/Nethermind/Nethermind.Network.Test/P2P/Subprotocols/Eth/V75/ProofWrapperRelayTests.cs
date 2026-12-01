@@ -1469,10 +1469,10 @@ public class ProofWrapperRelayTests
         }
     }
 
-    /// <summary>The node-wide rate is a hard cap: connections that each start with credit of their own, such as one peer
-    /// reconnecting, cannot together be served more than it, beyond the item that takes the node's budget below zero.</summary>
+    /// <summary>The node-wide rate is a hard cap: fresh nodes cannot together be served more than it, beyond the item that
+    /// takes the node's budget below zero, and one node reconnecting gets no fresh credit.</summary>
     [Test]
-    public void Serve_ReconnectingPeers_AreBoundedByTheNodeWideCap()
+    public void Serve_FreshOrReconnectingPeers_AreBoundedByTheNodeWideCap([Values] bool reconnecting)
     {
         using Context context = new();
         long served = 0;
@@ -1480,7 +1480,7 @@ public class ProofWrapperRelayTests
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         for (int i = 0; i < 64; i++)
         {
-            FakePeer peer = context.Peer();
+            FakePeer peer = context.Peer(nodeId: reconnecting ? TestItem.PublicKeyB : null);
             ProofWrapper wrapper = context.Wrapper(Tx((ulong)i, TestItem.KeccakA));
             context.Relay.AddLocal(wrapper);
             largest = Math.Max(largest, wrapper.Length);
@@ -1491,7 +1491,31 @@ public class ProofWrapperRelayTests
 
         double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
         long cap = ProofWrapperRelay.MaxServedBytesPerSecond;
-        Assert.That(served, Is.InRange(1, cap + (long)(cap * elapsed) + largest));
+        long bound = reconnecting ? Eth75Protocol.SoftResponseLimit + largest + (long)(cap * elapsed) : cap + (long)(cap * elapsed) + largest;
+        Assert.That(served, Is.InRange(1, bound));
+    }
+
+    /// <summary>Greedy peers cannot spend the node-wide budget a light peer needs: each draws at most its share, which leaves
+    /// room for a newcomer, so the light peer is served in full during the flood.</summary>
+    [Test]
+    public async Task Serve_LightPeer_IsServedInFullDuringAFlood()
+    {
+        using Context context = new();
+        FakePeer[] greedy = [.. Enumerable.Range(0, 8).Select(_ => context.Peer())];
+        FakePeer light = context.Peer();
+        ProofWrapper wrapper = context.Wrapper(Tx(0, TestItem.KeccakA));
+        context.Relay.AddLocal(wrapper);
+        ValueHash256[] hashes = [.. Enumerable.Repeat(wrapper.Hash.ValueHash256, 16384)];
+
+        long flooded = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (System.Diagnostics.Stopwatch.GetElapsedTime(flooded) < TimeSpan.FromSeconds(1.2))
+        {
+            foreach (FakePeer peer in greedy) context.Relay.ServeWrappers(peer, hashes, compact: false);
+            await Task.Delay(5);
+        }
+
+        long served = context.Relay.ServeWrappers(light, hashes, compact: false).Sum(static w => (long)w.Item.Length);
+        Assert.That(served, Is.GreaterThanOrEqualTo(Eth75Protocol.SoftResponseLimit));
     }
 
     /// <summary>Only peers requesting wrappers split the budget, so connections that ask for nothing do not shorten another's
