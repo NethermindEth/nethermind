@@ -214,6 +214,25 @@ public class FrameTxDependencyProofTests
         Assert.That(() => Attach(received), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
     }
 
+    /// <summary>A trusted block, as one traced, without the proof its elided frames need reaches no verdict, rather than
+    /// failing those transactions as malformed; one carrying its proofs inline needs none.</summary>
+    [Test]
+    public void Attach_TrustedBlockWithoutItsProof_ReachesNoVerdictOnlyWhenFramesAreElided([Values] bool elided)
+    {
+        Block produced = ProducedBlock();
+        Block block = elided ? ReceivedCopy(produced) : produced;
+        block.DependencyProof = null;
+
+        if (elided)
+        {
+            Assert.That(() => BlockDependencyProof.Attach(block, Handler, trusted: true), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
+        }
+        else
+        {
+            Assert.That(() => BlockDependencyProof.Attach(block, Handler, trusted: true), Throws.Nothing);
+        }
+    }
+
     [Test]
     public void Attach_BlockWithoutSegregatedProofsNeedsNoProofToBeCarried()
     {

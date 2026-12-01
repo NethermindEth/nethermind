@@ -74,10 +74,18 @@ public sealed class FrameTxDependencyProof : IDependencyProofHandler
     /// check runs before any frame is re-joined, so a block that fails one is left as it was. A frame that still carries a
     /// proof, as one the node produced, takes the block's instead, once it has the same length and digest. A proof frame's
     /// verifier is pure and the frame is charged its full limit, so where its proof comes from changes nothing else in how
-    /// the transaction executes (EIP-8141 § Aggregation). A trusted block without its proof is left as it is.</remarks>
+    /// the transaction executes (EIP-8141 § Aggregation).</remarks>
+    /// <exception cref="BlockDependencyProof.UnavailableException">A trusted block arrived without the proof its elided
+    /// frames need.</exception>
     public IDisposable? Attach(Block block, byte[]? proof, bool trusted)
     {
-        if (proof is null) return null;
+        if (proof is null)
+        {
+            // A trusted block, as one traced, cannot execute its elided frames without their proofs.
+            return HasElidedProof(block)
+                ? throw new BlockDependencyProof.UnavailableException($"{BlockDependencyProof.Unavailable} for block {block.ToString(Block.Format.Short)}")
+                : null;
+        }
 
         // Each segregated proof frame is charged its full limit, so a valid block never needs more verifier gas than its
         // own gas limit; checked before any verifier runs, as a bound on their work.
@@ -229,6 +237,16 @@ public sealed class FrameTxDependencyProof : IDependencyProofHandler
                 if (frame.ExecutionGasLimit > remaining) return true;
                 remaining -= frame.ExecutionGasLimit;
             }
+        }
+
+        return false;
+    }
+
+    private static bool HasElidedProof(Block block)
+    {
+        foreach (Transaction tx in block.Transactions)
+        {
+            if (tx.SupportsFrames && FrameTxValidation.HasElidedProof(tx)) return true;
         }
 
         return false;
