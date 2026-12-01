@@ -1017,7 +1017,9 @@ public sealed class ProofWrapperRelay : IDisposable
         // it would let one proof carry unlimited wrappers past the verification budget.
         if (proofReused && admitted == 0 && pending == 0)
         {
-            Discard(wrapper.Hash.ValueHash256, "admits nothing new on a proof verified before");
+            // Skipped copies are no fault of the wrapper, so a later announcer may still bring it.
+            if (skipped == 0) Discard(wrapper.Hash.ValueHash256, "admits nothing new on a proof verified before");
+            else Complete(wrapper.Hash.ValueHash256);
             return false;
         }
 

@@ -110,14 +110,15 @@ public class ProofWrapperRelayTests
     /// <summary>A wrapper on a proof verified before takes no verification budget, so one admitting nothing new is neither
     /// held nor relayed: otherwise one proof could carry unlimited wrappers, each a pending transaction plus junk.</summary>
     [Test]
-    public async Task Relay_ReusedProofAdmittingNothing_IsNeitherHeldNorRelayed()
+    public async Task Relay_ReusedProofAdmittingNothing_IsNeitherHeldNorRelayed([Values] bool locallyRefused)
     {
         using Context context = new();
         Transaction pending = Tx(0, TestItem.KeccakA);
         Transaction junk = Tx(1, TestItem.KeccakB);
         context.Holds(pending);
         context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == pending.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.AlreadyKnown);
-        context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == junk.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.InsufficientFunds);
+        context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == junk.Hash), Arg.Any<TxHandlingOptions>())
+            .Returns(locallyRefused ? AcceptTxResult.FrameSimulationDeferred : AcceptTxResult.InsufficientFunds);
         ProofWrapper wrapper = context.Wrapper(pending, junk);
         context.ProofCache.VerifyDependencyProof(wrapper.DepsHash, Eip8288Constants.AggregatedVk, wrapper.Proof);
         FakePeer other = context.Peer();
@@ -130,7 +131,7 @@ public class ProofWrapperRelayTests
         {
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.False);
             Assert.That(other.Announced, Is.Empty);
-            Assert.That(again.Requests, Is.Zero, "refused once, it is not fetched again");
+            Assert.That(again.Requests, Is.EqualTo(locallyRefused ? 1 : 0), "refused on its merits, it is not fetched again");
         }
     }
 
