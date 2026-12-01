@@ -54,18 +54,19 @@ public partial class FrameTxProcessorTests
         byte[] adoptsAndRevertsOnData = [.. prefix, .. Prepare.EvmCode.PushData(revertAt).Op(Instruction.JUMPI).STOP()
             .Op(Instruction.JUMPDEST).Revert(0, 0).Done];
         DeployContract(Observer, adoptsAndRevertsOnData);
+        DeployContract(Recipient, Prepare.EvmCode.STOP().Done);
 
         FrameReceiptTracer tracer = new();
         TransactionResult result = Process(FrameTx(nonce: 0,
-            SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer, data: [1]), Frame(FrameMode.Sender, target: Observer)), tracer: tracer);
+            SelfVerifyFrame(), Frame(FrameMode.Sender, target: Observer, data: [1]), Frame(FrameMode.Sender, target: Recipient)), tracer: tracer);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.TransactionExecuted, Is.True);
             Assert.That(tracer.FrameReceipts![1].Status, Is.EqualTo(TxFrameReceipt.StatusFailure));
             Assert.That(tracer.FrameReceipts[2].Status, Is.EqualTo(TxFrameReceipt.StatusSuccess));
-            Assert.That(_stateProvider.GetCodeHash(Observer), Is.EqualTo(Keccak.Compute(CodeSourceCode).ValueHash256),
-                "the later frame recorded and wrote again");
+            Assert.That(_stateProvider.GetCodeHash(Observer), Is.EqualTo(Keccak.Compute(adoptsAndRevertsOnData).ValueHash256),
+                "the reverted frame's recording is not written by the next successful frame");
         }
     }
 
