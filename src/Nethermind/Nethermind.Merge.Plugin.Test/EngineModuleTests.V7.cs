@@ -561,6 +561,60 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task ForkchoiceUpdatedV5_checks_a_branch_tip_against_inputs_retained_past_many_later_payloads()
+    {
+        HeadStateInterceptor headState = new();
+        using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState);
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 parent = chain.BlockTree.HeadHash;
+        ExecutionPayloadV4 tip = await BuildEmptyPayload(rpc, parent);
+        ExecutionPayloadV4 orphan = (await BuildBogotaPayload(rpc, parent, BuildBogotaPayloadAttributes(inclusionList: [], slotNumber: 2))).Data!.ExecutionPayload;
+
+        headState.PrunedBlock = tip.BlockHash;
+        ResultWrapper<PayloadStatusV2> unavailable = await NewPayloadV6(rpc, tip, [], [Rlp.Encode(BuildInclusionListTransfer())]);
+        headState.PrunedBlock = null;
+        orphan.ExecutionRequests = [];
+        for (int i = 0; i < 100; i++)
+        {
+            orphan.ParentHash = Keccak.Compute(((ulong)i).ToBigEndianByteArray());
+            orphan.BlockHash = orphan.TryGetBlock().Data!.CalculateHash();
+            ResultWrapper<PayloadStatusV2> later = await NewPayloadV6(rpc, orphan, [], []);
+            Assert.That(later.Data.Status, Is.AnyOf(PayloadStatus.Syncing, PayloadStatus.Accepted), later.Data.ValidationError);
+        }
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(tip.BlockHash, tip.BlockHash, tip.BlockHash));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(unavailable.Data.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(fcu.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(HeadVerdict(fcu), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task NewPayloadV6_releases_retained_inclusion_inputs_once_a_resubmission_gets_a_verdict()
+    {
+        HeadStateInterceptor headState = new();
+        using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState);
+        EngineRpcModule rpc = (EngineRpcModule)chain.EngineRpcModule;
+        ExecutionPayloadV4 payload = await BuildEmptyPayload(rpc, chain.BlockTree.HeadHash);
+        byte[][] censoringList = [Rlp.Encode(BuildInclusionListTransfer())];
+
+        headState.PrunedBlock = payload.BlockHash;
+        await NewPayloadV6(rpc, payload, [], censoringList);
+        bool retainedWithoutVerdict = rpc.RetainedInclusionInputs.TryGet(payload.BlockHash, out _);
+        headState.PrunedBlock = null;
+        ResultWrapper<PayloadStatusV2> resubmitted = await NewPayloadV6(rpc, payload, [], censoringList);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retainedWithoutVerdict, Is.True);
+            Assert.That(resubmitted.Data.InclusionListSatisfied, Is.False);
+            Assert.That(rpc.RetainedInclusionInputs.TryGet(payload.BlockHash, out _), Is.False);
+        }
+    }
+
+    [Test]
     public async Task ForkchoiceUpdatedV5_reports_no_verdict_for_a_head_newPayloadV6_never_checked()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });

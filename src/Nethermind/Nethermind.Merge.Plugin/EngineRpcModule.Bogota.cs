@@ -19,7 +19,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
 {
     private readonly IInclusionChecks _inclusionChecks = inclusionChecks;
 
-    private readonly ClockCache<ValueHash256, RetainedInclusionInputs> _retainedInclusionInputs = new(64);
+    internal InclusionInputRetention RetainedInclusionInputs { get; } = new();
 
     private readonly ClockCache<ValueHash256, bool> _inclusionVerdicts = new(1024);
 
@@ -59,6 +59,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     /// <c>SYNCING</c>, since <c>VALID</c> must carry a completed verdict.</remarks>
     protected async Task<ResultWrapper<PayloadStatusV2>> NewPayloadWithInclusionCheck(ExecutionPayloadParams<ExecutionPayloadV4> executionPayloadParams, int version)
     {
+        long submission = RetainedInclusionInputs.BeginSubmission();
         ResultWrapper<PayloadStatusV1> result = await NewPayload(executionPayloadParams, version);
 
         if (result.Result.ResultType != ResultType.Success)
@@ -88,12 +89,15 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
             }
         }
 
-        if (statusV2.Status is PayloadStatus.Accepted or PayloadStatus.Syncing
-            && executionPayloadParams is { InclusionLists: { } retainedLists, OmissionClaims: { } retainedClaims })
-        {
-            _retainedInclusionInputs.Set(executionPayloadParams.ExecutionPayload.BlockHash,
-                new RetainedInclusionInputs(executionPayloadParams.ExecutionPayload, retainedLists, retainedClaims));
-        }
+        ExecutionPayload executionPayload = executionPayloadParams.ExecutionPayload;
+        bool undecided = statusV2.Status is PayloadStatus.Accepted or PayloadStatus.Syncing;
+        if (undecided || statusV2.Status == PayloadStatus.Valid)
+            RetainedInclusionInputs.Submitted(executionPayload);
+
+        if (undecided && executionPayloadParams is { InclusionLists: { } retainedLists, OmissionClaims: { } retainedClaims })
+            RetainedInclusionInputs.Retain(submission, executionPayload, retainedLists, retainedClaims);
+        else
+            RetainedInclusionInputs.Release(submission, executionPayload.BlockHash);
 
         return ResultWrapper<PayloadStatusV2>.Success(statusV2);
     }
@@ -105,22 +109,23 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     private async Task<bool?> HeadInclusionVerdict(Hash256 headBlockHash)
     {
         if (_inclusionVerdicts.TryGet(headBlockHash, out bool cached)) return cached;
-        if (!_retainedInclusionInputs.TryGet(headBlockHash, out RetainedInclusionInputs? retained)) return null;
+        if (!RetainedInclusionInputs.TryGet(headBlockHash, out InclusionInputRetention.Inputs? retained)) return null;
 
         bool? verdict = await _inclusionChecks.CheckAsync(retained.ExecutionPayload, retained.InclusionLists, retained.OmissionClaims, CancellationToken.None);
         if (verdict is { } satisfied)
         {
             _inclusionVerdicts.Set(headBlockHash, satisfied);
-            _retainedInclusionInputs.Delete(headBlockHash);
+            RetainedInclusionInputs.Release(retained.Submission, headBlockHash);
         }
 
         return verdict;
     }
 
-    private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> WithHeadInclusionVerdict(Task<ResultWrapper<ForkchoiceUpdatedV1Result>> forkchoiceUpdated, Hash256 headBlockHash)
+    private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> WithHeadInclusionVerdict(Task<ResultWrapper<ForkchoiceUpdatedV1Result>> forkchoiceUpdated, Hash256 headBlockHash, Hash256 finalizedBlockHash)
     {
         ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoiceUpdated;
         if (result.Result.ResultType != ResultType.Success) return result;
+        if (result.Data.PayloadStatus.Status == PayloadStatus.Valid) RetainedInclusionInputs.ReleaseFinalized(finalizedBlockHash);
 
         PayloadStatusV1 status = result.Data.PayloadStatus;
         return ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result
@@ -135,8 +140,6 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
             }
         });
     }
-
-    private sealed record RetainedInclusionInputs(ExecutionPayload ExecutionPayload, byte[][][] InclusionLists, OmissionClaim[] OmissionClaims);
 
     public Task<ResultWrapper<ForkchoiceUpdatedV1Result>> engine_forkchoiceUpdatedV5(
         ForkchoiceStateV1 forkchoiceState,
@@ -160,6 +163,6 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
                 inclusionListTxSource.Set(inclusionLists, spec);
         }
 
-        return WithHeadInclusionVerdict(ForkchoiceUpdatedV3(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5), forkchoiceState.HeadBlockHash);
+        return WithHeadInclusionVerdict(ForkchoiceUpdatedV3(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5), forkchoiceState.HeadBlockHash, forkchoiceState.FinalizedBlockHash);
     }
 }
