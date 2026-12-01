@@ -30,6 +30,8 @@ public static class BlockDependencyProof
     /// <returns>Undoes the readying once the block has executed, or <see langword="null"/>.</returns>
     /// <exception cref="InvalidBlockException">The proof does not match the header, or does not prove the block.</exception>
     /// <exception cref="UnavailableException">The proof is not available, so no verdict can be reached.</exception>
+    /// <exception cref="InvalidOperationException">No handler is registered to check a non-empty proof, so no verdict can be
+    /// reached.</exception>
     public static IDisposable? Attach(Block block, IDependencyProofHandler? handler, bool trusted)
     {
         // Only a header committing to a proof has one to check; a fork block's header is validated to carry the hash.
@@ -50,7 +52,9 @@ public static class BlockDependencyProof
             if (proofHash != Keccak.Compute(proof)) throw new InvalidBlockException(block, HashMismatch);
             if (proof.Length != 0)
             {
-                if (handler is null || proof[0] != handler.Version) throw new InvalidBlockException(block, UnsupportedVersion);
+                // A node that cannot read the proof has no verdict on the block, which may well be valid.
+                if (handler is null) throw new InvalidOperationException($"No dependency proof handler to check block {block.ToString(Block.Format.Short)}");
+                if (proof[0] != handler.Version) throw new InvalidBlockException(block, UnsupportedVersion);
                 if (proof.Length > handler.MaxBytes) throw new InvalidBlockException(block, TooLarge);
             }
         }
