@@ -156,7 +156,7 @@ internal static class PayloadBodiesHandlerHelper
             if (blocks[i] is not { } block) continue;
 
             results[i] = proofs is { } p
-                ? new PayloadBodyV2(block.Rlp, bals[j++], p.Read(block.Number, block.Hash))
+                ? new PayloadBodyV2(block.Rlp, bals[j++], p.Read(block.Number, block.Hash, stored.Rlps))
                 : new PayloadBodyV2(block.Rlp, bals[j++]);
         }
 
@@ -188,12 +188,13 @@ internal static class PayloadBodiesHandlerHelper
     /// <summary>Reads the EIP-8141 dependency proofs of stored blocks.</summary>
     public readonly struct DependencyProofs(IDependencyProofStore proofStore, IHeaderStore headerStore)
     {
+        /// <param name="destination">The pooled buffer a stored proof is copied to, which the response returns once written.</param>
         /// <returns>The block's proof; <see langword="null"/> before the fork or when its proof is not stored.</returns>
         /// <remarks>The empty proof is returned whenever the header commits to it, since it needs no storing.</remarks>
-        public ReadOnlyMemory<byte>? Read(ulong number, ValueHash256 hash)
+        public ReadOnlyMemory<byte>? Read(ulong number, ValueHash256 hash, PooledSegmentedBuffer destination)
         {
             Hash256 blockHash = new(hash);
-            if (proofStore.Get(number, blockHash) is { } proof) return proof;
+            if (proofStore.Get(number, blockHash) is { } proof) return destination.Add(proof);
 
             if (headerStore.Get(blockHash, shouldCache: false, number)?.DependencyProofHash == Keccak.OfAnEmptyString) return ReadOnlyMemory<byte>.Empty;
             return null;
