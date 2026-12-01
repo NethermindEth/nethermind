@@ -198,50 +198,28 @@ namespace Nethermind.Trie.Test.Pruning
         }
 
         [Test]
-        public void FindCachedOrUnknown_parallel_miss_does_not_double_count_memory()
+        public void GetOrAddUnknown_counts_only_the_candidate_that_wins_the_miss()
         {
             using TrieStore trieStore = CreateTrieStore(pruningStrategy: new TestPruningStrategy(true));
-            long startSize = trieStore.MemoryUsedByDirtyCache;
-            TrieNode sizeProbe = new(NodeType.Leaf, Keccak.Zero);
-            long oneNodeSize = sizeProbe.GetMemorySize(false) + ExpectedPerNodeKeyMemorySize - MemorySizes.SmallObjectOverhead;
-
-            // Force two factories onto the same miss: both must enter FindCachedOrUnknown
-            // before either returns, so GetOrAdd cannot serialize the inserts.
-            using ManualResetEventSlim ready = new(false);
-            using ManualResetEventSlim go = new(false);
-            int readyCount = 0;
-            Exception? fault = null;
-
-            void Worker()
+            TrieStoreDirtyNodesCache cache = new(trieStore, scheme == INodeStorage.KeyScheme.Hash, keepRoot: false, NullLogger.Instance);
+            TrieStoreDirtyNodesCache.Key key = new(null, TreePath.Empty, TestItem.KeccakA);
+            TrieNode? winner = null;
+            TrieStoreDirtyNodesCache.NodeRecord result = cache.GetOrAddUnknown(key, hash =>
             {
-                try
-                {
-                    if (Interlocked.Increment(ref readyCount) == 2)
-                    {
-                        ready.Set();
-                    }
-                    Assert.That(go.Wait(TimeSpan.FromSeconds(5)), Is.True);
-                    trieStore.FindCachedOrUnknown(null, TreePath.Empty, TestItem.KeccakA);
-                }
-                catch (Exception ex)
-                {
-                    Interlocked.CompareExchange(ref fault, ex, null);
-                }
-            }
+                // Publish a competing candidate after this lookup missed and before its factory returns.
+                winner = cache.FindCachedOrUnknown(key);
+                return new TrieNode(NodeType.Unknown, hash);
+            });
 
-            Thread t1 = new(Worker) { IsBackground = true };
-            Thread t2 = new(Worker) { IsBackground = true };
-            t1.Start();
-            t2.Start();
-            Assert.That(ready.Wait(TimeSpan.FromSeconds(5)), Is.True);
-            go.Set();
+            long expectedSize = result.Node.GetMemorySize(false) + ExpectedPerNodeKeyMemorySize;
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(t1.Join(TimeSpan.FromSeconds(5)), Is.True);
-                Assert.That(t2.Join(TimeSpan.FromSeconds(5)), Is.True);
-                Assert.That(fault, Is.Null);
-                Assert.That(trieStore.CachedNodesCount, Is.EqualTo(1));
-                Assert.That(trieStore.MemoryUsedByDirtyCache, Is.EqualTo(startSize + oneNodeSize));
+                Assert.That(result.Node, Is.SameAs(winner));
+                Assert.That(cache.Count, Is.EqualTo(1));
+                Assert.That(cache.DirtyCount, Is.Zero);
+                Assert.That(cache.TotalMemory, Is.EqualTo(expectedSize));
+                Assert.That(trieStore.DirtyMemoryUsedByDirtyCache, Is.Zero);
+                Assert.That(trieStore.MemoryUsedByDirtyCache, Is.EqualTo(expectedSize));
             }
         }
 

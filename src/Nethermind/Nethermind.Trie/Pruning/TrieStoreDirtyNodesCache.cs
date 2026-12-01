@@ -82,7 +82,7 @@ internal class TrieStoreDirtyNodesCache
 
     public TrieNode FindCachedOrUnknown(in Key key)
     {
-        NodeRecord nodeRecord = GetOrAddUnknown(in key);
+        NodeRecord nodeRecord = GetOrAddUnknown(in key, static hash => new TrieNode(NodeType.Unknown, hash));
         if (nodeRecord.Node.NodeType != NodeType.Unknown)
         {
             Metrics.IncrementLoadedFromCacheNodesCount();
@@ -172,36 +172,32 @@ internal class TrieStoreDirtyNodesCache
     // numbered commit). IsNoLongerNeeded treats this as always-live since the sentinel is
     // always above any real chain height.
     private const ulong NoCommitSentinel = ulong.MaxValue;
+    private static readonly long UnknownNodeMemorySize = new TrieNode(NodeType.Unknown, Keccak.Zero).GetMemorySize(false);
 
     /// <summary>
     /// Returns the cached node or inserts an Unknown node and accounts for its initial size.
     /// </summary>
-    private NodeRecord GetOrAddUnknown(in Key key)
+    internal NodeRecord GetOrAddUnknown(in Key key, Func<Hash256, TrieNode> createUnknown)
     {
-        UnknownNodeInsertion insertion = default;
+        UnknownNodeInsertion insertion = new(createUnknown);
         Span<UnknownNodeInsertion> slot = new(ref insertion);
         NodeRecord result = _storeByHash
             ? ByHashObjectCache.GetOrAdd(key.Keccak, static (hash, slot) => slot[0].Create(hash), slot)
             : ByKeyObjectCache.GetOrAdd(key, static (key, slot) => slot[0].Create(key.Keccak), slot);
 
         if (ReferenceEquals(result.Node, insertion.Node))
-            IncrementMemory(insertion.NodeSize + KeyMemoryUsage, insertion.IsPersisted);
+            IncrementMemory(UnknownNodeMemorySize + KeyMemoryUsage, isPersisted: true);
 
         return result;
     }
 
-    private struct UnknownNodeInsertion
+    private struct UnknownNodeInsertion(Func<Hash256, TrieNode> createUnknown)
     {
         public TrieNode? Node;
-        public long NodeSize;
-        public bool IsPersisted;
 
         public NodeRecord Create(Hash256 keccak)
         {
-            // Another caller can resolve the node as soon as GetOrAdd publishes it.
-            Node = new TrieNode(NodeType.Unknown, keccak);
-            NodeSize = Node.GetMemorySize(false);
-            IsPersisted = Node.IsPersisted;
+            Node = createUnknown(keccak);
             return new NodeRecord(Node, NoCommitSentinel);
         }
     }
