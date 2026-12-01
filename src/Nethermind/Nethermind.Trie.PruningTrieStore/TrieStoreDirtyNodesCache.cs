@@ -84,7 +84,7 @@ internal class TrieStoreDirtyNodesCache
 
     public TrieNode FindCachedOrUnknown(in Key key)
     {
-        NodeRecord nodeRecord = GetOrAdd(in key, this);
+        NodeRecord nodeRecord = GetOrAddUnknown(in key, static hash => new TrieNode(NodeType.Unknown, hash));
         if (nodeRecord.Node.NodeType != NodeType.Unknown)
         {
             Metrics.IncrementLoadedFromCacheNodesCount();
@@ -174,20 +174,35 @@ internal class TrieStoreDirtyNodesCache
     // numbered commit). IsNoLongerNeeded treats this as always-live since the sentinel is
     // always above any real chain height.
     private const ulong NoCommitSentinel = ulong.MaxValue;
+    private static readonly long UnknownNodeMemorySize = new TrieNode(NodeType.Unknown, Keccak.Zero).GetMemorySize(false);
 
-    private NodeRecord GetOrAdd(in Key key, TrieStoreDirtyNodesCache cache) => _storeByHash
-        ? ByHashObjectCache.GetOrAdd(key.Keccak, static (keccak, cache) =>
+    /// <summary>
+    /// Returns the cached node or inserts an Unknown node and accounts for its initial size.
+    /// </summary>
+    internal NodeRecord GetOrAddUnknown(in Key key, Func<Hash256, TrieNode> createUnknown)
+    {
+        UnknownNodeInsertion insertion = new(createUnknown);
+        Span<UnknownNodeInsertion> slot = new(ref insertion);
+        NodeRecord result = _storeByHash
+            ? ByHashObjectCache.GetOrAdd(key.Keccak, static (hash, slot) => slot[0].Create(hash), slot)
+            : ByKeyObjectCache.GetOrAdd(key, static (key, slot) => slot[0].Create(key.Keccak), slot);
+
+        if (ReferenceEquals(result.Node, insertion.Node))
+            IncrementMemory(UnknownNodeMemorySize + KeyMemoryUsage, isPersisted: true);
+
+        return result;
+    }
+
+    private struct UnknownNodeInsertion(Func<Hash256, TrieNode> createUnknown)
+    {
+        public TrieNode? Node;
+
+        public NodeRecord Create(Hash256 keccak)
         {
-            TrieNode trieNode = new(NodeType.Unknown, keccak);
-            cache.IncrementMemory(trieNode);
-            return new NodeRecord(trieNode, NoCommitSentinel);
-        }, cache)
-        : ByKeyObjectCache.GetOrAdd(key, static (key, cache) =>
-        {
-            TrieNode trieNode = new(NodeType.Unknown, key.Keccak);
-            cache.IncrementMemory(trieNode);
-            return new NodeRecord(trieNode, NoCommitSentinel);
-        }, cache);
+            Node = createUnknown(keccak);
+            return new NodeRecord(Node, NoCommitSentinel);
+        }
+    }
 
     public NodeRecord GetOrAdd(in Key key, NodeRecord record) => GetOrAdd(in key, record, out _);
 
@@ -255,17 +270,19 @@ internal class TrieStoreDirtyNodesCache
         return new NodeRecord(node, lastCommit);
     }
 
-    public void IncrementMemory(TrieNode node)
+    public void IncrementMemory(TrieNode node) =>
+        IncrementMemory(node.GetMemorySize(false) + KeyMemoryUsage, node.IsPersisted);
+
+    private void IncrementMemory(long memoryUsage, bool isPersisted)
     {
-        long memoryUsage = node.GetMemorySize(false) + KeyMemoryUsage;
         Interlocked.Increment(ref _count);
         Interlocked.Add(ref _totalMemory, memoryUsage);
-        if (!node.IsPersisted)
+        if (!isPersisted)
         {
             Interlocked.Increment(ref _dirtyCount);
             Interlocked.Add(ref _totalDirtyMemory, memoryUsage);
         }
-        _trieStore.IncrementMemoryUsedByDirtyCache(memoryUsage, node.IsPersisted);
+        _trieStore.IncrementMemoryUsedByDirtyCache(memoryUsage, isPersisted);
     }
 
     internal void DecrementMemory(TrieNode node)

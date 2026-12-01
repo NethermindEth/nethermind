@@ -198,6 +198,32 @@ namespace Nethermind.Trie.PruningTrieStore.Test
         }
 
         [Test]
+        public void GetOrAddUnknown_counts_only_the_candidate_that_wins_the_miss()
+        {
+            using TrieStore trieStore = CreateTrieStore(pruningStrategy: new TestPruningStrategy(true));
+            TrieStoreDirtyNodesCache cache = new(trieStore, scheme == INodeStorage.KeyScheme.Hash, keepRoot: false, NullLogger.Instance);
+            TrieStoreDirtyNodesCache.Key key = new(null, TreePath.Empty, TestItem.KeccakA);
+            TrieNode? winner = null;
+            TrieStoreDirtyNodesCache.NodeRecord result = cache.GetOrAddUnknown(key, hash =>
+            {
+                // Publish a competing candidate after this lookup missed and before its factory returns.
+                winner = cache.FindCachedOrUnknown(key);
+                return new TrieNode(NodeType.Unknown, hash);
+            });
+
+            long expectedSize = result.Node.GetMemorySize(false) + ExpectedPerNodeKeyMemorySize;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Node, Is.SameAs(winner));
+                Assert.That(cache.Count, Is.EqualTo(1));
+                Assert.That(cache.DirtyCount, Is.Zero);
+                Assert.That(cache.TotalMemory, Is.EqualTo(expectedSize));
+                Assert.That(trieStore.DirtyMemoryUsedByDirtyCache, Is.Zero);
+                Assert.That(trieStore.MemoryUsedByDirtyCache, Is.EqualTo(expectedSize));
+            }
+        }
+
+        [Test]
         public void Committed_node_replacing_a_cached_persisted_node_is_counted_in_its_place()
         {
             using TrieStore trieStore = CreateTrieStore();

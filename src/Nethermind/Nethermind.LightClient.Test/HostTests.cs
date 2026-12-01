@@ -231,6 +231,25 @@ public class HostTests
         Assert.That(() => LightClientHost.ReadPorts(configuration), Throws.TypeOf<ArgumentOutOfRangeException>());
     }
 
+    [Test]
+    public void Checkpoint_client_uses_the_default_or_configured_timeout([Values(null, 1, 3600)] int? seconds)
+    {
+        IConfigurationBuilder builder = new ConfigurationBuilder();
+        if (seconds is not null) builder.AddCommandLine(["--checkpoint-timeout", seconds.Value.ToString()]);
+
+        using HttpClient client = LightClientHost.CreateCheckpointClient(LightClientHost.ReadCheckpointTimeout(builder.Build()));
+        Assert.That(client.Timeout, Is.EqualTo(TimeSpan.FromSeconds(seconds ?? 10)));
+    }
+
+    [Test]
+    public void Checkpoint_timeout_rejects_out_of_range_values([Values(0, 3601)] int seconds)
+    {
+        IConfiguration configuration = new ConfigurationBuilder().AddCommandLine(["--checkpoint-timeout", seconds.ToString()]).Build();
+
+        Assert.That(() => LightClientHost.ReadCheckpointTimeout(configuration), Throws.TypeOf<ArgumentOutOfRangeException>()
+            .With.Property(nameof(ArgumentOutOfRangeException.ParamName)).EqualTo("checkpoint-timeout"));
+    }
+
     [TestCase("beacon-port", "30307")]
     [TestCase("beacon-quic-port", "9050")]
     [TestCase("beacon-quic-port", "30307")]
@@ -302,6 +321,19 @@ public class HostTests
         }
     }
 
+    [TestCase("Nethermind.Core.KeccakCache.Compact", JsonValueKind.True)]
+    [TestCase("System.GC.Server", JsonValueKind.False)]
+    public void Runtime_config_sets_light_client_defaults(string setting, JsonValueKind expected)
+    {
+        string application = Path.GetDirectoryName(typeof(LightClientHost).Assembly.Location)!;
+        using FileStream file = File.OpenRead(Path.Combine(application, "Nethermind.LightClient.runtimeconfig.json"));
+        using JsonDocument config = JsonDocument.Parse(file);
+        JsonElement settings = config.RootElement.GetProperty("runtimeOptions").GetProperty("configProperties");
+
+        settings.TryGetProperty(setting, out JsonElement value);
+        Assert.That(value.ValueKind, Is.EqualTo(expected), setting);
+    }
+
     [Test]
     [NonParallelizable]
     [CancelAfter(45_000)]
@@ -320,7 +352,8 @@ public class HostTests
         {
             "exec", "--runtimeconfig", Path.Combine(application, "Nethermind.LightClient.runtimeconfig.json"),
             "--depsfile", Path.Combine(application, "Nethermind.LightClient.deps.json"), assembly,
-            "--checkpoint-url", $"https://127.0.0.1:{port}", "--urls", "http://0.0.0.0:0", "--data-dir", directory,
+            "--checkpoint-url", $"https://127.0.0.1:{port}", "--checkpoint-timeout", "60",
+            "--urls", "http://0.0.0.0:0", "--data-dir", directory,
         }) start.ArgumentList.Add(argument);
         using Process interrupter = await StartInterruptSenderAsync(token);
         using Process client = Process.Start(start)!;
@@ -1229,7 +1262,7 @@ public class HostTests
     /// <summary>Starts a process that sends the console interrupt to the child whose id is written to its standard input.</summary>
     /// <remarks>
     /// Returns once the sender is ready, so callers can start it before the child: its startup, including the
-    /// Windows interop compilation, must not delay the interrupt past the child's 10-second checkpoint request timeout.
+    /// Windows interop compilation, must not delay the interrupt past the child's <c>--checkpoint-timeout</c>.
     /// </remarks>
     private static async Task<Process> StartInterruptSenderAsync(CancellationToken cancellationToken)
     {

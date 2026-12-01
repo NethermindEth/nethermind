@@ -3,6 +3,9 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
+using System.Security.Cryptography;
+using Nethermind.Core.Precompiles;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Threading;
 using Nethermind.Core;
@@ -11,6 +14,7 @@ using Nethermind.Consensus.Processing;
 using NSubstitute;
 using Nethermind.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using System.Collections.Generic;
 using System.Linq;
@@ -229,12 +233,13 @@ public class RecoverSignaturesTest
             .Build();
         RecoverSignatures recovery = container.Resolve<RecoverSignatures>();
         Transaction[] txs = new Transaction[4];
+        ulong baseNonce = UnseenNonce();
         for (int i = 0; i < txs.Length; i++)
         {
             AuthorizationTuple[] authorizations = new AuthorizationTuple[4];
             for (int j = 0; j < authorizations.Length; j++)
-                authorizations[j] = _ecdsa.Sign(TestItem.PrivateKeyB, 0, Address.Zero, (ulong)j);
-            txs[i] = Build.A.Transaction.WithType(TxType.SetCode).WithNonce((ulong)i)
+                authorizations[j] = _ecdsa.Sign(TestItem.PrivateKeyA, 0, Address.Zero, baseNonce + (ulong)(i * authorizations.Length + j));
+            txs[i] = Build.A.Transaction.WithType(TxType.SetCode).WithNonce(baseNonce + (ulong)i)
                 .WithAuthorizationCode(authorizations).SignedAndResolved(TestItem.PrivateKeyA).WithSenderAddress(null).TestObject;
         }
 
@@ -258,6 +263,143 @@ public class RecoverSignaturesTest
             Assert.That(txs.SelectMany(tx => tx.AuthorizationList!).Select(auth => auth.Authority), Is.All.EqualTo(TestItem.AddressA));
             Assert.That(ParallelUnbalancedWork.WorkerScope.Current, Is.SameAs(outer ?? entered));
         }
+    }
+
+    [Test]
+    public void RecoverData_FrameTxOnlyBlock_PreVerifiesP256SignersWhenPrecompileActive([Values] bool p256Active, [Values(1, 5)] int signatureCount)
+    {
+        Transaction tx = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = BlockchainIds.GenericNonRealNetwork,
+            SenderAddress = TestItem.AddressA,
+            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, default, default)],
+            DecodedMaxFeePerGas = 100,
+        };
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        ECParameters pub = key.ExportParameters(includePrivateParameters: false);
+        byte[] qx = Pad32(pub.Q.X!);
+        byte[] qy = Pad32(pub.Q.Y!);
+        Address signer = new(Keccak.Compute([.. qx, .. qy]).Bytes[12..]);
+
+        TxFrameSignature[] placeholders = new TxFrameSignature[signatureCount];
+        for (int i = 0; i < signatureCount; i++)
+        {
+            placeholders[i] = new TxFrameSignature(TxFrameSignature.SchemeP256, signer, default, new byte[TxFrameSignature.P256SignatureLength]);
+        }
+        tx.FrameSignatures = placeholders;
+        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
+
+        TxFrameSignature[] signatures = new TxFrameSignature[signatureCount];
+        for (int i = 0; i < signatureCount; i++)
+        {
+            byte[] raw = new byte[TxFrameSignature.P256SignatureLength];
+            key.SignHash(sigHash.Bytes).CopyTo(raw.AsSpan(0));
+            qx.CopyTo(raw.AsSpan(64));
+            qy.CopyTo(raw.AsSpan(96));
+            UInt256 s = new(raw.AsSpan(32, 32), isBigEndian: true);
+            if (s > SecP256r1Curve.HalfN)
+            {
+                (SecP256r1Curve.N - s).ToBigEndian(raw.AsSpan(32, 32));
+            }
+            signatures[i] = new TxFrameSignature(TxFrameSignature.SchemeP256, signer, default, raw);
+        }
+        tx.FrameSignatures = signatures;
+
+        Block block = Build.A.Block.WithTransactions([tx]).TestObject;
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
+        releaseSpec.Precompiles.Returns(p256Active
+            ? new AddressAsKey[] { PrecompiledAddresses.P256Verify }.ToFrozenSet()
+            : FrozenSet<AddressAsKey>.Empty);
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
+        RecoverSignatures sut = new(_ecdsa, specProvider, Substitute.For<ILogManager>());
+
+        sut.RecoverData(block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            for (int i = 0; i < signatureCount; i++)
+            {
+                if (p256Active)
+                {
+                    Assert.That(tx.FrameSignatures[i].Recovered?.Signer, Is.EqualTo(signer));
+                    Assert.That(tx.FrameSignatures[i].Recovered?.Message, Is.EqualTo(sigHash));
+                }
+                else
+                {
+                    Assert.That(tx.FrameSignatures[i].Recovered, Is.Null);
+                }
+            }
+        }
+    }
+
+    [Test]
+    public void Recovery_shares_worker_budget_with_frame_tx_signatures([Values] bool background)
+    {
+        ConcurrentBag<int> observedBudgets = [];
+        IEthereumEcdsa ecdsa = Substitute.For<IEthereumEcdsa>();
+        ecdsa.RecoverAddress(Arg.Any<Signature>(), Arg.Any<ValueHash256>()).Returns(_ =>
+        {
+            observedBudgets.Add(ParallelUnbalancedWork.WorkerScheduler.Current?.Concurrency ?? 0);
+            return TestItem.AddressA;
+        });
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        RecoverSignatures recovery = new(ecdsa, specProvider, Substitute.For<ILogManager>());
+
+        // Single FrameTx with > 3 secp256k1 signatures over distinct explicit digests (unseen by _senderCache).
+        ulong seed = UnseenNonce();
+        TxFrameSignature[] frameSigs = new TxFrameSignature[6];
+        for (int i = 0; i < frameSigs.Length; i++)
+        {
+            byte[] digest = new byte[Hash256.Size];
+            BitConverter.TryWriteBytes(digest, seed + (ulong)i);
+            ValueHash256 hash = new(digest);
+            Signature sig = new Ecdsa().Sign(TestItem.PrivateKeyA, in hash);
+            byte[] vrs = new byte[TxFrameSignature.Secp256k1SignatureLength];
+            vrs[0] = sig.RecoveryId;
+            sig.Bytes.CopyTo(vrs.AsSpan(1));
+            frameSigs[i] = new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, TestItem.AddressA, digest, vrs);
+        }
+
+        Transaction tx = new()
+        {
+            Type = TxType.FrameTx,
+            ChainId = BlockchainIds.GenericNonRealNetwork,
+            SenderAddress = TestItem.AddressA,
+            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, default, default)],
+            FrameSignatures = frameSigs,
+            DecodedMaxFeePerGas = 100,
+        };
+        Transaction[] txs = [tx];
+
+        if (background)
+        {
+            recovery.StartRecovery(TestItem.KeccakA, txs, spec);
+            Assert.That(() => recovery.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
+        }
+        else
+        {
+            recovery.RecoverData(txs, spec);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            int expectedBudget = background ? Math.Max(1, Environment.ProcessorCount / 2) : Environment.ProcessorCount;
+            Assert.That(observedBudgets.Count, Is.EqualTo(frameSigs.Length));
+            Assert.That(observedBudgets, Is.All.EqualTo(expectedBudget));
+            Assert.That(tx.FrameSignatures.Select(static s => s.Recovered?.Signer), Is.All.EqualTo(TestItem.AddressA));
+        }
+    }
+
+    private static byte[] Pad32(byte[] value)
+    {
+        if (value.Length == 32) return value;
+        byte[] padded = new byte[32];
+        value.CopyTo(padded.AsSpan(32 - value.Length));
+        return padded;
     }
 
     /// <summary>

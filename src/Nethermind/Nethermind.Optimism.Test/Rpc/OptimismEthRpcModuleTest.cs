@@ -1606,6 +1606,20 @@ public class OptimismEthRpcModuleTest
         }
     }
 
+    [TestCase(4_000_000ul)]
+    [TestCase(20_000_000ul)]
+    [TestCase(60_000_000ul)]
+    public async Task Blob_base_fee_ignores_the_da_footprint_in_blob_gas_used(ulong daFootprint)
+    {
+        Block head = Build.A.Block.WithNumber(1).WithExcessBlobGas(0).WithBlobGasUsed(daFootprint).TestObject;
+        IBlockFinder blockFinder = MockBlockFinder(head);
+        blockFinder.Head.Returns(head);
+
+        using TestRpcBlockchain rpcBlockchain = await BuildOptimismRpc(blockFinder, MockReceiptFinder(head), new TestSpecProvider(Cancun.Instance));
+
+        Assert.That(await rpcBlockchain.TestEthRpc("eth_blobBaseFee"), Is.EqualTo("""{"jsonrpc":"2.0","result":"0x1","id":67}"""));
+    }
+
     [Test]
     public async Task GetBlockReceipts_ReturnsDefaultAndOptimismReceipts()
     {
