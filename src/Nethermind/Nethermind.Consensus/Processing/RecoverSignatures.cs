@@ -345,7 +345,10 @@ namespace Nethermind.Consensus.Processing
                 Interlocked.Increment(ref _helpers);
                 try
                 {
-                    Work(until: tx);
+                    // Paired with the workers publishing that they are done before they read the helper count: either
+                    // they see this helper, or this helper sees them done. Done with work left means a worker failed,
+                    // and the recovery may already have completed, so nothing is claimed after that.
+                    if (Volatile.Read(ref _workersDone) == 0) Work(until: tx);
                 }
                 catch (Exception e)
                 {

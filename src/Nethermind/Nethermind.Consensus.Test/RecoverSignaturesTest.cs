@@ -663,6 +663,34 @@ public class RecoverSignaturesTest
     }
 
     /// <summary>
+    /// A worker that fails unexpectedly ends the recovery with transactions unclaimed. A helper that took the recovery
+    /// before then claims nothing, so a completed recovery's count is final and the senders are left to their own
+    /// attempts, as without help.
+    /// </summary>
+    [Test]
+    public void HelpUntilRecovered_ClaimsNothing_AfterAWorkerFailureEndedTheRecovery()
+    {
+        using ManualResetEventSlim gate = new();
+        // Few enough to be recovered one at a time on the work item's own thread, which the failure ends.
+        Transaction[] txs = SignedTransactions(3);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [txs[0].Signature!], parkedThrows: true);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        gate.Set();
+        Assert.That(progress.WaitForCompletion(DrainTimeoutMs), Is.True, "the failure ends the recovery");
+
+        progress.HelpUntilRecovered(txs[2]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.Null);
+            Assert.That(progress.Recovered, Is.Zero);
+        }
+    }
+
+    /// <summary>
     /// The workers can finish while a helper still recovers a transaction it claimed; the recovery completes only once
     /// that helper leaves, so a consumer never reads a completed recovery with a sender still missing.
     /// </summary>
@@ -746,9 +774,10 @@ public class RecoverSignaturesTest
     /// Delegates to a real ecdsa, parking the recoveries of the given signatures on a gate, except on
     /// <paramref name="unparkedThread"/>, and counting the recoveries made on that thread; those wait on
     /// <paramref name="unparkedGate"/> instead when one is given, and fail with an unexpected exception when
-    /// <paramref name="unparkedThrows"/> is set.
+    /// <paramref name="unparkedThrows"/> is set. Parked recoveries fail the same way once released when
+    /// <paramref name="parkedThrows"/> is set.
     /// </summary>
-    private sealed class GatedEcdsa(IEthereumEcdsa inner, ManualResetEventSlim gate, Signature[] parked, int unparkedThread = -1, ManualResetEventSlim? unparkedGate = null, bool unparkedThrows = false) : IEthereumEcdsa
+    private sealed class GatedEcdsa(IEthereumEcdsa inner, ManualResetEventSlim gate, Signature[] parked, int unparkedThread = -1, ManualResetEventSlim? unparkedGate = null, bool unparkedThrows = false, bool parkedThrows = false) : IEthereumEcdsa
     {
         private int _parked;
         private int _onUnparkedThread;
@@ -772,6 +801,7 @@ public class RecoverSignaturesTest
                 {
                     Interlocked.Increment(ref _parked);
                     gate.Wait();
+                    if (parkedThrows) throw new InvalidOperationException("unexpected recovery failure");
                     break;
                 }
             }
