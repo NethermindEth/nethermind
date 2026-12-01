@@ -141,6 +141,23 @@ public class Eth74ProtocolHandlerTests
         Assert.That(Delivered<DependencyProofsMessage>().Single().Proofs, Has.Count.EqualTo(2));
     }
 
+    // EIP-8512 leaves the request count to implementations and allows a response covering a prefix, so a request above this
+    // node's per-request limit is answered for its first hashes rather than treated as a breach.
+    [Test]
+    public void Serves_a_prefix_of_a_request_over_the_per_request_limit()
+    {
+        Hash256[] hashes = [.. Enumerable.Range(0, 1024).Select(static i => Keccak.Compute(BitConverter.GetBytes(i)))];
+
+        using GetDependencyProofsMessage request = new(9, hashes.ToPooledList(hashes.Length));
+        Handle(request, Eth74MessageCode.GetDependencyProofs);
+
+        using (Assert.EnterMultipleScope())
+        {
+            _session.DidNotReceiveWithAnyArgs().InitiateDisconnect(default, default);
+            Assert.That(Delivered<DependencyProofsMessage>().Single().Proofs, Has.Count.EqualTo(Eth74Protocol.MaxProofsPerRequest));
+        }
+    }
+
     // The largest response this responder builds, entries just under the soft limit then one MAX_DEPENDENCY_PROOF_BYTES proof,
     // fits the cap checked before decompression.
     [Test]
