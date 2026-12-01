@@ -1329,6 +1329,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return;
                 }
 
+                if (ZiskFlag.IsActive)
+                {
+                    CopyWord(ref Unsafe.Add(ref end, source), ref end);
+                    return;
+                }
+
                 end = Unsafe.Add(ref end, source);
                 Unsafe.Add(ref end, 1) = Unsafe.Add(ref end, source + 1);
                 Unsafe.Add(ref end, 2) = Unsafe.Add(ref end, source + 2);
@@ -1357,6 +1363,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 if (AirbenderFlag.IsActive)
                 {
                     AirbenderArithmetic.Copy(Unsafe.AsPointer(ref end), Unsafe.AsPointer(ref Unsafe.Add(ref end, source)));
+                }
+                else if (ZiskFlag.IsActive)
+                {
+                    CopyWord(ref Unsafe.Add(ref end, source), ref end);
                 }
                 else
                 {
