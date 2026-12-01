@@ -122,6 +122,7 @@ public class MergeP2PCapabilityResolverTests
         IReleaseSpec final = Substitute.For<IReleaseSpec>();
         final.IsEip8141Enabled.Returns(true);
         final.IsEip8288Enabled.Returns(eip8288Scheduled);
+        final.IsDependencyProofEnabled.Returns(eip8288Scheduled);
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(final);
         using MergeP2PCapabilityResolver resolver = new(poSSwitcher, new TxPoolConfig { BlobsSupport = BlobsSupportMode.Disabled }, specProvider,
             chainHeadInfoProvider: null, new BlocksConfig { DependencyProofAggregation = mode });
