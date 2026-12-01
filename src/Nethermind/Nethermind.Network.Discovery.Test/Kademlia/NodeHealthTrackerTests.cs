@@ -282,6 +282,178 @@ public class NodeHealthTrackerTests
         Assert.That(routing.RemoveCalls, Has.Exactly(1).EqualTo(Stale));
     }
 
+    [Test]
+    [CancelAfter(10000)]
+    public async Task RefreshAsync_ShouldNotEvictOnCompletion_WhenASecondRegistrationReplacedTheFirst(CancellationToken token)
+    {
+        TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int pingCount = 0;
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.Ping(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            if (Interlocked.Increment(ref pingCount) == 1)
+            {
+                firstPingStarted.SetResult();
+                await firstPingRelease.Task;
+            }
+            else
+            {
+                secondPingStarted.SetResult();
+                await secondPingRelease.Task;
+            }
+
+            return false;
+        });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            refreshPingTimeout: TimeSpan.FromSeconds(2),
+            sender: sender);
+        routing.ScriptedVerdicts = new Queue<BucketAddResult>(
+            [BucketAddResult.Full, BucketAddResult.Refreshed, BucketAddResult.Full]);
+
+        // The bucket reports the stale node as its refresh candidate: the first refresh registers and parks in its ping.
+        tracker.OnIncomingMessageFrom(Remote);
+        await firstPingStarted.Task.WaitAsync(token);
+
+        // Fresh liveness from the stale node disarms the first registration's in-flight marker.
+        tracker.OnIncomingMessageFrom(Stale);
+
+        // The bucket reports the stale node again: a second refresh registers and parks in its ping.
+        tracker.OnIncomingMessageFrom(Remote);
+        await secondPingStarted.Task.WaitAsync(token);
+
+        // The superseded refresh completes. It must not consume the newer registration's marker and evict the node
+        // that the newer refresh is still validating.
+        firstPingRelease.SetResult();
+        bool evictedBySupersededRefresh = false;
+        for (int i = 0; i < 10; i++)
+        {
+            lock (routing.RemoveCalls)
+            {
+                if (routing.RemoveCalls.Count > 0) evictedBySupersededRefresh = true;
+            }
+
+            if (evictedBySupersededRefresh) break;
+            await Task.Delay(50, token);
+        }
+
+        if (evictedBySupersededRefresh)
+        {
+            secondPingRelease.SetResult();
+            Assert.Fail("A superseded refresh evicted a node that a newer registration was still validating.");
+        }
+
+        // The newer refresh must still be tracked: disposal has to wait for it rather than return early.
+        Task disposeTask = Task.Run(tracker.Dispose, token);
+        bool disposalSkippedTheNewerRefresh = false;
+        for (int i = 0; i < 10; i++)
+        {
+            if (disposeTask.IsCompleted) disposalSkippedTheNewerRefresh = true;
+            if (disposalSkippedTheNewerRefresh) break;
+            await Task.Delay(50, token);
+        }
+
+        if (disposalSkippedTheNewerRefresh)
+        {
+            secondPingRelease.SetResult();
+            Assert.Fail("Disposal did not wait for the newer refresh; the superseded refresh untracked it.");
+        }
+
+        // The active registration's completion evicts exactly once.
+        secondPingRelease.SetResult();
+        await disposeTask.WaitAsync(token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+            Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
+        }
+    }
+
+    [Test]
+    [CancelAfter(10000)]
+    public async Task RefreshAsync_ShouldNotStripNewerMarker_WhenSupersededRefreshIsCancelled(CancellationToken token)
+    {
+        TaskCompletionSource firstPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource firstPingCancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondPingRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int pingCount = 0;
+        IKademliaMessageSender<int, int> sender = Substitute.For<IKademliaMessageSender<int, int>>();
+        sender.Ping(Stale, Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            if (Interlocked.Increment(ref pingCount) == 1)
+            {
+                CancellationToken pingToken = call.Arg<CancellationToken>();
+                firstPingStarted.SetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, pingToken);
+                    return true;
+                }
+                catch (OperationCanceledException)
+                {
+                    firstPingCancelled.SetResult();
+                    throw;
+                }
+            }
+
+            secondPingStarted.SetResult();
+            await secondPingRelease.Task;
+            return false;
+        });
+
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(
+            toRefresh: Stale,
+            refreshPingTimeout: TimeSpan.FromSeconds(2),
+            sender: sender);
+        routing.ScriptedVerdicts = new Queue<BucketAddResult>(
+            [BucketAddResult.Full, BucketAddResult.Refreshed, BucketAddResult.Full]);
+
+        // The first refresh registers; its ping observes the cancellation token.
+        tracker.OnIncomingMessageFrom(Remote);
+        await firstPingStarted.Task.WaitAsync(token);
+
+        // Fresh liveness from the stale node disarms the first registration's marker.
+        tracker.OnIncomingMessageFrom(Stale);
+
+        // The bucket reports the stale node again: a newer refresh registers; its ping ignores the token.
+        tracker.OnIncomingMessageFrom(Remote);
+        await secondPingStarted.Task.WaitAsync(token);
+
+        // Disposal cancels: the superseded refresh unwinds through its cancellation path, which must leave
+        // the newer registration's marker in place.
+        Task disposeTask = Task.Run(tracker.Dispose, token);
+        await firstPingCancelled.Task.WaitAsync(token);
+
+        // The newer refresh must remain tracked and awaited by disposal.
+        bool disposalSkippedTheNewerRefresh = false;
+        for (int i = 0; i < 10; i++)
+        {
+            if (disposeTask.IsCompleted) disposalSkippedTheNewerRefresh = true;
+            if (disposalSkippedTheNewerRefresh) break;
+            await Task.Delay(50, token);
+        }
+
+        if (disposalSkippedTheNewerRefresh)
+        {
+            secondPingRelease.SetResult();
+            Assert.Fail("Disposal did not wait for the newer refresh after the superseded refresh was cancelled.");
+        }
+
+        // The newer registration still owns its marker, so its failed validation must evict exactly once.
+        // A superseded refresh that removed the marker by hash on its cancellation path would leave this at zero.
+        secondPingRelease.SetResult();
+        await disposeTask.WaitAsync(token);
+
+        Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+        Assert.That(routing.RemoveCalls[0], Is.EqualTo(Stale));
+    }
+
     private static async Task AssertEventuallyAsync(Func<bool> condition, CancellationToken token)
     {
         for (int i = 0; i < 50; i++)
@@ -301,6 +473,9 @@ public class NodeHealthTrackerTests
         public List<(int Hash, int Node)> AddCalls { get; } = [];
 
         public List<int> RemoveCalls { get; } = [];
+
+        /// <summary>Serves these verdicts in order, before the default first-add logic applies.</summary>
+        public Queue<BucketAddResult>? ScriptedVerdicts { get; set; }
 
         /// <summary>Parks <see cref="TryAddOrRefresh"/> after the add is recorded but before the verdict returns,
         /// mimicking a message thread sitting between the table add and the liveness disarm.</summary>
@@ -329,6 +504,12 @@ public class NodeHealthTrackerTests
             {
                 Parked!.SetResult();
                 ParkRelease!.Task.Wait();
+            }
+
+            if (ScriptedVerdicts is not null && ScriptedVerdicts.TryDequeue(out BucketAddResult scripted))
+            {
+                toRefresh = scripted == BucketAddResult.Full ? ToRefresh.GetValueOrDefault() : default;
+                return scripted;
             }
 
             if (isFirstAdd && ToRefresh is not null)

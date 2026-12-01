@@ -32,8 +32,8 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
     private readonly ILogger _logger = loggerFactory.CreateLogger<NodeHealthTracker<TKey, TNode, TKadKey>>();
 
-    private readonly ConcurrentDictionary<TKadKey, bool> _isRefreshing = new();
-    private readonly ConcurrentDictionary<TKadKey, Task> _refreshTasks = new();
+    private readonly ConcurrentDictionary<TKadKey, long> _isRefreshing = new();
+    private readonly ConcurrentDictionary<TKadKey, RefreshRegistration> _refreshTasks = new();
     private readonly PeerFailureCache _peerFailures = new(1024);
     private readonly TKadKey _currentNodeIdAsHash = nodeHashProvider.GetHash(config.CurrentNodeId);
     private readonly TimeSpan _refreshPingTimeout = config.RefreshPingTimeout;
@@ -41,18 +41,21 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
     private readonly CancellationTokenSource _refreshCancellation = new();
 
     // Serializes the table add with its liveness recording, and both with the refresh task's remove decision,
-    // so a timed-out refresh cannot evict an entry that a concurrent message just revalidated. Tree mutations
-    // remain under the routing-table lock; this gate only orders the tracker-side steps around them.
+    // so a timed-out refresh cannot evict an entry that a concurrent message just revalidated. The remove decision
+    // also checks registration ownership, so a superseded refresh cannot consume a newer registration's marker.
+    // Tree mutations remain under the routing-table lock; this gate only orders the tracker-side steps around them.
     private readonly Lock _stateGate = new();
 
     private int _disposed;
+    private long _refreshRegistration;
 
     private bool SameAsSelf(TNode node) => EqualityComparer<TKadKey>.Default.Equals(nodeHashProvider.GetHash(node), _currentNodeIdAsHash);
 
     private void TryRefresh(TNode toRefresh)
     {
         TKadKey nodeHash = nodeHashProvider.GetHash(toRefresh);
-        if (_isRefreshing.TryAdd(nodeHash, true))
+        long token = Interlocked.Increment(ref _refreshRegistration);
+        if (_isRefreshing.TryAdd(nodeHash, token))
         {
             if (Volatile.Read(ref _disposed) != 0)
             {
@@ -60,31 +63,31 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
                 return;
             }
 
-            _refreshTasks[nodeHash] = RefreshAsync(toRefresh, nodeHash, _refreshCancellation.Token);
+            _refreshTasks[nodeHash] = new RefreshRegistration(token, RefreshAsync(toRefresh, nodeHash, token, _refreshCancellation.Token));
         }
     }
 
-    private async Task RefreshAsync(TNode toRefresh, TKadKey nodeHash, CancellationToken token)
+    private async Task RefreshAsync(TNode toRefresh, TKadKey nodeHash, long token, CancellationToken cancellation)
     {
         try
         {
             // First, we delay in case any new message come and clear the refresh task, so we don't need to send any ping.
-            await Task.Delay(_refreshPingDelay, token);
-            if (!_isRefreshing.ContainsKey(nodeHash))
+            await Task.Delay(_refreshPingDelay, cancellation);
+            if (!_isRefreshing.TryGetValue(nodeHash, out long current) || current != token)
             {
                 return;
             }
 
             try
             {
-                if (await kademliaMessageSender.Ping(toRefresh, token))
+                if (await kademliaMessageSender.Ping(toRefresh, cancellation))
                 {
                     OnIncomingMessageFrom(toRefresh);
                 }
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
-                _isRefreshing.TryRemove(nodeHash, out _);
+                _isRefreshing.TryRemove(new(nodeHash, token));
                 return;
             }
             catch (Exception e)
@@ -95,19 +98,25 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
             lock (_stateGate)
             {
-                if (_isRefreshing.TryRemove(nodeHash, out _))
+                // Conditional on the token: the same hash may have been re-armed by a newer registration,
+                // whose marker this task must not consume.
+                if (_isRefreshing.TryRemove(new(nodeHash, token)))
                 {
                     routingTable.Remove(nodeHash);
                 }
             }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            _isRefreshing.TryRemove(nodeHash, out _);
+            _isRefreshing.TryRemove(new(nodeHash, token));
         }
         finally
         {
-            _refreshTasks.TryRemove(nodeHash, out _);
+            // Untrack only our own registration; a newer one may have replaced the entry in the meantime.
+            if (_refreshTasks.TryGetValue(nodeHash, out RefreshRegistration? registration) && registration.Token == token)
+            {
+                _refreshTasks.TryRemove(new(nodeHash, registration));
+            }
         }
     }
 
@@ -244,14 +253,14 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         _refreshCancellation.Cancel();
         Task[] refreshTasks = new Task[_refreshTasks.Count];
         int refreshTaskCount = 0;
-        foreach ((_, Task refreshTask) in _refreshTasks)
+        foreach ((_, RefreshRegistration registration) in _refreshTasks)
         {
             if (refreshTaskCount == refreshTasks.Length)
             {
                 Array.Resize(ref refreshTasks, refreshTaskCount + 1);
             }
 
-            refreshTasks[refreshTaskCount++] = refreshTask;
+            refreshTasks[refreshTaskCount++] = registration.Task;
         }
 
         if (refreshTaskCount == 0)
@@ -280,6 +289,12 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
 
         return true;
     }
+
+    /// <summary>
+    /// A refresh registration minted by <see cref="TryRefresh"/>; ties the tracked task to the in-flight marker entry,
+    /// so a task's completion cleanup only removes the entries that the task itself owns.
+    /// </summary>
+    private sealed record RefreshRegistration(long Token, Task Task);
 
     private sealed class PeerFailureCache(int capacity)
     {
