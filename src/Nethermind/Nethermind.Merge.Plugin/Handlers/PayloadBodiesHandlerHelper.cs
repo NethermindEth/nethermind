@@ -151,13 +151,22 @@ internal static class PayloadBodiesHandlerHelper
         }
 
         ArrayPoolList<PayloadBodyV2?> results = new(blocks.Count, blocks.Count);
-        for (int i = 0, j = 0; i < results.Count; i++)
+        try
         {
-            if (blocks[i] is not { } block) continue;
+            for (int i = 0, j = 0; i < results.Count; i++)
+            {
+                if (blocks[i] is not { } block) continue;
 
-            results[i] = proofs is { } p
-                ? new PayloadBodyV2(block.Rlp, bals[j++], p.Read(block.Number, block.Hash, stored.Rlps))
-                : new PayloadBodyV2(block.Rlp, bals[j++]);
+                results[i] = proofs is { } p
+                    ? new PayloadBodyV2(block.Rlp, bals[j++], p.Read(block.Number, block.Hash, stored.Rlps))
+                    : new PayloadBodyV2(block.Rlp, bals[j++]);
+            }
+        }
+        catch
+        {
+            results.Dispose();
+            stored.Rlps.Dispose();
+            throw;
         }
 
         return new PayloadBodiesV2DirectResponse(results.AsMemory(), new Owner(results, stored.Rlps));
