@@ -30,7 +30,7 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// The worker captures head states only while <see cref="HeadSnapshotHolder.CaptureState"/> is set. The first call that needs
 /// one sets it, so a node without a validator client pays nothing, and that call is refused as not ready.
 /// </para>
-/// <para>Only the attest path is served; a Gloas head or slot is refused as not supported.</para>
+/// <para>Only the attest path is served; a Gloas head or epoch is refused as not supported, and a submitted Gloas-slot attestation is refused as a submission failure.</para>
 /// </remarks>
 public sealed class BeaconNodeValidatorApi(
     BeaconChainSpec spec,
@@ -40,7 +40,7 @@ public sealed class BeaconNodeValidatorApi(
     CommitteeCacheLru committeeCache,
     IEngineDriver engine,
     BeaconSyncOrchestrator orchestrator,
-    BeaconP2P p2p) : IBeaconNodeValidatorApi
+    IGossipPublisher gossip) : IBeaconNodeValidatorApi
 {
     /// <summary>phase0/p2p-interface.md <c>ATTESTATION_SUBNET_COUNT</c>.</summary>
     private const ulong AttestationSubnetCount = 64;
@@ -52,9 +52,6 @@ public sealed class BeaconNodeValidatorApi(
     private readonly HashSet<(ulong Epoch, ulong Attester)> _acceptedAttestations = [];
     private ulong _acceptedEpoch;
     private readonly ConditionalWeakTable<BeaconStateFulu, Lazy<Checkpoint>> _unrealizedJustification = [];
-
-    /// <summary>Publishes a gossip message on a topic, subscribed or not; tests script it, otherwise <see cref="BeaconP2P.Publish"/>.</summary>
-    internal Action<string, byte[]> PublishGossip { get; set; } = p2p.Publish;
 
     /// <inheritdoc/>
     public ValueTask<SyncingStatus> GetSyncingStatus(CancellationToken cancellationToken) => new(Status(headSnapshots.Current));
@@ -220,11 +217,6 @@ public sealed class BeaconNodeValidatorApi(
         if (!_submissionLock.TryEnter()) throw NotReady("The node is already verifying an attestation submission. Retry later.");
         try
         {
-            foreach (SingleAttestation attestation in attestations)
-            {
-                if (attestation.Data is { } data) RefuseGloas(spec.GetEpoch(data.Slot));
-            }
-
             (HeadSnapshot head, BeaconStateFulu state) = RequireHeadState();
             ForkChoiceSnapshot forkChoice = head.ForkChoice ?? throw NotReady("The node has no fork-choice view yet.");
             Dictionary<Hash256, ForkChoiceSnapshotNode> nodes = [with(forkChoice.Nodes.Count)];
@@ -362,8 +354,9 @@ public sealed class BeaconNodeValidatorApi(
         vote = null;
         if (attestation.Data is not { BeaconBlockRoot: { } blockRoot, Source: not null, Target: { Root: { } targetRoot } target } data) return "The attestation has no data.";
         if (data.Index != 0) return "The attestation data index is not zero.";
-        if (data.Slot > latestSlot) return $"Slot {data.Slot} is in the future.";
         ulong epoch = spec.GetEpoch(data.Slot);
+        if (epoch >= spec.GloasForkEpoch) return $"Epoch {epoch} is a Gloas epoch; this node serves attestations up to Fulu.";
+        if (data.Slot > latestSlot) return $"Slot {data.Slot} is in the future.";
         if (epoch + 1 < spec.GetEpoch(earliestSlot)) return $"Epoch {epoch} is neither the current nor the previous epoch.";
         if (target.Epoch != epoch) return $"Target epoch {target.Epoch} is not the epoch {epoch} of the slot.";
         if (!nodes.TryGetValue(blockRoot, out ForkChoiceSnapshotNode? block)) return $"Block {blockRoot} is not known.";
@@ -406,7 +399,7 @@ public sealed class BeaconNodeValidatorApi(
         string topic = GossipTopics.Topic(ForkDigest.Compute(spec, spec.GetEpoch(attestation.Data!.Slot)), $"beacon_attestation_{subnet}");
         try
         {
-            PublishGossip(topic, Snappy.CompressToArray(SingleAttestation.Encode(attestation)));
+            gossip.Publish(topic, Snappy.CompressToArray(SingleAttestation.Encode(attestation)));
             return null;
         }
         catch (InvalidOperationException e)

@@ -4,6 +4,7 @@
 using Autofac;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
+using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
@@ -45,7 +46,7 @@ public class BeaconNodeValidatorApiTests
 
     public enum HeadKind { Synced, Optimistic, Gloas }
 
-    public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock }
+    public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock, GloasSlot }
 
     [TestCase(0UL, true, false, false)]
     [TestCase(2UL, true, false, false)]
@@ -333,8 +334,6 @@ public class BeaconNodeValidatorApiTests
             api => api.ProduceAttestationData(HeadSlot - 1, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
         yield return Refused("Attestation data in a Gloas epoch", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
             api => api.ProduceAttestationData(HeadSlot, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
-        yield return Refused("Attestations of a Gloas slot", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
-            api => api.SubmitAttestations([new SingleAttestation { Data = new AttestationData { Slot = HeadSlot } }], CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
 
         static TestCaseData Refused(string name, ulong wallSlot, long millisecondsIntoSlot, ulong gloasForkEpoch, HeadKind head, Func<IBeaconNodeValidatorApi, Task> call, BeaconNodeApiError expected) =>
             new TestCaseData(wallSlot, millisecondsIntoSlot, gloasForkEpoch, head, call, expected).SetName(name);
@@ -362,9 +361,10 @@ public class BeaconNodeValidatorApiTests
     [TestCase(Flaw.TargetNotAncestor, "is not the checkpoint block")]
     [TestCase(Flaw.NotFinalizedDescendant, "does not descend from the finalized checkpoint")]
     [TestCase(Flaw.InvalidExecutionBlock, "execution payload is invalid")]
+    [TestCase(Flaw.GloasSlot, "is a Gloas epoch")]
     public async Task Submitted_attestation_is_published_on_its_subnet_and_queued_for_fork_choice_unless_a_gossip_check_refuses_it(Flaw flaw, string? refusal)
     {
-        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        using ValidatorNode node = new(flaw == Flaw.GloasSlot ? HeadEpoch + 1 : Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = HeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
         int[] committee = CommitteeCache.Build(state, HeadEpoch).GetBeaconCommittee(HeadSlot, 0).ToArray();
@@ -381,6 +381,7 @@ public class BeaconNodeValidatorApiTests
             case Flaw.NotInCommittee: submitted.AttesterIndex = (ulong)Enumerable.Range(0, ValidatorCount).First(index => !committee.Contains(index)); break;
             case Flaw.TargetNotAncestor: data.BeaconBlockRoot = SiblingRoot; break;
             case Flaw.NotFinalizedDescendant: data.BeaconBlockRoot = data.Target!.Root = OrphanRoot; break;
+            case Flaw.GloasSlot: data.Slot = BeaconStateAccessors.ComputeStartSlotAtEpoch(HeadEpoch + 1); break;
             case Flaw.InvalidExecutionBlock:
                 data.BeaconBlockRoot = data.Target!.Root = SiblingRoot;
                 node.Heads.Current = node.Heads.Current! with
@@ -707,7 +708,7 @@ public class BeaconNodeValidatorApiTests
     }
 
     /// <summary>The validator API as the container wires it, on a wall clock at <paramref name="millisecondsIntoSlot"/> into <paramref name="wallSlot"/>, recording what it publishes.</summary>
-    private sealed class ValidatorNode : IDisposable
+    private sealed class ValidatorNode : IDisposable, IGossipPublisher
     {
         private readonly IContainer _container;
 
@@ -718,17 +719,19 @@ public class BeaconNodeValidatorApiTests
             _container = BeaconChainTestContainer.Builder()
                 .AddSingleton(spec)
                 .AddSingleton<ITimestamper>(Clock)
+                .AddSingleton<IGossipPublisher>(this)
                 .Build();
-            Api = (BeaconNodeValidatorApi)_container.Resolve<IBeaconNodeValidatorApi>();
-            Api.PublishGossip = (topic, message) => Published.Add((topic, message));
+            Api = _container.Resolve<IBeaconNodeValidatorApi>();
         }
 
-        public BeaconNodeValidatorApi Api { get; }
+        public IBeaconNodeValidatorApi Api { get; }
         public ManualTimestamper Clock { get; }
         public List<(string Topic, byte[] Message)> Published { get; } = [];
         public BeaconChainSpec Spec => _container.Resolve<BeaconChainSpec>();
         public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
         public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
+
+        void IGossipPublisher.Publish(string topicId, byte[] data) => Published.Add((topicId, data));
 
         public void Dispose() => _container.Dispose();
     }

@@ -82,6 +82,7 @@ public class BeaconChainModule : Module
             .AddSingleton<DataColumnSidecarPool>()
             .AddSingleton<ExecutionPayloadEnvelopePool>()
             .AddSingleton<BeaconP2P>()
+            .Bind<IGossipPublisher, BeaconP2P>()
             .AddSingleton<BeaconDiscovery>()
             .AddSingleton<GossipRouter>()
             .AddSingleton<GossipMessageValidator>()
