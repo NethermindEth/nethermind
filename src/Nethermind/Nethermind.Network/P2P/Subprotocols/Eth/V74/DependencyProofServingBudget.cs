@@ -24,7 +24,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V74;
 public sealed class DependencyProofServingBudget
 {
     /// <summary>Four peers' worth of the per-peer rate, <see cref="Eth74Protocol.MaxServedUnitsPerSecond"/> units of
-    /// <see cref="Eth74Protocol.ServeBudgetUnit"/> (16 MiB/s): a lone peer still gets two maximal proofs a second.</summary>
+    /// <see cref="Eth74Protocol.ServeBudgetUnit"/> (16 MiB/s): a lone peer still gets one maximal proof a second, leaving the
+    /// other half for a newcomer.</summary>
     internal const long MaxServedBytesPerSecond = 4L * Eth74Protocol.MaxServedUnitsPerSecond * Eth74Protocol.ServeBudgetUnit;
 
     /// <summary>Node allowances remembered, beyond the connected peers, as the <c>eth/75</c> node budgets are.</summary>
