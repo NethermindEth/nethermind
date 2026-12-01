@@ -2282,6 +2282,8 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
         public int Recovered => Volatile.Read(ref _recovered);
         public bool IsCompleted => false;
 
+        void ISenderRecoveryProgress.Follow(IBlockProcessingProgress processing) { }
+
         public bool WaitForCompletion(int millisecondsTimeout)
         {
             if (Interlocked.Exchange(ref _landing, 1) == 0)

@@ -297,13 +297,13 @@ namespace Nethermind.Consensus.Processing
         /// </summary>
         /// <remarks>
         /// Until warming starts nothing else competes for the cores, so the recovery starts on
-        /// <paramref name="concurrency"/> workers. Once warming follows it (see <see cref="Follow"/>), the recovery
+        /// <paramref name="concurrency"/> workers. Once warming follows it (see <see cref="ISenderRecoveryProgress.Follow"/>), the recovery
         /// keeps <paramref name="paceTo"/> workers while it stays ahead of execution, and goes back to
         /// <paramref name="concurrency"/> workers when execution catches up (see <see cref="Pace"/>). Workers claim
         /// transactions from one ascending cursor, so a worker over the target leaves after its current transaction,
         /// and the last worker to leave completes the recovery.
         /// </remarks>
-        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, int concurrency, int paceTo, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress, ISenderRecoveryPacing
+        private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, int concurrency, int paceTo, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
         {
             /// <summary>
             /// How many times <c>paceTo</c> transactions the recovery may lead execution by before it gives its extra
@@ -336,7 +336,7 @@ namespace Nethermind.Consensus.Processing
             }
 
             /// <inheritdoc/>
-            public void Follow(IBlockProcessingProgress processing)
+            void ISenderRecoveryProgress.Follow(IBlockProcessingProgress processing)
             {
                 Volatile.Write(ref _processing, processing);
                 Volatile.Write(ref _targetWorkers, paceTo);

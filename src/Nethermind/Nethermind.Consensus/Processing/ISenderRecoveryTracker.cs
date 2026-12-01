@@ -31,4 +31,10 @@ public interface ISenderRecoveryProgress
 
     /// <summary>Blocks until the recovery completes or the timeout elapses; <c>true</c> once it has completed.</summary>
     bool WaitForCompletion(int millisecondsTimeout);
+
+    /// <summary>
+    /// Hands half of the recovery's workers to warming and execution, and keeps the rest ahead of
+    /// <paramref name="processing"/>: when execution catches up, the recovery takes every core again.
+    /// </summary>
+    internal void Follow(IBlockProcessingProgress processing);
 }

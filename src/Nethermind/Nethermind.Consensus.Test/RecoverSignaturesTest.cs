@@ -399,7 +399,7 @@ public class RecoverSignaturesTest
             Assert.That(() => ecdsa.Parked, Is.EqualTo(all).After(DrainTimeoutMs, PollMs), "every worker starts");
 
             // Execution either has not started or has reached the last transaction claimed.
-            ((ISenderRecoveryPacing)progress).Follow(new FixedProgress(caughtUp ? claimedBeforeFollow - 1 : -1));
+            progress.Follow(new FixedProgress(caughtUp ? claimedBeforeFollow - 1 : -1));
         }
         finally
         {

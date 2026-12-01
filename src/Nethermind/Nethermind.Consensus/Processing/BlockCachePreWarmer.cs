@@ -229,7 +229,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 suggestedBlock, spec, footprints is null ? speculativelyWarmed : null, recovery, _concurrencyLevel, token, warmSystemAccessLists: true,
                 warmCalldataAddresses: true, handColdChainsToDiscovery: true, readAhead: _readAhead);
             // After PrepareWarm, which resets the main-thread index the recovery paces itself against.
-            (recovery as ISenderRecoveryPacing)?.Follow(this);
+            recovery?.Follow(this);
             if (footprints is not null)
             {
                 blockState.Footprints = footprints;
