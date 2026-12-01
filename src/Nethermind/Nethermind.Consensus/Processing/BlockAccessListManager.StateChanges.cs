@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Rlp.Eip7928;
@@ -54,7 +55,11 @@ public partial class BlockAccessListManager
             return;
         }
 
-        block.EncodedBlockAccessList = BlockAccessListDecoder.EncodeToBytes(GeneratedBlockAccessList);
-        block.Header.BlockAccessListHash = new(ValueKeccak.Compute(block.EncodedBlockAccessList).Bytes);
+        byte[] encoded = BlockAccessListDecoder.EncodeToBytes(GeneratedBlockAccessList);
+        block.EncodedBlockAccessList = encoded;
+        block.Header.BlockAccessListHash = _suggestedEncodedBlockAccessList is { } suggestedEncoded && _suggestedBlockAccessListHash is { } suggestedHash
+            && suggestedEncoded.AsSpan().SequenceEqual(encoded)
+            ? suggestedHash
+            : new(ValueKeccak.Compute(encoded).Bytes);
     }
 }

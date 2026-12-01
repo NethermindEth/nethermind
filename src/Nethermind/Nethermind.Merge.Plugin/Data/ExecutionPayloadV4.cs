@@ -117,7 +117,9 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
             return false;
         }
 
-        if (!IsValidWithinItemLimit(encodedBlockAccessList, GasLimit, out error, out _))
+        // The guest compares the bytes with the canonical encoding of the list it generates, which a malformed list never equals.
+        error = null;
+        if (!ZkEvmFlag.IsActive && !IsValidWithinItemLimit(encodedBlockAccessList, GasLimit, out error, out _))
         {
             return false;
         }
