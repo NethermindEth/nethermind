@@ -144,6 +144,8 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
 
                 HashSet<Hash256> blockHashes = [];
                 Dictionary<Address, ulong> txSignerMap = [];
+                // Repeated signatures of one block must not add up to the parole threshold.
+                HashSet<(Address Signer, Hash256 SignedBlock)> countedSignatures = [];
                 int startRange = (int)Math.Min(currentSpec.EpochLength, (ulong)listBlockHash.Count) - 1;
 
                 for (int i = startRange; i >= 0; i--)
@@ -160,7 +162,7 @@ internal class PenaltyHandler(IBlockTree tree, ISpecProvider specProvider, IEpoc
                         Hash256 signedBlockHash = new(tx.Data.Span[^32..]);
                         tx.SenderAddress ??= _ethereumEcdsa.RecoverAddress(tx);
                         Address fromSigner = tx.SenderAddress;
-                        if (blockHashes.Contains(signedBlockHash))
+                        if (blockHashes.Contains(signedBlockHash) && countedSignatures.Add((fromSigner, signedBlockHash)))
                         {
                             txSignerMap[fromSigner] = txSignerMap.TryGetValue(fromSigner, out ulong count) ? count + 1 : 1;
                         }
