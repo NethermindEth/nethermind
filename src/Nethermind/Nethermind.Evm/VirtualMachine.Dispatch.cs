@@ -104,7 +104,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         if (_txExecutionContext.IsPureContext)
-            PreparePureOpcodes();
+            PreparePureOpcodes<TTracingInst, TCancelable>(spec);
     }
 
     /// <summary>
@@ -114,9 +114,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// <remarks>
     /// Rebuilt for each proof frame rather than cached: the source table can be a filtered one that is refilled in
     /// place. A <c>STATICCALL</c> stays in the table and refuses a target other than a precompile itself, and the
-    /// writes the static context already forbids stay too, so they fail as a static call's do.
+    /// writes the static context already forbids stay too, so they fail as a static call's do. <c>PUSH2</c> runs
+    /// unfused, as the untraced one otherwise runs a following EIP-7979 <c>CALLSUB</c> without dispatching it.
     /// </remarks>
-    private void PreparePureOpcodes()
+    private void PreparePureOpcodes<TTracingInst, TCancelable>(IReleaseSpec spec)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
     {
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] source = _opcodeHandlers;
         if (_pureOpcodeHandlers is null || _pureOpcodeHandlers.Length != source.Length)
@@ -127,6 +130,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> badInstruction = source[NeverAssigned];
         for (int i = 0; i < source.Length; i++)
             _pureOpcodeHandlers[i] = IsAdmittedInPureContext((Instruction)(i % FallbackHandlersOffset)) ? source[i] : badInstruction;
+
+        if (!TTracingInst.IsActive && spec.IsEip7979Enabled)
+        {
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> push2 =
+                OpcodeHandler<Push2Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
+            for (int i = (int)Instruction.PUSH2; i < source.Length; i += FallbackHandlersOffset)
+                _pureOpcodeHandlers[i] = push2;
+        }
 
         _opcodeHandlers = _pureOpcodeHandlers;
     }

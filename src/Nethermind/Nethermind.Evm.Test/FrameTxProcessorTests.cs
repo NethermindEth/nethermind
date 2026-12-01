@@ -558,6 +558,9 @@ public partial class FrameTxProcessorTests
             (byte)Instruction.JUMPDEST, (byte)Instruction.PUSH1, 3, (byte)Instruction.CALLSUB,
         ];
         yield return new TestCaseData(subroutine, false).SetName("PureContext_CALLSUBOfALaterEip_Halts");
+        // Untraced PUSH2 runs a following CALLSUB itself, so the pair must halt as CALLSUB alone does.
+        byte[] fusedSubroutine = [(byte)Instruction.PUSH2, 0, 4, (byte)Instruction.CALLSUB, (byte)Instruction.CALLDEST, (byte)Instruction.STOP];
+        yield return new TestCaseData(fusedSubroutine, false).SetName("PureContext_PUSH2FusedCALLSUB_Halts");
 
         // A precompile call that runs short of gas fails as an ordinary call does, without halting the frame.
         foreach ((IPrecompile precompile, Address address) in ((IPrecompile, Address)[])[

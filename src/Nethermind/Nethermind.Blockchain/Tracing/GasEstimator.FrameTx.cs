@@ -258,10 +258,14 @@ public partial class GasEstimator
             return true;
         }
 
-        public bool FitsRooms() =>
-            TryReserveBlockRooms(out _, out _)
-            && FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out _, out _, out ulong totalGas)
-            && totalGas <= _gasCap;
+        public bool FitsRooms()
+        {
+            // The search fills the frames in place, and the gas budget memo is not keyed on their limits.
+            _tx.IntrinsicGasMemo = null;
+            return TryReserveBlockRooms(out _, out _)
+                && FrameTxValidation.TryCalculateGasBudget(_tx, _spec, out _, out _, out ulong totalGas)
+                && totalGas <= _gasCap;
+        }
 
         /// <summary>Runs the filled transaction at its real fees, which decides the outcome.</summary>
         public Result<TxFrame[]> Verify(out bool executionReverted)

@@ -52,6 +52,7 @@ namespace Nethermind.Facade.Filters
 
         private Hash256? _lastBlockHash;
         private Hash256? _canonicalTip;
+        private Hash256? _canonicalHashTip;
         private readonly FilterStore _filterStore;
         private readonly ITxPool _txPool;
         private readonly Eip8116Schedule _eip8116;
@@ -75,6 +76,8 @@ namespace Nethermind.Facade.Filters
             _blocks = new FilterEventLog<BlockEvent>(filterStore, _unstoredReceipts is { } receipts ? receipts.ClearCanonical : null);
             _blockHashes = new FilterEventLog<Hash256>(filterStore);
             _pendingTransactions = new FilterEventLog<PendingTransaction>(filterStore);
+            blockTree.BlockAddedToMain += OnBlockHashAddedToMain;
+            blockTree.BlockRemovedFromMain += OnBlockHashRemovedFromMain;
             if (_unstoredReceipts is null)
             {
                 receiptMonitor.ReceiptsInserted += OnCanonicalReceiptsInserted;
@@ -83,8 +86,8 @@ namespace Nethermind.Facade.Filters
             {
                 blockTree.BlockAddedToMain += OnBlockAddedToMain;
                 blockTree.BlockRemovedFromMain += OnBlockRemovedFromMain;
+                mainProcessingContext.BranchProcessor.BlockProcessed += OnBlockProcessed;
             }
-            mainProcessingContext.BranchProcessor.BlockProcessed += OnBlockProcessed;
             _filterStore.FilterSaved += OnFilterSaved;
             _filterStore.FilterRemoved += OnFilterRemoved;
             txPool.NewPending += OnNewPendingTransaction;
@@ -129,13 +132,10 @@ namespace Nethermind.Facade.Filters
 
         private void OnBlockProcessed(object sender, BlockProcessedEventArgs e)
         {
-            Block block = e.Block;
-            Hash256 blockHash = block.Hash ?? throw new InvalidOperationException("Cannot filter on blocks without calculated hashes");
-            _lastBlockHash = blockHash;
-            _blockHashes.Append(blockHash);
-            if (_unstoredReceipts is { } unstoredReceipts && e.TxReceipts.Length != 0)
+            if (e.TxReceipts.Length != 0)
             {
-                unstoredReceipts.AddPending(blockHash.ValueHash256, e.TxReceipts);
+                Hash256 blockHash = e.Block.Hash ?? throw new InvalidOperationException("Cannot filter on blocks without calculated hashes");
+                _unstoredReceipts!.AddPending(blockHash.ValueHash256, e.TxReceipts);
             }
         }
 
@@ -198,6 +198,30 @@ namespace Nethermind.Facade.Filters
         private void OnCanonicalReceiptsInserted(object? sender, ReceiptsEventArgs e)
         {
             if (TryMoveCanonicalTip(e.BlockHeader, e.WasRemoved)) OnReceiptsInserted(sender, e);
+        }
+
+        /// <remarks>
+        /// Block filters report a block when it becomes canonical, not when it is processed, so payloads that fork
+        /// choice never selects are not reported. Blocks removed by a reorg are not reported again.
+        /// The hashes come from the block tree in both receipt storage modes, so they neither wait for nor depend on
+        /// reading the block's receipts.
+        /// </remarks>
+        private void OnBlockHashAddedToMain(object? sender, BlockReplacementEventArgs e)
+        {
+            Hash256 blockHash = e.Block.Hash ?? throw new InvalidOperationException("Cannot filter on blocks without calculated hashes");
+            if (blockHash == _canonicalHashTip) return;
+            _canonicalHashTip = blockHash;
+            _lastBlockHash = blockHash;
+            _blockHashes.Append(blockHash);
+        }
+
+        private void OnBlockHashRemovedFromMain(object? sender, BlockHeaderEventArgs e)
+        {
+            BlockHeader header = e.Header;
+            _canonicalHashTip = header.ParentHash;
+            // A rewind re-announces only its new head, which is dropped above as a duplicate,
+            // so the first-poll fallback moves to the parent here
+            if (_lastBlockHash is not null && _lastBlockHash == header.Hash) _lastBlockHash = header.ParentHash;
         }
 
         private void OnReceiptsInserted(object? sender, ReceiptsEventArgs e)

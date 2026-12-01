@@ -5,6 +5,7 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 
@@ -22,6 +23,9 @@ public sealed unsafe partial class NativeLeanSphincsVerifier : ILeanSphincsVerif
 
     public static readonly NativeLeanSphincsVerifier Instance = new();
 
+    // A failed load is not cached by the runtime, and probing for the library again costs about a millisecond per call.
+    private static Exception? _loadFailure;
+
     private NativeLeanSphincsVerifier() { }
 
     /// <inheritdoc/>
@@ -32,6 +36,7 @@ public sealed unsafe partial class NativeLeanSphincsVerifier : ILeanSphincsVerif
         Span<byte> witness = stackalloc byte[WitnessBytes];
         publicKey.Bytes.CopyTo(witness);
         signature.CopyTo(witness[ValueHash256.MemorySize..]);
+        if (Volatile.Read(ref _loadFailure) is { } loadFailure) throw Unavailable(loadFailure);
         try
         {
             fixed (byte* d = message.Bytes)
@@ -41,9 +46,13 @@ public sealed unsafe partial class NativeLeanSphincsVerifier : ILeanSphincsVerif
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
-            throw new NativeLeanBackendException("leanSPHINCS verification requires the native Lean backend from the Nethermind.Crypto.Lean package, for linux-x64 or linux-arm64.", e);
+            Volatile.Write(ref _loadFailure, e);
+            throw Unavailable(e);
         }
     }
+
+    private static NativeLeanBackendException Unavailable(Exception loadFailure) =>
+        new("leanSPHINCS verification requires the native Lean backend from the Nethermind.Crypto.Lean package, for linux-x64 or linux-arm64.", loadFailure);
 
     private static bool Verdict(int result) => result switch
     {

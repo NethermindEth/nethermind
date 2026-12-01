@@ -8,6 +8,7 @@ using System.Threading.Channels;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
@@ -637,6 +638,26 @@ public class RpcBackendTests
         {
             Assert.That(result, Is.EqualTo("0x1"));
             Assert.That(provider.Requests, Is.EqualTo(new[] { ("header", (Hash256?)BlockHash) }));
+        }
+    }
+
+    [Test]
+    public async Task Blob_base_fee_is_for_the_next_block()
+    {
+        using Provider provider = new(new Account(7, 123), headNumber: 20_000_000);
+        provider.Header.Timestamp = MainnetSpecProvider.CancunBlockTimestamp;
+        IReleaseSpec spec = MainnetSpecProvider.Instance.GetSpec(provider.Header);
+        provider.Header.ExcessBlobGas = spec.GasCosts.MaxBlobGasPerBlock * 42;
+        provider.Header.BlobGasUsed = spec.GasCosts.MaxBlobGasPerBlock;
+        BlobGasCalculator.TryCalculateFeePerBlobGas(provider.Header.ExcessBlobGas.Value, spec.BlobBaseFeeUpdateFraction, out UInt256 headFee);
+        BlobGasCalculator.TryCalculateFeePerBlobGas(BlobGasCalculator.CalculateExcessBlobGas(provider.Header, spec)!.Value, spec.BlobBaseFeeUpdateFraction, out UInt256 nextFee);
+
+        object result = await provider.Rpc.InvokeAsync("eth_blobBaseFee", Parameters(), CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(nextFee.ToHexString(true)));
+            Assert.That(nextFee, Is.Not.EqualTo(headFee));
         }
     }
 
