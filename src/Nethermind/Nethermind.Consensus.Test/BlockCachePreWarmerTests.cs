@@ -2644,8 +2644,7 @@ public class BlockCachePreWarmerTests
                 if (recovery is not null) recovery.Publish(late, TestItem.AddressB);
                 else late.SenderAddress = TestItem.AddressB;
             },
-            recovery: recovery,
-            withRecovery: hasInFlightRecovery);
+            recovery: recovery);
 
         Assert.That(warmedTxs, Is.EqualTo(3), "the transaction whose sender arrived late must be warmed by the running fan-out");
     }
@@ -2732,8 +2731,8 @@ public class BlockCachePreWarmerTests
     /// warm has started, waits until <paramref name="parkedScopes"/> workers are parked inside a job's scope, runs
     /// <paramref name="whileParked"/>, releases them and returns how many transactions were warmed. A worker that
     /// returns its env without ever building a scope ran dry and left; <paramref name="workerLeftDry"/> is set when
-    /// one does. When <paramref name="withRecovery"/> is <see langword="true"/>, the warm has a recovery in flight to
-    /// wait on (<paramref name="recovery"/> or one nobody publishes through).
+    /// one does. Passes <paramref name="recovery"/> as the in-flight sender recovery, or <see langword="null"/> when
+    /// none is tracked.
     /// </summary>
     private int RunGatedFanOut(
         Block block,
@@ -2745,10 +2744,8 @@ public class BlockCachePreWarmerTests
         Action? beforeParked = null,
         ManualResetEventSlim? workerLeftDry = null,
         FakeSenderRecovery? recovery = null,
-        bool callerRunsDry = false,
-        bool withRecovery = true)
+        bool callerRunsDry = false)
     {
-        if (withRecovery) recovery ??= new FakeSenderRecovery();
         PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
         NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
