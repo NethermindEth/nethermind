@@ -231,7 +231,7 @@ public class FlatBalHealing(
                 AddressAsKey key = kv.Key;
                 BlockAccessListDelta.AccountDelta delta = kv.Value;
                 dirtyAccounts[key] = delta.Account;
-                if (delta.Account is { } account && delta.Slots is { Count: > 0 } slots)
+                if (delta.Account is { } account && delta.RawSlots is { Count: > 0 } slots)
                 {
                     Address address = key.Value;
                     storageJobs.Add(new StorageWork(
@@ -239,7 +239,7 @@ public class FlatBalHealing(
                         address,
                         address.ToAccountPath,
                         account,
-                        (Dictionary<UInt256, UInt256>)slots,
+                        slots,
                         [with(slots.Count * 2)]));
                 }
             }

@@ -2708,6 +2708,7 @@ public class FlatWorldStateScopeProviderTests
         public List<StorageCell> SlotSamples { get; } = [];
         public bool SupportsPrefetch { get; init; } = true;
         public IPersistence.PrefetchColumns Plan { get; init; } = IPersistence.PrefetchColumns.All;
+        public Func<Address, Account?>? AccountSource { get; init; }
 
         public IPersistence.PrefetchColumns PlanPrefetch(Span<Address> accountSamples, Span<StorageCell> slotSamples)
         {
@@ -2725,7 +2726,7 @@ public class FlatWorldStateScopeProviderTests
             }
         }
 
-        public Account? GetAccount(Address address) => _empty.GetAccount(address);
+        public Account? GetAccount(Address address) => AccountSource is not null ? AccountSource(address) : _empty.GetAccount(address);
         public bool TryGetSlot(Address address, in UInt256 slot, ref UInt256 outValue) => _empty.TryGetSlot(address, slot, ref outValue);
         public StateId CurrentState => _empty.CurrentState;
         public MigrationCursor? GetMigrationCursor() => null;
@@ -3037,13 +3038,16 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public async Task HintBal_WritesOnly_PrefetchesAndReadsOnlyChangedAccounts([Values] bool alreadyWarmInMemory)
+    public async Task HintBal_WritesOnly_PrefetchesOnlyWhenColdAndStillWarmsTriesAndPromotesChangedAccounts([Values] bool alreadyWarmInMemory)
     {
+        Account contract = new(1, 1, TestItem.KeccakA, Keccak.OfAnEmptyString);
         PrefetchRecordingReader reader = new()
         {
             Plan = alreadyWarmInMemory ? IPersistence.PrefetchColumns.None : IPersistence.PrefetchColumns.All,
+            AccountSource = addr => addr == TestItem.AddressA ? contract : null,
         };
-        using TestContext ctx = new(persistenceReader: reader);
+        RecordingTrieWarmer warmer = new(acceptSlotJob: false, acceptMpmcSlotJob: false);
+        using TestContext ctx = new(persistenceReader: reader, trieWarmer: warmer);
         RecordingBalReaderSink sink = new() { WritesOnly = true };
 
         await ctx.Scope.HintBal(CreateBal(WrittenAccount(TestItem.AddressA, BalWriteKind.Storage), ReadOnlyAccount(TestItem.AddressB)), sink);
@@ -3054,8 +3058,10 @@ public class FlatWorldStateScopeProviderTests
             Assert.That(reader.SlotSamples, Is.Empty);
             Assert.That(reader.Accounts, Is.EqualTo(alreadyWarmInMemory ? Array.Empty<Address>() : new[] { TestItem.AddressA }));
             Assert.That(reader.Slots, Is.Empty);
-            Assert.That(sink.AccountReads, Is.EqualTo(alreadyWarmInMemory ? Array.Empty<Address>() : new[] { TestItem.AddressA }));
+            Assert.That(sink.AccountReads, Is.EqualTo(new[] { TestItem.AddressA }));
             Assert.That(sink.SlotReads, Is.Zero);
+            Assert.That(warmer.AddressJobPushes, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(1));
         }
     }
 
@@ -3093,7 +3099,7 @@ public class FlatWorldStateScopeProviderTests
         Assert.That(ctx.Scope.HintSequenceId, Is.EqualTo(hasWrites ? before + 1 : before));
     }
 
-    private sealed class RecordingBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink
+    private sealed class RecordingBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink, IBalHintOptions
     {
         private readonly Lock _lock = new();
         private readonly List<Address> _accountReads = [];

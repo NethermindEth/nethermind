@@ -1,12 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+#nullable enable
+
+using System;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
+using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
+using Nethermind.Logging;
+using Nethermind.Specs.Forks;
+using Nethermind.State;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -40,17 +47,71 @@ public class WorldStateDecoratorTests
     }
 
     [Test]
-    public void Decorator_forwards_hint_bal_writes_only([Values] bool writesOnly)
+    public void HintBalWrites_unwraps_decorators_and_skips_other_implementations([Values] bool backedByWorldState)
     {
-        IWorldState inner = Substitute.For<IWorldState>();
         Task expected = new(() => { });
         ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.TestObject;
-        inner.HintBal(bal, writesOnly).Returns(expected);
+        IWorldStateScopeProvider.IScope scope = Substitute.For<IWorldStateScopeProvider.IScope>();
+        scope.HintBal(bal, WritesOnlyBalReaderSink.Instance).Returns(expected);
 
-        Task actual = new Forwarding(inner).HintBal(bal, writesOnly);
+        IDisposable? closer = null;
+        IWorldState leaf = backedByWorldState ? CreateScopedWorldState(scope, out closer) : Substitute.For<IWorldState>();
+        using (closer)
+        {
+            IWorldState decorated = new Forwarding(new Forwarding(leaf));
+            Task? actual = WorldState.HintBalWrites(decorated, bal);
 
-        Assert.That(actual, Is.SameAs(expected));
-        inner.Received(1).HintBal(bal, writesOnly);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(actual, Is.SameAs(backedByWorldState ? expected : null));
+                if (!backedByWorldState) leaf.DidNotReceive().HintBal(Arg.Any<ReadOnlyBlockAccessList>());
+            }
+        }
+    }
+
+    [TestCase(0)]
+    [TestCase(1)]
+    [TestCase(2)]
+    public void Commit_starts_write_batch_only_when_accounts_or_storage_changed(int mutationKind)
+    {
+        IWorldStateScopeProvider.IScope scope = Substitute.For<IWorldStateScopeProvider.IScope>();
+        IWorldStateScopeProvider.IWorldStateWriteBatch writeBatch = Substitute.For<IWorldStateScopeProvider.IWorldStateWriteBatch>();
+        scope.StartWriteBatch(Arg.Any<int>()).Returns(writeBatch);
+        writeBatch.CreateStorageWriteBatch(Arg.Any<Address>(), Arg.Any<int>())
+            .Returns(Substitute.For<IWorldStateScopeProvider.IStorageWriteBatch>());
+        scope.Get(TestItem.AddressA).Returns(new Account(nonce: 1, balance: 10));
+        scope.CreateStorageTree(TestItem.AddressA).Returns(Substitute.For<IWorldStateScopeProvider.IStorageTree>());
+
+        WorldState state = CreateScopedWorldState(scope, out IDisposable closer);
+        using (closer)
+        {
+            if (mutationKind == 1)
+            {
+                state.AddToBalance(TestItem.AddressA, 5, Amsterdam.Instance);
+            }
+            else if (mutationKind == 2)
+            {
+                state.Set(new StorageCell(TestItem.AddressA, 1), 7);
+            }
+
+            state.Commit(Amsterdam.Instance);
+
+            scope.Received(mutationKind == 0 ? 0 : 1).StartWriteBatch(Arg.Any<int>());
+        }
+    }
+
+    private static WorldState CreateScopedWorldState(IWorldStateScopeProvider.IScope scope, out IDisposable closer)
+    {
+        IWorldStateScopeProvider provider = Substitute.For<IWorldStateScopeProvider>();
+        provider.TryBeginScope(Arg.Any<BlockHeader?>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope?>())
+            .Returns(call =>
+            {
+                call[2] = scope;
+                return true;
+            });
+        WorldState state = new(provider, LimboLogs.Instance);
+        closer = state.BeginScope(IWorldState.PreGenesis);
+        return state;
     }
 
     private sealed class Forwarding(IWorldState state) : WorldStateDecorator(state);

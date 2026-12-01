@@ -361,7 +361,7 @@ public class PrewarmerScopeProvider(
 
         public Task HintBal(ReadOnlyBlockAccessList bal, IWorldStateScopeProvider.IAsyncBalReaderSink? sink = null)
         {
-            bool writesOnly = sink?.WritesOnly == true;
+            bool writesOnly = sink is IBalHintOptions { WritesOnly: true };
             CodePrefetcher? code = null;
             if (!writesOnly && prefetchCode && !isPrewarmer)
             {
@@ -429,7 +429,7 @@ public class PrewarmerScopeProvider(
             SeqlockCache<StorageCell, UInt256> storageCache,
             CodePrefetcher? code,
             bool writesOnly = false
-        ) : IWorldStateScopeProvider.IAsyncBalReaderSink
+        ) : IWorldStateScopeProvider.IAsyncBalReaderSink, IBalHintOptions
         {
             public bool WritesOnly => writesOnly;
 

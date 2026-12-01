@@ -41,9 +41,6 @@ public interface IWorldState : IJournal<Snapshot>, IReadOnlyStateProvider
 
     Task HintBal(ReadOnlyBlockAccessList bal);
 
-    /// <summary>Hints that <paramref name="bal"/>'s state changes will be applied without executing transactions.</summary>
-    Task HintBal(ReadOnlyBlockAccessList bal, bool writesOnly) => HintBal(bal);
-
     /// <summary>
     /// Writes the final balance, nonce, code and storage values of every account the Block Access List changed.
     /// </summary>

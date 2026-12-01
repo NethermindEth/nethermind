@@ -218,7 +218,7 @@ public class ScopeBalApplierTests
     }
 
     [Test]
-    public void ApplyBal_PrefetchesChangedAccountsBeforeWriteBatch([Values] bool supportsPrefetch, [Values] bool cancelled)
+    public void ApplyBal_PrefetchesChangedAccountsBeforeWriteBatch([Values] bool supportsPrefetch, [Values] bool prefetch, [Values] bool cancelled)
     {
         IWorldStateScopeProvider.IScope inner = Substitute.For<IWorldStateScopeProvider.IScope>();
         inner.StartWriteBatch(Arg.Any<int>()).Returns(Substitute.For<IWorldStateScopeProvider.IWorldStateWriteBatch>());
@@ -229,9 +229,9 @@ public class ScopeBalApplierTests
             Build.An.AccountChanges.WithAddress(TestItem.AddressB).WithStorageReads(2).TestObject,
             Build.An.AccountChanges.WithAddress(TestItem.AddressC).WithBalanceChanges(new BalanceChange(0, 10)).TestObject).TestObject;
 
-        ScopeBalApplier.Apply(scope, bal, LimboLogs.Instance, new CancellationToken(cancelled));
+        ScopeBalApplier.Apply(scope, bal, LimboLogs.Instance, prefetch, new CancellationToken(cancelled));
 
-        bool shouldPrefetch = supportsPrefetch && !cancelled;
+        bool shouldPrefetch = supportsPrefetch && prefetch && !cancelled;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(scope.PrefetchCalls, Is.EqualTo(shouldPrefetch ? 1 : 0));
@@ -239,21 +239,6 @@ public class ScopeBalApplierTests
             Assert.That(scope.PrefetchedAccounts, Is.EquivalentTo(shouldPrefetch ? new[] { TestItem.AddressA, TestItem.AddressC } : Array.Empty<Address>()));
             Assert.That(scope.PrefetchedSlots, Is.Empty);
         }
-    }
-
-    [Test]
-    public void ApplyBal_SkipsPrefetchWhenDisabledExplicitly()
-    {
-        IWorldStateScopeProvider.IScope inner = Substitute.For<IWorldStateScopeProvider.IScope>();
-        inner.StartWriteBatch(Arg.Any<int>()).Returns(Substitute.For<IWorldStateScopeProvider.IWorldStateWriteBatch>());
-        inner.Get(Arg.Any<Address>()).Returns(new Account(nonce: 1, balance: 1));
-        PrefetchRecordingScope scope = new(inner, supportsPrefetch: true);
-        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithAccountChanges(
-            Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithBalanceChanges(new BalanceChange(0, 10)).TestObject).TestObject;
-
-        ScopeBalApplier.Apply(scope, bal, LimboLogs.Instance, prefetch: false);
-
-        Assert.That(scope.PrefetchCalls, Is.Zero);
     }
 
     private sealed class PrefetchRecordingScope(IWorldStateScopeProvider.IScope inner, bool supportsPrefetch) : IWorldStateScopeProvider.IScope

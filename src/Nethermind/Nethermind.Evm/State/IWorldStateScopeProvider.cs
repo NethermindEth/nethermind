@@ -204,11 +204,6 @@ public interface IWorldStateScopeProvider
         /// <param name="storageCell">The storage cell from the BAL.</param>
         /// <returns><c>true</c> if the reader should fetch; <c>false</c> if it should skip.</returns>
         bool StillNeeded(in StorageCell storageCell) => true;
-
-        /// <summary>
-        /// Whether the pass is warming only for <see cref="IScope.ApplyBal"/>, skipping unchanged accounts and slot value reads.
-        /// </summary>
-        bool WritesOnly => false;
     }
 
     public interface ICodeDb

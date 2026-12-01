@@ -19,6 +19,7 @@ namespace Nethermind.Evm.State;
 public abstract class WorldStateDecorator(IWorldState state) : IWorldState
 {
     protected readonly IWorldState State = state;
+    internal IWorldState InnerState => State;
 
     public Hash256 StateRoot => State.StateRoot;
     public bool IsInScope => State.IsInScope;
@@ -35,9 +36,6 @@ public abstract class WorldStateDecorator(IWorldState state) : IWorldState
 
     public Task HintBal(ReadOnlyBlockAccessList bal)
         => State.HintBal(bal);
-
-    public Task HintBal(ReadOnlyBlockAccessList bal, bool writesOnly)
-        => State.HintBal(bal, writesOnly);
 
     public bool SupportsPrefetch => State.SupportsPrefetch;
 

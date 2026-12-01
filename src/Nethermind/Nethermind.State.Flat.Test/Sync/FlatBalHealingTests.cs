@@ -754,7 +754,7 @@ public class FlatBalHealingTests
         using SnapshotableMemColumnsDb<FlatDbColumns> expectedDb = new();
         RocksDbPersistence expectedPersistence = new(expectedDb, LimboLogs.Instance, NullTrieNodeLog.Instance);
         Hash256 initialRoot = CommitState(expectedPersistence, initialSpecs);
-        Hash256 expectedRoot = ApplySpecsSerially(expectedPersistence, initialRoot, finalSpecs);
+        Hash256 expectedRoot = ApplySpecsSerially(expectedPersistence, initialRoot, finalSpecs, slotsPerContract);
 
         BlockHeader firstPivot = Pivot(0, TestItem.KeccakA);
         BlockHeader lastPivot = SetupBlock(firstPivot, expectedRoot, Bal(balChanges));
@@ -765,7 +765,7 @@ public class FlatBalHealingTests
         AssertColumnsEqual(expectedDb, Enum.GetValues<FlatDbColumns>());
     }
 
-    private static Hash256 ApplySpecsSerially(RocksDbPersistence persistence, Hash256 baseRoot, AccountSpec[] finalSpecs)
+    private static Hash256 ApplySpecsSerially(RocksDbPersistence persistence, Hash256 baseRoot, AccountSpec[] finalSpecs, int slotsPerContract)
     {
         using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
         using IPersistence.IWriteBatch batch = persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
@@ -785,7 +785,7 @@ public class FlatBalHealingTests
                     prior.StorageRoot,
                     LimboLogs.Instance);
                 Dictionary<UInt256, byte[]> finalMap = spec.Slots.ToDictionary(static s => s.Key, static s => s.Value);
-                for (int s = 1; s <= 80; s++)
+                for (int s = 1; s <= slotsPerContract; s++)
                 {
                     UInt256 key = (UInt256)s;
                     if (finalMap.TryGetValue(key, out byte[]? val))

@@ -25,6 +25,9 @@ using Nethermind.Logging;
 [assembly: InternalsVisibleTo("Nethermind.State.ZkEvm.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Benchmark")]
 [assembly: InternalsVisibleTo("Nethermind.Blockchain.Test")]
+[assembly: InternalsVisibleTo("Nethermind.Consensus.Test")]
+[assembly: InternalsVisibleTo("Nethermind.Merge.Plugin")]
+[assembly: InternalsVisibleTo("Nethermind.State.Flat.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Synchronization.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Synchronization")]
 
@@ -398,12 +401,22 @@ namespace Nethermind.State
             return ScopeProvider.HasStateForTargetBlock(targetBlock);
         }
 
-        public Task HintBal(ReadOnlyBlockAccessList bal) => HintBal(bal, writesOnly: false);
-
-        public Task HintBal(ReadOnlyBlockAccessList bal, bool writesOnly)
+        public Task HintBal(ReadOnlyBlockAccessList bal)
         {
             GuardInScope();
-            return _currentScope.HintBal(bal, writesOnly ? WritesOnlyBalReaderSink.Instance : null);
+            return _currentScope.HintBal(bal);
+        }
+
+        internal Task HintBalWrites(ReadOnlyBlockAccessList bal)
+        {
+            GuardInScope();
+            return _currentScope.HintBal(bal, WritesOnlyBalReaderSink.Instance);
+        }
+
+        internal static Task? HintBalWrites(IWorldState state, ReadOnlyBlockAccessList bal)
+        {
+            while (state is WorldStateDecorator decorator) state = decorator.InnerState;
+            return state is WorldState worldState ? worldState.HintBalWrites(bal) : null;
         }
 
         /// <inheritdoc/>
@@ -573,7 +586,12 @@ namespace Nethermind.State
         }
     }
 
-    internal sealed class WritesOnlyBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink
+    internal interface IBalHintOptions
+    {
+        bool WritesOnly { get; }
+    }
+
+    internal sealed class WritesOnlyBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink, IBalHintOptions
     {
         public static readonly WritesOnlyBalReaderSink Instance = new();
 

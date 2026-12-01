@@ -152,6 +152,8 @@ public partial class TrieStoreScopeProvider(
             int accountCount = bal.AccountChanges.Count;
             if (accountCount == 0) return Task.CompletedTask;
 
+            bool writesOnly = sink is IBalHintOptions { WritesOnly: true };
+
             // The one processor that will run the block would only contend with a warm-up task, so
             // feed the sink inline; the guest folds the threaded path away.
             if (Core.Cpu.RuntimeInformation.IsSingleProcessor)
@@ -159,14 +161,19 @@ public partial class TrieStoreScopeProvider(
                 ReadOnlySpan<ReadOnlyAccountChanges> accounts = bal.AccountChanges.AsSpan();
                 for (int i = 0; i < accounts.Length; i++)
                 {
-                    WarmAccount(sink, in accounts[i]);
+                    WarmAccount(sink, writesOnly, in accounts[i]);
                 }
 
                 return Task.CompletedTask;
             }
 
             // Copy the span into a pooled array so the parallel loop can capture it.
-            ArrayPoolList<ReadOnlyAccountChanges> accountChanges = [with(bal.AccountChanges.AsSpan())];
+            ArrayPoolList<ReadOnlyAccountChanges> accountChanges = CopyHintAccounts(bal.AccountChanges.AsSpan(), writesOnly);
+            if (accountChanges.Count == 0)
+            {
+                accountChanges.Dispose();
+                return Task.CompletedTask;
+            }
 
             _hintBalCts = new CancellationTokenSource();
             CancellationToken token = _hintBalCts.Token;
@@ -180,11 +187,11 @@ public partial class TrieStoreScopeProvider(
                 try
                 {
                     using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
-                    ParallelUnbalancedWork.For(0, accountCount, parallelOptions, (i) =>
+                    ParallelUnbalancedWork.For(0, accountChanges.Count, parallelOptions, (i) =>
                     {
                         if (token.IsCancellationRequested) return;
                         ReadOnlyAccountChanges ac = accountChanges[i];
-                        WarmAccount(sink, in ac);
+                        WarmAccount(sink, writesOnly, in ac);
                     });
                 }
                 catch (OperationCanceledException) { }
@@ -195,9 +202,21 @@ public partial class TrieStoreScopeProvider(
             });
         }
 
-        private void WarmAccount(IWorldStateScopeProvider.IAsyncBalReaderSink sink, in ReadOnlyAccountChanges ac)
+        private static ArrayPoolList<ReadOnlyAccountChanges> CopyHintAccounts(ReadOnlySpan<ReadOnlyAccountChanges> accounts, bool writesOnly)
         {
-            bool writesOnly = sink.WritesOnly;
+            if (!writesOnly) return [with(accounts)];
+
+            ArrayPoolList<ReadOnlyAccountChanges> filtered = [with(accounts.Length)];
+            for (int i = 0; i < accounts.Length; i++)
+            {
+                if (accounts[i].HasStateChanges) filtered.Add(accounts[i]);
+            }
+
+            return filtered;
+        }
+
+        private void WarmAccount(IWorldStateScopeProvider.IAsyncBalReaderSink sink, bool writesOnly, in ReadOnlyAccountChanges ac)
+        {
             if (writesOnly && !ac.HasStateChanges) return;
 
             Address address = ac.Address;

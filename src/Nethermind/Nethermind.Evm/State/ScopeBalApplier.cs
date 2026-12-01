@@ -27,14 +27,14 @@ public static class ScopeBalApplier
     /// <param name="logManager">Reports adopted code whose bytecode cannot be found, and disposal failures swallowed after a failed apply.</param>
     /// <param name="cancellationToken">Checked before each account and before the storage writes.</param>
     public static void Apply(IWorldStateScopeProvider.IScope scope, ReadOnlyBlockAccessList bal, ILogManager logManager, CancellationToken cancellationToken = default) =>
-        Apply(scope, bal, logManager, prefetch: scope.SupportsPrefetch, cancellationToken);
+        Apply(scope, bal, logManager, prefetch: true, cancellationToken);
 
     /// <inheritdoc cref="Apply(IWorldStateScopeProvider.IScope, ReadOnlyBlockAccessList, ILogManager, CancellationToken)"/>
-    /// <param name="prefetch">Whether to batch-prefetch the changed accounts before opening the write batch.</param>
+    /// <param name="prefetch">Whether to batch-prefetch the changed accounts before opening the write batch when <paramref name="scope"/> supports prefetching.</param>
     public static void Apply(IWorldStateScopeProvider.IScope scope, ReadOnlyBlockAccessList bal, ILogManager logManager, bool prefetch, CancellationToken cancellationToken = default)
     {
         LazyLogger logger = new(logManager);
-        if (prefetch) PrefetchChangedAccounts(scope, bal, ref logger, cancellationToken);
+        if (prefetch && scope.SupportsPrefetch) PrefetchChangedAccounts(scope, bal, ref logger, cancellationToken);
 
         IWorldStateScopeProvider.ICodeSetter? codeSetter = null;
         // Clones deploying the same code in one block would otherwise all write it: ContainsCode only sees persisted code.

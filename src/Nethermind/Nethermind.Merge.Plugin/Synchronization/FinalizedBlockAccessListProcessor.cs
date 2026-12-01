@@ -13,6 +13,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
+using Nethermind.State;
 
 namespace Nethermind.Merge.Plugin.Synchronization;
 
@@ -62,19 +63,25 @@ public sealed class FinalizedBlockAccessListProcessor(
 
         token.ThrowIfCancellationRequested();
         Task? warmup = StartWarmup(list);
-
         TxReceipt[] receipts = [];
-        if (hasTransactions)
+        try
         {
-            receipts = receiptStorage.Get(block);
-            // The downloader stored them before senders were recovered, and a cached copy is served as stored.
-            receiptsRecovery.TryRecover(block, receipts, forceRecoverSender: true);
+            if (hasTransactions)
+            {
+                receipts = receiptStorage.Get(block);
+                // The downloader stored them before senders were recovered, and a cached copy is served as stored.
+                receiptsRecovery.TryRecover(block, receipts, forceRecoverSender: true);
+            }
+
+            // No transactions run, so background work such as prewarming can stop before the writes are applied.
+            _transactionsExecuted?.Invoke(block);
+            token.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            WaitForWarmup(warmup);
         }
 
-        // No transactions run, so background work such as prewarming can stop before the writes are applied.
-        _transactionsExecuted?.Invoke(block);
-        token.ThrowIfCancellationRequested();
-        WaitForWarmup(warmup);
         state.Commit(spec);
         state.ApplyBal(list, token);
         token.ThrowIfCancellationRequested();
@@ -102,7 +109,7 @@ public sealed class FinalizedBlockAccessListProcessor(
     {
         try
         {
-            return state.HintBal(list, writesOnly: true);
+            return WorldState.HintBalWrites(state, list);
         }
         catch (Exception ex)
         {
