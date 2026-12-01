@@ -827,7 +827,8 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
                 if (verdict is null)
                 {
                     Task removed = WaitForEarlierCopiesAsync(block.Hash!);
-                    if (await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(removed, timeoutTask)) == timeoutTask) throw new TimeoutException();
+                    // Compared against `removed`: a spent budget and a queue with nothing in flight can both be Task.CompletedTask.
+                    if (!removed.IsCompleted && await WriteReceivedIfWaiting(receivedLine, Task.WhenAny(removed, timeoutTask)) != removed) throw new TimeoutException();
                 }
             }
 

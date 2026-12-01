@@ -61,7 +61,7 @@ public class BlockchainBridgeTests
     private IStateReader _stateReader;
     private IContainer _container;
 
-    private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp;
+    private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees;
 
     [SetUp]
     public Task SetUp()
@@ -1701,7 +1701,7 @@ public class BlockchainBridgeTests
             ];
 
         ITransactionProcessor processor = Substitute.For<ITransactionProcessor>();
-        processor.Execute(Arg.Any<Transaction>(), Arg.Any<ITxTracer>())
+        processor.Process(Arg.Any<Transaction>(), Arg.Any<ITxTracer>(), ExecutionOptions.Commit | ExecutionOptions.SkipRollupFees)
             .Returns(ci =>
             {
                 Transaction tx = ci.Arg<Transaction>();
@@ -1748,7 +1748,7 @@ public class BlockchainBridgeTests
 
         List<ulong> executedGasLimits = [];
         ITransactionProcessor processor = Substitute.For<ITransactionProcessor>();
-        processor.Trace(Arg.Any<Transaction>(), Arg.Any<ITxTracer>())
+        processor.Process(Arg.Any<Transaction>(), Arg.Any<ITxTracer>(), ExecutionOptions.SkipValidationAndCommit | ExecutionOptions.SkipRollupFees)
             .Returns(ci =>
             {
                 Transaction tx = ci.Arg<Transaction>();
@@ -1792,7 +1792,7 @@ public class BlockchainBridgeTests
 
         List<ulong> executedGasLimits = [];
         ITransactionProcessor processor = Substitute.For<ITransactionProcessor>();
-        processor.Trace(Arg.Any<Transaction>(), Arg.Any<ITxTracer>())
+        processor.Process(Arg.Any<Transaction>(), Arg.Any<ITxTracer>(), ExecutionOptions.SkipValidationAndCommit | ExecutionOptions.SkipRollupFees)
             .Returns(ci =>
             {
                 Transaction tx = ci.Arg<Transaction>();
