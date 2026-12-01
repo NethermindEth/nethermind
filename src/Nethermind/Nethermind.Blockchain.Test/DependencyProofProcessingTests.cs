@@ -31,7 +31,7 @@ public class DependencyProofProcessingTests
     public async Task Block_before_the_dependency_proof_fork_carries_none()
     {
         TestHandler handler = new();
-        using BasicTestBlockchain chain = await CreateChain(Eip8141Prototype.Instance, handler);
+        using BasicTestBlockchain chain = await CreateChain(WithDependencyProof(enabled: false), handler);
 
         Block block = await BuildChild(chain);
         BlockRemovedEventArgs result = await Suggest(chain, Received(block, block.DependencyProof));
@@ -105,7 +105,7 @@ public class DependencyProofProcessingTests
         }
     }
 
-    private static IReleaseSpec WithDependencyProof() => new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsDependencyProofEnabled = true };
+    private static IReleaseSpec WithDependencyProof(bool enabled = true) => new OverridableReleaseSpec(Eip8141Prototype.Instance) { IsDependencyProofEnabled = enabled };
 
     private static Task<BasicTestBlockchain> CreateChain(IReleaseSpec spec, TestHandler? handler) =>
         BasicTestBlockchain.Create(builder =>
