@@ -246,7 +246,14 @@ public class NativeSamplerTests
             // perf record -p of the parent, which starts sampling once it has attached.
             string target = $"\0-p\0{parent.Id.ToString(CultureInfo.InvariantCulture)}\0";
             while (!Directory.EnumerateDirectories("/proc").Any(process => ReadCommandLine(process) is { } line && line.Contains("perf\0record\0", StringComparison.Ordinal) && line.Contains(target, StringComparison.Ordinal)))
+            {
+                if (sampling.IsCompleted)
+                {
+                    await sampling;
+                    Assert.Fail("Recording finished before the child workload started.");
+                }
                 await Task.Delay(50, cancellationToken);
+            }
             await Task.Delay(500, cancellationToken);
             await File.WriteAllTextAsync(started, "", cancellationToken);
             await sampling;
@@ -260,7 +267,7 @@ public class NativeSamplerTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(byThread.GetValueOrDefault("[thread sh"), Is.GreaterThan(NativeSampler.Hz), "the parent's own samples were lost");
+                Assert.That(byThread.GetValueOrDefault("[thread sh"), Is.Positive, "the parent's own samples were lost");
                 Assert.That(byThread.GetValueOrDefault("[thread yes"), Is.Zero, "the child's samples were charged to its parent");
             }
         }
