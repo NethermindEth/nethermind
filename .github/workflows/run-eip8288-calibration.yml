@@ -157,6 +157,8 @@ jobs:
     if: needs.resolve.outputs.builder == 'true'
     # Fixed hardware, so results compare across dispatches.
     runs-on: reproducible-benchmarks
+    # Benchmark code runs here; it needs no token scope.
+    permissions: {}
     timeout-minutes: ${{ fromJSON(needs.resolve.outputs.job_timeout) }}
     env:
       RUN_DIR: eip8288-builder-${{ github.run_id }}-${{ github.run_attempt }}
@@ -180,6 +182,7 @@ jobs:
           out=$RUNNER_TEMP/$RUN_DIR
           rm -rf "$out"
           mkdir -p "$out"
+          { echo "commit $(git rev-parse HEAD)"; echo "runner $RUNNER_NAME"; nproc; free -g; lscpu; } > "$out/host.txt"
           # Each run is a process of its own, so the runs are independent samples.
           for ((run = 1; run <= RUNS; run++)); do
             tools/eip8288-bench/builder.sh --claims "$CLAIMS" --out "$out/run$run" 2>&1 | tee "$out/run$run.log"
@@ -366,8 +369,8 @@ jobs:
             echo
             echo "Nethermind \`$REF\` at \`$SHA\`; raw results and logs are in this run's artifacts."
             echo
-            if [[ -d $RESULTS ]] && dotnet run --file tools/eip8288-bench/summarize.cs -- "$RESULTS" > "$RUNNER_TEMP/summary.md"; then
-              cat "$RUNNER_TEMP/summary.md"
+            if [[ -d $RESULTS ]]; then
+              dotnet run --file tools/eip8288-bench/summarize.cs -- "$RESULTS"
             else
               echo "_No results to summarise; see the job logs._"
             fi
