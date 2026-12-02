@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Net;
+using System.Net.Sockets;
 using Nethermind.Config;
 using Nethermind.Core.Crypto;
 using Nethermind.Kademlia;
 using Nethermind.Logging;
+using Nethermind.Network.Enr;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 
@@ -132,11 +135,41 @@ public sealed class DiscoveryPersistenceManager(
 
     private static NetworkNode CreatePersistedNode(Node node, long reputation)
     {
-        if (node.Enr is not null)
+        NodeRecord? enr = node.Enr;
+        if (enr is not null && AdvertisesAdmittedEndpoint(node, enr))
         {
-            return new NetworkNode(node.Enr.ToString()) { Reputation = reputation };
+            return new NetworkNode(enr.ToString()) { Reputation = reputation };
         }
 
         return new NetworkNode(new Enode(node.Id, node.Address.Address, node.Port, node.DiscoveryPort)) { Reputation = reputation };
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="enr"/> advertises the discovery endpoint the table seated for <paramref name="node"/>.
+    /// </summary>
+    /// <remarks>
+    /// Persistence must restore to the endpoint the table admitted, not to whatever a cross-version ENR merge
+    /// last wrote into the node's shared ENR state, so a record without a matching advertised endpoint, or
+    /// without a usable discovery endpoint at all, falls back to the enode form.
+    /// </remarks>
+    private static bool AdvertisesAdmittedEndpoint(Node node, NodeRecord enr)
+    {
+        if (!node.HasDiscoveryEndpoint)
+        {
+            return false;
+        }
+
+        IPEndPoint admittedEndpoint = node.DiscoveryAddress;
+        Span<AddressFamily> addressFamilies = [AddressFamily.InterNetwork, AddressFamily.InterNetworkV6];
+        for (int i = 0; i < addressFamilies.Length; i++)
+        {
+            if (Node.TryFromDiscoveryEnr(enr, addressFamilies[i], out Node? advertised) &&
+                advertised.DiscoveryAddress.Equals(admittedEndpoint))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

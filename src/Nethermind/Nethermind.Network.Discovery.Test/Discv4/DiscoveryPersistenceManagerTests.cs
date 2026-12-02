@@ -260,6 +260,93 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             }
         }
 
+        [TestCase("9.9.9.9", 30305, false)]
+        [TestCase("192.168.1.1", 30304, true)]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_Should_Persist_Enr_Only_When_It_Advertises_The_Admitted_Endpoint(
+            string recordIp,
+            int recordDiscoveryPort,
+            bool expectEnrForm,
+            CancellationToken cancellationToken)
+        {
+            // A cross-version ENR merge can leave a node's shared ENR state advertising an endpoint the table
+            // refused; persistence must restore the endpoint the table admitted, not the one the record advertises.
+            Node node = new(TestItem.PrivateKeyA.PublicKey, "192.168.1.1", 30303, 30304);
+            NodeRecord record = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, IPAddress.Parse(recordIp), udpPort: recordDiscoveryPort);
+            node.SetVerifiedEnr(record);
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            NetworkNode persistedNode = persistedNodes[0];
+            if (expectEnrForm)
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(persistedNode.IsEnr, Is.True);
+                    Assert.That(persistedNode.NodeId, Is.EqualTo(TestItem.PublicKeyA));
+                    Assert.That(persistedNode.Enr!.ToString(), Is.EqualTo(record.ToString()));
+                }
+            }
+            else
+            {
+                AssertPersistedEnodeForm(persistedNode, "192.168.1.1", 30303, 30304);
+            }
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_Should_Persist_Admitted_Endpoint_When_Enr_Has_No_Discovery_Endpoint(
+            CancellationToken cancellationToken)
+        {
+            Node node = new(TestItem.PrivateKeyA.PublicKey, "192.168.1.1", 30303, 30304);
+            node.SetVerifiedEnr(TestEnrBuilder.BuildSignedWithoutEndpoint(TestItem.PrivateKeyA));
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            AssertPersistedEnodeForm(persistedNodes[0], "192.168.1.1", 30303, 30304);
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_Should_Persist_Enode_Form_When_Node_Has_No_Discovery_Endpoint(
+            CancellationToken cancellationToken)
+        {
+            // A node built from a TCP-only ENR has no seated discovery endpoint, so its TCP endpoint is only a
+            // stand-in; a record advertising that stand-in must not make persistence claim a discovery endpoint
+            // was ever admitted.
+            NodeRecord tcpOnlyRecord = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, IPAddress.Parse("192.168.1.1"), tcpPort: 30303, udpPort: null);
+            Node node = new(new NetworkNode(tcpOnlyRecord.ToString()));
+            node.SetVerifiedEnr(TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, IPAddress.Parse("192.168.1.1"), udpPort: 30303, enrSequence: 2));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(node.Enr, Is.Not.Null);
+                Assert.That(node.HasDiscoveryEndpoint, Is.False);
+            }
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            AssertPersistedEnodeForm(persistedNodes[0], "192.168.1.1", 30303, 30303);
+        }
+
+        private static void AssertPersistedEnodeForm(NetworkNode persistedNode, string host, int port, int discoveryPort)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(persistedNode.IsEnr, Is.False);
+                Assert.That(persistedNode.NodeId, Is.EqualTo(TestItem.PublicKeyA));
+                Assert.That(persistedNode.Host, Is.EqualTo(host));
+                Assert.That(persistedNode.Port, Is.EqualTo(port));
+                Assert.That(persistedNode.DiscoveryPort, Is.EqualTo(discoveryPort));
+            }
+        }
+
         private async Task<NetworkNode[]> RunSinglePersistenceCommit(Node node, CancellationToken cancellationToken)
         {
             TaskCompletionSource commitSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
