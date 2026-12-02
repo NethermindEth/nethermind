@@ -275,7 +275,13 @@ public class PowForwardHeaderProvider(
                 return null;
             }
 
-            headersToRequest = Math.Min(headersToRequest, (ulong)GetMaxHeadersPerRequest(bestPeer));
+            int maxHeadersPerRequest = GetMaxHeadersPerRequest(bestPeer);
+            if (maxHeadersPerRequest <= 1)
+            {
+                return null;
+            }
+
+            headersToRequest = Math.Min(headersToRequest, (ulong)maxHeadersPerRequest);
             if (_logger.IsTrace) _logger.Trace($"Full sync request {_currentNumber}+{headersToRequest} to peer {bestPeer:hide} with {bestPeer.HeadNumber} blocks. Got {_currentNumber} and asking for {headersToRequest} more.");
 
             cancellation.ThrowIfCancellationRequested();
@@ -488,7 +494,7 @@ public class PowForwardHeaderProvider(
 
     protected virtual bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty ?? UInt256.Zero) > (blockTree.BestSuggestedHeader?.TotalDifficulty ?? UInt256.Zero);
 
-    /// <summary>Returns the maximum number of headers to request from the selected peer.</summary>
+    /// <summary>Returns the maximum number of headers to request from the selected peer. Values of one or less disable forward requests.</summary>
     /// <param name="peer">The peer selected for the forward-header request.</param>
     protected virtual int GetMaxHeadersPerRequest(PeerInfo peer) => peer.MaxHeadersPerRequest();
 

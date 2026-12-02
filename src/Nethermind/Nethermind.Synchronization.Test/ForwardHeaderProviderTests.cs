@@ -79,20 +79,23 @@ public partial class ForwardHeaderProviderTests
         }
     }
 
-    [TestCase(0, 512, 1024UL, 192)]
+    [TestCase(null, 512, 1024UL, 192)]
     [TestCase(384, 512, 1024UL, 384)]
     [TestCase(512, 512, 1024UL, 512)]
     [TestCase(512, 384, 1024UL, 384)]
     [TestCase(512, 512, 200UL, 201)]
-    public async Task Header_request_limit_uses_provider_hook_and_bounds_request(int providerLimit, int maxHeaders, ulong headNumber, int expectedRequest)
+    [TestCase(-1, 512, 1024UL, null)]
+    [TestCase(0, 512, 1024UL, null)]
+    [TestCase(1, 512, 1024UL, null)]
+    public async Task Header_request_limit_uses_provider_hook_and_bounds_request(int? providerLimit, int maxHeaders, ulong headNumber, int? expectedRequest)
     {
         await using IContainer node = CreateNode(builder =>
         {
-            if (providerLimit > 0)
+            if (providerLimit is int limit)
             {
                 builder.RegisterType<ConfigurableForwardHeaderProvider>()
                     .As<IForwardHeaderProvider>()
-                    .WithParameter(new TypedParameter(typeof(int), providerLimit))
+                    .WithParameter(new TypedParameter(typeof(int), limit))
                     .InstancePerLifetimeScope();
             }
         });
@@ -109,8 +112,16 @@ public partial class ForwardHeaderProviderTests
 
         using IOwnedReadOnlyList<BlockHeader?>? headers = await ctx.ForwardHeaderProvider.GetBlockHeaders(0, (ulong)maxHeaders, CancellationToken.None);
 
-        Assert.That(headers, Is.Not.Null);
-        await syncPeer.Received(1).GetBlockHeaders(0, expectedRequest, 0, Arg.Any<CancellationToken>());
+        if (expectedRequest is int request)
+        {
+            Assert.That(headers, Is.Not.Null);
+            await syncPeer.Received(1).GetBlockHeaders(0, request, 0, Arg.Any<CancellationToken>());
+        }
+        else
+        {
+            Assert.That(headers, Is.Null);
+            await syncPeer.DidNotReceive().GetBlockHeaders(Arg.Any<ulong>(), Arg.Any<int>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
+        }
     }
 
     [Test]
