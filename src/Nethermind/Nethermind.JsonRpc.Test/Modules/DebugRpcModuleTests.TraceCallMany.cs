@@ -191,11 +191,18 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceCallMany_shares_preparation_and_isolates_calls([Values("buffered", "streaming", "javascript")] string mode, [Values] bool flatDb)
+    public Task Debug_traceCallMany_shares_preparation_and_isolates_calls([Values("buffered", "streaming", "javascript")] string mode, [Values] bool flatDb) =>
+        AssertCallIsolation(Prague.Instance, mode, flatDb);
+
+    [Test]
+    public Task Debug_traceCallMany_isolates_storage_before_Byzantium() =>
+        AssertCallIsolation(Frontier.Instance, "buffered", flatDb: false);
+
+    private static async Task AssertCallIsolation(IReleaseSpec spec, string mode, bool flatDb)
     {
         int preparations = 0;
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithFlatDb(flatDb)
-            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance))
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(spec))
                 .AddDecorator<IBlockhashStore>((_, inner) => new CountingBlockhashStore(inner, () => preparations++)));
         const string key = "0x0000000000000000000000000000000000000000000000000000000000000000";
         const string value = "0x000000000000000000000000000000000000000000000000000000000000002a";
@@ -223,8 +230,47 @@ public partial class DebugRpcModuleTests
             Assert.That(JToken.DeepEquals(result[0]![0], expected), Is.True, response);
             Assert.That(JToken.DeepEquals(result[0]![2], expected), Is.True, response);
             Assert.That(JToken.DeepEquals(result[1]![0], expected), Is.True, response);
-            Assert.That(preparations, Is.InRange(1, 2), "a failed call can reopen the scope");
+            if (spec.IsEip658Enabled)
+                Assert.That(preparations, Is.InRange(1, 2), "a failed call can reopen the scope");
         }
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_preserves_the_frame_transaction_nonce()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc call = new()
+        {
+            From = TestItem.AddressC,
+            To = TestItem.AddressC,
+            MaxFeePerGas = 0,
+            MaxPriorityFeePerGas = 0,
+            Frames = [
+                new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000 },
+                new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000 }
+            ],
+            Signatures = [new FrameSignatureForRpc { Scheme = TxFrameSignature.SchemeSecp256k1 }]
+        };
+        object options = new
+        {
+            streamMode = false,
+            stateOverrides = new Dictionary<string, object>
+            {
+                [TestItem.AddressC.ToString()] = new { nonce = "0x7" },
+                [TestItem.AddressB.ToString()] = new { code = "0x6001b060005260206000f3" }
+            }
+        };
+        // Genesis skips block access list construction, so the frame calls reuse the same prepared state.
+        const string block = "0x0";
+        string single = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall", call, block, options);
+        JToken expected = JToken.Parse(single)["result"]!;
+        JToken? afterTxParam = expected["structLogs"]!.SkipWhile(step => (string?)step["op"] != "TXPARAM").Skip(1).FirstOrDefault();
+        Assert.That((string?)afterTxParam?["stack"]?.Last, Is.EqualTo("0x0"), single);
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany",
+            new[] { CreateBundle(call, call) }, block, options);
+        JArray traces = (JArray)JToken.Parse(response)["result"]![0]!;
+        Assert.That(traces, Has.Count.EqualTo(2));
+        Assert.That(traces.All(trace => JToken.DeepEquals(trace, expected)), Is.True, response);
     }
 
     [Test]

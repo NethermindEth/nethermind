@@ -1386,7 +1386,7 @@ public class DebugRpcModule(
                 _logger.Trace($"{nameof(debug_traceCallMany)} completed: {bundles.Length} bundles, {totalTransactions} transactions via simple path");
             }
 
-            return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Success(StreamBundleTraces(bundleTraces, timeout));
+            return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Deferred(StreamBundleTraces(bundleTraces, timeout));
         }
         catch
         {

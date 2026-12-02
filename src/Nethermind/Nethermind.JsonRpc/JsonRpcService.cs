@@ -206,10 +206,9 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
                     break;
             }
 
-            // A streamed result executes while the response is written, after this method has returned, on state the
-            // module owns (its overridable world state env). Returning the module now would let the next rental run on
-            // that same env concurrently, so the rental has to last until the response is disposed.
-            if (returnImmediately && resultWrapper is JsonRpcResponse invocationResponse && invocationResponse.TryGetStreamableResult(out _))
+            // Streamed traces and lazy buffered call bundles use the module's world state during serialization.
+            if (returnImmediately && resultWrapper is JsonRpcResponse invocationResponse &&
+                (invocationResponse.RequiresModuleDuringSerialization || invocationResponse.TryGetStreamableResult(out _)))
             {
                 returnImmediately = false;
                 returnAction = CreateReturnAction(method, rpcModule);

@@ -13,7 +13,6 @@ using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
-using Nethermind.Int256;
 using Nethermind.State.OverridableEnv;
 
 namespace Nethermind.Consensus.Tracing;
@@ -26,7 +25,6 @@ public partial class GethStyleTracer
     {
         private readonly TracerRuntime.Batch _runtime = new();
         private Scope<BlockProcessingComponents>? _scope;
-        private UInt256? _blobFee;
         private Dictionary<Address, ulong>? _originalNonces;
         private bool _disposed;
         internal CallBatchPreparation Preparation { get; } = new();
@@ -37,9 +35,6 @@ public partial class GethStyleTracer
             tx.Hash ??= tx.CalculateHash();
             // A buffered caller may enumerate an inner bundle after disposing the outer enumerator.
             if (_disposed) return owner.TraceCall(header, tx, options, token, writer, pipeWriter);
-            UInt256? fee = GetCallBlobBaseFee(tx, options);
-            if (_blobFee != fee) CloseScope();
-            _blobFee = fee;
             try
             {
                 _scope ??= env.BuildAndOverride(header.Clone(), stateOverride: null);
