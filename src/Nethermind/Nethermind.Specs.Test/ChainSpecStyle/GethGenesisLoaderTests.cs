@@ -623,6 +623,32 @@ public class GethGenesisLoaderTests
         }
     }
 
+    [TestCase("eip8141PrototypeTime", true)]
+    [TestCase("eip8141PrototypeTime", false)]
+    [TestCase("bogotaDevnet2Time", true)]
+    [TestCase("bogotaDevnet2Time", false)]
+    public void Explicit_devnet_label_overrides_bogotaTime_in_either_key_order(string label, bool labelFirst)
+    {
+        string bogota = "\"bogotaTime\": 15";
+        string explicitLabel = $"\"{label}\": 30";
+        string keys = labelFirst ? $"{explicitLabel}, {bogota}" : $"{bogota}, {explicitLabel}";
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"amsterdamTime\": 0, {keys}");
+
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+        IReleaseSpec atBogota = provider.GetSpec(ForkActivation.TimestampOnly(15));
+        IReleaseSpec atLabel = provider.GetSpec(ForkActivation.TimestampOnly(30));
+        bool devnet2Delayed = label == "bogotaDevnet2Time";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(atBogota.IsEip7805Enabled, Is.True);
+            Assert.That(atBogota.IsEip8250Enabled, Is.True);
+            Assert.That(atBogota.IsEip8141Enabled, Is.EqualTo(devnet2Delayed));
+            Assert.That(atBogota.IsEip8253Enabled, Is.EqualTo(!devnet2Delayed));
+            Assert.That(atLabel.IsEip8141Enabled, Is.True);
+            Assert.That(atLabel.IsEip8253Enabled, Is.True);
+        }
+    }
+
     [Test]
     public void BogotaTime_alone_schedules_the_whole_devnet_eip_set()
     {

@@ -63,15 +63,17 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Bpo2Time { get => GetTime(); set => SetTime(value); }
     public ulong? AmsterdamTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Schedules <see cref="Bogota"/> together with the <see cref="BogotaDevnet2"/> EIP set and its ancestors above Amsterdam.</summary>
+    /// <remarks>An explicit <see cref="Eip8141PrototypeTime"/> or <see cref="BogotaDevnet2Time"/> wins whatever the key order.</remarks>
     public ulong? BogotaTime
     {
         get => GetTime();
         set
         {
             SetTime(value);
-            SetTime(value, nameof(Eip8141Prototype));
-            SetTime(value, nameof(FramesDevnet1));
-            SetTime(value, nameof(BogotaDevnet2));
+            if (value is not { } time) return;
+            _timestamps.TryAdd(nameof(Eip8141Prototype), time);
+            _timestamps.TryAdd(nameof(FramesDevnet1), time);
+            _timestamps.TryAdd(nameof(BogotaDevnet2), time);
         }
     }
     public ulong? Bpo3Time { get => GetTime(); set => SetTime(value); }
