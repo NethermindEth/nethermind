@@ -25,7 +25,9 @@ public class FlatStateReader(
         if (accounts.IsEmpty) return;
         using ReadOnlySnapshotBundle reader = GatherForRead(baseBlock, ReaderFlags.None);
         if (!reader.SupportsPrefetch) return;
-        Span<Address> samples = accounts[..Math.Min(accounts.Length, BasePersistence.PrefetchSamples)];
+        BasePersistence.AccountSamples buffer = default;
+        Span<Address> samples = buffer;
+        samples = samples[..BasePersistence.FillSamples<Address>(accounts, samples)];
         IPersistence.PrefetchColumns columns = reader.PlanPrefetch(samples, []);
         if (columns != IPersistence.PrefetchColumns.None) reader.Prefetch(columns, accounts, [], default);
     }

@@ -84,16 +84,16 @@ namespace Nethermind.Consensus.Processing
         {
             Transaction[]? il = block.InclusionListTransactions;
             if (!InclusionListValidator.HasRoom(block, il, spec)) return;
-            using ArrayPoolList<int> candidates = InclusionListValidator.SelectCandidates(block, il, spec);
+            using ArrayPoolList<int> candidates = InclusionListValidator.SelectCandidates(block, il, spec, missingSendersOnly: true);
             if (candidates.Count == 0) return;
             byte[][]? wire = block.EncodedInclusionListTransactions;
-            using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
             if (candidates.Count <= 3)
             {
                 foreach (int i in candidates.AsSpan()) RecoverCandidate(i);
             }
             else
             {
+                using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
                 ParallelUnbalancedWork.For(0, candidates.Count, i => RecoverCandidate(candidates[i]));
             }
 

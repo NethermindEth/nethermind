@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
-using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -73,34 +72,37 @@ public static class InclusionListValidator
         return minimum <= block.GasLimit - block.GasUsed;
     }
 
-    internal static ArrayPoolList<int> SelectCandidates(Block block, Transaction[] il, IReleaseSpec spec)
+    internal static ArrayPoolList<int> SelectCandidates(Block block, Transaction[] il, IReleaseSpec spec, bool missingSendersOnly = false)
     {
         // The producer tries inclusion-list entries first. Consume a matching prefix without building a hash set.
         int start = block.MatchingInclusionListPrefix(il);
-        Transaction[] transactions = block.Transactions;
-
-        HashSet<Hash256>? omitted = null;
-        if (start < il.Length && transactions.Length != 0)
-        {
-            omitted = [with(il.Length - start)];
-            foreach (Transaction tx in il.AsSpan(start))
-                if (tx.Hash is { } hash) omitted.Add(hash);
-            foreach (Transaction tx in transactions)
-            {
-                if (omitted.Count == 0) break;
-                if (tx.Hash is { } hash) omitted.Remove(hash);
-            }
-        }
-
         ArrayPoolList<int> candidates = new(0);
+        HashSet<Hash256>? omitted = null;
         for (int i = start; i < il.Length; i++)
         {
             Transaction tx = il[i];
-            if (IsCandidate(tx, block, spec)
-                && (omitted is null || tx.Hash is not { } hash || omitted.Contains(hash)))
-                candidates.Add(i);
+            if ((missingSendersOnly && tx.SenderAddress is not null) || !IsCandidate(tx, block, spec)) continue;
+            if (block.Transactions.Length != 0 && tx.Hash is { } hash)
+            {
+                omitted ??= GetOmittedHashes(il.AsSpan(i), block.Transactions);
+                if (!omitted.Contains(hash)) continue;
+            }
+            candidates.Add(i);
         }
         return candidates;
+    }
+
+    private static HashSet<Hash256> GetOmittedHashes(ReadOnlySpan<Transaction> entries, Transaction[] transactions)
+    {
+        HashSet<Hash256> omitted = [with(entries.Length)];
+        foreach (Transaction tx in entries)
+            if (tx.Hash is { } hash) omitted.Add(hash);
+        foreach (Transaction tx in transactions)
+        {
+            if (omitted.Count == 0) break;
+            if (tx.Hash is { } hash) omitted.Remove(hash);
+        }
+        return omitted;
     }
 
     internal static bool IsCandidate(Transaction tx, Block block, IReleaseSpec spec) =>
@@ -122,7 +124,7 @@ public static class InclusionListValidator
                 using ArrayPoolListRef<Address> senders = new(count);
                 foreach (ref readonly Candidate candidate in batch)
                     if (accounts?.ContainsKey(candidate.Sender) != true) senders.Add(candidate.Sender);
-                Span<Address> unique = BlockCachePreWarmer.SortUnique(senders.AsSpan(), default(AddressComparer));
+                Span<Address> unique = senders.AsSpan().SortUnique(default(AddressComparer));
                 if (unique.Length >= 4) state.PrefetchAccounts(unique);
             }
 

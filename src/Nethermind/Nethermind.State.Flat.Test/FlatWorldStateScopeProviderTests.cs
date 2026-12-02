@@ -2697,6 +2697,28 @@ public class FlatWorldStateScopeProviderTests
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
+    [Test]
+    public void FlatStateReader_prefetches_every_account_when_planning_modifies_the_samples()
+    {
+        Address[] accounts = Enumerable.Range(0, 2 * BasePersistence.PrefetchSamples)
+            .Select(i => new Address(i.ToString("x40"))).ToArray();
+        Address[] expected = [.. accounts];
+        PrefetchRecordingReader persistence = new();
+        IFlatDbManager manager = Substitute.For<IFlatDbManager>();
+        manager.GatherReadOnlySnapshotBundle(Arg.Any<StateId>(), ReaderFlags.None)
+            .Returns(_ => new ReadOnlySnapshotBundle(new SnapshotPooledList(0), persistence, false, PersistedSnapshotStack.Empty(), bufferPin: null));
+        using TestMemDb codeDb = new();
+        FlatStateReader reader = new(codeDb, manager, NullHistoricalTrieVisitor.Instance);
+
+        reader.PrefetchAccounts(null, accounts);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persistence.AccountSamples, Is.EqualTo(expected.Where((_, i) => i % 2 == 0)));
+            Assert.That(persistence.Accounts, Is.EqualTo(expected));
+        }
+    }
+
     /// <summary>A persistence reader that holds nothing and records the keys it is asked to prefetch.</summary>
     private sealed class PrefetchRecordingReader : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader
     {
@@ -2723,6 +2745,7 @@ public class FlatWorldStateScopeProviderTests
         {
             AccountSamples.AddRange(accountSamples);
             SlotSamples.AddRange(slotSamples);
+            accountSamples.Clear();
             return Plan;
         }
 

@@ -2167,21 +2167,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     internal const int MinCalldataWordsForAddressWarm = 8;
     internal const int MaxCalldataAddressesPerBlock = 4096;
 
-    /// <summary>Sorts <paramref name="items"/> and moves each distinct item to the front once.</summary>
-    /// <returns>The distinct items, a prefix of <paramref name="items"/>.</returns>
-    internal static Span<T> SortUnique<T, TComparer>(Span<T> items, TComparer comparer) where TComparer : IComparer<T>
-    {
-        if (items.Length < 2) return items;
-        items.Sort(comparer);
-        int unique = 1;
-        for (int i = 1; i < items.Length; i++)
-        {
-            if (comparer.Compare(items[i], items[unique - 1]) != 0) items[unique++] = items[i];
-        }
-
-        return items[..unique];
-    }
-
     /// <summary>The distinct addresses the block's large calldata names as ABI words, in calldata order; the caller disposes the list.</summary>
     /// <remarks>
     /// Words are deduplicated as they are: an ABI address word is the address left-padded to 32 bytes, the
@@ -2424,7 +2409,7 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     (senders ??= [with(4)]).Add(sender);
             }
             if (senders is not null)
-                senders.Truncate(SortUnique(senders.AsSpan(), default(AddressComparer)).Length);
+                senders.Truncate(senders.AsSpan().SortUnique(default(AddressComparer)).Length);
             return senders;
         }
 
@@ -2477,9 +2462,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     foreach (Withdrawal withdrawal in block.Withdrawals!) accounts[accountCount++] = withdrawal.Address;
                 }
 
-                Span<Address> uniqueAccounts = SortUnique(accounts.AsSpan(0, accountCount), default(AddressComparer));
+                Span<Address> uniqueAccounts = accounts.AsSpan(0, accountCount).SortUnique(default(AddressComparer));
                 // Sorting by account also keeps each account's slots adjacent, so its hash is computed once.
-                Span<StorageCell> uniqueSlots = SortUnique(slots.AsSpan(0, slotCount), default(StorageCellComparer));
+                Span<StorageCell> uniqueSlots = slots.AsSpan(0, slotCount).SortUnique(default(StorageCellComparer));
                 if (uniqueAccounts.IsEmpty && uniqueSlots.IsEmpty) return;
                 worldState.Prefetch(uniqueAccounts, uniqueSlots, token);
             }

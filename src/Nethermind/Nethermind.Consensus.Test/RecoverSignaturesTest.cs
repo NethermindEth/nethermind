@@ -11,6 +11,8 @@ using Nethermind.Core.Threading;
 using Nethermind.Core;
 using NUnit.Framework;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Validators;
+using Nethermind.Core.Collections;
 using NSubstitute;
 using Nethermind.Crypto;
 using Nethermind.Core.Specs;
@@ -106,20 +108,23 @@ public class RecoverSignaturesTest
     }
 
     [Test]
-    public void Inclusion_list_recovers_only_omitted_senders()
+    public void Inclusion_list_recovers_only_omitted_senders([Values(1, 4)] int omittedCount)
     {
         Transaction included = Signed(TestItem.PrivateKeyA, 0);
-        Transaction omitted = Signed(TestItem.PrivateKeyB, 0);
+        Transaction[] omitted = Enumerable.Range(0, omittedCount).Select(i => Signed(TestItem.PrivateKeyB, (ulong)i)).ToArray();
+        Transaction[] entries = [included, .. omitted];
         Block block = Build.A.Block.WithGasLimit(30_000_000).WithTransactions([Signed(TestItem.PrivateKeyA, 0)])
-            .WithInclusionListTransactions([included, omitted]).TestObject;
+            .WithInclusionListTransactions(entries).TestObject;
 
         RecoverSignatures sut = new(new EthereumEcdsa(TestBlockchainIds.ChainId), Substitute.For<ISpecProvider>(), LimboLogs.Instance);
         sut.RecoverInclusionList(block, Bogota.Instance);
+        using ArrayPoolList<int> remaining = InclusionListValidator.SelectCandidates(block, entries, Bogota.Instance, missingSendersOnly: true);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(included.SenderAddress, Is.Null);
-            Assert.That(omitted.SenderAddress, Is.EqualTo(TestItem.AddressB));
+            Assert.That(omitted.Select(tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressB));
+            Assert.That(remaining, Is.Empty);
         }
     }
 

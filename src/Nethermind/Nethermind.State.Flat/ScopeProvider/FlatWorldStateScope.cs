@@ -467,7 +467,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         if (cancellationToken.IsCancellationRequested) return;
 
         ReadOnlySpan<ReadOnlyAccountChanges> changesSpan = accountChanges.AsSpan();
-        SampleBuffers.AccountSamples samples = default;
+        BasePersistence.AccountSamples samples = default;
         Span<Address> accountSamples = samples;
         accountSamples = accountSamples[..SampleBalAccounts(changesSpan, accountSamples)];
         if ((_snapshotBundle.PlanPrefetch(accountSamples, default) & IPersistence.PrefetchColumns.Accounts) == 0)
@@ -528,14 +528,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     /// <summary>Up to <see cref="BasePersistence.PrefetchSamples"/> accounts and slots, on the stack.</summary>
     private struct SampleBuffers
     {
-        public AccountSamples Accounts;
+        public BasePersistence.AccountSamples Accounts;
         public SlotSamples Slots;
-
-        [InlineArray(BasePersistence.PrefetchSamples)]
-        public struct AccountSamples
-        {
-            private Address _element;
-        }
 
         [InlineArray(BasePersistence.PrefetchSamples)]
         public struct SlotSamples
