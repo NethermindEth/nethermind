@@ -80,7 +80,6 @@ internal sealed class BulkSetWorkingState : IDisposable
     private readonly ArrayPoolList<SetOneFrame> _frames = new(MaxKeyNibbles, MaxKeyNibbles);
 
     private NativeMemoryList<int> _collected = NativeMemoryList<int>.Empty();
-    private NativeMemoryList<int> _order = NativeMemoryList<int>.Empty();
     private NativeMemoryList<int> _hashed = NativeMemoryList<int>.Empty();
     private NativeMemoryList<int> _recordStarts = NativeMemoryList<int>.Empty();
     private NativeMemoryList<(int Start, int Length)> _messages = NativeMemoryList<(int Start, int Length)>.Empty();
@@ -97,7 +96,6 @@ internal sealed class BulkSetWorkingState : IDisposable
     public Span<SetOneFrame> Frames => _frames.AsSpan();
 
     public Span<int> Collected => _collected.AsSpan();
-    public Span<int> Order => _order.AsSpan();
     public Span<int> Hashed => _hashed.AsSpan();
     public Span<int> RecordStarts => _recordStarts.AsSpan();
     public Span<(int Start, int Length)> Messages => _messages.AsSpan();
@@ -157,7 +155,6 @@ internal sealed class BulkSetWorkingState : IDisposable
 
         int capacity = (int)BitOperations.RoundUpToPowerOf2((uint)count);
         Reallocate(ref _collected, capacity);
-        Reallocate(ref _order, capacity);
         Reallocate(ref _hashed, capacity);
         Reallocate(ref _recordStarts, capacity);
         Reallocate(ref _messages, capacity);
@@ -178,7 +175,6 @@ internal sealed class BulkSetWorkingState : IDisposable
         _children.Dispose();
         _frames.Dispose();
         _collected.Dispose();
-        _order.Dispose();
         _hashed.Dispose();
         _recordStarts.Dispose();
         _messages.Dispose();
