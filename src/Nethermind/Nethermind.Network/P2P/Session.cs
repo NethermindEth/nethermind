@@ -34,8 +34,8 @@ namespace Nethermind.Network.P2P
 
     internal interface IMessageLimitSession
     {
-        /// <summary>Whether a packet exceeds its protocol's message-data ceiling, checked against the advertised uncompressed
-        /// size before decompression.</summary>
+        /// <summary>Whether a packet exceeds the cap its protocol's handler declares through <see cref="IMessageDataLimits"/>,
+        /// checked against the advertised uncompressed size before decompression.</summary>
         bool ExceedsMessageLimit(int adaptivePacketType, int uncompressedLength);
     }
 
@@ -288,15 +288,12 @@ namespace Nethermind.Network.P2P
             void TraceDeliverMessage(T msg) => _logger.Trace($"P2P to deliver {msg.Protocol}.{msg.PacketType} on {this:hide}");
         }
 
-        /// <remarks>Caps <c>eth/74</c> DependencyProofs; data within the cap needs no protocol lookup.</remarks>
-        bool IMessageLimitSession.ExceedsMessageLimit(int adaptivePacketType, int uncompressedLength)
-        {
-            if (uncompressedLength <= Subprotocols.Eth.V74.Eth74Protocol.LocalMaxResponseBytes || _routes is not { } routes) return false;
-            (string? protocol, int messageId) = routes.Resolver.ResolveProtocol(adaptivePacketType);
-            return protocol == Protocol.Eth && _protocols.TryGetValue(Protocol.Eth, out IProtocolHandler? eth)
-                && eth.ProtocolVersion >= EthVersions.Eth74
-                && Subprotocols.Eth.V74.Eth74Protocol.ExceedsMessageLimit(messageId, uncompressedLength);
-        }
+        /// <remarks>Data within the smallest cap any registered handler declares needs no protocol lookup.</remarks>
+        bool IMessageLimitSession.ExceedsMessageLimit(int adaptivePacketType, int uncompressedLength) =>
+            uncompressedLength > Volatile.Read(ref _minMessageDataLimit)
+            && _routes is { } routes
+            && GetIncomingRoute(routes, adaptivePacketType) is { Handler: IMessageDataLimits limits } route
+            && uncompressedLength > limits.GetMaxMessageDataLength(route.MessageId);
 
         public bool TryGetProtocolHandler(string protocolCode, out IProtocolHandler handler) => _protocols.TryGetValue(protocolCode, out handler);
 
@@ -630,6 +627,14 @@ namespace Nethermind.Network.P2P
             }
 
             _routes = new MessageRoutes(GetOrCreateResolver(), _protocols);
+            if (handler is IMessageDataLimits limits)
+            {
+                for (int messageId = 0; messageId < handler.MessageIdSpaceSize; messageId++)
+                {
+                    int limit = limits.GetMaxMessageDataLength(messageId);
+                    if (limit < _minMessageDataLimit) Volatile.Write(ref _minMessageDataLimit, limit);
+                }
+            }
 
             [DoesNotReturn, StackTraceHidden]
             void ThrowP2PNotStarted(IProtocolHandler h)
@@ -678,6 +683,7 @@ namespace Nethermind.Network.P2P
         }
 
         private MessageRoutes _routes;
+        private int _minMessageDataLimit = int.MaxValue;
 
         private class AdaptiveCodeResolver
         {

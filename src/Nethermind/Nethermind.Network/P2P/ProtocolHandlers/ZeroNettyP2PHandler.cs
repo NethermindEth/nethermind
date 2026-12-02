@@ -136,7 +136,7 @@ public class ZeroNettyP2PHandler(ISession session, ILogManager logManager) : Sim
         }
     }
 
-    // eth/74 DependencyProofs is bounded by its advertised uncompressed size, before any decompression.
+    // A protocol's own message caps apply to the advertised uncompressed size, before any decompression.
     private bool ExceedsProtocolLimit(int packetType, int uncompressedLength) =>
         _session is IMessageLimitSession limited && limited.ExceedsMessageLimit(packetType, uncompressedLength);
 

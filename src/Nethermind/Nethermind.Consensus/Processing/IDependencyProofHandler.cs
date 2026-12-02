@@ -3,23 +3,21 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Specs;
 
 namespace Nethermind.Consensus.Processing;
 
-/// <summary>A version of the EIP-8141 block <c>dependency_proof</c>: what a non-empty proof whose first byte is
-/// <see cref="Version"/> proves, and how a block being produced builds one.</summary>
+/// <summary>A form of the EIP-8141 block <c>dependency_proof</c>: what it proves and how a produced block builds one.</summary>
 /// <remarks>
-/// Registered by the EIP that defines the version. <see cref="BlockDependencyProof"/> checks the proof against the header
-/// before a handler sees it, so a handler checks only what the proof means for the block's transactions. A block without
-/// dependencies carries the empty proof, which every handler takes as proving nothing.
+/// The proof carries no version, so the fork in effect for a block picks the handler.
+/// <see cref="BlockDependencyProof"/> checks the proof against the header before a handler sees it.
 /// </remarks>
 public interface IDependencyProofHandler
 {
-    /// <summary>The first byte of a non-empty proof of this version.</summary>
-    byte Version { get; }
+    /// <summary>Whether this handler reads the dependency proofs of blocks under <paramref name="spec"/>.</summary>
+    bool IsActive(IReleaseSpec spec);
 
-    /// <summary>The largest proof of this version, version byte included, at most
-    /// <see cref="Eip8141Constants.MaxDependencyProofBytes"/>.</summary>
+    /// <summary>The largest proof this handler reads, at most <see cref="Eip8141Constants.MaxDependencyProofBytes"/>.</summary>
     int MaxBytes { get; }
 
     /// <summary>Checks a received block's transactions against <paramref name="proof"/> and readies them to execute.</summary>

@@ -246,12 +246,12 @@ public partial class BlockProcessor(
         }
 
         TxReceipt[] receipts;
-        using (hasDependencyProof && !isProducing ? BlockDependencyProof.Attach(block, dependencyProofHandler, options.ContainsFlag(ProcessingOptions.NoValidation)) : null)
+        using (hasDependencyProof && !isProducing ? BlockDependencyProof.Attach(block, dependencyProofHandler, spec, options.ContainsFlag(ProcessingOptions.NoValidation)) : null)
         {
             receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
         }
 
-        if (hasDependencyProof && isProducing) BlockDependencyProof.Build(block, dependencyProofHandler);
+        if (hasDependencyProof && isProducing) BlockDependencyProof.Build(block, dependencyProofHandler, spec);
 
         // Signal that transactions are done — subscribers can cancel background work (e.g. prewarmer)
         // to free the thread pool for blooms, receipts root, state root parallel work below

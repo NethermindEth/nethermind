@@ -79,7 +79,6 @@ public static class FrameExceptionFragments
     public static readonly string[] DependencyProof =
     [
         BlockDependencyProof.TooLarge,
-        BlockDependencyProof.UnsupportedVersion,
         FrameTxDependencyProof.Malformed,
         FrameTxDependencyProof.ProofCountMismatch,
         FrameTxDependencyProof.ProofMismatch,

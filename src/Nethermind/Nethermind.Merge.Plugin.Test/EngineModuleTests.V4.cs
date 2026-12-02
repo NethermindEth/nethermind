@@ -420,7 +420,7 @@ public partial class EngineModuleTests
             EngineApiVersions.NewPayload.V4 => (await rpc.engine_newPayloadV4(ExecutionPayloadV3.Create(block), [], Keccak.Zero, [])).ErrorCode,
             EngineApiVersions.NewPayload.V5 => (await rpc.engine_newPayloadV5(ExecutionPayloadV4.Create(block), [], Keccak.Zero, [])).ErrorCode,
             EngineApiVersions.NewPayload.V6 => (await rpc.engine_newPayloadV6(ExecutionPayloadV4.Create(block), [], Keccak.Zero, [], [])).ErrorCode,
-            EngineApiVersions.NewPayload.V7 => (await rpc.engine_newPayloadV7(ExecutionPayloadV5.Create(block), [], Keccak.Zero, [], [])).ErrorCode,
+            EngineApiVersions.NewPayload.V7 => (await rpc.engine_newPayloadV7(ExecutionPayloadV5.Create(block), [], Keccak.Zero, [])).ErrorCode,
             _ => throw new ArgumentOutOfRangeException(nameof(version))
         };
     }
@@ -458,12 +458,12 @@ public partial class EngineModuleTests
                 .SetArgDisplayNames($"V{version}", spec.Name);
         }
 
-        // execution-apis#1041: once EIP-8141 is active the payload carries its dependency proof, which only V7 takes.
-        IReleaseSpec bogotaWithFrames = new OverridableReleaseSpec(Bogota.Instance) { IsDependencyProofEnabled = true };
-        yield return new TestCaseData(bogotaWithFrames, EngineApiVersions.NewPayload.V6) { ExpectedResult = MergeErrorCodes.UnsupportedFork }
-            .SetArgDisplayNames("V6", "Bogota+EIP-8141");
-        yield return new TestCaseData(bogotaWithFrames, EngineApiVersions.NewPayload.V7) { ExpectedResult = ErrorCodes.None }
-            .SetArgDisplayNames("V7", "Bogota+EIP-8141");
+        // execution-apis#1028: once dependency proofs are active the payload carries one, which only V7 takes.
+        IReleaseSpec amsterdamWithProof = new OverridableReleaseSpec(Amsterdam.Instance) { IsDependencyProofEnabled = true };
+        yield return new TestCaseData(amsterdamWithProof, EngineApiVersions.NewPayload.V5) { ExpectedResult = MergeErrorCodes.UnsupportedFork }
+            .SetArgDisplayNames("V5", "Amsterdam+dependency proof");
+        yield return new TestCaseData(amsterdamWithProof, EngineApiVersions.NewPayload.V7) { ExpectedResult = ErrorCodes.None }
+            .SetArgDisplayNames("V7", "Amsterdam+dependency proof");
     }
 
     [TestCase(30)]

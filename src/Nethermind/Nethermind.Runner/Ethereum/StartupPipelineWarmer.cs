@@ -512,7 +512,7 @@ internal static class StartupPipelineWarmer
             : spec.WithdrawalsEnabled ? "engine_newPayloadV2" : "engine_newPayloadV1";
         ExecutionPayload payload = spec.IsDependencyProofEnabled ? ExecutionPayloadV5.Create(block)
             : spec.IsEip7928Enabled ? ExecutionPayloadV4.Create(block) : ExecutionPayloadV3.Create(block);
-        object[] parameters = spec.IsEip7805Enabled || spec.IsDependencyProofEnabled
+        object[] parameters = spec.IsEip7805Enabled && !spec.IsDependencyProofEnabled
             ? [payload, Array.Empty<Hash256>(), Keccak.Zero, Array.Empty<byte[]>(), Array.Empty<byte[]>()]
             : spec.RequestsEnabled
             ? [payload, Array.Empty<Hash256>(), Keccak.Zero, Array.Empty<byte[]>()]
