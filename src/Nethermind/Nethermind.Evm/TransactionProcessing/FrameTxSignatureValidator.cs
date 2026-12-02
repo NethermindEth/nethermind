@@ -145,7 +145,7 @@ public static class FrameTxSignatureValidator
             }
 
             ValueHash256 message = signature.Msg.IsEmpty ? sigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(signature.Msg.Span);
-            Address resolvedSigner = signature.Signer ?? tx.SenderAddress!;
+            Address? resolvedSigner = signature.Signer ?? tx.SenderAddress;
 
             bool ok = signature.Scheme switch
             {
@@ -298,7 +298,7 @@ public static class FrameTxSignatureValidator
         return skipVerification || HasCanonicalSecp256k1RS(raw) ? null : NonCanonicalSignature;
     }
 
-    private static bool ValidateSecp256k1(TxFrameSignature signature, Address resolvedSigner, in ValueHash256 message, IEthereumEcdsa ecdsa, bool skipVerification, out string? error)
+    private static bool ValidateSecp256k1(TxFrameSignature signature, Address? resolvedSigner, in ValueHash256 message, IEthereumEcdsa ecdsa, bool skipVerification, out string? error)
     {
         ReadOnlySpan<byte> raw = signature.Signature.Span;
         error = Secp256k1ShapeError(raw, skipVerification);
@@ -314,7 +314,7 @@ public static class FrameTxSignatureValidator
     }
 
     /// <summary>The checks of a P256 entry that need no elliptic-curve work.</summary>
-    private static string? P256ShapeError(ReadOnlySpan<byte> raw, Address resolvedSigner, IPrecompile? p256Precompile, bool skipVerification)
+    private static string? P256ShapeError(ReadOnlySpan<byte> raw, Address? resolvedSigner, IPrecompile? p256Precompile, bool skipVerification)
     {
         if (raw.Length != TxFrameSignature.P256SignatureLength) return InvalidSignatureLength;
         if (skipVerification) return p256Precompile is null ? P256NotSupported : null;
@@ -325,20 +325,20 @@ public static class FrameTxSignatureValidator
         if (r.IsZero || r >= SecP256r1Curve.N || s.IsZero || s > SecP256r1Curve.HalfN) return NonCanonicalP256Signature;
 
         ReadOnlySpan<byte> publicKey = raw[64..128]; // qx || qy
-        if (!resolvedSigner.Equals(ValueKeccak.Compute(publicKey).Bytes[12..])) return InvalidP256Signer;
+        if (resolvedSigner is null || !resolvedSigner.Equals(ValueKeccak.Compute(publicKey).Bytes[12..])) return InvalidP256Signer;
 
         // Verified through the EVM's own P256VERIFY so semantics stay byte-identical.
         return p256Precompile is null ? P256NotSupported : null;
     }
 
-    private static bool ValidateP256(TxFrameSignature signature, Address resolvedSigner, in ValueHash256 message, IPrecompile? p256Precompile, IReleaseSpec spec, bool skipVerification, bool cacheable, out string? error)
+    private static bool ValidateP256(TxFrameSignature signature, Address? resolvedSigner, in ValueHash256 message, IPrecompile? p256Precompile, IReleaseSpec spec, bool skipVerification, bool cacheable, out string? error)
     {
         ReadOnlySpan<byte> raw = signature.Signature.Span;
         error = P256ShapeError(raw, resolvedSigner, p256Precompile, skipVerification);
         if (error is not null) return false;
         if (skipVerification) return true;
 
-        return VerifyP256(signature, raw, resolvedSigner, in message, p256Precompile!, spec, cacheable) // the shape check required it
+        return VerifyP256(signature, raw, resolvedSigner!, in message, p256Precompile!, spec, cacheable) // the shape check required both
             || Fail(InvalidSignature, out error);
     }
 
@@ -412,7 +412,7 @@ public static class FrameTxSignatureValidator
             error = signature.Scheme switch
             {
                 TxFrameSignature.SchemeSecp256k1 => Secp256k1ShapeError(signature.Signature.Span, skipVerification: false),
-                TxFrameSignature.SchemeP256 => P256ShapeError(signature.Signature.Span, signature.Signer ?? tx.SenderAddress!, p256Precompile, skipVerification: false),
+                TxFrameSignature.SchemeP256 => P256ShapeError(signature.Signature.Span, signature.Signer ?? tx.SenderAddress, p256Precompile, skipVerification: false),
                 _ => InvalidSignature,
             };
             if (error is not null) return false;

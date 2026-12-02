@@ -257,18 +257,26 @@ public class FrameTxSignatureValidatorTests
     }
 
     [Test]
-    public void Validate_P256SignerMismatchesPublicKey_ReturnsFalse()
+    public void Validate_P256SignerMismatchesPublicKey_ReturnsFalse([Values] bool unsetSender, [Values] bool preemptible)
     {
-        // The signer must be keccak256(qx || qy)[12:]; r/s are low-s so the signer check is what is reached.
+        // The signer must be keccak256(qx || qy)[12:], and an unset SenderAddress with no entry signer
+        // must still report InvalidP256Signer rather than dereferencing null; r/s are low-s so the signer check is reached.
         Transaction tx = CreateFrameTx();
+        if (unsetSender) tx.SenderAddress = null;
         byte[] raw = new byte[TxFrameSignature.P256SignatureLength];
         raw[31] = 1; // r = 1
         raw[63] = 1; // s = 1
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeP256, TestItem.AddressB, default, raw)];
+        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeP256, unsetSender ? null : TestItem.AddressB, default, raw)];
+
+        bool preempted = false;
+        bool valid = preemptible
+            ? FrameTxSignatureValidator.Validate(tx, _ethereumEcdsa, SecP256r1Precompile.Instance, _spec, static () => false, out preempted, out string? error)
+            : Validate(tx, out error);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Validate(tx, out string? error), Is.False);
+            Assert.That(valid, Is.False);
+            Assert.That(preempted, Is.False);
             Assert.That(error, Is.EqualTo(FrameTxSignatureValidator.InvalidP256Signer));
         }
     }
