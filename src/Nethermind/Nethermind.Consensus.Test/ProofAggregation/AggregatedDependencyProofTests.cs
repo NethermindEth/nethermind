@@ -50,22 +50,9 @@ namespace Nethermind.Consensus.Test.ProofAggregation;
 
 /// <summary>The EIP-8288 aggregated dependency proof: its encoding, its checks on a received block, and its production
 /// under each <see cref="DependencyProofAggregation"/> mode.</summary>
-[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class AggregatedDependencyProofTests
 {
     private static readonly IReleaseSpec Spec = Eip8288Prototype.Instance;
-
-    private bool _idWasEnabled;
-
-    [SetUp]
-    public void EnableTheEip8288Id()
-    {
-        _idWasEnabled = FrameTxId.IsEnabled;
-        FrameTxId.IsEnabled = true;
-    }
-
-    [TearDown]
-    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
 
     /// <summary>EIP-8288 <c>get_deps_hash</c>: Keccak-256 of each dependency's message then key, deduplicated and sorted by
     /// message then key, not in leanVM's key-then-message claim order.</summary>
@@ -281,7 +268,7 @@ public class AggregatedDependencyProofTests
             Assert.That(produced.Header.DependencyProofHash, Is.EqualTo(Keccak.Compute(produced.DependencyProof!)));
             Assert.That(produced.Header.BlockDepsHash, Is.EqualTo(AggregatedDependencyProof.DepsHash(produced.Transactions)));
             Assert.That(produced.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(produced.Transactions)));
-            Assert.That(produced.Transactions[0].Hash, Is.EqualTo(complete.CalculateHash()));
+            Assert.That(produced.Transactions[0].Hash, Is.EqualTo(FrameTxId.Compute(complete, stable: true)));
             Assert.That(produced.Transactions[0].Frames!.Select(static f => f.IsProofStripped), Is.EqualTo(new[] { true, false, true, false }));
             Assert.That(() => Verify(received, verifier), Throws.Nothing);
         }
@@ -522,7 +509,7 @@ public class AggregatedDependencyProofTests
             FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakC.Bytes, TestItem.KeccakD.Bytes),
             verify ?? FrameTxTestFrames.SelfVerify());
         tx.ChainId = TestBlockchainIds.ChainId;
-        tx.Hash = tx.CalculateHash();
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
         return tx;
     }
 

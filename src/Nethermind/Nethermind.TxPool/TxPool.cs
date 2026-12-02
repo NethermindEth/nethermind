@@ -17,6 +17,7 @@ using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.Contract.Messages;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Trie;
 using Nethermind.TxPool.Collections;
 using Nethermind.TxPool.Comparison;
@@ -1812,6 +1813,15 @@ namespace Nethermind.TxPool
             {
                 PooledBlobBuffers.Return(tx);
                 return AcceptTxResult.Syncing;
+            }
+
+            if (tx.SupportsFrames)
+            {
+                // EIP-8288: the identity follows the head's fork, and one that omits a proof must not be shadowed by
+                // the rejection of a copy that differed in it.
+                IReleaseSpec headSpec = _specProvider.GetCurrentHeadSpec();
+                FrameTxId.Assign(tx, FrameTxId.AppliesTo(headSpec));
+                if (FrameTxId.OmitsAProof(tx, headSpec) && tx.Hash is { } frameTxHash) ForgetInvalidBlobProofs(frameTxHash);
             }
 
             // Only a frame transaction from a peer draws on a share; the head is read once, so the check and the

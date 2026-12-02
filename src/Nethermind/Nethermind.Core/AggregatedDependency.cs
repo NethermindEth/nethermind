@@ -40,7 +40,7 @@ public static class Eip8288Dependencies
         && frame.ExecutionGasLimit >= StrippedFrameMinGas;
 
     /// <summary>Whether <paramref name="tx"/> has an aggregatable proof frame that still carries its proof.</summary>
-    public static bool HasStrippableFrame(Transaction tx)
+    public static bool HasUnstrippedAggregatableFrame(Transaction tx)
     {
         foreach (TxFrame frame in tx.Frames ?? [])
         {
@@ -54,7 +54,7 @@ public static class Eip8288Dependencies
     /// transaction itself when it has none left to strip.</summary>
     public static Transaction Strip(Transaction tx)
     {
-        if (!HasStrippableFrame(tx)) return tx;
+        if (!HasUnstrippedAggregatableFrame(tx)) return tx;
 
         TxFrame[] frames = (TxFrame[])tx.Frames!.Clone();
         for (int i = 0; i < frames.Length; i++)
@@ -72,7 +72,7 @@ public static class Eip8288Dependencies
     /// <summary>The stripped form of <paramref name="frame"/>, see <see cref="TxFrame.IsProofStripped"/>.</summary>
     public static TxFrame Strip(TxFrame frame) =>
         TxFrame.CreateStripped(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value,
-            frame.Data[..TxFrame.ClaimLength].ToArray(), frame.Proof.Length);
+            frame.Data[..TxFrame.ClaimLength], frame.Proof.Length);
 
     /// <summary>Maps an aggregatable proof frame's claim, its key and resolved message, to its EIP-8288 dependency.</summary>
     /// <remarks>A proof frame's <c>(verifier, msg, key)</c> is EIP-8288's <c>(scheme, data_hash, verification_key_hash)</c>,

@@ -8,6 +8,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Specs;
+using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
@@ -29,6 +30,7 @@ public sealed class AggregatedDependencyProofHandler(ILeanProofVerifier leanProo
     /// <exception cref="InvalidOperationException">The aggregate cannot be verified here, so no verdict can be reached.</exception>
     public IDisposable? Attach(Block block, byte[]? proof, bool trusted)
     {
+        AssignTxIds(block);
         if (trusted)
         {
             AggregatedDependencyProof.MarkProven(block);
@@ -52,7 +54,14 @@ public sealed class AggregatedDependencyProofHandler(ILeanProofVerifier leanProo
     /// replaces both once aggregation strips proofs.</remarks>
     public byte[] Build(Block block)
     {
+        AssignTxIds(block);
         block.Header.BlockDepsHash = AggregatedDependencyProof.DepsHash(block.Transactions);
         return [];
+    }
+
+    /// <summary>Gives the block's frame transactions the EIP-8288 identity, which a payload's decode could not choose.</summary>
+    private static void AssignTxIds(Block block)
+    {
+        foreach (Transaction tx in block.Transactions) FrameTxId.Assign(tx, stable: true);
     }
 }

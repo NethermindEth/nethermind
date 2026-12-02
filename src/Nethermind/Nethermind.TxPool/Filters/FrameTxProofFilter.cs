@@ -87,7 +87,7 @@ internal sealed class FrameTxProofFilter(
             Metrics.PendingTransactionsFrameTxProofInvalid++;
             // The EIP-8288 id does not cover an aggregatable proof, so a valid copy must not be shadowed by this rejection,
             // including that of a stripped copy a reorg re-adds.
-            state.SidecarRejected = FrameTxId.OmitsAProof(tx);
+            state.SidecarRejected = FrameTxId.OmitsAProof(tx, spec);
             if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {error}.");
             return AcceptTxResult.Invalid.WithMessage(error!);
         }

@@ -41,7 +41,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         // Only a block strips proofs: the mempool form carries every one, which keeps a stripped copy from being
         // rejected under the identity of the complete one.
         if (!ZkEvmFlag.IsActive && (rlpBehaviors & RlpBehaviors.InMempoolForm) != 0 && FrameTxValidation.HasStrippedProof(transaction!)) ThrowStrippedInMempoolForm();
-        if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxId.Assign(transaction!);
+        if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0) FrameTxId.Assign(transaction!, stable: false);
     }
 
     [DoesNotReturn, StackTraceHidden]
@@ -150,14 +150,16 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
     public override void Encode(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors = RlpBehaviors.None,
         bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
-        EncodeTransaction(transaction, ref writer, rlpBehaviors, forSigning);
+        EncodeTransaction(transaction, ref writer, rlpBehaviors, Elision(forSigning));
 
     public override int GetLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
-        GetTransactionLength(transaction, rlpBehaviors, forSigning);
+        GetTransactionLength(transaction, rlpBehaviors, Elision(forSigning));
 
-    internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, bool forSigning)
+    private static FrameElision Elision(bool forSigning) => forSigning ? FrameElision.Proofs : FrameElision.None;
+
+    internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, FrameElision elision)
     {
-        int payloadContentLength = GetContentLength(transaction, forSigning);
+        int payloadContentLength = GetContentLength(transaction, elision);
         int payloadSequenceLength = Rlp.LengthOfSequence(payloadContentLength);
 
         // A sidecar-less blob carrier still serialises to the plain form that Decode refuses; see GetLength.
@@ -173,24 +175,24 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         if (wrapper is null)
         {
             RlpSequence sequence = writer.StartSequence(payloadContentLength);
-            EncodePayload(transaction, ref writer, elideProofs: forSigning);
+            EncodePayload(transaction, ref writer, elision);
             writer.EndSequence(sequence);
         }
         else
         {
             RlpSequence wrapperSequence = writer.StartSequence(wrapperContentLength);
             RlpSequence sequence = writer.StartSequence(payloadContentLength);
-            // Elide on forSigning like payloadContentLength, or the declared length and the bytes drift.
-            EncodePayload(transaction, ref writer, elideProofs: forSigning);
+            // Elide like payloadContentLength, or the declared length and the bytes drift.
+            EncodePayload(transaction, ref writer, elision);
             writer.EndSequence(sequence);
             ShardBlobNetworkWrapperRlp.Encode(ref writer, wrapper, rlpBehaviors);
             writer.EndSequence(wrapperSequence);
         }
     }
 
-    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning)
+    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, FrameElision elision)
     {
-        int payloadSequenceLength = Rlp.LengthOfSequence(GetContentLength(transaction, forSigning));
+        int payloadSequenceLength = Rlp.LengthOfSequence(GetContentLength(transaction, elision));
 
         // GetLength is the pool's sizing call, so it must stay total and Encode must agree with it.
         ShardBlobNetworkWrapper? wrapper = rlpBehaviors.HasFlag(RlpBehaviors.InMempoolForm)
@@ -204,12 +206,12 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         return GetTypedTransactionLength(bodyLength, rlpBehaviors);
     }
 
-    private static void EncodePayload(Transaction transaction, ref RlpWriter writer, bool elideProofs)
+    private static void EncodePayload(Transaction transaction, ref RlpWriter writer, FrameElision elision)
     {
         writer.Encode(transaction.ChainId ?? 0);
         FrameTxNonceCalldata.Encode(transaction, ref writer);
         writer.Encode(transaction.SenderAddress);
-        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames, elideProofs);
+        TxFrameDecoder.Instance.EncodeArray(ref writer, transaction.Frames, elision);
         RlpSequence fees = writer.StartSequence(GetFeesContentLength(transaction));
         writer.Encode(transaction.MaxFee);
         writer.Encode(transaction.GasPrice);
@@ -253,11 +255,11 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     private static int GetFeesContentLength(Transaction transaction) =>
         Rlp.LengthOf(transaction.MaxFee) + Rlp.LengthOf(transaction.GasPrice);
 
-    private static int GetContentLength(Transaction transaction, bool forSigning) =>
+    private static int GetContentLength(Transaction transaction, FrameElision elision) =>
         Rlp.LengthOf(transaction.ChainId ?? 0)
         + FrameTxNonceCalldata.Length(transaction)
         + Rlp.LengthOf(transaction.SenderAddress)
-        + TxFrameDecoder.Instance.GetArrayLength(transaction.Frames, elideProof: forSigning)
+        + TxFrameDecoder.Instance.GetArrayLength(transaction.Frames, elision)
         + Rlp.LengthOfSequence(GetFeesContentLength(transaction))
         + GetVersionedHashesLength(transaction.BlobVersionedHashes);
 
