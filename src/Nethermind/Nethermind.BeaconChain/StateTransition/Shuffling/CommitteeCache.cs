@@ -109,13 +109,7 @@ public sealed class CommitteeCacheLru(int capacity = CommitteeCacheLru.DefaultCa
         Hash256 decisionRoot = state.GetShufflingDecisionRoot(epoch);
         lock (_lock)
         {
-            if (TryGet(epoch, decisionRoot) is { } cached) return cached;
-        }
-
-        CommitteeCache built = CommitteeCache.Build(state, epoch);
-        lock (_lock)
-        {
-            return TryGet(epoch, decisionRoot) ?? Add(epoch, decisionRoot, built);
+            return TryGet(epoch, decisionRoot) ?? Add(epoch, decisionRoot, CommitteeCache.Build(state, epoch));
         }
     }
 
@@ -127,13 +121,7 @@ public sealed class CommitteeCacheLru(int capacity = CommitteeCacheLru.DefaultCa
     {
         lock (_lock)
         {
-            if (TryGet(epoch, decisionRoot) is { } cached) return cached;
-        }
-
-        CommitteeCache built = CommitteeCache.Build(state, epoch);
-        lock (_lock)
-        {
-            return TryGet(epoch, decisionRoot) ?? Add(epoch, decisionRoot, built);
+            return TryGet(epoch, decisionRoot) ?? Add(epoch, decisionRoot, CommitteeCache.Build(state, epoch));
         }
     }
 

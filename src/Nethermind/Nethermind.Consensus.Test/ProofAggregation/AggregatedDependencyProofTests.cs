@@ -181,7 +181,7 @@ public class AggregatedDependencyProofTests
         Address sender = TestItem.AddressD;
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
-        List<Transaction> pending = [];
+        List<MempoolTransaction> pending = [];
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
             .AddSingleton<ISpecProvider>(new TestSpecProvider(Spec) { AllowTestChainOverride = false })
             .Intercept<IBlocksConfig>(blocksConfig =>
@@ -608,13 +608,13 @@ public class AggregatedDependencyProofTests
     }
 
     /// <summary>Hands block production the transactions of a test directly, as a pool would once they are admitted.</summary>
-    private sealed class PendingTxSourceFactory(List<Transaction> pending) : IBlockProducerTxSourceFactory, ITxSource
+    private sealed class PendingTxSourceFactory(List<MempoolTransaction> pending) : IBlockProducerTxSourceFactory, ITxSource
     {
         public ITxSource Create() => this;
 
         public bool SupportsBlobs => false;
 
-        public IEnumerable<Transaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit,
+        public IEnumerable<MempoolTransaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit,
             PayloadAttributes? payloadAttributes = null, bool filterSource = false) => pending;
     }
 }

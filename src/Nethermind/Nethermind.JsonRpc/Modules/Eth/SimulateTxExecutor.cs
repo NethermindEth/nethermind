@@ -74,7 +74,8 @@ public class SimulateTxExecutor<TTrace>(
                             return error;
                         }
 
-                        tx.ChainId = _simulateBridge.GetChainId();
+                        // An unsigned legacy transaction has a v of 0, which carries no EIP-155 chain id.
+                        tx.ChainId = tx.Type == TxType.Legacy ? null : _simulateBridge.GetChainId();
 
                         calls[i] = new TransactionWithSourceDetails
                         {
