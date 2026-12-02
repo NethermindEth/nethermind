@@ -209,8 +209,7 @@ public class BranchProcessor(
                                 : null),
                             () => new ScopeReadOnlyStateProvider(parentScope ??= OpenInclusionListParentScope(preBlockBaseBlock)))
                         {
-                            Generated = processedBlock.BlockAccessList is null && processedBlock.EncodedBlockAccessList is null
-                                ? processedBlock.GeneratedBlockAccessList : null
+                            Generated = processedBlock.BlockAccessList is null ? processedBlock.GeneratedBlockAccessList : null
                         };
                         inclusionListSatisfied = inclusionListSatisfactionChecker.IsSatisfied(processedBlock, suggestedBlock, boundaryState);
                         if (!boundaryState.Available) throw new InvalidOperationException("Inclusion-list transaction-boundary state is unavailable");
