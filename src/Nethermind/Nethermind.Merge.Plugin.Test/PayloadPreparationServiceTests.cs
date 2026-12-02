@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Config;
@@ -273,11 +274,11 @@ public class PayloadPreparationServiceTests
 
     [Test]
     [CancelAfter(30000)]
-    public void Improvement_logs_an_error_when_a_follow_up_improvement_throws()
+    public void Improvement_logs_an_error_when_a_follow_up_improvement_throws([Values] bool timeout)
     {
         TestErrorLogManager logManager = new();
         using TestPayloadPreparationService service = CreateService(new RecordingBlockImprovementContextFactory(), logManager);
-        InvalidOperationException failure = new();
+        Exception failure = timeout ? new TimeoutException() : new InvalidOperationException();
         // The first improvement starts from the empty block; the second one runs in the improvement loop.
         service.BeforeImprove = improvement =>
         {
@@ -287,6 +288,47 @@ public class PayloadPreparationServiceTests
         service.StartPreparingPayload(ParentHeader, Attributes);
 
         Assert.That(() => logManager.Errors.Any(e => e.Exception == failure), Is.True.After(10000, 10));
+    }
+
+    [Test]
+    public async Task Pool_change_arriving_after_the_slot_deadline_does_not_log_a_build_error()
+    {
+        ITxPool pool = Substitute.For<ITxPool>();
+        TaskCompletionSource unsubscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        pool.NewPending -= Arg.Do<EventHandler<TxEventArgs>>(_ => unsubscribed.TrySetResult());
+        TestErrorLogManager logs = new();
+        RecordingBlockImprovementContextFactory factory = new();
+        using TestPayloadPreparationService service = new(Substitute.For<IBlockProducer>(), pool, factory,
+            Substitute.For<ITimerFactory>(), logs, TimeSpan.FromSeconds(1), TimeSpan.Zero);
+        TxEventArgs arrival = new(Build.A.Transaction.TestObject);
+        AsyncLocal<bool> inScheduler = new();
+        bool signalled = false;
+        // Deliver the arrival after WaitAsync has thrown, before the scheduler handles the timeout.
+        void OnException(object? sender, FirstChanceExceptionEventArgs args)
+        {
+            if (inScheduler.Value && !signalled && args.Exception is TimeoutException)
+            {
+                signalled = true;
+                pool.NewPending += Raise.Event<EventHandler<TxEventArgs>>(pool, arrival);
+            }
+        }
+
+        AppDomain.CurrentDomain.FirstChanceException += OnException;
+        try
+        {
+            inScheduler.Value = true;
+            service.Improve("payload", new SharedCancellationTokenSource(new CancellationTokenSource()));
+            inScheduler.Value = false;
+            await unsubscribed.Task.WaitAsync(WaitTimeout);
+        }
+        finally { AppDomain.CurrentDomain.FirstChanceException -= OnException; }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(signalled, Is.True);
+            Assert.That(logs.Errors, Is.Empty);
+            Assert.That(factory.Contexts, Has.Count.EqualTo(1));
+        }
     }
 
     [TestCase(0, 10000)]

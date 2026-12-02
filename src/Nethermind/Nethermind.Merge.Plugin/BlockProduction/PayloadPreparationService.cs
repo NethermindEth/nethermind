@@ -323,16 +323,20 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
 
                 remaining = deadline - buildTime - DateTimeOffset.UtcNow;
                 if (remaining <= TimeSpan.Zero) return;
-                await changes.Changed.Task.WaitAsync(remaining, token);
+                try
+                {
+                    await changes.Changed.Task.WaitAsync(remaining, token);
+                }
+                catch (TimeoutException)
+                {
+                    if (_logger.IsTrace) _logger.Trace($"No further improvement fits in the slot for payload {payloadId}");
+                    return;
+                }
                 ImproveBlock(payloadId, parentHeader, payloadAttributes, best.CurrentBestBlock ?? currentBestBlock, startDateTime, best.BlockFees, cts);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 if (_logger.IsTrace) _logger.Trace($"Stopped waiting for transactions for payload {payloadId}");
-            }
-            catch (TimeoutException) when (!changes.Changed.Task.IsCompleted)
-            {
-                if (_logger.IsTrace) _logger.Trace($"No further improvement fits in the slot for payload {payloadId}");
             }
             catch (Exception e)
             {
