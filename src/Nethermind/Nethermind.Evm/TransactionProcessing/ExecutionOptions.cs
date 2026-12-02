@@ -44,10 +44,9 @@ public enum ExecutionOptions
     FrameValidationPrefixOnly = 32,
 
     /// <summary>
-    /// Asserts the caller has already evaluated this transaction's verifier-precompile proof frames directly, gas
-    /// included, against the same spec, so the prefix simulation charges them without running them.
-    /// Read only under <see cref="FrameValidationPrefixOnly"/>.
-    /// Some paths compare these options by exact equality, so do not OR it into another mode.
+    /// Asserts the caller already evaluated this transaction's verifier-precompile proof frames, gas included, so the prefix
+    /// simulation charges them without running them. Read only under <see cref="FrameValidationPrefixOnly"/>; some paths
+    /// compare options by exact equality, so do not OR it into another mode.
     /// </summary>
     FrameProofsPreVerified = 64,
 

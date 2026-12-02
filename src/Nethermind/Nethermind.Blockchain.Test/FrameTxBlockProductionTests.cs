@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using Autofac;
+using Ethereum.PostQuantum;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
@@ -257,19 +257,15 @@ public class FrameTxBlockProductionTests
     }
 
     /// <summary>The node's leanSPHINCS verifier precompile accepts a real witness and rejects a tampered one.</summary>
-    /// <remarks>Uses the Nethermind.Crypto.Lean package vectors, which ship only where its native library does.</remarks>
     [Test]
     public void LeanSphincs_claim_is_verified_by_the_native_verifier([Values] bool tampered)
     {
-        string vectors = Path.Combine(AppContext.BaseDirectory, "lean-vectors");
-        if (!Directory.Exists(vectors)) Assert.Ignore("Nethermind.Crypto.Lean ships its native library and vectors for Linux only");
-        byte[] publicKey = File.ReadAllBytes(Path.Combine(vectors, "sphincs-key.bin"));
-        byte[] message = File.ReadAllBytes(Path.Combine(vectors, "sphincs-message.bin"));
-        // The vector is a native witness: the public key ahead of the signature.
-        byte[] signature = File.ReadAllBytes(Path.Combine(vectors, "sphincs-signature.bin"))[publicKey.Length..];
+        using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
+        byte[] message = TestItem.KeccakB.BytesToArray();
+        byte[] signature = key.Sign(message);
         if (tampered) signature[^1] ^= 1;
 
-        Result<byte[]> result = LeanSphincsVerifierPrecompile.Instance.Run((byte[])[.. publicKey, .. message, .. signature], Eip8141Prototype.Instance);
+        Result<byte[]> result = LeanSphincsVerifierPrecompile.Instance.Run((byte[])[.. key.GetPublicKey(), .. message, .. signature], Eip8141Prototype.Instance);
 
         using (Assert.EnterMultipleScope())
         {

@@ -111,12 +111,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// EIP-8141 pure context: every opcode that reads the call's context, another account, the chain, the block or the
     /// transaction, and every opcode the pure context does not admit, halts exceptionally.
     /// </summary>
-    /// <remarks>
-    /// Rebuilt for each proof frame rather than cached: the source table can be a filtered one that is refilled in
-    /// place. A <c>STATICCALL</c> stays in the table and refuses a target other than a precompile itself, and the
-    /// writes the static context already forbids stay too, so they fail as a static call's do. <c>PUSH2</c> runs
-    /// unfused, as the untraced one otherwise runs a following EIP-7979 <c>CALLSUB</c> without dispatching it.
-    /// </remarks>
+    /// <remarks>Rebuilt for each proof frame because the source table can be a filtered one refilled in place.
+    /// <c>STATICCALL</c> stays and refuses non-precompile targets. <c>PUSH2</c> runs unfused, as the untraced one otherwise
+    /// runs a following EIP-7979 <c>CALLSUB</c> without dispatching it.</remarks>
     private void PreparePureOpcodes<TTracingInst, TCancelable>(IReleaseSpec spec)
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag

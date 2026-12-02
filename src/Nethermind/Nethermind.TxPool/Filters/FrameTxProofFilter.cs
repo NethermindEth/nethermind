@@ -16,24 +16,12 @@ using Nethermind.Serialization.Rlp;
 namespace Nethermind.TxPool.Filters;
 
 /// <summary>
-/// Rejects an EIP-8141 frame transaction one of whose proof frames targets a verifier precompile and proves a claim
-/// that does not hold.
+/// Rejects an EIP-8141 frame transaction with a proof frame whose verifier-precompile claim does not hold.
 /// </summary>
 /// <remarks>
-/// EIP-8141 § Acceptance Algorithm: such a claim depends on no state, so it is evaluated directly, in frame order,
-/// stopping at the first that does not hold. It can never hold at any future head, so pooling and gossiping one only
-/// spends peer work on a payload every conforming client must reject. Proof frames with a contract verifier run in the
-/// validation-prefix simulation instead.
-/// Must run after <see cref="MalformedTxFilter"/>, which guarantees the frame list is structurally well-formed, and
-/// last among the incoming filters: verification costs elliptic-curve or hash work per claim, so the cheap state
-/// filters must reject what they can before any of it is spent on a payload.
-/// Records <see cref="TxFilteringState.FrameProofsVerified"/> so a downstream filter can assert pre-verification
-/// from what ran rather than from this filter's position in the chain.
-/// A gossiped transaction's verification yields between claims to block processing and to this node's block
-/// building, and is deferred, as <see cref="FrameTxSimulationFilter"/> defers its simulation. A verifier this node cannot
-/// run, such as a missing native leanSPHINCS backend, defers the transaction without a verdict.
-/// Verifier runs that succeeded are remembered by verifier and resolved input, so resubmitting the same proofs beside one
-/// altered frame costs only the altered frame's verification. The gas each claim needs is checked at the current head.
+/// Must run after <see cref="MalformedTxFilter"/> and last among the incoming filters, so the cheap state filters
+/// reject first. Verification yields to block work and an unavailable verifier defers the transaction without a verdict,
+/// as <see cref="FrameTxSimulationFilter"/> defers its simulation. Records <see cref="TxFilteringState.FrameProofsVerified"/>.
 /// </remarks>
 /// <param name="verifierPrecompiles">Resolves a verifier precompile; the node's own by default.</param>
 /// <param name="aggregateCoverage">For a node aggregating its mempool, which can build such a transaction into a block:

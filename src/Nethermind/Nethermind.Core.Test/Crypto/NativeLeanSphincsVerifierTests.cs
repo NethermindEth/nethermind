@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Ethereum.PostQuantum;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using NUnit.Framework;
 
@@ -9,23 +12,66 @@ namespace Nethermind.Core.Test.Crypto;
 
 public class NativeLeanSphincsVerifierTests
 {
+    public enum Tamper { None, Signature, Message, PublicKey, Length }
+
+    [Test]
+    public void Verify_GivesTheBackendsVerdict([Values] Tamper tamper)
+    {
+        using SphincsSecretKey key = SphincsSecretKey.FromSeed(TestItem.KeccakA.BytesToArray());
+        byte[] message = TestItem.KeccakB.BytesToArray();
+        byte[] signature = key.Sign(message);
+        byte[] publicKey = key.GetPublicKey();
+        switch (tamper)
+        {
+            case Tamper.Signature: signature[^1] ^= 1; break;
+            case Tamper.Message: message[0] ^= 1; break;
+            case Tamper.PublicKey: publicKey[0] ^= 1; break;
+            case Tamper.Length: signature = signature[..^1]; break;
+        }
+
+        bool valid = NativeLeanSphincsVerifier.Instance.Verify(new ValueHash256(publicKey), new ValueHash256(message), signature);
+
+        Assert.That(valid, Is.EqualTo(tamper == Tamper.None));
+    }
+
     /// <remarks>Probing for a missing library costs about a millisecond per attempt, and every gossiped leanSPHINCS
     /// claim would pay it again.</remarks>
     [Test]
     public void Verify_WithoutTheNativeLibrary_ProbesForItOnce()
     {
-        byte[] signature = new byte[Eip8141Constants.LeanSphincsSignatureSize];
-        Exception? first = FaultOf(signature);
-        Assume.That(first, Is.Not.Null, "the native backend is present here");
+        DllNotFoundException missing = new("lean_pq_native");
+        int probes = 0;
+        NativeLeanSphincsVerifier verifier = new(() =>
+        {
+            probes++;
+            throw missing;
+        });
 
-        Assert.That(FaultOf(signature), Is.SameAs(first));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FaultOf(verifier), Is.SameAs(missing));
+            Assert.That(FaultOf(verifier), Is.SameAs(missing));
+            Assert.That(probes, Is.EqualTo(1));
+        }
     }
 
-    private static Exception? FaultOf(byte[] signature)
+    [Test]
+    public void Verify_WithAnotherProtocolVersion_IsANodeFault() =>
+        Assert.That(FaultOf(new NativeLeanSphincsVerifier(static () => 2)), Is.TypeOf<NotSupportedException>());
+
+    /// <remarks>On x64 the backend needs AVX2 and PCLMULQDQ; without them it must not be entered.</remarks>
+    [Test]
+    public void Verify_OnAnUnsupportedCpu_IsANodeFault()
+    {
+        PlatformNotSupportedException unsupported = new("AVX2");
+        Assert.That(FaultOf(new NativeLeanSphincsVerifier(() => throw unsupported)), Is.SameAs(unsupported));
+    }
+
+    private static Exception? FaultOf(NativeLeanSphincsVerifier verifier)
     {
         try
         {
-            NativeLeanSphincsVerifier.Instance.Verify(default, default, signature);
+            verifier.Verify(default, default, new byte[Eip8141Constants.LeanSphincsSignatureSize]);
             return null;
         }
         catch (NativeLeanBackendException e)
