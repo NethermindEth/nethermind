@@ -210,10 +210,19 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RecordStorageWrite(BlockAccessListAtIndex generatingBlockAccessList, in StorageCell storageCell, in UInt256 currentValue, in UInt256 newValue)
     {
+        int slotHint = -1;
+        RecordStorageWrite(generatingBlockAccessList, in storageCell, in currentValue, in newValue, ref slotHint);
+    }
+
+    /// <param name="slotHint">Where the block access list found the slot's record last; see <see cref="BlockAccessListAtIndex.AddStorageChange(Address, in UInt256, in UInt256, in UInt256, ref int)"/>.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void RecordStorageWrite(BlockAccessListAtIndex generatingBlockAccessList, in StorageCell storageCell, in UInt256 currentValue, in UInt256 newValue,
+        ref int slotHint)
+    {
         AssertCurrentStorageValue(in storageCell, in currentValue);
         if (State.TryGetStorageBeforeClear(in storageCell, out UInt256 beforeClear))
             generatingBlockAccessList.RecordReadAndGet(storageCell.Address).SeedPreTxStorage(in storageCell.Index, in beforeClear);
-        generatingBlockAccessList.AddStorageChange(in storageCell, in currentValue, in newValue);
+        generatingBlockAccessList.AddStorageChange(storageCell.Address, in storageCell.Index, in currentValue, in newValue, ref slotHint);
     }
 
     [Conditional("DEBUG")]

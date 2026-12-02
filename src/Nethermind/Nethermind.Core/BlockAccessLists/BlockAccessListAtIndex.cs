@@ -218,10 +218,21 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
 
     public void AddStorageChange(Address address, in UInt256 key, in UInt256 before, in UInt256 after)
     {
+        int slotHint = -1;
+        AddStorageChange(address, in key, in before, in after, ref slotHint);
+    }
+
+    /// <summary>Records a write of <paramref name="after"/> over <paramref name="before"/> to <paramref name="key"/> of <paramref name="address"/>.</summary>
+    /// <param name="slotHint">
+    /// Where the slot's record was found last, which a caller keeps per slot to skip the slot lookup; updated to where
+    /// it is now. Any value is safe: a hint that does not hold this slot only misses.
+    /// </param>
+    public void AddStorageChange(Address address, in UInt256 key, in UInt256 before, in UInt256 after, ref int slotHint)
+    {
         if (before == after) return;
 
         AccountChangesAtIndex accountChanges = RecordReadAndGet(address);
-        if (accountChanges.RecordStorageWrite(in key, in before, in after, Index, _storageJournalEpoch, out StorageChange previous, out bool hadChange))
+        if (accountChanges.RecordStorageWrite(in key, in before, in after, Index, _storageJournalEpoch, out StorageChange previous, out bool hadChange, ref slotHint))
         {
             _changes.Add(new Change(slot: key, previousValue: previous.Value)
             {
