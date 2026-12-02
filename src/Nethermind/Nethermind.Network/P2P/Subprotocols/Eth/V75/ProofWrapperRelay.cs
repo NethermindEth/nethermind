@@ -680,7 +680,6 @@ public sealed class ProofWrapperRelay : IDisposable
         }
     }
 
-    /// <remarks>Called under <see cref="_lock"/>.</remarks>
     /// <summary>Counts a retained proof refuted under the current verification context, across wrapper hashes, and
     /// disconnects a node that repeats it.</summary>
     /// <remarks>A local refusal is not a refutation and never reaches here.</remarks>
@@ -700,6 +699,7 @@ public sealed class ProofWrapperRelay : IDisposable
         peer.Disconnect("repeated retained proof failures");
     }
 
+    /// <remarks>Called under <see cref="_lock"/>.</remarks>
     private void CountFailure(IProofWrapperPeer peer, NodeBudget budget)
     {
         if (++budget.Failures == MaxFailuresPerPeer) DropAnnouncer(peer);
