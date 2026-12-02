@@ -18,6 +18,7 @@ using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
@@ -367,7 +368,7 @@ public class BlockAccessListManagerTests
         using (Assert.EnterMultipleScope())
         {
             // The sequential path rebuilds the list and rejects it on its hash rather than per row.
-            Assert.That(Rejection(ProcessingOptions.ReadOnlyChain | ProcessingOptions.ForceSequentialBlockAccessList), Is.Not.Null);
+            Assert.That(Rejection(ProcessingOptions.ReadOnlyChain | ProcessingOptions.ForceSequentialBlockAccessList), Does.Contain("InvalidBlockLevelAccessListHash"));
             // The race needs a worker to mark Recipient between the validator's reads, so give it several chances.
             for (int run = 0; run < 20; run++)
             {
@@ -388,9 +389,9 @@ public class BlockAccessListManagerTests
                 chain.BlockProcessor.ProcessOne(suggested, options, NullBlockTracer.Instance, spec, CancellationToken.None);
                 return null;
             }
-            catch (Exception exception)
+            catch (InvalidBlockException exception)
             {
-                return exception.GetBaseException().Message;
+                return exception.Message;
             }
         }
     }

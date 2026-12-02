@@ -7,7 +7,6 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
-using Nethermind.Core.Collections;
 
 namespace Nethermind.Consensus.Processing;
 
