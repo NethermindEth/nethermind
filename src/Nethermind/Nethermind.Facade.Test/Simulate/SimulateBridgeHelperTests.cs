@@ -11,6 +11,7 @@ using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Facade.Proxy.Models.Simulate;
 using Nethermind.Facade.Simulate;
+using Nethermind.Int256;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
@@ -77,9 +78,8 @@ public class SimulateBridgeHelperTests
         TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 1_000 };
         Assert.That(specProvider.MergeBlockNumber, Is.Null);
         BlockHeader parent = Build.A.BlockHeader.WithNumber(10).WithDifficulty(100).TestObject;
-        parent.TotalDifficulty = parentTotalDifficulty;
 
-        return GetCallHeader(specProvider, MainnetSlotLength, parent, overrideTime: null).IsPostMerge;
+        return GetCallHeader(specProvider, MainnetSlotLength, parent, null, parentTotalDifficulty).IsPostMerge;
     }
 
     /// <summary>
@@ -96,10 +96,9 @@ public class SimulateBridgeHelperTests
         TestSpecProvider specProvider = new(London.Instance) { TerminalTotalDifficulty = 1_000 };
         Assert.That(specProvider.MergeBlockNumber, Is.Null);
         BlockHeader parent = Build.A.BlockHeader.WithNumber(10).WithDifficulty(parentDifficulty).WithMixHash(TestItem.KeccakB).TestObject;
-        parent.TotalDifficulty = parentTotalDifficulty;
 
         BlockHeader header = GetCallHeader(specProvider, MainnetSlotLength, parent,
-            overridden ? new BlockOverride { PrevRandao = TestItem.KeccakA } : null);
+            overridden ? new BlockOverride { PrevRandao = TestItem.KeccakA } : null, parentTotalDifficulty);
 
         BlockExecutionContext context = new(header, specProvider.GetSpec(header));
         Assert.That(context.PrevRandao, Is.EqualTo((overridden ? TestItem.KeccakA : Hash256.Zero).ValueHash256));
@@ -169,14 +168,14 @@ public class SimulateBridgeHelperTests
         GetCallHeader(specProvider, secondsPerSlot, parent, overrideTime).SlotNumber;
 
     private static BlockHeader GetCallHeader(ISpecProvider specProvider, ulong secondsPerSlot, BlockHeader parent, ulong? overrideTime) =>
-        GetCallHeader(specProvider, secondsPerSlot, parent, overrideTime is null ? null : new BlockOverride { Time = overrideTime });
+        GetCallHeader(specProvider, secondsPerSlot, parent, overrideTime is null ? null : new BlockOverride { Time = overrideTime }, null);
 
-    private static BlockHeader GetCallHeader(ISpecProvider specProvider, ulong secondsPerSlot, BlockHeader parent, BlockOverride? overrides)
+    private static BlockHeader GetCallHeader(ISpecProvider specProvider, ulong secondsPerSlot, BlockHeader parent, BlockOverride? overrides, UInt256? parentTotalDifficulty)
     {
         SimulateBridgeHelper helper = new(new BlocksConfig { SecondsPerSlot = secondsPerSlot }, specProvider);
         BlockStateCall<TransactionWithSourceDetails> block = new() { BlockOverrides = overrides };
 
-        (BlockHeader callHeader, _) = helper.GetCallHeader(specProvider, block, parent, validate: true);
+        (BlockHeader callHeader, _) = helper.GetCallHeader(specProvider, block, parent, parentTotalDifficulty, validate: true);
         callHeader.Hash = callHeader.CalculateHash();
         return callHeader;
     }

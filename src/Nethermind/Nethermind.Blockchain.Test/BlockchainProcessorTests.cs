@@ -165,7 +165,6 @@ public class BlockchainProcessorTests
     private static RefusedBranch CreateRefusedBranch(int mainChainLength, Hash256? mainChainStateRoot = null, int? refusedParentIndex = null, bool postMerge = false)
     {
         Block genesis = Build.A.Block.Genesis.TestObject;
-        genesis.Header.TotalDifficulty = genesis.Header.Difficulty;
         Block[] mainChain = new Block[mainChainLength];
         Block parent = genesis;
         for (int i = 0; i < mainChain.Length; i++)

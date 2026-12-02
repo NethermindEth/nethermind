@@ -322,7 +322,7 @@ public class ReceiptsSyncFeedTests
                 Block? block = scenario.Blocks[(int)ci.Arg<ulong>()];
                 return block is null
                     ? null
-                    : new BlockInfo(block.Hash!, block.TotalDifficulty ?? 0) { BlockNumber = ci.Arg<ulong>() };
+                    : new BlockInfo(block.Hash!, 0) { BlockNumber = ci.Arg<ulong>() };
             });
         _receiptStorage.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(false);
         _syncPointers = new MemorySyncPointers();
@@ -398,7 +398,7 @@ public class ReceiptsSyncFeedTests
                 if (block is null)
                     return null;
 
-                BlockInfo blockInfo = new(block.Hash!, block.TotalDifficulty ?? 0)
+                BlockInfo blockInfo = new(block.Hash!, 0)
                 {
                     BlockNumber = ci.Arg<ulong>(),
                 };

@@ -226,7 +226,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Substitute.For<ISyncPointers>(),
                 Substitute.For<IHistoryConfig>(),
                 Substitute.For<IHistoryPruner>()),
-            @this.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(),
+            @this.Container.ResolveOptional<IBlockForRpcFactory>() ?? new BlockForRpcFactory(@this.BlockTree),
             @this.Container.ResolveOptional<HashesOnlyBlockReader>(),
             @this.ReceiptFinder);
 

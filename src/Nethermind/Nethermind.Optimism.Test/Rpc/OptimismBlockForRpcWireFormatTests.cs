@@ -32,7 +32,7 @@ public class OptimismBlockForRpcWireFormatTests
         Block block = BuildBlock();
 
         // As OptimismEthRpcModule.eth_getBlockByNumber builds it: hashes skipped, then the full transactions set.
-        BlockForRpc full = new(block, includeFullTransactionData: false, MainnetSpecProvider.Instance, skipTxs: true);
+        BlockForRpc full = new(block, null, includeFullTransactionData: false, MainnetSpecProvider.Instance, skipTxs: true);
         TransactionForRpc[] transactions = new TransactionForRpc[block.Transactions.Length];
         for (int i = 0; i < transactions.Length; i++)
         {
@@ -48,7 +48,7 @@ public class OptimismBlockForRpcWireFormatTests
         {
             JsonFixture.AssertMatches(typeof(OptimismBlockForRpcWireFormatTests).Assembly, "optimism-full", BlockForRpcWireFormatTests.Serialize(full));
             JsonFixture.AssertMatches(typeof(OptimismBlockForRpcWireFormatTests).Assembly, "optimism-hashes",
-                BlockForRpcWireFormatTests.Serialize(new BlockForRpc(block, includeFullTransactionData: false, MainnetSpecProvider.Instance)));
+                BlockForRpcWireFormatTests.Serialize(new BlockForRpc(block, null, includeFullTransactionData: false, MainnetSpecProvider.Instance)));
         }
     }
 

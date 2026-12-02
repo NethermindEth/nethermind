@@ -52,7 +52,6 @@ public class ProcessingBranchBuilderTests
     {
         IBlockTree blockTree = Build.A.BlockTree().WithoutSettingHead.TestObject;
         Block genesis = Build.A.Block.Genesis.TestObject;
-        genesis.Header.TotalDifficulty = genesis.Header.Difficulty;
         blockTree.SuggestBlock(genesis);
         blockTree.TryUpdateMainChain(genesis.Header, wereProcessed: true, preloadedBlocks: [genesis]);
 
@@ -162,7 +161,6 @@ public class ProcessingBranchBuilderTests
     {
         IBlockTree blockTree = container.Resolve<IBlockTree>();
         Block genesis = Build.A.Block.Genesis.TestObject;
-        genesis.Header.TotalDifficulty = genesis.Header.Difficulty;
         blockTree.SuggestBlock(genesis);
         blockTree.TryUpdateMainChain(genesis.Header, wereProcessed: true, preloadedBlocks: [genesis]);
 

@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
@@ -128,7 +129,7 @@ public partial class ForwardHeaderProviderTests
 
         // Simulate fast header adding the pivot.
         Context ctx = node.Resolve<Context>();
-        Assert.That(ctx.BlockTree.Insert(syncPivot), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(ctx.BlockTree.Insert(syncPivot, syncPeer.BlockTree.GetTotalDifficulty(syncPivot)), Is.EqualTo(AddBlockResult.Added));
         ctx.ConfigureBestPeer(syncPeer);
         syncPeer.HeadNumber = 700;
 
@@ -335,7 +336,9 @@ public partial class ForwardHeaderProviderTests
         }
 
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        blockTree.BestSuggestedHeader.Returns(Build.A.BlockHeader.WithTotalDifficulty(10_000_000).TestObject);
+        BlockHeader bestSuggested = Build.A.BlockHeader.WithNumber(1).TestObject;
+        blockTree.BestSuggestedHeader.Returns(bestSuggested);
+        blockTree.GetInfo(bestSuggested.Number, bestSuggested.Hash!).Returns((new BlockInfo(bestSuggested.Hash!, 10_000_000), null));
         blockTree.Head.Returns(Build.A.Block.WithDifficulty(100_000).TestObject);
         INodeStatsManager stats = Substitute.For<INodeStatsManager>();
 
@@ -387,11 +390,9 @@ public partial class ForwardHeaderProviderTests
         {
             Assert.That(initialHeaders, Has.Count.EqualTo(41));
             syncPeer.HeadHash.Returns(initialHeaders![^1]!.Hash);
-            UInt256 genesisDifficulty = ctx.BlockTree.Genesis!.TotalDifficulty.GetValueOrDefault();
             for (int i = 1; i < 40; i++)
             {
                 BlockHeader header = initialHeaders![i]!;
-                header.TotalDifficulty = genesisDifficulty + (ulong)i;
                 Assert.That(ctx.BlockTree.SuggestBlock(new Block(header), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
                 forwardHeader.OnSuggestBlock(BlockTreeSuggestOptions.ShouldProcess, new Block(header), AddBlockResult.Added);
             }
@@ -563,13 +564,10 @@ public partial class ForwardHeaderProviderTests
             }
         }
 
-        UInt256 conflictDifficultyWide = setup.Initial[1]!.TotalDifficulty.GetValueOrDefault() + UInt256.One;
-        Assert.That(conflictDifficultyWide, Is.LessThan(UInt256.MaxValue));
         BlockHeader differentHeight = Build.A.BlockHeader
             .WithParent(setup.Initial[1]!)
             .WithHash(TestItem.KeccakB)
             .TestObject;
-        differentHeight.TotalDifficulty = conflictDifficultyWide;
         Assert.That(ctx.BlockTree.SuggestBlock(new Block(differentHeight), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
         using (Assert.EnterMultipleScope())
         {
@@ -623,14 +621,11 @@ public partial class ForwardHeaderProviderTests
         bool expectNoResponse = conflict == PinConflict.AdvertisedHead;
         if (conflict == PinConflict.Anchor)
         {
-            UInt256 conflictDifficultyWide = setup.Initial[1]!.TotalDifficulty.GetValueOrDefault() + UInt256.One;
-            Assert.That(conflictDifficultyWide, Is.LessThan(UInt256.MaxValue));
             BlockHeader conflicting = Build.A.BlockHeader
                 .WithParent(ctx.BlockTree.Genesis!)
                 .WithNumber(setup.Initial[1]!.Number)
                 .WithHash(TestItem.KeccakB)
                 .TestObject;
-            conflicting.TotalDifficulty = conflictDifficultyWide;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(ctx.BlockTree.SuggestBlock(new Block(conflicting), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
@@ -712,11 +707,8 @@ public partial class ForwardHeaderProviderTests
         public void Dispose() => Initial.Dispose();
     }
 
-    private static void SuggestParent(Context ctx, BlockHeader parent)
-    {
-        parent.TotalDifficulty = ctx.BlockTree.Genesis!.TotalDifficulty.GetValueOrDefault() + UInt256.One;
+    private static void SuggestParent(Context ctx, BlockHeader parent) =>
         Assert.That(ctx.BlockTree.SuggestBlock(new Block(parent), BlockTreeSuggestOptions.None), Is.Not.EqualTo(AddBlockResult.UnknownParent));
-    }
 
     private static PeerInfo BuildInitializedPeer(PublicKey publicKey, UInt256 totalDifficulty)
     {
@@ -836,7 +828,7 @@ public partial class ForwardHeaderProviderTests
         public Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token) =>
             throw new NotImplementedException();
 
-        public void NotifyOfNewBlock(Block block, SendBlockMode mode) =>
+        public void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode) =>
             throw new NotImplementedException();
 
         public PublicKey Id => Node.Id;
@@ -1097,7 +1089,7 @@ public partial class ForwardHeaderProviderTests
 
             HeadNumber = BlockTree.Head!.Number;
             HeadHash = BlockTree.HeadHash!;
-            TotalDifficulty = BlockTree.Head.TotalDifficulty ?? 0;
+            TotalDifficulty = BlockTree.GetTotalDifficulty(BlockTree.Head.Header) ?? 0;
         }
 
         public Node Node { get; } = null!;
@@ -1175,7 +1167,7 @@ public partial class ForwardHeaderProviderTests
         public Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token) =>
             throw new NotImplementedException();
 
-        public void NotifyOfNewBlock(Block block, SendBlockMode mode) =>
+        public void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode) =>
             throw new NotImplementedException();
 
         public void SendNewTransactions(ReadOnlySpan<Transaction> txs, bool sendFullTx) =>

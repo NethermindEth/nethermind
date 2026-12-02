@@ -1082,7 +1082,6 @@ public class TraceStoreRpcModuleTests
         private static void AddChain(IBlockTree blockTree, ulong length)
         {
             Block genesis = Build.A.Block.Genesis.TestObject;
-            genesis.Header.TotalDifficulty = genesis.Header.Difficulty;
             blockTree.SuggestBlock(genesis);
             blockTree.TryUpdateMainChain(genesis.Header, wereProcessed: true, preloadedBlocks: [genesis]);
             BlockTreeBuilder.ExtendTree(blockTree, length);

@@ -5,6 +5,7 @@ using System;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -30,7 +31,7 @@ public class XdcBlockForRpcTests
     private static readonly Address[] Penalised = [TestItem.AddressD];
 
     private readonly EthereumJsonSerializer _serializer = new();
-    private readonly XdcBlockForRpcFactory _factory = new();
+    private readonly XdcBlockForRpcFactory _factory = new(Substitute.For<IBlockFinder>());
 
     [Test]
     public void Mainnet_header_packs_validators_and_penalties_into_byte_strings()

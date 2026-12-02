@@ -11,6 +11,7 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Visitors;
@@ -137,7 +138,8 @@ public class FastHeadersSyncTests
         IBlockTree blockTree = blockTreeBuilder.TestObject;
         for (ulong i = 500; i < 1000; i++)
         {
-            Assert.That(blockTree.Insert(forkedBlockTree.FindHeader(i)!), Is.EqualTo(AddBlockResult.Added));
+            BlockHeader header = forkedBlockTree.FindHeader(i)!;
+            Assert.That(blockTree.Insert(header, forkedBlockTree.GetTotalDifficulty(header)), Is.EqualTo(AddBlockResult.Added));
         }
         blockTree.SyncPivot = (pivotBlock.Number, pivotBlock.Hash!);
 
@@ -150,7 +152,7 @@ public class FastHeadersSyncTests
                 FastSync = true,
                 PivotNumber = pivotBlock.Number,
                 PivotHash = pivotBlock.Hash!.ToString(),
-                PivotTotalDifficulty = pivotBlock.TotalDifficulty.ToString()!,
+                PivotTotalDifficulty = remoteBlockTree.GetTotalDifficulty(pivotBlock).ToString()!,
             },
             poSSwitcher: Substitute.For<IPoSSwitcher>(),
             syncReport: syncReport,
@@ -192,7 +194,7 @@ public class FastHeadersSyncTests
                 FastSync = true,
                 PivotNumber = 1000,
                 PivotHash = pivot.Hash!.Bytes.ToHexString(),
-                PivotTotalDifficulty = pivot.TotalDifficulty.ToString()!
+                PivotTotalDifficulty = remoteBlockTree.GetTotalDifficulty(pivot).ToString()!
             },
             syncReport: syncReport,
             logManager: LimboLogs.Instance,
@@ -251,7 +253,7 @@ public class FastHeadersSyncTests
                 FastSync = true,
                 PivotNumber = 500,
                 PivotHash = pivot.Hash!.Bytes.ToHexString(),
-                PivotTotalDifficulty = pivot.TotalDifficulty!.ToString()!
+                PivotTotalDifficulty = remoteBlockTree.GetTotalDifficulty(pivot)!.ToString()!
             },
             syncReport: syncReport,
             logManager: LimboLogs.Instance);
@@ -295,7 +297,7 @@ public class FastHeadersSyncTests
                 FastSync = true,
                 PivotNumber = pivot.Number,
                 PivotHash = pivot.Hash!.ToString(),
-                PivotTotalDifficulty = pivot.TotalDifficulty.ToString()!,
+                PivotTotalDifficulty = remoteBlockTree.GetTotalDifficulty(pivot).ToString()!,
             },
             syncReport: syncReport,
             poSSwitcher: Substitute.For<IPoSSwitcher>(),
@@ -369,7 +371,7 @@ public class FastHeadersSyncTests
                 FastSync = true,
                 PivotNumber = 500,
                 PivotHash = pivot.Hash!.Bytes.ToHexString(),
-                PivotTotalDifficulty = pivot.TotalDifficulty!.ToString()!
+                PivotTotalDifficulty = remoteBlockTree.GetTotalDifficulty(pivot)!.ToString()!
             },
             syncReport: syncReport,
             logManager: LimboLogs.Instance,
@@ -522,10 +524,10 @@ public class FastHeadersSyncTests
     {
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.CanAcceptNewBlocks.Returns(true);
-        blockTree.LowestInsertedHeader.Returns(Build.A.BlockHeader
-            .WithNumber(500)
-            .WithTotalDifficulty(10_000_000)
-            .TestObject);
+        BlockHeader lowestInserted = Build.A.BlockHeader.WithNumber(500).TestObject;
+        blockTree.LowestInsertedHeader.Returns(lowestInserted);
+        blockTree.FindHeader(lowestInserted.Number, BlockTreeLookupOptions.RequireCanonical).Returns(lowestInserted);
+        blockTree.GetInfo(lowestInserted.Number, lowestInserted.Hash!).Returns((new BlockInfo(lowestInserted.Hash!, 10_000_000), null));
         blockTree.SyncPivot = (1000, Keccak.Zero);
 
         ISyncReport report = new NullSyncReport();
@@ -651,13 +653,13 @@ public class FastHeadersSyncTests
             }
 
             BlockHeader pivotHeader = PeerChain.FindHeader((ulong)pivotNumber)!;
-            TestSyncConfig syncConfig = new() { FastSync = true, PivotNumber = pivotHeader.Number, PivotHash = pivotHeader.Hash!.ToString(), PivotTotalDifficulty = pivotHeader.TotalDifficulty.ToString()! };
+            TestSyncConfig syncConfig = new() { FastSync = true, PivotNumber = pivotHeader.Number, PivotHash = pivotHeader.Hash!.ToString(), PivotTotalDifficulty = PeerChain.GetTotalDifficulty(pivotHeader).ToString()! };
 
             _localBlockTree = Build.A.BlockTree(PeerChain.FindBlock(0, BlockTreeLookupOptions.None)!, null).WithSyncConfig(syncConfig).TestObject;
             _localBlockTree.SyncPivot = (pivotHeader.Number, pivotHeader.Hash);
-            _localBlockTree.Insert(
-                PeerChain.FindBlock((ulong)pivotNumber + 1, BlockTreeLookupOptions.None)!,
-                BlockTreeInsertBlockOptions.SaveHeader);
+            Block pivotChild = PeerChain.FindBlock((ulong)pivotNumber + 1, BlockTreeLookupOptions.None)!;
+            _localBlockTree.Insert(pivotChild.Header, PeerChain.GetTotalDifficulty(pivotChild.Header));
+            _localBlockTree.Insert(pivotChild);
 
             Feed = new TestableHeadersSyncFeed(_localBlockTree, SyncPeerPool, syncConfig, new NullSyncReport(), LimboLogs.Instance);
             Feed.InitializeFeed();
@@ -1022,7 +1024,7 @@ public class FastHeadersSyncTests
     {
         IBlockTree peerChain = CachedBlockTreeBuilder.OfLength(1000);
         BlockHeader pivotHeader = peerChain.FindHeader(999)!;
-        TestSyncConfig syncConfig = new() { FastSync = true, PivotNumber = pivotHeader.Number, PivotHash = pivotHeader.Hash!.ToString(), PivotTotalDifficulty = pivotHeader.TotalDifficulty.ToString()! };
+        TestSyncConfig syncConfig = new() { FastSync = true, PivotNumber = pivotHeader.Number, PivotHash = pivotHeader.Hash!.ToString(), PivotTotalDifficulty = peerChain.GetTotalDifficulty(pivotHeader).ToString()! };
 
         BlockTreeBuilder localBlockTreeBuilder = Build.A.BlockTree(peerChain.FindBlock(0, BlockTreeLookupOptions.None)!, null).WithSyncConfig(syncConfig);
         IBlockTree localBlockTree = localBlockTreeBuilder.TestObject;
@@ -1090,7 +1092,7 @@ public class FastHeadersSyncTests
             FastSync = true,
             PivotNumber = pivotHeader.Number,
             PivotHash = pivotHeader.Hash!.ToString(),
-            PivotTotalDifficulty = pivotHeader.TotalDifficulty.ToString()!,
+            PivotTotalDifficulty = peerChain.GetTotalDifficulty(pivotHeader).ToString()!,
             FastHeadersMemoryBudget = 100UL.KB,
         };
 
@@ -1101,7 +1103,8 @@ public class FastHeadersSyncTests
         // Insert some chain
         for (ulong i = 300; i < 600; i++)
         {
-            Assert.That(localBlockTree.Insert(peerChain.FindHeader(i)!), Is.EqualTo(AddBlockResult.Added));
+            BlockHeader header = peerChain.FindHeader(i)!;
+            Assert.That(localBlockTree.Insert(header, peerChain.GetTotalDifficulty(header)), Is.EqualTo(AddBlockResult.Added));
         }
 
         ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
@@ -1124,7 +1127,7 @@ public class FastHeadersSyncTests
             FastSync = true,
             PivotNumber = pivotHeader.Number,
             PivotHash = pivotHeader.Hash!.ToString(),
-            PivotTotalDifficulty = pivotHeader.TotalDifficulty.ToString()!
+            PivotTotalDifficulty = peerChain.GetTotalDifficulty(pivotHeader).ToString()!
         };
 
         IChainLevelInfoRepository levelInfoRepository = new ChainLevelInfoRepository(new TestMemDb());
@@ -1139,7 +1142,6 @@ public class FastHeadersSyncTests
         for (ulong i = firstCheckedHeader - 1; i <= firstCheckedHeader; i++)
         {
             BlockHeader header = peerChain.FindHeader(i)!;
-            header.TotalDifficulty = null;
             Assert.That(localBlockTree.Insert(header, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded), Is.EqualTo(AddBlockResult.Added));
         }
         levelInfoRepository.Delete(firstCheckedHeader - 1);
@@ -1165,13 +1167,13 @@ public class FastHeadersSyncTests
         Func<BlockTreeBuilder> createBuilderOverSharedDbs = SharedDbsBlockTreeBuilderFactory(syncConfig);
         BlockTreeBuilder builderBeforeRestart = createBuilderOverSharedDbs();
         BlockTree treeBeforeRestart = builderBeforeRestart.TestObject;
-        Assert.That(treeBeforeRestart.Insert(pivot), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(treeBeforeRestart.Insert(pivot, remoteBlockTree.GetTotalDifficulty(pivot)), Is.EqualTo(AddBlockResult.Added));
         treeBeforeRestart.SyncPivot = (pivot.Number, pivot.Hash!); // Persisted to the metadata db
         builderBeforeRestart.ChainLevelInfoRepository.Delete(pivot.Number); // The chain level write that was lost
 
         BlockTreeBuilder builderAfterRestart = createBuilderOverSharedDbs();
         IPoSSwitcher poSSwitcher = Substitute.For<IPoSSwitcher>();
-        poSSwitcher.FinalTotalDifficulty.Returns(pivot.TotalDifficulty);
+        poSSwitcher.FinalTotalDifficulty.Returns(remoteBlockTree.GetTotalDifficulty(pivot));
         using HeadersSyncFeed feed = CreateFeed(builderAfterRestart, syncConfig, poSSwitcher);
 
         feed.InitializeFeed();
@@ -1192,13 +1194,13 @@ public class FastHeadersSyncTests
             FastSync = true,
             PivotNumber = pivot.Number,
             PivotHash = pivot.Hash!.ToString(),
-            PivotTotalDifficulty = pivot.TotalDifficulty.ToString()!,
+            PivotTotalDifficulty = remoteBlockTree.GetTotalDifficulty(pivot).ToString()!,
         };
 
         Func<BlockTreeBuilder> createBuilderOverSharedDbs = SharedDbsBlockTreeBuilderFactory(syncConfig);
         BlockTreeBuilder builderBeforeRestart = createBuilderOverSharedDbs();
         BlockTree treeBeforeRestart = builderBeforeRestart.TestObject;
-        Assert.That(treeBeforeRestart.Insert(lowestInserted), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(treeBeforeRestart.Insert(lowestInserted, remoteBlockTree.GetTotalDifficulty(lowestInserted)), Is.EqualTo(AddBlockResult.Added));
         treeBeforeRestart.LowestInsertedHeader = lowestInserted; // Persisted to the metadata db
         builderBeforeRestart.ChainLevelInfoRepository.Delete(lowestInserted.Number); // The chain level write that was lost
 
@@ -1229,7 +1231,7 @@ public class FastHeadersSyncTests
     {
         IBlockTree remoteBlockTree = Build.A.BlockTree().OfHeadersOnly.OfChainLength(1001).TestObject;
         BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(pivot);
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
         ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
         // The first request covers only the pivot, so the pivot is the only header inserted before the feed is initialized again.
         syncPeerPool.EstimateRequestLimit(RequestType.Headers, Arg.Any<IPeerAllocationStrategy>(), AllocationContexts.Headers, Arg.Any<CancellationToken>())
@@ -1289,12 +1291,11 @@ public class FastHeadersSyncTests
     {
         IBlockTree remoteBlockTree = Build.A.BlockTree().OfHeadersOnly.OfChainLength(1001).TestObject;
         BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(pivot);
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
         BlockTreeBuilder builder = SharedDbsBlockTreeBuilderFactory(syncConfig)();
         IBlockTree localBlockTree = builder.TestObject;
         BlockHeader otherHeader = BuildOtherChain(pivot.Number, pivot.Number)[0]!;
-        otherHeader.TotalDifficulty = pivot.TotalDifficulty;
-        localBlockTree.BulkInsertHeader([otherHeader]);
+        localBlockTree.BulkInsertHeader([otherHeader], [remoteBlockTree.GetTotalDifficulty(pivot)]);
         localBlockTree.LowestInsertedHeader = otherHeader;
         ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
         PeerInfo peer = new(Substitute.For<ISyncPeer>());
@@ -1318,7 +1319,7 @@ public class FastHeadersSyncTests
     {
         IBlockTree remoteBlockTree = Build.A.BlockTree().OfHeadersOnly.OfChainLength(1001).TestObject;
         BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(pivot);
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
         Func<BlockTreeBuilder> createBuilderOverSharedDbs = SharedDbsBlockTreeBuilderFactory(syncConfig);
         BlockTreeBuilder builderBeforeRestart = createBuilderOverSharedDbs();
         builderBeforeRestart.TestObject.BulkInsertHeader([pivot]);
@@ -1353,7 +1354,7 @@ public class FastHeadersSyncTests
     {
         IBlockTree remoteBlockTree = Build.A.BlockTree().OfHeadersOnly.OfChainLength(1001).TestObject;
         BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(pivot);
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
         BlockTreeBuilder builder = SharedDbsBlockTreeBuilderFactory(syncConfig)();
         IBlockTree localBlockTree = builder.TestObject;
         ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
@@ -1384,7 +1385,7 @@ public class FastHeadersSyncTests
     {
         IBlockTree remoteBlockTree = Build.A.BlockTree().OfHeadersOnly.OfChainLength(1001).TestObject;
         BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(pivot);
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
         BlockTreeBuilder builder = SharedDbsBlockTreeBuilderFactory(syncConfig)();
         IBlockTree localBlockTree = builder.TestObject;
         ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
@@ -1396,9 +1397,8 @@ public class FastHeadersSyncTests
         {
             ulong startNumber = requestedAgain.StartNumber;
             int belowStoredCount = (int)(pivot.Number - startNumber);
-            // Read before the response is handled: the feed sets the total difficulty on the header objects of the response.
             UInt256?[] expectedTotalDifficulties = Enumerable.Range(0, belowStoredCount)
-                .Select(i => remoteBlockTree.FindHeader(startNumber + (ulong)i, BlockTreeLookupOptions.None)!.TotalDifficulty)
+                .Select(i => remoteBlockTree.GetTotalDifficulty(remoteBlockTree.FindHeader(startNumber + (ulong)i, BlockTreeLookupOptions.None)!))
                 .ToArray();
             AnswerFrom(remoteBlockTree, requestedAgain, new PeerInfo(Substitute.For<ISyncPeer>()));
             SyncResponseHandlingResult result = feed.HandleResponse(requestedAgain);
@@ -1422,7 +1422,7 @@ public class FastHeadersSyncTests
     {
         IBlockTree remoteBlockTree = Build.A.BlockTree().OfHeadersOnly.OfChainLength(1001).TestObject;
         BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(pivot);
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
         IBlockTree localBlockTree = Build.A.BlockTree().WithoutSettingHead.WithSyncConfig(syncConfig).TestObject;
         ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
         using TestableHeadersSyncFeed feed = new(localBlockTree, syncPeerPool, syncConfig, new NullSyncReport(), LimboLogs.Instance);
@@ -1448,7 +1448,7 @@ public class FastHeadersSyncTests
     {
         IBlockTree remoteBlockTree = Build.A.BlockTree().OfHeadersOnly.OfChainLength(1001).TestObject;
         BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(pivot);
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
         BlockTreeBuilder builder = SharedDbsBlockTreeBuilderFactory(syncConfig)();
         IBlockTree localBlockTree = builder.TestObject;
         ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
@@ -1482,7 +1482,7 @@ public class FastHeadersSyncTests
     {
         IBlockTree remoteBlockTree = Build.A.BlockTree().OfHeadersOnly.OfChainLength(1001).TestObject;
         BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(pivot);
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
         IBlockTree localBlockTree = Build.A.BlockTree().WithoutSettingHead.WithSyncConfig(syncConfig).TestObject;
         ISyncPeerPool syncPeerPool = Substitute.For<ISyncPeerPool>();
         using TestableHeadersSyncFeed feed = new(localBlockTree, syncPeerPool, syncConfig, new NullSyncReport(), LimboLogs.Instance);
@@ -1550,12 +1550,12 @@ public class FastHeadersSyncTests
         return (feed, requestedAgain);
     }
 
-    private static TestSyncConfig CreatePivotSyncConfig(BlockHeader pivot) => new()
+    private static TestSyncConfig CreatePivotSyncConfig(IBlockTree remoteBlockTree, BlockHeader pivot) => new()
     {
         FastSync = true,
         PivotNumber = pivot.Number,
         PivotHash = pivot.Hash!.ToString(),
-        PivotTotalDifficulty = pivot.TotalDifficulty.ToString()!,
+        PivotTotalDifficulty = remoteBlockTree.GetTotalDifficulty(pivot).ToString()!,
     };
 
     private static void AnswerFrom(IBlockTree remoteBlockTree, HeadersSyncBatch batch, PeerInfo peer)
@@ -1693,7 +1693,7 @@ public class FastHeadersSyncTests
     {
         IBlockTree remote = Build.A.BlockTree().WithPostMergeRules().OfHeadersOnly.OfChainLength(5001).TestObject;
         BlockHeader pivot = remote.FindHeader(5000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(pivot);
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remote, pivot);
         syncConfig.FastHeadersMemoryBudget = 1;
         BlockTreeBuilder builder = Build.A.BlockTree().WithoutSettingHead.WithSyncConfig(syncConfig);
         builder.TestObject.SyncPivot = (pivot.Number, pivot.Hash!);
@@ -1794,12 +1794,12 @@ public class FastHeadersSyncTests
     {
         IBlockTree remoteBlockTree = Build.A.BlockTree().WithPostMergeRules().OfHeadersOnly.OfChainLength(1001).TestObject;
         BlockHeader pivot = remoteBlockTree.FindHeader(1000, BlockTreeLookupOptions.None)!;
-        TestSyncConfig syncConfig = CreatePivotSyncConfig(pivot);
+        TestSyncConfig syncConfig = CreatePivotSyncConfig(remoteBlockTree, pivot);
         syncConfig.FastHeadersMemoryBudget = 1;
 
         Func<BlockTreeBuilder> createBuilderOverSharedDbs = SharedDbsBlockTreeBuilderFactory(syncConfig);
         BlockTree treeBeforeRestart = createBuilderOverSharedDbs().TestObject;
-        Assert.That(treeBeforeRestart.Insert(pivot), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(treeBeforeRestart.Insert(pivot, remoteBlockTree.GetTotalDifficulty(pivot)), Is.EqualTo(AddBlockResult.Added));
         treeBeforeRestart.SyncPivot = (pivot.Number, pivot.Hash!);
         treeBeforeRestart.LowestInsertedHeader = pivot;
 
@@ -1822,7 +1822,7 @@ public class FastHeadersSyncTests
         public int InsertAttempts { get; private set; }
         public ulong? LowestInsertedNumber => _blockTree.LowestInsertedHeader?.Number;
 
-        public void ExpectTheParentOfTheLowestInsertedHeader() => SetExpectedNextHeaderToParent(_blockTree.LowestInsertedHeader!);
+        public void ExpectTheParentOfTheLowestInsertedHeader() => SetExpectedNextHeaderToParent(_blockTree.LowestInsertedHeader!, _blockTree.GetTotalDifficulty(_blockTree.LowestInsertedHeader!));
 
         protected override void ResetPivot()
         {
@@ -2250,10 +2250,10 @@ public class FastHeadersSyncTests
         IBlockTree tree = container.Resolve<IBlockTree>();
         CumulativeTotalDifficultyStrategy realDifficulty = new();
         Action? beforeInsert = null;
-        difficulty.ParentTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call =>
+        difficulty.ParentTotalDifficulty(Arg.Any<BlockHeader>(), Arg.Any<UInt256>()).Returns(call =>
         {
             beforeInsert?.Invoke();
-            return realDifficulty.ParentTotalDifficulty(call.Arg<BlockHeader>());
+            return realDifficulty.ParentTotalDifficulty(call.Arg<BlockHeader>(), call.Arg<UInt256>());
         });
         tree.SyncPivot = (400, headers[400].Hash!);
         if (path == HeaderInsertionPath.Persisted)
@@ -2467,13 +2467,12 @@ public class FastHeadersSyncTests
 
         BlockHeader header = Build.A.BlockHeader.WithNumber(900).TestObject;
         header.Difficulty = 10;
-        header.TotalDifficulty = null;
         blockTree.LowestInsertedHeader.Returns(header);
 
         BlockHeader header2 = Build.A.BlockHeader.WithNumber(900).TestObject;
         header2.Difficulty = 10;
-        header2.TotalDifficulty = 1000;
         blockTree.FindHeader(header.Number, BlockTreeLookupOptions.RequireCanonical).Returns(header2);
+        blockTree.GetInfo(header2.Number, header2.Hash!).Returns((new BlockInfo(header2.Hash!, 1000), null));
 
         feed.InitializeFeed();
     }
@@ -2560,7 +2559,7 @@ public class FastHeadersSyncTests
             InitializeFeed();
         }
 
-        protected override void InsertHeaders(IReadOnlyList<BlockHeader> headersToAdd)
+        protected override void InsertHeaders(IReadOnlyList<BlockHeader> headersToAdd, ReadOnlySpan<UInt256?> totalDifficulties)
         {
             foreach (BlockHeader header in headersToAdd)
             {
@@ -2570,7 +2569,7 @@ public class FastHeadersSyncTests
                 }
             }
 
-            base.InsertHeaders(headersToAdd);
+            base.InsertHeaders(headersToAdd, totalDifficulties);
 
             foreach (BlockHeader header in headersToAdd)
             {

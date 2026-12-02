@@ -143,11 +143,9 @@ internal class XdcBlockTreeTests
     public void IsSameTdButPreferred_BreaksEqualTdTieByRoundThenSelfMined(ulong candidateRound, bool candidateSelfMined, bool expectedOverride)
     {
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: true);
-        head.TotalDifficulty = 2;
         XdcBlockHeader candidate = XdcHeaderWithRound(1UL, Keccak.Zero, round: candidateRound, selfMined: candidateSelfMined, nonce: 1UL);
-        candidate.TotalDifficulty = head.TotalDifficulty;
 
-        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, head), Is.EqualTo(expectedOverride));
+        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 2, head, 2), Is.EqualTo(expectedOverride));
     }
 
     [Test]
@@ -155,21 +153,17 @@ internal class XdcBlockTreeTests
     {
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: false);
         XdcBlockHeader candidate = XdcHeaderWithRound(1UL, Keccak.Zero, round: 5, selfMined: true, nonce: 1UL);
-        head.TotalDifficulty = 2;
-        candidate.TotalDifficulty = 3;
 
-        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, head), Is.False);
+        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 3, head, 2), Is.False);
     }
 
     [Test]
     public void IsSameTdButPreferred_MissingConsensusData_NeverOverrides()
     {
         XdcBlockHeader head = XdcHeaderWithRound(1UL, Keccak.Zero, round: 1, selfMined: false);
-        head.TotalDifficulty = 2;
         XdcBlockHeader candidate = Build.A.XdcBlockHeader().WithNumber(1UL).TestObject;
-        candidate.TotalDifficulty = head.TotalDifficulty;
 
-        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, head), Is.False);
+        Assert.That(XdcBlockTree.IsSameTdButPreferred(candidate, 2, head, 2), Is.False);
     }
 
     private static XdcBlockHeader XdcHeaderWithRound(ulong number, Hash256 parentHash, ulong round, bool selfMined, ulong nonce = 0)

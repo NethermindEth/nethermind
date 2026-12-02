@@ -44,7 +44,7 @@ public class GnosisRpcTests
         GnosisExecutionTests.ExecutionSource source = new(new Block(header, [], []), withdrawalContract, account, code);
         using EvmExecutor calls = new(source, transport.SpecProvider, LimboLogs.Instance, secondsPerSlot: secondsPerSlot,
             withdrawalProcessorFactory: transport.WithdrawalProcessorFactory);
-        using RpcBackend rpc = new(source, () => head, BlockchainIds.Gnosis, calls, transport.SpecProvider, () => head);
+        using RpcBackend rpc = new(source, () => head, BlockchainIds.Gnosis, calls, transport.SpecProvider, () => head, blockForRpcFactory: transport.BlockForRpcFactory);
         object payload = new
         {
             blockStateCalls = new object[]

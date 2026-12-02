@@ -17,6 +17,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Timers;
+using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
@@ -159,7 +160,8 @@ public class Eth69ReceiptsServingBenchmarks
         }
 
         public void HintBlock(Hash256 hash, ulong number, ISyncPeer receivedFrom) { }
-        public void AddNewBlock(Block block, ISyncPeer node) { }
+        public void AddNewBlock(Block block, UInt256 totalDifficulty, ISyncPeer node) { }
+        public UInt256? GetTotalDifficulty(BlockHeader header) => null;
         public MemoryManager<byte> GetBlockAccessListRlp(Hash256 blockHash) => null;
         public MemoryManager<byte> FindBlockRlp(Hash256 hash) => null;
         public BlockHeader FindHeader(Hash256 hash) => null;

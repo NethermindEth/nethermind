@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
@@ -205,7 +206,7 @@ public class TransactionChangesetIndexModuleTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(tree.Insert(block, BlockTreeInsertBlockOptions.SaveHeader), Is.EqualTo(AddBlockResult.Added));
-                Assert.That(block.TotalDifficulty, Is.Not.Null);
+                Assert.That(tree.GetTotalDifficulty(block.Header), Is.Not.Null);
             }
             session.BeginBlock(block.Header);
             using TransactionChangesetIndex.BlockCapture capture = index.StartBlock(block.Number);

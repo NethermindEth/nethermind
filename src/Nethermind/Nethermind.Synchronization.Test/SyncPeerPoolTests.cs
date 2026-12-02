@@ -128,7 +128,7 @@ public class SyncPeerPoolTests
             return await Task.FromResult(HeadHeaderUnavailable ? null : HeaderToReturn ?? Build.A.BlockHeader.TestObject);
         }
 
-        public void NotifyOfNewBlock(Block block, SendBlockMode mode)
+        public void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode)
         {
         }
 
@@ -771,7 +771,7 @@ public class SyncPeerPoolTests
         using SyncPeerAllocation allocation = await ctx.Pool.Allocate(new BySpeedStrategy(TransferSpeedType.Headers, true));
         allocation.Dispose();
 
-        ctx.BlockTree.NewHeadBlock += Raise.EventWith(new object(), new BlockEventArgs(Build.A.Block.WithTotalDifficulty(1L).TestObject));
+        ctx.BlockTree.NewHeadBlock += Raise.EventWith(new object(), new BlockEventArgs(Build.A.Block.TestObject));
     }
 
     [Test]
@@ -1174,8 +1174,9 @@ public class SyncPeerPoolTests
     /// </summary>
     private static Task WhenRefreshFinishes(Context ctx)
     {
-        Block best = Build.A.Block.WithTotalDifficulty(1L).TestObject; // SimpleSyncPeerMock.TotalDifficulty is 1
+        Block best = Build.A.Block.WithNumber(1).TestObject;
         ctx.BlockTree.BestSuggestedHeader.Returns(best.Header);
+        ctx.BlockTree.GetInfo(best.Number, best.Hash!).Returns((new BlockInfo(best.Hash!, 1), null)); // SimpleSyncPeerMock.TotalDifficulty is 1
         ctx.BlockTree.FindBlock(best.Hash!, BlockTreeLookupOptions.None).Returns(best);
         TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ctx.Pool.NotifyPeerBlock += (_, _) => finished.TrySetResult();

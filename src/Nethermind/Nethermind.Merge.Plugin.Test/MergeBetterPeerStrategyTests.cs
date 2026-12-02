@@ -3,8 +3,6 @@
 
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
-using Nethermind.Core;
-using Nethermind.Core.Test.Builders;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Synchronization;
@@ -16,24 +14,6 @@ namespace Nethermind.Merge.Plugin.Test;
 
 public class MergeBetterPeerStrategyTests
 {
-    [TestCase(7, 2UL, 6, 4UL, -1)]
-    [TestCase(7, 4UL, 6, 4UL, 0)]
-    [TestCase(6, 4UL, 7, 2UL, 1)]
-    [TestCase(3, 4UL, 6, 2UL, -1)]
-    [TestCase(3, 2UL, 3, 4UL, 0)]
-    [TestCase(6, 2UL, 3, 4UL, 1)]
-    public void Compare_with_header_and_peer_return_expected_results(long totalDifficulty, ulong number, long peerTotalDifficulty, ulong peerNumber, int expectedResult)
-    {
-        ISyncPeer syncPeer = Substitute.For<ISyncPeer>();
-        syncPeer.TotalDifficulty.Returns((UInt256)peerTotalDifficulty);
-        syncPeer.HeadNumber.Returns(peerNumber);
-        BlockHeader header = Build.A.BlockHeader.WithTotalDifficulty(totalDifficulty).WithNumber(number).TestObject;
-
-        MergeBetterPeerStrategy betterPeerStrategy = CreateStrategy();
-
-        Assert.That(betterPeerStrategy.Compare(header, syncPeer), Is.EqualTo(expectedResult));
-    }
-
     [TestCase(7, 2UL, 6, 4UL, -1)]
     [TestCase(7, 4UL, 6, 4UL, 0)]
     [TestCase(6, 4UL, 7, 2UL, 1)]

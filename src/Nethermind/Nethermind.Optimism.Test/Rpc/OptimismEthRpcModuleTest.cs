@@ -1937,7 +1937,7 @@ internal static class TestRpcBlockchainExt
                 Substitute.For<ISyncPointers>(),
                 Substitute.For<IHistoryConfig>(),
                 Substitute.For<IHistoryPruner>()),
-            new BlockForRpcFactory(),
+            new BlockForRpcFactory(blockchain.BlockFinder),
             new ForwardedNonceTracker(blockchain.BlockFinder, nonceStateReader ?? blockchain.StateReader)
         ));
 }

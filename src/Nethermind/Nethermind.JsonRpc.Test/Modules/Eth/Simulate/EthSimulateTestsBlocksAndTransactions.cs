@@ -1779,7 +1779,7 @@ public class EthSimulateTestsBlocksAndTransactions
         TestSpecProvider specProvider = new(Cancun.Instance);
         using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(new TestRpcBlockchain()).Build(specProvider);
         BlockHeader head = chain.BlockFinder.Head!.Header;
-        specProvider.TerminalTotalDifficulty = head.TotalDifficulty;
+        specProvider.TerminalTotalDifficulty = chain.BlockFinder.GetTotalDifficulty(head);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(specProvider.MergeBlockNumber, Is.Null);

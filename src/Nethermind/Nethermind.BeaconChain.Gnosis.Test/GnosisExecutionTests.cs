@@ -88,7 +88,7 @@ public class GnosisExecutionTests
         Account account = new(1, 0, Keccak.EmptyTreeHash, Keccak.Compute(code));
         ExecutionSource source = new(new Block(header, [], []), contract, account, code);
         using EvmExecutor calls = new(source, transport.SpecProvider, LimboLogs.Instance);
-        using RpcBackend rpc = new(source, () => head, transport.SpecProvider.ChainId, calls, transport.SpecProvider);
+        using RpcBackend rpc = new(source, () => head, transport.SpecProvider.ChainId, calls, transport.SpecProvider, blockForRpcFactory: transport.BlockForRpcFactory);
         JsonElement parameters = JsonSerializer.SerializeToElement(new object[] { new { to = contract.ToString() }, "finalized" });
 
         object result = await rpc.InvokeAsync("eth_call", parameters, CancellationToken.None);

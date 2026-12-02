@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -335,7 +336,7 @@ public partial class BlockDownloaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(parent.Hash, Is.EqualTo(localTree.Head!.Hash));
-            Assert.That(parent.TotalDifficulty, Is.LessThan(ttd));
+            Assert.That(remoteTree.GetTotalDifficulty(parent), Is.LessThan(ttd));
         }
 
         // The chain continues past the zero-difficulty block.
@@ -448,8 +449,6 @@ public partial class BlockDownloaderTests
         PostMergeContext ctx = container.Resolve<PostMergeContext>();
 
         BlockHeader lastHeader = syncedTree.FindHeader(3, BlockTreeLookupOptions.None)!;
-        // Because the FindHeader recalculated the TD.
-        lastHeader.TotalDifficulty = 0;
 
         ctx.BeaconPivot.EnsurePivot(lastHeader);
 
@@ -469,7 +468,7 @@ public partial class BlockDownloaderTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(lastBestSuggestedBlock!.Hash, Is.EqualTo(lastHeader.Hash!));
-            Assert.That(lastBestSuggestedBlock.TotalDifficulty, Is.Not.EqualTo(UInt256.Zero));
+            Assert.That(notSyncedTree.GetTotalDifficulty(lastBestSuggestedBlock.Header), Is.Not.Null.And.Not.EqualTo(UInt256.Zero));
         }
     }
 
@@ -603,7 +602,7 @@ public partial class BlockDownloaderTests
             {
                 BlockHeader? beaconHeader = syncPeer.BlockTree.FindHeader(i, BlockTreeLookupOptions.None)!;
 
-                AddBlockResult insertResult = BlockTree!.Insert(beaconHeader!, headerOptions);
+                AddBlockResult insertResult = BlockTree!.Insert(beaconHeader!, syncPeer.BlockTree.GetTotalDifficulty(beaconHeader!), headerOptions);
                 Assert.That(insertResult, Is.EqualTo(AddBlockResult.Added));
                 if (i == low) break;
             }

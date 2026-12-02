@@ -54,7 +54,6 @@ public class BlockModelTests
             Assert.That(header.Number, Is.EqualTo(6UL), nameof(model.Number));
             Assert.That(header.Timestamp, Is.EqualTo(7UL), nameof(model.Timestamp));
             Assert.That(header.BaseFeePerGas, Is.EqualTo((UInt256)8), nameof(model.BaseFeePerGas));
-            Assert.That(header.TotalDifficulty, Is.EqualTo((UInt256)9), nameof(model.TotalDifficulty));
             Assert.That(header.BlobGasUsed, Is.EqualTo(blobGasUsed), nameof(model.BlobGasUsed));
             Assert.That(header.ExcessBlobGas, Is.EqualTo(excessBlobGas), nameof(model.ExcessBlobGas));
             Assert.That(header.Hash, Is.EqualTo(TestItem.KeccakA), nameof(model.Hash));

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Core.Specs;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -31,7 +32,7 @@ public class EraExporterTests
             for (ulong i = 0; i < ChainLength; i++)
             {
                 Block block = blockTree.FindBlock(i, BlockTreeLookupOptions.DoNotCreateLevelIfMissing)!;
-                await writer.Add(block, receiptStorage.Get(block, true, false));
+                await writer.Add(block, blockTree.GetTotalDifficulty(block.Header)!.Value, receiptStorage.Get(block, true, false));
             }
 
             await writer.Finalize();

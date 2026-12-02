@@ -1773,7 +1773,7 @@ public partial class EngineModuleTests
 
         payload.ParentBeaconBlockRoot = Keccak.Zero;
         payload.ExecutionRequests = requests;
-        Block queuedCopy = payload.TryGetBlock(parent.TotalDifficulty).Data!;
+        Block queuedCopy = payload.TryGetBlock().Data!;
         queuedCopy.Header.IsPostMerge = true;
         Assert.That(queuedCopy.CalculateHash(), Is.EqualTo(payload.BlockHash));
 
@@ -1949,7 +1949,6 @@ public partial class EngineModuleTests
         branchProcessor.ProcessingRelease = processingRelease;
         Block occupyBlock = Build.A.Block.WithNumber(parent.Number + 1).WithParent(parent)
             .WithNonce(0).WithDifficulty(0).WithStateRoot(parent.StateRoot!).TestObject;
-        occupyBlock.Header.TotalDifficulty = parent.TotalDifficulty;
         try
         {
             _ = Task.Run(async () => await chain.BlockProcessingQueue.Enqueue(

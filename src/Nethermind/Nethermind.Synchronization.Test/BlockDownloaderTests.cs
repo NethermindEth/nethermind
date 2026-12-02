@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Visitors;
@@ -1076,7 +1077,7 @@ public partial class BlockDownloaderTests
 
         // Simulate fast header
         BlockHeader syncPivotHeader = syncPeer.BlockTree.FindHeader(syncPivotNumber)!;
-        ctx.BlockTree.Insert(syncPivotHeader);
+        ctx.BlockTree.Insert(syncPivotHeader, syncPeer.BlockTree.GetTotalDifficulty(syncPivotHeader));
 
         if (isMerge)
         {
@@ -1825,7 +1826,7 @@ public partial class BlockDownloaderTests
 
             HeadNumber = BlockTree.Head!.Number;
             HeadHash = BlockTree.HeadHash!;
-            TotalDifficulty = BlockTree.Head.TotalDifficulty ?? 0;
+            TotalDifficulty = BlockTree.GetTotalDifficulty(BlockTree.Head.Header) ?? 0;
         }
 
         public void ExtendTree(ulong newLength) =>
@@ -1910,7 +1911,7 @@ public partial class BlockDownloaderTests
         public Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token) =>
             throw new NotImplementedException();
 
-        public void NotifyOfNewBlock(Block block, SendBlockMode mode) =>
+        public void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode) =>
             throw new NotImplementedException();
 
         public void SendNewTransactions(ReadOnlySpan<Transaction> txs, bool sendFullTx) =>

@@ -12,7 +12,6 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Evm;
-using Nethermind.Facade.Eth;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Data;
 using Nethermind.LightClient.Rpc;
@@ -665,7 +664,7 @@ public class RpcBackendTests
     public async Task Fee_history_clamps_requests_to_the_supported_range()
     {
         LogRangeSource source = new(0, 20);
-        using RpcBackend rpc = new(source, () => source.Head(20), 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(20));
+        using RpcBackend rpc = new(source, () => source.Head(20), 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(20), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         JsonElement result = (JsonElement)await rpc.InvokeAsync("eth_feeHistory", Parameters("0x20", "latest", Array.Empty<double>()), CancellationToken.None);
 
@@ -1171,7 +1170,7 @@ public class RpcBackendTests
         {
             finalizedReads++;
             throw new RpcException(-32000, "Finality is stale.");
-        }, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.Head);
+        }, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.Head, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         object[] selectors = ["latest", "0xa", BlockHash.ToString(),
             new { blockNumber = "0xa" }, new { blockHash = BlockHash.ToString(), requireCanonical = true }];
@@ -1203,7 +1202,7 @@ public class RpcBackendTests
     {
         using Provider provider = new(new Account(7, 123));
         using RpcBackend rpc = new(provider, () => provider.Head, 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.Head, isFinalizedHeadFresh: _ => false);
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.Head, isFinalizedHeadFresh: _ => false, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         JsonElement parameters = method switch
         {
             "eth_getBalance" => Parameters(AccountAddress.ToString(), "finalized"),
@@ -1236,7 +1235,7 @@ public class RpcBackendTests
             _ => new { blockHash = header.Hash!.ToString(), requireCanonical = true },
         };
         using RpcBackend rpc = new(provider, () => provider.Head, 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.LatestHead, isFinalizedHeadFresh: _ => false);
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.LatestHead, isFinalizedHeadFresh: _ => false, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         JsonElement parameters = method == "eth_getProof"
             ? Parameters(AccountAddress.ToString(), Array.Empty<string>(), selector) : Parameters(AccountAddress.ToString(), selector);
 
@@ -1264,7 +1263,7 @@ public class RpcBackendTests
             provider.HistoricalHeader = Provider.CreateHeader(299, Keccak.Compute("retained finalized block"), provider.Head.StateRoot);
         BlockHeader header = provider.HistoricalHeader!;
         using RpcBackend rpc = new(provider, () => provider.Head, 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.LatestHead, isFinalizedHeadFresh: _ => false);
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => provider.LatestHead, isFinalizedHeadFresh: _ => false, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         JsonElement block = (JsonElement)await rpc.InvokeAsync(byHash ? "eth_getBlockByHash" : "eth_getBlockByNumber",
             Parameters(byHash ? header.Hash!.ToString() : RpcBackend.Quantity(header.Number), false), CancellationToken.None);
@@ -1281,7 +1280,7 @@ public class RpcBackendTests
     {
         LogRangeSource source = new();
         using RpcBackend rpc = new(source, () => source.Head(320), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), isFinalizedHeadFresh: _ => false);
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), isFinalizedHeadFresh: _ => false, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         ulong last = optimistic ? 325UL : 320UL;
 
         JsonElement logs = (JsonElement)await rpc.InvokeAsync("eth_getLogs",
@@ -1297,7 +1296,7 @@ public class RpcBackendTests
         LogRangeSource source = new(first: 285, signTransactions: true);
         int finalizedReads = 0;
         using RpcBackend rpc = new(source, () => { finalizedReads++; return source.Head(300); }, 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), isFinalizedHeadFresh: _ => false);
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), isFinalizedHeadFresh: _ => false, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         string hash = source[300].Transactions[1].Hash!.ToString();
 
         JsonElement transaction = (JsonElement)await rpc.InvokeAsync(method, Parameters(hash), CancellationToken.None);
@@ -1321,7 +1320,7 @@ public class RpcBackendTests
     {
         LogRangeSource source = new();
         using RpcBackend rpc = new(source, () => source.Head(320), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         object filter = scenario switch
         {
             "finalized" => new { fromBlock = RpcBackend.Quantity(first), toBlock = "finalized", address = AccountAddress.ToString() },
@@ -1342,7 +1341,7 @@ public class RpcBackendTests
     {
         LogRangeSource source = new(143, 655);
         using RpcBackend rpc = new(source, () => source.Head(optimistic ? 645UL : 655UL), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(655));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(655), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         JsonElement parameters = Parameters(new
         {
             fromBlock = RpcBackend.Quantity(655UL - (ulong)depth),
@@ -1371,7 +1370,7 @@ public class RpcBackendTests
         LogRangeSource source = new(100, 605);
         ulong number = 600UL - (ulong)depth;
         using RpcBackend rpc = new(source, () => source.Head(600), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(605));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(605), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         string hash = source[number].Hash!.ToString();
 
         JsonElement logs = (JsonElement)await rpc.InvokeAsync("eth_getLogs",
@@ -1416,7 +1415,7 @@ public class RpcBackendTests
             _ => hashes,
         };
         using RpcBackend rpc = new(source, () => finalized, 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync("eth_getLogs",
             Parameters(new { fromBlock = RpcBackend.Quantity(310), toBlock = "latest" }), CancellationToken.None));
@@ -1438,7 +1437,7 @@ public class RpcBackendTests
     {
         LogRangeSource source = new(300, 400);
         using RpcBackend rpc = new(source, () => source.Head(390), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(400));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(400), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync("eth_getLogs",
             Parameters(new { fromBlock = from, toBlock = to }), CancellationToken.None));
@@ -1454,7 +1453,7 @@ public class RpcBackendTests
     {
         LogRangeSource source = new();
         using RpcBackend rpc = new(source, () => source.Head(320), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         object filter = omittedFrom ? new { toBlock = RpcBackend.Quantity(324) }
             : new { fromBlock = "latest", toBlock = RpcBackend.Quantity(324) };
@@ -1472,7 +1471,7 @@ public class RpcBackendTests
     {
         LogRangeSource source = new();
         using RpcBackend rpc = new(source, () => source.Head(320), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => null);
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => null, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync("eth_getLogs",
             Parameters(new { fromBlock = "finalized", toBlock = semanticLatest ? "latest" : RpcBackend.Quantity(321) }), CancellationToken.None));
@@ -1492,7 +1491,7 @@ public class RpcBackendTests
         VerifiedHead latest = source.Head(325);
         int finalizedReads = 0, latestReads = 0;
         using RpcBackend rpc = new(source, () => { finalizedReads++; return finalized; }, 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => { latestReads++; return latest; });
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => { latestReads++; return latest; }, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         latestReads = 0;
 
         Task<object> request = rpc.InvokeAsync("eth_getLogs",
@@ -1526,7 +1525,7 @@ public class RpcBackendTests
         LogRangeSource source = new() { AncestorGate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
         using CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         using RpcBackend rpc = new(source, () => source.Head(320), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         Task<object> request = rpc.InvokeAsync("eth_getLogs",
             Parameters(new { fromBlock = "finalized", toBlock = "latest" }), caller.Token);
@@ -1557,7 +1556,7 @@ public class RpcBackendTests
         string unusedAddress = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
         object?[] topics = empty ? [new[] { topic, otherTopic }, null] : [new[] { topic, otherTopic }];
         using RpcBackend rpc = new(source, () => finalized, 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         JsonElement first = (JsonElement)await rpc.InvokeAsync("eth_getLogs", Parameters(new
         {
             fromBlock = "0x136",
@@ -1595,7 +1594,7 @@ public class RpcBackendTests
         LogRangeSource source = new();
         string topic = Keccak.Compute("recent range log").ToString();
         using RpcBackend rpc = new(source, () => source.Head(320), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         JsonElement originalParameters = Parameters(new
         {
             fromBlock = "0x136",
@@ -1632,7 +1631,7 @@ public class RpcBackendTests
         LogRangeSource source = new();
         VerifiedHead finalized = source.Head(320);
         using RpcBackend rpc = new(source, () => finalized, 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         JsonElement parameters = Parameters(new { fromBlock = "0x136", toBlock = "0x138", address = AccountAddress.ToString() });
         await rpc.InvokeAsync("eth_getLogs", parameters, CancellationToken.None);
         if (change == "header")
@@ -1654,7 +1653,7 @@ public class RpcBackendTests
     {
         LogRangeSource source = new();
         using RpcBackend rpc = new(source, () => source.Head(320), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         JsonElement parameters = Parameters(new { fromBlock = "0x136", toBlock = "0x138", address = AccountAddress.ToString() });
         JsonElement before = (JsonElement)await rpc.InvokeAsync("eth_getLogs", parameters, CancellationToken.None);
         source.ReorgFrom(310);
@@ -1675,7 +1674,7 @@ public class RpcBackendTests
         LogRangeSource source = new();
         VerifiedHead finalized = source.Head(309);
         using RpcBackend rpc = new(source, () => finalized, 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         JsonElement parameters = Parameters(new { fromBlock = "0x136", toBlock = "0x138", address = AccountAddress.ToString() });
         for (int repeat = 0; repeat < 2; repeat++) await rpc.InvokeAsync("eth_getLogs", parameters, CancellationToken.None);
         Assert.That(source.ReceiptReads, Is.EqualTo(6));
@@ -1702,7 +1701,7 @@ public class RpcBackendTests
             },
         };
         using RpcBackend rpc = new(source, () => source.Head(320), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(325), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         JsonElement parameters = Parameters(new { fromBlock = "0x136", toBlock = "0x138", address = AccountAddress.ToString() });
         if (cancel)
             Assert.That(async () => await rpc.InvokeAsync("eth_getLogs", parameters, caller.Token), Throws.InstanceOf<OperationCanceledException>());
@@ -1753,7 +1752,7 @@ public class RpcBackendTests
         ulong last = sparse ? 315UL : 307UL;
         bool Includes(ulong number) => !sparse || number % 2 == 0;
         LogRangeSource source = new(300, last, includeLogs: Includes);
-        using RpcBackend rpc = new(source, () => source.Head(last), 1, specProvider: MainnetSpecProvider.Instance);
+        using RpcBackend rpc = new(source, () => source.Head(last), 1, specProvider: MainnetSpecProvider.Instance, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         JsonElement logs = (JsonElement)await rpc.InvokeAsync("eth_getLogs", Parameters(new
         {
             fromBlock = RpcBackend.Quantity(300),
@@ -1788,7 +1787,7 @@ public class RpcBackendTests
             },
         };
         using CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token);
-        using RpcBackend rpc = new(source, () => source.Head(304), 1, specProvider: MainnetSpecProvider.Instance);
+        using RpcBackend rpc = new(source, () => source.Head(304), 1, specProvider: MainnetSpecProvider.Instance, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         Task<object> request = rpc.InvokeAsync("eth_getLogs", Parameters(new
         {
             fromBlock = RpcBackend.Quantity(300),
@@ -1844,7 +1843,7 @@ public class RpcBackendTests
         };
         using CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         using RpcBackend rpc = new(source, () => source.Head(last), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(last));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(last), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         Task<object> request = rpc.InvokeAsync("eth_getLogs", Parameters(new
         {
             fromBlock = RpcBackend.Quantity(300),
@@ -1931,7 +1930,7 @@ public class RpcBackendTests
         };
         using CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         using RpcBackend rpc = new(source, () => source.Head(307), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(307));
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(307), blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         Task<object> request = rpc.InvokeAsync("eth_getLogs", Parameters(new
         {
             fromBlock = RpcBackend.Quantity(300),
@@ -2038,7 +2037,7 @@ public class RpcBackendTests
         header.ReceiptsRoot = ReceiptTrie.CalculateRoot(spec, [receipt], new ReceiptMessageDecoder());
         ExecutionPeerTransport.VerifyReceipts(header, [receipt], specs);
         Bloom authenticatedBloom = receipt.Bloom;
-        using ExecutionData data = new(provider, specs, 1, new BlockForRpcFactory());
+        using ExecutionData data = new(provider, specs, 1, RpcTestExtensions.TestBlockForRpcFactory);
 
         JsonElement projected = single
             ? JsonElement.Parse((await data.FindTransactionAsync(header, transaction.Hash, ExecutionData.TransactionResult.Receipt, CancellationToken.None))!.Value.Utf8Json)
@@ -2060,7 +2059,7 @@ public class RpcBackendTests
     public async Task Warm_block_reads_reuse_the_transaction_index()
     {
         using Provider provider = ReceiptProjectionProvider();
-        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory());
+        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, RpcTestExtensions.TestBlockForRpcFactory);
         BoundedMemoryCache index = TransactionIndex(data);
         object key = (provider.Header.Hash!, "transactions");
         Hash256 hash = provider.Transactions[1].Hash!;
@@ -2091,7 +2090,7 @@ public class RpcBackendTests
         [Values(0, 1, 2)] int index, [Values] bool warm)
     {
         using Provider provider = ReceiptProjectionProvider();
-        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory());
+        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, RpcTestExtensions.TestBlockForRpcFactory);
         Hash256 hash = provider.Transactions[index].Hash!;
         if (warm) await data.FindTransactionAsync(provider.Header, hash, ExecutionData.TransactionResult.Receipt, CancellationToken.None);
 
@@ -2127,7 +2126,7 @@ public class RpcBackendTests
             provider.Header.ReceiptsRoot = ReceiptTrie.CalculateRoot(MainnetSpecProvider.Instance.GetSpec(provider.Header),
                 provider.Receipts, new ReceiptMessageDecoder());
         }
-        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory());
+        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, RpcTestExtensions.TestBlockForRpcFactory);
 
         Assert.That(async () => await data.FindTransactionAsync(provider.Header, provider.Transactions[1].Hash!,
             ExecutionData.TransactionResult.Receipt, CancellationToken.None), Throws.TypeOf<InvalidDataException>());
@@ -2140,7 +2139,7 @@ public class RpcBackendTests
         provider.Receipts = provider.Receipts[..2];
         provider.Header.ReceiptsRoot = ReceiptTrie.CalculateRoot(MainnetSpecProvider.Instance.GetSpec(provider.Header),
             provider.Receipts, new ReceiptMessageDecoder());
-        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory());
+        using ExecutionData data = new(provider, MainnetSpecProvider.Instance, 1, RpcTestExtensions.TestBlockForRpcFactory);
 
         Assert.That(async () => await data.FindTransactionAsync(provider.Header, provider.Transactions[1].Hash!,
             ExecutionData.TransactionResult.Receipt, CancellationToken.None), Throws.TypeOf<InvalidDataException>());
@@ -2431,7 +2430,7 @@ public class RpcBackendTests
         older.ReceiptsRoot = provider.Header.ReceiptsRoot;
         older.GasLimit = provider.Header.GasLimit;
         older.GasUsed = provider.Header.GasUsed;
-        using ExecutionData execution = new(provider, MainnetSpecProvider.Instance, 1, new BlockForRpcFactory());
+        using ExecutionData execution = new(provider, MainnetSpecProvider.Instance, 1, RpcTestExtensions.TestBlockForRpcFactory);
 
         JsonElement one = JsonElement.Parse((await execution.GetLogsAsync([provider.Header], null, [], CancellationToken.None)).Utf8Json);
         Assert.That(one.GetArrayLength(), Is.EqualTo(3));
@@ -2904,7 +2903,7 @@ public class RpcBackendTests
         new EthereumEcdsa(1).Sign(key, transaction);
         Hash256 hash = transaction.Hash = transaction.CalculateHash();
         LookupSource source = new(transaction, blockNumber);
-        using RpcBackend rpc = new(source, () => source.Finalized, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Latest);
+        using RpcBackend rpc = new(source, () => source.Finalized, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Latest, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         ExecutionData data = (ExecutionData)typeof(RpcBackend).GetField("_data", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(rpc)!;
         BoundedMemoryCache index = TransactionIndex(data);
 
@@ -2946,7 +2945,7 @@ public class RpcBackendTests
         new EthereumEcdsa(1).Sign(key, transaction);
         Hash256 hash = transaction.Hash = transaction.CalculateHash();
         LookupSource source = new(transaction, blockNumber);
-        using RpcBackend rpc = new(source, () => source.Finalized, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Latest);
+        using RpcBackend rpc = new(source, () => source.Finalized, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Latest, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         string method = receipt ? "eth_getTransactionReceipt" : "eth_getTransactionByHash";
         JsonElement lookup = Parameters(hash.ToString());
         CancellationToken token = TestContext.CurrentContext.CancellationToken;
@@ -2967,7 +2966,7 @@ public class RpcBackendTests
         new EthereumEcdsa(1).Sign(key, transaction);
         transaction.Hash = transaction.CalculateHash();
         LookupSource source = new(transaction);
-        using RpcBackend rpc = new(source, () => source.Finalized, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Latest);
+        using RpcBackend rpc = new(source, () => source.Finalized, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Latest, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         string method = receipt ? "eth_getTransactionReceipt" : "eth_getTransactionByHash";
         JsonElement parameters = Parameters(Keccak.Compute("not included yet").ToString());
 
@@ -2993,7 +2992,7 @@ public class RpcBackendTests
         new EthereumEcdsa(1).Sign(key, transaction);
         transaction.Hash = transaction.CalculateHash();
         LookupSource source = new(transaction, transactionBlock, 20_000_050);
-        using RpcBackend rpc = new(source, () => source.Finalized, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Latest);
+        using RpcBackend rpc = new(source, () => source.Finalized, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Latest, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         string method = receipt ? "eth_getTransactionReceipt" : "eth_getTransactionByHash";
         JsonElement parameters = Parameters(transaction.Hash.ToString());
 
@@ -3051,7 +3050,7 @@ public class RpcBackendTests
         {
             BeforeBlockRead = (_, requestToken) => release.Task.WaitAsync(requestToken),
         };
-        using RpcBackend rpc = new(source, () => source.Head(last), 1, specProvider: MainnetSpecProvider.Instance);
+        using RpcBackend rpc = new(source, () => source.Head(last), 1, specProvider: MainnetSpecProvider.Instance, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         Task<JsonElement> request = rpc.GetFeeHistoryAsync(5, JsonSerializer.SerializeToElement("finalized"), [50], token);
         ulong[] initialWindow = [first, first + 1, first + 2, first + 3];
         try
@@ -3095,7 +3094,7 @@ public class RpcBackendTests
             BeforeBlockRead = (number, requestToken) => ReadAsync(number, "body", requestToken),
             BeforeReceiptRead = (number, requestToken) => ReadAsync(number, "receipts", requestToken),
         };
-        using RpcBackend rpc = new(source, () => source.Head(last), 1, specProvider: MainnetSpecProvider.Instance);
+        using RpcBackend rpc = new(source, () => source.Head(last), 1, specProvider: MainnetSpecProvider.Instance, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         using CancellationTokenSource caller = CancellationTokenSource.CreateLinkedTokenSource(token);
         Task<JsonElement> request = rpc.GetFeeHistoryAsync(5, JsonSerializer.SerializeToElement("finalized"), [50], caller.Token);
         try
@@ -3232,7 +3231,7 @@ public class RpcBackendTests
         ConsensusTests.RepairClock clock = new();
         TaskCompletionSource nextHead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using RpcBackend rpc = new(provider, () => provider.Head, 1, specProvider: MainnetSpecProvider.Instance,
-            getLatestHead: () => provider.Head, getNextHeadChange: () => nextHead.Task, timeProvider: clock);
+            getLatestHead: () => provider.Head, getNextHeadChange: () => nextHead.Task, timeProvider: clock, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         using CancellationTokenSource cleanup = CancellationTokenSource.CreateLinkedTokenSource(token);
         Task<object> request = rpc.InvokeAsync("eth_sendRawTransactionSync", Parameters("0x" + Convert.ToHexString(encoded), requested), cleanup.Token);
 
@@ -3289,7 +3288,7 @@ public class RpcBackendTests
             latest = next;
             return Task.CompletedTask;
         });
-        using RpcBackend rpc = new(source, () => start, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => latest);
+        using RpcBackend rpc = new(source, () => start, 1, specProvider: MainnetSpecProvider.Instance, getLatestHead: () => latest, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
 
         JsonElement receipt = JsonElement.Parse((await rpc.SendRawTransactionSyncAsync(encoded, 2_000, token)).Utf8Json);
 
@@ -3668,7 +3667,7 @@ public class RpcBackendTests
         public RpcBackend CreateRpc(EvmExecutor? calls = null, Func<VerifiedHead>? getHead = null,
             Func<CancellationToken, Task<VerifiedHead>>? waitForLatestHead = null, SendPolicyRelay? sendPolicy = null, IForkInfo? forkInfo = null) => new(this, getHead ?? (() => Head), 1,
             calls, _specProvider, () => LatestHead, head => head.IsFresh(CurrentSlot ?? head.Slot, 10),
-            waitForLatestHead: waitForLatestHead, sendPolicy: sendPolicy, forkInfo: forkInfo);
+            waitForLatestHead: waitForLatestHead, sendPolicy: sendPolicy, forkInfo: forkInfo, blockForRpcFactory: RpcTestExtensions.TestBlockForRpcFactory);
         public BlockHeader Header { get; }
         public BlockHeader? HistoricalHeader { get; set; }
         public BlockHeader? OptimisticHeader { get; set; }
