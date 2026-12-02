@@ -876,13 +876,19 @@ public partial class DebugRpcModuleTests
         Block block = await ctx.Blockchain.AddBlock(tx);
         const string key = "0x0000000000000000000000000000000000000000000000000000000000000000";
         const string value = "0x000000000000000000000000000000000000000000000000000000000000002a";
+        const string untouchedKey = "0x0000000000000000000000000000000000000000000000000000000000000001";
+        const string untouchedValue = "0x000000000000000000000000000000000000000000000000000000000000002b";
         object options = new
         {
-            tracer = tracer == "javascript" ? "{fault:function(){},result:function(ctx,db){return toHex(db.getState(ctx.to,toWord('0x0')))}}" : tracer,
+            tracer = tracer == "javascript" ? "{fault:function(){},result:function(ctx,db){return toHex(db.getState(ctx.to,toWord('0x1')))}}" : tracer,
             tracerConfig = new { diffMode = true },
             stateOverrides = new Dictionary<string, object>
             {
-                [TestItem.AddressD.ToString()] = new { code = "0x600054600052600160005560206000f3", stateDiff = new Dictionary<string, string> { [key] = value } }
+                [TestItem.AddressD.ToString()] = new
+                {
+                    code = "0x600054600052600160005560206000f3",
+                    stateDiff = new Dictionary<string, string> { [key] = value, [untouchedKey] = untouchedValue }
+                }
             }
         };
         string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, wholeBlock ? "debug_traceBlockByHash" : "debug_traceTransaction",
@@ -895,7 +901,7 @@ public partial class DebugRpcModuleTests
             "callTracer" => (string?)result["output"],
             _ => (string?)result
         };
-        Assert.That(actual, Is.EqualTo(tracer == "javascript" ? "0x" + new string('0', 63) + "1" : value), response);
+        Assert.That(actual, Is.EqualTo(tracer == "javascript" ? untouchedValue : value), response);
     }
 
     [Test]

@@ -12,6 +12,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
+using Nethermind.Evm.Tracing.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -76,9 +77,25 @@ public class DisposableScopeOverridableEnvTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(header.StateRoot == Keccak.EmptyTreeHash, Is.EqualTo(forTracing));
+            Assert.That(ctx.CommitRoots, Is.EqualTo(new[] { !forTracing }));
             Assert.That(ctx.TreeCommits, Is.EqualTo(forTracing ? 0 : 1));
             Assert.That(ctx.RootCalculations, Is.EqualTo(forTracing ? 0 : 1));
             Assert.That(scope.Component.WorldState.GetBalance(TestItem.AddressA), Is.EqualTo((UInt256)123));
+        }
+    }
+
+    [Test]
+    public void BuildAndOverride_WithOnlyBlockOverride_AppliesNumber([Values] bool forTracing)
+    {
+        using TestContext ctx = new(forTracing: forTracing);
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithStateRoot(Keccak.EmptyTreeHash).TestObject;
+        using Scope<Components> scope = ctx.Env.BuildAndOverride(header, blockOverride: new BlockOverride { Number = 42 });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(header.Number, Is.EqualTo(42));
+            Assert.That(ctx.TreeCommits, Is.EqualTo(forTracing ? 0 : 1));
+            Assert.That(ctx.RootCalculations, Is.EqualTo(forTracing ? 0 : 1));
         }
     }
 
@@ -137,6 +154,7 @@ public class DisposableScopeOverridableEnvTests
         {
             Assert.That(ctx.TreeCommits, Is.EqualTo(forTracing ? 0 : 1));
             Assert.That(ctx.RootCalculations, Is.EqualTo(forTracing ? 0 : 1));
+            Assert.That(ctx.CommitRoots, Is.EqualTo(new[] { !forTracing }));
             Assert.That(scope!.Component.WorldState.GetBalance(TestItem.AddressA), Is.EqualTo((UInt256)123));
             Assert.That(scope.Component.WorldState.GetBalance(TestItem.AddressB), Is.EqualTo((UInt256)50));
             Assert.That(parent.StateRoot, Is.EqualTo(parentRoot), "the tree's parent header is never mutated");
@@ -195,6 +213,7 @@ public class DisposableScopeOverridableEnvTests
         public Components ChildComponents { get; }
         public IOverridableEnv<Components> Env { get; }
         public TestStateHeaderProvider StateHeaderProvider { get; } = new();
+        public List<bool> CommitRoots { get; } = [];
         public int TreeCommits;
         public int RootCalculations;
 
@@ -228,6 +247,12 @@ public class DisposableScopeOverridableEnvTests
 
     private sealed class RootCountingState(IWorldState state, TestContext context) : WorldStateDecorator(state), IWorldState
     {
+        public override void Commit(IReleaseSpec releaseSpec, IWorldStateTracer tracer, bool isGenesis = false, bool commitRoots = true)
+        {
+            context.CommitRoots.Add(commitRoots);
+            base.Commit(releaseSpec, tracer, isGenesis, commitRoots);
+        }
+
         void IWorldState.CommitTree(ulong number)
         {
             context.TreeCommits++;
