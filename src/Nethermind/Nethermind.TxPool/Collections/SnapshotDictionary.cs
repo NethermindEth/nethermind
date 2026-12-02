@@ -18,6 +18,7 @@ namespace Nethermind.TxPool.Collections;
 internal sealed class SnapshotDictionary<TKey, TValue> : IDictionary<TKey, TValue>, IReadOnlyDictionary<TKey, TValue> where TKey : notnull
 {
     private const uint HashMultiplier = 2654435769u;
+    private static long s_lastId;
     private readonly KeyValuePair<TKey, TValue>[] _entries;
     private int[]? _index;
     private readonly int _shift;
@@ -26,6 +27,9 @@ internal sealed class SnapshotDictionary<TKey, TValue> : IDictionary<TKey, TValu
     private readonly int _count;
 
     public int Count => _count;
+    // Count caches compare snapshot identities without retaining removed transactions and blob sidecars.
+    internal long Id { get; } = Interlocked.Increment(ref s_lastId);
+    internal ReadOnlySpan<KeyValuePair<TKey, TValue>> Entries => _entries.AsSpan(0, _count);
     public bool IsReadOnly => true;
     public ICollection<TKey> Keys => _keys;
     public ICollection<TValue> Values => _values;

@@ -595,6 +595,28 @@ namespace Nethermind.TxPool
         public MempoolTransaction[] GetPendingTransactionsBySender(Address address) =>
             _transactions.GetBucketSnapshot(address);
 
+        internal SnapshotDictionary<AddressAsKey, MempoolTransaction[]> GetStandardSnapshot() => _transactions.GetSnapshotForInfo();
+        internal SnapshotDictionary<AddressAsKey, MempoolTransaction[]> GetBlobSnapshot() => _blobTransactions.GetSnapshotForInfo();
+        internal MempoolTransaction[] GetSenderSnapshot(Address address) => _transactions.GetReadOnlyBucketSnapshot(address);
+        internal IChainHeadInfoProvider ChainHeadInfo => _headInfo;
+        internal long AccountCacheVersion => _accountCache.Version;
+
+        internal ulong GetCachedNonce(Address address)
+        {
+            if (_accountCache.TryGetCached(address, out AccountStruct account)) return account.Nonce;
+
+            // A cache fill must finish before the next head evicts changed accounts.
+            _newHeadLock.EnterReadLock();
+            try
+            {
+                return _accounts.GetNonce(address);
+            }
+            finally
+            {
+                _newHeadLock.ExitReadLock();
+            }
+        }
+
         // only for testing reasons
         internal MempoolTransaction[] GetOwnPendingTransactions() => _broadcaster.GetSnapshot();
 
@@ -3312,7 +3334,15 @@ namespace Nethermind.TxPool
         {
             using ArrayPoolList<AddressAsKey> arrayPoolList = new(1);
             arrayPoolList.Add(address);
-            _accountCache.RemoveAccounts(arrayPoolList);
+            _newHeadLock.EnterWriteLock();
+            try
+            {
+                _accountCache.RemoveAccounts(arrayPoolList);
+            }
+            finally
+            {
+                _newHeadLock.ExitWriteLock();
+            }
         }
 
         /// <summary>A new head (<paramref name="Args"/>) or a block the head moved back past (<paramref name="RemovedHeader"/>).</summary>
@@ -3359,6 +3389,12 @@ namespace Nethermind.TxPool
         {
             private readonly IAccountStateProvider _provider;
             private readonly ClockCache<AddressAsKey, AccountStruct>[] _caches;
+            private long _version;
+
+            internal long Version => Volatile.Read(ref _version);
+
+            internal bool TryGetCached(Address address, out AccountStruct account) =>
+                _caches[GetCacheIndex(address)].TryGet(address, out account);
 
             public AccountCache(IAccountStateProvider provider)
             {
@@ -3399,6 +3435,7 @@ namespace Nethermind.TxPool
                 {
                     _caches[GetCacheIndex(address.Value)].Delete(address);
                 }
+                Interlocked.Increment(ref _version);
             }
 
             private static int GetCacheIndex(Address address) => address.Bytes[^1] & 0xf;
@@ -3409,6 +3446,7 @@ namespace Nethermind.TxPool
                 {
                     _caches[i].Clear();
                 }
+                Interlocked.Increment(ref _version);
             }
         }
 

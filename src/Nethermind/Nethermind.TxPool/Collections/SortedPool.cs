@@ -167,16 +167,16 @@ namespace Nethermind.TxPool.Collections
             foreach ((TGroupKey key, EnhancedSortedSet<TValue> bucket) in _buckets)
             {
                 if (where is not null && (bucket.Count == 0 || !where((key, bucket.Min!)))) continue;
-                TValue[] values = bucket is SnapshotBucket cached
-                    ? cached.Snapshot ??= CopyBucketToArray(bucket)
-                    : CopyBucketToArray(bucket);
-                entries[count++] = new(key, values);
+                entries[count++] = new(key, GetReadOnlySnapshot(bucket));
             }
 
             SnapshotDictionary<TGroupKey, TValue[]> snapshot = new(entries, count);
             if (where is null) _productionSnapshot = snapshot;
             return snapshot;
         }
+
+        /// <summary>Gets the latest published membership for RPC readers that can overlap an in-flight pool mutation.</summary>
+        internal SnapshotDictionary<TGroupKey, TValue[]> GetSnapshotForInfo() => _productionSnapshot ?? GetProductionSnapshot();
 
         /// <summary>Reuses cached membership even if a bulk update is removing some of its transactions.</summary>
         internal IDictionary<TGroupKey, TValue[]> GetProductionSnapshotAllowingPreUpdateMembership(out bool preUpdate)
@@ -215,6 +215,16 @@ namespace Nethermind.TxPool.Collections
             ArgumentNullException.ThrowIfNull(group);
             return _buckets.TryGetValue(group, out EnhancedSortedSet<TValue>? bucket) ? CopyBucketToArray(bucket) : [];
         }
+
+        /// <summary>Returns the shared, read-only membership of a single group.</summary>
+        internal TValue[] GetReadOnlyBucketSnapshot(TGroupKey group)
+        {
+            using McsLock.Disposable lockRelease = Lock.Acquire();
+            return _buckets.TryGetValue(group, out EnhancedSortedSet<TValue>? bucket) ? GetReadOnlySnapshot(bucket) : [];
+        }
+
+        private static TValue[] GetReadOnlySnapshot(EnhancedSortedSet<TValue> bucket) =>
+            bucket is SnapshotBucket cached ? cached.Snapshot ??= CopyBucketToArray(bucket) : CopyBucketToArray(bucket);
 
         /// <summary>A bucket that also keeps its items in traversal order, so walking it allocates nothing.</summary>
         /// <remarks>
