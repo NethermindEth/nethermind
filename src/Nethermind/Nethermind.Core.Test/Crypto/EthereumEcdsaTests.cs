@@ -512,13 +512,20 @@ namespace Nethermind.Core.Test.Crypto
             long miss = GC.GetAllocatedBytesForCurrentThread() - start;
 
             const int lookups = 1000;
-            ecdsa.Recoveries = 0;
-            start = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < lookups; i++)
+            long hits = 0;
+            // On .NET 11 a background GC can count the unused part of this thread's allocation context as allocated
+            // (dotnet/runtime#134724), so the hit loop runs again; an allocation on the hit path shows in every run.
+            for (int run = 0; run < 3; run++)
             {
-                Recover(tx, encoded);
+                ecdsa.Recoveries = 0;
+                start = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < lookups; i++)
+                {
+                    Recover(tx, encoded);
+                }
+                hits = GC.GetAllocatedBytesForCurrentThread() - start;
+                if (hits == ecdsa.Recoveries * ecdsaRecovery) break;
             }
-            long hits = GC.GetAllocatedBytesForCurrentThread() - start;
 
             using (Assert.EnterMultipleScope())
             {
