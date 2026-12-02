@@ -138,6 +138,7 @@ public class TxPoolInfoProvider(IAccountStateProvider accountStateProvider, ITxP
             }
             else
             {
+                // Indexer (not Add) so a duplicate nonce should not crash the RPC handler.
                 (queued ??= [])[new TxPoolTxKey(tx.Nonce)] = tx;
             }
         }

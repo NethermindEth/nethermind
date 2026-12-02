@@ -8950,6 +8950,11 @@ namespace Nethermind.TxPool.Test
                 Assert.That(custom.GetCounts(), Is.EqualTo(new TxPoolCounts(0, 1)));
             }
 
+            _txPool.ResetAddress(sender);
+            rpc.GetSenderInfo(sender);
+            rpc.GetInfo();
+            Assert.That(state.AccountReads(sender), Is.EqualTo(1), "both content calls share the account loaded after eviction");
+
             _stateProvider.IncrementNonce(sender);
             Assert.That(custom.GetCounts(), Is.EqualTo(new TxPoolCounts(1, 0)));
             if (processHead)

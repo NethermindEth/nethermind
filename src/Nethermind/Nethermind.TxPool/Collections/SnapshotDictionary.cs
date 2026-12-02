@@ -27,8 +27,11 @@ internal sealed class SnapshotDictionary<TKey, TValue> : IDictionary<TKey, TValu
     private readonly int _count;
 
     public int Count => _count;
-    // Count caches compare snapshot identities without retaining removed transactions and blob sidecars.
+
+    /// <summary>Identifies this snapshot among snapshots of the same key and value types.</summary>
+    /// <remarks>Count caches keep the ID so removed transactions and blob sidecars can be collected.</remarks>
     internal long Id { get; } = Interlocked.Increment(ref s_lastId);
+
     internal ReadOnlySpan<KeyValuePair<TKey, TValue>> Entries => _entries.AsSpan(0, _count);
     public bool IsReadOnly => true;
     public ICollection<TKey> Keys => _keys;

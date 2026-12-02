@@ -609,7 +609,8 @@ namespace Nethermind.TxPool
             _newHeadLock.EnterReadLock();
             try
             {
-                return _accounts.GetNonce(address);
+                _accountCache.TryGetAccount(address, out account);
+                return account.Nonce;
             }
             finally
             {
