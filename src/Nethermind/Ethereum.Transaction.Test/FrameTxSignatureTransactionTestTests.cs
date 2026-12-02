@@ -36,7 +36,7 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
     }
 
     [Test]
-    public void HighSFrameSignatureIsRejectedAsInvalidSignature()
+    public void HighSFrameSignatureIsRejectedAsInvalidFrameExecution()
     {
         // EIP-2 low-s: the malleable complement of an otherwise verifying signature.
         Nethermind.Core.Transaction tx = SignedFrameTx();
@@ -47,17 +47,17 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
         (SecP256k1Curve.N - s).ToBigEndian(sBytes);
         tx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
 
-        Result result = RunTest(TestFor(tx, "TransactionException.TYPE_6_INVALID_SIGNATURE"));
+        Result result = RunTest(TestFor(tx, "TransactionException.TYPE_6_INVALID_FRAME_EXECUTION"));
 
         Assert.That((bool)result, Is.True, result.Error);
     }
 
     [Test]
-    public void FrameSignatureFromAnotherKeyIsRejectedAsInvalidSignature()
+    public void FrameSignatureFromAnotherKeyIsRejectedAsInvalidFrameExecution()
     {
         Nethermind.Core.Transaction tx = SignedFrameTx(signer: TestItem.PrivateKeyC.Address);
 
-        Result result = RunTest(TestFor(tx, "TransactionException.TYPE_6_INVALID_SIGNATURE"));
+        Result result = RunTest(TestFor(tx, "TransactionException.TYPE_6_INVALID_FRAME_EXECUTION"));
 
         Assert.That((bool)result, Is.True, result.Error);
     }

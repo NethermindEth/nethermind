@@ -204,10 +204,10 @@ public abstract class TransactionTestBase
         ["TransactionException.RLP_TOO_FEW_ELEMENTS"] = ["RLP data is truncated", "Unexpected length of integer value"],
         ["TransactionException.RLP_TOO_MANY_ELEMENTS"] = ["Data checkpoint failed"],
         ["TransactionException.VALUE_OVERFLOW"] = ["Collection count"],
-        // Not s_rlpDecodeFragments: its "Invalid signature" fragment also matches the frame
-        // signature failures, which the fixtures file under a separate label.
+        // Not s_rlpDecodeFragments: its generic fragments, such as "Invalid signature", would widen
+        // the frame format label to unrelated rejections.
         ["TransactionException.TYPE_6_INVALID_FRAME_FORMAT"] = [.. FrameExceptionFragments.Format, .. FrameExceptionFragments.Decode],
-        ["TransactionException.TYPE_6_INVALID_SIGNATURE"] = [.. FrameExceptionFragments.Signature],
+        ["TransactionException.TYPE_6_INVALID_FRAME_EXECUTION"] = [.. FrameExceptionFragments.Execution],
         ["TransactionException.TYPE_3_TX_BLOB_COUNT_EXCEEDED"] = ["BlobTxGasLimitExceeded"],
         ["TransactionException.PRIORITY_GREATER_THAN_MAX_FEE_PER_GAS"] = [TxErrorMessages.InvalidMaxPriorityFeePerGas],
         // A fee field wider than its type: the decoder's length guard names neither field nor type.
