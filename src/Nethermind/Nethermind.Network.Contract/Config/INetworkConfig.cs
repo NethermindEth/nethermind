@@ -105,10 +105,10 @@ public interface INetworkConfig : IConfig
     [ConfigItem(DefaultValue = "false", Description = "Whether to enable a verbose diagnostic tracing.")]
     bool DiagTracerEnabled { get; set; }
 
-    [ConfigItem(DefaultValue = "11", Description = "The size of the DotNetty arena order. The chunk size is 4 KiB << order (8 MiB at 11). Negative values use the default.")]
+    [ConfigItem(DefaultValue = "11", Description = "The size of the DotNetty arena order. The chunk size is 4 KiB << order (8 MiB at 11). Negative values use the default. Applies only to the DotNetty RLPx transport, not the default one.")]
     int NettyArenaOrder { get; set; }
 
-    [ConfigItem(DefaultValue = "8", Description = "The maximum DotNetty arena count. Each arena holds chunks of 4 KiB << `NettyArenaOrder`.")]
+    [ConfigItem(DefaultValue = "8", Description = "The maximum DotNetty arena count. Each arena holds chunks of 4 KiB << `NettyArenaOrder`. Applies only to the DotNetty RLPx transport, not the default one.")]
     uint MaxNettyArenaCount { get; set; }
 
     [ConfigItem(DefaultValue = "[]", Description = "A comma-separated enode list to be used as boot nodes.", IsSensitiveWhenMasked = true)]
