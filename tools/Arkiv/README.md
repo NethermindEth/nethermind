@@ -17,7 +17,7 @@ The plugin is self-contained: it changes nothing in the rest of Nethermind, and 
 | --- | --- |
 | Plugin and its tests | `src/Nethermind/Nethermind.Arkiv`, `src/Nethermind/Nethermind.Arkiv.Test` |
 | Native shim (Rust, Arkiv's executor and GolemDB) | `src/native/arkiv-ffi` |
-| Network files | `src/Nethermind/Chains/rabdi.json` (Rabdi's published genesis, also the chain spec); `src/Nethermind/Nethermind.Runner/configs/rabdi.json` (state sync), `rabdi_archive.json` (archive, from genesis) |
+| Network files | `src/Nethermind/Chains/rabdi.json` (Rabdi's published genesis, also the chain spec); `src/Nethermind/Nethermind.Runner/configs/rabdi.json` (genesis by default; state sync opt-in), `rabdi_archive.json` (archive, from genesis) |
 | Runnable setup | `tools/Arkiv/scripts/run-rabdi.sh` (Nethermind + Lighthouse, no Docker), `run-devnet.sh` |
 | Compatibility report | [docs/compatibility.md](docs/compatibility.md) |
 | Sync and validation report | [docs/sync-report.md](docs/sync-report.md) |
@@ -109,17 +109,18 @@ Local account-trie roots are now indexed by block hash rather than by GolemDB ro
 
 ### Joining by state sync
 
-Peer-supplied native database files are not verified record by record against the state root. State sync is therefore disabled by default; enable `Arkiv.AllowUnverifiedStateSync=true` only with trusted peers. Otherwise the plugin disables fast/snap sync and executes from genesis. Serving a copy also requires `Arkiv.ServeState=true`. `Arkiv.MaxStateSyncBytes` bounds the total accepted manifest size (64 GiB by default), and downloads require enough free disk space.
+Peer-supplied native database files are not verified record by record against the state root. State sync is therefore disabled by default; enable `Arkiv.AllowUnverifiedStateSync=true` only with peers whose authenticated public keys are listed in `Init.TrustedNodesPath` (a static peer or matching IP alone is not trusted). Otherwise the plugin disables fast/snap sync and executes from genesis. Serving a copy also requires `Arkiv.ServeState=true`. `Arkiv.MaxStateSyncBytes` bounds the total accepted manifest size (64 GiB by default), and downloads require enough free disk space.
 
-With trusted peers, `--config rabdi --Arkiv.AllowUnverifiedStateSync=true` (`Sync.FastSync` and `Sync.SnapSync` on) fetches headers, and in place of snap's state phase fetches a
+With trusted peers, `--config rabdi --Arkiv.AllowUnverifiedStateSync=true --Sync.FastSync=true --Sync.SnapSync=true --Init.TrustedNodesPath=/path/to/trusted-nodes.json` fetches headers, and in place of snap's state phase fetches a
 GolemDB store copy from a peer running this plugin, over the `arkiv/1` devp2p capability. It checks the copy's head against the header of its
 block (block hash and GolemDB root) and builds its local account trie from the store's accounts. Then it executes blocks
 from there on, as after any state sync. History before the sync point is not available on such a node. arkiv-reth
-watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only when `Arkiv.ServeState=true`, and the node uses whichever of its peers does.
+watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only when `Arkiv.ServeState=true`, and the node uses whichever of its trusted peers does.
 
 Finding such a peer: Rabdi's own nodes run with discovery off and are reached through the enodes the network publishes
 (the configs' static peers), so there is no discovery network to find a Nethermind node through yet. Until Nethermind
-nodes for Rabdi are published (as bootnodes or static peers), add one with `--Network.StaticPeers`; without one the node
+nodes for Rabdi are published (as bootnodes or static peers), add one with `--Network.StaticPeers` and add its authenticated
+enode to `--Init.TrustedNodesPath`; without both the node
 waits and says so, and `--config rabdi_archive` syncs from genesis instead.
 
 ## Tests

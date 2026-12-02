@@ -5,16 +5,23 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Synchronization;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Network;
+using Nethermind.Stats.Model;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -86,6 +93,25 @@ public class ArkivStateSyncTests
         {
             Assert.That(config.AllowUnverifiedStateSync, Is.False);
             Assert.That(config.ServeState, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task Unverified_state_sync_trusts_the_authenticated_public_key_not_the_endpoint()
+    {
+        TrustedNodesManager trustedNodes = new(Path.Combine(_directory, "trusted-nodes.json"), LimboLogs.Instance);
+        Enode trusted = new(TestItem.PublicKeyA, IPAddress.Loopback, 30303);
+        await trustedNodes.AddAsync(trusted, updateFile: false);
+
+        ISyncPeer sameIdentity = Substitute.For<ISyncPeer>();
+        sameIdentity.Node.Returns(new Node(TestItem.PublicKeyA, "127.0.0.1", 30304));
+        ISyncPeer sameEndpoint = Substitute.For<ISyncPeer>();
+        sameEndpoint.Node.Returns(new Node(TestItem.PublicKeyB, "127.0.0.1", 30303));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ArkivStateSyncRunner.IsTrustedPeer(trustedNodes, sameIdentity), Is.True);
+            Assert.That(ArkivStateSyncRunner.IsTrustedPeer(trustedNodes, sameEndpoint), Is.False);
         }
     }
 

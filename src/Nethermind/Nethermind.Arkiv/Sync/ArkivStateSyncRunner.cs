@@ -9,10 +9,13 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Synchronization;
+using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Network;
 using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
 using Nethermind.Synchronization.ParallelSync;
@@ -40,6 +43,7 @@ public sealed class ArkivStateSyncRunner(
     ISyncModeSelector syncModeSelector,
     ISyncProgressResolver syncProgressResolver,
     ISyncPeerPool syncPeerPool,
+    ITrustedNodesManager trustedNodesManager,
     IBlockTree blockTree,
     INodeStorage nodeStorage,
     ITreeSyncStore treeSyncStore,
@@ -65,6 +69,7 @@ public sealed class ArkivStateSyncRunner(
             }
 
             await syncModeSelector.WaitUntilMode(m => (m & SyncMode.StateNodes) != 0, token);
+            if (_logger.IsWarn) _logger.Warn("Arkiv state sync is enabled: only peers whose authenticated public keys are listed in --Init.TrustedNodesPath may provide unverified native state files.");
             if (_logger.IsInfo) _logger.Info("Arkiv state sync: fetching a peer's GolemDB store (arkiv/1).");
             DateTime lastWaitLog = DateTime.MinValue;
             while (!await TrySync(token))
@@ -73,7 +78,7 @@ public sealed class ArkivStateSyncRunner(
                 {
                     int peers = ArkivPeers().Count;
                     _logger.Info(peers == 0
-                        ? "Arkiv state sync: no peer serves Arkiv state (arkiv/1): add a Nethermind node running the Arkiv plugin with --Network.StaticPeers, or sync from genesis with --config rabdi_archive"
+                        ? "Arkiv state sync: no trusted peer serves Arkiv state (arkiv/1): add its authenticated enode to --Init.TrustedNodesPath and connect it with --Network.StaticPeers, or sync from genesis with --config rabdi_archive"
                         : $"Arkiv state sync: waiting for a peer serving a store copy past block {blockTree.SyncPivot.BlockNumber} ({peers} arkiv/1 peers)");
                     lastWaitLog = DateTime.UtcNow;
                 }
@@ -93,9 +98,15 @@ public sealed class ArkivStateSyncRunner(
         List<IArkivSyncPeer> peers = [];
         foreach (PeerInfo peer in syncPeerPool.InitializedPeers)
         {
+            if (!IsTrustedPeer(trustedNodesManager, peer.SyncPeer)) continue;
             if (peer.SyncPeer.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out IArkivSyncPeer arkiv)) peers.Add(arkiv);
         }
         return peers;
+    }
+
+    internal static bool IsTrustedPeer(ITrustedNodesManager trustedNodesManager, ISyncPeer peer)
+    {
+        return trustedNodesManager.IsTrusted(new Enode(peer.Node.Id, peer.Node.Address.Address, peer.Node.Port, peer.Node.DiscoveryPort));
     }
 
     private async Task<bool> TrySync(CancellationToken token)
