@@ -45,10 +45,11 @@ public sealed partial class LeanSphincsVerifierPrecompile(ILeanSphincsVerifier v
         if (input.Length != InputLength) return Errors.Failed;
 
         ValueHash256 key = default;
-        if (_verified?.Contains(input, out key) == true) return FrameTxVerifierResult.Success;
+        // Tested on the flag, not the null field, so the guest links none of the cache.
+        if (!ZkEvmFlag.IsActive && _verified!.Contains(input, out key)) return FrameTxVerifierResult.Success;
         if (!verifier.Verify(new ValueHash256(input[..32]), new ValueHash256(input[32..64]), input[64..])) return Errors.Failed;
 
-        _verified?.Add(in key);
+        if (!ZkEvmFlag.IsActive) _verified!.Add(in key);
         return FrameTxVerifierResult.Success;
     }
 }
