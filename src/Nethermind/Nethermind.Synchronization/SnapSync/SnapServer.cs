@@ -175,10 +175,12 @@ public sealed class SnapServer(
         try
         {
             // A batch of lists is read whole even past the byte limit, which a peer sets. Batches start at one list
-            // and grow with the lists read, but a batch takes only as many lists as fit, at the largest size so far, in
-            // the bytes left, plus one to pass the limit. The mean size would let small lists first pull many large
-            // lists into one batch. The rest of a split batch is read next, so the split never reads past the end of
-            // the batch. A hash repeated in a chunk is read once.
+            // and grow with the lists read, but a batch takes only as many lists as fit, at the largest size so far (at
+            // least the one byte of an empty item), in the bytes left, plus one to pass the limit. The mean size would
+            // let small lists after a large one pull many large lists into one batch. The largest size only grows, so
+            // one early large list keeps later batches small: more reads, but less read past the limit. The rest of a
+            // split batch is read next, so the split never reads past the end of the batch. A hash repeated in a chunk
+            // is read once.
             int listReads = 0;
             long largestList = 0;
             for (int start = 0; start < blockHashes.Count; start += AccessListReadChunkSize)
@@ -225,7 +227,7 @@ public sealed class SnapServer(
                     {
                         if (batchEnd == read) batchEnd = read + Math.Min(Math.Clamp(listReads, 1, AccessListReadChunkSize), known - read);
                         int batch = batchEnd - read;
-                        if (largestList > 0) batch = (int)Math.Min(batch, (byteLimit - currentByteCount) / largestList + 1);
+                        batch = (int)Math.Min(batch, (byteLimit - currentByteCount) / Math.Max(largestList, 1) + 1);
                         if (lists.Capacity == 0)
                         {
                             lists.Dispose();

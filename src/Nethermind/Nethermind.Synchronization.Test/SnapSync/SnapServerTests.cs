@@ -419,24 +419,28 @@ public class SnapServerTests
         }
     }
 
-    [Test]
-    public void GetBlockAccessLists_small_lists_first_do_not_pull_large_lists_into_a_batch()
+    // The first 16 blocks grow the batch to 16, then 16 large lists follow. A size of 0 means no stored list.
+    // One large list and 15 one-byte lists keep the mean size small, so only the largest size caps the next batch.
+    [TestCase(1_000, 1, 2_000, 17)]
+    // No list is served before the large ones, so only the byte that each served item takes caps the next batch.
+    [TestCase(0, 0, 17, 18)]
+    public void GetBlockAccessLists_earlier_items_cap_later_batches(int firstSize, int nextSizes, long byteLimit, int expectedReads)
     {
-        // One large list and 15 blocks without a list grow the batch to 16 and keep the mean size small.
         List<ValueHash256> request = [];
         for (int i = 0; i < 32; i++)
         {
             Hash256 hash = Keccak.Compute(BitConverter.GetBytes(i));
-            GivenBlock(hash, (ulong)i, i == 0 || i >= 16 ? new byte[1_000] : null);
+            int size = i >= 16 ? 1_000 : i == 0 ? firstSize : nextSizes;
+            GivenBlock(hash, (ulong)i, size == 0 ? null : new byte[size]);
             request.Add(hash.ValueHash256);
         }
 
-        using IByteArrayList result = _server.GetBlockAccessLists(request, 2_000, CancellationToken.None);
+        using IByteArrayList result = _server.GetBlockAccessLists(request, byteLimit, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Count, Is.EqualTo(17));
-            Assert.That(_balDb.Reads, Is.EqualTo(17));
+            Assert.That(_balDb.Reads, Is.EqualTo(expectedReads));
         }
     }
 
