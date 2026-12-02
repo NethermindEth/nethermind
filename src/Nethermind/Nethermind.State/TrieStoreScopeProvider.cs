@@ -93,7 +93,7 @@ public partial class TrieStoreScopeProvider(
 
     private class TrieStoreWorldStateBackendScope(StateTree backingStateTree, TrieStoreScopeProvider scopeProvider, IWorldStateScopeProvider.ICodeDb codeDb, IDisposable trieStoreCloser, ILogManager logManager) : IWorldStateScopeProvider.IScope
     {
-        // Tracked HintBal background task — StartWriteBatch / Dispose cancel and drain it.
+        // Tracked HintBal background task — StartWriteBatch / Commit / Dispose cancel and drain it.
         private CancellationTokenSource? _hintBalCts;
         private Task? _hintBalTask;
 
@@ -299,6 +299,8 @@ public partial class TrieStoreScopeProvider(
 
         public void Commit(ulong blockNumber)
         {
+            CancelHintBal();
+
             using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
             using IBlockCommitter blockCommitter = _scopeProvider._trieStore.BeginBlockCommit(blockNumber);
 

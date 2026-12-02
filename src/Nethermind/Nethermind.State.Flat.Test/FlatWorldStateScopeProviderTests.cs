@@ -3164,6 +3164,23 @@ public class FlatWorldStateScopeProviderTests
         Assert.That(ctx.Scope.HintSequenceId, Is.EqualTo(writeAccount || writeStorage ? before + 1 : before));
     }
 
+    [Test]
+    public void Commit_WithoutWriteBatch_AdvancesHintSequenceIdAndDropsQueuedWarmups()
+    {
+        using TestContext ctx = new();
+        FlatWorldStateScope scope = ctx.Scope;
+        int before = scope.HintSequenceId;
+
+        scope.Commit(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scope.HintSequenceId, Is.EqualTo(before + 1));
+            scope.IncrementOutstandingWarmups();
+            Assert.That(scope.WarmUpStateTrie(TestItem.AddressA, before), Is.False);
+        }
+    }
+
     private sealed class RecordingBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink, IBalHintOptions
     {
         private readonly Lock _lock = new();

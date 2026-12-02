@@ -764,6 +764,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     {
         _earlyApplyClosed = true;
         _pausePrewarmer = true;
+        Interlocked.Increment(ref _hintSequenceId);
+        CancelHintBal();
 
         // With DeferStorageTrieCommit the write batches wrote the storage trees' nodes but not their roots, which are published
         // here, after the block was reported valid; otherwise the batches already published them. The roots must be in the
