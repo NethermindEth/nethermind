@@ -741,7 +741,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
 
                 // Unfused: the result replaces the deepest input, in limb layout.
-                if (TryCharge(ref gas, VeryLowGasCost.GasCost))
+                if (ChargeUntested(ref gas, VeryLowGasCost.GasCost))
                 {
                     nint result = -TCondition.Inputs * LimbsPerWord;
                     Unsafe.Add(ref end, result) = condition;
@@ -2007,7 +2007,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte sp)
             where TValue : struct, IStackValue
         {
-            if (head < EvmStack.MaxStackSize - 1 && TryCharge(ref gas, BaseGasCost.GasCost))
+            // GAS reads the gas, so it tests its charge; the others leave a shortfall to the next test.
+            if (head < EvmStack.MaxStackSize - 1 && (typeof(TValue) == typeof(GasValue) ? TryCharge(ref gas, BaseGasCost.GasCost) : ChargeUntested(ref gas, BaseGasCost.GasCost)))
             {
                 SetWord(ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0)), TValue.Read(ref stack, ref state, gas));
                 head++;
@@ -2251,7 +2252,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte code,
             ref byte sp)
         {
-            if (head < EvmStack.MaxStackSize - 1 && TryCharge(ref gas, SelfBalanceGasCost.GasCost))
+            if (head < EvmStack.MaxStackSize - 1 && ChargeUntested(ref gas, SelfBalanceGasCost.GasCost))
             {
                 VirtualMachine<TGasPolicy> vm = state.Vm;
                 ref readonly UInt256 balance = ref vm.WorldState.GetBalance(vm.VmState.Env.ExecutingAccount);
@@ -2290,7 +2291,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte sp)
             where TWord : struct, IContextWord
         {
-            if (head < EvmStack.MaxStackSize - 1 && TWord.IsAvailable(state.Vm) && TryCharge(ref gas, BaseGasCost.GasCost))
+            if (head < EvmStack.MaxStackSize - 1 && TWord.IsAvailable(state.Vm) && ChargeUntested(ref gas, BaseGasCost.GasCost))
             {
                 TWord.Write(state.Vm, ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0)));
                 head++;
