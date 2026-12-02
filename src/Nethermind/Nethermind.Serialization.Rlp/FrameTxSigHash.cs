@@ -34,6 +34,11 @@ public static class FrameTxSigHash
     [SkipLocalsInit]
     public static ValueHash256 ComputeValue(Transaction transaction)
     {
+        if (FrameTxSszHash.IsEnabled)
+        {
+            return FrameTxSszHash.ComputeSigHash(transaction);
+        }
+
         int length = FrameTxDecoder.GetTransactionLength(transaction, Behaviors, forSigning: true);
         if (length <= MaxStackLength)
         {

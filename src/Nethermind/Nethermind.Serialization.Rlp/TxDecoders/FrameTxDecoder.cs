@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
@@ -83,7 +84,10 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
         if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
         {
-            transaction.Hash = NetworkPayloadFormHash.Calculate(TxType.FrameTx, transactionSequence);
+            // Eager like the RLP hash here: the wrapper's inner sequence is not the consensus encoding TxTrie reads from PreHash.
+            transaction.Hash = FrameTxSszHash.IsEnabled
+                ? new Hash256(FrameTxSszHash.ComputeTxHash(transaction))
+                : NetworkPayloadFormHash.Calculate(TxType.FrameTx, transactionSequence);
         }
 
         return true;
