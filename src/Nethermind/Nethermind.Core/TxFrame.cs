@@ -190,7 +190,7 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
 
     /// <summary>Whether the verified dependency proof of the block carrying this stripped proof frame proves its claim.</summary>
-    public bool IsProofAggregated { get; set; }
+    public bool IsProofAggregated { get; internal set; }
 
     private Secp256k1Recovery? _secp256k1Recovery;
 
