@@ -95,6 +95,11 @@ public class AccountCacheTests
         [Range(0, 15)] int shard) =>
         AssertFillOverlappingEvictionIsNotCached(eviction, existedBefore: true, shard, freshLookupBeforeResume: false);
 
+    // Two evictions during one read must still reject the fill: the counter must not come back to the fill's sample.
+    [Test]
+    public void Fill_that_overlaps_two_evictions_is_not_cached([Values] Eviction eviction) =>
+        AssertFillOverlappingEvictionIsNotCached(eviction, existedBefore: true, shard: 7, freshLookupBeforeResume: false, evictions: 2);
+
     [Test]
     public void Absent_account_is_cached_as_empty_until_a_reset()
     {
@@ -102,18 +107,28 @@ public class AccountCacheTests
         CountingReadOnlyStateProvider counting = new(new TestReadOnlyStateProvider());
         TxPool.AccountCache cache = new(counting);
 
+        Read first = Lookup(cache, absent);
+        Read second = Lookup(cache, absent);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Lookup(cache, absent), Is.EqualTo(new Read(false, default)), "first lookup");
-            Assert.That(Lookup(cache, absent), Is.EqualTo(new Read(true, AccountStruct.TotallyEmpty)), "second lookup");
+            Assert.That(first, Is.EqualTo(new Read(false, default)), "first lookup");
+            Assert.That(second, Is.EqualTo(new Read(true, AccountStruct.TotallyEmpty)), "second lookup");
             Assert.That(counting.AccountReads(absent), Is.EqualTo(1), "reads before any eviction");
+        }
 
-            Evict(cache, Eviction.Removal, AddressInShard(7, 1));
-            Assert.That(Lookup(cache, absent), Is.EqualTo(new Read(true, AccountStruct.TotallyEmpty)), "lookup after removing another account of its shard");
+        Evict(cache, Eviction.Removal, AddressInShard(7, 1));
+        Read afterRemoval = Lookup(cache, absent);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterRemoval, Is.EqualTo(new Read(true, AccountStruct.TotallyEmpty)), "lookup after removing another account of its shard");
             Assert.That(counting.AccountReads(absent), Is.EqualTo(1), "reads after removing another account of its shard");
+        }
 
-            Evict(cache, Eviction.Reset);
-            Assert.That(Lookup(cache, absent), Is.EqualTo(new Read(false, default)), "lookup after a reset");
+        Evict(cache, Eviction.Reset);
+        Read afterReset = Lookup(cache, absent);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterReset, Is.EqualTo(new Read(false, default)), "lookup after a reset");
             Assert.That(counting.AccountReads(absent), Is.EqualTo(2), "reads after a reset");
         }
     }
@@ -150,7 +165,8 @@ public class AccountCacheTests
         }
     }
 
-    private static void AssertFillOverlappingEvictionIsNotCached(Eviction eviction, bool existedBefore, int shard, bool freshLookupBeforeResume)
+    private static void AssertFillOverlappingEvictionIsNotCached(
+        Eviction eviction, bool existedBefore, int shard, bool freshLookupBeforeResume, int evictions = 1)
     {
         Address target = AddressInShard(shard);
         TestReadOnlyStateProvider state = new();
@@ -162,7 +178,9 @@ public class AccountCacheTests
         // The racing lookup has read the account as it was before the eviction and waits to publish it.
         Task<Read> racing = pausing.StartPausedRead(target, () => Lookup(cache, target));
         state.CreateAccount(target, AfterEviction.Balance, AfterEviction.Nonce);
-        Evict(cache, eviction, target);
+        // The held account is first in a two-shard removal list, so these cases catch a removal that advances only
+        // the last listed shard.
+        for (int i = 0; i < evictions; i++) Evict(cache, eviction, target, AddressInShard((shard + 8) % 16, 9));
         Read? fresh = freshLookupBeforeResume ? Lookup(cache, target) : null;
         Read raced = pausing.ResumeAndJoin(racing);
 

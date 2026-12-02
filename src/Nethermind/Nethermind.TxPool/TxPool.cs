@@ -3358,7 +3358,8 @@ namespace Nethermind.TxPool
         {
             private readonly IAccountStateProvider _provider;
             private readonly ClockCache<AddressAsKey, AccountStruct>[] _caches;
-            // Per shard: fills store and evictions remove under the gate, and each eviction advances the counter.
+            // Per shard, fills publish under the same gate as explicit invalidations; each targeted removal or clear
+            // advances the counter.
             private readonly Lock[] _fillGates;
             private readonly long[] _evictions;
 
@@ -3404,9 +3405,9 @@ namespace Nethermind.TxPool
                 return true;
             }
 
-            // Runs under the new-head write lock, which every submission waits on. Each delete is two short locks, a
-            // dictionary remove and a counter write, so a plain loop is cheaper than grouping the addresses and fanning
-            // out to the thread pool.
+            // Head updates hold the new-head write lock during this loop. Each listed address takes its shard gate
+            // around the delete and the counter advance; processing the list directly avoids grouping and scheduling
+            // work while that lock is held.
             public void RemoveAccounts(ArrayPoolList<AddressAsKey> addresses)
             {
                 foreach (AddressAsKey address in addresses.AsSpan())

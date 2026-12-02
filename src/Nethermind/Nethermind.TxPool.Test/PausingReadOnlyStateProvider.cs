@@ -25,8 +25,9 @@ internal sealed class PausingReadOnlyStateProvider(IReadOnlyStateProvider inner)
     private Address? _armed;
     private Task? _reader;
 
-    /// <summary>Runs <paramref name="read"/> on another thread and returns once its first account read of
-    /// <paramref name="address"/> has copied the result and paused.</summary>
+    /// <summary>Runs <paramref name="read"/> on the thread pool and waits for one account read of
+    /// <paramref name="address"/> to copy its result and pause. The test must ensure that the intended reader is the
+    /// first matching caller.</summary>
     public Task<T> StartPausedRead<T>(Address address, Func<T> read)
     {
         if (_reader is not null) throw new InvalidOperationException("Only one read can be paused.");
