@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
+using Ethereum.PostQuantum;
+
 namespace Nethermind.Tools.Eip8288Bench;
 
 /// <summary>Summary statistics of one measured quantity across repeats.</summary>
@@ -37,7 +41,10 @@ internal static class HostInfo
             ["runtime"] = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
             ["architecture"] = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
             ["processorCount"] = Environment.ProcessorCount,
+            ["physicalCores"] = PhysicalCores(),
             ["cpuModel"] = CpuModel(),
+            ["leanVmTier"] = LeanVmTier(),
+            ["leanVmProtocolVersion"] = LeanPq.ProtocolVersion,
             ["memTotalKiB"] = MemInfo("MemTotal"),
             ["cgroupCpuMax"] = ReadTrimmed("/sys/fs/cgroup/cpu.max"),
             ["cgroupCpusetEffective"] = ReadTrimmed("/sys/fs/cgroup/cpuset.cpus.effective"),
@@ -56,6 +63,30 @@ internal static class HostInfo
             if (line.StartsWith("model name", StringComparison.Ordinal)) return line[(line.IndexOf(':') + 1)..].Trim();
         return null;
     }
+
+    /// <summary>Distinct (package, core) pairs in <c>/proc/cpuinfo</c>; null off Linux.</summary>
+    private static int? PhysicalCores()
+    {
+        if (!File.Exists("/proc/cpuinfo")) return null;
+        HashSet<string> cores = [];
+        string package = "";
+        foreach (string line in File.ReadLines("/proc/cpuinfo"))
+        {
+            if (line.StartsWith("physical id", StringComparison.Ordinal)) package = line[(line.IndexOf(':') + 1)..].Trim();
+            else if (line.StartsWith("core id", StringComparison.Ordinal)) cores.Add(package + "/" + line[(line.IndexOf(':') + 1)..].Trim());
+        }
+        return cores.Count == 0 ? null : cores.Count;
+    }
+
+    /// <summary><c>LEANVM_TIER</c> when set; otherwise the tier leanVM's native library would pick, inferred from the CPU's features.</summary>
+    private static string LeanVmTier() =>
+        Environment.GetEnvironmentVariable("LEANVM_TIER") is { Length: > 0 } tier ? tier
+        : RuntimeInformation.ProcessArchitecture != Architecture.X64 ? RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+        : Avx512BW.IsSupported && Avx512Vbmi.IsSupported && Gfni.IsSupported ? "x86v4gfni"
+        : Avx512BW.IsSupported ? "x86v4"
+        : Avx2.IsSupported && Gfni.IsSupported ? "x86v3gfni"
+        : Avx2.IsSupported && Pclmulqdq.IsSupported ? "x86v3clmul"
+        : "x86avx2";
 
     public static long? MemInfo(string key)
     {
