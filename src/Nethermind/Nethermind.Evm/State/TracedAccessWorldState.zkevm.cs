@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -66,7 +67,19 @@ public partial class TracedAccessWorldState : IGuestSlotStore
             return;
         }
 
-        if (_generatingBlockAccessList is not null) RecordStorageWrite(_generatingBlockAccessList, in storageCell, in current, in newValue);
+        if (_generatingBlockAccessList is not null)
+            RecordStorageWrite(_generatingBlockAccessList, in storageCell, in current, in newValue, ref BalSlotHint(slot));
         _slots!.WriteAt(slot, in storageCell, in current, in newValue);
+    }
+
+    // Per slot of the slot store, where the block access list found its record last: a contract writes its slots again
+    // and again, and the hint finds the record without the slot lookup.
+    private int[] _balSlotHints = [];
+
+    private ref int BalSlotHint(int slot)
+    {
+        if ((uint)slot >= (uint)_balSlotHints.Length)
+            Array.Resize(ref _balSlotHints, Math.Max(slot + 1, 2 * _balSlotHints.Length));
+        return ref _balSlotHints[slot];
     }
 }

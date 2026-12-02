@@ -75,6 +75,29 @@ public class AccountChangesAtIndexTests
 
     /// <remarks>Repeated and interleaved writes resolve their slot through the last-slot shortcut and through the index.
     /// A slot that shares slot 1's low limb must miss the shortcut on its full key.</remarks>
+    /// <remarks>Each write passes a hint that misses, points at another slot's record, or is the one the last write left.</remarks>
+    [Test]
+    public void Storage_writes_reach_their_slot_whatever_the_hint([Values(-1, 0, 1, 1000)] int start)
+    {
+        BlockAccessListAtIndex slice = new();
+        int[] hints = [start, start, start];
+        for (int round = 1; round <= 3; round++)
+        {
+            for (int slot = 0; slot < hints.Length; slot++)
+                slice.AddStorageChange(TestItem.AddressA, (UInt256)slot, (UInt256)(10 * (round - 1) + slot), (UInt256)(10 * round + slot), ref hints[slot]);
+        }
+
+        AccountChangesAtIndex account = slice.GetAccountChanges(TestItem.AddressA)!;
+        using (Assert.EnterMultipleScope())
+        {
+            for (int slot = 0; slot < hints.Length; slot++)
+            {
+                Assert.That(account.StorageChanges[(UInt256)slot], Is.EqualTo(new StorageChange(0, (UInt256)(30 + slot))));
+                Assert.That(account.TryGetPreTxStorage((UInt256)slot, out UInt256 preTx) && preTx == (UInt256)slot, Is.True);
+            }
+        }
+    }
+
     [Test]
     public void Interleaved_writes_keep_each_slots_prestate_and_latest_value()
     {
