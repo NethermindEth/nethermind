@@ -117,6 +117,10 @@ public class TxPoolInfoProvider(IAccountStateProvider accountStateProvider, ITxP
 
     private ulong GetNonce(Address sender) => _pool?.GetCachedNonce(sender) ?? accountStateProvider.GetNonce(sender);
 
+    /// <summary>
+    /// Classifies keyed-nonce transactions and transactions with consecutive nonces starting at the sender's account nonce
+    /// as pending. The remaining transactions are queued.
+    /// </summary>
     private (Dictionary<TxPoolTxKey, Transaction>? Pending, Dictionary<TxPoolTxKey, Transaction>? Queued)
         SplitByNonce(Address sender, MempoolTransaction[] transactions)
     {
