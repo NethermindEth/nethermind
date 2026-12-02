@@ -208,6 +208,14 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
         return new TxFrame(Mode, Flags, Target, ExecutionGasLimit, StateGasLimit, Value, data);
     }
 
+    /// <summary>A copy of this frame with the given gas limits, its proof stripped as this one's is.</summary>
+    public TxFrame WithGasLimits(ulong executionGasLimit, ulong stateGasLimit) =>
+        new(Mode, Flags, Target, executionGasLimit, stateGasLimit, Value, Data)
+        {
+            _strippedProofLength = _strippedProofLength,
+            _strippedProofDigest = _strippedProofDigest,
+        };
+
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
 

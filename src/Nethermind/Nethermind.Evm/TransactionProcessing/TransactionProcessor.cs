@@ -148,7 +148,7 @@ namespace Nethermind.Evm.TransactionProcessing
         {
             capped = frame.ExecutionGasLimit > remainingVerifyGas;
             return capped
-                ? new TxFrame(frame.Mode, frame.Flags, frame.Target, remainingVerifyGas, frame.StateGasLimit, frame.Value, frame.Data)
+                ? frame.WithGasLimits(remainingVerifyGas, frame.StateGasLimit)
                 : frame;
         }
     }
