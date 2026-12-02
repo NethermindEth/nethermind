@@ -2370,7 +2370,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                LoadBigEndian(ref slot, ref Unsafe.As<ValueHash256, byte>(ref Unsafe.AsRef(in vm.BlockExecutionContext.PrevRandao)));
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.PrevRandaoLimbs), ref slot);
         }
 
         /// <summary>GASLIMIT: the block's gas limit.</summary>
@@ -2416,7 +2416,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                LoadBigEndian(ref slot, ref Unsafe.As<ValueHash256, byte>(ref Unsafe.AsRef(in vm.BlockExecutionContext.BlobBaseFee)));
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.BlobBaseFeeLimbs), ref slot);
         }
 
         /// <summary>SLOTNUM: the block's slot number, zero where the header has none.</summary>
