@@ -119,6 +119,44 @@ public class TracedAccessSlotStoreTests
         }
     }
 
+    /// <summary>
+    /// A later transaction's slice skips the reads of slots an earlier transaction read, also of a slot whose write was
+    /// reverted, and the merged block access list still lists each read once.
+    /// </summary>
+    [Test]
+    public void Later_transaction_skips_block_reads_and_merged_list_keeps_them()
+    {
+        (TracedAccessWorldState state, _, IDisposable scope) = CreateState(parallel: false, generating: true);
+        using (scope)
+        {
+            GeneratedBlockAccessList generated = new();
+            state.Get(in Cell, out _);
+            Snapshot snapshot = state.TakeSnapshot();
+            IGuestSlotStore slotStore = state;
+            int slot = slotStore.ReadForStore(in OtherCell, out UInt256 current, out _);
+            slotStore.WriteAt(slot, in OtherCell, in current, 5);
+            state.Restore(snapshot);
+            generated.Merge(state.GetGeneratingBlockAccessList()!);
+            state.Clear();
+            state.IncrementIndex();
+
+            state.Get(in Cell, out UInt256 cellAgain);
+            state.Get(in OtherCell, out UInt256 otherAgain);
+            AccountChangesAtIndex? secondSlice = state.GetGeneratingBlockAccessList()!.GetAccountChanges(Contract);
+            generated.Merge(state.GetGeneratingBlockAccessList()!);
+
+            GeneratedAccountChanges changes = generated.GetAccountChanges(Contract)!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(cellAgain, Is.EqualTo(TrieValue), "read again");
+                Assert.That(otherAgain, Is.EqualTo(TrieValue), "read again after a reverted write");
+                Assert.That(secondSlice?.StorageReads ?? [], Is.Empty, "second transaction's reads");
+                Assert.That(changes.StorageReads, Is.EquivalentTo(new[] { Cell.Index, OtherCell.Index }), "merged reads");
+                Assert.That(changes.StorageChanges, Is.Empty, "merged changes");
+            }
+        }
+    }
+
     private static void Prepare(TracedAccessWorldState state, Scenario scenario)
     {
         if (scenario is not (Scenario.AfterClear or Scenario.OtherReadThenSameValue or Scenario.OtherReadThenNewValue)) return;

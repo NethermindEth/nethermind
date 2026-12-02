@@ -27,12 +27,4 @@ public interface IGuestSlotStore
     /// <remarks>Builds the storage cell, which hashes it, only when the store holds any value: TLOAD of an empty store reads zero.</remarks>
     /// <param name="value">The value read. It may be the same variable as <paramref name="index"/>: read the index before writing the value.</param>
     void ReadTransient(Address address, in UInt256 index, out UInt256 value);
-
-    /// <summary>Marks the slot of <paramref name="storageCell"/> read in this block, loading it on first use.</summary>
-    /// <returns>Whether the block had not read the slot yet, so the read goes in the block access list.</returns>
-    bool MarkBlockRead(in StorageCell storageCell);
-
-    /// <summary>Reads the slot of <paramref name="storageCell"/> as <see cref="IWorldState.Get(in StorageCell, out UInt256)"/> does, and marks it read in this block.</summary>
-    /// <returns>Whether the block had not read the slot yet, so the read goes in the block access list.</returns>
-    bool ReadMarkingBlockRead(in StorageCell storageCell, out UInt256 value);
 }

@@ -7,7 +7,7 @@ using Nethermind.Int256;
 
 namespace Nethermind.State;
 
-public sealed partial class GuestWorldState : IGuestSlotStore
+public sealed partial class GuestWorldState : IGuestSlotStore, IGuestBlockReadTracker
 {
     int IGuestSlotStore.ReadForStore(in StorageCell storageCell, out UInt256 current, out UInt256 original)
     {
@@ -19,7 +19,7 @@ public sealed partial class GuestWorldState : IGuestSlotStore
         return index;
     }
 
-    bool IGuestSlotStore.MarkBlockRead(in StorageCell storageCell)
+    bool IGuestBlockReadTracker.MarkBlockRead(in StorageCell storageCell)
     {
         ref SlotEntry slot = ref _slots[SlotOf(in storageCell)];
         if (slot.BlockReadLogged) return false;
@@ -27,7 +27,7 @@ public sealed partial class GuestWorldState : IGuestSlotStore
         return true;
     }
 
-    bool IGuestSlotStore.ReadMarkingBlockRead(in StorageCell storageCell, out UInt256 value)
+    bool IGuestBlockReadTracker.ReadMarkingBlockRead(in StorageCell storageCell, out UInt256 value)
     {
         int index = SlotOf(in storageCell);
         ref SlotEntry slot = ref _slots[index];

@@ -17,6 +17,7 @@ public partial class TracedAccessWorldState : IGuestSlotStore
 {
     // Resolved once: a type test against an interface walks the type's interfaces.
     private readonly IGuestSlotStore? _slots = parallel ? null : state as IGuestSlotStore;
+    private readonly IGuestBlockReadTracker? _blockReads = parallel ? null : state as IGuestBlockReadTracker;
 
     /// <remarks>Transient storage is not in the block access list, so the read records nothing.</remarks>
     void IGuestSlotStore.ReadTransient(Address address, in UInt256 index, out UInt256 value)
@@ -51,7 +52,7 @@ public partial class TracedAccessWorldState : IGuestSlotStore
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RecordStoreRead(in StorageCell storageCell)
     {
-        if (!_slots!.MarkBlockRead(in storageCell)) return;
+        if (_blockReads?.MarkBlockRead(in storageCell) == false) return;
 
         bool covered = ReadCoverage?.TryMark(storageCell) == true;
         AccountChangesAtIndex accountChanges = _generatingBlockAccessList!.RecordReadAndGet(storageCell.Address);
@@ -61,20 +62,10 @@ public partial class TracedAccessWorldState : IGuestSlotStore
     }
 
     // The block access list lists each slot's read once per block, so a slot read before in the block records nothing.
-    partial void ReadThroughSlotStore(in StorageCell storageCell, ref UInt256 value, ref int read)
+    partial void ReadThroughSlotStore(in StorageCell storageCell, ref UInt256 value, ref SlotStoreRead read)
     {
-        IGuestSlotStore? slots = _slots;
-        if (slots is not null) read = slots.ReadMarkingBlockRead(in storageCell, out value) ? 1 : 2;
-    }
-
-    bool IGuestSlotStore.MarkBlockRead(in StorageCell storageCell) => _slots?.MarkBlockRead(in storageCell) ?? true;
-
-    bool IGuestSlotStore.ReadMarkingBlockRead(in StorageCell storageCell, out UInt256 value)
-    {
-        IGuestSlotStore? slots = _slots;
-        if (slots is not null) return slots.ReadMarkingBlockRead(in storageCell, out value);
-        Get(in storageCell, out value);
-        return true;
+        IGuestBlockReadTracker? blockReads = _blockReads;
+        if (blockReads is not null) read = blockReads.ReadMarkingBlockRead(in storageCell, out value) ? SlotStoreRead.FirstInBlock : SlotStoreRead.Repeat;
     }
 
     void IGuestSlotStore.WriteAt(int slot, in StorageCell storageCell, in UInt256 current, in UInt256 newValue)

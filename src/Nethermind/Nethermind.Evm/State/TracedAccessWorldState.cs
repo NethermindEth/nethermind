@@ -83,12 +83,14 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
         return wasCreated;
     }
 
-    /// <summary>Reads the cell through the guest's slot store, which also tells whether the block read it before.</summary>
+    private enum SlotStoreRead { None, FirstInBlock, Repeat }
+
+    /// <summary>Reads the cell through the guest's world state, which also tells whether the block read it before.</summary>
     /// <remarks>
-    /// Sets <paramref name="read"/> to 1 for the block's first read of the slot and 2 for a later one; left 0, the
-    /// caller reads the value itself. Only the guest, whose slot store marks a slot's first read in the block, implements it.
+    /// Left <see cref="SlotStoreRead.None"/>, the caller reads the value itself. Only the guest, whose world state marks
+    /// a slot's first read in the block, implements it.
     /// </remarks>
-    partial void ReadThroughSlotStore(in StorageCell storageCell, ref UInt256 value, ref int read);
+    partial void ReadThroughSlotStore(in StorageCell storageCell, ref UInt256 value, ref SlotStoreRead read);
 
     public override IDisposable? BeginSystemAccountReadSuppression() => new SystemAccountReadSuppressionScope(this);
 
@@ -114,10 +116,9 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
     private void GetStorageSlow(in StorageCell storageCell, out UInt256 value)
     {
         value = default;
-        // 0: not read yet; 1: read, and the block's first read of the slot; 2: read, and read before in the block.
-        int slotStoreRead = 0;
+        SlotStoreRead slotStoreRead = SlotStoreRead.None;
         if (!parallel) ReadThroughSlotStore(in storageCell, ref value, ref slotStoreRead);
-        if (slotStoreRead == 2)
+        if (slotStoreRead == SlotStoreRead.Repeat)
         {
             _lastReadStorageChanges = null;
             return;
@@ -141,7 +142,7 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
         // The decorated state already holds this transaction's writes, so the value needs no change lookup.
         else if (!covered) accountChanges.AddStorageReadUnchecked(in storageCell.Index);
 
-        if (slotStoreRead == 0) base.Get(in storageCell, out value);
+        if (slotStoreRead == SlotStoreRead.None) base.Get(in storageCell, out value);
     }
 
     public override void IncrementNonce(Address address, ulong delta, out ulong oldNonce)
