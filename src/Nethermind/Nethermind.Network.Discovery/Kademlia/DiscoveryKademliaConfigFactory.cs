@@ -24,6 +24,7 @@ internal static class DiscoveryKademliaConfigFactory
                 if (!ReferenceEquals(incoming, existing))
                 {
                     incoming.MergeEnrStateFrom(existing);
+                    incoming.ValidatedProtocol ??= existing.ValidatedProtocol;
                 }
 
                 return incoming;

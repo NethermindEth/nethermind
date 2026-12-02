@@ -52,6 +52,23 @@ public class DiscoveryKademliaConfigFactoryTests
         }
     }
 
+    [TestCase(true, null, ExpectedResult = true)]
+    [TestCase(false, null, ExpectedResult = false)]
+    [TestCase(null, null, ExpectedResult = null)]
+    [TestCase(true, false, ExpectedResult = false)]
+    public bool? Create_ShouldKeepValidatedProtocolWhenRoutingEntryIsRefreshed(bool? existingValidated, bool? incomingValidated)
+    {
+        Node currentNode = new(TestItem.PublicKeyA, "192.0.2.10", 30304, true);
+        Node existing = new(TestItem.PublicKeyB, "192.0.2.11", 30304) { ValidatedProtocol = existingValidated };
+        Node incoming = new(TestItem.PublicKeyB, "192.0.2.11", 30304) { ValidatedProtocol = incomingValidated };
+        KademliaConfig<Node> config = DiscoveryKademliaConfigFactory.Create(
+            currentNode,
+            [],
+            new DiscoveryConfig());
+
+        return config.MergeOnRefresh!(incoming, existing).ValidatedProtocol;
+    }
+
     [Test]
     public void RoutingTableRefresh_ShouldRetainNewerVerifiedEnrState()
     {
