@@ -75,6 +75,49 @@ public class AccountChangesAtIndexTests
 
     /// <remarks>Repeated and interleaved writes resolve their slot through the last-slot shortcut and through the index.
     /// A slot that shares slot 1's low limb must miss the shortcut on its full key.</remarks>
+    /// <remarks>
+    /// Each slot is read as an SSTORE reads it before its write: a changing write leaves it out of the reads, also when
+    /// another read comes between them or an earlier read is already in the set; a write back to the prestate, no write
+    /// or a reverted write leave it in.
+    /// </remarks>
+    [Test]
+    public void Unchecked_reads_list_only_slots_their_writes_do_not_change()
+    {
+        BlockAccessListAtIndex slice = new();
+        AccountChangesAtIndex account = slice.RecordReadAndGet(TestItem.AddressA);
+        account.AddStorageReadUnchecked((UInt256)1);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)1, before: UInt256.Zero, after: (UInt256)5);
+        account.AddStorageReadUnchecked((UInt256)2);
+        account.AddStorageReadUnchecked((UInt256)3);
+        account.AddStorageReadUnchecked((UInt256)4);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)3, before: UInt256.Zero, after: (UInt256)5);
+        account.AddStorageRead((UInt256)5);
+        account.AddStorageReadUnchecked((UInt256)5);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)5, before: UInt256.Zero, after: (UInt256)5);
+        account.AddStorageReadUnchecked((UInt256)6);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)6, before: UInt256.Zero, after: (UInt256)5);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)6, before: (UInt256)5, after: UInt256.Zero);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)8, before: UInt256.Zero, after: (UInt256)5);
+        account.AddStorageReadUnchecked((UInt256)8);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)8, before: (UInt256)5, after: UInt256.Zero);
+        int snapshot = slice.TakeSnapshot();
+        account.AddStorageReadUnchecked((UInt256)7);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)7, before: UInt256.Zero, after: (UInt256)5);
+        slice.Restore(snapshot);
+        // On an account with no change yet, nothing else takes the earlier read out of the set.
+        AccountChangesAtIndex other = slice.RecordReadAndGet(TestItem.AddressB);
+        other.AddStorageRead((UInt256)1);
+        other.AddStorageReadUnchecked((UInt256)1);
+        slice.AddStorageChange(TestItem.AddressB, (UInt256)1, before: UInt256.Zero, after: (UInt256)5);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(account.StorageReads, Is.EquivalentTo(new UInt256[] { 2, 4, 6, 7, 8 }));
+            Assert.That(account.StorageChanges.Select(static change => change.Key), Is.EquivalentTo(new UInt256[] { 1, 3, 5 }));
+            Assert.That(other.StorageReads, Is.Empty);
+        }
+    }
+
     [Test]
     public void Interleaved_writes_keep_each_slots_prestate_and_latest_value()
     {
