@@ -183,6 +183,7 @@ public class AggregatedDependencyProofTests
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
         List<MempoolTransaction> pending = [];
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+            .AddModule(new Eip8288Module())
             .AddSingleton<ISpecProvider>(new TestSpecProvider(Spec) { AllowTestChainOverride = false })
             .Intercept<IBlocksConfig>(blocksConfig =>
             {

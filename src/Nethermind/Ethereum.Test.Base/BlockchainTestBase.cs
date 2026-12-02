@@ -530,6 +530,9 @@ public abstract partial class BlockchainTestBase
             .AddSingleton<ITxPool>(NullTxPool.Instance)
             .AddSingleton<IWitnessGeneratingBlockProcessingEnvFactory, WitnessGeneratingBlockProcessingEnvFactory>();
 
+        // The node loads EIP-8288 from its chain spec, which a fixture does not have.
+        if (specProvider.GetFinalSpec().IsEip8288Enabled) containerBuilder.AddModule(new Eip8288Module());
+
         // Wire in the merge module for any post-Merge test (engine API flow OR post-Paris
         // RLP-fed blockchain test). The merge module decorates IHeaderValidator with the
         // EIP-3675 post-Merge field rules (difficulty=0, nonce=0, empty UnclesHash) which the
