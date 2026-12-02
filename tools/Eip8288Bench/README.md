@@ -58,7 +58,43 @@ Per-run output in `<out>`:
 
 `dotnet run --file tools/eip8288-bench/summarize.cs -- <dir>` reads every `builder.jsonl` and mempool `results.json` under `<dir>`.
 It prints a Markdown table: per metric, the median across runs and, from three runs on, a 95% percentile-bootstrap interval of
-that median. `run-eip8288-calibration.yml` runs both benchmarks and publishes this table in the run summary.
+that median.
+
+## CI: `.github/workflows/run-eip8288-benchmarks.yml`
+
+Adding a label to a pull request from this repository benchmarks its head commit. The run removes the label, so adding it
+again runs again.
+
+| label | runs |
+|---|---|
+| `eip8288-bench` | both suites |
+| `eip8288-bench:builder` | `builder.sh` on the `reproducible-benchmarks` box |
+| `eip8288-bench:mempool` | `run.sh` on an ephemeral GCE VM, deleted at the end |
+
+The pull request body can override the defaults with key=value lines in a fenced block; any other key or an out-of-range value
+fails the run:
+
+````
+```eip8288-bench
+runs=5                      # 1-20
+claims=16,64,256,500        # builder
+machine_type=c3-standard-88 # mempool, x86-64
+provisioning=SPOT           # or STANDARD
+nodes=4                     # 2-32
+rate=5                      # transactions per second
+duration=120                # seconds, 10-3600
+profiles=full-node,attester
+arms=Mempool,None           # and/or BuilderOnly
+bench_env=DEGREE=3 DELAY_MS=60
+timeout_minutes=240         # per suite, 1-360
+```
+````
+
+`bench_env` takes only `CPU_SCALE`, `MEMORY_SCALE`, `LOAD_CPUS`, `DEGREE`, `DELAY_MS`, `JITTER_MS`, `LOSS_PCT`, `WARMUP_SECONDS`,
+`GRACE_SECONDS`, `DEPS`, `DUP_FRACTION`, `SHARED_FRACTION`, `SEED` and `ACCOUNTS`.
+
+Results: the `summarize.cs` table and each host's hardware go to the run summary and to one pull request comment, updated by
+later runs. The raw results and logs are the run's artifacts.
 
 ## Caveats
 
