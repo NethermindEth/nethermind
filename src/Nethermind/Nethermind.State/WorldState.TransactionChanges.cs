@@ -15,7 +15,9 @@ public sealed partial class WorldState
 {
     internal int EstimatePendingStorageWrites(Address address) => _persistentStorageProvider.EstimatePendingWrites(address);
 
-    internal int CountMatchingStorageWrites(Address address, Dictionary<UInt256, UInt256> slots, long limit) =>
+    internal bool MayHaveHadStorageBeforeBlock(Address address) => _persistentStorageProvider.MayHaveHadStorageBeforeBlock(address);
+
+    internal int CountMatchingStorageWrites(Address address, ReadOnlySpan<KeyValuePair<UInt256, UInt256>> slots, long limit) =>
         _persistentStorageProvider.CountMatchingWrites(address, slots, limit);
 
     internal sealed record PreExecutionChanges(List<KeyValuePair<AddressAsKey, Account?>> Accounts, List<(SlotWrite Write, bool IsBlind)> Slots)
@@ -131,7 +133,10 @@ internal sealed partial class PersistentStorageProvider
     internal int EstimatePendingWrites(Address address) =>
         _storages.TryGetValue(address, out PerContractState? storage) ? storage.EstimatedChanges : 0;
 
-    internal int CountMatchingWrites(Address address, Dictionary<UInt256, UInt256> slots, long limit) =>
+    internal bool MayHaveHadStorageBeforeBlock(Address address) =>
+        !_storages.TryGetValue(address, out PerContractState? storage) || storage.HadStorageBeforeBlock != false;
+
+    internal int CountMatchingWrites(Address address, ReadOnlySpan<KeyValuePair<UInt256, UInt256>> slots, long limit) =>
         _storages.TryGetValue(address, out PerContractState? storage) ? storage.CountMatchingWrites(slots, limit) : 0;
 
     internal List<(WorldState.SlotWrite Write, bool IsBlind)>? CopyPreExecutionChanges(int maxEntries)
@@ -146,7 +151,7 @@ internal sealed partial class PersistentStorageProvider
 
     private sealed partial class PerContractState
     {
-        internal int CountMatchingWrites(Dictionary<UInt256, UInt256> slots, long limit)
+        internal int CountMatchingWrites(ReadOnlySpan<KeyValuePair<UInt256, UInt256>> slots, long limit)
         {
             int matches = 0;
             foreach ((UInt256 index, UInt256 value) in slots)

@@ -163,7 +163,8 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
             _round = round;
             _hashed = false;
             _handoff = parent.SupportsPrefetch ? handoff : null;
-            _changes = new PayloadStateChanges();
+            // The concrete WorldState flushes its per-contract change map once, with a single Set per changed slot.
+            _changes = new PayloadStateChanges(uniqueStorageWrites: executionState is not null);
         }
 
         public IWorldStateWriteBatch StartWriteBatch(int estimatedAccountNum)
@@ -175,14 +176,15 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
             {
                 _parentRoot = parent.RootHash;
                 _trie ??= TakePreviousTrie();
+                PayloadStateChanges? discarded = null;
                 if (_trie?.Previous is { } previous && _executionState is { } state && previous.PrefersFreshTrie(state))
                 {
-                    _trie.Dispose();
-                    _trie = null;
+                    discarded = previous;
+                    DiscardTrie();
                 }
                 if (_trie is not null) return _changes;
                 _freshChanges = _changes;
-                return _changes.WriteThrough(parent, parent.StartWriteBatch(estimatedAccountNum));
+                return _changes.WriteThrough(parent, parent.StartWriteBatch(estimatedAccountNum), discarded, _executionState);
             }
             _round = null;
             return Current.StartWriteBatch(estimatedAccountNum);
@@ -218,9 +220,8 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
             bool incremental = changes.CanApplyIncrementally(parent);
             if (!incremental)
             {
-                _trie?.Dispose();
-                _trie = null;
                 _round = null;
+                DiscardTrie();
             }
 
             // A clear or root replacement can erase untouched parent slots. Building it on the clean parent also
@@ -229,6 +230,13 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
             if (_trie is not null) _trie.Previous = changes;
             else _freshChanges = changes;
             _applied = true;
+        }
+
+        private void DiscardTrie()
+        {
+            RetainedTrie? trie = _trie;
+            _trie = null;
+            trie?.Dispose();
         }
 
         private RetainedTrie? TakePreviousTrie()

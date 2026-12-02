@@ -3,38 +3,80 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
-using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Threading;
 using Nethermind.Int256;
 using Nethermind.State;
 using static Nethermind.Evm.State.IWorldStateScopeProvider;
+using RuntimeInformation = Nethermind.Core.Cpu.RuntimeInformation;
 
 namespace Nethermind.Consensus.Producers;
 
 /// <summary>The write batch a candidate would apply to its parent during the final state commit.</summary>
-internal sealed class PayloadStateChanges : IWorldStateWriteBatch
+internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IWorldStateWriteBatch
 {
     private readonly Dictionary<AddressAsKey, Account?> _accounts = [];
     private readonly Dictionary<AddressAsKey, SlotWrites> _storage = [];
 
-    private sealed class SlotWrites(int estimate) : IStorageWriteBatch
+    private sealed class SlotWrites(int estimate, bool uniqueWrites) : IStorageWriteBatch
     {
-        internal readonly Dictionary<UInt256, UInt256> Slots = [with(estimate)];
+        private readonly List<KeyValuePair<UInt256, UInt256>> _slots = [with(estimate)];
+        private Dictionary<UInt256, int>? _positions;
+        internal ReadOnlySpan<KeyValuePair<UInt256, UInt256>> Slots => CollectionsMarshal.AsSpan(_slots);
         internal bool Cleared;
         internal bool HadParentStorage;
         internal IStorageWriteBatch? Destination;
 
+        internal bool TryReuse(int estimatedEntries)
+        {
+            // Avoid carrying a peak-sized array through smaller builds.
+            if (!uniqueWrites || _slots.Capacity < estimatedEntries || _slots.Capacity > 2L * estimatedEntries) return false;
+            _slots.Clear();
+            _positions = null;
+            Cleared = false;
+            return true;
+        }
+
         public void Set(in UInt256 index, in UInt256 value)
         {
-            Slots[index] = value;
+            KeyValuePair<UInt256, UInt256> slot = new(index, value);
+            if (uniqueWrites)
+            {
+                _slots.Add(slot);
+            }
+            else
+            {
+                ref int position = ref CollectionsMarshal.GetValueRefOrAddDefault(Positions, index, out bool exists);
+                if (exists) _slots[position] = slot;
+                else
+                {
+                    position = _slots.Count;
+                    _slots.Add(slot);
+                }
+            }
             Destination?.Set(in index, in value);
         }
+
+        internal Dictionary<UInt256, int> Positions
+        {
+            get
+            {
+                if (_positions is null)
+                {
+                    _positions = [with(uniqueWrites ? _slots.Count : _slots.Capacity)];
+                    for (int i = 0; i < _slots.Count; i++) _positions.Add(_slots[i].Key, i);
+                }
+                return _positions;
+            }
+        }
+
         public void Clear()
         {
-            Slots.Clear();
+            _slots.Clear();
+            _positions?.Clear();
             Cleared = true;
             Destination?.Clear();
         }
@@ -52,9 +94,10 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
 
     public IStorageWriteBatch CreateStorageWriteBatch(Address key, int estimatedEntries) => AddStorage(key, estimatedEntries);
 
-    private SlotWrites AddStorage(Address key, int estimatedEntries)
+    private SlotWrites AddStorage(Address key, int estimatedEntries, SlotWrites? discarded = null)
     {
-        SlotWrites storage = new(estimatedEntries);
+        SlotWrites storage = uniqueStorageWrites && discarded is not null && discarded.TryReuse(estimatedEntries)
+            ? discarded : new(estimatedEntries, uniqueStorageWrites);
         _storage.Add(key, storage);
         return storage;
     }
@@ -62,12 +105,16 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
     public void Dispose() { }
 
     /// <summary>Records a fresh candidate's changes as the underlying batch builds its trie.</summary>
-    internal IWorldStateWriteBatch WriteThrough(IScope parent, IWorldStateWriteBatch destination) => new FirstBatch(this, parent, destination);
+    internal IWorldStateWriteBatch WriteThrough(IScope parent, IWorldStateWriteBatch destination, PayloadStateChanges? discarded = null, WorldState? executionState = null) =>
+        new FirstBatch(this, parent, destination, discarded, executionState);
 
     internal bool CanRetainFreshTrie { get; private set; } = true;
 
-    private sealed class FirstBatch(PayloadStateChanges changes, IScope parent, IWorldStateWriteBatch destination) : IWorldStateWriteBatch
+    private sealed class FirstBatch(PayloadStateChanges changes, IScope parent, IWorldStateWriteBatch destination, PayloadStateChanges? discarded, WorldState? executionState) : IWorldStateWriteBatch
     {
+        private Dictionary<AddressAsKey, SlotWrites>.Enumerator _discardedStorage = discarded?._storage.GetEnumerator() ?? default;
+        private readonly bool _hasDiscardedStorage = discarded is not null;
+
         public event EventHandler<AccountUpdated> OnAccountUpdated
         {
             add => destination.OnAccountUpdated += value;
@@ -84,8 +131,9 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
 
         public IStorageWriteBatch CreateStorageWriteBatch(Address key, int estimatedEntries)
         {
-            SlotWrites slots = changes.AddStorage(key, estimatedEntries);
-            slots.HadParentStorage = parent.Get(key)?.HasStorage == true;
+            SlotWrites? reusable = _hasDiscardedStorage && _discardedStorage.MoveNext() ? _discardedStorage.Current.Value : null;
+            SlotWrites slots = changes.AddStorage(key, estimatedEntries, reusable);
+            if (executionState is null) slots.HadParentStorage = parent.Get(key)?.HasStorage == true;
             slots.Destination = destination.CreateStorageWriteBatch(key, estimatedEntries);
             return slots;
         }
@@ -96,17 +144,22 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
             {
                 // All writers are opened before the workers start. Setup or worker failure can leave some unprocessed.
                 List<Exception>? failures = null;
-                foreach (SlotWrites slots in changes._storage.Values)
+                foreach ((AddressAsKey address, SlotWrites slots) in changes._storage)
                 {
-                    // Clear may erase parent slots absent from this candidate's journal.
-                    if (slots.Cleared && slots.HadParentStorage) changes.CanRetainFreshTrie = false;
+                    // The execution journal keeps the pre-block root through this flush, even after a worker clears the tree.
+                    if (slots.Cleared && (executionState?.MayHaveHadStorageBeforeBlock(address) ?? slots.HadParentStorage))
+                        changes.CanRetainFreshTrie = false;
                     if (slots.Destination is null) continue;
                     try { slots.Dispose(); }
                     catch (Exception error) { (failures ??= []).Add(error); }
                 }
                 if (failures is not null) throw new AggregateException(failures);
             }
-            finally { destination.Dispose(); }
+            finally
+            {
+                _discardedStorage = default;
+                destination.Dispose();
+            }
         }
     }
 
@@ -120,8 +173,8 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
         foreach ((AddressAsKey address, SlotWrites storage) in _storage)
         {
             if (!_accounts.ContainsKey(address)) accountCount++;
-            if (storage.Slots.Count > maxKeys - slotCount - accountCount) return null;
-            slotCount += storage.Slots.Count;
+            if (storage.Slots.Length > maxKeys - slotCount - accountCount) return null;
+            slotCount += storage.Slots.Length;
         }
         if (accountCount + slotCount == 0) return null;
 
@@ -133,7 +186,7 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
         foreach ((AddressAsKey address, SlotWrites storage) in _storage)
         {
             if (!_accounts.ContainsKey(address)) accounts[accountIndex++] = address.Value;
-            foreach (UInt256 index in storage.Slots.Keys) slots[slotIndex++] = new StorageCell(address.Value, in index);
+            foreach ((UInt256 index, _) in storage.Slots) slots[slotIndex++] = new StorageCell(address.Value, in index);
         }
         return new(parentRoot, accounts, slots);
     }
@@ -158,10 +211,10 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
         foreach ((AddressAsKey address, SlotWrites old) in _storage)
         {
             int pending = state.EstimatePendingStorageWrites(address);
-            int reusable = Math.Min(old.Slots.Count, pending);
+            int reusable = Math.Min(old.Slots.Length, pending);
             possibleMatches += reusable;
-            restoreWrites += old.Slots.Count - reusable;
-            if (pending == 0) droppedContractReads += old.Slots.Count;
+            restoreWrites += old.Slots.Length - reusable;
+            if (pending == 0) droppedContractReads += old.Slots.Length;
         }
         // Count a parent read and a restoring write for slots on wholly dropped contracts, and
         // credit every possible matching slot or account before choosing a fresh trie.
@@ -271,21 +324,36 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
             int offset = deltas.Count;
             if (old is not null)
             {
+                int survivingSlots = 0;
                 if (next is not null)
-                    foreach (KeyValuePair<UInt256, UInt256> slot in next.Slots)
-                        if (!old.Slots.TryGetValue(slot.Key, out UInt256 value) || slot.Value != value) deltas.Add(slot);
-
-                IStorageTree? parentTree = null;
-                foreach (UInt256 index in old.Slots.Keys)
                 {
-                    if (next?.Slots.ContainsKey(index) == true) continue;
-                    (parentTree ??= parent.CreateStorageTree(address)).Get(in index, out UInt256 value);
-                    deltas.Add(new(index, value));
+                    // The same execution prefix normally emits the same ordered writes. Skip both indexes in that case.
+                    if (MemoryMarshal.AsBytes(next.Slots).SequenceEqual(MemoryMarshal.AsBytes(old.Slots))) return;
+                    foreach (KeyValuePair<UInt256, UInt256> slot in next.Slots)
+                    {
+                        if (old.Positions.TryGetValue(slot.Key, out int position))
+                        {
+                            survivingSlots++;
+                            if (slot.Value == old.Slots[position].Value) continue;
+                        }
+                        deltas.Add(slot);
+                    }
+                }
+
+                if (survivingSlots < old.Slots.Length)
+                {
+                    IStorageTree? parentTree = null;
+                    foreach ((UInt256 index, _) in old.Slots)
+                    {
+                        if (next?.Positions.ContainsKey(index) == true) continue;
+                        (parentTree ??= parent.CreateStorageTree(address)).Get(in index, out UInt256 value);
+                        deltas.Add(new(index, value));
+                    }
                 }
             }
 
             SlotWrites? all = old is null ? next : null;
-            int count = all?.Slots.Count ?? deltas.Count - offset;
+            int count = all is null ? deltas.Count - offset : all.Slots.Length;
             if (count == 0 && all is not { Cleared: true }) return;
 
             // Opening trees and clearing flat storage touch scope-wide state. Only Set and Dispose run on workers.
