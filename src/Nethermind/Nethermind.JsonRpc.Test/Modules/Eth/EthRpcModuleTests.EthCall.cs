@@ -2512,19 +2512,23 @@ public partial class EthRpcModuleTests
     [TestCase("eth_call")]
     [TestCase("eth_estimateGas")]
     [TestCase("debug_traceCall")]
+    [TestCase("debug_traceCallMany")]
     public async Task Rpc_rejects_unknown_block_override_keys(string method)
     {
         using Context ctx = await Context.Create();
         object transaction = JsonSerializer.Deserialize<object>("""{"to":"0xc200000000000000000000000000000000000000"}""")!;
         object unknown = JsonSerializer.Deserialize<object>("""{"fooBar":"0x1"}""")!;
 
-        string serialized = method == "debug_traceCall"
-            ? await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method, transaction, "latest",
-                new { blockOverrides = unknown })
-            : await ctx.Test.TestEthRpc(method, transaction, "latest", null, unknown);
+        string serialized = method switch
+        {
+            "debug_traceCall" => await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method, transaction, "latest",
+                new { blockOverrides = unknown }),
+            "debug_traceCallMany" => await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method,
+                new[] { new { transactions = new[] { transaction }, blockOverride = unknown } }, "latest"),
+            _ => await ctx.Test.TestEthRpc(method, transaction, "latest", null, unknown),
+        };
 
-        // The binder surfaces the rejection as InvalidParams (-32602). The exact message can be the converter's
-        // "unknown field" text or the argument-index wrapper, depending on where the exception is caught.
+        // JsonRpcService reports only the index of the argument that fails to deserialize, not the converter message.
         Assert.That(JToken.Parse(serialized)["error"]!["code"]!.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams), serialized);
     }
 

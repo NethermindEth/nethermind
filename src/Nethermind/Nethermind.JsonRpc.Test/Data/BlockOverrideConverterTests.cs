@@ -53,7 +53,9 @@ public class BlockOverrideConverterTests
     [TestCase("""{"fooBar":"0x1"}""", "unknown field")]
     [TestCase("""{"difficulty":"0x1"}""", "unknown field")]
     [TestCase("""{"time":"0x1","Time":"0x1"}""", "name the same field")]
-    public void Converter_rejects_unknown_and_case_duplicate_keys(string json, string expectedMessage)
+    [TestCase("\"0x1\"", "Expected an object")]
+    [TestCase("[]", "Expected an object")]
+    public void Converter_rejects_invalid_input(string json, string expectedMessage)
     {
         EthereumJsonSerializer serializer = new();
         Assert.That(() => serializer.Deserialize<BlockOverride>(json), Throws.TypeOf<JsonException>()
