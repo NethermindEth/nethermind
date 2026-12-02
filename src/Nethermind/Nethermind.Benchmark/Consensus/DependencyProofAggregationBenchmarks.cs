@@ -10,8 +10,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
+using Ethereum.PostQuantum;
 using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -19,13 +19,12 @@ using Nethermind.Crypto;
 
 namespace Nethermind.Benchmarks.Consensus;
 
-/// <summary>EIP-8288 builder aggregation: folds the leanSPHINCS witnesses of <see cref="Claims"/> claims into the recursive
-/// STARK of one <c>0x01</c> dependency proof, as <see cref="AggregatingBlockProcessor"/> does for a block it builds.</summary>
+/// <summary>EIP-8288 builder aggregation: folds the leanSPHINCS signatures of <see cref="Claims"/> claims into one leanVM
+/// aggregate, the dependency proof, as <see cref="AggregatingBlockProcessor"/> does for a block it builds.</summary>
 /// <remarks>
-/// <para><see cref="Prove"/> is the production schedule: the fewest equal leaves of up to
-/// <see cref="Eip8288Constants.MaxRawWitnessesPerStep"/> signatures, merged eight at a time. <see cref="ProveNarrow"/> is the
-/// former one, leaves of sixteen merged pairwise, kept as the baseline the wide schedule has to beat.</para>
-/// <para>Linux only: the native backend and the tool that signs the claims ship for linux-x64 and linux-arm64. Each case
+/// <para><see cref="Prove"/> is the production schedule: the fewest equal leaves of up to 256 signatures, merged sixteen to
+/// a step. <see cref="ProveNarrow"/> folds leaves of sixteen merged pairwise, the baseline the wide schedule has to beat.</para>
+/// <para>Each case
 /// appends a JSON line of what BenchmarkDotNet does not measure (CPU cores used, peak RSS, native calls, proof sizes, the
 /// broadcast time of each proof form and the final proof's verify time) to <c>$EIP8288_BENCH_RESULTS/builder.jsonl</c>. Run
 /// under <c>--quick</c>, as <c>tools/eip8288-bench/builder.sh</c> does: each case runs in a process of its own, so its peak
@@ -49,7 +48,7 @@ public class DependencyProofAggregationBenchmarks
             : [16, 64, 256, 500];
 
     private AggregationInput _input = null!;
-    private ValueHash256 _depsHash;
+    private List<AggregatedDependency> _claims = null!;
     private int _strippedProofBytes;
     private CountingVerifier _verifier = null!;
     private byte[] _lastProof = [];
@@ -70,17 +69,13 @@ public class DependencyProofAggregationBenchmarks
         foreach ((ValueHash256 message, byte[] signature) in claims)
         {
             AggregatedDependency dependency = Eip8288Dependencies.Map(key, message);
-            byte[] witness = new byte[Eip8288Constants.LeanSphincsWitnessBytes];
-            key.Bytes.CopyTo(witness);
-            signature.CopyTo(witness.AsSpan(ValueHash256.MemorySize));
             deps.Add(dependency);
-            witnessOf[dependency] = witness;
+            witnessOf[dependency] = signature;
             _strippedProofBytes += signature.Length;
         }
 
-        List<AggregatedDependency> canonical = Eip8288Dependencies.Canonicalize(deps);
-        _input = new AggregationInput { Deps = canonical, Witnesses = [.. canonical.Select(d => witnessOf[d])] };
-        _depsHash = Eip8288Dependencies.ComputeDepsHash(canonical);
+        _claims = Eip8288Dependencies.Canonicalize(deps);
+        _input = new AggregationInput { Deps = _claims, Witnesses = [.. _claims.Select(d => witnessOf[d])], Claims = _claims };
         _verifier = new CountingVerifier(NativeLeanProofVerifier.Instance);
     }
 
@@ -103,7 +98,7 @@ public class DependencyProofAggregationBenchmarks
     public byte[] Prove()
     {
         _verifier.Proofs++;
-        return _lastProof = DependencyProofAggregator.Prove(_input, _verifier, _depsHash);
+        return _lastProof = DependencyProofAggregator.Prove(_input, _verifier);
     }
 
     [Benchmark(Baseline = true)]
@@ -118,12 +113,11 @@ public class DependencyProofAggregationBenchmarks
         for (int i = 0; i < verifyMs.Length; i++)
         {
             long started = Stopwatch.GetTimestamp();
-            if (!NativeLeanProofVerifier.Instance.VerifyDependencyProof(in _depsHash, Eip8288Constants.AggregatedVk, _lastProof))
+            if (!NativeLeanProofVerifier.Instance.VerifyAggregate(_lastProof, _claims))
                 throw new InvalidOperationException($"the {Claims}-claim proof does not verify");
             verifyMs[i] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         }
 
-        byte[] aggregatedProof = AggregatedDependencyProof.Encode(_lastProof);
         string? directory = Environment.GetEnvironmentVariable("EIP8288_BENCH_RESULTS");
         if (string.IsNullOrEmpty(directory)) return;
 
@@ -140,10 +134,9 @@ public class DependencyProofAggregationBenchmarks
             cpuCores = _cpu.TotalMilliseconds / Math.Max(1, _iterationMs.Sum()),
             peakRssMiB = Process.GetCurrentProcess().PeakWorkingSet64 / (1024.0 * 1024.0),
             nativeCallsPerProof = _verifier.Calls / (double)Math.Max(1, _verifier.Proofs),
-            starkBytes = _lastProof.Length,
-            aggregatedProofBytes = aggregatedProof.Length,
+            aggregatedProofBytes = _lastProof.Length,
             strippedProofBytes = _strippedProofBytes,
-            aggregatedBroadcastMs = BroadcastMs(aggregatedProof.Length),
+            aggregatedBroadcastMs = BroadcastMs(_lastProof.Length),
             strippedBroadcastMs = BroadcastMs(_strippedProofBytes),
             verifyMs = Median(verifyMs),
         });
@@ -169,7 +162,7 @@ public class DependencyProofAggregationBenchmarks
         {
             int take = Math.Min(leaf, _input.Deps.Count - offset);
             List<AggregatedDependency> deps = [.. _input.Deps.Skip(offset).Take(take)];
-            level.Add(Step(deps, new AggregationInput { Deps = deps, Witnesses = [.. _input.Witnesses.Skip(offset).Take(take)] }));
+            level.Add(Step(new AggregationInput { Deps = deps, Witnesses = [.. _input.Witnesses.Skip(offset).Take(take)], Claims = Eip8288Dependencies.Canonicalize(deps) }));
         }
 
         while (level.Count > 1)
@@ -184,7 +177,7 @@ public class DependencyProofAggregationBenchmarks
                 }
 
                 List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize([.. level[i].InnerDeps, .. level[i + 1].InnerDeps]);
-                next.Add(Step(deps, new AggregationInput { RecursiveProofs = [level[i], level[i + 1]] }));
+                next.Add(Step(new AggregationInput { RecursiveProofs = [level[i], level[i + 1]], Claims = deps }));
             }
 
             level = next;
@@ -193,8 +186,7 @@ public class DependencyProofAggregationBenchmarks
         return level[0].Proof.ToArray();
     }
 
-    private RecursiveProofInput Step(List<AggregatedDependency> deps, AggregationInput input) =>
-        new(deps, _verifier.ProveDependencyProof(Eip8288Dependencies.ComputeDepsHash(deps), Eip8288Constants.AggregatedVk, input));
+    private RecursiveProofInput Step(AggregationInput input) => new(input.Claims, _verifier.ProveAggregate(input));
 
     /// <summary>Counts the native proving calls a schedule makes.</summary>
     private sealed class CountingVerifier(ILeanProofVerifier inner) : ILeanProofVerifier
@@ -204,40 +196,29 @@ public class DependencyProofAggregationBenchmarks
 
         public void EnsureAvailable() => inner.EnsureAvailable();
 
-        public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof) =>
-            inner.VerifyDependencyProof(in depsHash, aggregatedVk, proof);
+        public bool VerifyAggregate(ReadOnlySpan<byte> proof, IReadOnlyList<AggregatedDependency> claims) => inner.VerifyAggregate(proof, claims);
 
-        public byte[] ProveDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, AggregationInput input)
+        public byte[] ProveAggregate(AggregationInput input)
         {
             Calls++;
-            return inner.ProveDependencyProof(in depsHash, aggregatedVk, input);
+            return inner.ProveAggregate(input);
         }
     }
 
-    /// <summary>Distinct claims signed once by the package's <c>fixtures</c> tool and cached beside the benchmark.</summary>
+    /// <summary>Distinct claims signed by one leanSPHINCS key from a fixed seed.</summary>
     private static class SignaturePool
     {
-        /// <summary><c>$EIP8288_BENCH_VECTORS</c>, or <c>lean-vectors</c> beside the benchmark: BenchmarkDotNet builds each case
-        /// into a directory of its own, which the package's test assets do not reach.</summary>
-        private static string VectorsDirectory =>
-            Environment.GetEnvironmentVariable("EIP8288_BENCH_VECTORS") is { Length: > 0 } vectors ? vectors : Path.Combine(AppContext.BaseDirectory, "lean-vectors");
-
         public static (ValueHash256 Key, List<(ValueHash256, byte[])> Claims) Load(int count)
         {
-            ValueHash256 key = new(File.ReadAllBytes(Path.Combine(VectorsDirectory, "sphincs-key.bin")));
-            string cache = Path.Combine(Path.GetTempPath(), $"eip8288-bench-claims-{Convert.ToHexString(key.Bytes[..8])}");
-            Directory.CreateDirectory(cache);
+            using SphincsSecretKey secretKey = SphincsSecretKey.FromSeed(ValueKeccak.Compute("eip8288-bench-v2"u8).Bytes);
+            ValueHash256 key = new(secretKey.GetPublicKey());
             (ValueHash256, byte[])[] claims = new (ValueHash256, byte[])[count];
-            Parallel.For(0, count, i =>
+            for (int i = 0; i < count; i++)
             {
                 ValueHash256 message = Message(i);
-                string path = Path.Combine(cache, $"{i}.sig");
-                if (!File.Exists(path)) Sign(message, path);
-                claims[i] = (message, File.ReadAllBytes(path));
-            });
+                claims[i] = (message, secretKey.Sign(message.Bytes));
+            }
 
-            if (!NativeLeanSphincsVerifier.Instance.Verify(in key, in claims[0].Item1, claims[0].Item2))
-                throw new InvalidDataException($"{cache} does not verify under this package's leanSPHINCS key; delete it to sign again");
             return (key, [.. claims]);
         }
 
@@ -247,25 +228,6 @@ public class DependencyProofAggregationBenchmarks
             "eip8288-bench-v1"u8.CopyTo(seed);
             BinaryPrimitives.WriteInt32BigEndian(seed[16..], index);
             return ValueKeccak.Compute(seed);
-        }
-
-        private static void Sign(ValueHash256 message, string path)
-        {
-            string output = path + ".tmp";
-            using Process process = Process.Start(new ProcessStartInfo(Path.Combine(VectorsDirectory, "fixtures"))
-            {
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                ArgumentList = { "--sign-message", Convert.ToHexString(message.Bytes), output }
-            })!;
-            string error = process.StandardError.ReadToEnd();
-            process.WaitForExit();
-            if (process.ExitCode != 0) throw new InvalidOperationException($"fixtures --sign-message failed: {error}");
-            byte[] witness = File.ReadAllBytes(output);
-            // The tool writes the key ahead of the signature, as the native backend takes a witness.
-            File.WriteAllBytes(path, witness.Length == Eip8288Constants.LeanSphincsWitnessBytes ? witness[ValueHash256.MemorySize..] : witness);
-            File.Delete(output);
         }
     }
 }

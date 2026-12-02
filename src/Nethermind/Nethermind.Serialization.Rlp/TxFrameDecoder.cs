@@ -73,7 +73,10 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         RlpReader elided = reader.EnterSequence<TCanonicalChecks>(out int elidedLength);
         ReadOnlySpan<byte> claim = elided.ReadBytes();
         ulong length = elided.DecodeULong<TCanonicalChecks>();
-        if (claim.Length != TxFrame.ClaimLength || length != Eip8141Constants.LeanSphincsSignatureSize) ThrowNotStrippable();
+        // EIP-8288: the stripped claim keeps a proof frame's nonzero key, checked here so the frame's error comes first.
+        if (claim.Length != TxFrame.ClaimLength || length != Eip8141Constants.LeanSphincsSignatureSize
+            || claim[..ValueHash256.MemorySize].IndexOfAnyExcept((byte)0) < 0)
+            ThrowNotStrippable();
 
         byte[] data = claim.ToArray();
         reader.ExitSequence(in elided, elidedLength);
@@ -82,8 +85,9 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
     }
 
     [DoesNotReturn, StackTraceHidden]
-    private static void ThrowNotStrippable() =>
-        throw new RlpReaderException("Only an aggregatable proof frame may be stripped to [claim, len(proof)]");
+    private static void ThrowNotStrippable() => throw new RlpReaderException(NotStrippable);
+
+    public const string NotStrippable = "Only an aggregatable proof frame may be stripped to [claim, len(proof)]";
 
     public override void Encode(ref RlpWriter writer, TxFrame item, RlpBehaviors rlpBehaviors = RlpBehaviors.None) =>
         Encode(ref writer, item, elideProof: false);

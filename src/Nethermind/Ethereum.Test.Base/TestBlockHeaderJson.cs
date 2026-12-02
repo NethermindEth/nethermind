@@ -30,5 +30,6 @@ namespace Ethereum.Test.Base
         public string? ExcessBlobGas { get; set; }
         public string? SlotNumber { get; set; }
         public string? DependencyProofHash { get; set; }
+        public string? BlockDepsHash { get; set; }
     }
 }

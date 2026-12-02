@@ -23,9 +23,9 @@ namespace Nethermind.Consensus.ProofAggregation;
 /// Runs on <see cref="IBlockProcessor.TransactionsExecuted"/>, after the transactions have executed with their proofs and
 /// before finalization, so the header covers the stripped transactions and the proof. Stripping changes no execution: a
 /// stripped frame keeps its claim and proof length, and is charged as before. A build under a deadline never waits for the
-/// prover: it schedules the block's statement and strips only the claims the largest statement proven so far covers,
+/// prover: it schedules the block's statement and strips only the claims of the largest statement proven so far,
 /// keeping the rest inline. A build without a deadline proves in place. The proof is used only when it is smaller than the
-/// proofs it strips: a recursive STARK outweighs a few signatures.
+/// proofs it strips: an aggregate outweighs a few signatures.
 /// </remarks>
 /// <param name="blockTransactionsExecutor">The scope's executor; only a production executor aggregates, and a scope that
 /// registers none, such as one supplying its own block processor, never does.</param>
@@ -75,7 +75,7 @@ public sealed class AggregatingBlockProcessor(
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(canonical);
         // Null when the proof covers every strippable claim.
         HashSet<AggregatedDependency>? covered = null;
-        if (!proofCache.TryGetProof(depsHash, out byte[] stark))
+        if (!proofCache.TryGetProof(depsHash, out byte[] proof))
         {
             AggregationInput input = Plan(dependencies, witnesses, canonical);
             if (token.CanBeCanceled)
@@ -88,14 +88,14 @@ public sealed class AggregatingBlockProcessor(
                     return;
                 }
 
-                stark = statement.Proof;
+                proof = statement.Proof;
                 covered = [.. statement.Deps];
             }
             else
             {
                 try
                 {
-                    stark = DependencyProofAggregator.Prove(input, proofCache, depsHash, token);
+                    proof = DependencyProofAggregator.Prove(input, proofCache, token);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
@@ -105,11 +105,10 @@ public sealed class AggregatingBlockProcessor(
                     return;
                 }
 
-                proofCache.Remember(canonical, depsHash, stark);
+                proofCache.Remember(canonical, depsHash, proof);
             }
         }
 
-        byte[] proof = AggregatedDependencyProof.Encode(stark);
         Transaction[] stripped = new Transaction[transactions.Length];
         long saved = 0;
         for (int i = 0; i < transactions.Length; i++)
@@ -134,6 +133,7 @@ public sealed class AggregatingBlockProcessor(
         block.Header.TxRoot = TxTrie.CalculateRoot(transactions);
         block.DependencyProof = proof;
         block.Header.DependencyProofHash = Keccak.Compute(proof);
+        block.Header.BlockDepsHash = AggregatedDependencyProof.DepsHash(transactions);
         Interlocked.Increment(ref Metrics.LeanAggregatedBlocks);
         if (_logger.IsDebug) _logger.Debug($"Stripped {covered?.Count ?? dependencies.Count} leanSPHINCS proofs of block {block.ToString(Block.Format.Short)}, saving {saved} bytes for a {proof.Length}-byte proof");
     }

@@ -6,7 +6,7 @@ using System.Collections.Generic;
 
 namespace Nethermind.Core.Crypto;
 
-/// <summary>A recursive proof to be folded in: its claimed inner dependencies and the STARK proving them.</summary>
+/// <summary>An aggregate to fold in: the claims it proves and its proof.</summary>
 public readonly struct RecursiveProofInput
 {
     public RecursiveProofInput(IReadOnlyList<AggregatedDependency> innerDeps, byte[] proof)
@@ -31,11 +31,19 @@ public readonly struct RecursiveProofInput
     public ValueHash256 ProofHash { get; }
 }
 
-/// <summary>Inputs to a recursive aggregation step (spec "private inputs").</summary>
+/// <summary>The inputs of one leanVM proving step: leanSPHINCS signatures and aggregates, and the exact claims to prove.</summary>
+/// <remarks>Each claim must be one a signature or child covers; covered claims that are not listed are discarded.</remarks>
 public sealed class AggregationInput
 {
+    /// <summary>The claims of <see cref="Witnesses"/>, index for index.</summary>
     public IReadOnlyList<AggregatedDependency> Deps { get; init; } = [];
+
+    /// <summary>The leanSPHINCS signatures of <see cref="Deps"/>.</summary>
     public IReadOnlyList<ReadOnlyMemory<byte>> Witnesses { get; init; } = [];
+
+    /// <summary>The aggregates folded in, at most <see cref="Eip8288Constants.MaxChildrenPerStep"/>.</summary>
     public IReadOnlyList<RecursiveProofInput> RecursiveProofs { get; init; } = [];
-    public IReadOnlyList<AggregatedDependency> Discards { get; init; } = [];
+
+    /// <summary>The claims the step proves, exactly.</summary>
+    public IReadOnlyList<AggregatedDependency> Claims { get; init; } = [];
 }

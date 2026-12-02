@@ -84,6 +84,7 @@ public sealed class AuRaBlockHeader(
             ExcessBlobGas = src.ExcessBlobGas,
             SlotNumber = src.SlotNumber,
             DependencyProofHash = src.DependencyProofHash,
+            BlockDepsHash = src.BlockDepsHash,
             IsPostMerge = src.IsPostMerge,
         };
     }

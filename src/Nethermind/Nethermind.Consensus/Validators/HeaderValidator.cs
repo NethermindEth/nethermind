@@ -112,6 +112,7 @@ namespace Nethermind.Consensus.Validators
                    && ValidateBlockAccessListHash(header, spec, ref error)
                    && ValidateSlotNumber(header, spec, ref error)
                    && ValidateDependencyProofHash(header, spec, ref error)
+                   && ValidateBlockDepsHash(header, spec, ref error)
                    && ValidateBloom(header, spec, ref error);
         }
 
@@ -518,6 +519,20 @@ namespace Nethermind.Consensus.Validators
             }
 
             error = spec.IsDependencyProofEnabled ? BlockErrorMessages.MissingDependencyProofHash : BlockErrorMessages.DependencyProofHashNotEnabled;
+            if (_logger.IsWarn) _logger.Warn(error);
+            return false;
+        }
+
+        /// <summary>Checks the EIP-8288 block deps hash is present exactly when the fork enables it.</summary>
+        /// <remarks>A genesis header is exempt from the presence check, as for <see cref="ValidateDependencyProofHash"/>.</remarks>
+        protected bool ValidateBlockDepsHash(BlockHeader header, IReleaseSpec spec, ref string? error)
+        {
+            if (spec.IsEip8288Enabled ? header.BlockDepsHash is not null || header.IsGenesis : header.BlockDepsHash is null)
+            {
+                return true;
+            }
+
+            error = spec.IsEip8288Enabled ? BlockErrorMessages.MissingBlockDepsHash : BlockErrorMessages.BlockDepsHashNotEnabled;
             if (_logger.IsWarn) _logger.Warn(error);
             return false;
         }

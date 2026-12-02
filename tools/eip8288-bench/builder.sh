@@ -12,7 +12,6 @@
 #   whole                the whole machine
 #   local-block-builder  EIP-7870 "Local Block Builder": 16 vCPU (8 cores / 16 threads) and 64 GiB, through a systemd scope
 #
-# Linux only (linux-x64, linux-arm64): the native Lean backend and its signing tool ship for those alone.
 set -euo pipefail
 
 profile=whole
@@ -44,12 +43,12 @@ esac
 
 # No build servers outlive the run: they would inherit, and hold, a lock the caller runs this under.
 export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false
-dotnet build "$root/src/Nethermind/Nethermind.Benchmark.Runner" -c release -p:NethermindCryptoLeanTestAssets=true -v q -nologo
+dotnet build "$root/src/Nethermind/Nethermind.Benchmark.Runner" -c release -v q -nologo
 runner="$root/src/Nethermind/artifacts/bin/Nethermind.Benchmark.Runner/release/Nethermind.Benchmark.Runner"
 
 # A run replaces its results; give each profile its own --out to keep both.
 rm -f "$out/builder.jsonl"
-export EIP8288_BENCH_RESULTS="$out" EIP8288_BENCH_PROFILE="$profile" EIP8288_BENCH_VECTORS="$(dirname "$runner")/lean-vectors"
+export EIP8288_BENCH_RESULTS="$out" EIP8288_BENCH_PROFILE="$profile"
 # One build serves every case; BenchmarkDotNet still runs each (schedule, N) case in a process of its own.
 EIP8288_BENCH_CLAIMS="${claims// /,}" ${scope[@]+"${scope[@]}"} "$runner" --quick --artifacts "$out/bdn" \
   --filter "*DependencyProofAggregationBenchmarks*"
