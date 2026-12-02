@@ -5,9 +5,8 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using Nethermind.Core.Crypto;
 
-namespace Nethermind.Trie.NodeBuffer;
+namespace Nethermind.Core.Crypto;
 
 /// <summary>Keccak-256 of many messages in one buffer, sharing the multi-lane kernels where the CPU has them.</summary>
 /// <remarks>Messages are grouped by the number of rate blocks their padding rounds them up to, so the lanes of one

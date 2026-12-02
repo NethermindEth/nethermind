@@ -1733,7 +1733,7 @@ public partial class BeaconSyncOrchestratorTests
         }
 
         public bool? EnvelopeSignature { get; set; } = true;
-        public bool? VerifyEnvelopeSignature(SignedExecutionPayloadEnvelope envelope) => EnvelopeSignature;
+        public bool? VerifyGossipEnvelope(SignedExecutionPayloadEnvelope envelope) => EnvelopeSignature;
 
         public ExecutionPayloadEnvelopeImportResult ImportEnvelope(SignedExecutionPayloadEnvelope envelope)
         {

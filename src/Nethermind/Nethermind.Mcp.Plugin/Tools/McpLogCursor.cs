@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Diagnostics.CodeAnalysis;
@@ -63,17 +64,17 @@ internal readonly record struct McpLogCursor(ulong Block, ulong LogIndex, ulong 
     }
 
     /// <summary>Decodes and authenticates a cursor produced by <see cref="Encode"/>.</summary>
-    public static bool TryDecode(string? text, [NotNullWhen(false)] out string? error, out McpLogCursor cursor, string toolName = "get_logs")
+    public static bool TryDecode(ReadOnlySpan<char> text, [NotNullWhen(false)] out string? error, out McpLogCursor cursor, string toolName = "get_logs")
     {
         cursor = default;
         error = $"'cursor' is not a valid {toolName} cursor (it is malformed, was edited, or the node restarted since it was issued); repeat the query without 'cursor'.";
-        if (text is null || text.Length > 2 * Length)
+        if (text.IsEmpty || text.Length > 2 * Length)
         {
             return false;
         }
 
-        Span<byte> bytes = stackalloc byte[Length + 3];
-        if (!Base64Url.IsValid(text) || !Base64Url.TryDecodeFromChars(text, bytes, out int written) || written != Length || bytes[0] != Version)
+        Span<byte> bytes = stackalloc byte[Length];
+        if (Base64Url.DecodeFromChars(text, bytes, out _, out int written) != OperationStatus.Done || written != Length || bytes[0] != Version)
         {
             return false;
         }

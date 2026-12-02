@@ -25,7 +25,8 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// </remarks>
 public interface IBeaconNodeValidatorApi
 {
-    /// <summary><c>GET /eth/v1/node/syncing</c>: whether the node is fit to hand out duty data.</summary>
+    /// <summary>Reports consensus catch-up and execution readiness for validator requests.</summary>
+    /// <remarks>Allows up to one epoch of head lag for missed slots, independently of the REST node-syncing diagnostic.</remarks>
     ValueTask<SyncingStatus> GetSyncingStatus(CancellationToken cancellationToken);
 
     /// <summary><c>POST /eth/v1/beacon/states/head/validators</c>, filtered by public key: the registry entries of the given keys in the head state.</summary>
