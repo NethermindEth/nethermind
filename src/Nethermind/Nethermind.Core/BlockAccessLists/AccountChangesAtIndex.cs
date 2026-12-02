@@ -340,7 +340,7 @@ public class AccountChangesAtIndex(Address address)
         }
 
         _storageChangeCount = 0;
-        if (_storageReads.Count != 0) _storageReads.ClearAndTrim();
+        if (_storageReads.Count != 0 || _storageReads.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity) _storageReads.ClearAndTrim();
         _storageReadsMayHoldChangedSlots = false;
     }
 }
