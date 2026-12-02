@@ -78,15 +78,15 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
     /// proof, as one the node produced, takes the block's instead, once it has the same length and digest. A proof frame's
     /// verifier is pure and the frame is charged its full limit, so where its proof comes from changes nothing else in how
     /// the transaction executes (EIP-8141 § Aggregation).</remarks>
-    /// <exception cref="BlockDependencyProof.UnavailableException">A trusted block arrived without the proof its elided
-    /// frames need.</exception>
+    /// <exception cref="InvalidOperationException">A trusted block arrived without the proof its elided frames need, so it
+    /// cannot execute.</exception>
     public IDisposable? Attach(Block block, byte[]? proof, bool trusted)
     {
         if (proof is null)
         {
             // A trusted block, as one traced, cannot execute its elided frames without their proofs.
             return HasStrippedProof(block)
-                ? throw new BlockDependencyProof.UnavailableException($"{BlockDependencyProof.Unavailable} for block {block.ToString(Block.Format.Short)}")
+                ? throw new InvalidOperationException($"{BlockDependencyProof.Unavailable} for block {block.ToString(Block.Format.Short)}")
                 : null;
         }
 

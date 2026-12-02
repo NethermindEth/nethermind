@@ -246,7 +246,7 @@ public class FrameTxDependencyProofTests
         Block received = ReceivedCopy(ProducedBlock());
         received.DependencyProof = null;
 
-        Assert.That(() => Attach(received), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
+        Assert.That(() => Attach(received), Throws.TypeOf<InvalidOperationException>());
     }
 
     /// <summary>A trusted block, as one traced, without the proof its elided frames need reaches no verdict, rather than
@@ -260,7 +260,7 @@ public class FrameTxDependencyProofTests
 
         if (elided)
         {
-            Assert.That(() => BlockDependencyProof.Attach(block, Handler, Spec, trusted: true), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
+            Assert.That(() => BlockDependencyProof.Attach(block, Handler, Spec, trusted: true), Throws.TypeOf<InvalidOperationException>());
         }
         else
         {
@@ -286,7 +286,7 @@ public class FrameTxDependencyProofTests
         byte[] proof = Encode([[1]]);
         block.Header.DependencyProofHash = Keccak.Compute(proof);
 
-        Assert.That(() => Attach(block), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
+        Assert.That(() => Attach(block), Throws.TypeOf<InvalidOperationException>());
         block.DependencyProof = proof;
         Assert.That(() => Attach(block),
             Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(FrameTxDependencyProof.ProofCountMismatch));
