@@ -121,7 +121,7 @@ public partial class EthRpcModuleTests
 
     /// <summary>Installs log filter 1 over the latest block.</summary>
     private static void InstallLogFilter(TestRpcBlockchain chain) =>
-        chain.Container.Resolve<FilterStore>().SaveFilter(
+        chain.Container.Resolve<FilterStore>().TrySaveFilter(
             new LogFilter(1, BlockParameter.Latest, BlockParameter.Latest, AddressFilter.AnyAddress, SequenceTopicsFilter.AnyTopic));
 
     private static void AssertAccountDoesNotExist(Context ctx, Address account) => Assert.That(ctx.Test.ReadOnlyState.AccountExists(account), Is.False);

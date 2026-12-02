@@ -294,8 +294,8 @@ public interface IJsonRpcConfig : IConfig
     [ConfigItem(
         Description = """
             The max number of filters a single client can have installed at once with `eth_newFilter`,
-            `eth_newBlockFilter` and `eth_newPendingTransactionFilter`. A client is a WebSocket or IPC connection,
-            or the remote IP address for HTTP, so clients behind a shared proxy count together.
+            `eth_newBlockFilter` and `eth_newPendingTransactionFilter`. A client is the remote IP address (an IPv6 /64)
+            of HTTP and WebSocket calls, so clients behind a shared proxy count together. IPC is not limited.
             Calls beyond the limit return error `-32005`. `0` to lift the limit.
             """,
         DefaultValue = "1000")]

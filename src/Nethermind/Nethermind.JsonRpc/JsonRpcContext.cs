@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using Microsoft.Extensions.Primitives;
 using Nethermind.JsonRpc.Modules;
@@ -48,24 +50,34 @@ namespace Nethermind.JsonRpc
         /// <summary>Address of the remote caller, or <see langword="null"/> when the transport has none (IPC).</summary>
         public IPAddress? RemoteAddress { get; init; }
 
-        /// <summary>Identifies the client for per-client limits: the connection ID for WebSocket and IPC, the remote address for HTTP.</summary>
+        /// <summary>Identifies the client for per-client limits by its remote address, or <see langword="null"/> when there is none (IPC).</summary>
         /// <remarks>
-        /// <see langword="null"/> when the transport gives no way to tell clients apart.
-        /// Uses the connection ID rather than the connection, so a closed connection is not kept alive by the key.
+        /// Keyed by address rather than connection, so opening more WebSocket connections does not lift a limit.
+        /// IPv4 addresses are keyed in their IPv4-mapped IPv6 form, so both forms of one address are one client.
         /// IPv6 addresses are grouped by /64, since one host usually controls a whole /64 and could otherwise rotate addresses to dodge a limit.
         /// </remarks>
-        public string? ClientKey => DuplexClient?.Id ?? GetAddressKey(RemoteAddress)?.ToString();
-
-        private static IPAddress? GetAddressKey(IPAddress? address)
+        public UInt128? ClientKey
         {
-            if (address is null) return null;
-            if (address.IsIPv4MappedToIPv6) return address.MapToIPv4();
-            if (address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6) return address;
+            get
+            {
+                if (RemoteAddress is not { } address) return null;
 
-            Span<byte> bytes = stackalloc byte[16];
-            address.TryWriteBytes(bytes, out _);
-            bytes[8..].Clear();
-            return new IPAddress(bytes);
+                Span<byte> bytes = stackalloc byte[16];
+                bytes.Clear();
+                if (address.AddressFamily == AddressFamily.InterNetwork)
+                {
+                    bytes[10] = 0xFF;
+                    bytes[11] = 0xFF;
+                    address.TryWriteBytes(bytes[12..], out _);
+                }
+                else
+                {
+                    address.TryWriteBytes(bytes, out _);
+                    if (!address.IsIPv4MappedToIPv6) bytes[8..].Clear();
+                }
+
+                return BinaryPrimitives.ReadUInt128BigEndian(bytes);
+            }
         }
 
         /// <summary>Raw <c>X-Forwarded-For</c> header values of the request, empty when absent.</summary>

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Net;
 using Nethermind.JsonRpc.Modules;
 using NSubstitute;
@@ -14,23 +15,28 @@ public class JsonRpcContextTests
     [TestCase("10.0.0.1", "10.0.0.2", false, TestName = "Distinct IPv4 addresses are distinct clients")]
     [TestCase("2001:db8:1:2::1", "2001:db8:1:2:ffff:ffff:ffff:ffff", true, TestName = "Addresses of one IPv6 /64 are one client")]
     [TestCase("2001:db8:1:2::1", "2001:db8:1:3::1", false, TestName = "Adjacent IPv6 /64s are distinct clients")]
-    public void ClientKey_groups_http_addresses(string first, string second, bool sameClient)
+    [TestCase("0.0.0.1", "::1", false, TestName = "IPv4 and IPv6 keys do not collide")]
+    public void ClientKey_groups_addresses(string first, string second, bool sameClient)
     {
-        string? firstKey = HttpContext(first).ClientKey;
-        string? secondKey = HttpContext(second).ClientKey;
+        UInt128? firstKey = HttpContext(first).ClientKey;
+        UInt128? secondKey = HttpContext(second).ClientKey;
 
         Assert.That(firstKey, Is.Not.Null);
-        Assert.That(firstKey!.Equals(secondKey), Is.EqualTo(sameClient));
+        Assert.That(firstKey == secondKey, Is.EqualTo(sameClient));
     }
 
     [Test]
-    public void ClientKey_of_duplex_client_is_its_id()
+    public void ClientKey_of_websocket_connections_is_their_address()
     {
-        IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
-        client.Id.Returns("connection-1");
+        JsonRpcContext first = new(RpcEndpoint.Ws, Substitute.For<IJsonRpcDuplexClient>()) { RemoteAddress = IPAddress.Parse("10.0.0.1") };
+        JsonRpcContext second = new(RpcEndpoint.Ws, Substitute.For<IJsonRpcDuplexClient>()) { RemoteAddress = IPAddress.Parse("10.0.0.1") };
 
-        Assert.That(new JsonRpcContext(RpcEndpoint.Ws, client).ClientKey, Is.EqualTo("connection-1"));
+        Assert.That(first.ClientKey, Is.EqualTo(second.ClientKey).And.EqualTo(HttpContext("10.0.0.1").ClientKey));
     }
+
+    [Test]
+    public void ClientKey_is_null_without_remote_address() =>
+        Assert.That(new JsonRpcContext(RpcEndpoint.IPC, Substitute.For<IJsonRpcDuplexClient>()).ClientKey, Is.Null);
 
     private static JsonRpcContext HttpContext(string address) => new(RpcEndpoint.Http) { RemoteAddress = IPAddress.Parse(address) };
 }
