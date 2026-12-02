@@ -242,6 +242,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             Fuse<SwapStep<EvmInstructions.Op2>, SwapStep<EvmInstructions.Op1>>(handlers, paired, Instruction.SWAP2, Instruction.SWAP1);
             Fuse<SwapStep<EvmInstructions.Op2>, PopStep>(handlers, paired, Instruction.SWAP2, Instruction.POP);
             Fuse<DupStep<EvmInstructions.Op2>, BinaryStep<AddOperation>>(handlers, paired, Instruction.DUP2, Instruction.ADD);
+            if (ZiskFlag.IsActive)
+            {
+                Fuse<DupStep<EvmInstructions.Op1>, MulStep>(handlers, paired, Instruction.DUP1, Instruction.MUL);
+                Fuse<DupStep<EvmInstructions.Op2>, MulStep>(handlers, paired, Instruction.DUP2, Instruction.MUL);
+                Fuse<DupStep<EvmInstructions.Op3>, MulStep>(handlers, paired, Instruction.DUP3, Instruction.MUL);
+                Fuse<DupStep<EvmInstructions.Op4>, MulStep>(handlers, paired, Instruction.DUP4, Instruction.MUL);
+            }
             Fuse<DupStep<EvmInstructions.Op2>, DupStep<EvmInstructions.Op2>>(handlers, paired, Instruction.DUP2, Instruction.DUP2);
             Fuse<DupStep<EvmInstructions.Op3>, DupStep<EvmInstructions.Op2>>(handlers, paired, Instruction.DUP3, Instruction.DUP2);
             Fuse<DupStep<EvmInstructions.Op2>, SwapStep<EvmInstructions.Op1>>(handlers, paired, Instruction.DUP2, Instruction.SWAP1);
@@ -1546,6 +1553,44 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
                 else
                     SetWord(ref value, 0);
+            }
+        }
+
+        /// <summary>MUL as a step of a fused pair, in the ZisK guest only.</summary>
+        /// <remarks>Factors below 2^64 multiply in registers; wider ones take the <c>mul</c> zkvmcall, written over the second word.</remarks>
+        internal readonly struct MulStep : IStackStep
+        {
+            public static int Inputs => 2;
+            public static int Growth => -1;
+            public static ulong GasCost => LowGasCost.GasCost;
+            public static nint Handler => Entry(&ExecuteMul);
+            public static bool TakesDuplicate => true;
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Apply(ref ulong end, ref byte opcode) =>
+                Multiply(ref Unsafe.Subtract(ref end, LimbsPerWord), ref Unsafe.Subtract(ref end, 2 * LimbsPerWord));
+
+            /// <remarks>The copy is the top factor and the old top word the second, which the product replaces.</remarks>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void ApplyToDuplicate(ref ulong end, int depth) =>
+                Multiply(ref Unsafe.Subtract(ref end, depth * LimbsPerWord), ref Unsafe.Subtract(ref end, LimbsPerWord));
+
+            /// <summary>Replaces <paramref name="product"/> with the low 256 bits of <paramref name="factor"/> times it.</summary>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private static void Multiply(ref ulong factor, ref ulong product)
+            {
+                if ((Unsafe.Add(ref factor, 1) | Unsafe.Add(ref factor, 2) | Unsafe.Add(ref factor, 3) |
+                     Unsafe.Add(ref product, 1) | Unsafe.Add(ref product, 2) | Unsafe.Add(ref product, 3)) == 0)
+                {
+                    ulong left = factor;
+                    ulong right = product;
+                    product = left * right;
+                    Unsafe.Add(ref product, 1) = (left | right) >> 32 == 0 ? 0 : MultiplyHighWithoutFrame(left, right);
+                    return;
+                }
+
+                ulong* result = (ulong*)Unsafe.AsPointer(ref product);
+                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref factor), result, result);
             }
         }
 
