@@ -270,6 +270,27 @@ public class ReceiptsEventPayloadCacheTests
     }
 
     [Test]
+    public void Subscriber_joining_after_dispatch_receives_the_next_matching_block([Values] bool logs)
+    {
+        using Fixture fixture = new();
+        ReceiptsEventArgs first = CreateEvent(removed: false, logIndexPerReceipt: false);
+        (CollectingClient original, _) = logs ? fixture.SubscribeToLogs(TestItem.AddressB, 1) : fixture.SubscribeToReceipts([TestItem.KeccakC], 1);
+        fixture.Monitor.Raise(first);
+        Assert.That(original.Received.Wait(DeliveryTimeout), Is.True);
+
+        ReceiptsEventArgs next = CreateEvent(removed: false, logIndexPerReceipt: false, blockNumber: first.BlockHeader.Number + 1);
+        (CollectingClient joining, Subscription sub) = logs ? fixture.SubscribeToLogs(TestItem.AddressC, 1) : fixture.SubscribeToReceipts([TestItem.KeccakD], 1);
+        fixture.Monitor.Raise(next);
+
+#pragma warning disable NUnit2045 // Wait before reading the client's messages.
+        Assert.That(joining.Received.Wait(DeliveryTimeout), Is.True);
+#pragma warning restore NUnit2045
+        Assert.That(joining.Messages, Is.EqualTo(logs
+            ? ExpectedLogMessages(next, sub.Id, TestItem.AddressC)
+            : ExpectedReceiptMessages(next, sub.Id, [TestItem.KeccakD])));
+    }
+
+    [Test]
     public void Subscribing_and_unsubscribing_while_events_are_delivered_keeps_every_message_intact()
     {
         const int events = 50;
@@ -331,6 +352,41 @@ public class ReceiptsEventPayloadCacheTests
 #pragma warning restore NUnit2045
         Assert.That(client.Messages, Is.EqualTo(new[] { removed, added }.Select(e =>
             Message(new FilterLog(2, receipt, match, header.Timestamp, e.WasRemoved), subscription.Id))));
+    }
+
+    [Test]
+    public void Logs_indexed_by_a_later_topic_slot_reach_the_matching_subscriber(
+        [Range(1, 3)] int slot, [Values] bool withAddress, [Values] bool logIndexPerReceipt)
+    {
+        using Fixture fixture = new();
+        fixture.SubscribeToLogs(TestItem.AddressC, 0);
+        Hash256[]?[] filter = new Hash256[]?[slot + 1];
+        filter[0] = [TestItem.KeccakA];
+        filter[slot] = [TestItem.KeccakB];
+        (CollectingClient client, Subscription sub) = fixture.SubscribeToLogs(withAddress ? [TestItem.AddressA] : null, withAddress ? 1 : 2, filter);
+
+        Hash256[] topics = [TestItem.KeccakA, TestItem.KeccakC, TestItem.KeccakC, TestItem.KeccakC];
+        topics[slot] = TestItem.KeccakB;
+        Hash256[] misplaced = [.. topics];
+        int otherSlot = slot % 3 + 1;
+        (misplaced[slot], misplaced[otherSlot]) = (misplaced[otherSlot], misplaced[slot]);
+        LogEntry wrongSlot = new(TestItem.AddressA, [], misplaced);
+        LogEntry tooShort = new(TestItem.AddressA, [], topics[..slot]);
+        LogEntry otherAddress = new(TestItem.AddressB, [], topics);
+        LogEntry match = new(TestItem.AddressA, [], topics);
+        TxReceipt prefix = Build.A.Receipt.WithIndex(0).WithLogs(wrongSlot, tooShort).TestObject;
+        TxReceipt receipt = Build.A.Receipt.WithIndex(1).WithLogs(otherAddress, match).TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithBloom(new Bloom(new[] { wrongSlot, tooShort, otherAddress, match })).TestObject;
+        fixture.Monitor.Raise(new ReceiptsEventArgs(header, [prefix, receipt], logIndexPerReceipt: logIndexPerReceipt));
+
+        int first = logIndexPerReceipt ? 0 : 2;
+        List<string> expected = [];
+        if (!withAddress) expected.Add(Message(new FilterLog(first, receipt, otherAddress, header.Timestamp, false), sub.Id));
+        expected.Add(Message(new FilterLog(first + 1, receipt, match, header.Timestamp, false), sub.Id));
+#pragma warning disable NUnit2045 // Wait before reading the client's messages.
+        Assert.That(client.Received.Wait(DeliveryTimeout), Is.True);
+#pragma warning restore NUnit2045
+        Assert.That(client.Messages, Is.EqualTo(expected));
     }
 
     [Test]
@@ -412,9 +468,9 @@ public class ReceiptsEventPayloadCacheTests
     };
 
     /// <summary>Two receipts of <see cref="LogsPerReceipt"/> logs: positions 0 and 2 come from address A, 1 from B and 3 from C.</summary>
-    private static ReceiptsEventArgs CreateEvent(bool removed, bool logIndexPerReceipt)
+    private static ReceiptsEventArgs CreateEvent(bool removed, bool logIndexPerReceipt, ulong blockNumber = 7)
     {
-        BlockHeader header = Build.A.BlockHeader.WithNumber(7).TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithNumber(blockNumber).TestObject;
         LogEntry fromA = Build.A.LogEntry.WithAddress(TestItem.AddressA).WithTopics(TestItem.KeccakA).WithData(TestItem.RandomDataA).TestObject;
         LogEntry fromB = Build.A.LogEntry.WithAddress(TestItem.AddressB).WithTopics(TestItem.KeccakB).TestObject;
         LogEntry fromC = Build.A.LogEntry.WithAddress(TestItem.AddressC).WithData(TestItem.RandomDataC).TestObject;

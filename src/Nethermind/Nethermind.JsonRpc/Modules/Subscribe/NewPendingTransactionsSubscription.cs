@@ -58,6 +58,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             if (_logger.IsTrace) _logger.Trace($"NewPendingTransactions subscription {Id} will track NewPendingTransactions");
         }
 
+        /// <remarks>Hash-only subscribers queue just the hash so a slow client cannot retain transaction calldata or blob sidecars.</remarks>
         internal static BroadcastHub<NewPendingTransactionsSubscription, TxEventArgs> CreateHub(ITxPool? txPool) => new(
             handler => txPool!.NewPending += handler,
             handler => txPool!.NewPending -= handler,
