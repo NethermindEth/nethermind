@@ -4,7 +4,10 @@
 using System;
 using System.Collections.Generic;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
+using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Threading;
 using Nethermind.Int256;
 using static Nethermind.Evm.State.IWorldStateScopeProvider;
 
@@ -88,18 +91,10 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
     {
         using (IWorldStateWriteBatch batch = target.StartWriteBatch(_accounts.Count))
         {
-            foreach ((AddressAsKey address, SlotWrites slots) in _storage)
-            {
-                SlotWrites? oldSlots = null;
-                previous?._storage.TryGetValue(address, out oldSlots);
-                ApplyStorage(batch, parent, address, slots, oldSlots);
-            }
+            ApplyStorage(batch, parent, previous);
 
             if (previous is not null)
             {
-                foreach ((AddressAsKey address, SlotWrites oldSlots) in previous._storage)
-                    if (!_storage.ContainsKey(address)) ApplyStorage(batch, parent, address, null, oldSlots);
-
                 foreach ((AddressAsKey address, Account? oldAccount) in previous._accounts)
                     if (!_accounts.ContainsKey(address)) ApplyAccount(batch, target, address, parent.Get(address), oldAccount);
             }
@@ -134,35 +129,103 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
         batch.Set(address, next);
     }
 
-    private static void ApplyStorage(IWorldStateWriteBatch batch, IScope parent, Address address, SlotWrites? next, SlotWrites? previous)
+    private void ApplyStorage(IWorldStateWriteBatch batch, IScope parent, PayloadStateChanges? previous)
     {
-        IStorageWriteBatch? writer = null;
-        int estimate = next?.Slots.Count ?? 0;
+        if (_storage.Count == 0 && previous?._storage.Count is null or 0) return;
+        using ArrayPoolList<StorageWork> work = new(0);
+        using ArrayPoolList<KeyValuePair<UInt256, UInt256>> deltas = new(0);
         try
         {
-            if (next is { Cleared: true } && previous is null)
+            foreach ((AddressAsKey address, SlotWrites next) in _storage)
             {
-                writer = batch.CreateStorageWriteBatch(address, estimate);
-                writer.Clear();
+                SlotWrites? old = null;
+                previous?._storage.TryGetValue(address, out old);
+                Prepare(address, next, old);
             }
-            if (next is not null)
-                foreach ((UInt256 index, UInt256 value) in next.Slots)
-                    if (previous is null || !previous.Slots.TryGetValue(index, out UInt256 old) || old != value)
-                        (writer ??= batch.CreateStorageWriteBatch(address, estimate)).Set(in index, in value);
 
             if (previous is not null)
+                foreach ((AddressAsKey address, SlotWrites old) in previous._storage)
+                    if (!_storage.ContainsKey(address)) Prepare(address, null, old);
+
+            if (work.Count < 3)
             {
+                foreach (ref StorageWork item in work.AsSpan()) item.Apply(deltas);
+                return;
+            }
+
+            work.AsSpan().Sort(static (a, b) => b.Count.CompareTo(a.Count));
+            using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
+            ParallelUnbalancedWork.For(0, work.Count, RuntimeInformation.ParallelOptionsLogicalCores, (work, deltas), static (i, state) =>
+            {
+                state.work.GetRef(i).Apply(state.deltas);
+                return state;
+            });
+        }
+        catch (Exception error)
+        {
+            // The parallel loop has joined. A failed preparation or worker can leave unopened work or unfinished batches.
+            List<Exception>? failures = null;
+            foreach (ref StorageWork item in work.AsSpan())
+            {
+                try { item.Close(); }
+                catch (Exception cleanup) { (failures ??= [error]).Add(cleanup); }
+            }
+            if (failures is not null) throw new AggregateException(failures);
+            throw;
+        }
+
+        void Prepare(Address address, SlotWrites? next, SlotWrites? old)
+        {
+            int offset = deltas.Count;
+            if (old is not null)
+            {
+                if (next is not null)
+                    foreach (KeyValuePair<UInt256, UInt256> slot in next.Slots)
+                        if (!old.Slots.TryGetValue(slot.Key, out UInt256 value) || slot.Value != value) deltas.Add(slot);
+
                 IStorageTree? parentTree = null;
-                foreach (UInt256 index in previous.Slots.Keys)
+                foreach (UInt256 index in old.Slots.Keys)
                 {
                     if (next?.Slots.ContainsKey(index) == true) continue;
                     (parentTree ??= parent.CreateStorageTree(address)).Get(in index, out UInt256 value);
-                    (writer ??= batch.CreateStorageWriteBatch(address, estimate)).Set(in index, in value);
+                    deltas.Add(new(index, value));
                 }
             }
+
+            SlotWrites? all = old is null ? next : null;
+            int count = all?.Slots.Count ?? deltas.Count - offset;
+            if (count == 0 && all is not { Cleared: true }) return;
+
+            // Opening trees and clearing flat storage touch scope-wide state. Only Set and Dispose run on workers.
+            work.Add(new StorageWork(all, offset, count));
+            ref StorageWork item = ref work.GetRef(work.Count - 1);
+            item.Writer = batch.CreateStorageWriteBatch(address, count);
+            if (all is { Cleared: true }) item.Writer.Clear();
         }
-        finally
+    }
+
+    private struct StorageWork(SlotWrites? all, int offset, int count)
+    {
+        internal readonly int Count = count;
+        internal IStorageWriteBatch? Writer;
+
+        internal void Apply(ArrayPoolList<KeyValuePair<UInt256, UInt256>> deltas)
         {
+            if (all is not null)
+            {
+                foreach ((UInt256 index, UInt256 value) in all.Slots) Writer!.Set(in index, in value);
+            }
+            else
+            {
+                foreach ((UInt256 index, UInt256 value) in deltas.AsSpan().Slice(offset, Count)) Writer!.Set(in index, in value);
+            }
+            Close();
+        }
+
+        internal void Close()
+        {
+            IStorageWriteBatch? writer = Writer;
+            Writer = null;
             writer?.Dispose();
         }
     }

@@ -4,7 +4,12 @@
 using System;
 using System.IO;
 using System.Runtime.CompilerServices;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
@@ -17,6 +22,57 @@ namespace Nethermind.Store.Test;
 
 public partial class StorageProviderTests
 {
+    private static readonly IReleaseSpec[] DirectBlockhashWriteSpecs = [Prague.Instance, Osaka.Instance];
+
+    [Test]
+    public void Replayed_history_contract_write_preserves_the_slot_and_transaction_original(
+        [ValueSource(nameof(DirectBlockhashWriteSpecs))] IReleaseSpec spec, [Values] bool zeroHash)
+    {
+        using Context ctx = new(UseFlat, setInitialState: false);
+        WorldState state = BuildStorageProvider(ctx);
+        StorageCell cell = new(Eip2935Constants.BlockHashHistoryAddress, 0);
+        BlockHeader parent;
+        using (state.BeginScope(IWorldState.PreGenesis))
+        {
+            state.CreateAccount(cell.Address, 1);
+            state.InsertCode(cell.Address, Eip2935TestConstants.CodeHash, Eip2935TestConstants.Code, spec);
+            state.Set(cell, 17);
+            state.Commit(spec);
+            state.CommitTree(0);
+            parent = Build.A.BlockHeader.WithStateRoot(state.StateRoot).TestObject;
+        }
+
+        Hash256 hash = zeroHash ? Keccak.Zero : TestItem.KeccakA;
+        BlockHeader child = Build.A.BlockHeader.WithNumber(1).WithParentHash(hash).TestObject;
+        WorldState.PreExecutionChanges changes;
+        using (state.BeginScope(parent))
+        {
+            new BlockhashStore(state).ApplyBlockhashStateChanges(child, spec);
+            state.Commit(spec, commitRoots: false);
+            changes = state.CapturePreExecutionChanges(16);
+            Assert.That(changes, Is.Not.Null);
+        }
+
+        using (state.BeginScope(parent))
+        {
+            changes.Apply(state);
+            state.Commit(spec, commitRoots: false);
+            state.TakeSnapshot(newTransactionStart: true);
+            state.Get(cell, out _);
+            state.GetOriginal(cell, out UInt256 original);
+            Assert.That(original, Is.EqualTo(hash.ToUInt256()));
+            state.Commit(spec);
+            state.CommitTree(1);
+            child.StateRoot = state.StateRoot;
+        }
+
+        using (state.BeginScope(child))
+        {
+            state.Get(cell, out UInt256 persisted);
+            Assert.That(persisted, Is.EqualTo(hash.ToUInt256()));
+        }
+    }
+
     [Test]
     public void Replayed_storage_writes_preserve_transaction_originals_without_reading_parent_slots([Values] bool systemWrite)
     {

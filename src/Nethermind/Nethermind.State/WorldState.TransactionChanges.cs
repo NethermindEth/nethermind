@@ -12,7 +12,7 @@ namespace Nethermind.State;
 
 public sealed partial class WorldState
 {
-    internal sealed record PreExecutionChanges(List<KeyValuePair<AddressAsKey, Account?>> Accounts, List<SlotWrite> Slots)
+    internal sealed record PreExecutionChanges(List<KeyValuePair<AddressAsKey, Account?>> Accounts, List<(SlotWrite Write, bool IsBlind)> Slots)
     {
         public void Apply(WorldState state)
         {
@@ -21,8 +21,14 @@ public sealed partial class WorldState
                 state._stateProvider.GetPureRead(address.Value);
                 state._stateProvider.SetState(address.Value, account);
             }
-            foreach (ref readonly SlotWrite slot in CollectionsMarshal.AsSpan(Slots))
-                state._persistentStorageProvider.ReplayWrite(in slot);
+            foreach (ref readonly (SlotWrite Write, bool IsBlind) slot in CollectionsMarshal.AsSpan(Slots))
+            {
+                // EIP-2935 can overwrite an unread slot. Seeding zero as its original would elide a deletion.
+                if (slot.IsBlind)
+                    state.Set(in slot.Write.Cell, in slot.Write.Value);
+                else
+                    state._persistentStorageProvider.ReplayWrite(in slot.Write);
+            }
         }
     }
 
@@ -30,7 +36,7 @@ public sealed partial class WorldState
     {
         List<KeyValuePair<AddressAsKey, Account?>>? accounts = _stateProvider.CopyPreExecutionChanges(maxEntries);
         if (accounts is null) return null;
-        List<SlotWrite>? slots = _persistentStorageProvider.CopyPreExecutionChanges(maxEntries - accounts.Count);
+        List<(SlotWrite Write, bool IsBlind)>? slots = _persistentStorageProvider.CopyPreExecutionChanges(maxEntries - accounts.Count);
         return slots is null ? null : new(accounts, slots);
     }
 
@@ -116,9 +122,9 @@ internal partial class StateProvider
 
 internal sealed partial class PersistentStorageProvider
 {
-    internal List<WorldState.SlotWrite>? CopyPreExecutionChanges(int maxEntries)
+    internal List<(WorldState.SlotWrite Write, bool IsBlind)>? CopyPreExecutionChanges(int maxEntries)
     {
-        List<WorldState.SlotWrite> slots = [];
+        List<(WorldState.SlotWrite, bool)> slots = [];
         foreach ((AddressAsKey _, PerContractState state) in _storages)
         {
             if (state.WasCleared || !state.CopyPreExecutionChanges(slots, maxEntries)) return null;
@@ -128,13 +134,13 @@ internal sealed partial class PersistentStorageProvider
 
     private sealed partial class PerContractState
     {
-        internal bool CopyPreExecutionChanges(List<WorldState.SlotWrite> slots, int maxEntries)
+        internal bool CopyPreExecutionChanges(List<(WorldState.SlotWrite, bool)> slots, int maxEntries)
         {
             if (BlockChange.Count > maxEntries - slots.Count) return false;
             foreach ((SlotKey key, StorageChangeTrace trace) in BlockChange)
             {
-                if (trace.IsInitialValue) return false; // A blind write has no known parent value.
-                if (trace.IsPendingWrite) slots.Add(new(new StorageCell(Address, in key.Index), trace.After, trace.Before));
+                if (trace.IsPendingWrite)
+                    slots.Add((new(new StorageCell(Address, in key.Index), trace.After, trace.Before), trace.IsInitialValue));
             }
             return true;
         }
