@@ -11,14 +11,12 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
 using Nethermind.Xdc.Spec;
-using Nethermind.Int256;
 
 namespace Nethermind.Xdc;
 
@@ -76,22 +74,8 @@ internal class XdcBlockProcessor(
         }
     }
 
-    protected override BlockExecutionContext CreateBlockExecutionContext(BlockHeader header, IReleaseSpec spec)
-    {
-        // Match Go's big.Int.Bytes() behavior: zero produces empty bytes, not [0x00].
-        ValueHash256 prevRandao = ValueKeccak.Compute(
-            header.Number != 0 ? header.Number.ToBigEndianSpanWithoutLeadingZeros(out _) : default);
-
-        // XDC enables the BLOBBASEFEE opcode without blob transactions — ExcessBlobGas is never set. Check InstructionBlobBaseFee
-        if (spec.BlobBaseFeeEnabled)
-        {
-            BlockHeader clone = header.Clone();
-            clone.ExcessBlobGas = 0;
-            return BlockExecutionContext.WithPrevRandaoAndBlobBaseFee(clone, spec, prevRandao, UInt256.Zero);
-        }
-
-        return BlockExecutionContext.WithPrevRandao(header, spec, prevRandao);
-    }
+    protected override BlockExecutionContext CreateBlockExecutionContext(BlockHeader header, IReleaseSpec spec) =>
+        XdcBlockExecutionContextFactory.Create(header, spec);
 
     /// <inheritdoc/>
     /// <remarks>

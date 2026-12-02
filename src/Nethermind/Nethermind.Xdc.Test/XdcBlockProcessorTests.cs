@@ -28,6 +28,7 @@ using Nethermind.Xdc.Test.Helpers;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
+using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -124,7 +125,7 @@ internal class XdcBlockProcessorTests
     }
 
     [Test]
-    public async Task TraceTransaction_UsesXdcBlockExecutionContext()
+    public async Task Trace_UsesXdcBlockExecutionContext([Values] bool indexedCall)
     {
         // The debug module needs a fork id, which the test chain spec cannot provide.
         using XdcTestBlockchain chain = await XdcTestBlockchain.Create(1,
@@ -151,7 +152,12 @@ internal class XdcBlockProcessorTests
         Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success), "precondition: the chain runs both opcodes");
 
         IDebugRpcModule debug = chain.Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
-        string response = await RpcTest.TestSerializedRequest(debug, "debug_traceTransaction", transaction.Hash!);
+        string response = indexedCall
+            ? await RpcTest.TestSerializedRequest(debug, "debug_traceCall",
+                new { from = TestItem.AddressA.ToString(), input = initCode.ToHexString(true), gas = "0x30d40" },
+                $"0x{block.Number:x}",
+                new { txIndex = $"0x{Array.IndexOf(block.Transactions, transaction):x}" })
+            : await RpcTest.TestSerializedRequest(debug, "debug_traceTransaction", transaction.Hash!);
 
         JToken trace = JToken.Parse(response)["result"]!;
         ValueHash256 prevRandao = ValueKeccak.Compute(block.Number.ToBigEndianSpanWithoutLeadingZeros(out _));
