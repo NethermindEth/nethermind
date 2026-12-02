@@ -29,7 +29,7 @@ mkdir -p "$out" "$(dirname "$(realpath -m "$POOL")")"
 
 cleanup() {
   [[ -z ${sampler:-} ]] || kill "$sampler" 2>/dev/null || true
-  for ((i = 0; i < NODES; i++)); do docker rm -f "$prefix-$i" >/dev/null 2>&1 || true; done
+  for ((i = 0; i < NODES; i++)); do docker rm -f -v "$prefix-$i" >/dev/null 2>&1 || true; done
   docker rm -f "$prefix-load" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
 }
