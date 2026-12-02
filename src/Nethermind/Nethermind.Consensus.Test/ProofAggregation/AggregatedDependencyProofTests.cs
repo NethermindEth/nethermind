@@ -165,7 +165,7 @@ public class AggregatedDependencyProofTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(() => Verify(stripped, new FakeLeanProofVerifier()), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
+            Assert.That(() => Verify(stripped, new FakeLeanProofVerifier()), Throws.TypeOf<InvalidOperationException>());
             Assert.That(() => Verify(plain, new FakeLeanProofVerifier()), Throws.Nothing);
             Assert.That(() => Verify(stripped, new FakeLeanProofVerifier { Fault = true }, trusted: true), Throws.Nothing);
             Assert.That(stripped.Transactions[0].Frames![0].IsProofAggregated, Is.True);

@@ -47,8 +47,7 @@ public partial class BlockProcessor(
     ILogManager logManager,
     IWithdrawalProcessor withdrawalProcessor,
     IExecutionRequestsProcessor executionRequestsProcessor,
-    IBlockAccessListManager balManager,
-    IDependencyProofHandler? dependencyProofHandler = null)
+    IBlockAccessListManager balManager)
     : IBlockProcessor
 {
     private static readonly ParallelOptions SmallBloomOptions = new() { MaxDegreeOfParallelism = 2 };
@@ -235,17 +234,7 @@ public partial class BlockProcessor(
         _systemContractHandler.ApplyBlockhashStateChanges(header, spec);
         CommitState(spec);
 
-        // EIP-8141: a block being validated readies its transactions with its dependency proof; a block being produced
-        // builds the proof once its transactions are chosen. The zkVM guest's input carries no dependency proof.
-        bool isProducing = _blockTransactionsExecutor is IBlockProductionTransactionsExecutor;
-        bool hasDependencyProof = !ZkEvmFlag.IsActive && spec.IsDependencyProofEnabled;
-        TxReceipt[] receipts;
-        using (hasDependencyProof && !isProducing ? BlockDependencyProof.Attach(block, dependencyProofHandler, spec, options.ContainsFlag(ProcessingOptions.NoValidation)) : null)
-        {
-            receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
-        }
-
-        if (hasDependencyProof && isProducing) BlockDependencyProof.Build(block, dependencyProofHandler, spec);
+        TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
 
         // Signal that transactions are done — subscribers can cancel background work (e.g. prewarmer)
         // to free the thread pool for blooms, receipts root, state root parallel work below

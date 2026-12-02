@@ -108,6 +108,7 @@ public class MergePluginModule : Module
             .AddDecorator<IGossipPolicy, MergeGossipPolicy>()
 
             .AddLast<IP2PCapabilityResolver, MergeP2PCapabilityResolver>()
+            .AddLast<IP2PCapabilityResolver, DependencyProofP2PCapabilityResolver>()
 
             .AddModule(new BaseMergePluginModule())
 

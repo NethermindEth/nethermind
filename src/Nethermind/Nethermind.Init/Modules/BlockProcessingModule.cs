@@ -46,7 +46,7 @@ public class BlockProcessingModule(IInitConfig initConfig, IBlocksConfig blocksC
 {
     protected override void Load(ContainerBuilder builder)
     {
-        builder.AddDecorator<IBlockProcessor, StoredDependencyProofBlockProcessor>();
+        builder.AddDecorator<IBlockProcessor, DependencyProofBlockProcessor>();
 
         builder.AddModule(new Eip8288Module());
 

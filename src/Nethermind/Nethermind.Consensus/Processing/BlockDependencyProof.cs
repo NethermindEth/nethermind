@@ -20,9 +20,6 @@ public static class BlockDependencyProof
     public const string TooLarge = "dependency proof exceeds MAX_DEPENDENCY_PROOF_BYTES";
     public const string HashMismatch = "dependency proof does not match the header's dependency_proof_hash";
 
-    /// <summary>The block's dependency proof is not available, so the block can reach no verdict; it is not invalid.</summary>
-    public sealed class UnavailableException(string message) : InvalidOperationException(message);
-
     /// <summary>The largest dependency proof a block under <paramref name="spec"/> may carry: the bound of
     /// <paramref name="handler"/> when it is active for the fork, and the transport's otherwise.</summary>
     public static int MaxBytes(IDependencyProofHandler? handler, IReleaseSpec spec) =>
@@ -34,9 +31,8 @@ public static class BlockDependencyProof
     /// be missing.</param>
     /// <returns>Undoes the readying once the block has executed, or <see langword="null"/>.</returns>
     /// <exception cref="InvalidBlockException">The proof does not match the header, or does not prove the block.</exception>
-    /// <exception cref="UnavailableException">The proof is not available, so no verdict can be reached.</exception>
-    /// <exception cref="InvalidOperationException">No handler active for the fork checks a non-empty proof, so no verdict can
-    /// be reached.</exception>
+    /// <exception cref="InvalidOperationException">The proof is not available, or no handler active for the fork checks a
+    /// non-empty proof, so no verdict can be reached.</exception>
     public static IDisposable? Attach(Block block, IDependencyProofHandler? handler, IReleaseSpec spec, bool trusted)
     {
         if (handler is not null && !handler.IsActive(spec)) handler = null;
@@ -51,7 +47,7 @@ public static class BlockDependencyProof
             if (proofHash == Keccak.OfAnEmptyString) proof = [];
             // The proof travels beside the block, so a block read back without it is no fault of the block, which must
             // not be marked invalid for it.
-            else if (!trusted) throw new UnavailableException($"{Unavailable} for block {block.ToString(Block.Format.Short)}");
+            else if (!trusted) throw new InvalidOperationException($"{Unavailable} for block {block.ToString(Block.Format.Short)}");
         }
         else if (!trusted)
         {
