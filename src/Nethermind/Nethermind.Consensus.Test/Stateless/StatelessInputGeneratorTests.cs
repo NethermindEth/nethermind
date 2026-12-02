@@ -419,10 +419,12 @@ public class StatelessInputGeneratorTests
                 .WithTimestamp(currentChainActivation ? MainnetSpecProvider.OsakaBlockTimestamp : 1_000_000UL).WithStateRoot(state.StateRoot).TestObject;
         }
 
-        IStateReader stateReader = container.Resolve<IStateReader>();
+        IWorldStateManager worldStateManager = container.Resolve<IWorldStateManager>();
         IDbProvider dbProvider = container.Resolve<IDbProvider>();
         TrieNodeRlpCollector stateNodes = new();
-        new PatriciaTree(new RawScopedTrieStore(container.Resolve<INodeStorage>()), NullLogManager.Instance).Accept(stateNodes, parent.StateRoot!);
+        using IReadOnlyTrieStore trieStore = worldStateManager.CreateReadOnlyTrieStore();
+        using IDisposable trieStoreScope = trieStore.BeginScope(parent);
+        new PatriciaTree(trieStore.GetTrieStore(null), NullLogManager.Instance).Accept(stateNodes, parent.StateRoot!);
         Witness witness = new()
         {
             Codes = new ArrayPoolList<byte[]>([.. dbProvider.CodeDb.GetAllValues()]),
