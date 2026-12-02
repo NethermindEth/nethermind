@@ -1435,16 +1435,16 @@ public class GuestDispatchDifferentialTests
     /// </remarks>
     [Test]
     public void Calls_match_the_shared_handlers(
-        [Values(Instruction.CALL, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op,
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op,
         [Values] CallTarget target,
         [ValueSource(nameof(StorageLoadForks))] IReleaseSpec spec,
         [Values] bool isStatic,
         [Values(-1, 0, 1)] int balance)
     {
         // Only a CALL outside a static frame moves value from a balance.
-        Assume.That(balance < 0 || (op == Instruction.CALL && !isStatic));
+        Assume.That(balance < 0 || (op is Instruction.CALL or Instruction.CALLCODE && !isStatic));
         UInt256? callerBalance = balance < 0 ? null : (UInt256)balance;
-        byte value = isStatic || callerBalance is not null ? (byte)1 : (byte)0;
+        byte value = (isStatic && op == Instruction.CALL) || callerBalance is not null ? (byte)1 : (byte)0;
         bool movesValueToPrecompile = target == CallTarget.Precompile && callerBalance is not null;
         Address noCode = new("0x00000000000000000000000000000000000000ab");
         Address withCode = new("0x00000000000000000000000000000000000000bb");
@@ -1538,7 +1538,7 @@ public class GuestDispatchDifferentialTests
         [
             (byte)Instruction.PUSH1, outputLength, (byte)Instruction.PUSH1, outputOffset,
             (byte)Instruction.PUSH1, inputLength, (byte)Instruction.PUSH1, inputOffset,
-            .. op != Instruction.CALL ? [] : value == 0 ? (byte[])[(byte)Instruction.PUSH0] : [(byte)Instruction.PUSH1, value],
+            .. op is not (Instruction.CALL or Instruction.CALLCODE) ? [] : value == 0 ? (byte[])[(byte)Instruction.PUSH0] : [(byte)Instruction.PUSH1, value],
             (byte)Instruction.PUSH20, .. to.Bytes, (byte)Instruction.PUSH1, 0x40, (byte)op
         ];
     }
@@ -1840,7 +1840,7 @@ public class GuestDispatchDifferentialTests
                 !(balance is not null && (Instruction)opcode == Instruction.SELFBALANCE) &&
                 !(loadsStorage && (Instruction)opcode is Instruction.SLOAD or Instruction.SSTORE or Instruction.TLOAD or Instruction.TSTORE) &&
                 !(returnData is not null && (Instruction)opcode is Instruction.RETURNDATASIZE or Instruction.RETURNDATACOPY) &&
-                !(codeInfoRepository is not null && (Instruction)opcode is Instruction.CALL or Instruction.STATICCALL or Instruction.DELEGATECALL) &&
+                !(codeInfoRepository is not null && (Instruction)opcode is Instruction.CALL or Instruction.CALLCODE or Instruction.STATICCALL or Instruction.DELEGATECALL) &&
                 !(context is not null && (Instruction)opcode is Instruction.BLOCKHASH) &&
                 !(txContext is not null && (Instruction)opcode is Instruction.BLOBHASH))
                 handlers[opcode] = handlers[(int)Instruction.INVALID];
