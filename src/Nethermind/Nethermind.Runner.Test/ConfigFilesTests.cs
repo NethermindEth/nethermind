@@ -63,6 +63,7 @@ public class ConfigFilesTests : ConfigFileTestsBase
     [TestCase("spaceneth", false)]
     [TestCase("archive", false)]
     [TestCase("fast", true)]
+    [TestCase("rabdi.json", false)]
     public void Sync_defaults_are_correct(string configWildcard, bool fastSyncEnabled) => Test<ISyncConfig, bool>(configWildcard, static c => c.FastSync, fastSyncEnabled);
 
     [TestCase("archive")]
@@ -365,6 +366,7 @@ public class ConfigFilesTests : ConfigFileTestsBase
     [TestCase("chiado.json", true)]
     [TestCase("energyweb.json", true)]
     [TestCase("volta.json", true)]
+    [TestCase("rabdi.json", false)]
     public void Snap_sync_settings_as_expected(string configWildcard, bool enabled) => Test<ISyncConfig, bool>(configWildcard, static c => c.SnapSync, enabled);
 
     [TestCase("^spaceneth.json")]
