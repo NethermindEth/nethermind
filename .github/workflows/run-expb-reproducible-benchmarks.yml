@@ -1312,7 +1312,7 @@ jobs:
           fi
 
           # Instruction counting: the BlockProfiler plugin reads the processing thread's counters through
-          # perf_event_open, which needs CAP_PERFMON and a seccomp profile that allows the call. The deterministic mode
+          # perf_event_open, which needs CAP_PERFMON and is allowed by Docker's built-in seccomp profile. The deterministic mode
           # takes the work that races the processing thread off the path. The runtime compiles each method once and
           # sizes itself for one CPU; the GC is not concurrent and keeps freed memory mapped, and the shared ArrayPool
           # does not trim, since it trims by the clock. The processing thread gets the client's first CPU to itself.
@@ -1335,7 +1335,7 @@ jobs:
                 "${YQ}" -i '.scenarios.[strenv(SK)].extra_env.[strenv(K)] = strenv(V)' "${RENDERED_CONFIG_FILE}"
             done
             SK="${scenario_key}" "${YQ}" -i \
-              '.scenarios.[strenv(SK)].security_opt = ["seccomp=unconfined"] | .scenarios.[strenv(SK)].cap_add = ["PERFMON"]' \
+              '.scenarios.[strenv(SK)].security_opt = ["seccomp=builtin"] | .scenarios.[strenv(SK)].cap_add = ["PERFMON"]' \
               "${RENDERED_CONFIG_FILE}"
             echo "Instruction counting: ${counting_env[*]}"
           fi

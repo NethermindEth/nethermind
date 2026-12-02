@@ -419,7 +419,7 @@ if (yq.Length > 0)
             && environment["DOTNET_TieredCompilation"]!.ToString() == "0" && environment["DOTNET_PROCESSOR_COUNT"]!.ToString() == "1", "counting environment");
         // The processing thread keeps the first CPU of the client's pinned set.
         Require(environment["NETHERMIND_COUNT_PIN_CPU"]!.ToString() == "2", "pinned CPU");
-        Require(JsonNode.DeepEquals(scenario["security_opt"], JsonNode.Parse("""["seccomp=unconfined"]""")) && JsonNode.DeepEquals(scenario["cap_add"], JsonNode.Parse("""["PERFMON"]""")), "counter permissions");
+        Require(JsonNode.DeepEquals(scenario["security_opt"], JsonNode.Parse("""["seccomp=builtin"]""")) && JsonNode.DeepEquals(scenario["cap_add"], JsonNode.Parse("""["PERFMON"]""")), "counter permissions");
         var flags = scenario["extra_flags"]!.AsArray().Select(flag => flag!.ToString()).ToArray();
         Require(flags.Contains("--FlatDb.MaxInMemoryBaseSnapshotCount=100000") && flags.Contains("--Merge.SweepMemory=NoGC"), "counting flags");
         // A dispatch's own flags and client_env win over the counting setup.
