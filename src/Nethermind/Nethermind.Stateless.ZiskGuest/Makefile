@@ -25,7 +25,7 @@ OPT_FLAGS += \
 	--codegenopt JitExtDefaultPolicyMaxBB=40 \
 	--codegenopt JitInlineAdditionalMultiplier=6 \
 	--codegenopt JitZkInlineCallPInvokes=U256Add:886,U256Sub:887,U256Mul:888,DivisionHint:8c0,CompareWords:814 \
-	--codegenopt JitZkThunkCallPInvokes=zkvm_u256_le_div:880,zkvm_u256_le_sdiv:883,zkvm_u256_le_smod:884 \
+	--codegenopt JitZkThunkCallPInvokes=zkvm_u256_le_div:880:420,zkvm_u256_le_sdiv:883:3c420,zkvm_u256_le_smod:884:3c420 \
 	--codegenopt JitZkNoGSCookie=1
 
 # Fewer executed instructions for more compile time and code size (values in hex).
