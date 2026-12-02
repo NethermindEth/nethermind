@@ -514,6 +514,27 @@ namespace Nethermind.JsonRpc.Test.Modules
             }
         }
 
+        [TestCase(1023UL, 0)]
+        [TestCase(2UL, 1021)]
+        public void GetFeeHistory_OnlyBatchesAncestorsBelowCacheWindow(ulong cacheDistance, int expectedBatchedHeaders)
+        {
+            BodyReadHookBlockTree tree = new(Build.A.BlockTree().OfChainLength(1024).TestObject);
+            using FeeHistoryOracle oracle = new(tree, NullReceiptStorage.Instance, new TestSpecProvider(Cancun.Instance), new JsonRpcConfig(), cacheDistance);
+            oracle.GetFeeHistory(1022, new BlockParameter(1021UL), []).Dispose();
+            int batchedBefore = tree.BatchedHeaderCount;
+            int byHashBefore = tree.HeaderReadsByHash;
+
+            // Block 1022 is missing from the fee cache while its parent is cached.
+            using ResultWrapper<FeeHistoryResults> result = oracle.GetFeeHistory(1024, BlockParameter.Latest, []);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tree.BatchedHeaderCount - batchedBefore, Is.EqualTo(expectedBatchedHeaders));
+                Assert.That(tree.HeaderReadsByHash - byHashBefore, Is.EqualTo(1), "only block 1022 needs an individual header lookup");
+                Assert.That(result.Data.OldestBlock, Is.Zero);
+                Assert.That(result.Data.GasUsedRatio, Has.Count.EqualTo(1024));
+            }
+        }
+
         [Test]
         public async Task GetFeeHistory_ReorgAfterNewestLookup_FollowsOriginalParents()
         {
@@ -528,7 +549,7 @@ namespace Nethermind.JsonRpc.Test.Modules
                 AddToMainChain(tree, parent);
             }
 
-            using FeeHistoryOracle oracle = GetSubstitutedFeeHistoryOracle(blockTree: tree);
+            using FeeHistoryOracle oracle = GetSubstitutedFeeHistoryOracle(blockTree: tree, maxDistFromHead: 0);
             tree.BeforeStoreRead = number =>
             {
                 Assert.That(number, Is.EqualTo(3));
@@ -545,6 +566,7 @@ namespace Nethermind.JsonRpc.Test.Modules
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(tree.BeforeStoreRead, Is.Null);
+                Assert.That(tree.BatchedHeaderCount, Is.EqualTo(2));
                 Assert.That(result.Data.GasUsedRatio, Is.EqualTo((double[])[0.01, 0.02, 0.03]));
             }
         }
@@ -1227,16 +1249,34 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         /// <summary>Counts body lookups and existence checks and can pause a request during either read.</summary>
-        private sealed class BodyReadHookBlockTree(IBlockTree inner) : BlockTreeTestDouble(inner)
+        private sealed class BodyReadHookBlockTree(IBlockTree inner) : BlockTreeTestDouble(inner), IBlockFinder
         {
             private readonly ConcurrentDictionary<ulong, int> _storeReads = new();
             private int _totalBodyReads;
+            private int _batchedHeaderCount;
+            private int _headerReadsByHash;
 
             public Action<ulong>? BeforeStoreRead { get; set; }
 
             public int StoreReads(ulong blockNumber) => _storeReads.GetValueOrDefault(blockNumber);
 
             public int TotalBodyReads => Volatile.Read(ref _totalBodyReads);
+
+            public int BatchedHeaderCount => Volatile.Read(ref _batchedHeaderCount);
+
+            public int HeaderReadsByHash => Volatile.Read(ref _headerReadsByHash);
+
+            public override BlockHeader? FindHeader(Hash256 blockHash, BlockTreeLookupOptions options, ulong? blockNumber = null)
+            {
+                Interlocked.Increment(ref _headerReadsByHash);
+                return base.FindHeader(blockHash, options, blockNumber);
+            }
+
+            public void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found)
+            {
+                Interlocked.Add(ref _batchedHeaderCount, headers.Length);
+                Inner!.FindCanonicalHeadersIfBloomMatches(firstBlockNumber, bloomMatches, headers, found);
+            }
 
             /// <summary>The next header lookup of this block number finds nothing.</summary>
             public ulong? MissingHeaderOnce { get; set; }

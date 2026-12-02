@@ -57,7 +57,7 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
                 _feeHistoryCache.TryRemove(e.PreviousBlock.Hash, out _);
             }
 
-            if (ShouldCache(e.Block.Header))
+            if (ShouldCache(e.Block.Number))
             {
                 SaveHistorySearchInfo(e.Block);
                 TryRunCleanup();
@@ -157,7 +157,8 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
             uncachedRequestSlot.EnsureAcquired();
             if (!withRewards)
             {
-                if (!hashUnchecked && remaining > 1 && headers is null)
+                // A miss inside the fee-cache window can be followed by a long run of hits.
+                if (headers is null && !hashUnchecked && remaining > 1 && !ShouldCache(blockNumber))
                 {
                     headers = new BlockHeader?[remaining];
                     using ArrayPoolSpan<bool> found = new(remaining);
@@ -165,13 +166,14 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
                 }
 
                 BlockHeader? header = headers is { Length: > 0 } ? headers[remaining - 1] : null;
-                if (header?.Hash != blockHash)
+                if (headers is { Length: > 0 } && header?.Hash != blockHash)
                 {
                     // A reorg can change the canonical range after the newest block was resolved.
                     headers = [];
-                    header = _blockTree.FindHeader(blockHash, AncestorLookupOptions, blockNumber);
+                    header = null;
                 }
 
+                header ??= _blockTree.FindHeader(blockHash, AncestorLookupOptions, blockNumber);
                 if (header is not null && _blockTree.HasBlock(blockNumber, blockHash))
                 {
                     return SaveHistorySearchInfo(header, header.HasTransactions, cache: CanCache(header, hashUnchecked));
@@ -220,11 +222,11 @@ namespace Nethermind.JsonRpc.Modules.Eth.FeeHistory
                 new StrongBox<BlockRewards?>(rewardsBlock is null ? null : GetRewardsInBlock(rewardsBlock, spec)));
 
             // Keeps an entry already cached for the hash, so its filled rewards are not dropped.
-            return cache && ShouldCache(header) ? _feeHistoryCache.GetOrAdd(header.Hash!, historyInfo) : historyInfo;
+            return cache && ShouldCache(header.Number) ? _feeHistoryCache.GetOrAdd(header.Hash!, historyInfo) : historyInfo;
         }
 
-        private bool ShouldCache(BlockHeader header) =>
-            _blockTree.Head is null || header.Number >= _blockTree.Head.Number.SaturatingSub(_oldestBlockDistanceFromHeadAllowedInCache);
+        private bool ShouldCache(ulong number) =>
+            _blockTree.Head is not { } head || number >= head.Number.SaturatingSub(_oldestBlockDistanceFromHeadAllowedInCache);
 
         public ResultWrapper<FeeHistoryResults> GetFeeHistory(
             ulong blockCount,
