@@ -466,7 +466,7 @@ public partial class EngineModuleTests
             .SetArgDisplayNames("V7", "Amsterdam+dependency proof");
         // V7 carries no inclusion list, so it does not take an EIP-7805 fork's payload.
         yield return new TestCaseData(new OverridableReleaseSpec(Bogota.Instance) { IsDependencyProofEnabled = true }, EngineApiVersions.NewPayload.V7)
-            { ExpectedResult = MergeErrorCodes.UnsupportedFork }.SetArgDisplayNames("V7", "Bogota+dependency proof");
+        { ExpectedResult = MergeErrorCodes.UnsupportedFork }.SetArgDisplayNames("V7", "Bogota+dependency proof");
     }
 
     [TestCase(30)]
