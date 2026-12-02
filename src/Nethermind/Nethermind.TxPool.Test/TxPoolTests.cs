@@ -280,9 +280,9 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public void Plugin_filter_rejection_cannot_recycle_retained_transaction()
+        public void Plugin_filter_rejection_cannot_recycle_retained_transaction([Values] bool runBeforeHash)
         {
-            RetainingRejectingFilter filter = new();
+            RetainingRejectingFilter filter = new(runBeforeHash);
             _txPool = CreatePool(incomingTxFilter: filter);
             Transaction tx = GetTransaction(TestItem.PrivateKeyA, Address.Zero);
 
@@ -296,9 +296,11 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        private sealed class RetainingRejectingFilter : IIncomingTxFilter
+        private sealed class RetainingRejectingFilter(bool runBeforeHash) : IIncomingTxFilter
         {
             public Transaction Retained;
+
+            public bool RunBeforeHash => runBeforeHash;
 
             public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
             {

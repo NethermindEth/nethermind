@@ -54,6 +54,7 @@ namespace Nethermind.TxPool
         private readonly RetryCache<PooledTransactionRequestMessage, ValueHash256> _retryCache;
 
         private readonly IIncomingTxFilter[] _preHashFilters;
+        private readonly IIncomingTxFilter? _firstPreHashPluginFilter;
         private readonly IIncomingTxFilter[] _hashFilters;
         private readonly IIncomingTxFilter[] _postHashFilters;
         private readonly IIncomingTxFilter[] _samplingHashFilters;
@@ -351,6 +352,8 @@ namespace Nethermind.TxPool
                     (filter.RunBeforeHash ? preHashPluginFilters : postHashPluginFilters).Add(filter);
                 }
             }
+
+            _firstPreHashPluginFilter = preHashPluginFilters.Count > 0 ? preHashPluginFilters[0] : null;
 
             _preHashFilters =
             [
@@ -2023,6 +2026,13 @@ namespace Nethermind.TxPool
             IIncomingTxFilter[] filters = _preHashFilters;
             for (int i = 0; i < filters.Length; i++)
             {
+                if (ReferenceEquals(filters[i], _firstPreHashPluginFilter))
+                {
+                    // Plugin filters can retain the transaction.
+                    canRecycle = false;
+                    PooledBlobBuffers.Disown(state.NetworkWrapper);
+                }
+
                 AcceptTxResult accepted = filters[i].Accept(tx, ref state, handlingOptions);
 
                 if (!accepted)
