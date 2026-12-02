@@ -4359,9 +4359,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ref ulong dividend = ref Unsafe.Add(ref quotient, LimbsPerWord);
                 ulong divisor = quotient;
                 if ((Unsafe.Add(ref dividend, 1) | Unsafe.Add(ref dividend, 2) | Unsafe.Add(ref dividend, 3) |
-                     Unsafe.Add(ref quotient, 1) | Unsafe.Add(ref quotient, 2) | Unsafe.Add(ref quotient, 3)) == 0 && divisor != 0)
+                     Unsafe.Add(ref quotient, 1) | Unsafe.Add(ref quotient, 2) | Unsafe.Add(ref quotient, 3)) == 0)
                 {
-                    quotient = dividend / divisor;
+                    // Tested apart, so the JIT sees the divisor is not zero and keeps no exception path, whose call
+                    // would make the handler save its return address. A zero divisor leaves the zero its slot holds.
+                    if (divisor != 0)
+                        quotient = dividend / divisor;
                 }
                 else if (TryGetLog2(ref quotient, out int shift))
                 {
