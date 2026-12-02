@@ -290,6 +290,8 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                     message = Deserialize<T>(packet);
                 }
                 TransactionsMessage transactions = getTransactions(message);
+                // Before any hash is compared with an announcement or a request, as peers name a transaction by the pool's hash.
+                foreach (Transaction tx in transactions.Transactions.AsSpan()) _txPool.AssignTransactionHash(tx);
                 reservation.Attach(transactions.Transactions);
                 transactions.Transactions = reservation;
                 reservation = null;
@@ -366,8 +368,6 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
         private bool TryScheduleTransactions(TransactionsMessage msg, Func<TransactionsRequest, CancellationToken, ValueTask> handler)
         {
             IOwnedReadOnlyList<Transaction> iList = msg.Transactions;
-            // Before any hash is compared with an announcement or a request, as peers name a transaction by the pool's hash.
-            foreach (Transaction tx in iList.AsSpan()) _txPool.AssignTransactionHash(tx);
             if (!BackgroundTaskScheduler.TryScheduleBackgroundTask(new TransactionsRequest(iList, 0), handler))
             {
                 ReturnUnsubmittedTransactions(iList.AsSpan());
