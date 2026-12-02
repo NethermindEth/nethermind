@@ -4335,7 +4335,7 @@ public sealed class VirtualMachineExtensionHooksTests
     }
 
     [Test]
-    public void Value_transfer_create_precheck_reloads_changed_init_code([Values] bool transient)
+    public void Value_transfer_create_precheck_rejects_changed_init_code_target([Values] bool transient)
     {
         if (transient)
             ((OverridableReleaseSpec)_specProvider.GetSpec(Activation)).IsEip8360Enabled = true;
@@ -4353,6 +4353,7 @@ public sealed class VirtualMachineExtensionHooksTests
             ? ContractAddress.FromTransientCreate(creator, salt, changedInitCode)
             : ContractAddress.From(creator, salt, changedInitCode);
         _hookedMachine.CreateInitCodeMutation = ((UInt256)(initCode.Length - 1), changedInitCode[^1]);
+        UInt256 creatorBalance = _worldState.GetBalance(creator);
 
         Prepare code = Prepare.EvmCode.StoreDataInMemory(0, initCode);
         AppendMeasuredOperation(code, (p, operand) => transient
@@ -4361,13 +4362,19 @@ public sealed class VirtualMachineExtensionHooksTests
         TestAllTracerWithOutput result = Execute(code.RETURN(64, 224).Done, transactionValue: 0);
         byte[] output = result.ReturnValue!;
 
+        UInt256 createGas = (transient ? GasCostOf.TCreate : GasCostOf.Create)
+            + GasCostOf.InitCodeWord + GasCostOf.Sha3Word + GasCostOf.VeryLow * 4 + GasCostOf.Base;
+
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Error, Is.Null);
-            Assert.That(ReadWord(output, 0), Is.EqualTo(new UInt256(changedAddress.Bytes, isBigEndian: true)), "address reflects hook memory mutation");
-            Assert.That(ReadWord(output, 0), Is.Not.EqualTo(new UInt256(originalAddress.Bytes, isBigEndian: true)), "stale precheck address is not reused");
-            Assert.That(_worldState.GetBalance(changedAddress), Is.EqualTo((UInt256)7), "changed target balance");
+            Assert.That(ReadWord(output, 0), Is.EqualTo(UInt256.Zero), "changed target is rejected");
+            Assert.That(ReadWord(output, 1), Is.EqualTo(createGas), "creation does not reserve child gas");
+            Assert.That(ReadWord(output, 2), Is.EqualTo(UInt256.Zero), "RETURNDATASIZE");
+            Assert.That(_worldState.GetBalance(changedAddress), Is.EqualTo(UInt256.Zero), "changed target remains untouched");
             Assert.That(_worldState.GetBalance(originalAddress), Is.EqualTo(UInt256.Zero), "original target remains untouched");
+            Assert.That(_worldState.GetBalance(creator), Is.EqualTo(creatorBalance), "creator balance remains untouched");
+            Assert.That(_worldState.GetNonce(creator), Is.Zero, "creator nonce remains unchanged");
             Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Is.EqualTo([(creator, originalAddress, (UInt256)7)]));
         }
     }

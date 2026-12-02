@@ -276,6 +276,16 @@ public static partial class EvmInstructions
             ? precheckAddress!
             : GetContractAddress<TOpCreate>(env.ExecutingAccount, accountNonce, salt, initCode.Span);
 
+        // Do not let a hook-approved value transfer follow a target changed after the hook returned.
+        if (TOpCreate.HasOpcodeHooks && precheckAddress is not null && contractAddress != precheckAddress)
+        {
+            if (!TEip8037.IsActive && vm.IsTracingActions)
+                TraceRevertedCreatePrecheck<TGasPolicy, TOpCreate, TSpec>(vm, gas, in value, precheckAddress, precheckInitCode, []);
+
+            vm.ReturnDataBuffer = default;
+            return stack.PushZero<TTracingInst, OnFlag>();
+        }
+
         if (isTransientCreate)
         {
             // EIP-8360: no account-creation charge; the target access is priced as an EIP-8038 account access.
