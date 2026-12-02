@@ -705,7 +705,9 @@ namespace Nethermind.Synchronization.Peers
             if (parent is not null && (parent.TotalDifficulty ?? 0) != 0)
             {
                 UInt256 newTotalDifficulty = (parent.TotalDifficulty ?? UInt256.Zero) + header.Difficulty;
-                bool newValueIsNotWorseThanPeer = _betterPeerStrategy.Compare((newTotalDifficulty, header.Number), syncPeer) >= 0;
+                // The peer's claimed total difficulty for a head we hold is not trusted over the local one.
+                bool newValueIsNotWorseThanPeer = header.Hash == syncPeer.HeadHash
+                    || _betterPeerStrategy.Compare((newTotalDifficulty, header.Number), syncPeer) >= 0;
                 if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number} based on totalDifficulty, newValueIsNotWorseThanPeer {newValueIsNotWorseThanPeer}, newTotalDifficulty: {newTotalDifficulty}, header.Difficulty: {header.Difficulty}, Parent total difficulty: {parent.TotalDifficulty}");
                 if (newValueIsNotWorseThanPeer)
                 {
@@ -714,6 +716,10 @@ namespace Nethermind.Synchronization.Peers
                     syncPeer.HeadHash = header.Hash!;
                     PeerRefreshed?.Invoke(this, new PeerHeadRefreshedEventArgs(syncPeer, header));
                 }
+            }
+            else if (header.IsGenesis && header.Hash == syncPeer.HeadHash)
+            {
+                syncPeer.TotalDifficulty = header.Difficulty;
             }
             else if (header.Number > syncPeer.HeadNumber)
             {

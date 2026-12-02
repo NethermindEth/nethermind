@@ -212,6 +212,23 @@ public class SyncPeerPoolTests
     }
 
     [Test]
+    public async Task Peer_total_difficulty_is_replaced_by_local_one_when_peer_head_is_known([Values] bool headIsGenesis)
+    {
+        await using Context ctx = new();
+        ctx.Pool.Start();
+        BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithDifficulty(1000).WithTotalDifficulty(1000L).TestObject;
+        BlockHeader child = Build.A.BlockHeader.WithParent(genesis).WithDifficulty(1000).TestObject;
+        BlockHeader head = headIsGenesis ? genesis : child;
+        ctx.BlockTree.FindHeader(genesis.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(genesis);
+        ctx.BlockTree.FindHeader(child.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(child);
+
+        SimpleSyncPeerMock peer = new(TestItem.PublicKeyA) { HeadHash = head.Hash!, TotalDifficulty = UInt256.MaxValue };
+        ctx.Pool.AddPeer(peer);
+
+        Assert.That(peer.TotalDifficulty, Is.EqualTo(headIsGenesis ? (UInt256)1000 : (UInt256)2000));
+    }
+
+    [Test]
     public async Task Cannot_add_when_not_started()
     {
         await using Context ctx = new();
