@@ -46,6 +46,23 @@ public class WorldStateDecoratorTests
     }
 
     [Test]
+    public void Pending_storage_follows_the_decorated_state_unless_the_BAL_supplies_storage()
+    {
+        IWorldState inner = Substitute.For<IWorldState>();
+        inner.MayHavePendingStorage(TestItem.AddressA).Returns(true);
+        inner.MayHavePendingStorage(TestItem.AddressB).Returns(false);
+        IWorldState forwarding = new Forwarding(inner);
+        IWorldState bal = new BlockAccessListBasedWorldState(inner, LimboLogs.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(forwarding.MayHavePendingStorage(TestItem.AddressA), Is.True);
+            Assert.That(forwarding.MayHavePendingStorage(TestItem.AddressB), Is.False);
+            Assert.That(bal.MayHavePendingStorage(TestItem.AddressB), Is.True);
+        }
+    }
+
+    [Test]
     public void HintBalWrites_unwraps_decorators_and_skips_other_implementations([Values] bool backedByWorldState)
     {
         Task expected = new(() => { });
