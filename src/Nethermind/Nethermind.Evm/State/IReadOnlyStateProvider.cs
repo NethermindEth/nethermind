@@ -10,6 +10,9 @@ namespace Nethermind.Evm.State;
 
 public interface IReadOnlyStateProvider : IAccountStateProvider
 {
+    /// <summary>Hints that the caller will read these accounts. Providers may use the span as scratch space.</summary>
+    void PrefetchAccounts(Span<Address> accounts) { }
+
     Hash256 StateRoot { get; }
 
     /// <summary>The code of <paramref name="address"/>; empty for an account without code.</summary>

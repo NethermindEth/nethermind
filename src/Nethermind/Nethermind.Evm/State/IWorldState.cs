@@ -131,6 +131,11 @@ public interface IWorldState : IJournal<Snapshot>, IReadOnlyStateProvider
     /// <inheritdoc cref="IWorldStateScopeProvider.IScope.SupportsPrefetch"/>
     bool SupportsPrefetch => false;
 
+    void IReadOnlyStateProvider.PrefetchAccounts(Span<Address> accounts)
+    {
+        if (SupportsPrefetch) Prefetch(accounts, [], default);
+    }
+
     /// <summary>
     /// <c>false</c> when the current scope is trie-less: it rehashes neither storage nor the state trie, so
     /// <see cref="IReadOnlyStateProvider.StateRoot"/> stays at the base block's root.
