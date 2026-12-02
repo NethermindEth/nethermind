@@ -4,7 +4,6 @@
 using System.Collections.Generic;
 using Nethermind.Config;
 using Nethermind.Consensus;
-using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Network.Contract.P2P;
 using Nethermind.Stats.Model;
