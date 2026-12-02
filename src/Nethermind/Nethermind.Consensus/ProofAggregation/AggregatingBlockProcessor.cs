@@ -28,7 +28,7 @@ namespace Nethermind.Consensus.ProofAggregation;
 /// proofs it strips: an aggregate outweighs a few signatures.
 /// <para>A transaction known only from an EIP-8437 proof wrapper arrives stripped, with no proof to fall back on, so a block
 /// holding one must carry the dependency proof. When that proof is not ready under a deadline, the build is marked so that
-/// <see cref="AggregatedTxBlockProducer"/> rebuilds it without such transactions.</para>
+/// <see cref="AggregatedTxBlockProducerEnv"/> rebuilds it without such transactions.</para>
 /// </remarks>
 /// <param name="blockTransactionsExecutor">The scope's executor; only a production executor aggregates, and a scope that
 /// registers none, such as one supplying its own block processor, never does.</param>
@@ -180,7 +180,7 @@ public sealed class AggregatingBlockProcessor(
     }
 
     /// <summary>Marks the build of <paramref name="block"/>, which holds aggregated transactions without a proof, for
-    /// <see cref="AggregatedTxBlockProducer"/> to rebuild without them.</summary>
+    /// <see cref="AggregatedTxBlockProducerEnv"/> to rebuild without them.</summary>
     private void NotReady(Block block, ValueHash256? scheduled)
     {
         _production.ExcludeAggregatedFor = (block.Header.ParentHash!, block.Header.Timestamp);

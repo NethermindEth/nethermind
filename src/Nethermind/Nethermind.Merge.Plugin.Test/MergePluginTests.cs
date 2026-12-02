@@ -196,6 +196,20 @@ public class MergePluginTests
         }
     }
 
+    /// <summary>The block producer the node resolves, decorators included, keeps its merge form, which the producer runner
+    /// requires.</summary>
+    [Test]
+    public async Task Resolved_block_producer_initializes_the_merge_runner()
+    {
+        await using IContainer container = BuildContainer(configure: static builder => builder
+            .Register(static ctx => ctx.Resolve<IBlockProducerFactory>().InitBlockProducer()).As<IBlockProducer>().SingleInstance());
+        await container.Resolve<InitializeMergePlugin>().Execute(default);
+
+        IBlockProducerRunner runner = container.Resolve<IBlockProducerRunnerFactory>().InitBlockProducerRunner(container.Resolve<IBlockProducer>());
+
+        Assert.That(runner, Is.InstanceOf<MergeBlockProducerRunner>());
+    }
+
     [Test]
     public async Task Init_registers_gas_limit_calculator_for_testing_rpc_module()
     {
