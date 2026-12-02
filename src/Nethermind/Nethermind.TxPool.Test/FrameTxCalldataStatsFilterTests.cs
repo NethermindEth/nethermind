@@ -26,7 +26,7 @@ internal class FrameTxCalldataStatsFilterTests
     [TestCase(0x0100ul, 1, 4, TestName = "Accept_CountsTheZeroByteOfATwoByteNonceKey")]
     public void Accept_MeasuresTheNonceKeyCalldataOfALocallyBuiltTransaction(ulong nonceKey, int zeroBytes, int nonZeroBytes)
     {
-        Transaction tx = FrameTx(TestItem.AddressA, [], SelfVerify(PrefixFrameGas));
+        Transaction tx = FrameTx(TestItem.AddressA, SelfVerify(PrefixFrameGas));
         tx.NonceKeys = [(UInt256)nonceKey];
 
         using (Assert.EnterMultipleScope())
@@ -43,7 +43,7 @@ internal class FrameTxCalldataStatsFilterTests
     [Test]
     public void Accept_ReachesTheReadingTheDecoderTakesOffTheWire()
     {
-        Transaction built = FrameTx(TestItem.AddressA, [], SelfVerify(PrefixFrameGas));
+        Transaction built = FrameTx(TestItem.AddressA, SelfVerify(PrefixFrameGas));
         built.ChainId = TestBlockchainIds.ChainId;
         built.NonceKeys = [UInt256.One, (UInt256)0x0100];
 
@@ -62,7 +62,7 @@ internal class FrameTxCalldataStatsFilterTests
     {
         // Without a key set there is no nonce calldata to charge for; measuring one would price a field
         // the transaction does not carry.
-        Transaction tx = FrameTx(TestItem.AddressA, [], SelfVerify(PrefixFrameGas));
+        Transaction tx = FrameTx(TestItem.AddressA, SelfVerify(PrefixFrameGas));
 
 #pragma warning disable NUnit2045 // Keep transaction admission and its dependent pool state or subsequent admissions fail-fast.
         Assert.That(Accept(tx), Is.EqualTo(AcceptTxResult.Accepted));
@@ -73,7 +73,7 @@ internal class FrameTxCalldataStatsFilterTests
     [Test]
     public void Accept_LeavesAnOverLongNonceKeySetUnmeasured()
     {
-        Transaction tx = FrameTx(TestItem.AddressA, [], SelfVerify(PrefixFrameGas));
+        Transaction tx = FrameTx(TestItem.AddressA, SelfVerify(PrefixFrameGas));
         UInt256[] keys = new UInt256[Eip8250Constants.MaxNonceKeys + 1];
         for (int i = 0; i < keys.Length; i++) keys[i] = UInt256.MaxValue - (UInt256)i;
         tx.NonceKeys = keys;
@@ -104,7 +104,7 @@ internal class FrameTxCalldataStatsFilterTests
         // be memoized and every derived bound would under-count.
         IReleaseSpec spec = ReleaseSpecSubstitute.Create();
         spec.IsEip8250Enabled.Returns(true);
-        Transaction tx = FrameTx(TestItem.AddressA, [], SelfVerify(PrefixFrameGas));
+        Transaction tx = FrameTx(TestItem.AddressA, SelfVerify(PrefixFrameGas));
         tx.NonceKeys = [UInt256.One];
 
         Assert.That(FrameTxValidation.TryCalculateGasBudget(tx, spec, out ulong unmeasured, out _, out _), Is.True);

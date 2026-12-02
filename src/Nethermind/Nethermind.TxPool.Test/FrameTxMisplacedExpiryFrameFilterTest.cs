@@ -25,6 +25,12 @@ internal class FrameTxMisplacedExpiryFrameFilterTest
             .SetName("a leading expiry frame is admissible");
         yield return new TestCaseData(new[] { SelfVerify(), Expiry() }, AcceptTxResult.FrameTxMisplacedExpiryFrame)
             .SetName("an expiry frame behind the leading frame is rejected");
+        yield return new TestCaseData(new[] { Secp256k1Proof(TestItem.AddressA), Expiry(), DefaultSelfVerify(), Execution() }, AcceptTxResult.Accepted)
+            .SetName("an expiry frame directly behind the proof frame is admissible");
+        yield return new TestCaseData(new[] { Secp256k1Proof(TestItem.AddressA), Secp256k1Proof(TestItem.AddressB), Expiry(), DefaultSelfVerify(), Execution() }, AcceptTxResult.Accepted)
+            .SetName("an expiry frame directly behind several proof frames is admissible");
+        yield return new TestCaseData(new[] { Secp256k1Proof(TestItem.AddressA), DefaultSelfVerify(), Expiry() }, AcceptTxResult.FrameTxMisplacedExpiryFrame)
+            .SetName("an expiry frame behind the frame after the proof frames is rejected");
         // The other placement filter never sees this one: the layout matches no recognized prefix.
         yield return new TestCaseData(new[] { Execution(), Expiry(), SelfVerify() }, AcceptTxResult.FrameTxMisplacedExpiryFrame)
             .SetName("an expiry frame inside an unrecognized layout is rejected");

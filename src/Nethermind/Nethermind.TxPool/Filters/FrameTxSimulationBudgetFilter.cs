@@ -9,7 +9,7 @@ namespace Nethermind.TxPool.Filters;
 
 /// <summary>Defers a gossiped EIP-8141 frame transaction that needs simulation once this head's simulation budget is
 /// spent, before its signatures are verified.</summary>
-/// <remarks>Runs after sender recovery and before <see cref="FrameTxSignatureFilter"/> to avoid signature recoveries
+/// <remarks>Runs after sender recovery and before <see cref="FrameTxProofFilter"/> to avoid signature recoveries
 /// that a spent head budget would waste. The budget hint is advisory: a head transition may let through a transaction
 /// that simulation then defers, or defer one the next head would admit. Local submissions are exempt.</remarks>
 internal sealed class FrameTxSimulationBudgetFilter(IFrameTxPrefixSimulator? simulator, ILogger logger) : IIncomingTxFilter

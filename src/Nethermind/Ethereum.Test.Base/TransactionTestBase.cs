@@ -7,9 +7,7 @@ using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
-using Nethermind.Crypto;
 using Nethermind.Evm.Precompiles;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 
@@ -18,7 +16,6 @@ namespace Ethereum.Test.Base;
 public abstract class TransactionTestBase
 {
     private static readonly TxValidator s_mainnetTxValidator = new(MainnetSpecProvider.Instance.ChainId);
-    private static readonly EthereumEcdsa _mainnetEcdsa = new(MainnetSpecProvider.Instance.ChainId);
 
     protected static Result RunTest(TransactionTest test)
     {
@@ -74,7 +71,7 @@ public abstract class TransactionTestBase
     /// <remarks>
     /// <see cref="TxValidator.IsWellFormed"/> alone is not that set for EIP-8141: a frame transaction names
     /// its sender explicitly, so it never goes through the sender recovery that rejects a bad signature on
-    /// every other type, and its <c>validate_signature</c> step lives in the pool's own ingress filter and
+    /// every other type, and its verifier-precompile claims are evaluated by the pool's own ingress filter and
     /// in the processor instead. Running the same static validator those two call keeps this harness's
     /// notion of raw-transaction validity aligned with the client's, without a spec or processor context.
     /// </remarks>
@@ -86,14 +83,9 @@ public abstract class TransactionTestBase
             return error;
         }
 
-        // Same availability test the pool's ingress filter makes; the processor resolves the same
-        // precompile through its code-info repository instead.
-        IPrecompile? p256Precompile = spec.IsPrecompile(FrameTxSignatureValidator.P256VerifyPrecompileAddress)
-            ? SecP256r1Precompile.Instance
-            : null;
-        return FrameTxSignatureValidator.Validate(tx, _mainnetEcdsa, p256Precompile, spec, out string? signatureError)
+        return FrameTxProofVerifier.VerifyPrecompileClaims(tx, spec, preempt: null, out _, out string? proofError)
             ? null
-            : signatureError;
+            : proofError;
     }
 
     private static bool TryDecode(string txBytesHex, out Transaction? tx, out string? error)

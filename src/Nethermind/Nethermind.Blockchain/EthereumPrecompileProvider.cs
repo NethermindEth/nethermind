@@ -39,6 +39,10 @@ public class EthereumPrecompileProvider() : IPrecompileProvider
             [KzgPointEvaluationPrecompile.Address] = new(KzgPointEvaluationPrecompile.Instance),
 
             [SecP256r1Precompile.Address] = new(SecP256r1Precompile.Instance),
+
+            [Secp256k1VerifierPrecompile.Address] = new(Secp256k1VerifierPrecompile.Instance),
+            [P256VerifierPrecompile.Address] = new(P256VerifierPrecompile.Instance),
+            [LeanSphincsVerifierPrecompile.Address] = new(LeanSphincsVerifierPrecompile.Instance),
         }.ToFrozenDictionary();
     }
 

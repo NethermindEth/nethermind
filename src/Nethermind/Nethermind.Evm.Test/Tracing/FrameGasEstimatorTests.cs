@@ -49,6 +49,27 @@ public class FrameGasEstimatorTests
     public void EstimateFrameGas_MovesCapacityBetweenDimensionsUnderTheGasCap(ulong execution, ulong state) =>
         AssertFills(i => i == 0 ? (execution, state) : (20_000UL, 0UL), errorMargin: 150, frameCount: 2, gasCap: 1_000_000);
 
+    /// <remarks>Each dimension fits its room and both fit the gas cap together, but not with the intrinsic gas on top.</remarks>
+    [Test]
+    public void EstimateFrameGas_FillPastTheGasCapWithIntrinsicGas_Fails()
+    {
+        const ulong gasCap = 1_000_000;
+        FixedNeedProcessor processor = new(static _ => (500_000, 495_000));
+        GasEstimator estimator = new(processor, Substitute.For<IReadOnlyStateProvider>());
+        Transaction tx = new()
+        {
+            Type = TxType.FrameTx,
+            SenderAddress = TestItem.AddressA,
+            Frames = [new TxFrame(FrameMode.Sender, default, TestItem.AddressB, 0, 0, UInt256.Zero, default)],
+        };
+        BlockHeader header = Build.A.BlockHeader.WithNumber(1).WithGasLimit(60_000_000).TestObject;
+        bool[] fill = [true];
+
+        Result<TxFrame[]> result = estimator.EstimateFrameGas(tx, new BlockExecutionContext(header, Eip8141Prototype.Instance), fill, fill, gasCap, 0, null, CancellationToken.None, out _);
+
+        Assert.That(result.Error, Is.EqualTo(GasEstimator.CannotEstimateGasExceeded));
+    }
+
     [TestCase(0)]
     [TestCase(Eip8141Constants.MaxFrames + 1)]
     public void EstimateFrameGas_FrameCountOutOfRange_Fails(int frameCount)
@@ -117,7 +138,7 @@ public class FrameGasEstimatorTests
             ulong executionLimits = 0;
             foreach (TxFrame frame in frames) executionLimits += frame.ExecutionGasLimit;
             MaxExecutionLimits = Math.Max(MaxExecutionLimits, executionLimits);
-            MaxTotalLimits = Math.Max(MaxTotalLimits, FrameTxValidation.TotalGasLimit(frames) + FrameTxValidation.SignatureVerificationWorkGas(transaction));
+            MaxTotalLimits = Math.Max(MaxTotalLimits, FrameTxValidation.TotalGasLimit(frames));
 
             IFrameTxReceiptTracer tracer = (IFrameTxReceiptTracer)txTracer;
             TxFrameReceipt[] receipts = new TxFrameReceipt[frames.Length];

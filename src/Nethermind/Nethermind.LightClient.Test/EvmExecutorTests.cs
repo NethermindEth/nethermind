@@ -33,7 +33,7 @@ public class EvmExecutorTests
 
     [Test]
     public async Task Frame_submission_verifies_payer_prefix_and_keyed_nonce_before_relay(
-        [Values("valid", "dimension-fits", "blob-valid", "nonce", "prefix", "signature", "execution-fee", "blob-fee",
+        [Values("valid", "dimension-fits", "blob-valid", "nonce", "prefix", "proof", "execution-fee", "blob-fee",
             "execution-reservation", "state-reservation", "verify-gas-below", "verify-gas-limit", "verify-gas-over",
             "verify-state-below", "verify-state-limit", "verify-state-over", "prefix-work", "prefix-opcode", "prefix-opcode-abort")] string scenario)
     {
@@ -69,9 +69,16 @@ public class EvmExecutorTests
         MempoolTransaction mempoolTransaction = CreateFrameSubmission(executionGas, stateGas);
         Transaction transaction = mempoolTransaction.Transaction;
         transaction.Nonce = scenario == "nonce" ? 41UL : 42UL;
-        if (scenario == "signature")
-            transaction.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, Contract, default,
-                new byte[TxFrameSignature.Secp256k1SignatureLength])];
+        if (scenario == "proof")
+        {
+            // A secp256k1 claim by the sender over the signature hash, with a zeroed signature that does not prove it.
+            byte[] proof = new byte[TxFrame.ClaimLength + Eip8141Constants.Secp256k1ProofLength];
+            Contract.Bytes.CopyTo(proof.AsSpan(Hash256.Size - Address.Size));
+            transaction.Frames = [new TxFrame(FrameMode.Proof, FrameFlags.None, Eip8141Constants.Secp256k1VerifierAddress,
+                Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost, 0, UInt256.Zero, proof), .. transaction.Frames!];
+            transaction.GasLimit = FrameTxValidation.TotalGasLimit(transaction.Frames);
+            transaction.FrameCalldataStats = FrameTxNonceCalldata.Measure(transaction);
+        }
         if (scenario is "blob-valid" or "blob-fee")
         {
             mempoolTransaction = await AddFrameBlobAsync(transaction);
@@ -321,7 +328,6 @@ public class EvmExecutorTests
             GasPrice = 1,
             MaxFee = 1_000_000,
             BlobVersionedHashes = [],
-            FrameSignatures = [],
             Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null,
                 executionGas, stateGas, UInt256.Zero, data)],
         };

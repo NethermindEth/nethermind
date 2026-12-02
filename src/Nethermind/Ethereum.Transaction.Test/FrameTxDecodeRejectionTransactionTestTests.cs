@@ -41,7 +41,6 @@ public class FrameTxDecodeRejectionTransactionTestTests : TransactionTestBase
             Rlp.Encode(0L),                                 // nonce
             Rlp.Encode(TestItem.AddressA.Bytes),            // sender
             RlpTestHelper.EncodeSequence(),                 // frames
-            RlpTestHelper.EncodeSequence(),                 // signatures
             RlpTestHelper.EncodeSequence(Rlp.Encode(0L), Rlp.Encode(0L)));    // fees; no blob_versioned_hashes
         yield return new TestCaseData(Bytes.Concat((byte)TxType.FrameTx, withoutLastField).ToHexString(true),
                 "TransactionException.RLP_TOO_FEW_ELEMENTS")

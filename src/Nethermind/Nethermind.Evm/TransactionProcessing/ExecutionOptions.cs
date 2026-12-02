@@ -44,11 +44,11 @@ public enum ExecutionOptions
     FrameValidationPrefixOnly = 32,
 
     /// <summary>
-    /// Asserts the caller has already verified this transaction's frame signatures against the same spec.
-    /// Read only under <see cref="FrameValidationPrefixOnly"/>. Execution with <see cref="SkipValidation"/> independently allows empty signature placeholders.
-    /// Some paths compare these options by exact equality, so do not OR it into another mode.
+    /// Asserts the caller already evaluated this transaction's verifier-precompile proof frames, gas included, so the prefix
+    /// simulation charges them without running them. Read only under <see cref="FrameValidationPrefixOnly"/>; some paths
+    /// compare options by exact equality, so do not OR it into another mode.
     /// </summary>
-    FrameSignaturesPreValidated = 64,
+    FrameProofsPreVerified = 64,
 
     /// <summary>Frame-gas search: retain fee introspection but defer gas escrow until the final probe.
     /// Only effective together with <see cref="Restore"/>.</summary>

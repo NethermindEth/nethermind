@@ -133,7 +133,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         }
         else
         {
-            FrameTxDecoder.EncodePayload(transaction, ref writer, elideCanonicalSignatureBytes: false);
+            FrameTxDecoder.EncodePayload(transaction, ref writer, elideProofs: false);
         }
 
         writer.EndSequence(payloadSequence);

@@ -38,7 +38,8 @@ public static class TxPoolErrorMessages
     public const string FrameSimulationFailed = "frame transaction validation-prefix simulation failed";
     public const string FrameSimulationDeferred = "frame transaction validation-prefix simulation deferred";
     public const string FramePeerValidationBudgetSpent = "peer spent its share of the frame transaction validation time";
-    public const string FrameSignatureVerificationDeferred = "frame transaction signature verification deferred";
+    public const string FrameProofVerificationDeferred = "frame transaction proof verification deferred";
+    public const string FrameProofVerificationUnavailable = "frame transaction proof verification unavailable";
     public const string FrameSimulationBudgetSpent = "validation-prefix simulation budget exhausted for this head";
     public const string BlobTxMissingSidecar = "blob transaction is missing its blob sidecar";
     public const string FrameTxMissingSidecar = "blob-carrying frame transaction is missing its blob sidecar";
