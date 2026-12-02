@@ -93,12 +93,11 @@ internal static class FrameTxPayerResolver
     /// <summary>Whether every frame the prologue skipped ahead of <paramref name="index"/> provably runs to
     /// completion, its failure being what would invalidate the transaction the approving frame is named payer of.</summary>
     /// <remarks>
-    /// A proof frame whose verifier is a verifier precompile provably holds once <see cref="Filters.FrameTxProofFilter"/>
-    /// has evaluated it, its gas included; a contract verifier has to run. Behind the proof frames only an expiry frame is
-    /// priceable from the frame list, at <see cref="Eip8141Constants.ExpiryFrameExecutionGas"/>. Whether its deadline has
-    /// passed is <see cref="Filters.ExpiredFrameTxFilter"/>'s question.
-    /// A leading deploy frame defers whatever it budgets: by the time the VERIFY frame runs it has installed code
-    /// at tx.sender, so the default-code inference would read the wrong account.
+    /// A precompile-verifier proof frame provably holds once <see cref="Filters.FrameTxProofFilter"/> has evaluated it; a
+    /// contract verifier has to run. Behind the proof frames only an expiry frame is priceable, at
+    /// <see cref="Eip8141Constants.ExpiryFrameExecutionGas"/>; its deadline is <see cref="Filters.ExpiredFrameTxFilter"/>'s
+    /// question. A leading deploy frame defers whatever it budgets, as it installs code at tx.sender before the VERIFY
+    /// frame runs, so default-code inference would read the wrong account.
     /// </remarks>
     private static bool LeadingFramesProvablyRun(TxFrame[] frames, Address sender, int index)
     {
