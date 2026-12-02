@@ -1448,11 +1448,13 @@ public class ProofWrapperRelayTests
         }
     }
 
-    public enum Refusal { ProofClaim, LocalBudget, ProofClaimAcrossHeads }
+    public enum Refusal { ProofClaim, RetainedProofCheck, LocalBudget, ProofClaimAcrossHeads }
 
     /// <summary>EIP-8437 scores only repeated retained-proof failures from one node under one verification context, counted
-    /// across wrapper hashes; a local refusal, or a failure under another head, does not count.</summary>
+    /// across wrapper hashes, whether the relay's own check or the pool finds them; a local refusal, or a failure under another
+    /// head, does not count.</summary>
     [TestCase(Refusal.ProofClaim, true)]
+    [TestCase(Refusal.RetainedProofCheck, true)]
     [TestCase(Refusal.LocalBudget, false)]
     [TestCase(Refusal.ProofClaimAcrossHeads, false)]
     public async Task Fetch_RepeatedRetainedProofFailures_DisconnectOnlyUnderOneContext(Refusal refusal, bool disconnected)
@@ -1465,7 +1467,7 @@ public class ProofWrapperRelayTests
         for (ulong i = 0; i < 3; i++)
         {
             if (refusal == Refusal.ProofClaimAcrossHeads) context.BlockTree.HeadHash.Returns(Keccak.Compute([(byte)i]));
-            ProofWrapper wrapper = context.Wrapper(Tx(i, Keccak.Compute([(byte)(10 + i)])));
+            ProofWrapper wrapper = context.Wrapper(Tx(i, Keccak.Compute([(byte)(10 + i)]), withSecp256k1Claim: refusal == Refusal.RetainedProofCheck));
             FakePeer peer = context.Peer(wrapper, node);
             peers.Add(peer);
             await context.Relay.OnAnnouncement(peer, [Announcement(wrapper)]);

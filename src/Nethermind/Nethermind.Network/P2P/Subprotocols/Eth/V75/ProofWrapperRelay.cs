@@ -907,6 +907,9 @@ public sealed class ProofWrapperRelay : IDisposable
                 lock (_lock) _yieldedToBlockWork.Add(served.Hash);
                 deferred.Add(served.Hash);
                 return;
+            case RetainedProofs.Failed:
+                CountRetainedProofFailure(peer, state.Budget);
+                return;
             case RetainedProofs.Refused:
                 return;
         }
@@ -957,12 +960,12 @@ public sealed class ProofWrapperRelay : IDisposable
         return true;
     }
 
-    private enum RetainedProofs { Valid, Deferred, Refused }
+    private enum RetainedProofs { Valid, Deferred, Failed, Refused }
 
     /// <summary>Checks a wrapper's retained precompile proofs before its aggregate, as EIP-8437 asks of cheap ones.</summary>
-    /// <returns><see cref="RetainedProofs.Valid"/> when the aggregate may be verified next. A failed proof discards the wrapper
-    /// without blame; verification that yielded to this node's block work is deferred, and a verifier this node cannot run
-    /// leaves the wrapper to another announcer.</returns>
+    /// <returns><see cref="RetainedProofs.Valid"/> when the aggregate may be verified next. A failed proof discards the wrapper,
+    /// counted towards scoring; verification that yielded to this node's block work is deferred, and a verifier this node
+    /// cannot run leaves the wrapper to another announcer.</returns>
     private RetainedProofs CheckRetainedProofs(ProofWrapper wrapper, in ValueHash256 hash)
     {
         // The stripped frames are marked proven only so that their siblings' proofs are checked here; the transactions are
@@ -976,7 +979,7 @@ public sealed class ProofWrapperRelay : IDisposable
                 if (FrameTxProofVerifier.VerifyPrecompileClaims(transaction, spec, _blockWorkInProgress, out bool preempted, out string? error)) continue;
                 if (preempted) return RetainedProofs.Deferred;
                 Discard(hash, $"retained proof of {transaction.Hash} failed: {error}");
-                return RetainedProofs.Refused;
+                return RetainedProofs.Failed;
             }
         }
         catch (NativeLeanBackendException exception)
