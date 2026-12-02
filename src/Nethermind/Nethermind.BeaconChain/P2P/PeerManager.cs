@@ -69,6 +69,14 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     private const int MaxRedialsAfterSimultaneousDial = 3;
     internal static readonly TimeSpan RedialBackoff = TimeSpan.FromMilliseconds(100);
     internal static readonly TimeSpan MaxGossipRedialDelay = TimeSpan.FromMinutes(1);
+
+    // Teku redials a static peer at most every two minutes (ConnectionManager.computeStaticPeerRetryDelay).
+    internal static readonly TimeSpan StaticPeerMaximumBackoff = TimeSpan.FromMinutes(2);
+
+    // Teku refuses a peer it disconnected for rate limiting for two minutes and restarts that cooldown at every refused
+    // reconnection (DefaultReputationManager); Lighthouse refuses a peer it dropped as one too many for ten minutes.
+    internal static readonly TimeSpan GoodbyeCooldown = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan MaxGoodbyeCooldown = TimeSpan.FromMinutes(30);
     private const string PeerIdSeparator = "/p2p/";
 
     // Largest valid multiaddr has 8 slash-separated segments (/ip4/.../udp/.../quic-v1/p2p/...);
@@ -79,6 +87,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     // grow it forever. Deterministic policy, see EvictIfOverCapacity: an entry that is not banned goes first.
     private const int MaxTrackedPeerIds = 8192;
     private const int MaxBanMinutes = 10 * 365 * 24 * 60;
+    private const int MaxGoodbyeDoublings = 8;
 
     // Not a goodbye code: a closed session exchanged no goodbye, so its disconnect record reads "Other".
     private const ulong SessionClosedReason = 0;
@@ -413,7 +422,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         {
             if (!IsConnected(address))
             {
-                await ConnectAsync(address, token, token, backoff: false);
+                await ConnectAsync(address, token, token);
             }
         }
 
@@ -1148,6 +1157,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         GoodbyeReason.IrrelevantNetwork => "IrrelevantNetwork",
         GoodbyeReason.Fault => "Fault",
         GoodbyeReason.TooManyPeers => "TooManyPeers",
+        GoodbyeReason.RateLimiting => "RateLimiting",
         GoodbyeReason.Banned => "Banned",
         _ => "Other",
     };
@@ -1257,6 +1267,36 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     private TimeSpan BanDuration => TimeSpan.FromMinutes(Math.Clamp(_config.PeerBanMinutes, 0, MaxBanMinutes));
 
+    private bool IsCoolingDownAfterGoodbye(string peerId) =>
+        _peerRecords.TryGetValue(peerId, out BanRecord? record) && _timestamper.UtcNowOffset.UtcTicks < Volatile.Read(ref record.GoodbyeCooldownUntilTicks);
+
+    /// <summary>Holds off dialing a connected, dialing or static peer that sent a goodbye (phase0 p2p-interface.md Goodbye), for longer each time it does so again.</summary>
+    /// <remarks>
+    /// The cooldown starts at <see cref="GoodbyeCooldown"/> and doubles up to <see cref="MaxGoodbyeCooldown"/>; a goodbye more than
+    /// <see cref="MaxGoodbyeCooldown"/> after the previous cooldown ended starts again from the first. A client shutting down asks for none.
+    /// </remarks>
+    internal void OnGoodbyeReceived(PeerId peerId, ulong reason)
+    {
+        string id = peerId.ToString();
+        if (reason == GoodbyeReason.ClientShutdown || !(IsKnown(id) || IsStaticPeer(id) || TryFindClosed(id, out _)))
+        {
+            return;
+        }
+
+        long now = _timestamper.UtcNowOffset.UtcTicks;
+        BanRecord record = GetOrCreateRecord(id);
+        TimeSpan cooldown;
+        lock (record)
+        {
+            if (now - record.GoodbyeCooldownUntilTicks > MaxGoodbyeCooldown.Ticks) record.ConsecutiveGoodbyes = 0;
+            record.ConsecutiveGoodbyes = Math.Min(record.ConsecutiveGoodbyes + 1, MaxGoodbyeDoublings);
+            cooldown = TimeSpan.FromTicks(Math.Min(GoodbyeCooldown.Ticks << (record.ConsecutiveGoodbyes - 1), MaxGoodbyeCooldown.Ticks));
+            Volatile.Write(ref record.GoodbyeCooldownUntilTicks, now + cooldown.Ticks);
+        }
+
+        if (_logger.IsDebug) _logger.Debug($"Beacon chain peer {id} said goodbye ({GoodbyeReasonName(reason)}); not dialing it for {cooldown.TotalMinutes:F0} min");
+    }
+
     /// <summary>Whether the ban on <paramref name="record"/> still holds at <paramref name="now"/>. A ban that has run out is lifted
     /// here together with the fault streak behind it, so a peer that was only slow starts again from a clean history.</summary>
     private bool IsBanActive(BanRecord record, DateTimeOffset now)
@@ -1337,11 +1377,18 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
     /// <param name="callerToken">Prevents admission after cancellation, even if the dial completes.</param>
     /// <param name="token">Cancels the dial through caller cancellation or its linked timeout.</param>
     /// <param name="overCeiling">See <see cref="TryReserveAdmissionSlot"/>.</param>
-    /// <param name="backoff">Rejects addresses in dial backoff; configured static peers bypass it.</param>
-    private async Task<bool> ConnectAsync(string address, CancellationToken callerToken, CancellationToken token, string? enr = null, bool overCeiling = false, bool backoff = true)
+    /// <remarks>A configured static peer backs off as a discovered one does, for at most <see cref="StaticPeerMaximumBackoff"/>.</remarks>
+    private async Task<bool> ConnectAsync(string address, CancellationToken callerToken, CancellationToken token, string? enr = null, bool overCeiling = false)
     {
         string peerId = ExtractPeerId(address);
-        if (IsBanned(peerId) || (backoff && !_dialHistory.CanDial(address)))
+        if (string.Equals(peerId, _p2p.LocalPeerId?.ToString(), StringComparison.Ordinal))
+        {
+            if (_logger.IsDebug) _logger.Debug($"Not dialing {address}: it is this node's own peer id");
+            return false;
+        }
+
+        if (IsBanned(peerId) || IsCoolingDownAfterGoodbye(peerId)
+            || !_dialHistory.CanDial(address, IsStaticPeer(peerId) ? StaticPeerMaximumBackoff : PeerDialHistory.MaximumBackoff))
         {
             if (_logger.IsDebug) _logger.Debug($"Refusing to dial banned or cooling down beacon chain peer {peerId}");
             return false;
@@ -2283,6 +2330,7 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
 
     /// <summary>Internal so a test can assert ban state without dialing: see <see cref="RecordDisconnect(string,long,long,ulong,string,bool)"/>.</summary>
     internal bool IsBannedForTest(string peerId) => IsBanned(peerId);
+    internal bool IsCoolingDownAfterGoodbyeForTest(string peerId) => IsCoolingDownAfterGoodbye(peerId);
     internal static long MessagesSentForTest(IBeaconSyncPeer peer) => ((ManagedPeer)peer).MessagesSent;
 
     /// <summary>Internal so a test can hold a peer's requests open on a session it controls, without a status exchange.</summary>
@@ -2340,6 +2388,9 @@ public class PeerManager : IBeaconSyncPeerPool, IPeerDirectory
         public long FailuresReported;
         public string? LastDisconnectReason;
         public string? LastDisconnectDetail;
+        /// <summary>UTC ticks until which a goodbye the peer sent holds off dialing it; see <see cref="OnGoodbyeReceived"/>.</summary>
+        public long GoodbyeCooldownUntilTicks;
+        public int ConsecutiveGoodbyes;
     }
 
     private sealed class ManagedPeer(PeerManager manager, BeaconP2P p2p, string address, string peerId, ISession session, PeerDirection direction, string? agentVersion, string? enr) : IBeaconSyncPeer

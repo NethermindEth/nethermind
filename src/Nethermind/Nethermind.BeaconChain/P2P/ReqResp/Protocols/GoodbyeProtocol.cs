@@ -11,7 +11,7 @@ namespace Nethermind.BeaconChain.P2P.ReqResp.Protocols;
 /// 1-3 are the base spec's codes. The p2p spec reserves codes >= 128 for client-defined extensions;
 /// <see cref="TooManyPeers"/> and <see cref="Banned"/> reuse Lighthouse's own values for those
 /// (sigp/lighthouse <c>rpc/methods.rs</c> <c>GoodbyeReason</c>) so a Lighthouse peer logs a reason it
-/// already recognises instead of an opaque number.
+/// already recognises instead of an opaque number. <see cref="RateLimiting"/> is Teku's (<c>GoodbyeMessage.REASON_RATE_LIMITING</c>).
 /// </remarks>
 public static class GoodbyeReason
 {
@@ -19,6 +19,7 @@ public static class GoodbyeReason
     public const ulong IrrelevantNetwork = 2;
     public const ulong Fault = 3;
     public const ulong TooManyPeers = 129;
+    public const ulong RateLimiting = 130;
     public const ulong Banned = 251;
 }
 
