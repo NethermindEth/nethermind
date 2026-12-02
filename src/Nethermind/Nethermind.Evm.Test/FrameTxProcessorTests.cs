@@ -3132,6 +3132,78 @@ public partial class FrameTxProcessorTests
             "an overridden precompile address must dispatch as code");
     }
 
+    /// <summary>
+    /// A P256 result from a run whose repository can answer the P256VERIFY address with another verifier stays local
+    /// to that run: it neither answers from nor adds to the records kept for the protocol's verifier.
+    /// </summary>
+    /// <remarks>
+    /// The moved verifier forwards to the real one, so the entry verifies under both and only the call counts tell
+    /// them apart: the protocol's verifier still runs on the same bytes in a new entry, and the moved one runs again
+    /// on an entry the protocol's verifier has recorded.
+    /// </remarks>
+    [Test]
+    public void ValidationPrefix_OverridableP256ResultIsLocal()
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        TxFrameSignature signed = FrameTxTestFrames.FreshP256DigestSignature();
+
+        // As movePrecompileToAddress does, from an address that resolves to a second verifier instance.
+        FrameTxSignatureValidatorTests.CountingPrecompile movedVerifier = new(SecP256r1Precompile.Instance);
+        OverridableCodeInfoRepository repository = new(new EthereumCodeInfoRepository(_stateProvider), _stateProvider);
+        repository.SetCodeOverride(Spec, TestItem.AddressF, new CodeInfo(movedVerifier));
+        repository.MovePrecompile(Spec, TestItem.AddressF, FrameTxSignatureValidator.P256VerifyPrecompileAddress);
+        EthereumTransactionProcessor overridable = BuildProcessor(_stateProvider, repository);
+
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        tx.FrameSignatures = [signed];
+        TransactionResult moved = SimulateValidationPrefix(overridable, tx);
+        int movedCalls = movedVerifier.Calls;
+
+        // The protocol's verifier on the same bytes in a new entry, as the pool or a block validates them.
+        FrameTxSignatureValidatorTests.CountingPrecompile protocolVerifier = new(SecP256r1Precompile.Instance);
+        Transaction fresh = FrameTx(nonce: 0, SelfVerifyFrame());
+        fresh.FrameSignatures = FrameTxTestFrames.Fresh([signed]);
+        bool trusted = FrameTxSignatureValidator.Validate(fresh, new EthereumEcdsa(TestBlockchainIds.ChainId), protocolVerifier, Spec, out string? trustedError);
+        TxFrameSignature.SignerRecovery? record = fresh.FrameSignatures[0].Recovered;
+
+        // The entry that now holds the protocol's record, back through the overridable prefix.
+        TransactionResult movedAgain = SimulateValidationPrefix(overridable, fresh);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(moved.TransactionExecuted, Is.True, moved.ErrorDescription);
+            Assert.That(movedCalls, Is.EqualTo(1), "the overridable run verifies with the verifier selected for it");
+            Assert.That(signed.Recovered, Is.Null, "the overridable run records nothing on the entry");
+            Assert.That(trusted, Is.True, trustedError);
+            Assert.That(protocolVerifier.Calls, Is.EqualTo(1), "the protocol's verifier is not answered by the overridable run");
+            Assert.That(record, Is.Not.Null);
+            Assert.That(movedAgain.TransactionExecuted, Is.True, movedAgain.ErrorDescription);
+            Assert.That(movedVerifier.Calls, Is.EqualTo(2), "the overridable run is not answered by the protocol's record");
+            Assert.That(fresh.FrameSignatures[0].Recovered, Is.SameAs(record), "the overridable run leaves the protocol's record intact");
+        }
+    }
+
+    /// <summary>A processor whose repository cannot be overridden records a verified P256 result on the entry, in
+    /// ordinary execution and in the validation prefix, so later validations of the entry can reuse it.</summary>
+    [Test]
+    public void ProtocolProcessor_RecordsP256Result([Values] bool prefixOnly)
+    {
+        DeploySmartSender(ApproveCode(FrameFlags.ApproveExecutionAndPayment));
+        TxFrameSignature signed = FrameTxTestFrames.FreshP256DigestSignature();
+        Transaction tx = FrameTx(nonce: 0, SelfVerifyFrame());
+        tx.FrameSignatures = [signed];
+        TxFrameSignature.SignerRecovery? before = signed.Recovered;
+
+        TransactionResult result = prefixOnly ? SimulateValidationPrefix(tx) : Process(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before, Is.Null);
+            Assert.That(result.TransactionExecuted, Is.True, result.ErrorDescription);
+            Assert.That(signed.Recovered?.Signer, Is.EqualTo(signed.Signer), "the protocol processor records its result on the entry");
+        }
+    }
+
     /// <summary>A repository whose precompile, unlike the spec's, has been moved to another address.</summary>
     private OverridableCodeInfoRepository MovedPrecompile(Address precompile, Address movedTo)
     {
@@ -3199,14 +3271,16 @@ public partial class FrameTxProcessorTests
         return _transactionProcessor.CallAndRestore(tx, new BlockExecutionContext(block.Header, Spec), NullTxTracer.Instance);
     }
 
-    private TransactionResult SimulateValidationPrefix(Transaction tx)
+    private TransactionResult SimulateValidationPrefix(Transaction tx) => SimulateValidationPrefix(_transactionProcessor, tx);
+
+    private TransactionResult SimulateValidationPrefix(ITransactionProcessor processor, Transaction tx)
     {
         Block block = Build.A.Block.WithNumber(1)
             .WithBeneficiary(Beneficiary)
             .WithTransactions(tx)
             .WithGasLimit(30_000_000).TestObject;
-        _transactionProcessor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
-        return _transactionProcessor.Process(tx, NullTxTracer.Instance, ExecutionOptions.FrameValidationPrefixOnly);
+        processor.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Spec));
+        return processor.Process(tx, NullTxTracer.Instance, ExecutionOptions.FrameValidationPrefixOnly);
     }
 
     private TransactionResult ProcessWithBlobHeader(Transaction tx, ulong excessBlobGas, UInt256 baseFeePerGas = default, ITxTracer? tracer = null)

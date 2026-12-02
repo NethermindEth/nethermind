@@ -7,9 +7,11 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Serialization.FluentRlp;
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Nethermind.Serialization.Rlp;
 
@@ -148,8 +150,11 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
         }
     }
 
-    /// <summary>Whether <see cref="EncodeNetworkReceipts"/> encodes for this decoder: it writes the compact form only.</summary>
+    /// <summary>Whether <see cref="EncodeNetworkReceipts(ReadOnlySpan{byte}, bool, bool, ReadOnlySpan{Transaction})"/> encodes for this decoder: it writes the compact form only.</summary>
     public bool CanEncodeNetworkReceipts => compactEncoding;
+
+    /// <summary>Whether <see cref="EncodeNetworkReceipts(ReadOnlySpan{byte}, bool, bool, ReadOnlySpan{Transaction})"/> writes transaction hashes into the stored value.</summary>
+    internal bool StoresTxHashes => compactEncoding && storeTxHashes;
 
     /// <summary>
     /// Encodes for storage the receipts of one block as a receipts message carries them, as <see cref="Encode"/> with
@@ -165,68 +170,103 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
     /// <param name="eip658">Whether the receipts store a status rather than a post-transaction state.</param>
     /// <param name="transactions">The block's transactions, whose hashes the stored value holds.</param>
     /// <exception cref="InvalidDataException">The receipts and the transactions differ in number.</exception>
-    public ArrayPoolSpan<byte> EncodeNetworkReceipts(ReadOnlySpan<byte> blockReceipts, bool withBloom, bool eip658, ReadOnlySpan<Transaction> transactions)
+    public ArrayPoolSpan<byte> EncodeNetworkReceipts(ReadOnlySpan<byte> blockReceipts, bool withBloom, bool eip658, ReadOnlySpan<Transaction> transactions) =>
+        EncodeNetworkReceiptsCore(blockReceipts, withBloom, eip658, transactions.Length, transactions, default);
+
+    internal ArrayPoolSpan<byte> EncodeNetworkReceipts(ReadOnlySpan<byte> blockReceipts, bool withBloom, bool eip658, int expectedCount, ReadOnlySpan<ValueHash256> txHashes) =>
+        EncodeNetworkReceiptsCore(blockReceipts, withBloom, eip658, expectedCount, default, txHashes);
+
+    private ArrayPoolSpan<byte> EncodeNetworkReceiptsCore(ReadOnlySpan<byte> blockReceipts, bool withBloom, bool eip658,
+        int expectedCount, ReadOnlySpan<Transaction> transactions, ReadOnlySpan<ValueHash256> txHashes)
     {
         if (!compactEncoding) throw new InvalidOperationException("Only the compact storage form is encoded from network receipts.");
 
         // The lengths of every receipt (content, logs) and log (content, topics) in order, so the logs are read
-        // once for the lengths and once for the writes.
-        using ArrayPoolList<int> lengths = new(transactions.Length * 4);
-        int count = 0;
-        int contentLength = 0;
-        RlpReader receipts = new RlpReader(blockReceipts).EnterSequence(out _);
-        while (receipts.HasNext)
+        // once for the lengths and once for the writes, and ReadValidated runs once.
+        ArrayPoolListRef<int> lengths = new(expectedCount * 4);
+        using ArrayPoolListRef<CompactReceiptSlice> slices = new(expectedCount);
+        try
         {
-            NetworkReceipt receipt = NetworkReceipt.ReadValidated(ref receipts, withBloom);
-            contentLength += Rlp.LengthOfSequence(AddCompactLengths(lengths, in receipt, eip658));
-            count++;
+            ref byte baseRef = ref MemoryMarshal.GetReference(blockReceipts);
+            int contentLength = 0;
+            RlpReader receipts = new RlpReader(blockReceipts).EnterSequence(out _);
+            while (receipts.HasNext)
+            {
+                NetworkReceipt receipt = NetworkReceipt.ReadValidated(ref receipts, withBloom);
+                int statusOffset = (int)Unsafe.ByteOffset(ref baseRef, ref MemoryMarshal.GetReference(receipt.StatusOrState));
+                int gasOffset = (int)Unsafe.ByteOffset(ref baseRef, ref MemoryMarshal.GetReference(receipt.GasUsedTotalItem));
+                int logsOffset = (int)Unsafe.ByteOffset(ref baseRef, ref MemoryMarshal.GetReference(receipt.Logs));
+                slices.Add(new CompactReceiptSlice(statusOffset, gasOffset, logsOffset, receipt.Logs.Length,
+                    (byte)receipt.StatusOrState.Length, (byte)receipt.GasUsedTotalItem.Length));
+                contentLength += Rlp.LengthOfSequence(AddCompactLengths(ref lengths, receipt.StatusOrState, receipt.GasUsedTotalItem.Length, receipt.Logs, eip658));
+            }
+
+            int count = slices.Count;
+            if (count != expectedCount)
+                throw new InvalidDataException($"The block has {expectedCount} transactions and {count} receipts.");
+
+            if (count == 0)
+            {
+                ArrayPoolSpan<byte> empty = new(1);
+                empty[0] = Rlp.EmptyListByte;
+                return empty;
+            }
+
+            int txHashesLength = storeTxHashes ? Rlp.LengthOfByteString(count * Hash256.Size, byte.MaxValue) : 0;
+            // The stored compact format declares one byte less than its receipts take, as Encode writes it.
+            int length = 1 + txHashesLength + Rlp.LengthOfSequence(contentLength - 1) + 1;
+            ArrayPoolSpan<byte> buffer = new(length);
+            scoped RlpWriter writer = RlpWriter.ContentWriter(buffer);
+            if (storeTxHashes)
+            {
+                writer.WriteByte(CompactEncodingWithTxHashes);
+                writer.StartByteArray(count * Hash256.Size, false);
+                if (!txHashes.IsEmpty)
+                {
+                    Debug.Assert(txHashes.Length == count);
+                    writer.WriteEncoded(MemoryMarshal.AsBytes(txHashes));
+                }
+                else
+                {
+                    Debug.Assert(transactions.Length == count);
+                    foreach (Transaction transaction in transactions) writer.WriteEncoded(transaction.Hash!.Bytes);
+                }
+            }
+            else
+            {
+                writer.WriteByte(CompactEncoding);
+            }
+
+            writer.WriteSequencePrefix(contentLength - 1);
+            ReadOnlySpan<int> lengthsSpan = lengths.AsSpan();
+            ReadOnlySpan<CompactReceiptSlice> slicesSpan = slices.AsSpan();
+            int lengthIndex = 0;
+            for (int i = 0; i < slicesSpan.Length; i++)
+            {
+                WriteCompact(ref writer, blockReceipts, in slicesSpan[i], eip658, lengthsSpan, ref lengthIndex);
+            }
+
+            Rlp.CheckLength(in writer, length);
+            return buffer;
         }
-
-        if (count != transactions.Length)
-            throw new InvalidDataException($"The block has {transactions.Length} transactions and {count} receipts.");
-
-        if (count == 0)
+        finally
         {
-            ArrayPoolSpan<byte> empty = new(1);
-            empty[0] = Rlp.EmptyListByte;
-            return empty;
+            lengths.Dispose();
         }
-
-        int txHashesLength = storeTxHashes ? Rlp.LengthOfByteString(count * Hash256.Size, byte.MaxValue) : 0;
-        // The stored compact format declares one byte less than its receipts take, as Encode writes it.
-        int length = 1 + txHashesLength + Rlp.LengthOfSequence(contentLength - 1) + 1;
-        ArrayPoolSpan<byte> buffer = new(length);
-        scoped RlpWriter writer = RlpWriter.ContentWriter(buffer);
-        if (storeTxHashes)
-        {
-            writer.WriteByte(CompactEncodingWithTxHashes);
-            writer.StartByteArray(count * Hash256.Size, false);
-            foreach (Transaction transaction in transactions) writer.WriteEncoded(transaction.Hash!.Bytes);
-        }
-        else
-        {
-            writer.WriteByte(CompactEncoding);
-        }
-
-        writer.WriteSequencePrefix(contentLength - 1);
-        receipts = new RlpReader(blockReceipts).EnterSequence(out _);
-        ReadOnlySpan<int> lengthsSpan = lengths.AsSpan();
-        int lengthIndex = 0;
-        while (receipts.HasNext)
-        {
-            NetworkReceipt receipt = NetworkReceipt.ReadValidated(ref receipts, withBloom);
-            WriteCompact(ref writer, in receipt, eip658, lengthsSpan, ref lengthIndex);
-        }
-
-        Rlp.CheckLength(in writer, length);
-        return buffer;
     }
 
-    private static ReadOnlySpan<byte> GetStoredStatusOrState(in NetworkReceipt receipt, bool eip658)
+    private readonly record struct CompactReceiptSlice(
+        int StatusOffset,
+        int GasOffset,
+        int LogsOffset,
+        int LogsLength,
+        byte StatusLength,
+        byte GasLength);
+
+    private static ReadOnlySpan<byte> GetStoredStatusOrState(ReadOnlySpan<byte> received, int logsLength, bool eip658)
     {
-        ReadOnlySpan<byte> received = receipt.StatusOrState;
         if (!eip658) return received.Length == 1 ? EmptyByteArray : received;
-        bool success = received[0] == 0x01 || receipt.Logs.Length > 1;
+        bool success = received[0] == 0x01 || logsLength > 1;
         return success ? StatusSuccess : EmptyByteArray;
     }
 
@@ -234,22 +274,22 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
     private static ReadOnlySpan<byte> StatusSuccess => [0x01];
 
     /// <returns>The content length of the compact receipt.</returns>
-    private static int AddCompactLengths(ArrayPoolList<int> lengths, in NetworkReceipt receipt, bool eip658)
+    private static int AddCompactLengths(scoped ref ArrayPoolListRef<int> lengths, scoped ReadOnlySpan<byte> statusOrState, int gasLength, scoped ReadOnlySpan<byte> receiptLogs, bool eip658)
     {
         int receiptIndex = lengths.Count;
         lengths.Add(0);
         lengths.Add(0);
         int logsLength = 0;
-        RlpReader logs = new RlpReader(receipt.Logs).EnterSequence(out _);
+        RlpReader logs = new RlpReader(receiptLogs).EnterSequence<OffFlag>(out _);
         while (logs.HasNext)
         {
-            RlpReader log = logs.EnterSequence(out int logLength);
-            int logContentLength = Rlp.LengthOf(log.ReadBytes());
-            RlpReader topics = log.EnterSequence(out int encodedTopicsLength);
+            RlpReader log = logs.EnterSequence<OffFlag>(out int logLength);
+            int logContentLength = Rlp.LengthOf(log.ReadBytes<OffFlag>());
+            RlpReader topics = log.EnterSequence<OffFlag>(out int encodedTopicsLength);
             int topicsLength = 0;
-            while (topics.HasNext) topicsLength += Rlp.LengthOf(topics.ReadBytes().WithoutLeadingZeros());
+            while (topics.HasNext) topicsLength += Rlp.LengthOf(topics.ReadBytes<OffFlag>().WithoutLeadingZeros());
             log.ExitSequence(in topics, encodedTopicsLength);
-            ReadOnlySpan<byte> data = log.ReadBytes();
+            ReadOnlySpan<byte> data = log.ReadBytes<OffFlag>();
             ReadOnlySpan<byte> withoutLeadingZeros = data.IsEmpty ? default : data.WithoutLeadingZeros();
             logs.ExitSequence(in log, logLength);
 
@@ -260,32 +300,32 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
         }
 
         // The status or state, the absent sender, the gas used and the logs.
-        int contentLength = GetStoredStatusOrState(in receipt, eip658).Length + 1 + receipt.GasUsedTotalItem.Length + Rlp.LengthOfSequence(logsLength);
+        int contentLength = GetStoredStatusOrState(statusOrState, receiptLogs.Length, eip658).Length + 1 + gasLength + Rlp.LengthOfSequence(logsLength);
         lengths[receiptIndex] = contentLength;
         lengths[receiptIndex + 1] = logsLength;
         return contentLength;
     }
 
-    private static void WriteCompact(scoped ref RlpWriter writer, in NetworkReceipt receipt, bool eip658, ReadOnlySpan<int> lengths, ref int lengthIndex)
+    private static void WriteCompact(scoped ref RlpWriter writer, ReadOnlySpan<byte> blockReceipts, in CompactReceiptSlice slice, bool eip658, ReadOnlySpan<int> lengths, ref int lengthIndex)
     {
         RlpSequence sequence = writer.StartSequence(lengths[lengthIndex++]);
-        writer.WriteEncoded(GetStoredStatusOrState(in receipt, eip658));
+        writer.WriteEncoded(GetStoredStatusOrState(blockReceipts.Slice(slice.StatusOffset, slice.StatusLength), slice.LogsLength, eip658));
         writer.WriteByte(Rlp.EmptyByteArrayByte);
-        writer.WriteEncoded(receipt.GasUsedTotalItem);
+        writer.WriteEncoded(blockReceipts.Slice(slice.GasOffset, slice.GasLength));
         RlpSequence logsSequence = writer.StartSequence(lengths[lengthIndex++]);
-        RlpReader logs = new RlpReader(receipt.Logs).EnterSequence(out _);
+        RlpReader logs = new RlpReader(blockReceipts.Slice(slice.LogsOffset, slice.LogsLength)).EnterSequence<OffFlag>(out _);
         while (logs.HasNext)
         {
             RlpSequence logSequence = writer.StartSequence(lengths[lengthIndex++]);
             int topicsLength = lengths[lengthIndex++];
-            RlpReader log = logs.EnterSequence(out int logLength);
-            writer.Encode(log.ReadBytes());
+            RlpReader log = logs.EnterSequence<OffFlag>(out int logLength);
+            writer.Encode(log.ReadBytes<OffFlag>());
             RlpSequence topicsSequence = writer.StartSequence(topicsLength);
-            RlpReader topics = log.EnterSequence(out int encodedTopicsLength);
-            while (topics.HasNext) writer.Encode(topics.ReadBytes().WithoutLeadingZeros());
+            RlpReader topics = log.EnterSequence<OffFlag>(out int encodedTopicsLength);
+            while (topics.HasNext) writer.Encode(topics.ReadBytes<OffFlag>().WithoutLeadingZeros());
             log.ExitSequence(in topics, encodedTopicsLength);
             writer.EndSequence(topicsSequence);
-            ReadOnlySpan<byte> data = log.ReadBytes();
+            ReadOnlySpan<byte> data = log.ReadBytes<OffFlag>();
             ReadOnlySpan<byte> withoutLeadingZeros = data.IsEmpty ? default : data.WithoutLeadingZeros();
             writer.Encode(data.Length - withoutLeadingZeros.Length);
             writer.Encode(withoutLeadingZeros);
@@ -548,21 +588,26 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
         writer.EndSequence(sequence);
     }
 
+    [SkipLocalsInit]
     private static void SetLogsBloom(Bloom bloom, ReadOnlySpan<byte> storedLogs)
     {
-        bloom.Bytes.Clear();
+        Span<byte> bloomBytes = bloom.Bytes;
+        bloomBytes.Clear();
+        if (storedLogs.Length <= 1) return;
+
+        Bloom.Batcher.Init(out Bloom.Batcher batcher);
         Span<byte> topic = stackalloc byte[Hash256.Size];
         RlpReader logs = new RlpReader(storedLogs).EnterSequence(out _);
         while (logs.HasNext)
         {
             if (logs.TryReadEmptySequence()) continue;
             RlpReader log = logs.EnterSequence(out int logLength);
-            bloom.Set(log.ReadBytes());
+            batcher.AddAddress(log.ReadBytes(), bloomBytes);
             RlpReader topics = log.EnterSequence(out int topicsLength);
             while (topics.HasNext)
             {
                 topics.DecodeZeroPrefixKeccakNonNull(topic);
-                bloom.Set(topic);
+                batcher.AddTopic(topic, bloomBytes);
             }
 
             log.ExitSequence(in topics, topicsLength);
@@ -570,6 +615,8 @@ public sealed class ReceiptArrayStorageDecoder(bool compactEncoding = true, bool
             log.SkipItem();
             logs.ExitSequence(in log, logLength);
         }
+
+        batcher.Flush(bloomBytes);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

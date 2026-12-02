@@ -252,16 +252,25 @@ internal sealed class SocketRlpxConnection(
         try
         {
             CancellationToken cancellation = _receiveCancellation.Token;
+            bool filled = false;
             while (true)
             {
-                // Waits for data without holding a buffer, so idle peers hold none.
-                await _socket.ReceiveAsync(Memory<byte>.Empty, cancellation);
-                int received = await _socket.ReceiveAsync(writer.GetMemory(MinReceiveBufferSize), cancellation);
+                // Waits for data without holding a buffer, so idle peers hold none. A read that filled its buffer likely
+                // left more data waiting, so the next one goes ahead without waiting, holding its buffer until the peer
+                // sends again if the data ended exactly at the end of the last one.
+                if (!filled)
+                {
+                    await _socket.ReceiveAsync(Memory<byte>.Empty, cancellation);
+                }
+
+                Memory<byte> buffer = writer.GetMemory(MinReceiveBufferSize);
+                int received = await _socket.ReceiveAsync(buffer, cancellation);
                 if (received == 0)
                 {
                     break;
                 }
 
+                filled = received == buffer.Length;
                 Volatile.Write(ref _lastReceive, Environment.TickCount64);
                 writer.Advance(received);
                 FlushResult flush = await writer.FlushAsync(CancellationToken.None);
