@@ -1365,6 +1365,8 @@ public sealed partial class GuestWorldState : IWorldState
         public int BeforeClearStamp;
         // Made under a clear, with no trie value loaded.
         public bool Unloaded;
+        // The block access list already records a read of the slot; cleared with the entry at each block.
+        public bool BlockReadLogged;
     }
 
     private struct TransientEntry

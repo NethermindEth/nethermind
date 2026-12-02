@@ -83,6 +83,10 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
         return wasCreated;
     }
 
+    /// <summary>Sets <paramref name="repeat"/> when the block access list already records a read of the cell.</summary>
+    /// <remarks>Only the guest, whose slot store marks a slot's first read in the block, implements it.</remarks>
+    partial void CheckRepeatedBlockRead(in StorageCell storageCell, ref bool repeat);
+
     public override IDisposable? BeginSystemAccountReadSuppression() => new SystemAccountReadSuppressionScope(this);
 
     public override void Get(in StorageCell storageCell, out UInt256 value)
@@ -106,6 +110,15 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GetStorageSlow(in StorageCell storageCell, out UInt256 value)
     {
+        bool repeat = false;
+        if (!parallel) CheckRepeatedBlockRead(in storageCell, ref repeat);
+        if (repeat)
+        {
+            _lastReadStorageChanges = null;
+            base.Get(in storageCell, out value);
+            return;
+        }
+
         bool covered = ReadCoverage?.TryMark(storageCell) == true;
         AccountChangesAtIndex accountChanges = GeneratingBlockAccessList.RecordReadAndGet(storageCell.Address);
         _lastReadStorageCell = storageCell;

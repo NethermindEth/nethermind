@@ -51,12 +51,23 @@ public partial class TracedAccessWorldState : IGuestSlotStore
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void RecordStoreRead(in StorageCell storageCell)
     {
+        if (!_slots!.MarkBlockRead(in storageCell)) return;
+
         bool covered = ReadCoverage?.TryMark(storageCell) == true;
         AccountChangesAtIndex accountChanges = _generatingBlockAccessList!.RecordReadAndGet(storageCell.Address);
         _lastReadStorageCell = storageCell;
         _lastReadStorageChanges = accountChanges;
         if (!covered) accountChanges.AddStorageReadUnchecked(in storageCell.Index);
     }
+
+    // The block access list lists each slot's read once per block, so a slot read before in the block records nothing.
+    partial void CheckRepeatedBlockRead(in StorageCell storageCell, ref bool repeat)
+    {
+        IGuestSlotStore? slots = _slots;
+        if (slots is not null) repeat = !slots.MarkBlockRead(in storageCell);
+    }
+
+    bool IGuestSlotStore.MarkBlockRead(in StorageCell storageCell) => _slots?.MarkBlockRead(in storageCell) ?? true;
 
     void IGuestSlotStore.WriteAt(int slot, in StorageCell storageCell, in UInt256 current, in UInt256 newValue)
     {
