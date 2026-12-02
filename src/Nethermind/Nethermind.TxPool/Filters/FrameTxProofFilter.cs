@@ -34,7 +34,7 @@ internal sealed class FrameTxProofFilter(
     private readonly LruKeyCache<ValueHash256> _heldClaims = new(HeldClaimCacheSize, nameof(FrameTxProofFilter));
     private readonly Func<bool>? _blockWorkInProgress = headInfo is null ? null : () => headInfo.IsProcessingBlock || headInfo.IsBuildingBlock;
 
-    public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
+    public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
     {
         if (!tx.SupportsFrames || tx.Frames is not [{ IsProof: true }, ..])
         {
@@ -49,7 +49,7 @@ internal sealed class FrameTxProofFilter(
         string? error;
         try
         {
-            valid = FrameTxProofVerifier.VerifyPrecompileClaims(tx, spec, local || state.ReAddedFromReorg ? null : _blockWorkInProgress, out preempted, out error, verifierPrecompiles, _heldClaims);
+            valid = FrameTxProofVerifier.VerifyPrecompileClaims(tx.Transaction, spec, local || state.ReAddedFromReorg ? null : _blockWorkInProgress, out preempted, out error, verifierPrecompiles, _heldClaims);
         }
         catch (NativeLeanBackendException e)
         {
