@@ -319,6 +319,30 @@ public class PeerDialPolicyTests
     }
 
     [Test]
+    [CancelAfter(60_000)]
+    public async Task Under_peered_maintenance_checks_peer_health_no_more_often_than_a_full_round(CancellationToken token)
+    {
+        Node local = CreateNode();
+        SetMatchingStatus(local);
+        ScriptedStatusSource served = new(_ => local.StatusHolder.CurrentStatus);
+        Node remote = CreateNode(served);
+        await using PeerHostScope hosts = new(remote, local);
+        await remote.P2P.StartAsync(token);
+        await local.P2P.StartAsync(token);
+        local.Config.MinPeerCount = 20;
+        local.Config.StaticPeers = LoopbackAddress(remote.P2P);
+        PeerManager manager = new(local.P2P, local.Config, local.StatusHolder, LimboLogs.Instance, timestamper: new ManualTimestamper());
+        using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task running = manager.Run(stop.Token);
+
+        // Two under-peered maintenance intervals: the admission and one health check each ask for status once.
+        await Task.Delay(manager.NextMaintenanceIntervalForTest * 2 + TimeSpan.FromSeconds(1), token);
+        await stop.CancelAsync();
+        Assert.That(async () => await running, Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(served.Requests, Is.EqualTo(2), "health checks ran on the under-peered reconnect cadence");
+    }
+
+    [Test]
     [CancelAfter(90_000)]
     public async Task A_dial_waiting_for_a_dial_slot_keeps_its_whole_connection_timeout(CancellationToken token)
     {
