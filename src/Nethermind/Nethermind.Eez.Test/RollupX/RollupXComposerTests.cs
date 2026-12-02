@@ -41,6 +41,7 @@ public class RollupXComposerTests
     private IRollupXWindows _windows = null!;
     private IPostBatchPoster _poster = null!;
     private IEezL1Api _l1 = null!;
+    private IAttester _attester = null!;
     private ManualTimestamper _clock = null!;
 
     [SetUp]
@@ -134,7 +135,12 @@ public class RollupXComposerTests
         await composer.Advance(_heads, L1Block(10), CancellationToken.None);
         await composer.Settling;
 
-        await _poster.DidNotReceive().Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
+        using (Assert.EnterMultipleScope())
+        {
+            await _l1.Received(1).Call(Registry, Arg.Any<byte[]>(), L1Block(11).Hash, Arg.Any<CancellationToken>());
+            await _attester.DidNotReceive().Prove(Arg.Any<ProveRequest>(), Arg.Any<CancellationToken>());
+            await _poster.DidNotReceive().Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
+        }
     }
 
     [Test]
@@ -152,9 +158,55 @@ public class RollupXComposerTests
         await composer.Settling;
     }
 
+    [Test]
+    public async Task Advance_FollowerSettlesPastTheAnchorWhileTheBatchIsObserved_GivesTheAttemptUp()
+    {
+        TaskCompletionSource<CancellationToken> observing = ObserveUntilCancelled();
+        RollupXComposer composer = Composer(settleBlocks: 6);
+        await composer.Advance(_heads, L1Block(10), CancellationToken.None);
+        CancellationToken observed = await observing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await _heads.AdvanceSafe(_chain.FindHeader(6, BlockTreeLookupOptions.None)!);
+        await composer.Advance(_heads, L1Block(12), CancellationToken.None);
+        await composer.Settling.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(observed.IsCancellationRequested, Is.True, "a receipt that never comes does not hold the next window once the follower moves on");
+    }
+
+    [Test]
+    public async Task Advance_NoOutcomeWithinTheObservedSlots_GivesTheAttemptUp()
+    {
+        TaskCompletionSource<CancellationToken> observing = ObserveUntilCancelled();
+        _poster.Submit(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            _clock.Add(TimeSpan.FromMinutes(1));
+            return call.ArgAt<BundleTarget>(1).Block;
+        });
+        RollupXComposer composer = Composer(settleBlocks: 6);
+
+        await composer.Advance(_heads, L1Block(10), CancellationToken.None);
+        await composer.Settling.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That((await observing.Task.WaitAsync(TimeSpan.FromSeconds(5))).IsCancellationRequested, Is.True, "the batch is watched only for a few slots past its own");
+    }
+
+    /// <returns>The token the batch is then observed with, until it is cancelled.</returns>
+    private TaskCompletionSource<CancellationToken> ObserveUntilCancelled()
+    {
+        TaskCompletionSource<CancellationToken> observing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _poster.Observe(Arg.Any<Hash256>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            CancellationToken token = call.ArgAt<CancellationToken>(4);
+            observing.SetResult(token);
+            await Task.Delay(Timeout.Infinite, token);
+            return default;
+        });
+        return observing;
+    }
+
     private RollupXComposer Composer(ulong settleBlocks)
     {
-        IAttester attester = Substitute.For<IAttester>();
+        IAttester attester = _attester = Substitute.For<IAttester>();
         attester.ProofSystem.Returns(ProofSystem);
         attester.Signer.Returns(TestItem.PrivateKeyA.Address);
         attester.Prove(Arg.Any<ProveRequest>(), Arg.Any<CancellationToken>()).Returns(call =>

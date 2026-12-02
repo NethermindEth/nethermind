@@ -66,6 +66,9 @@ internal sealed class StreamingProver(Prover.ProverClient client)
         }
         catch (RpcException e)
         {
+            // A failed write cancels the call, so the read can fail first; the write's own failure is the one to report.
+            await abort.CancelAsync();
+            await sending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             throw Failure(sending.Exception?.InnerException as RpcException ?? e, $"Prove {request.Finalize.FromBlock}-{request.Finalize.ToBlock}", token);
         }
         finally

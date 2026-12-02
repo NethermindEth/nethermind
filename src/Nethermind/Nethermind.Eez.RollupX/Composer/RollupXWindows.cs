@@ -19,6 +19,7 @@ using Nethermind.Eez.Posting;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Eez.Proving;
 using Nethermind.Eez.Sequencer;
+using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
 using Block = Nethermind.Core.Block;
@@ -54,8 +55,10 @@ internal interface IRollupXWindows
 /// shorter.
 /// </remarks>
 internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory history, NativeCanonicalHistory l1, NativeL1Rules l1Rules,
-    HttpClient witnesses, IJsonSerializer serializer, ulong rollupId, ulong l1ChainId, ulong syncInterval) : IRollupXWindows
+    HttpClient witnesses, IJsonSerializer serializer, ulong rollupId, ulong l1ChainId, ulong syncInterval, ILogManager logManager) : IRollupXWindows
 {
+    private readonly ILogger _logger = logManager.GetClassLogger<RollupXWindows>();
+
     /// <summary>How many L1 headers are read at once, as the follower reads them.</summary>
     private const int L1ReadConcurrency = 8;
 
@@ -110,8 +113,9 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
                 witness = await FrontWitness.Read(witnesses, serializer, next.Hash!, maxJson, token)
                     ?? throw new EezSequencerException($"The witness RPC does not serve block {next.Number} {next.Hash}.");
             }
-            catch (HttpRequestException) when (rlp.Count > 0)
+            catch (HttpRequestException e) when (rlp.Count > 0)
             {
+                if (_logger.IsDebug) _logger.Debug($"The window ends at block {next.Number - 1}: the witness RPC failed on block {next.Number}: {e.Message}");
                 break;
             }
 

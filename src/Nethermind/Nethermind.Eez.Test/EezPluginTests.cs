@@ -196,15 +196,12 @@ public class EezPluginTests
         }
     }
 
-    [Test]
-    public void EnsureComposerConfig_Complete_Starts() =>
-        Assert.That(() => EezPlugin.EnsureComposerConfig(ComposerConfig(), NativeRollupX, new KeyStoreConfig()), Throws.Nothing, "every field the composer needs is set");
-
-    [Test]
-    public void EnsureComposerConfig_UpstreamSubmissionLead_Starts()
+    [TestCase(2_000u, 100u, TestName = "EnsureComposerConfig_Complete_Starts")]
+    [TestCase(2_500u, 7_500u, TestName = "EnsureComposerConfig_UpstreamSubmissionLead_Starts")]
+    public void EnsureComposerConfig_ProofAndSubmissionLeadFitTheSlot_Starts(uint proofTimeMs, uint submissionSlackMs)
     {
         EezConfig config = ComposerConfig();
-        (config.ProofTimeMs, config.SubmissionSlackMs) = (2_500, 7_500);
+        (config.ProofTimeMs, config.SubmissionSlackMs) = (proofTimeMs, submissionSlackMs);
 
         Assert.That(() => EezPlugin.EnsureComposerConfig(config, NativeRollupX, new KeyStoreConfig()), Throws.Nothing,
             "a composer produces no blocks, so only the proof and the submission lead must fit the slot");

@@ -94,8 +94,10 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "How long before the next L1 block a proven batch must reach the builder, in milliseconds.", DefaultValue = "100")]
     uint SubmissionSlackMs { get; set; }
 
-    [ConfigItem(Description = "The attesters asked to sign each batch, as `url=attester=proofSystem` entries: the prove.v1 endpoint, the address " +
-        "it signs with and the proof system that verifies it. Required when `Eez.SequencerEnabled` is set; at most 16.", DefaultValue = "[]")]
+    [ConfigItem(Description = "The attesters asked to sign each batch, as `url=attester=proofSystem` entries: the prove.v1 endpoint, or the " +
+        "prove.v2 one with `Eez.ComposerEnabled`, the address it signs with and the proof system that verifies it. The node dials it over " +
+        "HTTP/2 without a client certificate, so a prover behind mutual TLS is reached through a local TLS proxy that holds one. Required " +
+        "when `Eez.SequencerEnabled` or `Eez.ComposerEnabled` is set; at most 16.", DefaultValue = "[]")]
     string[] Provers { get; set; }
 
     [ConfigItem(Description = "How long to keep collecting proofs once the threshold is met, in milliseconds, so the same fastest attesters are " +

@@ -89,14 +89,18 @@ public class PostBatchPosterTests
         }
     }
 
-    [Test]
-    public async Task Sign_AgainAtTheSameNonce_PaysEnoughToReplaceTheFirst()
+    [TestCase(false, false, true, TestName = "Sign_AgainAfterAMempoolBroadcast_PaysEnoughToReplaceIt")]
+    [TestCase(true, false, false, TestName = "Sign_AgainAfterAMissedBundle_PaysTheUsualFees")]
+    [TestCase(true, true, false, TestName = "Sign_AgainAfterTheBuilderRefusedTheBundle_PaysTheUsualFees")]
+    public async Task Sign_AgainAtTheSameNonce_ReplacesOnlyWhatMayBePending(bool hasBuilder, bool refused, bool replaces)
     {
         _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL);
-        _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(new RpcAnswer<object>("0x1", null, null));
-        PostBatchPoster poster = Poster();
+        _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
+            .Returns(refused ? new RpcAnswer<object>(null, -32000, "bundle rejected") : new RpcAnswer<object>("0x1", null, null));
+        _posting.SendRawTransaction(Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns(new RpcAnswer<Hash256>(PostBatch, null, null));
+        PostBatchPoster poster = Poster(hasBuilder: hasBuilder);
         SignedPostBatch submitted = await poster.Sign([0x01], null, CancellationToken.None);
-        await poster.Submit([submitted.Raw], new BundleTarget(11, 1_000), CancellationToken.None);
+        Assert.That(() => poster.Submit([submitted.Raw], new BundleTarget(11, 1_000), CancellationToken.None), refused ? Throws.TypeOf<PostException>() : Throws.Nothing);
         Transaction first = Decode(submitted);
 
         Transaction second = Decode(await poster.Sign([0x02], null, CancellationToken.None));
@@ -104,28 +108,16 @@ public class PostBatchPosterTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(second.Nonce, Is.EqualTo(first.Nonce), "precondition: the first batch never landed");
-            Assert.That((second.MaxPriorityFeePerGas > first.MaxPriorityFeePerGas * 110 / 100, second.MaxFeePerGas > first.MaxFeePerGas * 110 / 100), Is.EqualTo((true, true)),
-                "a batch still pending in the mempool at that nonce is replaced, not queued behind");
+            Assert.That((second.MaxPriorityFeePerGas > first.MaxPriorityFeePerGas * 110 / 100, second.MaxFeePerGas > first.MaxFeePerGas * 110 / 100), Is.EqualTo((replaces, replaces)),
+                "only a batch in the mempool may still be pending at that nonce; a bundle is gone once its block passes");
         }
-    }
-
-    [Test]
-    public async Task Sign_AgainAfterADroppedBatch_PaysTheUsualFees()
-    {
-        _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL);
-        PostBatchPoster poster = Poster();
-        await poster.Sign([0x01], null, CancellationToken.None);
-
-        Transaction next = Decode(await poster.Sign([0x02], null, CancellationToken.None));
-
-        Assert.That((next.MaxPriorityFeePerGas, next.MaxFeePerGas), Is.EqualTo((Tip, 2 * (UInt256)7 + Tip)), "a batch never submitted has nothing in the mempool to replace");
     }
 
     [Test]
     public async Task Sign_NextNonce_PaysTheUsualFees()
     {
         _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL, 43UL);
-        PostBatchPoster poster = Poster();
+        PostBatchPoster poster = Poster(hasBuilder: false);
         await poster.Sign([0x01], null, CancellationToken.None);
 
         Transaction next = Decode(await poster.Sign([0x02], null, CancellationToken.None));

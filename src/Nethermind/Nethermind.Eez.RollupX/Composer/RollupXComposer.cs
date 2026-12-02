@@ -32,7 +32,9 @@ internal sealed record ComposerPolicy(ulong SettleBlocks, ulong MaxBlocks, ulong
 /// next window's anchor. A window whose anchor the registry no longer holds as the root on the L1 block the batch is
 /// posted after is not proven, which catches a batch landing there before the follower has processed it. A batch whose
 /// anchor L1 settled past, or whose terminal block a reorg replaced, while it was being proven is dropped before
-/// submission. A window is as long as the attesters take in one session and its blobs fit in one transaction.
+/// submission. Once the follower's safe head leaves the anchor, or <see cref="ObservedSlots"/> L1 slots pass the target
+/// without an outcome, the attempt ends and the next window starts from what L1 settled. A window is as long as
+/// the attesters take in one session and its blobs fit in one transaction.
 /// </remarks>
 internal sealed class RollupXComposer(
     IBlockTree blockTree,
@@ -47,17 +49,29 @@ internal sealed class RollupXComposer(
     ITimestamper clock,
     ILogManager logManager) : IEezSequencer, IAsyncDisposable
 {
+    /// <summary>How many L1 slots past its target a submitted batch is watched for.</summary>
+    private const uint ObservedSlots = 4;
+
     private readonly ILogger _logger = logManager.GetClassLogger<RollupXComposer>();
     private Task _settling = Task.CompletedTask;
+    private CancellationTokenSource? _attempt;
+    private Hash256? _anchor;
 
     /// <summary>The batch being settled, completed when there is none.</summary>
     internal Task Settling => _settling;
 
     public Task<DateTimeOffset> Advance(FollowerHeads heads, EezL1Block? latestL1, CancellationToken token)
     {
-        if (_settling.IsCompleted && Terminal(heads.Safe, heads.Head) is { } terminal)
+        if (!_settling.IsCompleted)
         {
-            _settling = Settle(heads, heads.Safe, terminal, token);
+            if (heads.Safe.Hash != _anchor) _attempt!.Cancel();
+        }
+        else if (Terminal(heads.Safe, heads.Head) is { } terminal)
+        {
+            _attempt?.Dispose();
+            _attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
+            _anchor = heads.Safe.Hash;
+            _settling = Settle(heads, heads.Safe, terminal, _attempt.Token, token);
         }
 
         return Task.FromResult(clock.UtcNowOffset + policy.PollInterval);
@@ -72,7 +86,9 @@ internal sealed class RollupXComposer(
         return terminal > settled ? terminal : null;
     }
 
-    private async Task Settle(FollowerHeads heads, BlockHeader anchor, ulong terminal, CancellationToken token)
+    /// <param name="token">Cancelled when the attempt is given up or the node stops.</param>
+    /// <param name="stopping">Cancelled when the node stops.</param>
+    private async Task Settle(FollowerHeads heads, BlockHeader anchor, ulong terminal, CancellationToken token, CancellationToken stopping)
     {
         try
         {
@@ -101,16 +117,33 @@ internal sealed class RollupXComposer(
             }
 
             ulong block = await poster.Submit([signed.Raw], target, token);
-            PostResult result = await poster.Observe(signed.Hash, block, target, settles.Hash!.ValueHash256, token);
+            TimeSpan observed = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) + TimeSpan.FromMilliseconds(timing.L1BlockTimeMs * ObservedSlots) - clock.UtcNowOffset;
+            using CancellationTokenSource observing = CancellationTokenSource.CreateLinkedTokenSource(token);
+            observing.CancelAfter(observed > TimeSpan.Zero ? observed : TimeSpan.Zero);
+            PostResult result;
+            try
+            {
+                result = await poster.Observe(signed.Hash, block, target, settles.Hash!.ValueHash256, observing.Token);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                if (_logger.IsWarn) _logger.Warn($"Batch {signed.Hash} is given up: L1 showed no outcome {ObservedSlots} slots after L1 block {block}.");
+                return;
+            }
+
             if (result.Outcome == PostOutcome.Settled)
             {
                 if (_logger.IsInfo) _logger.Info($"Batch {signed.Hash} settled L2 blocks {anchor.Number + 1}-{settles.Number} in L1 block {result.L1Block} with {attestations.Length} proofs.");
             }
             else if (_logger.IsWarn) _logger.Warn($"Batch {signed.Hash} settling L2 block {settles.Number} missed L1 block {block}: {result.Outcome}.");
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
         {
             if (_logger.IsDebug) _logger.Debug($"Settling L2 blocks {anchor.Number + 1}-{terminal} stopped with the node.");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (_logger.IsInfo) _logger.Info($"Settling L2 blocks {anchor.Number + 1}-{terminal} ends: the follower saw L1 settle past block {anchor.Number}.");
         }
         catch (Exception e)
         {
@@ -147,5 +180,9 @@ internal sealed class RollupXComposer(
     }
 
     /// <summary>Waits for the batch being settled to stop, which cancelling the driver ends.</summary>
-    public async ValueTask DisposeAsync() => await _settling;
+    public async ValueTask DisposeAsync()
+    {
+        await _settling;
+        _attempt?.Dispose();
+    }
 }

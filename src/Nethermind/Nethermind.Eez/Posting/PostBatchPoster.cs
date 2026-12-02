@@ -74,16 +74,12 @@ public sealed class PostBatchPoster(
 
     /// <summary>How much a replacement must pay over the transaction it replaces, above the mempool's 10% minimum.</summary>
     private const ulong ReplacementBumpPercent = 115;
-
-    /// <summary>A blob transaction replaces another only at double its fees, blob fee included.</summary>
-    private const ulong BlobReplacementBumpPercent = 200;
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(500);
 
     private readonly ILogger _logger = logManager.GetClassLogger<PostBatchPoster>();
     private readonly Hash256 _rollupTopic = L1BatchScanner.RollupTopic(settings.RollupId);
     private bool _bundlesUnsupported = !settings.HasBuilder;
-    private (byte[] Raw, (ulong Nonce, UInt256 Tip, UInt256 MaxFee, UInt256? BlobFee) Fees)? _unsubmitted;
-    private (ulong Nonce, UInt256 Tip, UInt256 MaxFee, UInt256? BlobFee)? _lastSubmitted;
+    private (ulong Nonce, UInt256 Tip, UInt256 MaxFee)? _lastSigned;
 
     public async Task<SignedPostBatch> Sign(byte[] calldata, ShardBlobNetworkWrapper? sidecar, CancellationToken token)
     {
@@ -96,7 +92,7 @@ public sealed class PostBatchPoster(
         UInt256 baseFee = latestRead.Result?.BaseFeePerGas ?? throw new L1SourceIncompleteException(0, "L1 does not serve the latest base fee.");
         UInt256? blobFee = blobs is null ? null
             : UInt256.Max((blobFeeRead.Result ?? throw new L1SourceIncompleteException(0, "L1 does not serve the blob base fee.")) * 2, UInt256.One);
-        (UInt256 tip, UInt256 maxFee, blobFee) = Fees(nonce, baseFee * 2 + settings.PriorityFee, blobFee);
+        (UInt256 tip, UInt256 maxFee) = Fees(nonce, baseFee * 2 + settings.PriorityFee);
         Transaction transaction = new()
         {
             Type = TxType.EIP1559,
@@ -122,9 +118,10 @@ public sealed class PostBatchPoster(
             throw new EezSequencerException($"The poster key {settings.Poster} did not sign the batch.");
         }
 
+        // Only a batch sent to the mempool can still be pending at its nonce; a bundle is gone once its block passes.
+        if (_bundlesUnsupported) _lastSigned = (nonce, tip, maxFee);
         byte[] raw = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
         Hash256 hash = blobs is null ? Keccak.Compute(raw) : Keccak.Compute(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
-        _unsubmitted = (raw, (nonce, tip, maxFee, blobFee));
         return new SignedPostBatch(raw, hash, nonce);
     }
 
@@ -142,32 +139,25 @@ public sealed class PostBatchPoster(
     }
 
     /// <summary>
-    /// The fees of a batch at <paramref name="nonce"/>. A batch submitted at the same nonce may still be pending in the
-    /// mempool, so a new one there pays enough more to replace it; a batch only signed was never sent and needs no bump.
+    /// The fees of a batch at <paramref name="nonce"/>. A batch that failed in the mempool may still be pending at the
+    /// same nonce, so a new one there pays enough more to replace it.
     /// </summary>
-    private (UInt256 Tip, UInt256 MaxFee, UInt256? BlobFee) Fees(ulong nonce, UInt256 maxFee, UInt256? blobFee)
+    private (UInt256 Tip, UInt256 MaxFee) Fees(ulong nonce, UInt256 maxFee)
     {
         UInt256 tip = settings.PriorityFee;
-        if (_lastSubmitted is { } last && last.Nonce == nonce)
+        if (_lastSigned is { } last && last.Nonce == nonce)
         {
-            ulong bump = last.BlobFee is null ? ReplacementBumpPercent : BlobReplacementBumpPercent;
-            tip = UInt256.Max(tip, Bumped(last.Tip, bump));
-            maxFee = UInt256.Max(maxFee, Bumped(last.MaxFee, bump));
-            if (blobFee is { } fee && last.BlobFee is { } lastBlobFee) blobFee = UInt256.Max(fee, Bumped(lastBlobFee, bump));
+            tip = UInt256.Max(tip, Bumped(last.Tip));
+            maxFee = UInt256.Max(maxFee, Bumped(last.MaxFee));
         }
 
-        return (tip, UInt256.Max(maxFee, tip), blobFee);
+        return (tip, UInt256.Max(maxFee, tip));
     }
 
-    private static UInt256 Bumped(in UInt256 fee, ulong percent) => fee * percent / 100 + 1;
+    private static UInt256 Bumped(in UInt256 fee) => fee * ReplacementBumpPercent / 100 + 1;
 
     public async Task<ulong> Submit(IReadOnlyList<byte[]> bundle, BundleTarget target, CancellationToken token)
     {
-        if (_unsubmitted is { } signed && bundle[0].AsSpan().SequenceEqual(signed.Raw))
-        {
-            _lastSubmitted = signed.Fees;
-        }
-
         ulong block = target.IsPinned
             ? target.Block
             : ((await l1.GetLatestBlock(token))?.Number ?? throw new L1SourceIncompleteException(0, "L1 does not report its latest block.")) + NextBlockSlack;
