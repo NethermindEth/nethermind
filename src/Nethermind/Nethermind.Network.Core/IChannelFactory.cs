@@ -11,5 +11,9 @@ public interface IChannelFactory
 
     IChannel CreateClient();
 
+    IStreamListener CreateStreamListener();
+
+    IStreamSocket CreateStreamSocket();
+
     IDatagramSocket CreateDatagramSocket();
 }

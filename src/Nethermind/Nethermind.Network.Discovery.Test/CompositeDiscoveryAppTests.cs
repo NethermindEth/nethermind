@@ -765,6 +765,10 @@ public class CompositeDiscoveryAppTests
         public IServerChannel CreateServer() => throw new NotSupportedException();
 
         public IChannel CreateClient() => throw new NotSupportedException();
+
+        public IStreamListener CreateStreamListener() => throw new NotSupportedException();
+
+        public IStreamSocket CreateStreamSocket() => throw new NotSupportedException();
     }
 
     /// <summary>

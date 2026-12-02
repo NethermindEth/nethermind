@@ -1275,6 +1275,10 @@ public class RlpxHostIntegrationTests
 
         public IChannel CreateClient() => new TcpSocketChannel();
 
+        public IStreamListener CreateStreamListener() => throw new NotSupportedException();
+
+        public IStreamSocket CreateStreamSocket() => throw new NotSupportedException();
+
         public IDatagramSocket CreateDatagramSocket() => throw new NotSupportedException();
     }
 
@@ -1286,6 +1290,10 @@ public class RlpxHostIntegrationTests
             new TcpServerSocketChannel(new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp));
 
         public abstract IChannel CreateClient();
+
+        public IStreamListener CreateStreamListener() => throw new NotSupportedException();
+
+        public IStreamSocket CreateStreamSocket() => throw new NotSupportedException();
 
         public IDatagramSocket CreateDatagramSocket() => throw new NotSupportedException();
     }

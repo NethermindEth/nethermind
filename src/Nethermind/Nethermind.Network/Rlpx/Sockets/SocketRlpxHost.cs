@@ -42,6 +42,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
     private readonly ILogManager _logManager;
     private readonly ILogger _logger;
     private readonly NetworkListenerState _listenerState;
+    private readonly IChannelFactory? _channelFactory;
     private readonly RlpxDialPolicy _dialPolicy;
     private readonly RlpxSessionTracker _sessions;
     private readonly Func<Node, CancellationToken, Task<bool>> _tryConnect;
@@ -60,7 +61,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
     private bool _shuttingDown;
 
     private RlpxProcessingThreads? _processingThreads;
-    private Socket? _listener;
+    private IStreamListener? _listener;
     private Task _acceptLoop = Task.CompletedTask;
     private bool _isInitialized;
 
@@ -73,7 +74,8 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         IIPResolver ipResolver,
         IPrivilegedIpProvider privilegedIpProvider,
         ILogManager logManager,
-        NetworkListenerState listenerState)
+        NetworkListenerState listenerState,
+        IChannelFactory? channelFactory = null)
     {
         ArgumentNullException.ThrowIfNull(serializationService);
         ArgumentNullException.ThrowIfNull(handshakeService);
@@ -88,6 +90,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         _logManager = logManager;
         _logger = logManager.GetClassLogger<SocketRlpxHost>();
         _listenerState = listenerState;
+        _channelFactory = channelFactory;
         SessionMonitor = sessionMonitor;
         LocalPort = networkConfig.P2PPort;
         // The peer filter needs the resolved external address before it can accept connections.
@@ -120,7 +123,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
     }
 
     /// <summary>Gets the endpoint the listener is bound to, once initialized.</summary>
-    internal IPEndPoint? ListenerEndPoint => _listener?.LocalEndPoint as IPEndPoint;
+    internal IPEndPoint? ListenerEndPoint => _listener?.LocalEndpoint;
 
     /// <summary>Gets the time a dial waits for the socket to connect.</summary>
     internal TimeSpan ConnectTimeout => _connectTimeout;
@@ -152,7 +155,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
             _processingThreads = processingThreads;
         }
 
-        Socket listener;
+        IStreamListener listener;
         try
         {
             listener = await RlpxListener.BindAsync(_listenerState, LocalPort, _logger, nameof(SocketRlpxHost), Bind);
@@ -165,7 +168,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         }
 
         // Read before the listener is published, after which a shutdown may dispose it.
-        IPEndPoint? endpoint = listener.LocalEndPoint as IPEndPoint;
+        IPEndPoint? endpoint = listener.LocalEndpoint;
 
         // A shutdown that started meanwhile has already looked for the listener, so it is closed here instead.
         bool shuttingDown;
@@ -192,22 +195,21 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         }
     }
 
-    private Task<Socket> Bind(IPAddress address)
+    private Task<IStreamListener> Bind(IPAddress address)
     {
-        Socket socket = RlpxListener.CreateSocket(address);
+        IStreamListener listener = _channelFactory?.CreateStreamListener() ?? new TcpStreamListener(RlpxListener.CreateSocket(address));
         try
         {
             NetworkHelper.HandlePortTakenError(() =>
             {
-                socket.Bind(new IPEndPoint(address, LocalPort));
-                socket.Listen(ListenBacklog);
-                return socket;
+                listener.Listen(new IPEndPoint(address, LocalPort), ListenBacklog);
+                return listener;
             }, LocalPort);
-            return Task.FromResult(socket);
+            return Task.FromResult(listener);
         }
         catch
         {
-            socket.Dispose();
+            listener.Dispose();
             throw;
         }
     }
@@ -218,12 +220,12 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
 
     private async Task AcceptLoopAsync()
     {
-        Socket listener = _listener!;
+        IStreamListener listener = _listener!;
         try
         {
             while (true)
             {
-                Socket socket;
+                IStreamSocket socket;
                 try
                 {
                     socket = await listener.AcceptAsync(_shutdown.Token);
@@ -267,12 +269,12 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         }
     }
 
-    private void Accept(Socket socket)
+    private void Accept(IStreamSocket socket)
     {
         IPEndPoint remote;
         try
         {
-            remote = (IPEndPoint)socket.RemoteEndPoint!;
+            remote = socket.RemoteEndpoint!;
         }
         catch (Exception e) when (e is SocketException or ObjectDisposedException)
         {
@@ -343,7 +345,8 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
 
         try
         {
-            Socket socket = new(node.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            IStreamSocket socket = _channelFactory?.CreateStreamSocket()
+                ?? new TcpStreamSocket(new Socket(node.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp));
             SocketRlpxConnection connection = CreateConnection(socket, HandshakeRole.Initiator);
             // Constructed before connecting, as RlpxHost constructs it at channel initialization; this starts its pong window.
             Session session = new(LocalPort, node, connection, _disconnectsAnalyzer, _logManager);
@@ -393,9 +396,9 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         }
     }
 
-    private SocketRlpxConnection CreateConnection(Socket socket, HandshakeRole role)
+    private SocketRlpxConnection CreateConnection(IStreamSocket socket, HandshakeRole role)
         => new(
-            new TcpRlpxSocket(socket),
+            socket,
             role,
             _handshakeService,
             _serializationService,
@@ -428,10 +431,14 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         }
     }
 
-    private void StartSession(Socket socket, SocketRlpxConnection connection, Session session)
+    private void StartSession(IStreamSocket socket, SocketRlpxConnection connection, Session session)
     {
-        SetSocketOption(socket, SocketOptionLevel.Tcp, SocketOptionName.NoDelay);
-        SetSocketOption(socket, SocketOptionLevel.Socket, SocketOptionName.KeepAlive);
+        if (socket is TcpStreamSocket tcp)
+        {
+            SetSocketOption(tcp.Socket, SocketOptionLevel.Tcp, SocketOptionName.NoDelay);
+            SetSocketOption(tcp.Socket, SocketOptionLevel.Socket, SocketOptionName.KeepAlive);
+        }
+
         try
         {
             _sessions.Activate(session, connection.Closed);
@@ -488,7 +495,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
     private async Task ShutdownAsync()
     {
         Task[] dials;
-        Socket? listener;
+        IStreamListener? listener;
         Task acceptLoop;
         lock (_lock)
         {

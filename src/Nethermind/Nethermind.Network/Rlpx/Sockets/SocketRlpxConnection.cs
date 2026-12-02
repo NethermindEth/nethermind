@@ -48,7 +48,7 @@ namespace Nethermind.Network.Rlpx.Sockets;
 /// <param name="pool">The pool of the connection's buffers; the shared one unless a test counts rentals.</param>
 /// <param name="receivePool">The pool of the receive pipe's segments; the shared one unless a test counts rentals.</param>
 internal sealed class SocketRlpxConnection(
-    IRlpxSocket socket,
+    IStreamSocket socket,
     HandshakeRole role,
     IHandshakeService handshakeService,
     IMessageSerializationService serializationService,
@@ -90,7 +90,7 @@ internal sealed class SocketRlpxConnection(
     private const int MaxRetainedSnappyOutputCapacity = 64 * 1024;
 
     private readonly ArrayPool<byte> _pool = pool ?? ArrayPool<byte>.Shared;
-    private readonly IRlpxSocket _socket = socket;
+    private readonly IStreamSocket _socket = socket;
     private readonly HandshakeRole _role = role;
     private readonly IHandshakeService _handshakeService = handshakeService;
     private readonly IMessageSerializationService _serializationService = serializationService;
@@ -240,7 +240,7 @@ internal sealed class SocketRlpxConnection(
         _idleTimer?.Dispose();
         _receiveCancellation.Cancel();
         _sendCancellation.Cancel();
-        _socket.Close();
+        _socket.Dispose();
         Interlocked.Exchange(ref _queueCapacity, null)?.TrySetResult();
         _closed.TrySetResult();
     }

@@ -9,8 +9,10 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Logging;
 using Nethermind.Network.Config;
+using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.EventArg;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Rlpx.Sockets;
@@ -151,6 +153,43 @@ public class SocketRlpxHostTests
         finally
         {
             await host.Shutdown();
+        }
+    }
+
+    [Test]
+    public async Task Connects_through_the_channel_factory_on_addresses_that_cannot_be_bound()
+    {
+        // Private addresses, which the dial policy accepts, that no local interface normally has, so a real socket
+        // can't bind them.
+        IPEndPoint listenerEndpoint = new(IPAddress.Parse("10.255.255.1"), 1);
+        IPEndPoint dialerEndpoint = new(IPAddress.Parse("10.255.255.2"), 2);
+        string networkGroup = TestContext.CurrentContext.Test.ID;
+        await using IContainer listenerContainer = CreateInMemoryContainer(listenerEndpoint);
+        await using IContainer dialerContainer = CreateInMemoryContainer(dialerEndpoint);
+        IRlpxHost listener = listenerContainer.Resolve<IRlpxHost>();
+        IRlpxHost dialer = dialerContainer.Resolve<IRlpxHost>();
+        TaskCompletionSource<ISession> inbound = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        listener.SessionCreated += (_, e) => inbound.TrySetResult(e.Session);
+        try
+        {
+            await listener.Init();
+            await dialer.Init();
+
+            Assert.That(await dialer.ConnectAsync(new Node(TestItem.PublicKeyA, listenerEndpoint)), Is.True);
+            ISession session = await inbound.Task.WaitAsync(Timeout);
+            Assert.That((session.RemoteHost, session.RemotePort), Is.EqualTo((dialerEndpoint.Address.ToString(), dialerEndpoint.Port)));
+        }
+        finally
+        {
+            await dialer.Shutdown();
+            await listener.Shutdown();
+        }
+
+        IContainer CreateInMemoryContainer(IPEndPoint endpoint)
+        {
+            string ip = endpoint.Address.ToString();
+            LocalChannelFactory channelFactory = new(networkGroup, new NetworkConfig { LocalIp = ip, P2PPort = endpoint.Port });
+            return CreateListenerContainer(ip, endpoint.Address, endpoint.Port, channelFactory: channelFactory, transport: RlpxTransport.Sockets);
         }
     }
 
