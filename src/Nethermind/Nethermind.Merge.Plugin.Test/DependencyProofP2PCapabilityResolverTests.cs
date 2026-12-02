@@ -38,13 +38,13 @@ public class DependencyProofP2PCapabilityResolverTests
     [TestCase(DependencyProofAggregation.BuilderOnly, true, false, TestName = "Builder-only aggregation: no eth75")]
     [TestCase(DependencyProofAggregation.None, true, false, TestName = "No aggregation: no eth75")]
     public void Resolve_advertises_eth75_when_aggregating_the_mempool_once_eip8288_is_scheduled(
-        DependencyProofAggregation aggregation, bool eip8288Scheduled, bool advertised)
+        DependencyProofAggregation aggregation, bool dependencyProofScheduled, bool advertised)
     {
-        HashSet<Capability> capabilities = Resolve(transitionFinished: true, BlobsSupportMode.Disabled, eip7594Enabled: false, eip8288Scheduled, aggregation);
+        HashSet<Capability> capabilities = Resolve(transitionFinished: true, BlobsSupportMode.Disabled, eip7594Enabled: false, dependencyProofScheduled, aggregation);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(capabilities.Contains(new Capability(Protocol.Eth, EthVersions.Eth74)), Is.EqualTo(eip8288Scheduled));
+            Assert.That(capabilities.Contains(new Capability(Protocol.Eth, EthVersions.Eth74)), Is.EqualTo(dependencyProofScheduled));
             Assert.That(capabilities.Contains(new Capability(Protocol.Eth, EthVersions.Eth75)), Is.EqualTo(advertised));
         }
     }
