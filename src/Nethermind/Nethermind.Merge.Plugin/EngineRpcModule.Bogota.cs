@@ -111,6 +111,8 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
 
         if (undecided && executionPayloadParams is { InclusionLists: { } retainedLists, OmissionClaims: { } retainedClaims })
             RetainedInclusionInputs.Retain(submission, executionPayload, retainedLists, retainedClaims);
+        else if (statusV2.InclusionListSatisfied is { } verdict)
+            RetainedInclusionInputs.Decide(submission, executionPayload, verdict);
         else
             RetainedInclusionInputs.Release(submission, executionPayload.BlockHash);
 
@@ -123,6 +125,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     /// <returns><c>null</c> when the head was not seen by <c>engine_newPayloadV6</c> or its check is undecidable.</returns>
     private async Task<bool?> HeadInclusionVerdict(Hash256 headBlockHash)
     {
+        if (RetainedInclusionInputs.TryGetVerdict(headBlockHash, out bool kept)) return kept;
         if (_inclusionVerdicts.TryGet(headBlockHash, out bool cached)) return cached;
         if (!RetainedInclusionInputs.TryGet(headBlockHash, out InclusionInputRetention.Inputs? retained)) return null;
 
@@ -130,7 +133,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         if (verdict is { } satisfied)
         {
             _inclusionVerdicts.Set(headBlockHash, satisfied);
-            RetainedInclusionInputs.Release(retained);
+            RetainedInclusionInputs.Decide(retained, satisfied);
         }
 
         return verdict;

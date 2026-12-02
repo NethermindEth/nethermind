@@ -604,6 +604,40 @@ public partial class EngineModuleTests
         }
     }
 
+    [TestCase(false, TestName = "ForkchoiceUpdatedV5_reports_the_verdict_of_a_valid_tip_past_many_later_verdicts")]
+    [TestCase(true, TestName = "ForkchoiceUpdatedV5_reports_the_verdict_of_an_accepted_tip_past_many_later_verdicts")]
+    public async Task ForkchoiceUpdatedV5_reports_the_verdict_of_a_live_tip_past_many_later_verdicts(bool undecidedAtFirst)
+    {
+        HeadStateInterceptor headState = new();
+        using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState);
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 parent = chain.BlockTree.HeadHash;
+        ExecutionPayloadV4 tip = await BuildEmptyPayload(rpc, parent);
+        ExecutionPayloadV4 sibling = (await BuildBogotaPayload(rpc, parent, BuildBogotaPayloadAttributes(inclusionList: [], slotNumber: 2))).Data!.ExecutionPayload;
+        ForkchoiceStateV1 forkchoice = new(tip.BlockHash, parent, parent);
+
+        if (undecidedAtFirst) headState.PrunedBlock = tip.BlockHash;
+        await NewPayloadV6(rpc, tip, [], [Rlp.Encode(BuildInclusionListTransfer())]);
+        headState.PrunedBlock = null;
+        ResultWrapper<ForkchoiceUpdatedV1Result> first = await rpc.engine_forkchoiceUpdatedV5(forkchoice);
+        sibling.ExecutionRequests = [];
+        for (int i = 0; i < 2100; i++)
+        {
+            sibling.PrevRandao = Keccak.Compute(((ulong)i).ToBigEndianByteArray());
+            sibling.BlockHash = sibling.TryGetBlock().Data!.CalculateHash();
+            ResultWrapper<PayloadStatusV2> later = await NewPayloadV6(rpc, sibling, [], []);
+            Assert.That(later.Data.InclusionListSatisfied, Is.True, later.Data.ValidationError);
+        }
+        ResultWrapper<ForkchoiceUpdatedV1Result> second = await rpc.engine_forkchoiceUpdatedV5(forkchoice);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(HeadVerdict(first), Is.False);
+            Assert.That(second.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(HeadVerdict(second), Is.False);
+        }
+    }
+
     [Test]
     public async Task NewPayloadV6_releases_retained_inclusion_inputs_once_a_resubmission_gets_a_verdict()
     {

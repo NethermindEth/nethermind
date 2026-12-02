@@ -132,6 +132,101 @@ public class InclusionInputRetentionTests
     }
 
     [Test]
+    public void Verdict_replaces_the_retained_inputs_of_its_payload()
+    {
+        InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
+        retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
+
+        retention.Decide(retention.BeginSubmission(Payload.BlockHash), Payload, false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.False);
+            Assert.That(retention.TryGetVerdict(Payload.BlockHash, out bool satisfied), Is.True);
+            Assert.That(satisfied, Is.False);
+        }
+    }
+
+    [Test]
+    public void Late_verdict_does_not_replace_the_verdict_of_a_later_submission()
+    {
+        InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
+        long earlier = retention.BeginSubmission(Payload.BlockHash);
+        long later = retention.BeginSubmission(Payload.BlockHash);
+
+        retention.Decide(later, Payload, true);
+        retention.Decide(earlier, Payload, false);
+
+        retention.TryGetVerdict(Payload.BlockHash, out bool satisfied);
+        Assert.That(satisfied, Is.True);
+    }
+
+    [Test]
+    public void Verdict_of_retained_inputs_is_kept_only_while_they_are_retained()
+    {
+        InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
+        retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
+        retention.TryGet(Payload.BlockHash, out InclusionInputRetention.Inputs? replaced);
+        retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
+        retention.TryGet(Payload.BlockHash, out InclusionInputRetention.Inputs? retained);
+
+        retention.Decide(replaced!, true);
+        bool keptForReplacedInputs = retention.TryGetVerdict(Payload.BlockHash, out _);
+        retention.Decide(retained!, true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(keptForReplacedInputs, Is.False);
+            Assert.That(retention.TryGetVerdict(Payload.BlockHash, out bool satisfied), Is.True);
+            Assert.That(satisfied, Is.True);
+            Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.False);
+        }
+    }
+
+    [Test]
+    public void Child_submission_retires_the_verdict_of_its_parent()
+    {
+        InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
+
+        retention.Decide(retention.BeginSubmission(Payload.BlockHash), Payload, true);
+        retention.Submitted(Child);
+
+        Assert.That(retention.TryGetVerdict(Payload.BlockHash, out _), Is.False);
+    }
+
+    [Test]
+    public void Late_verdict_is_not_kept_for_a_payload_whose_child_was_submitted()
+    {
+        InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
+        long submission = retention.BeginSubmission(Payload.BlockHash);
+
+        retention.Submitted(Child);
+        retention.Decide(submission, Payload, true);
+
+        Assert.That(retention.TryGetVerdict(Payload.BlockHash, out _), Is.False);
+    }
+
+    [Test]
+    public void Finality_retires_verdicts_up_to_the_finalized_block_except_its_own()
+    {
+        InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
+        foreach (ExecutionPayloadV4 payload in (ExecutionPayloadV4[])[Child, ChildOnAnotherBranch, Later])
+        {
+            retention.Submitted(payload);
+            retention.Decide(retention.BeginSubmission(payload.BlockHash), payload, true);
+        }
+
+        retention.ReleaseFinalized(Child.BlockHash);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retention.TryGetVerdict(ChildOnAnotherBranch.BlockHash, out _), Is.False);
+            Assert.That(retention.TryGetVerdict(Child.BlockHash, out _), Is.True);
+            Assert.That(retention.TryGetVerdict(Later.BlockHash, out _), Is.True);
+        }
+    }
+
+    [Test]
     public void Finality_releases_inputs_below_a_finalized_block_that_was_never_submitted()
     {
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();

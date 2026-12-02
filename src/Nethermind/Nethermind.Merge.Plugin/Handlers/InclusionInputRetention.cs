@@ -13,12 +13,15 @@ using Nethermind.Merge.Plugin.Data;
 
 namespace Nethermind.Merge.Plugin.Handlers;
 
-/// <summary>Inclusion inputs of payloads without a verdict, kept while each is a branch tip (bogota.md engine_newPayloadV6 point 4).</summary>
+/// <summary>Inclusion inputs of payloads without a verdict, and the verdicts of checked payloads, kept while each is a
+/// branch tip (bogota.md engine_newPayloadV6 point 4, engine_forkchoiceUpdatedV5 point 2).</summary>
 internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
 {
     private readonly Lock _lock = new();
 
     private readonly Dictionary<ValueHash256, Inputs> _tips = [];
+
+    private readonly Dictionary<ValueHash256, Verdict> _verdicts = [];
 
     private readonly Dictionary<ValueHash256, Generation> _generations = [];
 
@@ -62,12 +65,25 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
             if (Supersedes(submission, blockHash)) _tips.Remove(blockHash);
         }
     }
-    public void Release(Inputs inputs)
+    public void Decide(long submission, ExecutionPayload executionPayload, bool satisfied)
+    {
+        lock (_lock)
+        {
+            if (!Supersedes(submission, executionPayload.BlockHash)) return;
+
+            _tips.Remove(executionPayload.BlockHash);
+            KeepVerdict(executionPayload, satisfied);
+        }
+    }
+    public void Decide(Inputs inputs, bool satisfied)
     {
         lock (_lock)
         {
             ValueHash256 blockHash = inputs.ExecutionPayload.BlockHash;
-            if (_tips.TryGetValue(blockHash, out Inputs? retained) && ReferenceEquals(retained, inputs)) _tips.Remove(blockHash);
+            if (!_tips.TryGetValue(blockHash, out Inputs? retained) || !ReferenceEquals(retained, inputs)) return;
+
+            _tips.Remove(blockHash);
+            KeepVerdict(inputs.ExecutionPayload, satisfied);
         }
     }
     public void Submitted(ExecutionPayload executionPayload)
@@ -77,6 +93,7 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
             _submittedNumbers.Set(executionPayload.BlockHash, executionPayload.BlockNumber);
             _parents.Set(executionPayload.ParentHash);
             _tips.Remove(executionPayload.ParentHash);
+            _verdicts.Remove(executionPayload.ParentHash);
         }
     }
     public void ReleaseFinalized(Hash256 finalizedBlockHash)
@@ -96,14 +113,40 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
                     (passed ??= []).Add(tip.Key);
             }
 
+            foreach (KeyValuePair<ValueHash256, Verdict> verdict in _verdicts)
+            {
+                if (verdict.Value.BlockNumber <= finalizedNumber && verdict.Key != finalizedBlockHash.ValueHash256)
+                    (passed ??= []).Add(verdict.Key);
+            }
+
             if (passed is null) return;
-            foreach (ValueHash256 blockHash in passed) _tips.Remove(blockHash);
+            foreach (ValueHash256 blockHash in passed)
+            {
+                _tips.Remove(blockHash);
+                _verdicts.Remove(blockHash);
+            }
         }
     }
 
     public bool TryGet(Hash256 blockHash, [NotNullWhen(true)] out Inputs? inputs)
     {
         lock (_lock) return _tips.TryGetValue(blockHash, out inputs);
+    }
+
+    public bool TryGetVerdict(Hash256 blockHash, out bool satisfied)
+    {
+        lock (_lock)
+        {
+            bool found = _verdicts.TryGetValue(blockHash, out Verdict verdict);
+            satisfied = verdict.Satisfied;
+            return found;
+        }
+    }
+
+    private void KeepVerdict(ExecutionPayload executionPayload, bool satisfied)
+    {
+        if (!_parents.Get(executionPayload.BlockHash))
+            _verdicts[executionPayload.BlockHash] = new Verdict(executionPayload.BlockNumber, satisfied);
     }
 
     private bool Supersedes(long submission, Hash256 blockHash)
@@ -114,6 +157,8 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
         generation.Latest = submission;
         return true;
     }
+
+    private readonly record struct Verdict(ulong BlockNumber, bool Satisfied);
 
     private sealed class Generation
     {
