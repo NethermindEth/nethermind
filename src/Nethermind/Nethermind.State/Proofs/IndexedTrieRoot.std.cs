@@ -230,6 +230,7 @@ internal static partial class IndexedTrieRoot
         private Hash256 CalculateMultiBlockSequential<TProof>(ref ProofState proof)
             where TProof : struct, IFlag
         {
+            _encoder.PreparePositions(_items, 0, _items.Length);
             using ArrayPoolListRef<NodeReference> references = new(_items.Length, _items.Length);
             for (int start = 0; start < _items.Length; start += LeafBatchSize)
                 CalculateMultiBlockLeafBatch(start, Math.Min(start + LeafBatchSize, _items.Length), references.AsSpan());
@@ -251,6 +252,7 @@ internal static partial class IndexedTrieRoot
                 int count = inputs.Count;
                 int start = batch * LeafBatchSize;
                 int end = start + Math.Min(LeafBatchSize, count - start);
+                leafEncoder.PreparePositions(inputs.AsSpan(), start, end);
                 Span<int> batchLengths = stackalloc int[leafEncoder.Batching == LeafBatching.MultiBlock && valueLengths is null ? LeafBatchSize : 0];
                 batchLengths.Fill(-1);
                 Calculator<T, TEncoder> calculator = new(inputs.AsSpan(), leafEncoder,
@@ -456,6 +458,7 @@ internal static partial class IndexedTrieRoot
         {
             if (_leaves.IsEmpty)
             {
+                _encoder.PreparePositions(_items, 0, _items.Length);
                 if (_items.Length == 1)
                 {
                     Key key = GetKey(0, 1);

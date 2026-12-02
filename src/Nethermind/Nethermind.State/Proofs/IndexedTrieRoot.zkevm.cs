@@ -27,6 +27,7 @@ internal static partial class IndexedTrieRoot
         public Hash256 Calculate(bool canBeParallel = true, int minItemsForParallel = MinItemsForParallelRootHash)
         {
             if (_items.IsEmpty) return Keccak.EmptyTreeHash;
+            _encoder.PreparePositions(_items, 0, _items.Length);
             if (_items.Length == 1) return ToRootHash(Leaf(GetKey(0, 1), 0, 0));
             return ToRootHash(Build<OffFlag, OffFlag>(0, _items.Length, 0, ref Unsafe.NullRef<ProofState>()));
         }

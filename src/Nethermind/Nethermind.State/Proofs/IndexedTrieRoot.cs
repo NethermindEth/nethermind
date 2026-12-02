@@ -44,6 +44,7 @@ internal static partial class IndexedTrieRoot
     internal interface IValueEncoder<T>
     {
         LeafBatching Batching { get; }
+        void PreparePositions(ReadOnlySpan<T> items, int start, int end);
         ReadOnlySpan<byte> GetEncodedValue(T item);
         int GetLength(T item);
         void Encode(ref RlpWriter writer, T item);
@@ -245,7 +246,7 @@ internal static partial class IndexedTrieRoot
         root.Length == Keccak.Size ? new Hash256(root.Value) : Keccak.Compute(root.Value.Bytes[..root.Length]);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int GetIndex(int position, int count) =>
+    internal static int GetIndex(int position, int count) =>
         GetIndexFromZeroPosition(position, Math.Min(count - 1, 127));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

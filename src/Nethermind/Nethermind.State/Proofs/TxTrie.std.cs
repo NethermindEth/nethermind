@@ -106,6 +106,7 @@ public sealed partial class TxTrie
     private readonly struct EncodedMemoryEncoder : IndexedTrieRoot.IValueEncoder<ReadOnlyMemory<byte>>
     {
         public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.Encoded;
+        public void PreparePositions(ReadOnlySpan<ReadOnlyMemory<byte>> items, int start, int end) { }
         public ReadOnlySpan<byte> GetEncodedValue(ReadOnlyMemory<byte> item) => item.Span;
         public int GetLength(ReadOnlyMemory<byte> item) => item.Length;
         public void Encode(ref RlpWriter writer, ReadOnlyMemory<byte> item) => writer.WriteEncoded(item.Span);

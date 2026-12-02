@@ -205,6 +205,7 @@ public class TxTrieTests(bool useEip2718)
     private readonly struct TestValueEncoder(bool multiBlock, int[]? lengthCalls = null, int? reportedLength = null) : IndexedTrieRoot.IValueEncoder<byte[]>
     {
         public IndexedTrieRoot.LeafBatching Batching => multiBlock ? IndexedTrieRoot.LeafBatching.MultiBlock : IndexedTrieRoot.LeafBatching.Encoded;
+        public void PreparePositions(ReadOnlySpan<byte[]> items, int start, int end) { }
         public ReadOnlySpan<byte> GetEncodedValue(byte[] item) => multiBlock ? default : item;
         public int GetLength(byte[] item)
         {
