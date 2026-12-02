@@ -73,11 +73,26 @@ public class ChainSpecParametersProvider : IChainSpecParametersProvider
     // missing seal engine.
     private string NoSealEngineMessage()
     {
-        string[] unrecognized = _chainSpecParameters.Keys
-            .Where(name => !_instances.Values.Any(p => string.Equals(p.EngineName, name, StringComparison.InvariantCultureIgnoreCase)))
-            .ToArray();
+        List<string> unrecognized = [];
+        foreach (string name in _chainSpecParameters.Keys)
+        {
+            bool recognized = false;
+            foreach (IChainSpecEngineParameters instance in _instances.Values)
+            {
+                if (string.Equals(instance.EngineName, name, StringComparison.InvariantCultureIgnoreCase))
+                {
+                    recognized = true;
+                    break;
+                }
+            }
 
-        return unrecognized.Length == 0
+            if (!recognized)
+            {
+                unrecognized.Add(name);
+            }
+        }
+
+        return unrecognized.Count == 0
             ? "No seal engine in chain spec"
             : $"No seal engine in chain spec; unrecognized engine(s): {string.Join(", ", unrecognized)}";
     }
