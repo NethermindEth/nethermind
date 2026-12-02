@@ -10,6 +10,7 @@ using System.Text;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Spec;
@@ -3888,6 +3889,46 @@ namespace Nethermind.TxPool.Test
                 Assert.That(result, Is.EqualTo(AcceptTxResult.NotSupportedTxType), "frame transactions must be rejected at pool ingress");
                 Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(0), "no frame transaction may enter the pool");
             }
+        }
+
+        [Test]
+        public async Task SubmitTx_PluginTxType_RejectedByRegisteredIncomingFilter()
+        {
+            // Like a deposit: unsigned, its sender a field, and valid for block validation, so only the plugin's filter keeps it out.
+            const TxType pluginTxType = (TxType)0x7D;
+            using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+                .AddSingleton<IIncomingTxFilter>(new RejectTxTypeFilter(pluginTxType)));
+            chain.Container.Resolve<TxValidator>().RegisterValidator(pluginTxType, Always.Valid);
+            TxDecoder.Instance.RegisterDecoder(pluginTxType, new EIP1559TxDecoder());
+            try
+            {
+                Transaction tx = Build.A.Transaction
+                    .WithType(pluginTxType)
+                    .WithHash(TestItem.KeccakA)
+                    .WithNonce(0)
+                    .WithGasLimit(100_000)
+                    .WithTo(TestItem.AddressB)
+                    .WithSenderAddress(TestItem.AddressA)
+                    .TestObject;
+
+                AcceptTxResult result = chain.TxPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(result, Is.EqualTo(AcceptTxResult.NotSupportedTxType));
+                    Assert.That(chain.TxPool.GetPendingTransactionsCount(), Is.Zero);
+                }
+            }
+            finally
+            {
+                TxDecoder.Instance.RegisterDecoder(pluginTxType, null!);
+            }
+        }
+
+        private sealed class RejectTxTypeFilter(TxType txType) : IIncomingTxFilter
+        {
+            public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions) =>
+                tx.Type == txType ? AcceptTxResult.NotSupportedTxType : AcceptTxResult.Accepted;
         }
 
         [Test]
