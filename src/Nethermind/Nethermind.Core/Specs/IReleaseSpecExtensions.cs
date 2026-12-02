@@ -93,7 +93,8 @@ public static partial class IReleaseSpecExtensions
                 : ulong.MaxValue;
 
         /// <summary>The part of <see cref="GetTxGasLimitCap"/> the transaction processor rejects by itself,
-        /// including when validation is skipped.</summary>
+        /// including when validation is skipped, unless the caller skips the transaction gas caps as <c>eth_call</c>
+        /// and <c>debug_traceCall</c> do.</summary>
         /// <remarks>
         /// EIP-7825's execution-gas cap is checked by <c>GasLimitCapTxValidator</c> and the gas estimator only, so a
         /// caller that defaults an omitted gas limit for <c>eth_call</c>-style requests must clamp by this rather than

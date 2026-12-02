@@ -78,9 +78,14 @@ public static class ITransactionProcessorExtensions
         }
 
         public TransactionResult CallAndRestore(Transaction transaction, in BlockExecutionContext blockExecutionContext, ITxTracer txTracer)
+            => transactionProcessor.CallAndRestore(transaction, in blockExecutionContext, txTracer, ExecutionOptions.None);
+
+        /// <param name="extraOptions">Options added to <see cref="ExecutionOptions.CommitAndRestore"/>.</param>
+        public TransactionResult CallAndRestore(Transaction transaction, in BlockExecutionContext blockExecutionContext, ITxTracer txTracer,
+            ExecutionOptions extraOptions)
         {
             transactionProcessor.SetBlockExecutionContext(in blockExecutionContext);
-            return transactionProcessor.CallAndRestore(transaction, txTracer);
+            return transactionProcessor.Process(transaction, txTracer, ExecutionOptions.CommitAndRestore | extraOptions);
         }
 
         public TransactionResult BuildUp(Transaction transaction, in BlockExecutionContext blockExecutionContext, ITxTracer txTracer)

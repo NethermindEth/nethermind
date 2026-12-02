@@ -159,7 +159,8 @@ public class LegacyTransactionForRpc : SignableTransactionForRpc, ITxTyped, IFro
         tx.SenderAddress = From ?? Address.Zero;
 
         // Omitted gas falls back to the lower of the RPC gas cap and the processor-enforced cap; an explicit gas
-        // is only lowered to the RPC gas cap, so a request above the processor-enforced cap still fails validation.
+        // is only lowered to the RPC gas cap, so a request above the processor-enforced cap still fails validation in
+        // eth_estimateGas and eth_createAccessList; eth_call and debug_traceCall skip the cap.
         // Explicit zero is a literal request that fails the intrinsic gas check, not a missing-gas default.
         ulong effectiveCap = gasCap.EffectiveGasCap();
         ulong processorCap = spec?.GetProcessorEnforcedTxGasLimitCap() ?? ulong.MaxValue;
