@@ -427,7 +427,7 @@ public class DebugBridge : IDebugBridge
 
     public Hash256? GetTransactionBlockHash(Hash256 transactionHash) => _receiptStorage.FindBlockHash(transactionHash);
 
-    GethStyleTracer.CallBatch? IDebugBridge.OpenCallBatch(BlockHeader header, GethTraceOptions options) => _tracer.OpenCallBatch(header, options);
+    internal GethStyleTracer.CallBatch? OpenCallBatch(BlockHeader header, GethTraceOptions options) => (_tracer as GethStyleTracer)?.OpenCallBatch(header, options);
 
     public IEnumerable<IEnumerable<GethLikeTxTrace>> GetBundleTraces(TransactionBundle[] bundles, BlockParameter blockParameter, ulong? gasCap, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions = null)
     {
@@ -435,7 +435,7 @@ public class DebugBridge : IDebugBridge
         // Bundles without their own block overrides run on the header with the trace options' overrides applied.
         IReleaseSpec? spec = header is null ? null : _specProvider.GetSpec(gethTraceOptions?.BlockOverrides?.ApplyTo(header) ?? header);
         using GethStyleTracer.CallBatch? batch = header is not null && TransactionBundle.HasMultipleCalls(bundles)
-            ? _tracer.OpenCallBatch(header, gethTraceOptions ?? GethTraceOptions.Default) : null;
+            ? OpenCallBatch(header, gethTraceOptions ?? GethTraceOptions.Default) : null;
         foreach (TransactionBundle bundle in bundles)
         {
             yield return GetBundleTrace(bundle, blockParameter, gasCap, spec, cancellationToken, gethTraceOptions, batch);

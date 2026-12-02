@@ -18,6 +18,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.ClearScript;
 using Microsoft.ClearScript.JavaScript;
+using Microsoft.ClearScript.V8;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -2960,6 +2961,22 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
             Assert.That(second, Is.SameAs(first));
             Assert.That(second.GetTracerScript(script), Is.SameAs(first.GetTracerScript(script)));
         }
+    }
+
+    [Test]
+    public void Call_batch_runs_the_next_tracer_after_a_heap_limit_violation()
+    {
+        const string script = "{result:function(){return 7;}}";
+        using TracerRuntime.Batch batch = new();
+        using (V8ScriptEngine first = batch.Get(script).CreateScriptEngine(V8ScriptEngineFlags.None))
+        {
+            first.MaxRuntimeHeapSize = 1;
+            Assert.That(() => first.Evaluate("1"), Throws.InstanceOf(typeof(IScriptEngineException)).With.Message.Contains("memory limit"));
+        }
+
+        using Engine next = new(Shanghai.Instance, batch.Get(script));
+        using ScriptObject tracer = (ScriptObject)next.CreateTracer(script);
+        Assert.That(tracer.InvokeMethod("result"), Is.EqualTo(7));
     }
 
     private static int RunAllocationBurst()

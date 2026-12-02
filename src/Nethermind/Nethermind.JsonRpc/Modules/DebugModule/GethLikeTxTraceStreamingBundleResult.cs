@@ -78,7 +78,7 @@ public sealed class GethLikeTxTraceStreamingBundleResult : JsonStreamingResultBa
     protected override void EmitContent(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken)
     {
         using GethStyleTracer.CallBatch? batch = Header is not null && TransactionBundle.HasMultipleCalls(_bundles)
-            ? _bridge.OpenCallBatch(Header, _options) : null;
+            ? (_bridge as DebugBridge)?.OpenCallBatch(Header, _options) : null;
         writer.WriteStartArray();
         try
         {

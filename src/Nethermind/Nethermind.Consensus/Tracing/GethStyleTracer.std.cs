@@ -487,9 +487,9 @@ public partial class GethStyleTracer(
             // A seed skips the prefix, whose logs a traced prefix is there to count.
             IBlockTracer executionTracer = TransactionTraceBoundary.WrapAt(
                 traced, txHash, txIndex, !useBlockAsBase && unaltered && !tracePreceding ? prefixSeeds : null);
-            if (executionTracer is TransactionTraceBoundary boundary) boundary.CallBatch = batch;
+            if (executionTracer is TransactionTraceBoundary boundary) boundary.CallBatch = batch?.Preparation;
             components.BlockchainProcessor.Process(block, processingOptions, executionTracer, cancellationToken);
-            if (overridesTracer is { IsPrepared: false }) throw new InvalidOperationException($"The state overrides of the call in block {block.Number} were not applied.");
+            if (options.StateOverrides is not null && overridesTracer is { IsPrepared: false }) throw new InvalidOperationException($"The state overrides of the call in block {block.Number} were not applied.");
             return (tracePreceding ? KeepTrace(tracer.BuildResult(), txHash) : tracer.BuildResult()).SingleOrDefault();
         }
         catch (Exception exception) when (tracer is GethLikeBlockDeadlineTracer deadline)
