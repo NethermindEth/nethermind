@@ -412,10 +412,10 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         TGasPolicy.Refund(ref gas, in childGas);
         TGasPolicy.RepayStateGasSpill(ref gas);
         ReturnDataBuffer = outputData;
-        result = stack.PushBytes<TTracingInst>(StatusCode.SuccessBytes.Span);
         int copyLength = outputData.Length;
         if (outputLength < (UInt256)copyLength)
             copyLength = (int)outputLength.u0;
+        result = stack.PushBytes<TTracingInst>(StatusCode.SuccessBytes.Span);
         if (result == EvmExceptionType.None && copyLength > 0)
             memory.SaveAfterGas(in outputOffset, outputData.Span[..copyLength]);
         return true;

@@ -1428,43 +1428,50 @@ public class GuestDispatchDifferentialTests
         }
     }
 
-    public enum CallTarget { NoCode, Code, Delegation, Precompile, FailingPrecompile }
+    public enum CallTarget { NoCode, Code, Delegation, Precompile, FailingPrecompile, ExpensivePrecompile }
 
     /// <summary>The call opcodes, each in a frame that is static or not, with no caller balance (-1), and the CALL and
-    /// CALLCODE outside a static frame with a caller balance of zero or one wei.</summary>
+    /// CALLCODE outside a static frame with a caller balance of zero or one wei, and a CALLCODE in a static frame that moves one wei.</summary>
     private static readonly (Instruction Op, bool IsStatic, int Balance)[] CallKinds =
     [
         .. new[] { Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL }
             .SelectMany(static op => new[] { (op, false, -1), (op, true, -1) }),
-        (Instruction.CALL, false, 0), (Instruction.CALL, false, 1), (Instruction.CALLCODE, false, 0), (Instruction.CALLCODE, false, 1)
+        (Instruction.CALL, false, 0), (Instruction.CALL, false, 1), (Instruction.CALLCODE, false, 0), (Instruction.CALLCODE, false, 1),
+        (Instruction.CALLCODE, true, 1)
     ];
 
     /// <remarks>
     /// Two calls reach an account with no code, first cold and then warm, and a third reaches the target: an account
-    /// with no code, one with code, one that delegates to code under EIP-7702, the identity precompile, or a precompile
-    /// that fails once it runs, at a dead account that a value transfer charges as new. At code its frame runs nested in the chain; a precompile runs inline; the chain goes on either way. The calls expand memory over their input or output, or need no expansion. Every amount
+    /// with no code, one with code, one that delegates to code under EIP-7702, the identity precompile, a precompile
+    /// that fails once it runs, at a dead account that a value transfer charges as new, or a precompile that returns its
+    /// input but charges more than the call's gas and stipend. At code its frame runs nested in the chain; a precompile runs inline; the chain goes on either way. The calls expand memory over their input or output, or need no expansion. The third call copies a window of the output
+    /// into fresh memory, or copies no output into memory that holds data. Every amount
     /// of gas up to the program's need puts the end of the gas inside each charge.
     /// The calls move no value, except in a static frame, where each CALL moves value and faults, and where the caller
     /// holds a balance: each CALL or CALLCODE then moves one wei, which a balance of zero cannot cover. Under EIP-7708
     /// only a CALL that moves value to a precompile that succeeds logs the transfer.
     /// The reference is the cancelable table: a traced call enters a frame even at no code, so that the tracer sees it.
+    /// A call that moves value to a precompile is compared with the traced table instead, which keeps the frame, as the
+    /// cancelable one runs it in the caller too.
     /// </remarks>
     [Test]
     public void Calls_match_the_shared_handlers(
         [ValueSource(nameof(CallKinds))] (Instruction Op, bool IsStatic, int Balance) kind,
         [Values] CallTarget target,
-        [ValueSource(nameof(StorageLoadForks))] IReleaseSpec spec)
+        [ValueSource(nameof(StorageLoadForks))] IReleaseSpec spec,
+        [Values] bool copiesOutput)
     {
         (Instruction op, bool isStatic, int balance) = kind;
         UInt256? callerBalance = balance < 0 ? null : (UInt256)balance;
         byte value = (isStatic && op == Instruction.CALL) || callerBalance is not null ? (byte)1 : (byte)0;
-        bool toPrecompile = target is CallTarget.Precompile or CallTarget.FailingPrecompile;
+        bool toPrecompile = target is CallTarget.Precompile or CallTarget.FailingPrecompile or CallTarget.ExpensivePrecompile;
         bool movesValueToPrecompile = toPrecompile && callerBalance is not null;
         Address noCode = new("0x00000000000000000000000000000000000000ab");
         Address withCode = new("0x00000000000000000000000000000000000000bb");
         Address delegating = new("0x00000000000000000000000000000000000000cc");
         Address identity = new("0x0000000000000000000000000000000000000004");
         Address failing = DeadAccount;
+        Address expensive = new("0x00000000000000000000000000000000000000ef");
         CodeInfo code = new(new[] { (byte)Instruction.STOP });
         ICodeInfoRepository repository = Substitute.For<ICodeInfoRepository>();
         repository.GetCachedCodeInfo(Arg.Any<Address>(), Arg.Any<bool>(), Arg.Any<IReleaseSpec>(), out Arg.Any<Address?>())
@@ -1475,21 +1482,22 @@ public class GuestDispatchDifferentialTests
                 return account == withCode ? code
                     : account == identity ? new CodeInfo(IdentityPrecompile.Instance)
                     : account == failing ? new CodeInfo(FailingPrecompile.Instance)
+                    : account == expensive ? new CodeInfo(ExpensivePrecompile.Instance)
                     : CodeInfo.Empty;
             });
         repository.GetDelegatedCodeInfo(withCode, Arg.Any<IReleaseSpec>()).Returns(code);
 
-        Address last = target switch { CallTarget.NoCode => noCode, CallTarget.Code => withCode, CallTarget.Precompile => identity, CallTarget.FailingPrecompile => failing, _ => delegating };
+        Address last = target switch { CallTarget.NoCode => noCode, CallTarget.Code => withCode, CallTarget.Precompile => identity, CallTarget.FailingPrecompile => failing, CallTarget.ExpensivePrecompile => expensive, _ => delegating };
         byte[] program =
         [
             // A traced call enters a frame even at no code, which the traced reference of a value transfer to a precompile cannot run.
             .. movesValueToPrecompile ? [] : Call(op, noCode, 0, 0x40, 0x40, 0x20, value),
             .. movesValueToPrecompile ? [] : Call(op, noCode, 0x20, 0x20, 0, 0x20, value),
-            // A non-zero input byte shows where the precompile reads and writes.
-            (byte)Instruction.PUSH1, 0xff, (byte)Instruction.PUSH1, 0x10, (byte)Instruction.MSTORE,
+            // Non-zero input bytes show where the precompile reads and writes.
+            (byte)Instruction.PUSH0, (byte)Instruction.NOT, (byte)Instruction.PUSH1, 0x10, (byte)Instruction.MSTORE,
             // A marker in the half of the input the output window keeps; the window cuts the precompile's output.
             (byte)Instruction.PUSH1, 0xee, (byte)Instruction.PUSH1, 0x10, (byte)Instruction.MSTORE8,
-            .. Call(op, last, 0x10, 0x20, 0xe0, 0x10, value),
+            .. copiesOutput ? Call(op, last, 0x10, 0x20, 0xe0, 0x10, value) : Call(op, last, 0x10, 0x20, 0x20, 0, value),
             (byte)Instruction.RETURNDATASIZE,
             (byte)Instruction.STOP
         ];
@@ -2036,6 +2044,18 @@ public class GuestDispatchDifferentialTests
         public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0;
 
         public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => Result<byte[]>.Fail("fails");
+    }
+
+    /// <summary>Returns its input, at a charge above any call's stipend.</summary>
+    private sealed class ExpensivePrecompile : IPrecompile<ExpensivePrecompile>
+    {
+        public static ExpensivePrecompile Instance { get; } = new();
+
+        public ulong BaseGasCost(IReleaseSpec releaseSpec) => 3000;
+
+        public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0;
+
+        public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => inputData.ToArray();
     }
 
     private sealed class FilteringTracer : TxTracer, IInstructionTracingFilter
