@@ -51,15 +51,19 @@ public sealed class NativeLeanSphincsVerifier : ILeanSphincsVerifier
             : LeanPq.ProtocolVersion;
 
     /// <remarks>Reads CPUID rather than <c>Avx2.IsSupported</c>, which follows the runtime's own intrinsic settings and not
-    /// what the native library can execute. With x86 intrinsics disabled the CPU cannot be queried, so the backend is trusted.</remarks>
+    /// what the native library can execute. With x86 intrinsics disabled the CPU cannot be queried, so the backend is trusted.
+    /// OSXSAVE stands in for the OS enabling AVX state, since .NET exposes no XGETBV to read XCR0.</remarks>
     private static bool CpuLacksBackendFeatures()
     {
         if (RuntimeInformation.ProcessArchitecture != Architecture.X64 || !X86Base.IsSupported) return false;
         const int PclmulqdqEcxBit = 1 << 1;
+        const int OsxsaveEcxBit = 1 << 27;
         const int Avx2EbxBit = 1 << 5;
+        // Above the highest basic leaf, CPUID returns that leaf's data, not leaf 7's.
+        if (X86Base.CpuId(0, 0).Eax < 7) return true;
         int features = X86Base.CpuId(1, 0).Ecx;
         int extendedFeatures = X86Base.CpuId(7, 0).Ebx;
-        return (features & PclmulqdqEcxBit) == 0 || (extendedFeatures & Avx2EbxBit) == 0;
+        return (features & PclmulqdqEcxBit) == 0 || (features & OsxsaveEcxBit) == 0 || (extendedFeatures & Avx2EbxBit) == 0;
     }
 
     private void EnsureAvailable()
