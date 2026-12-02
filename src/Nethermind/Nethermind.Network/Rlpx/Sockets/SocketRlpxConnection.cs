@@ -256,7 +256,8 @@ internal sealed class SocketRlpxConnection(
             while (true)
             {
                 // Waits for data without holding a buffer, so idle peers hold none. A read that filled its buffer likely
-                // left more data waiting, so the next one goes ahead without waiting.
+                // left more data waiting, so the next one goes ahead without waiting, holding its buffer until the peer
+                // sends again if the data ended exactly at the end of the last one.
                 if (!filled)
                 {
                     await _socket.ReceiveAsync(Memory<byte>.Empty, cancellation);
