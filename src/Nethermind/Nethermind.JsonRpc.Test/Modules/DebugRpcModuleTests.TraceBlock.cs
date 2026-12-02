@@ -3569,21 +3569,35 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
-    public async Task Debug_traceBlockFromFile_observes_request_deadline()
+    public async Task Debug_traceBlockFromFile_checks_request_deadline_before_opening_file()
     {
         using Context context = await Context.Create();
-        await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
-        string fileName = Path.GetTempFileName();
-        try
-        {
-            await File.WriteAllBytesAsync(fileName, Rlp.Encode(context.Blockchain.BlockTree.Head));
+        string missingFile = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
 
-            Assert.Throws<OperationCanceledException>(() =>
-                context.DebugRpcModule.debug_traceBlockFromFile(fileName, new GethTraceOptions(), new CancellationToken(canceled: true)));
-        }
-        finally
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            context.DebugRpcModule.debug_traceBlockFromFile(missingFile, new GethTraceOptions(), new CancellationToken(canceled: true)));
+    }
+
+    [Test]
+    public async Task Debug_traceBlockFromFile_read_stops_when_request_deadline_expires_mid_read()
+    {
+        using CancellationTokenSource cancellation = new();
+        using CancelOnReadStream stream = new(cancellation);
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => DebugRpcModule.ReadExactlyAsync(stream, 2, cancellation.Token));
+        Assert.That(stream.Reads, Is.EqualTo(1));
+    }
+
+    /// <summary>Returns one byte per read and cancels the deadline, ignoring the token it is given.</summary>
+    private sealed class CancelOnReadStream(CancellationTokenSource cancellation) : MemoryStream(new byte[2])
+    {
+        public int Reads { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            File.Delete(fileName);
+            Reads++;
+            cancellation.Cancel();
+            return base.ReadAsync(buffer[..1], CancellationToken.None);
         }
     }
 

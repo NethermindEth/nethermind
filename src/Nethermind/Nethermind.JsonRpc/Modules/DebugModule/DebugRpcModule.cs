@@ -744,17 +744,18 @@ public class DebugRpcModule(
         }
     }
 
-    public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockFromFile(string fileName, GethTraceOptions options = null, CancellationToken cancellationToken = default)
+    public async Task<ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>> debug_traceBlockFromFile(string fileName, GethTraceOptions options = null, CancellationToken cancellationToken = default)
     {
         if (!IsAbsoluteLocalPath(fileName))
         {
             return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail(AbsoluteLocalPathError, ErrorCodes.InvalidParams);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         byte[] blockRlp;
         try
         {
-            using FileStream stream = new(fileName, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
+            await using FileStream stream = new(fileName, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0, FileOptions.Asynchronous);
             // Reading only the reported length bounds devices such as /dev/zero, which report none.
             if (!stream.CanSeek)
             {
@@ -769,15 +770,7 @@ public class DebugRpcModule(
                 return ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>>.Fail($"could not read file: larger than {maxLength} bytes", ErrorCodes.InvalidInput);
             }
 
-            blockRlp = new byte[length];
-            // Read in chunks so a slow file system cannot hold the request past its deadline.
-            for (int read = 0; read < blockRlp.Length;)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                int chunk = stream.Read(blockRlp, read, Math.Min(blockRlp.Length - read, FileReadChunkSize));
-                if (chunk == 0) throw new EndOfStreamException();
-                read += chunk;
-            }
+            blockRlp = await ReadExactlyAsync(stream, (int)length, cancellationToken);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -787,6 +780,24 @@ public class DebugRpcModule(
         cancellationToken.ThrowIfCancellationRequested();
         // RLP diagnostics quote input bytes, which here come from a file the caller may not otherwise be able to read.
         return TraceBlockRlp(blockRlp, options, cancellationToken, redactDecodingDiagnostic: true);
+    }
+
+    /// <summary>Reads <paramref name="length"/> bytes from <paramref name="stream"/>, observing the request deadline.</summary>
+    /// <remarks>Reads in chunks and checks <paramref name="cancellationToken"/> before each, so a deadline that expires during
+    /// a large or slow read stops it even where the stream cannot cancel a read in progress.</remarks>
+    /// <exception cref="EndOfStreamException">The stream ends before <paramref name="length"/> bytes are read.</exception>
+    internal static async Task<byte[]> ReadExactlyAsync(Stream stream, int length, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[length];
+        for (int read = 0; read < length;)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int chunk = await stream.ReadAsync(buffer.AsMemory(read, Math.Min(length - read, FileReadChunkSize)), cancellationToken);
+            if (chunk == 0) throw new EndOfStreamException();
+            read += chunk;
+        }
+
+        return buffer;
     }
 
     public ResultWrapper<IReadOnlyCollection<GethLikeTxTrace>> debug_traceBlockByNumber(BlockParameter blockNumber, GethTraceOptions options = null, CancellationToken cancellationToken = default)
