@@ -92,6 +92,7 @@ static partial class RuleBot
     internal const int WindowDays = 180;
     private const int Page = 100;
     private const string ThreadNodes = "pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated comments(first:1) { nodes { databaseId } } }";
+    private const string BotPrQuery = "query($owner: String!, $name: String!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequests(labels: [\"" + BotLabel + "\"], first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { number state headRefName createdAt closedAt } } } }";
     private const string ThreadFields = "author { login } reviewThreads(first:100) { " + ThreadNodes + " }";
 
     private const string NotSpace = @"[^\s\x1c-\x1f]";
@@ -542,13 +543,17 @@ static partial class RuleBot
         return [.. queue.Skip(k), .. queue.Take(k)];
     }
 
+    internal static async Task<List<BotPr>> BotPrHistory(CancellationToken token) =>
+        [.. Lines(await Gh(["api", "graphql", "--paginate", "-f", $"query={BotPrQuery}", "-f", $"owner={Repo.Split('/')[0]}", "-f", $"name={Repo.Split('/')[1]}", "--jq", ".data.repository.pullRequests.nodes"], token))
+            .Where(line => line.Length > 0).SelectMany(ParseGitHub<List<BotPr>>)];
+
     internal static async Task Plan(string repo, string data, string? todayText, bool offline, string? githubOutput, CancellationToken token)
     {
         var gates = Load<Dictionary<string, Gate>>(Path.Combine(data, "gates.json"));
         var catalog = Load<Dictionary<string, CatalogEntry>>(Path.Combine(data, "catalog.json"));
         var routes = Routes();
         var today = TodayOf(todayText);
-        var botPrs = offline ? [] : ParseGitHub<List<BotPr>>(await Gh(["pr", "list", "-R", Repo, "--state", "all", "--label", BotLabel, "--json", "number,state,headRefName,createdAt,closedAt", "--limit", "100"], token));
+        var botPrs = offline ? [] : await BotPrHistory(token);
         var tried = RecentlyTried(botPrs, routes.Keys, today);
         var rejected = RejectedIds(botPrs, routes, today);
         var measure = new List<string>();
@@ -795,7 +800,8 @@ static partial class RuleBot
             decisions.Add(new(cluster, id, "B", Prod(id), Tests(id), verdict));
             if (verdict == "propose") packages.Add(new("B", cluster, [id], Prod(id), Tests(id), routeB.Analyzer));
         }
-        var openPatches = offline || packages.All(package => package.Route == "B") ? [] : await OpenEditorConfigPatches(token);
+        var botOpen = offline ? [] : ParseGitHub<List<NumberedPr>>(await Gh(["pr", "list", "-R", Repo, "--state", "open", "--label", BotLabel, "--json", "number"], token));
+        var openPatches = offline || botOpen.Count > 0 || packages.All(package => package.Route == "B") ? [] : await OpenEditorConfigPatches(token);
         for (var i = 0; i < packages.Count; i++)
         {
             var package = packages[i];
@@ -804,7 +810,6 @@ static partial class RuleBot
                 foreach (var id in package.Ids) open.UnionWith(OpenPrsFor(id, openPatches));
             packages[i] = package with { Slug = $"{package.Cluster}-{string.Join('-', package.Ids.Select(id => id.ToLowerInvariant()))}", OpenPrs = [.. open] };
         }
-        var botOpen = offline ? [] : ParseGitHub<List<NumberedPr>>(await Gh(["pr", "list", "-R", Repo, "--state", "open", "--label", BotLabel, "--json", "number"], token));
         var chosen = packages.FirstOrDefault(p => p.OpenPrs!.Count == 0 && p.Route == "B") ?? packages.FirstOrDefault(p => p.OpenPrs!.Count == 0);
         if (botOpen.Count > 0) chosen = null;
         Save(Path.Combine(data, "candidates.json"), new CandidatesFile(decisions, packages, botOpen.Select(x => x.Number).ToList(), chosen));

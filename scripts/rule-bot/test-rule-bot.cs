@@ -5,6 +5,7 @@
 #:include ../ci/script-process.helpers.cs
 #:include rule-bot.helpers.cs
 
+using System.Globalization;
 using System.Text.Json;
 using static RuleBot;
 using static RuleBotTestSupport;
@@ -362,7 +363,7 @@ var tests = new (string Name, Func<Task> Body)[]
         var today = Enumerable.Range(0, 21).Select(day.AddDays).First(candidate => Rotate(["1", "2", "3"], candidate)[0] == "1");
         var stamp = today.ToString("yyyy-MM-dd");
         var bot = BotPrJson(5, "CLOSED", $"rule-bot/{b[2]}-neth011-1", $"{stamp}T00:00:00Z", $"{stamp}T00:00:00Z");
-        Exec = (argv, _, _) => Task.FromResult((0, argv.Contains("--label") ? bot : "[]", ""));
+        Exec = (argv, _, _) => Task.FromResult((0, argv.Contains("graphql") ? bot : "[]", ""));
         await Quiet(() => Plan(directory.Path, directory.Path, stamp, false, null, default));
         var plan = Load<PlanFile>(Path.Combine(directory.Path, "plan.json"));
         Equal(b[0], string.Join(',', plan.RouteBQueue!.Select(item => item.Cluster)));
@@ -407,7 +408,7 @@ var tests = new (string Name, Func<Task> Body)[]
         var first = ids[0];
         var bot = BotPrJson(42, "CLOSED", $"rule-bot/{entry.Key}-{first.ToLowerInvariant()}-1", "2026-10-01T00:00:00Z", "2026-11-10T00:00:00Z");
         SeedPlan(directory.Path, [(entry.Key, 50L, true)], unshipped: false);
-        Exec = (argv, _, _) => Task.FromResult((0, argv.Contains("--label") && argv.Contains("all") ? bot : argv[1] == "api" ? "" : "[]", ""));
+        Exec = (argv, _, _) => Task.FromResult((0, argv.Contains("graphql") ? bot : argv[1] == "api" ? "" : "[]", ""));
         await Quiet(() => Plan(directory.Path, directory.Path, "2026-11-20", false, null, default));
         var plan = Load<PlanFile>(Path.Combine(directory.Path, "plan.json"));
         Equal(string.Join(',', ids.Skip(1)), string.Join(',', plan.MeasureIds));
@@ -435,7 +436,7 @@ var tests = new (string Name, Func<Task> Body)[]
             using var directory = new TempDirectory();
             SeedPlan(directory.Path, gates);
             var output = Path.Combine(directory.Path, "github_output");
-            Exec = (argv, _, _) => Task.FromResult((0, argv.Contains("--label") ? open : "[]", ""));
+            Exec = (argv, _, _) => Task.FromResult((0, argv.Contains("graphql") ? open : "[]", ""));
             await Quiet(() => Plan(directory.Path, directory.Path, "2026-11-12", false, output, default));
             True(File.ReadAllText(output).Contains($"skip_measure={expected}\n"));
         }
@@ -448,7 +449,7 @@ var tests = new (string Name, Func<Task> Body)[]
             using var scope = new Seams();
             using var directory = new TempDirectory();
             SeedPlan(directory.Path, b.Select(key => (key, 50L, true)));
-            Exec = (argv, _, _) => Task.FromResult((0, argv.Contains("--label") ? open : "[]", ""));
+            Exec = (argv, _, _) => Task.FromResult((0, argv.Contains("graphql") ? open : "[]", ""));
             await Quiet(() => Plan(directory.Path, directory.Path, "2026-11-12", false, null, default));
             var plan = Load<PlanFile>(Path.Combine(directory.Path, "plan.json"));
             Equal(expected, plan.RouteB);
@@ -707,6 +708,51 @@ var tests = new (string Name, Func<Task> Body)[]
             Equal(expected, code);
             if (expected == 0) Equal("5", string.Join(',', Load<CandidatesFile>(In("candidates.json")).Packages[0].OpenPrs!));
         }
+    }),
+    ("test_plan_reads_bot_pr_history_past_the_newest_hundred", async () =>
+    {
+        using var scope = new Seams();
+        using var directory = new TempDirectory();
+        var b = RouteKeys("B")[0];
+        SeedPlan(directory.Path, [(b, 50L, true)]);
+        List<BotPr> history = [.. Enumerable.Range(0, 101).Select(n => new BotPr(1000 - n, "CLOSED", $"rule-bot/~-{n}", "2025-06-01T00:00:00Z", "2025-06-02T00:00:00Z")),
+            new(1, "MERGED", $"rule-bot/{b}-neth011-1", "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z")];
+        string Json(IEnumerable<BotPr> prs) => JsonSerializer.Serialize(prs, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Exec = (argv, _, _) => Task.FromResult((0, argv switch
+        {
+            [_, "pr", "list", ..] when argv.Contains("--label") => Json(history.Take(int.Parse(argv[Array.IndexOf(argv, "--limit") + 1], CultureInfo.InvariantCulture))),
+            [_, "api", "graphql", ..] => string.Join('\n', history.Chunk(100).Select(Json)) + "\n",
+            _ => "[]"
+        }, ""));
+        await Quiet(() => Plan(directory.Path, directory.Path, "2026-11-30", false, null, default));
+        Equal<string?>(null, Load<PlanFile>(Path.Combine(directory.Path, "plan.json")).RouteB);
+    }),
+    ("test_propose_skips_open_pr_files_while_a_bot_pr_is_open", async () =>
+    {
+        using var scope = new Seams();
+        using var directory = new TempDirectory();
+        string In(string name) => Path.Combine(directory.Path, name);
+        var entry = Routes().First(item => item.Value.Route == "A");
+        var id = entry.Value.Ids[0];
+        SeedPlan(directory.Path, [(entry.Key, 50L, true)], unshipped: false);
+        Save(In("plan.json"), new PlanFile([id], [], null, null, []));
+        Save(In("hits.json"), new HitsFile(new Dictionary<string, HitCounts> { [id] = new(10, 0, 0) }, [], null));
+        var fetched = new List<string>();
+        Exec = (argv, _, _) =>
+        {
+            if (argv[1] == "api") fetched.Add(argv[3]);
+            return Task.FromResult(argv switch
+            {
+                [_, "pr", "list", ..] => (0, OpenBotPr, ""),
+                [_, "api", ..] => (0, "5\n", ""),
+                _ => (1, "", "unexpected")
+            });
+        };
+        var code = -1;
+        await Quiet(async () => code = await Run(["propose", "--data", directory.Path], default));
+        Equal(0, code);
+        Equal("", string.Join(',', fetched));
+        True(Load<CandidatesFile>(In("candidates.json")).Chosen is null);
     }),
     ("test_guard_rejects_added_suppressions", async () =>
     {
