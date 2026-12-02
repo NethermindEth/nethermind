@@ -1413,9 +1413,7 @@ namespace Nethermind.TxPool.Test
 
             Assert.That(_txPool.SubmitTx(transaction, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
-            ReaderWriterLockSlim newHeadLock = (ReaderWriterLockSlim)typeof(TxPool)
-                .GetField("_newHeadLock", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(_txPool)!;
+            ReaderWriterLockSlim newHeadLock = GetNewHeadLock();
             Block forkBlock = Build.A.Block.WithNumber(head.Number + 1).TestObject;
             Transaction forkSpecTransaction = Build.A.Transaction
                 .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB)
@@ -8940,14 +8938,12 @@ namespace Nethermind.TxPool.Test
             EnsureSenderBalance(sender, UInt256.MaxValue);
             Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             TxPoolInfoProvider rpc = new(_headInfo, _txPool);
-            TxPoolInfoProvider custom = new(_stateProvider, _txPool);
             state.ResetCounts();
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(0, 1)));
                 Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(0, 1)));
                 Assert.That(state.AccountReads(sender), Is.Zero);
-                Assert.That(custom.GetCounts(), Is.EqualTo(new TxPoolCounts(0, 1)));
             }
 
             _txPool.ResetAddress(sender);
@@ -8956,7 +8952,6 @@ namespace Nethermind.TxPool.Test
             Assert.That(state.AccountReads(sender), Is.EqualTo(1), "both content calls share the account loaded after eviction");
 
             _stateProvider.IncrementNonce(sender);
-            Assert.That(custom.GetCounts(), Is.EqualTo(new TxPoolCounts(1, 0)));
             if (processHead)
                 await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
             else
@@ -8969,6 +8964,32 @@ namespace Nethermind.TxPool.Test
                 Assert.That(rpc.GetSenderInfo(sender).Pending.Values, Is.EqualTo(new[] { tx }));
             }
         }
+
+        [Test]
+        public void Rpc_classifies_transactions_against_the_supplied_state([Values] bool useHeadProvider)
+        {
+            _txPool = CreatePool();
+            Address sender = TestItem.AddressA;
+            Transaction tx = GetTransaction(TestItem.PrivateKeyA, Address.Zero, nonce: 1);
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            TestReadOnlyStateProvider state = new();
+            TxPoolInfoProvider rpc = useHeadProvider
+                ? new(new ChainHeadInfoProvider(new ChainHeadSpecProvider(_specProvider, _blockTree), _blockTree, state, _blockProcessing), _txPool)
+                : new(state, _txPool);
+            Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(0, 1)));
+            state.IncrementNonce(sender);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(1, 0)));
+                Assert.That(rpc.GetInfo().Pending, Does.ContainKey(new AddressAsKey(sender)));
+                Assert.That(rpc.GetSenderInfo(sender).Pending.Values, Is.EqualTo(new[] { tx }));
+            }
+        }
+
+        private ReaderWriterLockSlim GetNewHeadLock() => (ReaderWriterLockSlim)typeof(TxPool)
+            .GetField("_newHeadLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(_txPool)!;
 
         [Test]
         public async Task Rpc_nonce_read_overlapping_a_head_update_cannot_repopulate_old_state()
@@ -8998,7 +9019,11 @@ namespace Nethermind.TxPool.Test
             Task<TxPoolCounts> poll = Task.Run(rpc.GetCounts);
             await reading.Task.WaitAsync(HeadChangeTimeout);
             Volatile.Write(ref nonce, 1);
+            ReaderWriterLockSlim headLock = GetNewHeadLock();
             Task headChange = RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
+            // Keep the old nonce read paused until the head tries to evict it.
+            bool headWaitedForRead = SpinWait.SpinUntil(() => headLock.WaitingWriteCount != 0 || headChange.IsCompleted, HeadChangeTimeout)
+                && !headChange.IsCompleted;
             Task<AcceptTxResult> submit = Task.Run(() => _txPool.SubmitTx(other, TxHandlingOptions.None));
             Task content = Task.Run(rpc.GetInfo);
             Task senderInfo = Task.Run(() => rpc.GetSenderInfo(TestItem.AddressA));
@@ -9008,6 +9033,7 @@ namespace Nethermind.TxPool.Test
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(2, 0)));
+                Assert.That(headWaitedForRead, Is.True, "the head update must wait for the in-flight cache fill");
                 Assert.That(rpc.GetSenderInfo(TestItem.AddressA).Pending.Values, Is.EqualTo(new[] { first }));
             }
         }
