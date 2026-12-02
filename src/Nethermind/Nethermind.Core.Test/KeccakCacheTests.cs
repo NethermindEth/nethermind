@@ -25,10 +25,18 @@ namespace Nethermind.Core.Test
         {
             const string ChildMode = "NETHERMIND_KECCAK_CACHE_TEST";
             string? mode = Environment.GetEnvironmentVariable(ChildMode);
-            if (mode is "default" or "compact" or "bits17")
+            if (mode is "default" or "compact" or "bits17" or "bits20" or "invalid" or "compactOverride")
             {
-                bool compact = mode == "compact";
-                AssertNativeCache(compact ? 1 << 15 : mode == "bits17" ? 1 << 17 : 1 << 19);
+                bool compact = mode is "compact" or "compactOverride";
+                int expectedCapacity = mode switch
+                {
+                    "compact" or "compactOverride" => 1 << 15,
+                    "bits17" => 1 << 17,
+                    "bits20" => 1 << 20,
+                    "default" or "invalid" => 1 << 19,
+                    _ => throw new UnreachableException()
+                };
+                AssertNativeCache(expectedCapacity);
                 if (compact) AssertBucketCollisions();
                 return;
             }
@@ -55,11 +63,15 @@ namespace Nethermind.Core.Test
             start.ArgumentList.Add($"FullyQualifiedName~{nameof(Native_cache_preserves_hashes_at_each_capacity)}");
             try
             {
-                foreach (string variant in new[] { "default", "compact", "bits17" })
+                foreach (string variant in new[] { "default", "compact", "bits17", "bits20", "invalid", "compactOverride" })
                 {
-                    properties[KeccakCache.CompactCacheSwitch] = variant == "compact";
-                    if (variant == "bits17") start.Environment[KeccakCache.BitsVariable] = "17";
-                    else start.Environment.Remove(KeccakCache.BitsVariable);
+                    properties[KeccakCache.CompactCacheSwitch] = variant is "compact" or "compactOverride";
+                    if (variant is "bits17" or "bits20" or "compactOverride")
+                        start.Environment[KeccakCache.BitsVariable] = variant == "bits17" ? "17" : "20";
+                    else if (variant == "invalid")
+                        start.Environment[KeccakCache.BitsVariable] = "not-a-bit-width";
+                    else
+                        start.Environment.Remove(KeccakCache.BitsVariable);
                     await File.WriteAllTextAsync(runtimeConfig, config.ToJsonString(), token);
                     start.Environment[ChildMode] = variant;
                     using Process child = Process.Start(start)!;
@@ -71,7 +83,24 @@ namespace Nethermind.Core.Test
                         if (!child.HasExited) child.Kill(entireProcessTree: true);
                         await child.WaitForExitAsync(CancellationToken.None);
                     }
-                    Assert.That(child.ExitCode, Is.Zero, $"{variant}: {await output}\n{await error}");
+                    string outputText = await output;
+                    string errorText = await error;
+                    Assert.That(child.ExitCode, Is.Zero, $"{variant}: {outputText}\n{errorText}");
+
+                    string? expectedDiagnostic = variant switch
+                    {
+                        "bits17" => "Keccak cache: using 17-bit (16 MiB) native cache.",
+                        "bits20" => "Keccak cache: using 20-bit (128 MiB) native cache.",
+                        "invalid" => "Keccak cache: invalid NETHERMIND_KECCAK_CACHE_BITS setting; using default 19-bit (64 MiB) native cache.",
+                        "compactOverride" => "Keccak cache: compact mode takes precedence; using 15-bit (4 MiB) native cache.",
+                        _ => null
+                    };
+                    if (expectedDiagnostic is not null)
+                    {
+                        Assert.That(errorText, Does.Contain(expectedDiagnostic), variant);
+                        if (variant == "invalid")
+                            Assert.That(errorText, Does.Not.Contain("not-a-bit-width"), variant);
+                    }
                 }
             }
             finally { File.Delete(runtimeConfig); }

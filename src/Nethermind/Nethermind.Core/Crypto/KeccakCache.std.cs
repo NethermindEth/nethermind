@@ -13,10 +13,13 @@ using Nethermind.Core.Extensions;
 
 namespace Nethermind.Core.Crypto;
 
-// The native cache holds 512k entries by default, 32k in compact hosts, or 64k to 64M as NETHERMIND_KECCAK_CACHE_BITS sets. Everything is aligned both to
-// cache lines and to its own boundaries, so there are no misaligned or torn reads. Reads are
-// lock-free through a seqlock — read the sequence, speculatively read the entry, then verify the
-// sequence has not moved — and a write takes a single CAS to lock plus a Volatile.Write to unlock.
+// The native cache holds 512k entries (64 MiB) by default, 32k (4 MiB) in compact hosts,
+// or 64k to 64M as NETHERMIND_KECCAK_CACHE_BITS sets (8 MiB to 8 GiB). Every bucket is
+// 128 bytes, so sizing the cache also reserves and eagerly clears that native memory at startup.
+// Everything is aligned both to cache lines and to its own boundaries, so there are no misaligned
+// or torn reads. Reads are lock-free through a seqlock: read the sequence, speculatively read the
+// entry, then verify the sequence has not moved. A write takes a single CAS to lock plus a
+// Volatile.Write to unlock.
 // A failed CAS just moves on rather than waiting: a skipped cache write costs one keccak, nothing
 // more. Everything sizing or indexing this cache lives here rather than in the shared partial,
 // which compiles into the zkEVM guest image too.
@@ -30,13 +33,18 @@ public static unsafe partial class KeccakCache
     internal const string CompactCacheSwitch = "Nethermind.Core.KeccakCache.Compact";
 
     /// <summary>
-    /// The bucket index width, 16 to 26 bits, of a host cache that is not compact, in place of the default 19: a node whose
-    /// calls hash a large working set, such as DEX quoting over many pools and ticks, gains from a larger cache. Read from
-    /// the environment because the cache is static and sized before any configuration is.
+    /// The bucket index width, 16 to 26 bits, of a host cache that is not compact, in place of the default 19 (64 MiB).
+    /// A value of 22 allocates 512 MiB and the maximum value of 26 allocates 8 GiB because each bucket is 128 bytes.
+    /// The compact switch takes precedence over this variable and uses 15 bits (4 MiB).
+    /// A larger cache can help a node whose calls hash a large working set, such as DEX quoting over many pools and ticks.
+    /// Read from the environment because the cache is static and sized before any configuration is.
     /// </summary>
     internal const string BitsVariable = "NETHERMIND_KECCAK_CACHE_BITS";
-    private const uint DefaultBucketMask = (1u << 19) - 1;
-    private const uint CompactBucketMask = (1u << 15) - 1;
+    private const int DefaultBucketBits = 19;
+    private const int CompactBucketBits = 15;
+    private const int MinBucketBits = 16;
+    private const int MaxBucketBits = 26;
+    private const uint DefaultBucketMask = (1u << DefaultBucketBits) - 1;
     // The hash tag must stay outside the length and sequence fields at either capacity.
     private const uint HashMask = ~DefaultBucketMask;
     private const uint LockMarker = 0x0000_8000;
@@ -53,17 +61,44 @@ public static unsafe partial class KeccakCache
 
     static KeccakCache()
     {
-        BucketMask = AppContext.TryGetSwitch(CompactCacheSwitch, out bool compact) && compact
-            ? CompactBucketMask
-            : int.TryParse(Environment.GetEnvironmentVariable(BitsVariable), out int bits) && bits is >= 16 and <= 26
-                ? (1u << bits) - 1
-                : DefaultBucketMask;
+        string? configuredBits = Environment.GetEnvironmentVariable(BitsVariable);
+        bool hasValidBits = int.TryParse(configuredBits, out int bits) && bits is >= MinBucketBits and <= MaxBucketBits;
+        bool compact = AppContext.TryGetSwitch(CompactCacheSwitch, out bool compactValue) && compactValue;
+        int selectedBits = compact
+            ? CompactBucketBits
+            : hasValidBits ? bits : DefaultBucketBits;
+        BucketMask = (1u << selectedBits) - 1;
         nuint size = Count * Entry.Size;
+
+        if (configuredBits is not null)
+            WriteConfigurationDiagnostic(compact, hasValidBits, selectedBits, size);
 
         // Aligned, so that no torn reads if fields of Entry are properly aligned.
         Memory = (Entry*)NativeMemory.AlignedAlloc(size, BitOperations.RoundUpToPowerOf2(Entry.Size));
         NativeMemory.Clear(Memory, size);
         GC.AddMemoryPressure((long)size);
+    }
+
+    private static void WriteConfigurationDiagnostic(bool compact, bool hasValidBits, int selectedBits, nuint size)
+    {
+        ulong sizeMiB = (ulong)size / (1024UL * 1024UL);
+        string diagnostic = compact
+            ? hasValidBits
+                ? $"Keccak cache: compact mode takes precedence; using {selectedBits}-bit ({sizeMiB} MiB) native cache."
+                : $"Keccak cache: invalid setting ignored; compact mode takes precedence; using {selectedBits}-bit ({sizeMiB} MiB) native cache."
+            : hasValidBits
+                ? $"Keccak cache: using {selectedBits}-bit ({sizeMiB} MiB) native cache."
+                : $"Keccak cache: invalid {BitsVariable} setting; using default {selectedBits}-bit ({sizeMiB} MiB) native cache.";
+
+        try
+        {
+            Console.Error.WriteLine(diagnostic);
+        }
+        catch (Exception exception)
+        {
+            // A diagnostic stream can be unavailable in an embedded host; cache initialization must still succeed.
+            Debug.WriteLine(exception);
+        }
     }
 
     [SkipLocalsInit]
@@ -280,7 +315,7 @@ public static unsafe partial class KeccakCache
     private struct Entry
     {
         /// <summary>
-        /// The size will make it 2 CPU cache entries.
+        /// The size of one cache bucket in bytes. Every bucket is eagerly cleared and counted as native memory pressure.
         /// </summary>
         public const int Size = 128;
 

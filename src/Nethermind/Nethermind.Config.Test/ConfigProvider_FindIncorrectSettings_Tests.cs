@@ -61,6 +61,7 @@ public class ConfigProvider_FindIncorrectSettings_Tests
         _env.GetEnvironmentVariables().Returns(new Dictionary<string, string>() {
             { "NETHERMIND_CLI_SWITCH_LOCAL", "http://localhost:80" },
             { "NETHERMIND_CONFIG", "test2.json" },
+            { "NETHERMIND_KECCAK_CACHE_BITS", "22" }, // native cache setting; scanner must not report it
             { "NETHERMIND_XYZ", "xyz" },    // not existing, should get error
             { "QWERTY", "qwerty" }    // not Nethermind setting, no error
         });
