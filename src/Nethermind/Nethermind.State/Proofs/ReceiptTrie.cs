@@ -55,15 +55,6 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
 
     protected override void Initialize(ReadOnlySpan<TxReceipt> list) => throw new NotSupportedException();
 
-    public static byte[][] CalculateReceiptProofs(IReleaseSpec spec, ReadOnlySpan<TxReceipt> receipts, int index, IRlpDecoder<TxReceipt> decoder)
-    {
-        bool canBeParallel = receipts.Length > MinItemsForParallelRootHash;
-        using TrackingCappedArrayPool cappedArrayPool = new(receipts.Length * 4, canBeParallel: canBeParallel);
-        ReceiptTrie trie = new(spec, receipts, decoder, cappedArrayPool, canBuildProof: true, canBeParallel: canBeParallel);
-        Debug.Assert(trie.RootHash == CalculateRoot(spec, receipts, decoder), "Receipt proofs and streamed roots must agree.");
-        return trie.BuildProof(index);
-    }
-
     public static Hash256 CalculateRoot(IReceiptSpec receiptSpec, ReadOnlySpan<TxReceipt> txReceipts, IRlpDecoder<TxReceipt> decoder)
     {
         ArgumentNullException.ThrowIfNull(receiptSpec);
@@ -180,7 +171,7 @@ public sealed partial class ReceiptTrie : PatriciaTrie<TxReceipt>
             Bloom.Batcher.Init(out Bloom.Batcher bloomBatcher);
             for (int position = start; position < end; position++)
             {
-                ReceiptSlice slice = items[IndexedTrieRoot.GetIndex(items.Length, position)];
+                ReceiptSlice slice = items[IndexedTrieRoot.GetIndex(position, items.Length)];
                 Span<byte> leaf = destination.Slice(slice.LeafOffset, slice.LeafLength);
                 int offset = 0;
                 if (slice.Type != TxType.Legacy)

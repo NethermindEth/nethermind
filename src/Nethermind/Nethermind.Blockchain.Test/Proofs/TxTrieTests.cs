@@ -230,13 +230,26 @@ public class TxTrieTests(bool useEip2718)
             transactions[i] = transaction;
         }
 
+        bool compareProofs = count is > 0 and <= 273;
         using TrackingCappedArrayPool pool = new();
-        Hash256 expected = new TxTrie(transactions, bufferPool: pool, canBeParallel: false).RootHash;
+        TxTrie expectedTrie = new(transactions, canBuildProof: compareProofs, bufferPool: pool, canBeParallel: false);
+        Hash256 expected = expectedTrie.RootHash;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(TxTrie.CalculateRoot(transactions), Is.EqualTo(expected));
             Assert.That(TxTrie.CalculateRoot(transactions, canBeParallel: false), Is.EqualTo(expected));
             Assert.That(TxTrie.CalculateRoot(encoded), Is.EqualTo(expected));
+            if (count == 0)
+            {
+                Assert.That(TxTrie.CalculateProof(transactions, 0), Is.Empty);
+            }
+            else if (compareProofs)
+            {
+                foreach (int index in (ReadOnlySpan<int>)[0, count / 2, count - 1])
+                {
+                    Assert.That(TxTrie.CalculateProof(transactions, index), Is.EqualTo(expectedTrie.BuildProof(index)), $"proof nodes at {index}");
+                }
+            }
         }
         if (count > 0) VerifyProof(TxTrie.CalculateProof(transactions, count / 2), TxTrie.CalculateRoot(transactions));
     }
@@ -451,9 +464,16 @@ public class TxTrieCodecTests
         Transaction[] transactions = new Transaction[count];
         Array.Fill(transactions, Build.A.Transaction.WithType(decoder.Type).TestObject);
         using TrackingCappedArrayPool pool = new();
-        Hash256 expected = new TxTrie(transactions, bufferPool: pool, canBeParallel: false).RootHash;
+        TxTrie expectedTrie = new(transactions, canBuildProof: true, bufferPool: pool, canBeParallel: false);
 
-        Assert.That(TxTrie.CalculateRoot(transactions, canBeParallel), Is.EqualTo(expected));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(TxTrie.CalculateRoot(transactions, canBeParallel), Is.EqualTo(expectedTrie.RootHash));
+            if (canBeParallel)
+            {
+                Assert.That(TxTrie.CalculateProof(transactions, count - 1), Is.EqualTo(expectedTrie.BuildProof(count - 1)));
+            }
+        }
     }
 
     [Test]
