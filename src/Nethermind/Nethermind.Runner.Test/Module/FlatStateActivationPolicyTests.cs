@@ -87,11 +87,12 @@ public class FlatStateActivationPolicyTests
     }
 
     // Advisory fires only when flat is actually activated, the layout is not FlatInTrie, history is off, and available memory < 16 GB.
-    [TestCase(true, FlatLayout.Flat, 8, true, Description = "Flat active, Flat layout, low RAM → warn")]
-    [TestCase(true, FlatLayout.FlatInTrie, 8, false, Description = "Already FlatInTrie → no warn")]
-    [TestCase(true, FlatLayout.Flat, 32, false, Description = "Ample RAM → no warn")]
-    [TestCase(false, FlatLayout.Flat, 8, false, Description = "Flat disabled (patricia) → no warn")]
-    public void AdvisesFlatInTrieLayout_OnlyWhenLowMemoryAndFlatActive(bool enabled, FlatLayout layout, int availableMemoryGiB, bool expectWarn)
+    [TestCase(true, FlatLayout.Flat, 8, false, true, Description = "Flat active, Flat layout, low RAM → warn")]
+    [TestCase(true, FlatLayout.FlatInTrie, 8, false, false, Description = "Already FlatInTrie → no warn")]
+    [TestCase(true, FlatLayout.Flat, 32, false, false, Description = "Ample RAM → no warn")]
+    [TestCase(false, FlatLayout.Flat, 8, false, false, Description = "Flat disabled (patricia) → no warn")]
+    [TestCase(true, FlatLayout.Flat, 8, true, false, Description = "Flat history on → no warn (resolver requires Flat)")]
+    public void AdvisesFlatInTrieLayout_OnlyWhenLowMemoryAndFlatActive(bool enabled, FlatLayout layout, int availableMemoryGiB, bool historyEnabled, bool expectWarn)
     {
         TestLogger testLogger = new();
         FlatStateActivationPolicy policy = CreatePolicy(
@@ -101,20 +102,11 @@ public class FlatStateActivationPolicyTests
             patriciaHasData: false,
             layout: layout,
             availableMemoryBytes: availableMemoryGiB.GiB,
-            logManager: new OneLoggerLogManager(new ILogger(testLogger)));
+            logManager: new OneLoggerLogManager(new ILogger(testLogger)),
+            historyEnabled: historyEnabled);
 
         bool warned = testLogger.LogList.Any(l => l.Contains("--FlatDb.Layout") && l.Contains(nameof(FlatLayout.FlatInTrie)));
         Assert.That(warned, Is.EqualTo(expectWarn));
-    }
-
-    [Test]
-    public void DoesNotAdviseFlatInTrieLayout_WhenHistoryEnabled()
-    {
-        TestLogger testLogger = new();
-        CreateSetup(Flags.Enabled, FlatLayout.Flat, 8.GiB, new OneLoggerLogManager(new ILogger(testLogger)), historyEnabled: true);
-
-        bool warned = testLogger.LogList.Any(l => l.Contains("--FlatDb.Layout") && l.Contains(nameof(FlatLayout.FlatInTrie)));
-        Assert.That(warned, Is.False, "flat history requires the Flat layout, so FlatInTrie must not be advised");
     }
 
     // Soak #13577: repair left CurrentState intact ("already have state") and leftover patricia
@@ -317,7 +309,7 @@ public class FlatStateActivationPolicyTests
     private static FlatStateActivationPolicy CreatePolicy(
         bool enabled, bool importFromPruning, bool flatHasData, bool patriciaHasData,
         FlatLayout layout, long availableMemoryBytes, ILogManager logManager, bool wipedForSync = false,
-        bool fastSync = false, bool snapSync = false, string[] sstFiles = null, string baseDbPath = "/data")
+        bool fastSync = false, bool snapSync = false, string[] sstFiles = null, string baseDbPath = "/data", bool historyEnabled = false)
     {
         Flags flags = (enabled ? Flags.Enabled : Flags.None)
             | (importFromPruning ? Flags.ImportFromPruningTrieState : Flags.None)
@@ -326,7 +318,7 @@ public class FlatStateActivationPolicyTests
             | (wipedForSync ? Flags.WipedForSync : Flags.None)
             | (fastSync ? Flags.FastSync : Flags.None)
             | (snapSync ? Flags.SnapSync : Flags.None);
-        return CreateSetup(flags, layout, availableMemoryBytes, logManager, sstFiles: sstFiles, baseDbPath: baseDbPath).Policy;
+        return CreateSetup(flags, layout, availableMemoryBytes, logManager, historyEnabled: historyEnabled, sstFiles: sstFiles, baseDbPath: baseDbPath).Policy;
     }
 
     private readonly record struct PolicySetup(FlatStateActivationPolicy Policy, SpyFlatColumnsDb FlatDb);
