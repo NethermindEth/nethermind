@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Blockchain.Find;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
@@ -25,8 +27,8 @@ public class InclusionInputRetentionTests
     public void Late_completion_does_not_replace_the_inputs_of_a_later_submission()
     {
         InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
-        long earlier = retention.BeginSubmission();
-        long later = retention.BeginSubmission();
+        long earlier = retention.BeginSubmission(Payload.BlockHash);
+        long later = retention.BeginSubmission(Payload.BlockHash);
         byte[][][] laterLists = [[]];
 
         retention.Retain(later, Payload, laterLists, []);
@@ -40,8 +42,8 @@ public class InclusionInputRetentionTests
     public void Late_completion_does_not_release_the_inputs_of_a_later_submission()
     {
         InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
-        long earlier = retention.BeginSubmission();
-        long later = retention.BeginSubmission();
+        long earlier = retention.BeginSubmission(Payload.BlockHash);
+        long later = retention.BeginSubmission(Payload.BlockHash);
 
         retention.Retain(later, Payload, [], []);
         retention.Release(earlier, Payload.BlockHash);
@@ -53,8 +55,8 @@ public class InclusionInputRetentionTests
     public void Late_completion_does_not_retain_inputs_a_later_submission_released()
     {
         InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
-        long earlier = retention.BeginSubmission();
-        long later = retention.BeginSubmission();
+        long earlier = retention.BeginSubmission(Payload.BlockHash);
+        long later = retention.BeginSubmission(Payload.BlockHash);
 
         retention.Release(later, Payload.BlockHash);
         retention.Retain(earlier, Payload, [], []);
@@ -62,11 +64,35 @@ public class InclusionInputRetentionTests
         Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.False);
     }
 
+    [TestCase(true, TestName = "Late_completion_does_not_replace_inputs_retained_before_many_other_payloads")]
+    [TestCase(false, TestName = "Late_completion_does_not_restore_inputs_released_before_many_other_payloads")]
+    public void Late_completion_is_superseded_while_it_is_in_flight(bool laterRetains)
+    {
+        InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
+        long earlier = retention.BeginSubmission(Payload.BlockHash);
+        long later = retention.BeginSubmission(Payload.BlockHash);
+        byte[][][] laterLists = [[]];
+
+        if (laterRetains) retention.Retain(later, Payload, laterLists, []);
+        else retention.Release(later, Payload.BlockHash);
+        retention.EndSubmission(Payload.BlockHash);
+        for (ulong i = 0; i < 4096; i++)
+        {
+            Hash256 other = Keccak.Compute(i.ToBigEndianByteArray());
+            retention.Release(retention.BeginSubmission(other), other);
+            retention.EndSubmission(other);
+        }
+        retention.Retain(earlier, Payload, [], []);
+
+        retention.TryGet(Payload.BlockHash, out InclusionInputRetention.Inputs? retained);
+        Assert.That(retained?.InclusionLists, laterRetains ? Is.SameAs(laterLists) : Is.Null);
+    }
+
     [Test]
     public void Late_completion_does_not_retain_a_payload_whose_child_was_submitted()
     {
         InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
-        long submission = retention.BeginSubmission();
+        long submission = retention.BeginSubmission(Payload.BlockHash);
 
         retention.Submitted(Child);
         retention.Retain(submission, Payload, [], []);
@@ -79,7 +105,7 @@ public class InclusionInputRetentionTests
     {
         InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
 
-        retention.Retain(retention.BeginSubmission(), Payload, [], []);
+        retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
         retention.Submitted(Child);
 
         Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.False);
@@ -92,7 +118,7 @@ public class InclusionInputRetentionTests
         foreach (ExecutionPayloadV4 payload in (ExecutionPayloadV4[])[Child, ChildOnAnotherBranch, Later])
         {
             retention.Submitted(payload);
-            retention.Retain(retention.BeginSubmission(), payload, [], []);
+            retention.Retain(retention.BeginSubmission(payload.BlockHash), payload, [], []);
         }
 
         retention.ReleaseFinalized(Child.BlockHash);
@@ -111,7 +137,7 @@ public class InclusionInputRetentionTests
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
         blockFinder.FindHeader(Child.BlockHash).Returns(Build.A.BlockHeader.WithNumber(Child.BlockNumber).TestObject);
         InclusionInputRetention retention = new(blockFinder);
-        retention.Retain(retention.BeginSubmission(), Payload, [], []);
+        retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
 
         retention.ReleaseFinalized(Child.BlockHash);
 

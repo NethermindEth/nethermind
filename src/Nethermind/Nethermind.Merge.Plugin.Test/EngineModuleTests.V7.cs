@@ -444,6 +444,19 @@ public partial class EngineModuleTests
         }
     }
 
+    [Test]
+    public async Task NewPayloadV6_should_reject_a_payload_without_a_block_hash()
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        ExecutionPayloadV4 payload = await BuildEmptyPayload(rpc, chain.BlockTree.HeadHash);
+        payload.BlockHash = null!;
+
+        ResultWrapper<PayloadStatusV2> result = await NewPayloadV6(rpc, payload, [], []);
+
+        Assert.That(result.ErrorCode, Is.EqualTo(ErrorCodes.InvalidParams), result.Result.Error);
+    }
+
     [TestCase(0, ExpectedResult = true, TestName = "NewPayloadV6_excuses_an_entry_the_block_access_list_bytes_leave_no_room_for")]
     [TestCase(1, ExpectedResult = false, TestName = "NewPayloadV6_reports_an_entry_that_fits_beside_the_block_access_list_bytes")]
     public async Task<bool?> NewPayloadV6_counts_the_payload_bytes_toward_the_size_limit(int room)

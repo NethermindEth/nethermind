@@ -59,7 +59,22 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     /// <c>SYNCING</c>, since <c>VALID</c> must carry a completed verdict.</remarks>
     protected async Task<ResultWrapper<PayloadStatusV2>> NewPayloadWithInclusionCheck(ExecutionPayloadParams<ExecutionPayloadV4> executionPayloadParams, int version)
     {
-        long submission = RetainedInclusionInputs.BeginSubmission();
+        if (executionPayloadParams.ExecutionPayload.BlockHash is not { } blockHash)
+            return await NewPayloadWithInclusionCheck(0, executionPayloadParams, version);
+
+        long submission = RetainedInclusionInputs.BeginSubmission(blockHash);
+        try
+        {
+            return await NewPayloadWithInclusionCheck(submission, executionPayloadParams, version);
+        }
+        finally
+        {
+            RetainedInclusionInputs.EndSubmission(blockHash);
+        }
+    }
+
+    private async Task<ResultWrapper<PayloadStatusV2>> NewPayloadWithInclusionCheck(long submission, ExecutionPayloadParams<ExecutionPayloadV4> executionPayloadParams, int version)
+    {
         ResultWrapper<PayloadStatusV1> result = await NewPayload(executionPayloadParams, version);
 
         if (result.Result.ResultType != ResultType.Success)
@@ -115,7 +130,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         if (verdict is { } satisfied)
         {
             _inclusionVerdicts.Set(headBlockHash, satisfied);
-            RetainedInclusionInputs.Release(retained.Submission, headBlockHash);
+            RetainedInclusionInputs.Release(retained);
         }
 
         return verdict;

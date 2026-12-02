@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Blockchain.Find;
 using Nethermind.Core;
@@ -19,7 +20,7 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
 
     private readonly Dictionary<ValueHash256, Inputs> _tips = [];
 
-    private readonly ClockCache<ValueHash256, long> _latestSubmissions = new(1024);
+    private readonly Dictionary<ValueHash256, Generation> _generations = [];
 
     private readonly ClockCache<ValueHash256, ulong> _submittedNumbers = new(1024);
 
@@ -27,14 +28,31 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
 
     private long _submissions;
 
-    public long BeginSubmission() => Interlocked.Increment(ref _submissions);
+    public long BeginSubmission(Hash256 blockHash)
+    {
+        lock (_lock)
+        {
+            ref Generation? generation = ref CollectionsMarshal.GetValueRefOrAddDefault(_generations, blockHash.ValueHash256, out _);
+            (generation ??= new Generation()).InFlight++;
+            return ++_submissions;
+        }
+    }
+
+    public void EndSubmission(Hash256 blockHash)
+    {
+        lock (_lock)
+        {
+            if (_generations.TryGetValue(blockHash, out Generation? generation) && --generation.InFlight == 0)
+                _generations.Remove(blockHash);
+        }
+    }
 
     public void Retain(long submission, ExecutionPayload executionPayload, byte[][][] inclusionLists, OmissionClaim[] omissionClaims)
     {
         lock (_lock)
         {
             if (Supersedes(submission, executionPayload.BlockHash) && !_parents.Get(executionPayload.BlockHash))
-                _tips[executionPayload.BlockHash] = new Inputs(submission, executionPayload, inclusionLists, omissionClaims);
+                _tips[executionPayload.BlockHash] = new Inputs(executionPayload, inclusionLists, omissionClaims);
         }
     }
     public void Release(long submission, Hash256 blockHash)
@@ -42,6 +60,14 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
         lock (_lock)
         {
             if (Supersedes(submission, blockHash)) _tips.Remove(blockHash);
+        }
+    }
+    public void Release(Inputs inputs)
+    {
+        lock (_lock)
+        {
+            ValueHash256 blockHash = inputs.ExecutionPayload.BlockHash;
+            if (_tips.TryGetValue(blockHash, out Inputs? retained) && ReferenceEquals(retained, inputs)) _tips.Remove(blockHash);
         }
     }
     public void Submitted(ExecutionPayload executionPayload)
@@ -82,15 +108,21 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
 
     private bool Supersedes(long submission, Hash256 blockHash)
     {
-        if (_latestSubmissions.TryGet(blockHash, out long latest) && latest > submission) return false;
+        if (!_generations.TryGetValue(blockHash, out Generation? generation)) return true;
+        if (generation.Latest > submission) return false;
 
-        _latestSubmissions.Set(blockHash, submission);
+        generation.Latest = submission;
         return true;
     }
 
-    public sealed class Inputs(long submission, ExecutionPayload executionPayload, byte[][][] inclusionLists, OmissionClaim[] omissionClaims)
+    private sealed class Generation
     {
-        public long Submission { get; } = submission;
+        public long Latest;
+        public int InFlight;
+    }
+
+    public sealed class Inputs(ExecutionPayload executionPayload, byte[][][] inclusionLists, OmissionClaim[] omissionClaims)
+    {
         public ExecutionPayload ExecutionPayload { get; } = executionPayload;
         public byte[][][] InclusionLists { get; } = inclusionLists;
         public OmissionClaim[] OmissionClaims { get; } = omissionClaims;
