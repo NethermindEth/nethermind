@@ -205,6 +205,7 @@ public class AggregatedDependencyProofTests
         tx.MaxFee = 1.Ether;
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 1);
         Transaction secpProven = Decode(Encode(tx));
+        FrameTxId.Assign(secpProven, stable: true);
         // Proven off the payload deadline, as a scheduled statement is, so the deadline-bound build uses it.
         List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([secpProven], out _));
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(deps);

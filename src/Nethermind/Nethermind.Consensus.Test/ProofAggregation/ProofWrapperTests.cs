@@ -170,7 +170,7 @@ public class ProofWrapperTests
             Assert.That(verdict, Is.EqualTo(ProofWrapperCodec.Verdict.Valid), error);
             Assert.That(decoded!.Hash, Is.EqualTo(wrapper.Hash));
             Assert.That(decoded.Deps, Has.Count.EqualTo(2), "a repeated claim is one dependency");
-            Assert.That(decoded.DepsHash, Is.EqualTo(Eip8288Dependencies.ComputeDepsHash(decoded.Deps)));
+            Assert.That(decoded.DepsHash, Is.EqualTo(ProofWrapperCodec.ComputeDepsHash(decoded.Deps)));
             Assert.That(decoded.TxsHash, Is.EqualTo(ProofWrapperCodec.ComputeTxsHash(decoded.Manifest)));
             Assert.That(decoded.Transactions[0].Frames![0].IsProofStripped && decoded.Transactions[0].Frames![1].IsProofStripped, Is.True,
                 "a repeated claim's frames are each stripped");

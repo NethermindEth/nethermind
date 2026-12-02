@@ -222,6 +222,7 @@ public class AggregatedTxProductionTests
         Block received = Build.A.Block.WithTransactions(transactions).TestObject;
         received.DependencyProof = produced.DependencyProof;
         received.Header.DependencyProofHash = produced.Header.DependencyProofHash;
+        received.Header.BlockDepsHash = produced.Header.BlockDepsHash;
         return received;
     }
 }
