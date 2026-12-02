@@ -3165,8 +3165,7 @@ namespace Nethermind.TxPool
 
         /// <summary>Gets the payload parent's nonces, shared by every production read for that parent.</summary>
         /// <remarks>The pool's account cache cannot stand in for them, even when the pool's head is the parent: it
-        /// fills from whichever block is head at read time, and a lock-free reader can store a nonce read before a
-        /// head update after that update has evicted it.</remarks>
+        /// fills from whichever block is head at read time.</remarks>
         private ParentNonces GetParentNonces(Hash256 parentHash, IReadOnlyStateProvider parentState)
         {
             ParentNonces? cached = Volatile.Read(ref _productionParentNonces);
@@ -3359,29 +3358,43 @@ namespace Nethermind.TxPool
         {
             private readonly IAccountStateProvider _provider;
             private readonly ClockCache<AddressAsKey, AccountStruct>[] _caches;
+            // Per shard: fills store and evictions remove under the gate, and each eviction advances the counter.
+            private readonly Lock[] _fillGates;
+            private readonly long[] _evictions;
 
             public AccountCache(IAccountStateProvider provider)
             {
                 _provider = provider;
                 _caches = new ClockCache<AddressAsKey, AccountStruct>[16];
+                _fillGates = new Lock[_caches.Length];
+                _evictions = new long[_caches.Length];
                 for (int i = 0; i < _caches.Length; i++)
                 {
                     // Cache per nibble to reduce contention as TxPool is very parallel
                     _caches[i] = new ClockCache<AddressAsKey, AccountStruct>(1_024);
+                    _fillGates[i] = new Lock();
                 }
             }
 
             public bool TryGetAccount(Address address, out AccountStruct account)
             {
-                ClockCache<AddressAsKey, AccountStruct> cache = _caches[GetCacheIndex(address)];
+                int index = GetCacheIndex(address);
+                ClockCache<AddressAsKey, AccountStruct> cache = _caches[index];
                 if (!cache.TryGet(new AddressAsKey(address), out account))
                 {
-                    if (!_provider.TryGetAccount(address, out account))
+                    // Sampled before the state read, so an eviction of this shard during the read is seen below.
+                    long evictions = Volatile.Read(ref _evictions[index]);
+                    bool exists = _provider.TryGetAccount(address, out account);
+                    lock (_fillGates[index])
                     {
-                        cache.Set(address, AccountStruct.TotallyEmpty);
-                        return false;
+                        // Compared and stored under the gate, so no eviction can come between the two.
+                        if (_evictions[index] == evictions)
+                        {
+                            cache.Set(address, exists ? account : AccountStruct.TotallyEmpty);
+                        }
                     }
-                    cache.Set(address, account);
+
+                    return exists;
                 }
                 else
                 {
@@ -3391,13 +3404,19 @@ namespace Nethermind.TxPool
                 return true;
             }
 
-            // Runs under the new-head write lock, which every submission waits on. Each delete is a short lock and a
-            // dictionary remove, so a plain loop is cheaper than grouping the addresses and fanning out to the thread pool.
+            // Runs under the new-head write lock, which every submission waits on. Each delete is two short locks, a
+            // dictionary remove and a counter write, so a plain loop is cheaper than grouping the addresses and fanning
+            // out to the thread pool.
             public void RemoveAccounts(ArrayPoolList<AddressAsKey> addresses)
             {
                 foreach (AddressAsKey address in addresses.AsSpan())
                 {
-                    _caches[GetCacheIndex(address.Value)].Delete(address);
+                    int index = GetCacheIndex(address.Value);
+                    lock (_fillGates[index])
+                    {
+                        _caches[index].Delete(address);
+                        AdvanceEvictions(index);
+                    }
                 }
             }
 
@@ -3407,9 +3426,16 @@ namespace Nethermind.TxPool
             {
                 for (int i = 0; i < _caches.Length; i++)
                 {
-                    _caches[i].Clear();
+                    lock (_fillGates[i])
+                    {
+                        _caches[i].Clear();
+                        AdvanceEvictions(i);
+                    }
                 }
             }
+
+            // Remove, then advance, under the gate: a fill that samples the new count reads state after the removal.
+            private void AdvanceEvictions(int index) => Volatile.Write(ref _evictions[index], _evictions[index] + 1);
         }
 
         private static void WriteTxPoolReport(in ILogger logger)
