@@ -99,7 +99,7 @@ internal class InclusionListBuilder(ITxPool txPool, IBlockTree blockTree, ISpecP
                 {
                     if (round >= run.Length) continue;
 
-                    sample.Add(run.Bucket is null ? filtered[run.Start + round] : run.Bucket[run.Start + round]);
+                    sample.Add(run.Bucket is null ? filtered[run.Start + round] : run.Bucket[run.Start + round].Transaction);
                     advanced = true;
                     if (sample.Count == capacity) return sample;
                 }
@@ -114,10 +114,10 @@ internal class InclusionListBuilder(ITxPool txPool, IBlockTree blockTree, ISpecP
     }
 
     /// <summary>A sender's appendable run, as a range over its bucket or over the shared filtered buffer.</summary>
-    private readonly record struct Run(Transaction[]? Bucket, int Start, int Length);
+    private readonly record struct Run(MempoolTransaction[]? Bucket, int Start, int Length);
 
     /// <summary>One reservoir entry: a sender's bucket, or a Profile 2 candidate frame transaction.</summary>
-    private readonly record struct Draw(Transaction[]? Bucket, Transaction? FrameCandidate);
+    private readonly record struct Draw(MempoolTransaction[]? Bucket, Transaction? FrameCandidate);
 
     /// <summary>What the reservoir draws from: the senders with a ready non-frame transaction, then, once Profile 2 is
     /// active, the pool's Profile 2 candidates.</summary>
@@ -125,16 +125,16 @@ internal class InclusionListBuilder(ITxPool txPool, IBlockTree blockTree, ISpecP
     {
         // The pool routes blob txs to separate storage this snapshot never reads. Frame txs can remain in
         // mixed sender buckets and are removed below.
-        foreach (Transaction[] pending in txPool.GetPendingTransactionsBySenderWithReadyNonFrameTx(baseFee).Values)
+        foreach (MempoolTransaction[] pending in txPool.GetPendingTransactionsBySenderWithReadyNonFrameTx(baseFee).Values)
         {
             yield return new Draw(pending, null);
         }
 
         if (parent is null || spec is null || !Eip8369Profile2.IsActive(spec)) yield break;
 
-        foreach (Transaction tx in txPool.GetPendingTransactions())
+        foreach (MempoolTransaction pending in txPool.GetPendingTransactions())
         {
-            if (IsProfile2Candidate(tx, in baseFee, parent.Timestamp)) yield return new Draw(null, tx);
+            if (IsProfile2Candidate(pending.Transaction, in baseFee, parent.Timestamp)) yield return new Draw(null, pending.Transaction);
         }
     }
 
@@ -168,51 +168,52 @@ internal class InclusionListBuilder(ITxPool txPool, IBlockTree blockTree, ISpecP
     /// account: frame transactions removed, spent nonces skipped, anchored at the account's next nonce, cut at the
     /// first nonce gap or unpayable base fee.</remarks>
     /// <param name="filtered">Buffer a run that had frame transactions removed is appended to.</param>
-    private Run AppendableRun(Transaction[] pending, in UInt256 baseFee, ref ArrayPoolListRef<Transaction> filtered)
+    private Run AppendableRun(MempoolTransaction[] pending, in UInt256 baseFee, ref ArrayPoolListRef<Transaction> filtered)
     {
         int filteredStart = filtered.Count;
-        ReadOnlySpan<Transaction> bySender = WithoutFrameTxs(pending, ref filtered);
-        if (bySender.Length == 0) return default;
+        MempoolTransaction[]? bucket = AppendWithoutFrameTxs(pending, ref filtered) ? null : pending;
+        int count = bucket?.Length ?? filtered.Count - filteredStart;
+        if (count == 0) return default;
         // A filtered run is held as indices, not as the span: a later sender's appends may move the buffer.
-        Transaction[]? bucket = bySender.Length == pending.Length ? pending : null;
+        ReadOnlySpan<Transaction> filteredRun = filtered.AsSpan()[filteredStart..];
 
-        ulong anchor = headState.GetNonce(bySender[0].SenderAddress!);
+        ulong anchor = headState.GetNonce(At(bucket, filteredRun, 0).SenderAddress!);
         int start = 0;
         // The pool reads an entry under the account nonce as spent rather than blocking, so one can head the
         // bucket while a later entry is what got it admitted.
-        while (start < bySender.Length && bySender[start].Nonce < anchor) start++;
-        if (start == bySender.Length || bySender[start].Nonce != anchor) return default;
+        while (start < count && At(bucket, filteredRun, start).Nonce < anchor) start++;
+        if (start == count || At(bucket, filteredRun, start).Nonce != anchor) return default;
 
         int length = 0;
         // Buckets are nonce-ordered, so a broken offset can never realign: nothing behind a gap is appendable,
         // and nothing behind an entry the next block would price out is worth the byte cap either.
-        while (start + length < bySender.Length
-            && bySender[start + length].Nonce == anchor + (ulong)length
-            && bySender[start + length].CanPayBaseFee(baseFee))
+        while (start + length < count
+            && At(bucket, filteredRun, start + length).Nonce == anchor + (ulong)length
+            && At(bucket, filteredRun, start + length).CanPayBaseFee(baseFee))
         {
             length++;
         }
 
         return new Run(bucket, bucket is null ? filteredStart + start : start, length);
+
+        static Transaction At(MempoolTransaction[]? bucket, ReadOnlySpan<Transaction> filteredRun, int index) =>
+            bucket is null ? filteredRun[index] : bucket[index].Transaction;
     }
 
-    /// <summary>The sender's pending run with its EIP-8141 frame transactions removed.</summary>
+    /// <summary>Appends the sender's pending run with its EIP-8141 frame transactions removed, when it holds one.</summary>
+    /// <returns><c>true</c> when the bucket holds a frame transaction and the rest of it was appended to <paramref name="filtered"/>.</returns>
     /// <remarks>
     /// Listing one spends the byte cap without buying censorship resistance, and its EIP-8250 keyed nonce
     /// shares <see cref="Transaction.Nonce"/> while counting per key, breaking the offsets behind it.
-    /// A bucket holding none is returned as a span over itself, so only a bucket that holds one is copied.
+    /// A bucket holding none is read in place, so only a bucket that holds one is copied.
     /// </remarks>
-    private static ReadOnlySpan<Transaction> WithoutFrameTxs(Transaction[] bySender, ref ArrayPoolListRef<Transaction> filtered)
+    private static bool AppendWithoutFrameTxs(MempoolTransaction[] bySender, ref ArrayPoolListRef<Transaction> filtered)
     {
-        int kept = 0;
-        foreach (Transaction tx in bySender)
-            if (!tx.SupportsFrames) kept++;
-        if (kept == bySender.Length) return bySender;
+        if (Array.TrueForAll(bySender, static tx => !tx.SupportsFrames)) return false;
 
-        int start = filtered.Count;
-        foreach (Transaction tx in bySender)
-            if (!tx.SupportsFrames) filtered.Add(tx);
-        return filtered.AsSpan().Slice(start, kept);
+        foreach (MempoolTransaction tx in bySender)
+            if (!tx.SupportsFrames) filtered.Add(tx.Transaction);
+        return true;
     }
 
     /// <summary>The spec of the next block, which fixes its base fee and whether Profile 2 is active.</summary>

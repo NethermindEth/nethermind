@@ -147,7 +147,7 @@ public class TxPoolLockContentionMeasurement
     public void Production_snapshot_during_update(bool churn, bool refresh)
     {
         const int senders = 2048;
-        Transaction[] pending = new Transaction[senders];
+        MempoolTransaction[] pending = new MempoolTransaction[senders];
         for (int i = 0; i < pending.Length; i++)
         {
             Address sender = SenderAt(i);
@@ -155,7 +155,7 @@ public class TxPoolLockContentionMeasurement
             pending[i] = BuildFrameTx(sender, []);
         }
         TxDistinctSortedPool pool = FrameTxFilterTestPools.Pool(false, pending);
-        Transaction extra = BuildFrameTx(SenderAt(senders), []);
+        MempoolTransaction extra = BuildFrameTx(SenderAt(senders), []);
         Assert.That(pool.Count, Is.EqualTo(senders));
         using ManualResetEventSlim entered = new();
         using ManualResetEventSlim reading = new();
@@ -176,7 +176,7 @@ public class TxPoolLockContentionMeasurement
             entered.Reset();
             reading.Reset();
             Task writer = Task.Run(() => pool.UpdatePool(_state,
-                (in AccountStruct _, EnhancedSortedSet<Transaction> _, ref Transaction? _, TxDistinctSortedPool.UpdateTransactionDelegate _) =>
+                (in AccountStruct _, EnhancedSortedSet<MempoolTransaction> _, ref MempoolTransaction? _, TxDistinctSortedPool.UpdateTransactionDelegate _) =>
                 {
                     if (entered.IsSet) return;
                     entered.Set();

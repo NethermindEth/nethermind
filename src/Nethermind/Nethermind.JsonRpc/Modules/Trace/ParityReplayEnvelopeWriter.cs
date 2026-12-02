@@ -40,7 +40,8 @@ public static class ParityReplayEnvelopeWriter
         }
         writer.WriteEndArray();
 
-        if (includeTxHash)
+        // Match ParityTxTraceFromReplayJsonConverter: omit a null hash (reward shells have none).
+        if (includeTxHash && trace.TransactionHash is not null)
         {
             writer.WritePropertyName("transactionHash"u8);
             TypeInfoJsonSerializer.Serialize(writer, trace.TransactionHash, options);

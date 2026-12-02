@@ -80,20 +80,22 @@ namespace Nethermind.Consensus.Processing
 
                 // Don't use blockToProduce.Transactions.Count() as that would fully enumerate which is expensive
                 int txCount = blockToProduce is not null ? defaultTxCount : block.Transactions.Length;
-                IEnumerable<Transaction> transactions = blockToProduce?.Transactions ?? block.Transactions;
+                IEnumerable<MempoolTransaction> transactions = block.GetMempoolTransactions();
 
                 using ArrayPoolListRef<Transaction> includedTx = new(txCount);
+                using ArrayPoolListRef<MempoolTransaction> includedMempoolTx = new(blockToProduce is not null ? txCount : 0);
 
                 HashSet<Transaction> consideredTx = [with(ByHashTxComparer.Instance)];
                 HashSet<Transaction>? executedAndSkippedTx = null;
                 IReadOnlySet<Hash256AsKey>? claimable = blockToProduce?.InclusionListCandidates;
                 List<OmissionClaim>? claims = null;
                 BlockAccessListItemBudget itemBudget = CreateItemBudget(block);
-                foreach (Transaction currentTx in transactions)
+                foreach (MempoolTransaction mempoolTx in transactions)
                 {
                     // Check if we have gone over time or the payload has been requested
                     if (token.IsCancellationRequested) break;
 
+                    Transaction currentTx = mempoolTx.Transaction;
                     // EIP-7805: only the first attempt is where the builder tried; a later offer is a duplicate.
                     bool claimOnSkip = claimable is not null && currentTx.Hash is { } hash
                         && claimable.Contains(hash) && !consideredTx.Contains(currentTx);
@@ -111,7 +113,8 @@ namespace Nethermind.Consensus.Processing
                         includedTx.Add(currentTx);
                         if (blockToProduce is not null)
                         {
-                            blockToProduce.TxByteLength += currentTx.GetLength(false);
+                            includedMempoolTx.Add(mempoolTx);
+                            blockToProduce.TxByteLength += currentTx.GetLength();
                         }
                     }
                     else if (executed && blockToProduce?.InclusionList is { Length: > 0 })
@@ -183,7 +186,8 @@ namespace Nethermind.Consensus.Processing
                                             added = true;
                                             consideredTx.Add(currentTx);
                                             includedTx.Add(currentTx);
-                                            blockToProduce.TxByteLength += currentTx.GetLength(false);
+                                            includedMempoolTx.Add(currentTx);
+                                            blockToProduce.TxByteLength += currentTx.GetLength();
                                         }
                                         else if (!executed)
                                         {
@@ -221,7 +225,7 @@ namespace Nethermind.Consensus.Processing
                 block.Header.TxRoot = TxTrie.CalculateRoot(includedTx.AsSpan());
                 if (blockToProduce is not null)
                 {
-                    blockToProduce.Transactions = includedTx.ToArray();
+                    blockToProduce.SetTransactions(includedMempoolTx.ToArray(), includedTx.ToArray());
                     blockToProduce.OmissionClaims = claims?.ToArray();
                 }
                 return receiptsTracer.TxReceipts.ToArray();

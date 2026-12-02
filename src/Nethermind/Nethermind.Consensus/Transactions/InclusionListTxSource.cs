@@ -36,7 +36,7 @@ public class InclusionListTxSource(
 
     /// <summary>A build's lists decoded twice over: as one deduplicated sequence ordered for production, and
     /// position by position for the per-IL VERIFY budget fill.</summary>
-    private sealed record DecodedInclusionLists(Transaction[] ForProduction, Transaction[][] ByPosition, IReleaseSpec Spec)
+    private sealed record DecodedInclusionLists(MempoolTransaction[] ForProduction, Transaction[][] ByPosition, IReleaseSpec Spec)
     {
         /// <summary>The fill, computed once; every improvement of one build asks again.</summary>
         public StrongBox<IReadOnlySet<Hash256AsKey>?>? Profile2Candidates;
@@ -46,7 +46,7 @@ public class InclusionListTxSource(
     /// <remarks>Once Profile 2 is active, a frame transaction no committee position's VERIFY budget fill admits is
     /// not offered: its omission is excused (EIP-8369 § Profile 2 omission claims), so the build never runs its VERIFY.</remarks>
     // gasLimit is ignored: the downstream tx selection pipeline enforces it.
-    public IEnumerable<Transaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttributes = null, bool filterSource = false)
+    public IEnumerable<MempoolTransaction> GetTransactions(BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, PayloadAttributes? payloadAttributes = null, bool filterSource = false)
     {
         if (!TryGetDecoded(payloadAttributes, out DecodedInclusionLists? decoded)) return [];
         if (!Eip8369Profile2.IsActive(decoded.Spec)) return decoded.ForProduction;
@@ -55,9 +55,9 @@ public class InclusionListTxSource(
         return WithoutUnadmittedFrameTransactions(decoded.ForProduction, admitted);
     }
 
-    private static IEnumerable<Transaction> WithoutUnadmittedFrameTransactions(Transaction[] transactions, IReadOnlySet<Hash256AsKey>? admitted)
+    private static IEnumerable<MempoolTransaction> WithoutUnadmittedFrameTransactions(MempoolTransaction[] transactions, IReadOnlySet<Hash256AsKey>? admitted)
     {
-        foreach (Transaction tx in transactions)
+        foreach (MempoolTransaction tx in transactions)
         {
             if (!tx.SupportsFrames || (admitted is not null && tx.Hash is not null && admitted.Contains(tx.Hash))) yield return tx;
         }
@@ -120,7 +120,8 @@ public class InclusionListTxSource(
             new Lazy<DecodedInclusionLists>(() =>
             {
                 Transaction[][] byPosition = _decoder.Value.DecodeAndRecover(inclusionLists, spec);
-                return new DecodedInclusionLists(OrderForProduction(FilterUnusable(InclusionLists.Distinct(byPosition), spec)), byPosition, spec);
+                return new DecodedInclusionLists(Array.ConvertAll(OrderForProduction(FilterUnusable(InclusionLists.Distinct(byPosition), spec)),
+                    static tx => (MempoolTransaction)tx), byPosition, spec);
             }));
 
     // Nonce order within a sender lets a shuffled IL go in on the first pass.

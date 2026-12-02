@@ -204,8 +204,8 @@ jobs:
   create_main_node:
     name: Spawn Nethermind from current branch (snap sync)
     uses: ./.github/workflows/run-a-single-node-from-branch.yml
-    needs: [verify_correctness_of_setup]
-    if: needs.verify_correctness_of_setup.outputs.spawn_nm == 'true'
+    needs: [verify_correctness_of_setup, create_rpc_runner]
+    if: needs.verify_correctness_of_setup.outputs.spawn_nm == 'true' && needs.create_rpc_runner.outputs.attempt == github.run_attempt
     secrets: inherit
     with:
       additional_options: >-
@@ -226,8 +226,8 @@ jobs:
   create_geth_node:
     name: Spawn pruned Geth node
     uses: ./.github/workflows/run-a-geth-node.yml
-    needs: [verify_correctness_of_setup]
-    if: inputs.spawn_geth
+    needs: [verify_correctness_of_setup, create_rpc_runner]
+    if: inputs.spawn_geth && needs.create_rpc_runner.outputs.attempt == github.run_attempt
     secrets: inherit
     with:
       additional_options: >-
@@ -245,8 +245,8 @@ jobs:
   create_reference_node:
     name: Spawn Nethermind reference node (NM-vs-NM)
     uses: ./.github/workflows/run-a-single-node-from-branch.yml
-    needs: [verify_correctness_of_setup]
-    if: inputs.reference_ref != ''
+    needs: [verify_correctness_of_setup, create_rpc_runner]
+    if: inputs.reference_ref != '' && needs.create_rpc_runner.outputs.attempt == github.run_attempt
     secrets: inherit
     with:
       additional_options: >-
@@ -662,12 +662,6 @@ jobs:
       id-token: write
     timeout-minutes: 15
     steps:
-      - name: Reject a partial re-run
-        if: needs.compare.result == 'skipped' && needs.create_rpc_runner.result == 'success' && needs.create_rpc_runner.outputs.attempt != github.run_attempt
-        run: |
-          echo "::error title=RPC comparison::Re-run failed jobs cannot recreate the deleted runner. Use 'Re-run all jobs' instead."
-          exit 1
-
       - name: Check out repository
         uses: actions/checkout@v6
 
@@ -692,6 +686,12 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
           runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+
+      - name: Reject a partial re-run
+        if: always() && needs.compare.result == 'skipped' && needs.create_rpc_runner.result == 'success' && needs.create_rpc_runner.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error title=RPC comparison::Re-run failed jobs cannot recreate the deleted runner. Use 'Re-run all jobs' instead."
+          exit 1
 
   cleanup_spawned_nodes:
     name: Destroy spawned nodes
