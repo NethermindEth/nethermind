@@ -22,5 +22,5 @@ public partial class StatelessBlockProcessingEnv
             WitnessNodeStorage.CreateTrieStore(witness.State), witness.CreateCodeDb(), UnavailableStateHeaderProvider.Instance, logManager);
 
     private static partial IBlockProcessor WithDependencyProof(BlockProcessor processor, IBlockProcessor.IBlockTransactionsExecutor executor) =>
-        new DependencyProofBlockProcessor(processor, executor);
+        new DependencyProofBlockProcessor(processor, executor: executor);
 }
