@@ -200,8 +200,8 @@ public partial class EthRpcModuleTests
             Assert.That((string?)response["error"]?["message"], Does.Contain("invalid opcode"), response.ToString());
             Assert.That(executions.Options, Is.EqualTo(new[]
             {
-                ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees,
-                ExecutionOptions.CommitAndRestore,
+                ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps,
+                ExecutionOptions.CommitAndRestore | ExecutionOptions.SkipTxGasCaps,
             }), "the call and its diagnostic rerun both run through the decorator");
         }
         AssertFeePolicyOutput(await FeePolicyCall(ctx, FeePolicyRequest(), FeePolicyState(code: "0x60005460005260206000f3")), FeePolicyWords(0));
