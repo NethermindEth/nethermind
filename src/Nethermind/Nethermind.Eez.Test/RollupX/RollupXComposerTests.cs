@@ -159,18 +159,48 @@ public class RollupXComposerTests
     }
 
     [Test]
-    public async Task Advance_FollowerSettlesPastTheAnchorWhileTheBatchIsObserved_GivesTheAttemptUp()
+    public async Task Advance_FollowerSettlesPastTheAnchorWhileProving_EndsTheAttempt()
     {
-        TaskCompletionSource<CancellationToken> observing = ObserveUntilCancelled();
+        TaskCompletionSource<CancellationToken> preparing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _windows.Prepare(Arg.Any<BlockHeader>(), Arg.Any<ulong>(), Arg.Any<SessionLimits>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            CancellationToken token = call.ArgAt<CancellationToken>(3);
+            preparing.SetResult(token);
+            await Task.Delay(Timeout.Infinite, token);
+            return null!;
+        });
         RollupXComposer composer = Composer(settleBlocks: 6);
         await composer.Advance(_heads, L1Block(10), CancellationToken.None);
-        CancellationToken observed = await observing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        CancellationToken prepared = await preparing.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         await _heads.AdvanceSafe(_chain.FindHeader(6, BlockTreeLookupOptions.None)!);
         await composer.Advance(_heads, L1Block(12), CancellationToken.None);
         await composer.Settling.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.That(observed.IsCancellationRequested, Is.True, "a receipt that never comes does not hold the next window once the follower moves on");
+        Assert.That(prepared.IsCancellationRequested, Is.True, "a window L1 settled past is not worth proving");
+    }
+
+    [Test]
+    public async Task Advance_FollowerSettlesPastTheAnchorWhileTheBatchIsObserved_WaitsForItsReceipt()
+    {
+        TaskCompletionSource<PostResult> outcome = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<CancellationToken> observing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _poster.Observe(Arg.Any<Hash256>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            observing.SetResult(call.ArgAt<CancellationToken>(4));
+            return outcome.Task;
+        });
+        RollupXComposer composer = Composer(settleBlocks: 6);
+        await composer.Advance(_heads, L1Block(10), CancellationToken.None);
+        CancellationToken observed = await observing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await _heads.AdvanceSafe(_chain.FindHeader(12, BlockTreeLookupOptions.None)!);
+        await composer.Advance(_heads, L1Block(12), CancellationToken.None);
+        bool cancelled = observed.IsCancellationRequested;
+        outcome.SetResult(new PostResult(PostOutcome.Settled, 12));
+        await composer.Settling.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(cancelled, Is.False, "only the batch's own receipt tells whether it or another composer's settled the window");
     }
 
     [Test]

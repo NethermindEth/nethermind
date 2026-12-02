@@ -32,9 +32,10 @@ internal sealed record ComposerPolicy(ulong SettleBlocks, ulong MaxBlocks, ulong
 /// next window's anchor. A window whose anchor the registry no longer holds as the root on the L1 block the batch is
 /// posted after is not proven, which catches a batch landing there before the follower has processed it. A batch whose
 /// anchor L1 settled past, or whose terminal block a reorg replaced, while it was being proven is dropped before
-/// submission. Once the follower's safe head leaves the anchor, or <see cref="ObservedSlots"/> L1 slots pass the target
-/// without an outcome, the attempt ends and the next window starts from what L1 settled. A window is as long as
-/// the attesters take in one session and its blobs fit in one transaction.
+/// submission, and the attempt ends as soon as the follower's safe head leaves the anchor. A submitted batch is watched
+/// until its own receipt tells whether it settled, since another composer may settle the same window, but no more than
+/// <see cref="ObservedSlots"/> L1 slots past its target. A window is as long as the attesters take in one session and
+/// its blobs fit in one transaction.
 /// </remarks>
 internal sealed class RollupXComposer(
     IBlockTree blockTree,
@@ -86,7 +87,7 @@ internal sealed class RollupXComposer(
         return terminal > settled ? terminal : null;
     }
 
-    /// <param name="token">Cancelled when the attempt is given up or the node stops.</param>
+    /// <param name="token">Cancelled when the follower's safe head leaves the anchor before submission, or the node stops.</param>
     /// <param name="stopping">Cancelled when the node stops.</param>
     private async Task Settle(FollowerHeads heads, BlockHeader anchor, ulong terminal, CancellationToken token, CancellationToken stopping)
     {
@@ -116,16 +117,16 @@ internal sealed class RollupXComposer(
                 return;
             }
 
-            ulong block = await poster.Submit([signed.Raw], target, token);
+            ulong block = await poster.Submit([signed.Raw], target, stopping);
             TimeSpan observed = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) + TimeSpan.FromMilliseconds(timing.L1BlockTimeMs * ObservedSlots) - clock.UtcNowOffset;
-            using CancellationTokenSource observing = CancellationTokenSource.CreateLinkedTokenSource(token);
+            using CancellationTokenSource observing = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             observing.CancelAfter(observed > TimeSpan.Zero ? observed : TimeSpan.Zero);
             PostResult result;
             try
             {
                 result = await poster.Observe(signed.Hash, block, target, settles.Hash!.ValueHash256, observing.Token);
             }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
             {
                 if (_logger.IsWarn) _logger.Warn($"Batch {signed.Hash} is given up: L1 showed no outcome {ObservedSlots} slots after L1 block {block}.");
                 return;
