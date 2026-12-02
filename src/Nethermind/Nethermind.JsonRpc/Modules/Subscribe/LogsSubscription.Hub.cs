@@ -22,6 +22,8 @@ public partial class LogsSubscription
         public List<Location>? Locations;
     }
 
+    /// <summary>Dispatches a block's matching logs to each subscriber.</summary>
+    /// <remarks>Each subscriber queues one entry per matching block, regardless of log count. Blocks without matches use no queue capacity.</remarks>
     internal sealed class Hub(IReceiptMonitor monitor) : SubscriptionHub<LogsSubscription, Hub.Index>
     {
         private const int MaxIndexKeysPerGroup = 64;

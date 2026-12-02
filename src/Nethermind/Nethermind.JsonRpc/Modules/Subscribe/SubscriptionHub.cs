@@ -7,10 +7,12 @@ using System.Threading;
 
 namespace Nethermind.JsonRpc.Modules.Subscribe;
 
+/// <summary>Shares upstream event handlers among subscriptions and provides a snapshot for dispatch.</summary>
 /// <remarks>
 /// The first member attaches the upstream handler and the last detaches it under the same lock.
-/// Membership changes invalidate the dispatch snapshot. The next event builds one snapshot for the
-/// whole batch of changes, and can finish using it while subscriptions join or leave.
+/// After membership changes, the next caller of <see cref="Snapshot"/> rebuilds the snapshot under that lock.
+/// This runs on the upstream event thread for synchronous handlers and on the refresh worker for syncing.
+/// Dispatch uses the snapshot outside the lock while subscriptions join or leave.
 /// </remarks>
 internal abstract class SubscriptionHub<T, TSnapshot> where T : Subscription where TSnapshot : class
 {

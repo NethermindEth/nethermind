@@ -1495,6 +1495,37 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
+        public async Task SyncingSubscription_coalesces_block_events_during_a_sample_into_one_followup()
+        {
+            IEthSyncingInfo info = Substitute.For<IEthSyncingInfo>();
+            BlockEventArgs block = new(Build.A.Block.TestObject);
+            using SemaphoreSlim followups = new(0);
+            info.GetFullInfo().Returns(
+                _ =>
+                {
+                    _blockTree.NewHeadBlock += Raise.EventWith(_blockTree, block);
+                    _blockTree.NewBestSuggestedBlock += Raise.EventWith(_blockTree, block);
+                    return SyncingResult.NotSyncing;
+                },
+                _ =>
+                {
+                    followups.Release();
+                    return SyncingResult.NotSyncing;
+                });
+            using SyncingSubscription subscription = new(_jsonRpcDuplexClient, _blockTree, info, _logManager);
+
+            _blockTree.NewHeadBlock += Raise.EventWith(_blockTree, block);
+
+            bool resampled = await followups.WaitAsync(DeliveryTimeout);
+            bool sampledAgain = await followups.WaitAsync(NoDeliveryWait);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(resampled, Is.True, "events during the first sample request a follow-up");
+                Assert.That(sampledAgain, Is.False, "both events share that follow-up");
+            }
+        }
+
+        [Test]
         public async Task SyncingSubscription_creating_result()
         {
             BlockHeader blockHeader = Build.A.BlockHeader.TestObject;

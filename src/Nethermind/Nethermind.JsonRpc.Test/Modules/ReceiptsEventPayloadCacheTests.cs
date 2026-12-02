@@ -198,19 +198,19 @@ public class ReceiptsEventPayloadCacheTests
     }
 
     [Test]
-    public void Receipts_subscribers_of_one_factory_each_receive_their_own_receipts_as_a_lone_subscriber_would([Values] bool logIndexPerReceipt)
+    public void Subscribers_with_overlapping_hash_filters_receive_exactly_their_matching_receipts([Values] bool logIndexPerReceipt, [Values] bool withUnfiltered)
     {
         ReceiptsEventArgs e = CreateEvent(removed: false, logIndexPerReceipt);
         using Fixture fixture = new();
 
-        // Two unfiltered subscribers share every receipt; the filtered ones overlap them.
-        Hash256[]?[] filters = [null, null, [TestItem.KeccakD], [TestItem.KeccakD, TestItem.KeccakC], []];
+        List<Hash256[]?> filters = [[TestItem.KeccakD], [TestItem.KeccakD, TestItem.KeccakC], []];
+        if (withUnfiltered) filters.AddRange([null, null]);
         (CollectingClient Client, Subscription Subscription)[] subscribers = [.. filters.Select(hashes =>
             fixture.SubscribeToReceipts(hashes, ExpectedReceipts(e, hashes).Count > 0 ? 1 : 0))];
 
         fixture.Monitor.Raise(e);
 
-        for (int i = 0; i < filters.Length; i++)
+        for (int i = 0; i < filters.Count; i++)
         {
             (CollectingClient client, Subscription subscription) = subscribers[i];
             if (client.ExpectedMessages > 0) Assert.That(client.Received.Wait(DeliveryTimeout), Is.True, "every receipt the filter accepts is published");
