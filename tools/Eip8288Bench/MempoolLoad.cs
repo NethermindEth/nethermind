@@ -188,7 +188,7 @@ internal static class MempoolLoad
             Transaction transaction = Transaction(Account(account++), pool, claims);
             int origin = random.Next(nodes);
             int? dup = nodes > 1 && random.NextDouble() < dupFraction ? (origin + 1 + random.Next(nodes - 1)) % nodes : null;
-            items.Add(new(items.Count, atMs, origin, dup, TxDecoder.Instance.Encode(transaction, RlpBehaviors.InMempoolForm | RlpBehaviors.SkipTypedWrapping),
+            items.Add(new(items.Count, atMs, origin, dup, TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping),
                 [transaction.Hash!], claims.Count, shared));
         }
         return items;
