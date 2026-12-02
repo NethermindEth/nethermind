@@ -109,6 +109,11 @@ public class Eth74ProtocolHandlerTests
     }
 
     [Test]
+    public void Caps_only_dependency_proofs_before_decompression([Range(0, Eth74Protocol.MessageIdSpaceSize - 1)] int messageId) =>
+        Assert.That(_handler.GetMaxMessageDataLength(messageId),
+            Is.EqualTo(messageId == Eth74MessageCode.DependencyProofs ? Eth74Protocol.LocalMaxResponseBytes : int.MaxValue));
+
+    [Test]
     public void Metadata_correct()
     {
         using (Assert.EnterMultipleScope())
