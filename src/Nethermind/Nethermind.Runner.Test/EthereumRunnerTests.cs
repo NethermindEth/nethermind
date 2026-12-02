@@ -1485,8 +1485,7 @@ public class EthereumRunnerTests
     {
         InvalidConfigurationException? configuration = actual is null ? null : UnwrapConfigurationException(actual);
         Assert.That(configuration, Is.Not.Null, actual?.ToString() ?? "Arkiv startup unexpectedly succeeded without its native library.");
-        Assert.That(configuration!.Message, Does.Contain("Arkiv is enabled"));
-        Assert.That(configuration.Message, Does.Contain("Arkiv.NativeLibrary"));
+        Assert.That(configuration!.Message, Does.Contain("Arkiv is enabled").And.Contain("Arkiv.NativeLibrary"));
     }
 
     private static InvalidConfigurationException? UnwrapConfigurationException(Exception exception)
