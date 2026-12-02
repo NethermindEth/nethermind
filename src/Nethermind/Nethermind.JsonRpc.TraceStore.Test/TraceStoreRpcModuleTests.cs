@@ -1611,7 +1611,7 @@ public class TraceStoreRpcModuleTests
             };
             JsonRpcConfig rpcConfig = new() { EnableTracingStreamMode = streaming };
             DbConfig dbConfig = new();
-            RocksDbConfigFactory rocksConfig = new(dbConfig, new PruningConfig(), new TestHardwareInfo(0), LimboLogs.Instance);
+            RocksDbConfigFactory rocksConfig = new(dbConfig, new TestHardwareInfo(0), LimboLogs.Instance);
             RocksDbFactory rocksFactory = new(rocksConfig, dbConfig, _cache, new RealFileSystem(), LimboLogs.Instance, _tempPath.Path);
 
             ContainerBuilder builder = new ContainerBuilder()

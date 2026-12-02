@@ -3669,7 +3669,6 @@ public class BlockCachePreWarmerTests
             minPoolSize: 1,
             concurrency: 2,
             parallelExecutionBatchRead: true,
-            _processingScope.Resolve<NodeStorageCache>(),
             preBlockCaches,
             LimboLogs.Instance,
             senderRecovery: recovery);
@@ -4133,7 +4132,6 @@ public class BlockCachePreWarmerTests
         Block block = Build.A.Block.WithNumber(1).WithTransactions(txs).WithGasLimit(30_000_000).TestObject;
         PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
-        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
         FakeSenderRecovery recovery = new();
 
         ConcurrentDictionary<Transaction, int> warmCounts = new(ReferenceEqualityComparer.Instance);
@@ -4147,7 +4145,6 @@ public class BlockCachePreWarmerTests
             minPoolSize: concurrency * 2,
             concurrency: concurrency,
             parallelExecutionBatchRead: true,
-            nodeStorageCache,
             preBlockCaches,
             LimboLogs.Instance,
             senderRecovery: recovery);
@@ -4212,7 +4209,6 @@ public class BlockCachePreWarmerTests
         Block block = Build.A.Block.WithNumber(1).WithTransactions(txs).WithGasLimit(30_000_000).TestObject;
         PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
-        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
         FakeSenderRecovery recovery = new();
 
         using ManualResetEventSlim gate = new(initialState: false);
@@ -4228,7 +4224,6 @@ public class BlockCachePreWarmerTests
             minPoolSize: 4,
             concurrency: 2,
             parallelExecutionBatchRead: true,
-            nodeStorageCache,
             preBlockCaches,
             LimboLogs.Instance,
             senderRecovery: recovery);
@@ -4342,7 +4337,6 @@ public class BlockCachePreWarmerTests
 
         PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
-        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
         FakeSenderRecovery recovery = new();
 
         List<ulong> senderAOrder = [];
@@ -4383,7 +4377,6 @@ public class BlockCachePreWarmerTests
             minPoolSize: 8,
             concurrency: concurrency,
             parallelExecutionBatchRead: true,
-            nodeStorageCache,
             preBlockCaches,
             LimboLogs.Instance,
             senderRecovery: recovery);
@@ -4446,7 +4439,6 @@ public class BlockCachePreWarmerTests
 
         PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
-        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
         FakeSenderRecovery recovery = new();
 
         using ManualResetEventSlim openGate = new(initialState: true);
@@ -4486,7 +4478,6 @@ public class BlockCachePreWarmerTests
             minPoolSize: 4,
             concurrency: 2,
             parallelExecutionBatchRead: true,
-            nodeStorageCache,
             preBlockCaches,
             LimboLogs.Instance,
             senderRecovery: recovery);
@@ -4595,7 +4586,6 @@ public class BlockCachePreWarmerTests
 
         PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
-        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
 
         using ManualResetEventSlim openGate = new(initialState: true);
         using CountdownEvent unusedScopes = new(1);
@@ -4629,7 +4619,6 @@ public class BlockCachePreWarmerTests
                 minPoolSize: concurrency * 2,
                 concurrency: concurrency,
                 parallelExecutionBatchRead: true,
-                nodeStorageCache,
                 preBlockCaches,
                 LimboLogs.Instance,
                 senderRecovery: null);
@@ -4728,7 +4717,6 @@ public class BlockCachePreWarmerTests
         Block block = Build.A.Block.WithNumber(1).WithTransactions(txs).WithGasLimit(30_000_000).TestObject;
         PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
-        NodeStorageCache nodeStorageCache = _processingScope.Resolve<NodeStorageCache>();
 
         using ManualResetEventSlim openGate = new(initialState: true);
         using CountdownEvent unusedScopes = new(1);
@@ -4749,7 +4737,6 @@ public class BlockCachePreWarmerTests
             minPoolSize: 8,
             concurrency: 4,
             parallelExecutionBatchRead: true,
-            nodeStorageCache,
             preBlockCaches,
             LimboLogs.Instance,
             senderRecovery: null);
