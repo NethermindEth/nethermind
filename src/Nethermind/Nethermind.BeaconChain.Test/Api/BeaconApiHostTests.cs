@@ -173,18 +173,27 @@ public class BeaconApiHostTests : BeaconApiFixture
         Assert.That(response.StatusCode, Is.EqualTo(expected));
     }
 
-    [Test]
-    public async Task Health_reports_200_when_caught_up_and_206_when_behind()
+    [TestCase(0, false)]
+    [TestCase(2, false)]
+    [TestCase(32, false)]
+    [TestCase(33, true)]
+    [TestCase(100, true)]
+    public async Task Health_and_syncing_count_a_head_within_an_epoch_of_the_wall_clock_as_caught_up(int distance, bool syncing)
     {
         Hash256 root = TestRoot(1);
         _host.StatusHolder.ExecutionInSync = true;
         _host.StatusHolder.CurrentStatus = new StatusMessageV2 { ForkDigest = [], FinalizedRoot = root, HeadRoot = root, HeadSlot = _host.Clock.CurrentSlot };
-        HttpResponseMessage caughtUp = await _host.Client.GetAsync("/eth/v1/node/health");
-        Assert.That(caughtUp.StatusCode, Is.EqualTo(HttpStatusCode.OK), "distance 0 is ready");
+        _host.Timestamper.Add(TimeSpan.FromSeconds(Spec.SecondsPerSlot * (ulong)distance));
 
-        _host.Timestamper.Add(TimeSpan.FromSeconds(Spec.SecondsPerSlot * 100));
-        HttpResponseMessage behind = await _host.Client.GetAsync("/eth/v1/node/health");
-        Assert.That(behind.StatusCode, Is.EqualTo((HttpStatusCode)206), "far behind the wall clock is partial content");
+        using HttpResponseMessage health = await _host.Client.GetAsync("/eth/v1/node/health");
+        using HttpResponseMessage response = await _host.Client.GetAsync("/eth/v1/node/syncing");
+        using JsonDocument body = await ReadJsonAsync(response);
+        JsonElement data = body.RootElement.GetProperty("data");
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(Spec.SlotsPerEpoch, Is.EqualTo(32));
+        Assert.That(health.StatusCode, Is.EqualTo(syncing ? (HttpStatusCode)206 : HttpStatusCode.OK));
+        Assert.That(data.GetProperty("sync_distance").GetString(), Is.EqualTo(distance.ToString()));
+        Assert.That(data.GetProperty("is_syncing").GetBoolean(), Is.EqualTo(syncing));
     }
 
     [Test]
