@@ -40,6 +40,33 @@ public class AccountChangesAtIndexTests
         }
     }
 
+    /// <remarks>
+    /// Nonce changes move between three accounts, so each resolves through the last slot, the previous slot and the map;
+    /// the second round, after a clear that pools the entries, gives the accounts the order the first round did not.
+    /// </remarks>
+    [Test]
+    public void Changes_alternating_between_accounts_reach_each_accounts_entry()
+    {
+        BlockAccessListAtIndex slice = new();
+        Address[] accounts = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
+        int[][] rounds = [[0, 1, 0, 2, 1, 2, 0], [2, 0, 2, 1, 0, 1, 2]];
+        foreach (int[] order in rounds)
+        {
+            // Each account starts from its own nonce, so an entry shared by two accounts keeps the wrong prestate.
+            ulong[] nonces = [100, 200, 300];
+            foreach (int account in order)
+            {
+                nonces[account]++;
+                slice.AddNonceChange(accounts[account], nonces[account] - 1, nonces[account]);
+            }
+
+            // The entries the slice lists, which the block access list is built from.
+            Assert.That(slice.AccountChanges.Select(static changes => (changes.Address, changes.PreTxNonce, changes.NonceChange?.Value)),
+                Is.EquivalentTo(accounts.Select((account, i) => (account, (ulong?)(100UL * (ulong)(i + 1)), (ulong?)nonces[i]))));
+            slice.Clear();
+        }
+    }
+
     [Test]
     public void Storage_changes_list_only_changed_slots_among_those_holding_a_prestate()
     {
