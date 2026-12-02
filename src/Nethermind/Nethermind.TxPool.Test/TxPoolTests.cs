@@ -1892,13 +1892,16 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        /// <summary>A frame transaction with a segregated proof travels in the pooled wrapper, so its proof counts towards the size cap.</summary>
+        /// <summary>A frame transaction with a segregated proof travels in the pooled wrapper, so its proof counts towards the
+        /// size cap, which leaves out only a blob sidecar.</summary>
         [Test]
-        public void should_count_the_segregated_proofs_towards_the_max_size([Values] bool sizeExceeded)
+        public void should_count_the_segregated_proofs_towards_the_max_size([Values] bool sizeExceeded, [Values] bool carriesBlobs)
         {
             Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.DefaultSelfVerify());
-            int pooledLength = ((MempoolTransaction)tx).GetLength();
-            SizeTxFilter filter = new(new TxPoolConfig { MaxTxSize = pooledLength - (sizeExceeded ? 1 : 0) }, LimboLogs.Instance.GetClassLogger<TxPoolTests>());
+            if (carriesBlobs) tx.BlobVersionedHashes = [[KzgPolynomialCommitments.KzgBlobHashVersionV1, .. new byte[31]]];
+            int pooledLength = MempoolTxDecoder.Instance.GetLength(new MempoolTransaction(tx, null), RlpBehaviors.SkipTypedWrapping);
+            long cap = pooledLength - (sizeExceeded ? 1 : 0);
+            SizeTxFilter filter = new(new TxPoolConfig { MaxTxSize = cap, MaxBlobTxSize = cap }, LimboLogs.Instance.GetClassLogger<TxPoolTests>());
             TxFilteringState state = new(tx, new TestReadOnlyStateProvider(), Eip8141Prototype.Instance);
 
             using (Assert.EnterMultipleScope())
