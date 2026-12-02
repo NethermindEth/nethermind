@@ -113,7 +113,7 @@ public class InitDatabaseSnapshotTests
             Assert.That(exception.Message, Does.Contain("Insufficient disk space"),
                 "the download should be rejected when free space cannot fit the snapshot and its extraction");
             Assert.That(exception.Message, Does.Contain("Snapshot.Enabled to false"),
-                "a preset enables the snapshot by default, so the error must name the option that turns it off");
+                "the error must name the option that turns the snapshot off");
             Assert.That(File.Exists(_snapshotPath), Is.False,
                 "no bytes should be downloaded when free space is insufficient");
         }

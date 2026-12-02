@@ -40,7 +40,7 @@
     "PersistenceWriteBufferFloor": 67108864
   },
   "Snapshot": {
-    "Enabled": true,
+    "Enabled": false,
     "Streaming": true,
     "StreamingConnections": 8,
     "DownloadUrl": "https://mainnet-archive-snapshot.nethermind.dev/gnosis/archive/gnosis-archive-flat-history-48054745.tar.zst",

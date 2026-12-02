@@ -70,14 +70,14 @@ public class ConfigFilesTests : ConfigFileTestsBase
 
     [TestCase("mainnet_archive.json")]
     [TestCase("gnosis_archive.json")]
-    public void Archive_presets_restore_a_flat_history_snapshot(string configFile)
+    public void Archive_presets_carry_a_disabled_flat_history_snapshot(string configFile)
     {
         ISnapshotConfig snapshotConfig = GetConfigFromFile<ISnapshotConfig>(configFile);
         IFlatDbConfig flatDbConfig = GetConfigFromFile<IFlatDbConfig>(configFile);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(snapshotConfig.Enabled, Is.True, configFile);
+            Assert.That(snapshotConfig.Enabled, Is.False, configFile);
             Assert.That(snapshotConfig.Streaming, Is.True, configFile);
             Assert.That(snapshotConfig.DownloadUrl, Does.StartWith("https://").And.EndWith($"/{snapshotConfig.SnapshotFileName}"), configFile);
             Assert.That(snapshotConfig.Checksum, Does.Match("^0x[0-9a-f]{64}$"), configFile);

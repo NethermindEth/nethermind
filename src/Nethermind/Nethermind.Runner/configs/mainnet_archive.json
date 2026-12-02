@@ -50,7 +50,7 @@
     "PersistenceWriteBufferFloor": 67108864
   },
   "Snapshot": {
-    "Enabled": true,
+    "Enabled": false,
     "Streaming": true,
     "StreamingConnections": 8,
     "DownloadUrl": "https://mainnet-archive-snapshot.nethermind.dev/mainnet/archive/mainnet-archive-flat-history-26032570.tar.zst",
