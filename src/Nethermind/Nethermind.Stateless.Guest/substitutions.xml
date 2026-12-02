@@ -43,8 +43,8 @@
     <!-- EIP-8141: the guest's input carries no dependency proof and BlockProcessor skips it behind ZkEvmFlag,
          but the scanner still walks the proof's transport into the closure. -->
     <type fullname="Nethermind.Consensus.Processing.BlockDependencyProof">
-      <method signature="System.IDisposable Attach(Nethermind.Core.Block,Nethermind.Consensus.Processing.IDependencyProofHandler,System.Boolean)" body="remove" />
-      <method signature="System.Void Build(Nethermind.Core.Block,Nethermind.Consensus.Processing.IDependencyProofHandler)" body="remove" />
+      <method signature="System.IDisposable Attach(Nethermind.Core.Block,Nethermind.Consensus.Processing.IDependencyProofHandler,Nethermind.Core.Specs.IReleaseSpec,System.Boolean)" body="remove" />
+      <method signature="System.Void Build(Nethermind.Core.Block,Nethermind.Consensus.Processing.IDependencyProofHandler,Nethermind.Core.Specs.IReleaseSpec)" body="remove" />
     </type>
   </assembly>
 </linker>

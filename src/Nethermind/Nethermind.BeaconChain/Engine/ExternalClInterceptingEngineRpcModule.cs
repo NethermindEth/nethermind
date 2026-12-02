@@ -92,8 +92,8 @@ public sealed class ExternalClInterceptingEngineRpcModule : IEngineRpcModule
     public Task<ResultWrapper<PayloadStatusV2>> engine_newPayloadV6(ExecutionPayloadV4 executionPayload, Hash256?[] blobVersionedHashes, Hash256? parentBeaconBlockRoot, byte[][]? executionRequests, byte[][]? inclusionListTransactions)
         => Detect(() => _engine.engine_newPayloadV6(executionPayload, blobVersionedHashes, parentBeaconBlockRoot, executionRequests, inclusionListTransactions));
 
-    public Task<ResultWrapper<PayloadStatusV2>> engine_newPayloadV7(ExecutionPayloadV5 executionPayload, Hash256?[] blobVersionedHashes, Hash256? parentBeaconBlockRoot, byte[][]? executionRequests, byte[][]? inclusionListTransactions)
-        => Detect(() => _engine.engine_newPayloadV7(executionPayload, blobVersionedHashes, parentBeaconBlockRoot, executionRequests, inclusionListTransactions));
+    public Task<ResultWrapper<PayloadStatusV1>> engine_newPayloadV7(ExecutionPayloadV5 executionPayload, Hash256?[] blobVersionedHashes, Hash256? parentBeaconBlockRoot, byte[][]? executionRequests)
+        => Detect(() => _engine.engine_newPayloadV7(executionPayload, blobVersionedHashes, parentBeaconBlockRoot, executionRequests));
 
     public Task<ResultWrapper<ForkchoiceUpdatedV1Result>> engine_forkchoiceUpdatedV1(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes = null)
         => Detect(() => _engine.engine_forkchoiceUpdatedV1(forkchoiceState, payloadAttributes));
@@ -146,8 +146,8 @@ public sealed class ExternalClInterceptingEngineRpcModule : IEngineRpcModule
     public Task<ResultWrapper<GetPayloadV6Result?>> engine_getPayloadV6(byte[] payloadId)
         => _engine.engine_getPayloadV6(payloadId);
 
-    public Task<ResultWrapper<GetPayloadV7Result?>> engine_getPayloadV7(byte[] payloadId)
-        => _engine.engine_getPayloadV7(payloadId);
+    public Task<ResultWrapper<GetPayloadV8Result?>> engine_getPayloadV8(byte[] payloadId)
+        => _engine.engine_getPayloadV8(payloadId);
 
     public Task<ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV3Result?>>> engine_getPayloadBodiesByHashV3(IReadOnlyList<Hash256> blockHashes)
         => _engine.engine_getPayloadBodiesByHashV3(blockHashes);

@@ -94,7 +94,7 @@ public class GetPayloadDirectResponseTests
         Assert.That(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(actual)), Is.True);
     }
 
-    /// <summary>The direct <c>engine_getPayloadV7</c> response carries the same dependency proof as the DTO, the empty proof
+    /// <summary>The direct <c>engine_getPayloadV8</c> response carries the same dependency proof as the DTO, the empty proof
     /// for a block that carries none.</summary>
     [Test]
     public async Task Direct_response_json_matches_dto_json_for_v7([Values] bool carriesProof)
@@ -400,14 +400,14 @@ public class GetPayloadDirectResponseTests
     {
         5 => new GetPayloadV5Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
         6 => new GetPayloadV6Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
-        _ => new GetPayloadV7Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+        _ => new GetPayloadV8Result(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
     };
 
     private static IStreamableResult CreateDirectResult(int version, Block block, BlobsBundleV2 blobsBundle, byte[][]? executionRequests) => version switch
     {
         5 => new GetPayloadV5DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
         6 => new GetPayloadV6DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
-        _ => new GetPayloadV7DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
+        _ => new GetPayloadV8DirectResponse(block, UInt256.One, blobsBundle, executionRequests!, shouldOverrideBuilder: true),
     };
 
     private static (Block Block, BlobsBundleV2 BlobsBundle, byte[][]? ExecutionRequests) CreatePayloadInputs(

@@ -746,17 +746,9 @@ public abstract partial class BlockchainTestBase
                 && enginePayload.ExecutionWitnessMutated != true
                 && validationError is null;
 
-            IEnumerable<string> paramsRaw = enginePayload.Params.Select(static p => p.GetRawText());
-            if (newPayloadVersion < EngineApiVersions.NewPayload.V7 && enginePayload.Params[0].TryGetProperty("dependencyProof", out _))
-            {
-                // EELS still sends an EIP-8141 payload on its parent fork's version; execution-apis#1041 gives it
-                // engine_newPayloadV7, which adds an inclusion list after the execution requests.
-                paramsRaw = paramsRaw.Take(NewPayloadParamCounts[newPayloadVersion]).Concat(["[]"]);
-                newPayloadVersion = EngineApiVersions.NewPayload.V7;
-            }
-
             int paramCount = NewPayloadParamCounts[newPayloadVersion];
-            string paramsJson = "[" + string.Join(",", paramsRaw.Take(paramCount)) + "]";
+            IEnumerable<string> paramsRaw = enginePayload.Params.Take(paramCount).Select(static p => p.GetRawText());
+            string paramsJson = "[" + string.Join(",", paramsRaw) + "]";
 
             string npMethod = expectWitness ? "engine_newPayloadWithWitnessV" + newPayloadVersion : "engine_newPayloadV" + newPayloadVersion;
             JsonRpcResponse npResponse = await SendRpc(rpcService, rpcContext, npMethod, paramsJson);
@@ -1088,7 +1080,6 @@ public abstract partial class BlockchainTestBase
         foreach (string fragment in FrameExceptionFragments.Decode)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_FORMAT", fragment);
         yield return ("BlockException.INVALID_DEPENDENCY_PROOF", BlockDependencyProof.TooLarge);
-        yield return ("BlockException.INVALID_DEPENDENCY_PROOF", BlockDependencyProof.UnsupportedVersion);
         yield return ("BlockException.INVALID_DEPENDENCY_PROOF_HASH", BlockDependencyProof.HashMismatch);
         foreach (string fragment in FrameExceptionFragments.FeeOverflow)
         {

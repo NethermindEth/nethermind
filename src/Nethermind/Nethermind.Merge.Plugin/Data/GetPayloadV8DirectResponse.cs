@@ -10,9 +10,9 @@ using Nethermind.JsonRpc;
 
 namespace Nethermind.Merge.Plugin.Data;
 
-public sealed class GetPayloadV7DirectResponse(Block block, UInt256 blockFees, BlobsBundleV2 blobsBundle, byte[][] executionRequests, bool shouldOverrideBuilder)
-    : GetPayloadV7Result(block, blockFees, blobsBundle, executionRequests, shouldOverrideBuilder), IStreamableResult
+public sealed class GetPayloadV8DirectResponse(Block block, UInt256 blockFees, BlobsBundleV2 blobsBundle, byte[][] executionRequests, bool shouldOverrideBuilder)
+    : GetPayloadV8Result(block, blockFees, blobsBundle, executionRequests, shouldOverrideBuilder), IStreamableResult
 {
     public ValueTask WriteToAsync(PipeWriter writer, CancellationToken cancellationToken) =>
-        GetPayloadDirectResponseWriter.WriteV7Async(writer, Block, BlockValue, BlobsBundle, ExecutionRequests, ShouldOverrideBuilder, cancellationToken);
+        GetPayloadDirectResponseWriter.WriteV8Async(writer, Block, BlockValue, BlobsBundle, ExecutionRequests, ShouldOverrideBuilder, cancellationToken);
 }
