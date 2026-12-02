@@ -58,6 +58,10 @@ public class PersistenceManager(
     private readonly ulong _compactSize = configuration.CompactSize;
     private readonly long _maxInMemorySnapshotBytes = (long)configuration.MaxInMemorySnapshotBytes;
     private readonly bool _enableLongFinality = configuration.EnableLongFinality;
+    // A forced fold advances the base by up to CompactSize. Under long finality it waits one CompactSize past
+    // the backstop, so the new base stays at or below the EIP-8252 window floor (head - backstop) and every
+    // in-window post-state stays reconstructable — including the last finalized block's, which a reorg may fork at.
+    private ulong ForcedPersistDepth => _backstopReorgDepth + (_enableLongFinality ? _compactSize : 0);
     // SemaphoreSlim rather than a Lock: the AddToPersistence drain awaits the compactor's async
     // Enqueue while holding the mutex, which a Lock.Scope (a ref struct) cannot span.
     private readonly SemaphoreSlim _persistenceLock = new(1, 1);
@@ -113,7 +117,8 @@ public class PersistenceManager(
     ///   <item>Backstop fallback (if the finalized trigger persisted nothing): if
     ///   <c>snapshotsDepth &gt; </c> the backstop depth (<c>LongFinalityMaxReorgDepth</c> when long
     ///   finality is enabled, otherwise <c>MaxReorgDepth</c>, raised to at least
-    ///   <c>MinReorgDepth + CompactSize</c>), both measured from the forkchoice head
+    ///   <c>MinReorgDepth + CompactSize</c>) plus <c>CompactSize</c> when long finality is enabled, so the fold
+    ///   keeps the new base at or below the window floor (<c>head - backstop</c>), both measured from the forkchoice head
     ///   (<see cref="IStateHeaderProvider.ForkchoiceHead"/>) -> seed = that head; when it is unknown or at or
     ///   below the persisted base, the committed head, then the longest chain, then <c>latestSnapshot</c>.</item>
     ///   <item>Otherwise → no candidate; Phase 1 doesn't run, fall through to Phase 2.</item>
@@ -190,31 +195,11 @@ public class PersistenceManager(
         // forkchoice chose, not a competing branch whose newPayload advanced the committed state (which
         // RemoveSiblingAndDescendents would then orphan). Fall back to committed, longest chain, then latest
         // when the head is unknown or at or below the persisted base.
-        // The strict `>` fires one block past the backstop. FindSnapshotToPersist advances the base by up
-        // to CompactSize, which can overshoot the window floor (head - backstop) and prune state the
-        // EIP-8252 window still requires — including the last finalized block's post-state, which a reorg
-        // may fork at. So, like the finalized-driven path, defer a candidate whose new base would cross
-        // that floor: the base then lags the floor by at most CompactSize until the floor reaches the next
-        // chunk boundary, bounding the memory overshoot without dropping in-window (or finalized) state.
-        bool deferredForcedFoldToProtectWindow = false;
-        if (!held && forcedDepth > _backstopReorgDepth)
+        if (!held && forcedDepth > ForcedPersistDepth)
         {
             (PersistedSnapshot? persisted, Snapshot? inMemory) =
                 snapshotRepository.FindSnapshotToPersist(ForcedPersistSeed(forkchoiceHead, latestSnapshot), currentPersistedState, _compactSize);
-            StateId? forcedFrom = persisted is not null ? persisted.From : inMemory?.From;
-            StateId? forcedTo = persisted is not null ? persisted.To : inMemory?.To;
-            if (ForcedFoldOvershootsWindowFloor(forcedFrom, forcedTo, forcedAnchor))
-            {
-                // A candidate was found and held back on purpose, so this is not a stall: skip the
-                // "no candidate" warning below and note the deferral at debug instead.
-                deferredForcedFoldToProtectWindow = true;
-                if (_logger.IsDebug) _logger.Debug(
-                    $"Deferred force-persist at depth {forcedDepth}: its fold would cross the EIP-8252 window floor " +
-                    $"(head {forcedAnchor}, backstop {_backstopReorgDepth}); memory lags the floor by at most {_compactSize} blocks.");
-                persisted?.Dispose();
-                inMemory?.Dispose();
-            }
-            else if (persisted is not null || inMemory is not null)
+            if (persisted is not null || inMemory is not null)
             {
                 if (_logger.IsWarn) _logger.Warn(
                     $"In-memory state depth {forcedDepth} exceeded the force-persist backstop {_backstopReorgDepth}; " +
@@ -248,7 +233,7 @@ public class PersistenceManager(
             return (null, byteBudgetPersist, null);
         }
 
-        if (!held && conversion is null && !deferredForcedFoldToProtectWindow && forcedDepth > _backstopReorgDepth
+        if (!held && conversion is null && forcedDepth > ForcedPersistDepth
             && _logger.IsWarn && _lastWarnedStall != currentPersistedState)
         {
             _lastWarnedStall = currentPersistedState;
@@ -282,23 +267,6 @@ public class PersistenceManager(
         && (nextBoundary - currentPersistedState.BlockNumber == _compactSize
             || !snapshotRepository.HasBasePersistedSnapshot(currentPersistedState))
         && latestSnapshot.BlockNumber.SaturatingSub(nextBoundary) < _minReorgDepth + _compactSize;
-
-    // Defer a FINE (<= CompactSize) forced fold whose new base would advance past the window floor
-    // (head - backstop): collapsing that chunk drops per-block in-window state — including the last
-    // finalized block, which a reorg may fork at. The base then lags the floor by at most CompactSize until
-    // the floor reaches the chunk boundary. Coarser units (a bulk-imported wide base, a large-compacted
-    // span) are let through even when they cross the floor: their intermediate per-block states were never
-    // individually reconstructable, so deferring would pin memory without preserving any reorg target. The
-    // byte-pressure path is likewise not clamped (it must relieve memory to avoid OOM; documented on
-    // MaxInMemorySnapshotBytes).
-    // Only the EIP-8252 window (long finality) needs this floor. With long finality off the backstop is just
-    // a memory bound and nothing promises retention past it, so deferring would only pin CompactSize-1 extra
-    // blocks for no gain: let the fold through.
-    private bool ForcedFoldOvershootsWindowFloor(StateId? from, StateId? to, in StateId latestSnapshot) =>
-        _enableLongFinality
-        && from is { } f && to is { } t
-        && t.BlockNumber - f.BlockNumber <= _compactSize
-        && t.BlockNumber > latestSnapshot.BlockNumber.SaturatingSub(_backstopReorgDepth);
 
     private StateId ForcedPersistSeed(StateId? forkchoiceHead, in StateId latestSnapshot) =>
         forkchoiceHead ?? snapshotRepository.GetLastCommittedStateId() ?? snapshotRepository.GetLastSnapshotId() ?? latestSnapshot;

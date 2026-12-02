@@ -15,9 +15,9 @@ public class FlatDbConfig : IFlatDbConfig
     /// share can take longer to recover and is expected to rely on external sync. Nethermind borrows the
     /// number as the default long-finality force-persist backstop depth: the deepest non-finality span the
     /// persisted-snapshot tier keeps reconstructable before forcing a persist to bound memory. The forced
-    /// fold defers rather than advancing the base past the window floor (head - W; see PersistenceManager),
-    /// so every in-window post-state — including the last finalized block's, which a reorg may fork at —
-    /// stays reconstructable to within one CompactSize of persist timing. A positive MaxInMemorySnapshotBytes
+    /// persist fires only past W + CompactSize, so its fold never advances the base past the window floor
+    /// (head - W; see PersistenceManager) and every in-window post-state — including the last finalized
+    /// block's, which a reorg may fork at — stays reconstructable. A positive MaxInMemorySnapshotBytes
     /// (byte pressure) can still shorten the window, and CompactSize=1 disables finalized folds. Under
     /// healthy finality state folds toward the finalized boundary as usual; this only bounds how deep the
     /// retained span may grow while finality is stuck.

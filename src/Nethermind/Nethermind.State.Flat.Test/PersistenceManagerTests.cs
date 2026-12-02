@@ -723,12 +723,11 @@ public class PersistenceManagerTests
 
     // With MinReorgDepth >= the configured backstop, the effective backstop is raised to
     // MinReorgDepth + CompactSize (90016). A depth just past the configured 90000 does NOT force-persist.
-    // Past the effective backstop a CompactSize fold still force-persists only once the window floor has
-    // reached the chunk boundary (head >= backstop + CompactSize = 90032); between the backstop and that
-    // boundary the fold would overshoot the floor (pruning in-window state) and is deferred.
+    // Under long finality the forced persist waits one more CompactSize (90032), so a fold of up to
+    // CompactSize keeps the new base at or below the window floor (head - backstop).
     [TestCase(90001, false, TestName = "DetermineSnapshotAction_BackstopRaised_BelowMinPlusCompactSize_NoForce")]
-    [TestCase(90017, false, TestName = "DetermineSnapshotAction_BackstopRaised_PastBackstop_ChunkOvershoot_Deferred")]
-    [TestCase(90032, true, TestName = "DetermineSnapshotAction_BackstopRaised_FloorAtChunkBoundary_Forces")]
+    [TestCase(90032, false, TestName = "DetermineSnapshotAction_BackstopRaised_AtBackstopPlusCompactSize_NoForce")]
+    [TestCase(90033, true, TestName = "DetermineSnapshotAction_BackstopRaised_PastBackstopPlusCompactSize_Forces")]
     public void DetermineSnapshotAction_BackstopRaisedAboveMinReorgDepth(int latestBlock, bool expectForcedPersist)
     {
         // MinReorgDepth == configured backstop == 90000, CompactSize 16 → effective backstop 90016.
@@ -766,11 +765,11 @@ public class PersistenceManagerTests
     }
 
     // The window floor only applies under long finality. With EnableLongFinality=false the backstop is a
-    // plain memory bound and nothing promises retention past it, so the forced fold must NOT be deferred:
-    // at depth 90017 (just past the effective backstop 90016, inside the overshoot band where the
-    // long-finality case defers — see BackstopRaised_PastBackstop_ChunkOvershoot_Deferred) it force-persists.
-    [Test]
-    public void DetermineSnapshotAction_LongFinalityDisabled_PastBackstop_ForcesWithoutClamp()
+    // plain memory bound and nothing promises retention past it, so the forced persist fires one block past
+    // the effective backstop (90016), without the extra CompactSize the long-finality case waits for.
+    [TestCase(90016, false)]
+    [TestCase(90017, true)]
+    public void DetermineSnapshotAction_LongFinalityDisabled_ForcesPastBackstop(int latestBlock, bool expectForcedPersist)
     {
         FlatDbConfig config = new()
         {
@@ -797,21 +796,20 @@ public class PersistenceManagerTests
         using Snapshot expected = CreateSnapshot(Block0, tierTip, compacted: false);
         _finalizedStateProvider.SetFinalizedBlockNumber(5);
 
-        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(CreateStateId(90017));
+        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(CreateStateId((ulong)latestBlock));
 
-        Assert.That(toPersist, Is.Not.Null, "with long finality off the backstop must bound memory, not defer");
+        Assert.That(toPersist is not null, Is.EqualTo(expectForcedPersist));
         toPersist?.Dispose();
     }
 
     // EIP-8252: under the default long-finality config the force-persist backstop depth IS the
     // REORG_RETENTION_WINDOW. MinReorgDepth + CompactSize (128 + 32) stays far below it, so the effective
-    // backstop is the window itself (the strict `>` in DetermineSnapshotAction): a depth equal to the
-    // window does not force-persist. Past the window a CompactSize fold would advance the base ahead of the
-    // window floor (head - window) and prune state still inside the window, so it is deferred until the
-    // floor reaches the chunk boundary (head >= window + CompactSize); only then does it force-persist.
+    // backstop is the window itself. A CompactSize fold right past the window would advance the base ahead
+    // of the window floor (head - window) and prune state still inside the window, so the forced persist
+    // fires only past window + CompactSize (the strict `>` in DetermineSnapshotAction).
     [TestCase(0UL, false, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_AtWindow_NoForce")]
-    [TestCase(1UL, false, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_PastWindow_ChunkOvershoot_Deferred")]
-    [TestCase(32UL, true, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_FloorAtChunkBoundary_Forces")]
+    [TestCase(32UL, false, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_AtWindowPlusCompactSize_NoForce")]
+    [TestCase(33UL, true, TestName = "DetermineSnapshotAction_BackstopAtRetentionWindow_PastWindowPlusCompactSize_Forces")]
     public void DetermineSnapshotAction_BackstopUsesReorgRetentionWindow(ulong pastWindow, bool expectForcedPersist)
     {
         FlatDbConfig config = new()
@@ -848,11 +846,13 @@ public class PersistenceManagerTests
         toPersist?.Dispose();
     }
 
-    // Under a finality stall the clamp must keep every in-window block reconstructable, not just gate whether
-    // a persist fires. Without it the forced fold moves the base up to CompactSize past the window floor and
-    // prunes the oldest in-window blocks. Drive the persist and check the fork point survives.
-    [Test]
-    public async Task AddToPersistence_ForcedFoldAcrossWindowFloor_KeepsInWindowForkPointReadable()
+    // Under a finality stall the forced persist must keep every in-window block reconstructable. Fired right
+    // past the window, the fold would move the base up to CompactSize past the window floor and prune the
+    // oldest in-window blocks. Drive the persist one block past the window (no fold yet) and one block past
+    // window + CompactSize (the fold runs), and check the floor block survives both.
+    [TestCase(1UL, 0UL)]
+    [TestCase(33UL, 32UL)]
+    public async Task AddToPersistence_ForcedFoldAcrossWindowFloor_KeepsInWindowForkPointReadable(ulong pastWindow, ulong expectedBase)
     {
         FlatDbConfig config = new()
         {
@@ -877,34 +877,35 @@ public class PersistenceManagerTests
 
         ulong window = FlatDbConfig.ReorgRetentionWindow;
 
-        // Base snapshots for blocks 1..CompactSize, a compacted edge over them (the fold picked first), then a
-        // compacted snapshot to head = window + 1, one block past the backstop where the forced persist fires.
+        // Base snapshots for blocks 1..CompactSize + 1, a compacted edge over the first CompactSize (the fold
+        // picked first), then a compacted snapshot to the head.
         List<Snapshot> leases = [];
         List<StateId> canonical = [Block0];
-        for (ulong b = 1; b <= config.CompactSize; b++)
+        for (ulong b = 1; b <= config.CompactSize + 1; b++)
         {
             StateId s = CreateStateId(b);
             leases.Add(CreateSnapshot(canonical[^1], s));
             canonical.Add(s);
         }
-        leases.Add(CreateSnapshot(Block0, canonical[^1], compacted: true));
-        StateId head = CreateStateId(window + 1);
+        leases.Add(CreateSnapshot(Block0, canonical[(int)config.CompactSize], compacted: true));
+        StateId head = CreateStateId(window + pastWindow);
         leases.Add(CreateSnapshot(canonical[^1], head, compacted: true));
         _snapshotRepository.SetLastCommittedStateId(head);
         _finalizedStateProvider.SetFinalizedBlockNumber(0); // finality stalled: the window, not finality, bounds retention
 
         await pm.AddToPersistence(head);
 
-        ulong windowLow = head.BlockNumber - window; // == 1: the oldest block the window must retain
+        ulong windowLow = head.BlockNumber - window; // the oldest block the window must retain
         StateId persistedBase = pm.GetCurrentPersistedStateId();
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(persistedBase.BlockNumber, Is.EqualTo(expectedBase), "forced persist fired at the wrong depth");
             // Base stayed at or below the floor...
             Assert.That(persistedBase.BlockNumber, Is.LessThanOrEqualTo(windowLow),
                 "forced fold advanced the persisted base past the window floor");
             // ...and every in-window block's state is still present.
-            for (ulong b = windowLow; b <= config.CompactSize; b++)
+            for (ulong b = windowLow; b < (ulong)canonical.Count; b++)
                 Assert.That(_snapshotRepository.HasState(canonical[(int)b]), Is.True,
                     $"post-state of in-window block {b} was pruned");
         }
@@ -912,7 +913,7 @@ public class PersistenceManagerTests
         // Presence is not reconstructability: assemble the floor block's state through the normal read
         // path (the snapshot gather + ReadOnlySnapshotBundle that FlatStateReader reads through) and read
         // a known value, proving the state actually rebuilds rather than that a snapshot object exists.
-        AssembledSnapshotResult assembled = _snapshotRepository.AssembleSnapshots(canonical[(int)windowLow], Block0, estimatedSize: 3);
+        AssembledSnapshotResult assembled = _snapshotRepository.AssembleSnapshots(canonical[(int)windowLow], persistedBase, estimatedSize: 3);
         assembled.Persisted.Dispose(); // no persisted tier here; the bundle owns and disposes the in-memory list
         using (ReadOnlySnapshotBundle bundle = new(assembled.InMemory, Substitute.For<IPersistence.IPersistenceReader>(), false, PersistedSnapshotStack.Empty(), bufferPin: null))
             Assert.That(bundle.GetAccount(TestItem.AddressA), Is.EqualTo(new Account(1, 100)),
@@ -1270,14 +1271,13 @@ public class PersistenceManagerTests
             Substitute.For<IProcessExitSource>());
 
         // Finalized at/above the next boundary so the finalized branch IS entered, but leave
-        // GetFinalizedHeader(16) unset so its seed resolves to null. Depth (90032) exceeds the effective
-        // backstop (MinReorgDepth + CompactSize = 90016), and the window floor has reached the CompactSize
-        // boundary (90032 - 90016 = 16 = tierTip) so the fold does not overshoot it — the backstop persists.
+        // GetFinalizedHeader(16) unset so its seed resolves to null. Depth (90033) exceeds the effective
+        // backstop (MinReorgDepth + CompactSize = 90016) plus the long-finality CompactSize, so the backstop must persist.
         StateId tierTip = CreateStateId(config.CompactSize);
         using Snapshot expected = CreateSnapshot(Block0, tierTip, compacted: false);
         _finalizedStateProvider.SetFinalizedBlockNumber(90000);
 
-        (_, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) = pm.DetermineSnapshotAction(CreateStateId(90032));
+        (_, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) = pm.DetermineSnapshotAction(CreateStateId(90033));
 
         Assert.That(toPersist, Is.Not.Null, "Backstop must force a persist even when the finalized branch ran but found no seed");
         using (Assert.EnterMultipleScope())
@@ -2298,11 +2298,11 @@ public class PersistenceManagerTests
     [Test]
     public void DetermineSnapshotAction_BackstopExceeded_PersistsAWideBaseFromThePersistedState()
     {
-        // The backstop engages past LongFinalityMaxReorgDepth of depth; a single bulk-imported base can span it.
+        // The backstop engages past LongFinalityMaxReorgDepth + CompactSize of depth; a single bulk-imported base can span it.
         StateId imported = CreateStateId(_config.LongFinalityMaxReorgDepth);
         using Snapshot wide = CreateSnapshot(Block0, imported);
         StateId previous = imported;
-        for (ulong block = imported.BlockNumber + 1; block <= imported.BlockNumber + 3; block++)
+        for (ulong block = imported.BlockNumber + 1; block <= imported.BlockNumber + _config.CompactSize + 1; block++)
         {
             StateId next = CreateStateId(block);
             CreateSnapshot(previous, next).Dispose();

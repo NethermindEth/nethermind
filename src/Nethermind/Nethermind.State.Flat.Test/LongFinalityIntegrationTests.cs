@@ -567,7 +567,8 @@ public class LongFinalityIntegrationTests
     public void LongFinalityMaxReorgDepth_TriggersForcePersistBackstop()
     {
         // Backstop = max(LongFinalityMaxReorgDepth, MinReorgDepth + CompactSize) = max(100, 24) = 100, so
-        // LongFinalityMaxReorgDepth is the deciding threshold. depth comes from the DetermineSnapshotAction
+        // LongFinalityMaxReorgDepth is the deciding threshold; long finality forces only past backstop +
+        // CompactSize = 116. depth comes from the DetermineSnapshotAction
         // argument, so one reachable in-memory base is enough for the forced walk to find a chunk.
         FlatDbConfig config = new()
         {
@@ -583,12 +584,12 @@ public class LongFinalityIntegrationTests
         AddInMemoryBase(tier, block0, 1);
         using PersistenceManager pm = BuildManager(tier, block0);
 
-        (_, Snapshot? atBackstop, _) = pm.DetermineSnapshotAction(new StateId(100, Keccak.Compute("h100")));
+        (_, Snapshot? atBackstop, _) = pm.DetermineSnapshotAction(new StateId(116, Keccak.Compute("h116")));
         atBackstop?.Dispose();
-        Assert.That(atBackstop, Is.Null, "depth at LongFinalityMaxReorgDepth must not force-persist yet");
+        Assert.That(atBackstop, Is.Null, "depth at LongFinalityMaxReorgDepth + CompactSize must not force-persist yet");
 
-        (_, Snapshot? pastBackstop, _) = pm.DetermineSnapshotAction(new StateId(101, Keccak.Compute("h101")));
-        Assert.That(pastBackstop, Is.Not.Null, "depth beyond LongFinalityMaxReorgDepth must force-persist");
+        (_, Snapshot? pastBackstop, _) = pm.DetermineSnapshotAction(new StateId(117, Keccak.Compute("h117")));
+        Assert.That(pastBackstop, Is.Not.Null, "depth beyond LongFinalityMaxReorgDepth + CompactSize must force-persist");
         Assert.That(pastBackstop!.From, Is.EqualTo(block0));
         pastBackstop.Dispose();
     }
