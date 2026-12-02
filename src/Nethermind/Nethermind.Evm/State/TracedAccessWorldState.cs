@@ -215,6 +215,7 @@ public partial class TracedAccessWorldState(IWorldState state, bool parallel) : 
     }
 
     /// <param name="slotHint">Where the block access list found the slot's record last; see <see cref="BlockAccessListAtIndex.AddStorageChange(Address, in UInt256, in UInt256, in UInt256, ref int)"/>.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RecordStorageWrite(BlockAccessListAtIndex generatingBlockAccessList, in StorageCell storageCell, in UInt256 currentValue, in UInt256 newValue,
         ref int slotHint)
     {
