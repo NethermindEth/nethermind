@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -20,7 +21,25 @@ namespace Nethermind.Consensus.Producers;
 internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IWorldStateWriteBatch
 {
     private readonly Dictionary<AddressAsKey, Account?> _accounts = [];
-    private readonly Dictionary<AddressAsKey, SlotWrites> _storage = [];
+    private readonly List<(AddressAsKey Address, SlotWrites Writes)> _storage = [];
+    private Dictionary<AddressAsKey, SlotWrites>? _storageIndex = uniqueStorageWrites ? null : [];
+    private ReadOnlySpan<(AddressAsKey Address, SlotWrites Writes)> Contracts => CollectionsMarshal.AsSpan(_storage);
+
+    private Dictionary<AddressAsKey, SlotWrites> StorageIndex
+    {
+        get
+        {
+            if (_storageIndex is null)
+            {
+                Dictionary<AddressAsKey, SlotWrites> index = [with(_storage.Count)];
+                foreach ((AddressAsKey address, SlotWrites writes) in Contracts) index.Add(address, writes);
+                _storageIndex = index;
+            }
+            return _storageIndex;
+        }
+    }
+
+    internal int StorageCount => _storage.Count;
 
     private sealed class SlotWrites(int estimate, bool uniqueWrites) : IStorageWriteBatch
     {
@@ -100,25 +119,26 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
     {
         SlotWrites storage = uniqueStorageWrites && discarded is not null && discarded.TryReuse(estimatedEntries)
             ? discarded : new(estimatedEntries, uniqueStorageWrites);
-        _storage.Add(key, storage);
+        _storageIndex?.Add(key, storage);
+        _storage.Add((key, storage));
         return storage;
     }
 
     public void Dispose() { }
 
     /// <summary>Records a fresh candidate's changes as the underlying batch builds its trie.</summary>
-    internal IWorldStateWriteBatch WriteThrough(IScope parent, int estimatedAccountNum, PayloadStateChanges? discarded = null, WorldState? executionState = null)
+    internal IWorldStateWriteBatch WriteThrough(IScope parent, int estimatedAccountNum, PayloadStateChanges? discarded = null, WorldState? executionState = null, Task? release = null)
     {
         if (executionState is not null) _storage.EnsureCapacity(executionState.PendingStorageRootCount);
-        return new FirstBatch(this, parent, parent.StartWriteBatch(estimatedAccountNum), discarded, executionState);
+        return new FirstBatch(this, parent, parent.StartWriteBatch(estimatedAccountNum), discarded, executionState, release);
     }
 
     internal bool CanRetainFreshTrie { get; private set; } = true;
 
-    private sealed class FirstBatch(PayloadStateChanges changes, IScope parent, IWorldStateWriteBatch destination, PayloadStateChanges? discarded, WorldState? executionState) : IWorldStateWriteBatch
+    private sealed class FirstBatch(PayloadStateChanges changes, IScope parent, IWorldStateWriteBatch destination, PayloadStateChanges? discarded, WorldState? executionState, Task? release) : IWorldStateWriteBatch
     {
-        private Dictionary<AddressAsKey, SlotWrites>.Enumerator _discardedStorage = discarded?._storage.GetEnumerator() ?? default;
-        private readonly bool _hasDiscardedStorage = discarded is not null;
+        private PayloadStateChanges? _discarded = discarded;
+        private int _discardedIndex;
 
         public event EventHandler<AccountUpdated> OnAccountUpdated
         {
@@ -136,7 +156,7 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
 
         public IStorageWriteBatch CreateStorageWriteBatch(Address key, int estimatedEntries)
         {
-            SlotWrites? reusable = _hasDiscardedStorage && _discardedStorage.MoveNext() ? _discardedStorage.Current.Value : null;
+            SlotWrites? reusable = _discarded is { } old && _discardedIndex < old._storage.Count ? old._storage[_discardedIndex++].Writes : null;
             SlotWrites slots = changes.AddStorage(key, estimatedEntries, reusable);
             if (executionState is null) slots.HadParentStorage = parent.Get(key)?.HasStorage == true;
             slots.Destination = destination.CreateStorageWriteBatch(key, estimatedEntries);
@@ -149,7 +169,7 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
             {
                 // All writers are opened before the workers start. Setup or worker failure can leave some unprocessed.
                 List<Exception>? failures = null;
-                foreach ((AddressAsKey address, SlotWrites slots) in changes._storage)
+                foreach ((AddressAsKey address, SlotWrites slots) in changes.Contracts)
                 {
                     // The execution journal keeps the pre-block root through this flush, even after a worker clears the tree.
                     if (slots.Cleared && (executionState?.MayHaveHadStorageBeforeBlock(address) ?? slots.HadParentStorage))
@@ -162,8 +182,9 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
             }
             finally
             {
-                _discardedStorage = default;
-                destination.Dispose();
+                _discarded = null;
+                try { destination.Dispose(); }
+                finally { release?.GetAwaiter().GetResult(); }
             }
         }
     }
@@ -175,7 +196,7 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
         int accountCount = _accounts.Count;
         if (accountCount + (long)_storage.Count > maxKeys) return null;
         int slotCount = 0;
-        foreach ((AddressAsKey address, SlotWrites storage) in _storage)
+        foreach ((AddressAsKey address, SlotWrites storage) in Contracts)
         {
             if (!_accounts.ContainsKey(address)) accountCount++;
             if (storage.Slots.Length > maxKeys - slotCount - accountCount) return null;
@@ -188,7 +209,7 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
         int accountIndex = 0;
         int slotIndex = 0;
         foreach (AddressAsKey key in _accounts.Keys) accounts[accountIndex++] = key.Value;
-        foreach ((AddressAsKey address, SlotWrites storage) in _storage)
+        foreach ((AddressAsKey address, SlotWrites storage) in Contracts)
         {
             if (!_accounts.ContainsKey(address)) accounts[accountIndex++] = address.Value;
             foreach ((UInt256 index, _) in storage.Slots) slots[slotIndex++] = new StorageCell(address.Value, in index);
@@ -200,7 +221,7 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
     // A direct storage-root replacement also changes the tree a backend must open on its next write.
     public bool CanApplyIncrementally(IScope parent)
     {
-        foreach ((AddressAsKey address, SlotWrites storage) in _storage)
+        foreach ((AddressAsKey address, SlotWrites storage) in Contracts)
             if (storage.Cleared && parent.Get(address)?.HasStorage == true) return false;
         foreach ((AddressAsKey address, Account? account) in _accounts)
             if ((account?.StorageRoot ?? Keccak.EmptyTreeHash) != (parent.Get(address)?.StorageRoot ?? Keccak.EmptyTreeHash))
@@ -215,7 +236,7 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
         long restoreWrites = 0;
         long droppedContractReads = 0;
         long possibleMatches = _accounts.Count;
-        foreach ((AddressAsKey address, SlotWrites old) in _storage)
+        foreach ((AddressAsKey address, SlotWrites old) in Contracts)
         {
             int pending = state.EstimatePendingStorageWrites(address);
             int count = old.Count;
@@ -231,7 +252,7 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
         long excess = restoreWrites - _accounts.Count;
         if (excess <= 0) return false;
 
-        foreach ((AddressAsKey address, SlotWrites old) in _storage)
+        foreach ((AddressAsKey address, SlotWrites old) in Contracts)
         {
             excess -= state.CountMatchingStorageWrites(address, old.Slots, excess);
             if (excess <= 0) return false;
@@ -267,7 +288,7 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
         if (OnAccountUpdated is { } updated)
         {
             OnAccountUpdated = null;
-            foreach (AddressAsKey address in _storage.Keys)
+            foreach ((AddressAsKey address, _) in Contracts)
                 if (target.Get(address) is { } account) updated(target, new AccountUpdated(address, account));
         }
     }
@@ -289,16 +310,25 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
         using ArrayPoolList<KeyValuePair<UInt256, UInt256>> deltas = new(0);
         try
         {
-            foreach ((AddressAsKey address, SlotWrites next) in _storage)
+            ReadOnlySpan<(AddressAsKey Address, SlotWrites Writes)> nextContracts = Contracts;
+            ReadOnlySpan<(AddressAsKey Address, SlotWrites Writes)> oldContracts = previous is null ? [] : previous.Contracts;
+            int common = Math.Min(nextContracts.Length, oldContracts.Length);
+            int prefixLength = 0;
+            for (; prefixLength < common && nextContracts[prefixLength].Address.Equals(oldContracts[prefixLength].Address); prefixLength++)
+                Prepare(nextContracts[prefixLength].Address, nextContracts[prefixLength].Writes, oldContracts[prefixLength].Writes);
+
+            // An append normally preserves the prior contract order. Only an unmatched pair of tails needs indexes.
+            Dictionary<AddressAsKey, SlotWrites>? oldIndex = prefixLength < common ? previous!.StorageIndex : null;
+            Dictionary<AddressAsKey, SlotWrites>? nextIndex = prefixLength < common ? StorageIndex : null;
+            foreach ((AddressAsKey address, SlotWrites next) in nextContracts[prefixLength..])
             {
                 SlotWrites? old = null;
-                previous?._storage.TryGetValue(address, out old);
+                oldIndex?.TryGetValue(address, out old);
                 Prepare(address, next, old);
             }
 
-            if (previous is not null)
-                foreach ((AddressAsKey address, SlotWrites old) in previous._storage)
-                    if (!_storage.ContainsKey(address)) Prepare(address, null, old);
+            foreach ((AddressAsKey address, SlotWrites old) in oldContracts[prefixLength..])
+                if (nextIndex?.ContainsKey(address) != true) Prepare(address, null, old);
 
             if (work.Count < 3)
             {

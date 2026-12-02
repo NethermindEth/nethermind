@@ -122,6 +122,8 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
         public readonly Hash256 ParentRoot = parentRoot;
         public PayloadStateChanges? Previous;
 
+        public bool SupportsIndependentDisposal => provider is IIndependentScopeDisposal { SupportsIndependentDisposal: true };
+
         public void Dispose()
         {
             try { Scope.Dispose(); }
@@ -131,6 +133,7 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
 
     private sealed class CandidateScope(PayloadFinalizationScopeProvider owner, IWorldStateScopeProvider executionProvider, IScope parent) : IScope
     {
+        private const int MinContractsForParallelDisposal = 64;
         private Round? _round;
         private PayloadStateChanges? _changes;
         private PayloadTransactions? _handoff;
@@ -177,14 +180,28 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
                 _parentRoot = parent.RootHash;
                 _trie ??= TakePreviousTrie();
                 PayloadStateChanges? discarded = null;
+                Task? release = null;
                 if (_trie?.Previous is { } previous && _executionState is { } state && previous.PrefersFreshTrie(state))
                 {
                     discarded = previous;
-                    DiscardTrie();
+                    if (previous.StorageCount >= MinContractsForParallelDisposal && Environment.ProcessorCount > 1 && _trie.SupportsIndependentDisposal)
+                    {
+                        release = Task.Run(_trie.Dispose);
+                        _trie = null;
+                    }
+                    else
+                    {
+                        DiscardTrie();
+                    }
                 }
                 if (_trie is not null) return _changes;
                 _freshChanges = _changes;
-                return _changes.WriteThrough(parent, estimatedAccountNum, discarded, _executionState);
+                try { return _changes.WriteThrough(parent, estimatedAccountNum, discarded, _executionState, release); }
+                catch
+                {
+                    release?.GetAwaiter().GetResult();
+                    throw;
+                }
             }
             _round = null;
             return Current.StartWriteBatch(estimatedAccountNum);

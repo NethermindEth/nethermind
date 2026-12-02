@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Config;
 using Nethermind.Consensus.Producers;
@@ -212,6 +213,92 @@ public class ReadOnlyTxProcessingScopeTests
         }
     }
 
+    [Test]
+    public void Fresh_batch_observes_previous_scope_disposal_failure_before_returning()
+    {
+        IWorldStateScopeProvider.IScope parent = Substitute.For<IWorldStateScopeProvider.IScope>();
+        IWorldStateScopeProvider.IWorldStateWriteBatch backend = Substitute.For<IWorldStateScopeProvider.IWorldStateWriteBatch>();
+        parent.StartWriteBatch(0).Returns(backend);
+        InvalidOperationException failure = new("Previous scope disposal failed");
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.When(batch => batch.Dispose()).Do(_ => release.SetException(failure));
+        using PayloadStateChanges changes = new();
+        IWorldStateScopeProvider.IWorldStateWriteBatch batch = changes.WriteThrough(parent, 0, release: release.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.That(Assert.Throws<InvalidOperationException>(batch.Dispose), Is.SameAs(failure));
+        backend.Received(1).Dispose();
+    }
+
+    [Test]
+    public void Reordered_and_truncated_contract_checkpoints_match_a_fresh_scope([Values] bool flat)
+    {
+        TestStateHeaderProvider headers = new();
+        using IContainer container = CreateContainer(flat, headers);
+        IWorldStateManager manager = container.Resolve<IWorldStateManager>();
+        IWorldState main = container.Resolve<IMainProcessingContext>().WorldState;
+        Address[] addresses = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC, TestItem.AddressD, TestItem.AddressE];
+        using (main.BeginScope(IWorldState.PreGenesis))
+        {
+            for (int i = 0; i < addresses.Length; i++)
+            {
+                main.CreateAccount(addresses[i], UInt256.One);
+                main.Set(new StorageCell(addresses[i], UInt256.Zero), (UInt256)(i + 1));
+            }
+            main.Commit(Cancun.Instance);
+            main.CommitTree(0);
+            headers.Parent = Build.A.BlockHeader.WithNumber(0).WithStateRoot(main.StateRoot).TestObject;
+        }
+
+        using CompositeDisposable resources = [];
+        using IWorldStateScopeProvider.IScope parent = OpenScope();
+        using IWorldStateScopeProvider.IScope retained = OpenScope();
+        PayloadStateChanges previous = null;
+        int[][] orders = [[0, 1, 2, 3], [0, 2, 1, 4], [0, 2], [0, 2, 4]];
+        for (int phase = 0; phase < orders.Length; phase++)
+        {
+            int[] order = orders[phase];
+            PayloadStateChanges current = new(uniqueStorageWrites: true);
+            resources.Add(current);
+            foreach (int index in order)
+            {
+                using IWorldStateScopeProvider.IStorageWriteBatch writer = current.CreateStorageWriteBatch(addresses[index], 2);
+                writer.Set(UInt256.Zero, (UInt256)(100 + index + (index == 0 ? phase : 0)));
+                writer.Set(UInt256.One, (UInt256)(10 + index));
+            }
+
+            using IWorldStateScopeProvider.IScope full = OpenScope();
+            current.Apply(full, parent, null);
+            full.UpdateRootHash();
+            current.Apply(retained, parent, previous);
+            retained.UpdateRootHash();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(retained.RootHash, Is.EqualTo(full.RootHash), $"candidate {phase}");
+                for (int index = 0; index < addresses.Length; index++)
+                {
+                    retained.CreateStorageTree(addresses[index]).Get(UInt256.One, out UInt256 slot);
+                    Assert.That(slot, Is.EqualTo((UInt256)(order.Contains(index) ? 10 + index : 0)), $"candidate {phase}, contract {index}");
+                }
+            }
+            previous = current;
+        }
+
+        IWorldStateScopeProvider.IScope OpenScope()
+        {
+            IWorldStateScopeProvider backend = manager.CreateResettableWorldState();
+            if (backend is IDisposable disposable) resources.Add(disposable);
+            return backend.BeginScope(headers.Parent, new LocalMetrics());
+        }
+    }
+
+    [Test]
+    public void Custom_flush_rejects_a_second_storage_writer_for_the_same_address()
+    {
+        using PayloadStateChanges changes = new();
+        using IWorldStateScopeProvider.IStorageWriteBatch first = changes.CreateStorageWriteBatch(TestItem.AddressA, 1);
+        Assert.Throws<ArgumentException>(() => changes.CreateStorageWriteBatch(TestItem.AddressA, 1));
+    }
+
     [TestCase(5, 4, 0, 0, ExpectedResult = false)]
     [TestCase(2, 2, 0, 0, ExpectedResult = false)]
     [TestCase(2, 1, 0, 0, ExpectedResult = true)]
@@ -398,7 +485,7 @@ public class ReadOnlyTxProcessingScopeTests
 
     [Test]
     public void Multi_contract_payload_finalization_matches_a_fresh_parent_scope([Values] bool flat) =>
-        RunMultiContractFinalization(flat, contractCount: 8, warmups: 0, samples: 1);
+        RunMultiContractFinalization(flat, contractCount: 8, warmups: 0, orderBlocks: 1);
 
     [Test]
     public void Multi_contract_finalization_disposes_open_writers_on_failure([Values] bool failOpening, [Values] bool firstBuild)
@@ -442,9 +529,9 @@ public class ReadOnlyTxProcessingScopeTests
 
     [Test, NonParallelizable, Explicit("Measures first and repeated state finalization across independent storage tries")]
     public void Measure_multi_contract_payload_finalization([Values] bool flat, [Values] bool appendOnly) =>
-        RunMultiContractFinalization(flat, contractCount: 128, warmups: 10, samples: 40, appendOnly);
+        RunMultiContractFinalization(flat, contractCount: 128, warmups: 10, orderBlocks: 20, appendOnly);
 
-    private static void RunMultiContractFinalization(bool flat, int contractCount, int warmups, int samples, bool appendOnly = false)
+    private static void RunMultiContractFinalization(bool flat, int contractCount, int warmups, int orderBlocks, bool appendOnly = false)
     {
         TestStateHeaderProvider headers = new();
         using IContainer container = CreateContainer(flat, headers);
@@ -463,14 +550,15 @@ public class ReadOnlyTxProcessingScopeTests
             headers.Parent = Build.A.BlockHeader.WithNumber(0).WithStateRoot(main.StateRoot).TestObject;
         }
 
-        IWorldStateScopeProvider referenceProvider = manager.CreateResettableWorldState();
-        using IDisposable referenceLifetime = referenceProvider as IDisposable;
         ILogManager logs = container.Resolve<ILogManager>();
-        WorldState reference = new(referenceProvider, logs);
+        int samples = 2 * orderBlocks;
         double[][] timings = [new double[samples], new double[samples], new double[samples], new double[samples]];
         double[] gapsThroughDisposal = new double[samples];
         for (int trial = -warmups; trial < samples; trial++)
         {
+            IWorldStateScopeProvider referenceProvider = manager.CreateResettableWorldState();
+            using Reactive.AnonymousDisposable referenceLifetime = new(() => (referenceProvider as IDisposable)?.Dispose());
+            WorldState reference = new(referenceProvider, logs);
             using CancellationTokenSource round = new();
             using PayloadFinalizationScopeProvider provider = new(manager.CreateResettableWorldState);
             WorldState builder = new(provider, logs);
@@ -480,7 +568,9 @@ public class ReadOnlyTxProcessingScopeTests
                 Hash256 firstRoot = null;
                 for (int pass = 0; pass < 2; pass++)
                 {
-                    bool retained = ((pass + trial) & 1) != 0;
+                    // Reverse the starting order in successive two-trial blocks to counterbalance drift.
+                    bool retainedFirst = (trial & 3) is 1 or 2;
+                    bool retained = retainedFirst == (pass == 0);
                     IWorldState state = retained ? builder : reference;
                     using IDisposable scope = state.BeginScopeAtTarget(block.Header);
                     for (int i = 0; i < contracts.Length; i++)
@@ -509,6 +599,7 @@ public class ReadOnlyTxProcessingScopeTests
                         // End the round so this measurement includes releasing its last retained trie.
                         scope.Dispose();
                         if (retained) provider.Dispose();
+                        else referenceLifetime.Dispose();
                         double throughDisposal = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                         if (trial >= 0) gapsThroughDisposal[trial] += retained ? throughDisposal : -throughDisposal;
                     }
@@ -518,20 +609,37 @@ public class ReadOnlyTxProcessingScopeTests
             }
         }
 
-        if (samples == 1) return;
+        if (orderBlocks == 1 && warmups == 0) return;
         double[] rebuildGaps = new double[samples];
         for (int i = 0; i < samples; i++) rebuildGaps[i] = timings[3][i] - timings[2][i];
         WriteMedian("First full", timings[0]);
         WriteMedian("First retained", timings[1]);
         WriteMedian("Rebuild full", timings[2]);
         WriteMedian("Rebuild retained", timings[3]);
-        WriteMedian("Rebuild paired gap", rebuildGaps);
-        WriteMedian("Rebuild paired gap through disposal", gapsThroughDisposal);
+        WritePairedMedians("Rebuild paired gap", rebuildGaps);
+        WritePairedMedians("Rebuild paired gap through disposal", gapsThroughDisposal);
+
+        void WritePairedMedians(string phase, double[] gaps)
+        {
+            double[] fullFirst = new double[orderBlocks], retainedFirst = new double[orderBlocks], balanced = new double[orderBlocks];
+            for (int block = 0; block < orderBlocks; block++)
+            {
+                int first = 2 * block;
+                int fullFirstIndex = first + (block & 1);
+                fullFirst[block] = gaps[fullFirstIndex];
+                retainedFirst[block] = gaps[fullFirstIndex ^ 1];
+                balanced[block] = (gaps[first] + gaps[first + 1]) / 2;
+            }
+            WriteMedian(phase, gaps);
+            WriteMedian($"{phase} (full first)", fullFirst);
+            WriteMedian($"{phase} (retained first)", retainedFirst);
+            WriteMedian($"{phase} (order adjusted)", balanced);
+        }
 
         void WriteMedian(string phase, double[] times)
         {
             Array.Sort(times);
-            double median = (times[(samples - 1) / 2] + times[samples / 2]) / 2;
+            double median = (times[(times.Length - 1) / 2] + times[times.Length / 2]) / 2;
             TestContext.Out.WriteLine($"{(flat ? "FlatDB" : "Patricia")}, {(appendOnly ? "append" : "replacement")}, {phase} median {median:F3} ms");
         }
     }
