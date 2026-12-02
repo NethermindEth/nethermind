@@ -355,7 +355,8 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// made only once it succeeds. That is the state the frame path leaves, which makes them first and reverts them all
     /// when the precompile fails. A failed call gives back the new-account state gas the call charged for the target
     /// (EIP-8037). A CALLCODE moves the value from the executing account to itself, which the log leaves out as the
-    /// frame path does. The EIP-8151 ecrecover, swizzled memory and traced runs take the frame path.
+    /// frame path does. The precompiles <see cref="CanExecutePrecompileCallDirectly"/> excludes, swizzled memory and
+    /// traced runs take the frame path.
     /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -376,7 +377,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         where TTracingInst : struct, IFlag
     {
         IReleaseSpec spec = Spec;
-        if (TTracingInst.IsActive || EvmPooledMemory.IsSwizzled || IsTracingActions || IsEip8151EcRecover(precompile, spec))
+        if (TTracingInst.IsActive || EvmPooledMemory.IsSwizzled || IsTracingActions || !CanExecutePrecompileCallDirectly(precompile, target))
         {
             result = default;
             return false;
