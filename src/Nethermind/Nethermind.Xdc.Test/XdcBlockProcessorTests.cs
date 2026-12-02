@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Autofac;
 using Nethermind.Blockchain.BeaconBlockRoot;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
@@ -12,15 +13,22 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
+using Nethermind.JsonRpc.Modules;
+using Nethermind.JsonRpc.Modules.DebugModule;
+using Nethermind.JsonRpc.Test;
 using Nethermind.Logging;
+using Nethermind.Network;
 using Nethermind.Xdc.Test.Helpers;
+using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -102,10 +110,60 @@ internal class XdcBlockProcessorTests
     {
         using XdcTestBlockchain chain = await XdcTestBlockchain.Create(1);
         chain.ChangeReleaseSpec(spec => spec.IsEip4844Enabled = true);
+        BlockHeader? importedHeader = null;
+        chain.BranchProcessor.BlockProcessed += (_, e) => importedHeader = e.Block.Header;
 
         await chain.AddBlocks(1);
 
-        Assert.That(chain.BlockTree.Head!.Header.BlobGasUsed, Is.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.BlockTree.Head!.Header.BlobGasUsed, Is.Null);
+            Assert.That(importedHeader, Is.Not.Null);
+            Assert.That(importedHeader?.BlobGasUsed, Is.Null);
+        }
+    }
+
+    [Test]
+    public async Task TraceTransaction_UsesXdcBlockExecutionContext()
+    {
+        // The debug module needs a fork id, which the test chain spec cannot provide.
+        using XdcTestBlockchain chain = await XdcTestBlockchain.Create(1,
+            configurer: builder => builder.AddSingleton(Substitute.For<IForkInfo>()));
+        chain.ChangeReleaseSpec(spec => spec.IsEip4844Enabled = true);
+        byte[] initCode = Prepare.EvmCode
+            .Op(Instruction.PREVRANDAO)
+            .PushData(0)
+            .Op(Instruction.SSTORE)
+            .Op(Instruction.BLOBBASEFEE)
+            .PushData(1)
+            .Op(Instruction.SSTORE)
+            .Done;
+        Transaction transaction = chain.CreateTransactionBuilder()
+            .WithNonce(chain.TxPool.GetLatestPendingNonce(TestItem.AddressA))
+            .WithTo(null)
+            .WithCode(initCode)
+            .WithGasLimit(200_000)
+            .SignedAndResolved(TestItem.PrivateKeyA)
+            .TestObject;
+
+        Block block = await chain.AddBlock(transaction);
+        TxReceipt receipt = chain.ReceiptStorage.Get(block).Single(r => r.TxHash == transaction.Hash);
+        Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success), "precondition: the chain runs both opcodes");
+
+        IDebugRpcModule debug = chain.Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
+        string response = await RpcTest.TestSerializedRequest(debug, "debug_traceTransaction", transaction.Hash!);
+
+        JToken trace = JToken.Parse(response)["result"]!;
+        ValueHash256 prevRandao = ValueKeccak.Compute(block.Number.ToBigEndianSpanWithoutLeadingZeros(out _));
+        // The init code starts with PREVRANDAO, so the second step's stack holds its result.
+        JToken stepAfterPrevRandao = trace["structLogs"]![1]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((bool?)trace["failed"], Is.False, response);
+            Assert.That((ulong?)trace["gas"], Is.EqualTo(receipt.GasUsed), response);
+            Assert.That(new UInt256(Bytes.FromHexString((string)stepAfterPrevRandao["stack"]!.Last()!), isBigEndian: true),
+                Is.EqualTo(new UInt256(prevRandao.Bytes, isBigEndian: true)), response);
+        }
     }
 
     [Test]
