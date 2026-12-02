@@ -61,12 +61,13 @@ public class DisposableScopeOverridableEnvTests
     }
 
     [Test]
-    public void BuildAndOverride_WithBalanceOverride_AppliesStateCorrectly()
+    public void BuildAndOverride_WithBalanceOverride_AppliesStateCorrectly([Values] bool forTracing)
     {
-        using TestContext ctx = new();
+        using TestContext ctx = new(forTracing: forTracing);
+        BlockHeader header = Build.A.BlockHeader.WithStateRoot(Keccak.EmptyTreeHash).TestObject;
 
         using Scope<Components> scope = ctx.Env.BuildAndOverride(
-            Build.A.BlockHeader.TestObject,
+            header,
             new Dictionary<Address, AccountOverride>
             {
                 { TestItem.AddressA, new AccountOverride { Balance = 123 } }
@@ -74,7 +75,9 @@ public class DisposableScopeOverridableEnvTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ctx.ChildComponents.WorldState.StateRoot, Is.Not.EqualTo(Keccak.EmptyTreeHash));
+            Assert.That(header.StateRoot == Keccak.EmptyTreeHash, Is.EqualTo(forTracing));
+            Assert.That(ctx.TreeCommits, Is.EqualTo(forTracing ? 0 : 1));
+            Assert.That(ctx.RootCalculations, Is.EqualTo(forTracing ? 0 : 1));
             Assert.That(scope.Component.WorldState.GetBalance(TestItem.AddressA), Is.EqualTo((UInt256)123));
         }
     }
@@ -103,9 +106,9 @@ public class DisposableScopeOverridableEnvTests
     }
 
     [Test]
-    public void TryBuildAndOverrideAtTarget_OpensParentStateAndAppliesOverride()
+    public void TryBuildAndOverrideAtTarget_OpensParentStateAndAppliesOverride([Values] bool forTracing)
     {
-        using TestContext ctx = new();
+        using TestContext ctx = new(forTracing: forTracing);
         IWorldState mainState = new WorldState(ctx.WorldStateManager.GlobalWorldState, LimboLogs.Instance);
         Hash256 parentRoot;
         using (mainState.BeginScope(IWorldState.PreGenesis))
@@ -132,6 +135,8 @@ public class DisposableScopeOverridableEnvTests
         using IDisposable _ = scope!;
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(ctx.TreeCommits, Is.EqualTo(forTracing ? 0 : 1));
+            Assert.That(ctx.RootCalculations, Is.EqualTo(forTracing ? 0 : 1));
             Assert.That(scope!.Component.WorldState.GetBalance(TestItem.AddressA), Is.EqualTo((UInt256)123));
             Assert.That(scope.Component.WorldState.GetBalance(TestItem.AddressB), Is.EqualTo((UInt256)50));
             Assert.That(parent.StateRoot, Is.EqualTo(parentRoot), "the tree's parent header is never mutated");
@@ -190,20 +195,24 @@ public class DisposableScopeOverridableEnvTests
         public Components ChildComponents { get; }
         public IOverridableEnv<Components> Env { get; }
         public TestStateHeaderProvider StateHeaderProvider { get; } = new();
+        public int TreeCommits;
+        public int RootCalculations;
 
-        public TestContext(IReleaseSpec? releaseSpec = null)
+        public TestContext(IReleaseSpec? releaseSpec = null, bool forTracing = false)
         {
             _container = new ContainerBuilder()
                 .AddModule(new TestNethermindModule(releaseSpec))
                 .AddSingleton<IStateHeaderProvider>(StateHeaderProvider)
                 .AddScoped<ITransactionProcessor, TestTransactionProcessor>()
+                .AddDecorator<IWorldState>((_, state) => new RootCountingState(state, this))
                 .Add<Components>()
                 .Build();
 
             WorldStateManager = _container.Resolve<IWorldStateManager>();
-            IOverridableEnvFactory envFactory = _container.Resolve<IOverridableEnvFactory>();
             ILifetimeScope rootLifetime = _container.Resolve<ILifetimeScope>();
-            IOverridableEnv envModule = envFactory.Create();
+            IOverridableEnv envModule = forTracing
+                ? _container.Resolve<ITraceEnvFactory>().CreateForTracing()
+                : _container.Resolve<IOverridableEnvFactory>().Create();
 
             _childLifetime = rootLifetime.BeginLifetimeScope(builder => builder.AddModule(envModule));
             ChildComponents = _childLifetime.Resolve<Components>();
@@ -214,6 +223,21 @@ public class DisposableScopeOverridableEnvTests
         {
             _childLifetime.Dispose();
             _container.Dispose();
+        }
+    }
+
+    private sealed class RootCountingState(IWorldState state, TestContext context) : WorldStateDecorator(state), IWorldState
+    {
+        void IWorldState.CommitTree(ulong number)
+        {
+            context.TreeCommits++;
+            State.CommitTree(number);
+        }
+
+        public override void RecalculateStateRoot()
+        {
+            context.RootCalculations++;
+            base.RecalculateStateRoot();
         }
     }
 
