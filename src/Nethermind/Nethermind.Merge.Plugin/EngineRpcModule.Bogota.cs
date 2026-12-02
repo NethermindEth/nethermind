@@ -6,7 +6,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
-using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.JsonRpc;
@@ -20,8 +19,6 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     private readonly IInclusionChecks _inclusionChecks = inclusionChecks;
 
     internal InclusionInputRetention RetainedInclusionInputs { get; } = new(blockFinder);
-
-    private readonly ClockCache<ValueHash256, bool> _inclusionVerdicts = new(1024);
 
     private readonly IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> _newPayloadWithWitnessHandlerV6 = newPayloadWithWitnessHandlerV6;
 
@@ -93,11 +90,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
             && executionPayloadParams is { InclusionLists: { } inclusionLists, OmissionClaims: { } claims })
         {
             statusV2.InclusionListSatisfied = await _inclusionChecks.CheckAsync(executionPayloadParams.ExecutionPayload, inclusionLists, claims, CancellationToken.None);
-            if (statusV2.InclusionListSatisfied is { } satisfied)
-            {
-                _inclusionVerdicts.Set(executionPayloadParams.ExecutionPayload.BlockHash, satisfied);
-            }
-            else
+            if (statusV2.InclusionListSatisfied is null)
             {
                 statusV2.Status = PayloadStatus.Syncing;
                 statusV2.LatestValidHash = null;
@@ -126,15 +119,11 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     private async Task<bool?> HeadInclusionVerdict(Hash256 headBlockHash)
     {
         if (RetainedInclusionInputs.TryGetVerdict(headBlockHash, out bool kept)) return kept;
-        if (_inclusionVerdicts.TryGet(headBlockHash, out bool cached)) return cached;
+        if (RetainedInclusionInputs.TryGetRecentVerdict(headBlockHash, out bool recent)) return recent;
         if (!RetainedInclusionInputs.TryGet(headBlockHash, out InclusionInputRetention.Inputs? retained)) return null;
 
         bool? verdict = await _inclusionChecks.CheckAsync(retained.ExecutionPayload, retained.InclusionLists, retained.OmissionClaims, CancellationToken.None);
-        if (verdict is { } satisfied)
-        {
-            _inclusionVerdicts.Set(headBlockHash, satisfied);
-            RetainedInclusionInputs.Decide(retained, satisfied);
-        }
+        if (verdict is { } satisfied) RetainedInclusionInputs.Decide(retained, satisfied);
 
         return verdict;
     }

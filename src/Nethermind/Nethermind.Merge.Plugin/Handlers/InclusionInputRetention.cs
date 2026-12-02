@@ -23,6 +23,8 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
 
     private readonly Dictionary<ValueHash256, Verdict> _verdicts = [];
 
+    private readonly ClockCache<ValueHash256, bool> _recentVerdicts = new(1024);
+
     private readonly Dictionary<ValueHash256, Generation> _generations = [];
 
     private readonly ClockCache<ValueHash256, ulong> _submittedNumbers = new(1024);
@@ -54,7 +56,11 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
     {
         lock (_lock)
         {
-            if (Supersedes(submission, executionPayload.BlockHash) && !_parents.Get(executionPayload.BlockHash))
+            if (!Supersedes(submission, executionPayload.BlockHash)) return;
+
+            _verdicts.Remove(executionPayload.BlockHash);
+            _recentVerdicts.Delete(executionPayload.BlockHash);
+            if (!_parents.Get(executionPayload.BlockHash))
                 _tips[executionPayload.BlockHash] = new Inputs(executionPayload, inclusionLists, omissionClaims);
         }
     }
@@ -143,8 +149,14 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
         }
     }
 
+    public bool TryGetRecentVerdict(Hash256 blockHash, out bool satisfied)
+    {
+        lock (_lock) return _recentVerdicts.TryGet(blockHash, out satisfied);
+    }
+
     private void KeepVerdict(ExecutionPayload executionPayload, bool satisfied)
     {
+        _recentVerdicts.Set(executionPayload.BlockHash, satisfied);
         if (!_parents.Get(executionPayload.BlockHash))
             _verdicts[executionPayload.BlockHash] = new Verdict(executionPayload.BlockNumber, satisfied);
     }

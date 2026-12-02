@@ -604,6 +604,33 @@ public partial class EngineModuleTests
         }
     }
 
+    [Test]
+    public async Task ForkchoiceUpdatedV5_checks_the_head_against_inputs_retained_after_an_earlier_verdict()
+    {
+        HeadStateInterceptor headState = new();
+        using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState);
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        ExecutionPayloadV4 payload = await BuildEmptyPayload(rpc, chain.BlockTree.HeadHash);
+        ForkchoiceStateV1 forkchoice = new(payload.BlockHash, payload.BlockHash, payload.BlockHash);
+
+        ResultWrapper<PayloadStatusV2> decided = await NewPayloadV6(rpc, payload, [], []);
+        headState.PrunedBlock = payload.BlockHash;
+        ResultWrapper<PayloadStatusV2> undecided = await NewPayloadV6(rpc, payload, [], [Rlp.Encode(BuildInclusionListTransfer())]);
+        ResultWrapper<ForkchoiceUpdatedV1Result> whileUndecidable = await rpc.engine_forkchoiceUpdatedV5(forkchoice);
+        headState.PrunedBlock = null;
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV5(forkchoice);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decided.Data.InclusionListSatisfied, Is.True);
+            Assert.That(undecided.Data.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(whileUndecidable.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(HeadVerdict(whileUndecidable), Is.Null);
+            Assert.That(fcu.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(HeadVerdict(fcu), Is.False);
+        }
+    }
+
     [TestCase(false, TestName = "ForkchoiceUpdatedV5_reports_the_verdict_of_a_valid_tip_past_many_later_verdicts")]
     [TestCase(true, TestName = "ForkchoiceUpdatedV5_reports_the_verdict_of_an_accepted_tip_past_many_later_verdicts")]
     public async Task ForkchoiceUpdatedV5_reports_the_verdict_of_a_live_tip_past_many_later_verdicts(bool undecidedAtFirst)

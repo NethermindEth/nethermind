@@ -183,6 +183,41 @@ public class InclusionInputRetentionTests
         }
     }
 
+    [TestCase(false, TestName = "Retained_inputs_retire_the_earlier_verdict_of_their_payload")]
+    [TestCase(true, TestName = "Retained_inputs_retire_the_earlier_verdict_of_their_payload_past_its_child")]
+    public void Retained_inputs_retire_the_earlier_verdict_of_their_payload(bool childSubmitted)
+    {
+        InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
+        retention.Decide(retention.BeginSubmission(Payload.BlockHash), Payload, true);
+        if (childSubmitted) retention.Submitted(Child);
+
+        retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retention.TryGetVerdict(Payload.BlockHash, out _), Is.False);
+            Assert.That(retention.TryGetRecentVerdict(Payload.BlockHash, out _), Is.False);
+            Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.EqualTo(!childSubmitted));
+        }
+    }
+
+    [Test]
+    public void Late_retention_does_not_retire_the_verdict_of_a_later_submission()
+    {
+        InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
+        long earlier = retention.BeginSubmission(Payload.BlockHash);
+        long later = retention.BeginSubmission(Payload.BlockHash);
+
+        retention.Decide(later, Payload, false);
+        retention.Retain(earlier, Payload, [], []);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retention.TryGetVerdict(Payload.BlockHash, out bool satisfied), Is.True);
+            Assert.That(satisfied, Is.False);
+        }
+    }
+
     [Test]
     public void Child_submission_retires_the_verdict_of_its_parent()
     {
