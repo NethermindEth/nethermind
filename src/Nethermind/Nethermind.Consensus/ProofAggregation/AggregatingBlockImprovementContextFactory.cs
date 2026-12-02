@@ -117,7 +117,7 @@ public sealed class AggregatingBlockImprovementContextFactory(
         {
             // A sibling context of the same payload sees the same record once it is proven, so it rebuilds only when its
             // own build still lacks the aggregated proof.
-            if (_first.Best.CurrentBestBlock?.DependencyProof is not [Eip8288Constants.DependencyProofVersionAggregated, ..] && _leftOut() is { } leftOut)
+            if (_first.Best.CurrentBestBlock?.DependencyProof is not { Length: > 0 } && _leftOut() is { } leftOut)
             {
                 lock (_lock) _awaitedLeftOut = leftOut;
                 if (_proofCache.TryGetProof(leftOut, out _))

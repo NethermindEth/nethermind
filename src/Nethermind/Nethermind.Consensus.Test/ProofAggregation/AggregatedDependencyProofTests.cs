@@ -50,33 +50,27 @@ namespace Nethermind.Consensus.Test.ProofAggregation;
 
 /// <summary>The EIP-8288 aggregated dependency proof: its encoding, its checks on a received block, and its production
 /// under each <see cref="DependencyProofAggregation"/> mode.</summary>
-[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class AggregatedDependencyProofTests
 {
     private static readonly IReleaseSpec Spec = Eip8288Prototype.Instance;
 
-    private bool _idWasEnabled;
-
-    [SetUp]
-    public void EnableTheEip8288Id()
-    {
-        _idWasEnabled = FrameTxId.IsEnabled;
-        FrameTxId.IsEnabled = true;
-    }
-
-    [TearDown]
-    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
-
+    /// <summary>EIP-8288 <c>get_deps_hash</c>: Keccak-256 of each dependency's message then key, deduplicated and sorted by
+    /// message then key, not in leanVM's key-then-message claim order.</summary>
     [Test]
-    public void Encode_IsTheVersionByteThenTheStark()
+    public void DepsHash_IsKeccakOfMessageThenKeyInMessageOrder()
     {
-        byte[] proof = AggregatedDependencyProof.Encode([7, 7]);
+        // K1 < K2 and M1 > M2, so (M2, K2) sorts first.
+        AggregatedDependency first = Eip8288Dependencies.Map(TestItem.KeccakA.ValueHash256, TestItem.KeccakH.ValueHash256);
+        AggregatedDependency second = Eip8288Dependencies.Map(TestItem.KeccakH.ValueHash256, TestItem.KeccakA.ValueHash256);
+        Assume.That(TestItem.KeccakA.ValueHash256.CompareTo(TestItem.KeccakH.ValueHash256), Is.Negative);
+
+        ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash([first, second, first]);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(proof, Is.EqualTo(new byte[] { Eip8288Constants.DependencyProofVersionAggregated, 7, 7 }));
-            Assert.That(AggregatedDependencyProof.TryDecode(proof, out ReadOnlyMemory<byte> stark), Is.True);
-            Assert.That(stark.ToArray(), Is.EqualTo(new byte[] { 7, 7 }));
+            Assert.That(depsHash, Is.EqualTo(ValueKeccak.Compute(Bytes.Concat(
+                TestItem.KeccakA.Bytes, TestItem.KeccakH.Bytes, TestItem.KeccakH.Bytes, TestItem.KeccakA.Bytes))));
+            Assert.That(Eip8288Dependencies.ComputeDepsHash([]), Is.EqualTo(Keccak.OfAnEmptyString.ValueHash256));
         }
     }
 
@@ -97,41 +91,43 @@ public class AggregatedDependencyProofTests
         }
     }
 
-    public enum Defect { StarkRejected, StarkOfOtherClaims, Malformed, EmptyProof, NothingStripped, TooLarge, HashMismatch }
+    public enum Defect { ProofRejected, ProofOfOtherClaims, Malformed, EmptyProof, NothingStripped, TooLarge, HashMismatch, DepsHashMismatch }
 
-    [TestCase(Defect.StarkRejected, AggregatedDependencyProof.InvalidStark)]
-    [TestCase(Defect.StarkOfOtherClaims, AggregatedDependencyProof.InvalidStark)]
-    [TestCase(Defect.Malformed, AggregatedDependencyProof.Malformed)]
+    [TestCase(Defect.ProofRejected, AggregatedDependencyProof.InvalidProof)]
+    [TestCase(Defect.ProofOfOtherClaims, AggregatedDependencyProof.InvalidProof)]
+    [TestCase(Defect.Malformed, AggregatedDependencyProof.InvalidProof)]
     // A header committing to the empty proof over stripped frames, as a synced block defaults to.
-    [TestCase(Defect.EmptyProof, AggregatedDependencyProof.Malformed)]
+    [TestCase(Defect.EmptyProof, AggregatedDependencyProof.InvalidProof)]
     [TestCase(Defect.NothingStripped, AggregatedDependencyProofHandler.UnexpectedProof)]
     [TestCase(Defect.TooLarge, BlockDependencyProof.TooLarge)]
     [TestCase(Defect.HashMismatch, BlockDependencyProof.HashMismatch)]
+    [TestCase(Defect.DepsHashMismatch, AggregatedDependencyProof.DepsHashMismatch)]
     public void Verify_ProofThatDoesNotFit_InvalidatesTheBlock(Defect defect, string expectedError)
     {
-        FakeLeanProofVerifier verifier = new() { Reject = defect == Defect.StarkRejected };
+        FakeLeanProofVerifier verifier = new() { Reject = defect == Defect.ProofRejected };
         Block received = defect == Defect.NothingStripped ? Build.A.Block.WithTransactions(MixedTx()).TestObject : ReceivedAggregated();
         switch (defect)
         {
-            case Defect.StarkOfOtherClaims:
-                Commit(received, AggregatedDependencyProof.Encode(Stark(Build.A.Block.WithTransactions(Eip8288Dependencies.Strip(OtherTx())).TestObject)));
+            case Defect.ProofOfOtherClaims:
+                Commit(received, Aggregate(Build.A.Block.WithTransactions(Eip8288Dependencies.Strip(OtherTx())).TestObject));
                 break;
             case Defect.Malformed:
-                Commit(received, [Eip8288Constants.DependencyProofVersionAggregated]);
+                Commit(received, [1]);
                 break;
             case Defect.EmptyProof:
                 Commit(received, []);
                 break;
             case Defect.NothingStripped:
-                Commit(received, AggregatedDependencyProof.Encode([1]));
+                Commit(received, [1]);
                 break;
             case Defect.TooLarge:
-                byte[] tooLarge = new byte[Eip8288Constants.MaxDependencyProofBytes + 1];
-                tooLarge[0] = Eip8288Constants.DependencyProofVersionAggregated;
-                Commit(received, tooLarge);
+                Commit(received, new byte[Eip8288Constants.MaxDependencyProofBytes + 1]);
                 break;
             case Defect.HashMismatch:
                 received.Header.DependencyProofHash = Keccak.OfAnEmptyString;
+                break;
+            case Defect.DepsHashMismatch:
+                received.Header.BlockDepsHash = Keccak.OfAnEmptyString;
                 break;
         }
 
@@ -152,7 +148,7 @@ public class AggregatedDependencyProofTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(() => Verify(received, new FakeLeanProofVerifier { Fault = true }), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
-            Assert.That(() => BlockDependencyProof.Attach(received, handler: null, trusted: false), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
+            Assert.That(() => BlockDependencyProof.Attach(received, handler: null, Spec, trusted: false), Throws.Exception.Not.InstanceOf<InvalidBlockException>());
         }
     }
 
@@ -165,6 +161,7 @@ public class AggregatedDependencyProofTests
         stripped.DependencyProof = null;
         Block plain = Build.A.Block.WithTransactions(MixedTx()).TestObject;
         plain.Header.DependencyProofHash = Keccak.OfAnEmptyString;
+        plain.Header.BlockDepsHash = Keccak.OfAnEmptyString;
 
         using (Assert.EnterMultipleScope())
         {
@@ -222,7 +219,7 @@ public class AggregatedDependencyProofTests
         }
 
         pending.Add(secpProven);
-        cache.Remember(deps, depsHash, verifier.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput()));
+        cache.Remember(deps, depsHash, verifier.ProveAggregate(new AggregationInput { Claims = deps }));
 
         BlockHeader parent = chain.BlockTree.Head!.Header;
         chain.Timestamper.Add(TimeSpan.FromSeconds(12));
@@ -243,7 +240,7 @@ public class AggregatedDependencyProofTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(balManager.ParallelExecutionEnabled, Is.EqualTo(parallelExecution), "precondition: the block runs on the path the configuration selects");
-            Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+            Assert.That(produced.DependencyProof, Is.Not.Empty);
             Assert.That(received.Hash, Is.EqualTo(produced.Hash));
             Assert.That(received.Transactions[0].Hash, Is.EqualTo(secpProven.Hash));
             Assert.That(received.Transactions[0].Frames!.Count(static f => f.IsProofStripped && f.IsProofAggregated), Is.EqualTo(2));
@@ -277,10 +274,11 @@ public class AggregatedDependencyProofTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
-            Assert.That(produced.Header.DependencyProofHash, Is.EqualTo(Keccak.Compute(produced.DependencyProof)));
+            Assert.That(produced.DependencyProof, Is.Not.Empty);
+            Assert.That(produced.Header.DependencyProofHash, Is.EqualTo(Keccak.Compute(produced.DependencyProof!)));
+            Assert.That(produced.Header.BlockDepsHash, Is.EqualTo(AggregatedDependencyProof.DepsHash(produced.Transactions)));
             Assert.That(produced.Header.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(produced.Transactions)));
-            Assert.That(produced.Transactions[0].Hash, Is.EqualTo(complete.CalculateHash()));
+            Assert.That(produced.Transactions[0].Hash, Is.EqualTo(FrameTxId.Compute(complete, stable: true)));
             Assert.That(produced.Transactions[0].Frames!.Select(static f => f.IsProofStripped), Is.EqualTo(new[] { true, false, true, false }));
             Assert.That(() => Verify(received, verifier), Throws.Nothing);
         }
@@ -300,7 +298,7 @@ public class AggregatedDependencyProofTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(first.DependencyProof, Is.Empty);
-            Assert.That(second.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+            Assert.That(second.DependencyProof, Is.Not.Empty);
         }
     }
 
@@ -342,7 +340,7 @@ public class AggregatedDependencyProofTests
             List<AggregatedDependency> otherDeps = Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([OtherTx()], out _));
             otherHash = Eip8288Dependencies.ComputeDepsHash(otherDeps);
             verifier.ProvingGates[otherHash] = otherGate;
-            cache.Schedule(otherDeps, otherHash, new AggregationInput());
+            cache.Schedule(otherDeps, otherHash, new AggregationInput { Claims = otherDeps });
         }
 
         AggregatingProducer producer = new(verifier, cache);
@@ -371,7 +369,7 @@ public class AggregatedDependencyProofTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(first, Is.Empty, "precondition: the first build keeps its proofs inline");
-            Assert.That(payload!.CurrentBestBlock!.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+            Assert.That(payload!.CurrentBestBlock!.DependencyProof, Is.Not.Empty);
             Assert.That(producer.Builds, Is.EqualTo(2), "one build, and one rebuild once the proof is ready");
         }
     }
@@ -427,7 +425,7 @@ public class AggregatedDependencyProofTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(first.Transactions.Select(static t => t.Hash), Is.EqualTo(new[] { raw.Hash }), "precondition: the first build leaves the wrapper transaction out");
-            Assert.That(payload!.CurrentBestBlock!.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+            Assert.That(payload!.CurrentBestBlock!.DependencyProof, Is.Not.Empty);
             Assert.That(payload.CurrentBestBlock.Transactions.Select(static t => t.Hash), Is.EquivalentTo(new[] { aggregated.Hash, raw.Hash }));
             Assert.That(producer.Builds, Is.EqualTo(2), "one build, and one rebuild once the proof is ready");
         }
@@ -446,7 +444,7 @@ public class AggregatedDependencyProofTests
         List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(
             [.. ProofWrapperCodec.AggregatedDependencies(aggregated), .. ProofWrapperCodec.AggregatedDependencies(raw)]);
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(deps);
-        cache.Remember(deps, depsHash, verifier.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput()));
+        cache.Remember(deps, depsHash, verifier.ProveAggregate(new AggregationInput { Claims = deps }));
         BlockHeader parent = Build.A.BlockHeader.TestObject;
         AggregatedTxProduction production = new() { LeftOut = new(parent.Hash!, 100, depsHash) };
         MempoolProducer producer = new(cache, production, aggregated, raw);
@@ -462,22 +460,22 @@ public class AggregatedDependencyProofTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(factory.Last!.Best.CurrentBestBlock!.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated), "precondition");
+            Assert.That(factory.Last!.Best.CurrentBestBlock!.DependencyProof, Is.Not.Empty, "precondition");
             Assert.That(producer.Builds, Is.EqualTo(1));
         }
     }
 
     /// <summary>The builder and the mempool aggregation proving the same pending set back to back run the prover once.</summary>
     [Test]
-    public void ProveDependencyProof_SameStatementBackToBack_ReusesTheProof()
+    public void ProveAggregate_SameStatementBackToBack_ReusesTheProof()
     {
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
-        ValueHash256 depsHash = DepsHash(MixedTx());
+        List<AggregatedDependency> claims = Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([MixedTx()], out _));
 
-        byte[] first = cache.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput());
-        byte[] second = cache.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput());
-        cache.ProveDependencyProof(TestItem.KeccakH.ValueHash256, Eip8288Constants.AggregatedVk, new AggregationInput());
+        byte[] first = cache.ProveAggregate(new AggregationInput { Claims = claims });
+        byte[] second = cache.ProveAggregate(new AggregationInput { Claims = claims });
+        cache.ProveAggregate(new AggregationInput { Claims = [Eip8288Dependencies.Map(TestItem.KeccakH.ValueHash256, TestItem.KeccakG.ValueHash256)] });
 
         using (Assert.EnterMultipleScope())
         {
@@ -506,18 +504,16 @@ public class AggregatedDependencyProofTests
         }
     }
 
-    /// <summary>Signatures fold in the fewest equal leaves within the native bound, and recursive inputs merge
-    /// <see cref="DependencyProofAggregator.FanIn"/> at a time in calls of their own.</summary>
+    /// <summary>Signatures fold in the fewest equal leaves within the leaf bound and aggregates merge at most
+    /// <see cref="DependencyProofAggregator.FanIn"/> to a step; an input within both bounds takes one step.</summary>
     [TestCase(1, 0, new[] { 1 }, 1)]
-    [TestCase(16, 0, new[] { 16 }, 1)]
     [TestCase(256, 0, new[] { 256 }, 1)]
     [TestCase(257, 0, new[] { 129, 128 }, 3)]
     [TestCase(500, 0, new[] { 250, 250 }, 3)]
     [TestCase(500, 3, new[] { 250, 250 }, 3)]
-    [TestCase(17, 9, new[] { 17 }, 4)]
-    [TestCase(20, 2, new[] { 20 }, 1)]
-    [TestCase(20, 3, new[] { 20 }, 2)]
-    [TestCase(20, 5, new[] { 20 }, 2)]
+    [TestCase(20, 16, new[] { 20 }, 1)]
+    [TestCase(17, 17, new[] { 17 }, 4)]
+    [TestCase(0, 40, new int[0], 4)]
     public void Prove_FoldsSignaturesInTheFewestEqualLeaves(int signatures, int recursive, int[] leaves, int calls)
     {
         FakeLeanProofVerifier verifier = new();
@@ -526,30 +522,51 @@ public class AggregatedDependencyProofTests
         for (int i = 0; i < signatures; i++)
         {
             deps.Add(Eip8288Dependencies.Map(TestItem.KeccakA.ValueHash256, Keccak.Compute(BitConverter.GetBytes(i)).ValueHash256));
-            witnesses.Add(new byte[Eip8288Constants.LeanSphincsWitnessBytes]);
+            witnesses.Add(new byte[Eip8141Constants.LeanSphincsSignatureSize]);
         }
 
         List<RecursiveProofInput> children = [];
         for (int i = 0; i < recursive; i++)
         {
             List<AggregatedDependency> inner = [Eip8288Dependencies.Map(TestItem.KeccakB.ValueHash256, Keccak.Compute(BitConverter.GetBytes(-1 - i)).ValueHash256)];
-            children.Add(new RecursiveProofInput(inner, verifier.ProveDependencyProof(Eip8288Dependencies.ComputeDepsHash(inner), Eip8288Constants.AggregatedVk, new AggregationInput())));
+            children.Add(new RecursiveProofInput(inner, verifier.ProveAggregate(new AggregationInput { Claims = inner })));
         }
 
         verifier.ProvingInputs.Clear();
         List<AggregatedDependency> all = [.. deps];
         foreach (RecursiveProofInput child in children) all.AddRange(child.InnerDeps);
-        ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(Eip8288Dependencies.Canonicalize(all));
-        byte[] proof = DependencyProofAggregator.Prove(new AggregationInput { Deps = deps, Witnesses = witnesses, RecursiveProofs = children }, verifier, depsHash);
+        List<AggregatedDependency> claims = Eip8288Dependencies.Canonicalize(all);
+        byte[] proof = DependencyProofAggregator.Prove(new AggregationInput { Deps = deps, Witnesses = witnesses, RecursiveProofs = children, Claims = claims }, verifier);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(verifier.VerifyDependencyProof(depsHash, Eip8288Constants.AggregatedVk, proof), Is.True);
+            Assert.That(verifier.VerifyAggregate(proof, claims), Is.True);
             Assert.That(verifier.ProvingInputs.Where(static i => i.Deps.Count != 0).Select(static i => i.Deps.Count), Is.EqualTo(leaves));
-            Assert.That(verifier.ProvingInputs, Has.Count.EqualTo(calls), "native calls, up to two recursive inputs folding into a leaf's own");
+            Assert.That(verifier.ProvingInputs, Has.Count.EqualTo(calls), "proving steps");
             Assert.That(verifier.ProvingInputs.Select(static i => i.RecursiveProofs.Count), Has.All.LessThanOrEqualTo(DependencyProofAggregator.FanIn));
-            Assert.That(verifier.ProvingInputs.Where(static i => i.Deps.Count != 0).Select(static i => i.RecursiveProofs.Count),
-                Has.All.LessThanOrEqualTo(2), "a leaf never shares a call with a wide merge");
+            Assert.That(verifier.ProvingInputs.Select(static i => i.Claims.Count), Has.All.Positive, "leanVM refuses a step proving nothing");
+        }
+    }
+
+    /// <summary>A step proves exactly the claims it lists: a merge keeps only the statement's claims, so an aggregate
+    /// proving more is narrowed rather than carried.</summary>
+    [Test]
+    public void Prove_DiscardsWhatTheStatementDoesNotList()
+    {
+        FakeLeanProofVerifier verifier = new();
+        AggregatedDependency kept = Eip8288Dependencies.Map(TestItem.KeccakA.ValueHash256, TestItem.KeccakB.ValueHash256);
+        AggregatedDependency dropped = Eip8288Dependencies.Map(TestItem.KeccakC.ValueHash256, TestItem.KeccakD.ValueHash256);
+        List<AggregatedDependency> both = Eip8288Dependencies.Canonicalize([kept, dropped]);
+        RecursiveProofInput parent = new(both, verifier.ProveAggregate(new AggregationInput { Claims = both }));
+
+        AggregationInput input = DependencyProofAggregator.Combine([], [], [kept], parent);
+        byte[] proof = DependencyProofAggregator.Prove(input, verifier);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(input.Claims, Is.EqualTo(new[] { kept }));
+            Assert.That(verifier.VerifyAggregate(proof, [kept]), Is.True);
+            Assert.That(verifier.VerifyAggregate(proof, both), Is.False, "an aggregate proves exactly its claims");
         }
     }
 
@@ -564,7 +581,7 @@ public class AggregatedDependencyProofTests
         inner.ProcessOne(default!, default, default!, default!, default).ReturnsForAnyArgs(call =>
         {
             Block processed = call.Arg<Block>();
-            BlockDependencyProof.Build(processed, new AggregatedDependencyProofHandler(verifier));
+            BlockDependencyProof.Build(processed, new AggregatedDependencyProofHandler(verifier), Spec);
             inner.TransactionsExecuted += Raise.Event<Action<Block>>(processed);
             return (processed, Array.Empty<TxReceipt>());
         });
@@ -581,24 +598,25 @@ public class AggregatedDependencyProofTests
     {
         Block stripped = Build.A.Block.WithTransactions(Eip8288Dependencies.Strip(MixedTx())).TestObject;
         Block received = Rlp.Decode<Block>(Rlp.Encode(stripped))!;
-        Commit(received, AggregatedDependencyProof.Encode(Stark(received)));
+        Commit(received, Aggregate(received));
         return received;
     }
 
     private static ValueHash256 DepsHash(Transaction tx) =>
         Eip8288Dependencies.ComputeDepsHash(Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([tx], out _)));
 
-    private static byte[] Stark(Block block) =>
-        new FakeLeanProofVerifier().ProveDependencyProof(Eip8288Dependencies.ComputeDepsHash(AggregatedDependencyProof.StrippedDependencies(block.Transactions)),
-            Eip8288Constants.AggregatedVk, new AggregationInput());
+    private static byte[] Aggregate(Block block) =>
+        new FakeLeanProofVerifier().ProveAggregate(new AggregationInput { Claims = AggregatedDependencyProof.StrippedDependencies(block.Transactions) });
 
     private static void Verify(Block block, FakeLeanProofVerifier verifier, bool trusted = false) =>
-        BlockDependencyProof.Attach(block, new AggregatedDependencyProofHandler(verifier), trusted);
+        BlockDependencyProof.Attach(block, new AggregatedDependencyProofHandler(verifier), Spec, trusted);
 
+    /// <summary>Commits <paramref name="block"/>'s header to <paramref name="proof"/> and to its stripped frames' dependencies.</summary>
     private static void Commit(Block block, byte[] proof)
     {
         block.DependencyProof = proof;
         block.Header.DependencyProofHash = Keccak.Compute(proof);
+        block.Header.BlockDepsHash = AggregatedDependencyProof.DepsHash(block.Transactions);
     }
 
     /// <summary>One transaction with two strippable leanSPHINCS proofs, over the signature hash and an explicit message,
@@ -611,7 +629,7 @@ public class AggregatedDependencyProofTests
             FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakC.Bytes, TestItem.KeccakD.Bytes),
             verify ?? FrameTxTestFrames.SelfVerify());
         tx.ChainId = TestBlockchainIds.ChainId;
-        tx.Hash = tx.CalculateHash();
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
         return tx;
     }
 
@@ -635,7 +653,7 @@ public class AggregatedDependencyProofTests
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
         List<AggregatedDependency> older = Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([MixedTx()], out _));
         ValueHash256 olderHash = Eip8288Dependencies.ComputeDepsHash(older);
-        cache.Remember(older, olderHash, verifier.ProveDependencyProof(olderHash, Eip8288Constants.AggregatedVk, new AggregationInput()));
+        cache.Remember(older, olderHash, verifier.ProveAggregate(new AggregationInput { Claims = older }));
         verifier.ProvingGates[Eip8288Dependencies.ComputeDepsHash(
             Eip8288Dependencies.Canonicalize(AggregatedDependencyProof.Strippable([MixedTx(), OtherTx()], out _)))] = gate;
 
@@ -656,7 +674,7 @@ public class AggregatedDependencyProofTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(first.Transactions[1].Frames!.Any(static f => f.IsProofStripped), Is.False, "precondition: the first build strips only the older statement");
-            Assert.That(first.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+            Assert.That(first.DependencyProof, Is.Not.Empty);
             Assert.That(payload!.CurrentBestBlock!.Transactions[1].Frames!.Any(static f => f.IsProofStripped), Is.True);
             Assert.That(producer.Builds, Is.EqualTo(2), "one build, and one rebuild once the whole statement is proven");
         }
@@ -688,7 +706,7 @@ public class AggregatedDependencyProofTests
     }
 
     /// <summary>Builds payloads of a proof-wrapper transaction and a complete one, retrying without the former as
-    /// <see cref="BlockProducerBase"/> does when its proof is not ready.</summary>
+    /// <see cref="AggregatedTxBlockProducer"/> does when its proof is not ready.</summary>
     private sealed class MempoolProducer(DependencyProofCache cache, AggregatedTxProduction production, Transaction aggregated, Transaction raw) : IBlockProducer
     {
         private int _builds;
@@ -704,15 +722,9 @@ public class AggregatedDependencyProofTests
             Block Block(params Transaction[] transactions) =>
                 Build.A.Block.WithParent(parentHeader!).WithTimestamp(payloadAttributes!.Timestamp).WithTransactions(transactions).TestObject;
 
-            Block produced;
-            try
-            {
-                produced = AggregatedTxProductionTests.Produce(cache, production, cancellationToken.CanBeCanceled, Block(aggregated, raw));
-            }
-            catch (AggregatedProofNotReadyException)
-            {
+            Block produced = AggregatedTxProductionTests.Produce(cache, production, cancellationToken.CanBeCanceled, Block(aggregated, raw));
+            if (production.NeedsRebuild(produced.Header))
                 produced = AggregatedTxProductionTests.Produce(cache, production, cancellationToken.CanBeCanceled, Block(raw));
-            }
 
             produced.Header.GasUsed = 21_000UL * (ulong)produced.Transactions.Length;
             return Task.FromResult<Block?>(produced);

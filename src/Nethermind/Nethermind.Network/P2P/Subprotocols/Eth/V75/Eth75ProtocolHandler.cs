@@ -71,6 +71,15 @@ public class Eth75ProtocolHandler(
     public override int MessageIdSpaceSize => Eth75Protocol.MessageIdSpaceSize;
 
     /// <inheritdoc/>
+    /// <remarks>Adds the EIP-8437 announcement bound and this client's caps on wrapper responses.</remarks>
+    public override int GetMaxMessageDataLength(int messageId) => messageId switch
+    {
+        Eth75MessageCode.NewProofWrapperHashes => Eth75Protocol.MaxAnnouncementBytes,
+        Eth75MessageCode.ProofWrappers or Eth75MessageCode.ProofWrapperManifests => Eth75Protocol.LocalMaxResponseBytes,
+        _ => base.GetMaxMessageDataLength(messageId),
+    };
+
+    /// <inheritdoc/>
     /// <remarks>EIP-8437 extends the sparse blobpool to blob-carrying type-6 transactions on <c>eth/75</c>.</remarks>
     private protected override bool SamplesFrameTxCells => true;
 

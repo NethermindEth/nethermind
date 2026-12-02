@@ -48,21 +48,8 @@ using PooledTransactionsMessage66 = Nethermind.Network.P2P.Subprotocols.Eth.V66.
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V75;
 
 /// <summary>EIP-8437 <c>eth/75</c> message handling over a session.</summary>
-[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class Eth75ProtocolHandlerTests
 {
-    private bool _idWasEnabled;
-
-    [OneTimeSetUp]
-    public void EnableTheId()
-    {
-        _idWasEnabled = FrameTxId.IsEnabled;
-        FrameTxId.IsEnabled = true;
-    }
-
-    [OneTimeTearDown]
-    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
-
     private ISession _session = null!;
     private IMessageSerializationService _serializer = null!;
     private List<P2PMessage> _delivered = null!;
@@ -118,6 +105,15 @@ public class Eth75ProtocolHandlerTests
         _relay.Dispose();
     }
 
+    /// <summary>The handler, not the session, bounds eth/75 messages before decompression, and keeps eth/74's bound.</summary>
+    [TestCase(Eth75MessageCode.NewProofWrapperHashes, Eth75Protocol.MaxAnnouncementBytes)]
+    [TestCase(Eth75MessageCode.ProofWrappers, Eth75Protocol.LocalMaxResponseBytes)]
+    [TestCase(Eth75MessageCode.ProofWrapperManifests, Eth75Protocol.LocalMaxResponseBytes)]
+    [TestCase(Eth74MessageCode.DependencyProofs, Eth74Protocol.LocalMaxResponseBytes)]
+    [TestCase(Eth75MessageCode.GetProofWrappers, int.MaxValue)]
+    public void Caps_message_data_before_decompression(int messageId, int cap) =>
+        Assert.That(_handler.GetMaxMessageDataLength(messageId), Is.EqualTo(cap));
+
     [Test]
     public void Metadata_correct()
     {
@@ -168,7 +164,7 @@ public class Eth75ProtocolHandlerTests
     public void Fetches_an_announced_wrapper_and_admits_it()
     {
         ProofWrapper wrapper = Wrapper();
-        Handle(new NewProofWrapperHashesMessage([new WrapperAnnouncement(wrapper.Length, wrapper.Hash.ValueHash256, wrapper.DepsHash, wrapper.TxsHash)]),
+        Handle(new NewProofWrapperHashesMessage([new WrapperAnnouncement(wrapper.Length, wrapper.Hash.ValueHash256, wrapper.DepsHash, wrapper.TxsHash, wrapper.Flags)]),
             Eth75MessageCode.NewProofWrapperHashes);
         Assert.That(() => Delivered<GetProofWrappersMessage>(), Has.Length.EqualTo(1).After(5000, 10));
         GetProofWrappersMessage request = Delivered<GetProofWrappersMessage>().Single();
@@ -381,7 +377,7 @@ public class Eth75ProtocolHandlerTests
     private sealed class AcceptingVerifier : ILeanProofVerifier
     {
         public void EnsureAvailable() { }
-        public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof) => true;
-        public byte[] ProveDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, AggregationInput input) => [1];
+        public bool VerifyAggregate(ReadOnlySpan<byte> proof, IReadOnlyList<AggregatedDependency> claims) => true;
+        public byte[] ProveAggregate(AggregationInput input) => [1];
     }
 }

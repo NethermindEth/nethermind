@@ -11,5 +11,5 @@ namespace Nethermind.Consensus.ProofAggregation;
 /// wrappers only.</remarks>
 public sealed class AggregatedTxGossipPolicy : ITxGossipPolicy
 {
-    public bool ShouldGossipTransaction(Transaction tx) => !Eip8288Dependencies.HasStrippedFrame(tx);
+    public bool ShouldGossipTransaction(Transaction tx) => !FrameTxValidation.HasStrippedProof(tx);
 }

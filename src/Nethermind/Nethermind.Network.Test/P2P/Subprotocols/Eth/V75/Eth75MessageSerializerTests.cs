@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
+using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
@@ -42,7 +43,8 @@ public class Eth75MessageSerializerTests
         List<WrapperAnnouncement> announcements = [];
         for (int i = 0; i < Eth75Protocol.MaxAnnouncedWrappers; i++)
         {
-            announcements.Add(new WrapperAnnouncement(1 << 21, Keccak.Compute([(byte)i]).ValueHash256, TestItem.KeccakA.ValueHash256, TestItem.KeccakB.ValueHash256));
+            announcements.Add(new WrapperAnnouncement(1 << 21, Keccak.Compute([(byte)i]).ValueHash256, TestItem.KeccakA.ValueHash256, TestItem.KeccakB.ValueHash256,
+                ProofWrapperCodec.BlobsFlag));
         }
 
         announcements.Sort(static (left, right) => left.Hash.CompareTo(right.Hash));
@@ -56,7 +58,7 @@ public class Eth75MessageSerializerTests
         }
     }
 
-    public enum Defect { Unordered, Repeated, TooMany, ZeroLength, TooLong, Empty }
+    public enum Defect { Unordered, Repeated, TooMany, ZeroLength, TooLong, Empty, ReservedFlag }
 
     [TestCase(Defect.Unordered)]
     [TestCase(Defect.Repeated)]
@@ -64,6 +66,7 @@ public class Eth75MessageSerializerTests
     [TestCase(Defect.ZeroLength)]
     [TestCase(Defect.TooLong)]
     [TestCase(Defect.Empty)]
+    [TestCase(Defect.ReservedFlag)]
     public void Announcement_TransportViolation_Throws(Defect defect)
     {
         int count = defect switch { Defect.TooMany => Eth75Protocol.MaxAnnouncedWrappers + 1, Defect.Empty => 0, _ => 2 };
@@ -71,7 +74,8 @@ public class Eth75MessageSerializerTests
         for (int i = 0; i < count; i++)
         {
             int length = defect switch { Defect.ZeroLength => 0, Defect.TooLong => (1 << 21) + 1, _ => 100 };
-            announcements.Add(new WrapperAnnouncement(length, Keccak.Compute([(byte)i]).ValueHash256, default, default));
+            announcements.Add(new WrapperAnnouncement(length, Keccak.Compute([(byte)i]).ValueHash256, default, default,
+                defect == Defect.ReservedFlag ? (byte)0x02 : (byte)0));
         }
 
         announcements.Sort(static (left, right) => left.Hash.CompareTo(right.Hash));
@@ -137,13 +141,6 @@ public class Eth75MessageSerializerTests
 
         Assert.That(decoded.Manifests[0].TransactionHashes, Is.EqualTo(message.Manifests[0].TransactionHashes));
     }
-
-    [TestCase(Eth75MessageCode.NewProofWrapperHashes, Eth75Protocol.MaxAnnouncementBytes, false)]
-    [TestCase(Eth75MessageCode.NewProofWrapperHashes, Eth75Protocol.MaxAnnouncementBytes + 1, true)]
-    [TestCase(Eth75MessageCode.ProofWrappers, Eth75Protocol.LocalMaxResponseBytes + 1, true)]
-    [TestCase(Eth75MessageCode.GetProofWrappers, Eth75Protocol.LocalMaxResponseBytes + 1, false)]
-    public void ExceedsMessageLimit(int code, int length, bool expected) =>
-        Assert.That(Eth75Protocol.ExceedsMessageLimit(code, length), Is.EqualTo(expected));
 
     private static byte[] Serialize<T>(IMessageSerializer<T> serializer, T message) where T : MessageBase
     {

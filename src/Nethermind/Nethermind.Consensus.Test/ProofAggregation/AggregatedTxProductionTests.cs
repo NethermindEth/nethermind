@@ -43,19 +43,19 @@ public class AggregatedTxProductionTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
-            Assert.That(produced.Transactions, Has.All.Matches<Transaction>(static tx => !Eip8288Dependencies.HasStrippableFrame(tx!)),
+            Assert.That(produced.DependencyProof, Is.Not.Empty);
+            Assert.That(produced.Transactions, Has.All.Matches<Transaction>(static tx => !Eip8288Dependencies.HasUnstrippedAggregatableFrame(tx!)),
                 "the raw transaction is stripped too");
         }
 
         Block received = Received(produced);
-        Assert.That(() => BlockDependencyProof.Attach(received, new AggregatedDependencyProofHandler(verifier), trusted: false), Throws.Nothing);
+        Assert.That(() => BlockDependencyProof.Attach(received, new AggregatedDependencyProofHandler(verifier), Eip8288Prototype.Instance, trusted: false), Throws.Nothing);
         Assert.That(received.Transactions.SelectMany(static tx => tx.Frames!).Where(static f => f.IsProofStripped),
             Has.All.Matches<TxFrame>(static f => f!.IsProofAggregated));
     }
 
     [Test]
-    public void Production_AggregatedTx_UnderADeadline_FailsTheBuildUntilItsProofIsReady()
+    public void Production_AggregatedTx_UnderADeadline_MarksTheBuildForRebuildUntilItsProofIsReady()
     {
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
@@ -64,8 +64,8 @@ public class AggregatedTxProductionTests
             FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB), (TestItem.KeccakE, TestItem.KeccakF)));
         Transaction raw = FrameTxTestFrames.LeanSphincsTx(1, false, (TestItem.KeccakC, TestItem.KeccakD));
 
-        Assert.That(() => Produce(cache, production, deadline: true, aggregated, raw), Throws.InstanceOf<AggregatedProofNotReadyException>());
-        Assert.That(production.ExcludeAggregatedFor, Is.Not.Null, "the rebuild leaves the aggregated transaction out");
+        Block first = Produce(cache, production, deadline: true, aggregated, raw);
+        Assert.That(production.NeedsRebuild(first.Header), Is.True, "the rebuild leaves the aggregated transaction out");
         Assert.That(() => !cache.IsScheduled && verifier.ProofCalls > 1, Is.True.After(5000, 10));
 
         Block produced = Produce(cache, production, deadline: true, aggregated, raw);
@@ -73,7 +73,7 @@ public class AggregatedTxProductionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(production.ExcludeAggregatedFor, Is.Null);
-            Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+            Assert.That(produced.DependencyProof, Is.Not.Empty);
         }
     }
 
@@ -91,19 +91,23 @@ public class AggregatedTxProductionTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(produced.DependencyProof![0], Is.EqualTo(Eip8288Constants.DependencyProofVersionAggregated));
+            Assert.That(produced.DependencyProof, Is.Not.Empty);
             Assert.That(produced.Transactions[1].Frames!.Any(static f => f.IsProofStripped), Is.False, "the raw claims stay inline");
         }
     }
 
     [Test]
-    public void Production_AggregatedTxNoProofCovers_FailsTheBuild()
+    public void Production_AggregatedTxNoProofCovers_MarksTheBuildForRebuild()
     {
         FakeLeanProofVerifier verifier = new();
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
         Transaction aggregated = Eip8288Dependencies.Strip(FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB)));
 
-        Assert.That(() => Produce(cache, new AggregatedTxProduction(), deadline: false, aggregated), Throws.InstanceOf<AggregatedProofNotReadyException>());
+        AggregatedTxProduction production = new();
+
+        Block produced = Produce(cache, production, deadline: false, aggregated);
+
+        Assert.That(production.NeedsRebuild(produced.Header), Is.True);
     }
 
     public enum Case { Covered, NotCovered, Excluded, ExcludedOtherBlock, NotMempoolMode, Raw }
@@ -169,7 +173,7 @@ public class AggregatedTxProductionTests
         foreach (AggregatedDependency dependency in ProofWrapperCodec.AggregatedDependencies(tx))
         {
             ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash([dependency]);
-            cache.Remember([dependency], depsHash, verifier.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput()));
+            cache.Remember([dependency], depsHash, verifier.ProveAggregate(new AggregationInput { Claims = [dependency] }));
         }
 
         Transaction stripped = Eip8288Dependencies.Strip(tx);
@@ -182,7 +186,7 @@ public class AggregatedTxProductionTests
     {
         List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx));
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(deps);
-        cache.Remember(deps, depsHash, verifier.ProveDependencyProof(depsHash, Eip8288Constants.AggregatedVk, new AggregationInput()));
+        cache.Remember(deps, depsHash, verifier.ProveAggregate(new AggregationInput { Claims = deps }));
     }
 
     internal static Block Produce(DependencyProofCache cache, AggregatedTxProduction production, bool deadline, params Transaction[] transactions) =>
@@ -194,7 +198,7 @@ public class AggregatedTxProductionTests
         inner.ProcessOne(default!, default, default!, default!, default).ReturnsForAnyArgs(call =>
         {
             Block processed = call.Arg<Block>();
-            BlockDependencyProof.Build(processed, handler: null);
+            BlockDependencyProof.Build(processed, handler: null, Eip8288Prototype.Instance);
             inner.TransactionsExecuted += Raise.Event<Action<Block>>(processed);
             return (processed, Array.Empty<TxReceipt>());
         });

@@ -177,7 +177,7 @@ namespace Nethermind.Consensus.AuRa
                 stateHeaderProvider: ctx.Resolve<IStateHeaderProvider>(),
                 blocksConfig: ctx.Resolve<IBlocksConfig>(),
                 aggregateCoverage: ctx.ResolveOptional<DependencyProofCache>() is { } proofCache
-                    ? tx => proofCache.Covers(ProofWrapperCodec.AggregatedDependencies(tx))
+                    ? tx => proofCache.HasProvenAll(ProofWrapperCodec.AggregatedDependencies(tx))
                     : null);
         }
 

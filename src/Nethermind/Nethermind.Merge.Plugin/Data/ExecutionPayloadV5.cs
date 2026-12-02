@@ -55,7 +55,8 @@ public class ExecutionPayloadV5 : ExecutionPayloadV4, IExecutionPayloadFactory<E
     public override bool ValidateForkOnNewPayload(ISpecProvider specProvider, int newPayloadVersion)
     {
         IReleaseSpec spec = specProvider.GetSpec(BlockNumber, Timestamp);
-        return newPayloadVersion >= EngineApiVersions.NewPayload.V7 && spec.IsDependencyProofEnabled && spec.IsAmsterdamEnabled;
+        // execution-apis#1028: V7 carries no inclusion list, so an EIP-7805 fork needs the separate FOCIL integration.
+        return newPayloadVersion >= EngineApiVersions.NewPayload.V7 && spec.IsDependencyProofEnabled && spec.IsAmsterdamEnabled && !spec.IsEip7805Enabled;
     }
 
     /// <summary>

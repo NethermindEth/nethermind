@@ -68,7 +68,7 @@ internal sealed class FrameTxProofFilter(
             return AcceptTxResult.Invalid.WithMessage(TxPoolErrorMessages.TooManyAggregatedDependencies);
         }
 
-        if (Eip8288Dependencies.HasStrippedFrame(tx))
+        if (FrameTxValidation.HasStrippedProof(tx))
         {
             // Missing coverage is unavailability, not an invalid proof, so it is not counted as one.
             if (aggregateCoverage is null || !spec.IsEip8288Enabled || !aggregateCoverage(tx))
@@ -111,9 +111,11 @@ internal sealed class FrameTxProofFilter(
             Metrics.PendingTransactionsFrameTxProofInvalid++;
             // The EIP-8288 id does not cover an aggregatable proof, so a valid copy must not be shadowed by this rejection,
             // including that of a stripped copy a reorg re-adds.
-            state.SidecarRejected = FrameTxId.OmitsAProof(tx);
+            state.SidecarRejected = FrameTxId.OmitsAProof(tx, spec);
             if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {error}.");
-            return AcceptTxResult.Invalid.WithMessage(error!);
+            return error == FrameTxValidation.ProofClaimDoesNotHold
+                ? AcceptTxResult.FrameTxProofClaimDoesNotHold
+                : AcceptTxResult.Invalid.WithMessage(error!);
         }
 
         state.FrameProofsVerified = true;

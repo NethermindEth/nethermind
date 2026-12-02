@@ -12,9 +12,8 @@ using Nethermind.Crypto;
 
 namespace Nethermind.Consensus.Test.ProofAggregation;
 
-/// <summary>A Lean backend whose proof of a statement is its dependency digest, padded to <see cref="ProofLength"/>, so a
-/// proof verifies only against the statement it was produced for.</summary>
-/// <remarks>Like the native backend, it rejects aggregate proofs under any key but its pinned guest's.</remarks>
+/// <summary>A leanVM backend whose aggregate of a claim list is the list's dependency digest, padded to
+/// <see cref="ProofLength"/>, so an aggregate verifies only against the exact claims it was produced for.</summary>
 internal sealed class FakeLeanProofVerifier : ILeanProofVerifier, ILeanSphincsVerifier
 {
     private int _proofCalls;
@@ -33,12 +32,13 @@ internal sealed class FakeLeanProofVerifier : ILeanProofVerifier, ILeanSphincsVe
 
     public bool Verify(in ValueHash256 publicKey, in ValueHash256 message, ReadOnlySpan<byte> signature) => !Reject;
 
-    public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof) =>
-        Fault ? throw new InvalidOperationException("native fault") : !Reject && aggregatedVk.SequenceEqual(Eip8288Constants.AggregatedVk) && proof.SequenceEqual(ProofOf(depsHash));
+    public bool VerifyAggregate(ReadOnlySpan<byte> proof, IReadOnlyList<AggregatedDependency> claims) =>
+        Fault ? throw new InvalidOperationException("native fault") : !Reject && proof.SequenceEqual(ProofOf(Eip8288Dependencies.ComputeDepsHash(claims)));
 
-    public byte[] ProveDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, AggregationInput input)
+    public byte[] ProveAggregate(AggregationInput input)
     {
         if (Fault) throw new InvalidOperationException("native fault");
+        ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(input.Claims);
         if (ProvingGates.TryGetValue(depsHash, out ManualResetEventSlim? gate)) gate.Wait();
         Interlocked.Increment(ref _proofCalls);
         lock (ProvingInputs) ProvingInputs.Add(input);

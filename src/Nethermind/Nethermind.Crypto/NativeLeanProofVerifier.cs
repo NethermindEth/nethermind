@@ -2,271 +2,149 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Concurrent;
-using System.IO;
-using System.Runtime.ExceptionServices;
-using System.Threading;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using System.Runtime.CompilerServices;
-using System.Text;
+using System.Runtime.Intrinsics.X86;
+using System.Threading;
+using Ethereum.PostQuantum;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.Crypto;
 
-/// <summary>Checks and proves EIP-8288 recursive proofs with the pinned native backend;
-/// a native fault, ABI mismatch or missing library throws <see cref="NativeLeanBackendException"/> instead of returning a verdict.</summary>
-// Pinned spans remain valid for each call; Rust bounds all buffers and owns returned proof allocations.
-public sealed unsafe partial class NativeLeanProofVerifier : ILeanProofVerifier
+/// <summary>Verifies and proves EIP-8288 aggregates with leanVM's generic signature aggregation, from the
+/// <c>Ethereum.LeanPq</c> package.</summary>
+/// <remarks>A missing library, a protocol mismatch or an unsupported CPU throws <see cref="NativeLeanBackendException"/>
+/// instead of returning a verdict: reporting it as a rejection would mark a valid block invalid.</remarks>
+public sealed class NativeLeanProofVerifier : ILeanProofVerifier
 {
-    private const string Library = "nethermind_lean";
-    private const uint ExpectedAbiVersion = 24;
-    private static readonly Lazy<bool> BackendAvailable = new(CheckBackend);
-    public const int MaxProofBytes = Eip8288Constants.MaxProofBytes;
     public static readonly NativeLeanProofVerifier Instance = new();
 
-    /// <summary>Checks the ABI and recursive guest key once, before an EIP-8288 node starts processing.</summary>
-    public void EnsureAvailable() => _ = BackendAvailable.Value;
+    private static readonly Lazy<Exception?> Backend = new(StartBackend, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<bool> WarmedUp = new(WarmUp, LazyThreadSafetyMode.ExecutionAndPublication);
 
-    private static bool CheckBackend()
+    private NativeLeanProofVerifier() { }
+
+    /// <inheritdoc/>
+    /// <remarks>Starts leanVM's prover once per process, then proves one aggregate: the first proof compiles the aggregation
+    /// program, which would otherwise delay the first block.</remarks>
+    public void EnsureAvailable() => _ = WarmedUp.Value;
+
+    /// <inheritdoc/>
+    public bool VerifyAggregate(ReadOnlySpan<byte> proof, IReadOnlyList<AggregatedDependency> claims)
     {
+        EnsureStarted();
         try
         {
-            // The first native call starts leanVM's worker pool on its caller; keep that on the prover thread, which dispatches
-            // every proof.
-            if (!ProverThread.Run(static () => AggregatedVerificationKey).AsSpan().SequenceEqual(Eip8288Constants.AggregatedVk))
-                throw new InvalidOperationException("The native Lean recursive guest key does not match this node.");
-            Span<uint> limits = stackalloc uint[7];
-            ReadOnlySpan<uint> expectedLimits = [MaxProofBytes, Eip8288Constants.MaxProofDependencies,
-                Eip8288Constants.MaxRecursiveInputsPerStep, Eip8288Constants.LeanSphincsWitnessBytes, Eip8288Constants.MaxAggregationInputBytes,
-                Eip8288Constants.MaxInnerProofsPerStep, Eip8288Constants.MaxLeanStarkInstructions];
-            fixed (uint* p = limits)
-                if (nlean_limits(p, (nuint)limits.Length) != 1 ||
-                    !limits.SequenceEqual(expectedLimits))
-                    throw new InvalidOperationException("The native Lean acceptance bounds do not match this node.");
+            using Aggregate _ = Aggregate.FromBytes(proof, [], ToClaims(claims));
             return true;
         }
-        catch (Exception exception) when (IsUnavailable(exception) || exception is InvalidOperationException)
+        // The bindings report bytes that are no proof of exactly these claims as a checked error.
+        catch (LeanPqException)
         {
-            throw new InvalidOperationException("EIP-8288 requires the pinned native Lean backend from the Nethermind.Crypto.Lean package, for linux-x64 or linux-arm64.", exception);
+            return false;
         }
-    }
-
-    /// <summary>Native library ABI version.</summary>
-    public static uint AbiVersion => nlean_abi_version();
-
-    /// <summary>The pinned recursive guest's Fiat-Shamir verification key.</summary>
-    public static byte[] AggregatedVerificationKey
-    {
-        get
+        catch (Exception e) when (IsUnavailable(e))
         {
-            byte[] key = new byte[32];
-            fixed (byte* p = key)
-            {
-                if (AbiVersion != ExpectedAbiVersion || nlean_aggregated_vk(p) != 1) throw new InvalidOperationException("Lean verification key unavailable");
-            }
-            return key;
+            throw new NativeLeanBackendException("leanVM's aggregate verifier is unavailable", e);
         }
     }
 
     /// <inheritdoc/>
-    public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof)
-    {
-        if (aggregatedVk.Length != 32 || proof.IsEmpty || proof.Length > Eip8288Constants.MaxAggregateProofBytes) return false;
-        try
-        {
-            fixed (byte* h = depsHash.Bytes)
-            fixed (byte* vk = aggregatedVk)
-            fixed (byte* p = proof)
-                return Verdict(AbiVersion != ExpectedAbiVersion ? -1 : nlean_verify_recursive(h, vk, (nuint)aggregatedVk.Length, p, (nuint)proof.Length));
-        }
-        catch (Exception e) when (IsUnavailable(e)) { throw new NativeLeanBackendException("Native Lean backend unavailable", e); }
-    }
-
-    /// <inheritdoc/>
-    public byte[] ProveDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, AggregationInput input)
-    {
-        try { return Prove(in depsHash, aggregatedVk, input); }
-        catch (Exception exception) when (IsUnavailable(exception))
-        {
-            throw new NativeLeanBackendException("Native Lean backend unavailable", exception);
-        }
-    }
-
-    private static byte[] Prove(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, AggregationInput input)
+    public byte[] ProveAggregate(AggregationInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        byte[] witness = SerializeInput(input);
-        if (aggregatedVk.Length != 32 || AbiVersion != ExpectedAbiVersion) throw new InvalidOperationException("Incompatible Lean verifier ABI or key");
-        ValueHash256 hash = depsHash;
-        byte[] vk = aggregatedVk.ToArray();
-        return ProverThread.Run(() => ProveNative(hash, vk, witness));
-    }
+        if (input.Deps.Count != input.Witnesses.Count || input.RecursiveProofs.Count > LeanPq.MaxChildren || input.Claims.Count == 0)
+            throw new ArgumentException("Invalid leanVM aggregation input", nameof(input));
 
-    private static byte[] ProveNative(in ValueHash256 depsHash, byte[] aggregatedVk, byte[] witness)
-    {
-        byte* proof = null;
-        nuint length = 0;
+        EnsureStarted();
+        List<Aggregate> children = [with(input.RecursiveProofs.Count)];
         try
         {
-            fixed (byte* h = depsHash.Bytes)
-            fixed (byte* vk = aggregatedVk)
-            fixed (byte* w = witness)
+            foreach (RecursiveProofInput child in input.RecursiveProofs)
+                children.Add(Aggregate.FromBytes(child.Proof.Span, [], ToClaims(child.InnerDeps)));
+
+            SignedMessage[] signatures = new SignedMessage[input.Deps.Count];
+            for (int i = 0; i < signatures.Length; i++)
             {
-                int result = nlean_prove_recursive(h, vk, (nuint)aggregatedVk.Length, w, (nuint)witness.Length, &proof, &length);
-                if (result != 1) throw new InvalidOperationException(result == 0 ? "Lean aggregation rejected its input" : $"Lean aggregation panicked: {LastPanic()}");
+                // Spans over the fields of a temporary copy may share one stack slot, so the copies are named.
+                (ValueHash256 message, ValueHash256 publicKey) = input.Deps[i];
+                signatures[i] = new SignedMessage(publicKey.Bytes, message.Bytes, input.Witnesses[i].Span);
             }
-            if (proof == null || length > Eip8288Constants.MaxAggregateProofBytes) throw new InvalidOperationException("Invalid native Lean proof buffer");
-            return new ReadOnlySpan<byte>(proof, checked((int)length)).ToArray();
+
+            using Aggregate aggregate = LeanPq.AggregateOnly(children, [], signatures, [], ToClaims(input.Claims));
+            return aggregate.ToBytes();
+        }
+        catch (LeanPqException e)
+        {
+            throw new InvalidOperationException($"leanVM aggregation failed: {e.Message}", e);
+        }
+        catch (Exception e) when (IsUnavailable(e))
+        {
+            throw new NativeLeanBackendException("leanVM's prover is unavailable", e);
         }
         finally
         {
-            if (proof != null) nlean_free(proof, length);
+            foreach (Aggregate child in children) child.Dispose();
         }
     }
 
-    /// <summary>Runs every native proof on one long-lived thread.</summary>
-    /// <remarks>The first native call starts leanVM's worker pool on its caller, and the native prover lock serializes proofs anyway.
-    /// The library's allocator keeps a proof's peak mapped for the thread that allocated it, so proving on changing thread-pool
-    /// threads would leave one peak resident per thread.
-    /// The queue is bounded, so callers that bypass the managed proving gate are refused with
-    /// <see cref="LeanProverBusyException"/> rather than pile up behind the prover,
-    /// and it is completed at process exit. A caller that must stop waiting runs the call on a task of its own, as
-    /// <c>DependencyProofCache</c> does.</remarks>
-    private static class ProverThread
+    private static SignatureClaim[] ToClaims(IReadOnlyList<AggregatedDependency> dependencies)
     {
-        private const int MaxQueued = 4;
-        private static readonly BlockingCollection<Action> Queue = [with(MaxQueued)];
-        private static readonly Thread Worker = Start();
-
-        private static Thread Start()
+        SignatureClaim[] claims = new SignatureClaim[dependencies.Count];
+        for (int i = 0; i < claims.Length; i++)
         {
-            Thread thread = new(() =>
-            {
-                foreach (Action work in Queue.GetConsumingEnumerable()) work();
-            })
-            { IsBackground = true, Name = "Lean prover" };
-            thread.Start();
-            AppDomain.CurrentDomain.ProcessExit += static (_, _) => Queue.CompleteAdding();
-            return thread;
+            (ValueHash256 message, ValueHash256 publicKey) = dependencies[i];
+            claims[i] = new SignatureClaim(publicKey.Bytes, message.Bytes);
         }
+        return claims;
+    }
 
-        public static byte[] Run(Func<byte[]> prove)
+    private static void EnsureStarted()
+    {
+        if (Backend.Value is { } fault)
+            throw new NativeLeanBackendException("EIP-8288 requires leanVM's native backend from the Ethereum.LeanPq package.", fault);
+    }
+
+    /// <returns>Why the backend cannot run, or <see langword="null"/> once its prover has started.</returns>
+    private static Exception? StartBackend()
+    {
+        try
         {
-            if (Thread.CurrentThread == Worker) return prove();
-            byte[]? result = null;
-            ExceptionDispatchInfo? failure = null;
-            using ManualResetEventSlim done = new();
-            bool queued;
-            try
-            {
-                queued = Queue.TryAdd(() =>
-                {
-                    try { result = prove(); }
-                    catch (Exception exception) { failure = ExceptionDispatchInfo.Capture(exception); }
-                    finally { done.Set(); }
-                });
-            }
-            catch (InvalidOperationException) { queued = false; }
-            if (!queued) throw new LeanProverBusyException();
-            done.Wait();
-            failure?.Throw();
-            return result!;
-        }
-    }
+            if (CpuLacksBackendFeatures()) return new PlatformNotSupportedException("leanVM's native backend needs AVX2 and PCLMULQDQ on x64.");
+            uint version = LeanPq.ProtocolVersion;
+            if (version != Eip8288Constants.LeanVmAggregationVersion)
+                return new NotSupportedException($"leanVM protocol version {version}, expected {Eip8288Constants.LeanVmAggregationVersion}.");
 
-    private static byte[] SerializeInput(AggregationInput input)
-    {
-        if (input.Deps.Count != input.Witnesses.Count || input.Deps.Count > Eip8288Constants.MaxRawWitnessesPerStep
-            || input.RecursiveProofs.Count > Eip8288Constants.MaxInnerProofsPerStep
-            || input.Discards.Count > Eip8288Constants.MaxProofDependencies)
-            throw new ArgumentException("Invalid Lean aggregation input", nameof(input));
-        using MemoryStream stream = new();
-        using BinaryWriter writer = new(stream);
-        writer.Write(input.Deps.Count);
-        for (int i = 0; i < input.Deps.Count; i++)
+            // One prover per process, with a thread per physical core.
+            LeanPq.Setup(0);
+            return null;
+        }
+        catch (Exception e) when (IsUnavailable(e) || e is LeanPqException)
         {
-            WriteDependency(writer, input.Deps[i]);
-            WriteBlob(writer, input.Witnesses[i].Span);
+            return e;
         }
-        writer.Write(input.RecursiveProofs.Count);
-        foreach (RecursiveProofInput child in input.RecursiveProofs)
-        {
-            // The local aggregate proof bound applies to private recursive inputs too, before the guest decodes them.
-            if (child.InnerDeps is null || (child.InnerDeps.Count == 0) != child.Proof.IsEmpty || child.Proof.Length > Eip8288Constants.MaxAggregateProofBytes
-                || child.InnerDeps.Count > Eip8288Constants.MaxProofDependencies)
-                throw new ArgumentException("Invalid child dependencies", nameof(input));
-            writer.Write(child.InnerDeps.Count);
-            foreach (AggregatedDependency dep in child.InnerDeps) WriteDependency(writer, dep);
-            WriteBlob(writer, child.Proof.Span);
-        }
-        writer.Write(input.Discards.Count);
-        foreach (AggregatedDependency dep in input.Discards) WriteDependency(writer, dep);
-        if (stream.Length > Eip8288Constants.MaxAggregationInputBytes) throw new ArgumentException("Lean aggregation input too large", nameof(input));
-        return stream.ToArray();
     }
 
-    private static void WriteDependency(BinaryWriter writer, AggregatedDependency dep)
+    private static bool WarmUp()
     {
-        if (writer.BaseStream.Length + Eip8288Constants.DependencyTripleLength > Eip8288Constants.MaxAggregationInputBytes) throw new ArgumentException("Lean aggregation input too large");
-        Span<byte> bytes = stackalloc byte[96];
-        dep.WriteTo(bytes);
-        writer.Write(bytes);
+        EnsureStarted();
+        byte[] message = new byte[LeanPq.MessageLength];
+        using SphincsSecretKey key = SphincsSecretKey.FromSeed(new byte[LeanPq.SeedLength]);
+        using Aggregate aggregate = LeanPq.Aggregate([], [], [new SignedMessage(key.GetPublicKey(), message, key.Sign(message))]);
+        return true;
     }
 
-    private static void WriteBlob(BinaryWriter writer, byte[] bytes)
+    /// <remarks>Reads CPUID rather than <c>Avx2.IsSupported</c>, which follows the runtime's own intrinsic settings and not
+    /// what the native library can execute.</remarks>
+    private static bool CpuLacksBackendFeatures()
     {
-        ArgumentNullException.ThrowIfNull(bytes);
-        WriteBlob(writer, bytes.AsSpan());
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64 || !X86Base.IsSupported) return false;
+        const int PclmulqdqEcxBit = 1 << 1;
+        const int Avx2EbxBit = 1 << 5;
+        return (X86Base.CpuId(1, 0).Ecx & PclmulqdqEcxBit) == 0 || (X86Base.CpuId(7, 0).Ebx & Avx2EbxBit) == 0;
     }
 
-    private static void WriteBlob(BinaryWriter writer, ReadOnlySpan<byte> bytes)
-    {
-        if (bytes.Length > MaxProofBytes || writer.BaseStream.Length + 4 + bytes.Length > Eip8288Constants.MaxAggregationInputBytes) throw new ArgumentException("Lean aggregation input too large");
-        writer.Write(bytes.Length);
-        writer.Write(bytes);
-    }
-
-    // A fault is not a rejection: reporting it as false would mark a valid block INVALID and cache it as bad.
-    private static bool Verdict(int result) => result switch
-    {
-        1 => true,
-        0 => false,
-        _ when AbiVersion != ExpectedAbiVersion => throw new NativeLeanBackendException("Native Lean verifier has an incompatible ABI"),
-        _ => throw new NativeLeanBackendException($"Native Lean verifier panicked: {LastPanic()}")
-    };
-
-    /// <summary>The calling thread's last contained native panic message.</summary>
-    private static string LastPanic()
-    {
-        Span<byte> message = stackalloc byte[512];
-        nuint length;
-        fixed (byte* p = message)
-            length = nlean_last_error(p, (nuint)message.Length);
-        return Encoding.UTF8.GetString(message[..(int)Math.Min(length, (nuint)message.Length)]);
-    }
-
-    private static bool IsUnavailable(Exception e) => e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException;
-
-    [LibraryImport(Library)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial uint nlean_abi_version();
-    [LibraryImport(Library)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial int nlean_limits(uint* output, nuint length);
-    [LibraryImport(Library)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial int nlean_aggregated_vk(byte* output);
-    [LibraryImport(Library)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial int nlean_verify_recursive(byte* depsHash, byte* vk, nuint vkLen, byte* proof, nuint proofLen);
-    [LibraryImport(Library)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial int nlean_prove_recursive(byte* depsHash, byte* vk, nuint vkLen, byte* input, nuint inputLen, byte** output, nuint* outputLen);
-    [LibraryImport(Library)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial void nlean_free(byte* proof, nuint proofLen);
-    [LibraryImport(Library)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial nuint nlean_last_error(byte* message, nuint messageLen);
+    private static bool IsUnavailable(Exception e) =>
+        e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or PlatformNotSupportedException;
 }

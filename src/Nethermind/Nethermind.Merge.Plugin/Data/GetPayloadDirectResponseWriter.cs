@@ -40,7 +40,7 @@ internal static class GetPayloadDirectResponseWriter
         CancellationToken cancellationToken) =>
         WriteAsync(writer, block, blockValue, blobsBundle, executionRequests, shouldOverrideBuilder, includeV6Fields: true, includeDependencyProof: false, cancellationToken);
 
-    public static ValueTask WriteV7Async(
+    public static ValueTask WriteV8Async(
         PipeWriter writer,
         Block block,
         UInt256 blockValue,

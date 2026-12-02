@@ -117,6 +117,7 @@ namespace Ethereum.Test.Base
                 WithdrawalsRoot = headerJson.WithdrawalsRoot is null ? null : new Hash256(headerJson.WithdrawalsRoot),
                 BlockAccessListHash = headerJson.BlockAccessListHash is null ? null : new Hash256(headerJson.BlockAccessListHash),
                 DependencyProofHash = headerJson.DependencyProofHash is null ? null : new Hash256(headerJson.DependencyProofHash),
+                BlockDepsHash = headerJson.BlockDepsHash is null ? null : new Hash256(headerJson.BlockDepsHash),
             };
 
             if (headerJson.BaseFeePerGas is not null)

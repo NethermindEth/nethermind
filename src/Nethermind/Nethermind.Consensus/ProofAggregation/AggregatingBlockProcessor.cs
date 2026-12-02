@@ -23,12 +23,12 @@ namespace Nethermind.Consensus.ProofAggregation;
 /// Runs on <see cref="IBlockProcessor.TransactionsExecuted"/>, after the transactions have executed with their proofs and
 /// before finalization, so the header covers the stripped transactions and the proof. Stripping changes no execution: a
 /// stripped frame keeps its claim and proof length, and is charged as before. A build under a deadline never waits for the
-/// prover: it schedules the block's statement and strips only the claims the largest statement proven so far covers,
+/// prover: it schedules the block's statement and strips only the claims of the largest statement proven so far,
 /// keeping the rest inline. A build without a deadline proves in place. The proof is used only when it is smaller than the
-/// proofs it strips: a recursive STARK outweighs a few signatures.
+/// proofs it strips: an aggregate outweighs a few signatures.
 /// <para>A transaction known only from an EIP-8437 proof wrapper arrives stripped, with no proof to fall back on, so a block
-/// holding one must carry the dependency proof, extending the proofs that cover it. When that proof is not ready under a
-/// deadline, the build fails with <see cref="AggregatedProofNotReadyException"/> and is rebuilt without such transactions.</para>
+/// holding one must carry the dependency proof. When that proof is not ready under a deadline, the build is marked so that
+/// <see cref="AggregatedTxBlockProducer"/> rebuilds it without such transactions.</para>
 /// </remarks>
 /// <param name="blockTransactionsExecutor">The scope's executor; only a production executor aggregates, and a scope that
 /// registers none, such as one supplying its own block processor, never does.</param>
@@ -89,7 +89,7 @@ public sealed class AggregatingBlockProcessor(
         ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(canonical);
         // Null when the proof covers every strippable claim.
         HashSet<AggregatedDependency>? covered = null;
-        if (!proofCache.TryGetProof(depsHash, out byte[] stark))
+        if (!proofCache.TryGetProof(depsHash, out byte[] proof))
         {
             AggregationInput? input = Plan(dependencies, witnesses, unwitnessed, canonical);
             if (input is null || token.CanBeCanceled)
@@ -105,14 +105,14 @@ public sealed class AggregatingBlockProcessor(
                     return;
                 }
 
-                stark = statement.Proof;
+                proof = statement.Proof;
                 covered = statement.DepsSet;
             }
             else
             {
                 try
                 {
-                    stark = DependencyProofAggregator.Prove(input, proofCache, depsHash, token);
+                    proof = DependencyProofAggregator.Prove(input, proofCache, token);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
@@ -123,11 +123,10 @@ public sealed class AggregatingBlockProcessor(
                     return;
                 }
 
-                proofCache.Remember(canonical, depsHash, stark);
+                proofCache.Remember(canonical, depsHash, proof);
             }
         }
 
-        byte[] proof = AggregatedDependencyProof.Encode(stark);
         Transaction[] stripped = new Transaction[transactions.Length];
         long saved = 0;
         for (int i = 0; i < transactions.Length; i++)
@@ -152,6 +151,7 @@ public sealed class AggregatingBlockProcessor(
         block.Header.TxRoot = TxTrie.CalculateRoot(transactions);
         block.DependencyProof = proof;
         block.Header.DependencyProofHash = Keccak.Compute(proof);
+        block.Header.BlockDepsHash = AggregatedDependencyProof.DepsHash(transactions);
         Interlocked.Increment(ref Metrics.LeanAggregatedBlocks);
         if (_logger.IsDebug) _logger.Debug($"Stripped {covered?.Count ?? dependencies.Count} leanSPHINCS proofs of block {block.ToString(Block.Format.Short)}, saving {saved} bytes for a {proof.Length}-byte proof");
     }
@@ -165,7 +165,7 @@ public sealed class AggregatingBlockProcessor(
         List<RecursiveProofInput> covering = [];
         if (unwitnessed.Count != 0)
         {
-            if (proofCache.Covering(unwitnessed) is not { } statements) return null;
+            if (proofCache.FindProvenCover(unwitnessed) is not { } statements) return null;
             foreach (DependencyProofCache.Statement statement in statements) covering.Add(new RecursiveProofInput(statement.Deps, statement.Proof));
         }
 
@@ -179,10 +179,11 @@ public sealed class AggregatingBlockProcessor(
         return best;
     }
 
+    /// <summary>Marks the build of <paramref name="block"/>, which holds aggregated transactions without a proof, for
+    /// <see cref="AggregatedTxBlockProducer"/> to rebuild without them.</summary>
     private void NotReady(Block block, ValueHash256? scheduled)
     {
         _production.ExcludeAggregatedFor = (block.Header.ParentHash!, block.Header.Timestamp);
         if (scheduled is { } depsHash) _production.LeftOut = new(block.Header.ParentHash!, block.Header.Timestamp, depsHash);
-        throw new AggregatedProofNotReadyException();
     }
 }

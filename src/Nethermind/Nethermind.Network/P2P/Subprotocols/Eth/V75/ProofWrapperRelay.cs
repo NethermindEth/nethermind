@@ -63,6 +63,11 @@ public sealed class ProofWrapperRelay : IDisposable
     /// penalizing a peer for proof failures, but allows deprioritizing its fetches.</summary>
     private const int MaxFailuresPerPeer = 8;
 
+    /// <summary>Retained-proof failures under one verification context after which a node is disconnected.</summary>
+    /// <remarks>EIP-8437 permits penalties only for repeated failures attributable to invalid proof data under the same rules
+    /// and verifier code; a head fixes both.</remarks>
+    private const int MaxRetainedProofFailures = 3;
+
     /// <summary>Requests in flight to all peers together.</summary>
     private const int MaxRequests = 64;
 
@@ -429,7 +434,7 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Holds a wrapper this node built and announces it.</summary>
     internal void AddLocal(ProofWrapper wrapper)
     {
-        _proofCache.Remember(wrapper.Deps, wrapper.DepsHash, wrapper.Proof);
+        _proofCache.Remember(wrapper.Deps, wrapper.StatementHash, wrapper.Proof);
         ProofWrapperMetrics.Record(ProofWrapperMetrics.Built);
         bool held = Hold(wrapper);
         if (held) AnnounceToAll(wrapper);
@@ -676,6 +681,25 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <remarks>Called under <see cref="_lock"/>.</remarks>
+    /// <summary>Counts a retained proof refuted under the current verification context, across wrapper hashes, and
+    /// disconnects a node that repeats it.</summary>
+    /// <remarks>A local refusal is not a refutation and never reaches here.</remarks>
+    private void CountRetainedProofFailure(IProofWrapperPeer peer, NodeBudget budget)
+    {
+        (IReleaseSpec, Hash256?) context = (
+            _specProvider.GetSpec(new ForkActivation(_blockTree.Head?.Number ?? 0, _timestamper.UnixTime.Seconds)), _blockTree.HeadHash);
+        bool disconnect;
+        lock (_lock)
+        {
+            if (!Equals(budget.RetainedProofContext, context)) (budget.RetainedProofContext, budget.RetainedProofFailures) = (context, 0);
+            disconnect = ++budget.RetainedProofFailures == MaxRetainedProofFailures;
+        }
+
+        if (!disconnect) return;
+        ProofWrapperMetrics.Record(ProofWrapperMetrics.Violation);
+        peer.Disconnect("repeated retained proof failures");
+    }
+
     private void CountFailure(IProofWrapperPeer peer, NodeBudget budget)
     {
         if (++budget.Failures == MaxFailuresPerPeer) DropAnnouncer(peer);
@@ -689,7 +713,7 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <summary>Whether a proof of the dependencies <paramref name="state"/>'s peer announced for <paramref name="hash"/> is
     /// remembered already, so its wrapper's proof is likely a cached one, which costs no verification.</summary>
     private bool IsProven(PeerState state, in ValueHash256 hash) =>
-        state.Announced.TryGet(hash, out WrapperAnnouncement announcement) && _proofCache.TryGetProof(announcement.DepsHash, out _);
+        state.Announced.TryGet(hash, out WrapperAnnouncement announcement) && _proofCache.IsProvenByWireDigest(announcement.DepsHash);
 
     /// <summary>Whether <paramref name="budget"/>'s window has a verification left.</summary>
     /// <remarks>Called under <see cref="_lock"/>. The global cap applies only where a verification happens, as a proof turns
@@ -837,7 +861,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
         // The sender's hints and manifest are checked before the proof: a mismatch is its fault, whatever the proof.
         if (wrapper!.Hash.ValueHash256 != served.Hash || wrapper.Length != announcement.Length
-            || wrapper.DepsHash != announcement.DepsHash || wrapper.TxsHash != announcement.TxsHash
+            || wrapper.DepsHash != announcement.DepsHash || wrapper.TxsHash != announcement.TxsHash || wrapper.Flags != announcement.Flags
             || (manifests?.TryGetValue(served.Hash, out ValueHash256[]? manifest) == true && !ManifestMatches(manifest, wrapper)))
         {
             throw new ProtocolViolation("wrapper does not match its announcement");
@@ -852,7 +876,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
         // A proof verified before costs nothing, but retained proofs still need verifying; any other takes from the sender's
         // verification budget, and one beyond it is left to another announcer, as no fault of the sender.
-        bool verified = _proofCache.IsVerified(wrapper.DepsHash, Eip8288Constants.AggregatedVk, wrapper.Proof);
+        bool verified = _proofCache.IsVerified(wrapper.Proof, wrapper.Deps);
         if (!verified || hasRetainedProofs)
         {
             lock (_lock)
@@ -943,7 +967,7 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         // The stripped frames are marked proven only so that their siblings' proofs are checked here; the transactions are
         // dropped with the wrapper if its aggregate then fails.
-        ProofWrapperCodec.MarkCovered(wrapper);
+        ProofWrapperCodec.MarkAggregated(wrapper);
         IReleaseSpec spec = _specProvider.GetSpec(new ForkActivation(_blockTree.Head?.Number ?? 0, _timestamper.UnixTime.Seconds));
         try
         {
@@ -972,8 +996,8 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         // The proof stands for its dependencies whatever the transactions' other proofs, so the transactions it admits
         // stay buildable even when the wrapper is discarded below.
-        _proofCache.Remember(wrapper.Deps, wrapper.DepsHash, wrapper.Proof);
-        ProofWrapperCodec.MarkCovered(wrapper);
+        _proofCache.Remember(wrapper.Deps, wrapper.StatementHash, wrapper.Proof);
+        ProofWrapperCodec.MarkAggregated(wrapper);
 
         int admitted = 0;
         int rejected = 0;
@@ -991,11 +1015,12 @@ public sealed class ProofWrapperRelay : IDisposable
                 // A blob-carrying transaction awaiting its cells is not admitted yet; EIP-8437 lets its wrapper circulate meanwhile.
                 case Admission.Pending: pending++; break;
                 case Admission.Skipped: skipped++; break;
-                case Admission.Rejected when result.Message == FrameTxValidation.ProofClaimDoesNotHold:
-                    Discard(wrapper.Hash.ValueHash256, $"retained proof of {transaction.Hash} failed: {result.Message}");
+                case Admission.Rejected when result == AcceptTxResult.FrameTxProofClaimDoesNotHold:
+                    Discard(wrapper.Hash.ValueHash256, $"retained proof of {transaction.Hash} failed: {result}");
+                    CountRetainedProofFailure(peer, source.Budget);
                     return false;
                 // A local budget or policy refusal is no verdict on the transaction, so it counts as neither.
-                case Admission.Rejected when IsLocalRefusal(result): skipped++; break;
+                case Admission.Rejected when result.IsLocalRefusal: skipped++; break;
                 default: rejected++; break;
             }
         }
@@ -1035,20 +1060,6 @@ public sealed class ProofWrapperRelay : IDisposable
         Complete(wrapper.Hash.ValueHash256);
         return held && admitted > 0;
     }
-
-    /// <summary>Whether a pool refusal is a local budget or policy decision rather than a verdict on the transaction, which
-    /// EIP-8437 counts as neither eligible nor rejected.</summary>
-    private static bool IsLocalRefusal(AcceptTxResult result) =>
-        result == AcceptTxResult.FrameSimulationDeferred
-        || result == AcceptTxResult.FramePeerValidationBudgetSpent
-        || result == AcceptTxResult.FrameTxVerifyGasTooHigh
-        || result == AcceptTxResult.FrameTxVerifyStateGasTooHigh
-        || result == AcceptTxResult.FrameTxPayerExposureExceeded
-        || result == AcceptTxResult.NonCanonicalPaymasterLimitReached
-        || result == AcceptTxResult.FrameTxCodeDependencyLimitReached
-        || result == AcceptTxResult.WidthUnmet
-        || result == AcceptTxResult.PaymasterWidthUnmet
-        || result == AcceptTxResult.Syncing;
 
     /// <summary>How a covered transaction fared.</summary>
     private enum Admission
@@ -1166,7 +1177,7 @@ public sealed class ProofWrapperRelay : IDisposable
             state.AnnouncedTo.Set(wrapper.Hash.ValueHash256);
             state.Exchanged.Set(wrapper.Hash.ValueHash256);
             state.Cover(wrapper);
-            announcements.Add(new WrapperAnnouncement(wrapper.Length, wrapper.Hash.ValueHash256, wrapper.DepsHash, wrapper.TxsHash));
+            announcements.Add(new WrapperAnnouncement(wrapper.Length, wrapper.Hash.ValueHash256, wrapper.DepsHash, wrapper.TxsHash, wrapper.Flags));
         }
 
         if (announcements.Count == 0) return;
@@ -1265,7 +1276,7 @@ public sealed class ProofWrapperRelay : IDisposable
         if (tx.Type != TxType.FrameTx) return;
 
         ReconsiderAwaitingCells(tx);
-        if (Eip8288Dependencies.HasStrippedFrame(tx)) return;
+        if (FrameTxValidation.HasStrippedProof(tx)) return;
 
         // A complete transaction normalizes to the encoding a compact response refers to.
         if (ProofWrapperCodec.Normalize(tx) is { } encoding) _encodings.Set(ProofWrapperCodec.EncodingHash(encoding), encoding);
@@ -1302,17 +1313,17 @@ public sealed class ProofWrapperRelay : IDisposable
     private void OnBlockAddedToMain(object? sender, BlockReplacementEventArgs args)
     {
         Block block = args.Block;
-        if (block.DependencyProof is not { } proof || !AggregatedDependencyProof.TryDecode(proof, out ReadOnlyMemory<byte> stark)) return;
+        if (block.DependencyProof is not { Length: > 0 } proof) return;
 
         // The block was validated, so its proof stands for its stripped proof frames: a reorg returning its transactions
         // to the pool can then still build and re-aggregate them.
-        Task.Run(() => RememberBlockProof(block, stark.ToArray()));
+        Task.Run(() => RememberBlockProof(block, proof));
     }
 
-    internal void RememberBlockProof(Block block, byte[] stark)
+    internal void RememberBlockProof(Block block, byte[] proof)
     {
         List<AggregatedDependency> deps = AggregatedDependencyProof.StrippedDependencies(block.Transactions);
-        if (deps.Count != 0) _proofCache.Remember(deps, Eip8288Dependencies.ComputeDepsHash(deps), stark);
+        if (deps.Count != 0) _proofCache.Remember(deps, Eip8288Dependencies.ComputeDepsHash(deps), proof);
     }
 
     /// <summary>Runs every aggregation interval: fetches that waited on a spent verification window are scheduled again once
@@ -1360,7 +1371,7 @@ public sealed class ProofWrapperRelay : IDisposable
         {
             if (CoversPending(wrapper))
             {
-                _proofCache.Remember(wrapper.Deps, wrapper.DepsHash, wrapper.Proof);
+                _proofCache.Remember(wrapper.Deps, wrapper.StatementHash, wrapper.Proof);
                 continue;
             }
 
@@ -1384,13 +1395,13 @@ public sealed class ProofWrapperRelay : IDisposable
             if (chosen.Count == MaxProducedTransactions) break;
             if (tx.Type != TxType.FrameTx || IsCovered(tx.Hash!) || ProofWrapperCodec.Normalize(tx) is not { } encoding) continue;
 
-            bool aggregated = Eip8288Dependencies.HasStrippedFrame(tx);
+            bool aggregated = FrameTxValidation.HasStrippedProof(tx);
             List<AggregatedDependency> deps = ProofWrapperCodec.AggregatedDependencies(tx);
-            if (aggregated && !_proofCache.Covers(deps)) continue;
+            if (aggregated && !_proofCache.HasProvenAll(deps)) continue;
 
             int added = Serialization.Rlp.Rlp.LengthOf(encoding);
             // The proof's bound is kept free, so the wrapper stays within MAX_WRAPPER_BYTES.
-            if (length + added > ProofWrapperCodec.MaxWrapperBytes - Eip8288Constants.MaxAggregateProofBytes - 64 * 1024) continue;
+            if (length + added > ProofWrapperCodec.MaxWrapperBytes - Eip8288Constants.MaxDependencyProofBytes - 64 * 1024) continue;
             length += added;
             chosen.Add((tx, encoding));
             if (aggregated) unwitnessed.AddRange(deps);
@@ -1406,13 +1417,12 @@ public sealed class ProofWrapperRelay : IDisposable
         if (unwitnessed.Count != 0)
         {
             // The statements covering them may have been evicted since they were chosen; the next round retries.
-            if (_proofCache.Covering(unwitnessed) is not { } statements) return null;
+            if (_proofCache.FindProvenCover(unwitnessed) is not { } statements) return null;
             foreach (DependencyProofCache.Statement statement in statements) covering.Add(new RecursiveProofInput(statement.Deps, statement.Proof));
         }
 
-        ValueHash256 depsHash = Eip8288Dependencies.ComputeDepsHash(canonical);
         byte[] proof = DependencyProofAggregator.Prove(DependencyProofAggregator.Combine(witnessedDeps, witnesses, canonical, [.. covering]),
-            _proofCache, depsHash, _shutdown.Token);
+            _proofCache, _shutdown.Token);
 
         chosen.Sort(static (left, right) => left.Tx.Hash!.CompareTo(right.Tx.Hash!));
         byte[][] encodings = new byte[chosen.Count][];
@@ -1587,6 +1597,10 @@ public sealed class ProofWrapperRelay : IDisposable
         public int Opened;
         public int PooledOpened;
         public int Verifications;
+
+        /// <summary>Retained proofs refuted under <see cref="RetainedProofContext"/>, the verification rules and head.</summary>
+        public int RetainedProofFailures;
+        public (IReleaseSpec, Hash256?)? RetainedProofContext;
 
         /// <summary>Valid proofs the node served that this node verified and kept as new coverage, halved with each window that
         /// passes, which admit it to the reserved part of the global caps.</summary>

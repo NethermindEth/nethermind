@@ -16,20 +16,8 @@ using NUnit.Framework;
 namespace Nethermind.Consensus.Test.ProofAggregation;
 
 /// <summary>The EIP-8437 proof wrapper encoding and its checks against its transactions' proof frames.</summary>
-[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class ProofWrapperTests
 {
-    private bool _idWasEnabled;
-
-    [SetUp]
-    public void EnableTheId()
-    {
-        _idWasEnabled = FrameTxId.IsEnabled;
-        FrameTxId.IsEnabled = true;
-    }
-
-    [TearDown]
-    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
 
     [Test]
     public void Normalize_StripsOnlyTheAggregatableProofs_AndKeepsTheTxId()
@@ -302,7 +290,7 @@ public class ProofWrapperTests
     }
 
     [Test]
-    public void VerifyProof_ChecksTheProofAgainstTheExactDependencyUnion_AndMarkCoveredMarksItsStrippedFrames()
+    public void VerifyProof_ChecksTheProofAgainstTheExactDependencyUnion_AndMarkAggregatedMarksItsStrippedFrames()
     {
         FakeLeanProofVerifier verifier = new();
         Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: true, (TestItem.KeccakA, TestItem.KeccakB));
@@ -310,7 +298,7 @@ public class ProofWrapperTests
         ProofWrapper forged = Wrapper(tx);
         ProofWrapperCodec.TryDecode(wrapper.Encoded, null, wrapper.Length, out ProofWrapper? received, out _);
 
-        ProofWrapperCodec.MarkCovered(received!);
+        ProofWrapperCodec.MarkAggregated(received!);
 
         using (Assert.EnterMultipleScope())
         {
@@ -335,7 +323,7 @@ public class ProofWrapperTests
         }
 
         List<AggregatedDependency> canonical = Eip8288Dependencies.Canonicalize(deps);
-        byte[] proof = verifier?.ProveDependencyProof(Eip8288Dependencies.ComputeDepsHash(canonical), Eip8288Constants.AggregatedVk, new AggregationInput())
+        byte[] proof = verifier?.ProveAggregate(new AggregationInput { Claims = canonical })
             ?? [9, 9, 9];
         return ProofWrapperCodec.Create(encodings, transactions, canonical, proof);
     }

@@ -148,35 +148,41 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <remarks>Shorter when the data is, which only a malformed frame allows.</remarks>
     public ReadOnlySpan<byte> GetProofMsg() => Data.Span[Math.Min(Data.Length, 32)..Math.Min(Data.Length, ClaimLength)];
 
-    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim.</summary>
+    /// <summary>A proof frame's <c>proof</c>: <see cref="Data"/> past the claim; empty while <see cref="IsProofStripped"/>.</summary>
     public ReadOnlyMemory<byte> Proof => Data[Math.Min(Data.Length, ClaimLength)..];
+
+    private int _strippedProofLength = -1;
+    private ValueHash256? _strippedProofDigest;
+
+    /// <summary>Whether the frame carries only its claim, its proof stripped to travel in the block's <c>dependency_proof</c>.</summary>
+    /// <remarks><see cref="Data"/> then holds the claim alone; whatever reads the length reads <see cref="ProofLength"/> or
+    /// <see cref="DataLength"/>.</remarks>
+    public bool IsProofStripped => _strippedProofLength >= 0;
+
+    /// <summary>The length of <see cref="Proof"/>, also once it is stripped.</summary>
+    public int ProofLength => IsProofStripped ? _strippedProofLength : Proof.Length;
+
+    /// <summary>The length of the frame's <c>data</c>, also once its proof is stripped.</summary>
+    public int DataLength => IsProofStripped ? Data.Length + _strippedProofLength : Data.Length;
+
+    /// <summary>The keccak256 digest a stripped committed proof must hash to; <see langword="null"/> otherwise.</summary>
+    public ValueHash256? StrippedProofDigest => _strippedProofDigest;
+
+    /// <summary>A frame that carries only <paramref name="claim"/>, its proof of <paramref name="proofLength"/> bytes stripped.</summary>
+    /// <param name="proofDigest">The digest of the stripped proof, for a frame with <see cref="FrameFlags.ProofCommit"/>.</param>
+    public static TxFrame CreateStripped(FrameMode mode, FrameFlags flags, Address? target, ulong executionGasLimit, ulong stateGasLimit,
+        UInt256 value, ReadOnlyMemory<byte> claim, int proofLength, ValueHash256? proofDigest = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(proofLength);
+        return new(mode, flags, target, executionGasLimit, stateGasLimit, value, claim)
+        {
+            _strippedProofLength = proofLength,
+            _strippedProofDigest = proofDigest,
+        };
+    }
 
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
-
-    private int _strippedProofLength = -1;
-
-    /// <summary>Whether a block carries this proof frame stripped: in the form <c>compute_sig_hash</c> elides it to, the
-    /// claim and the proof's length, with the block's EIP-8288 <c>dependency_proof</c> standing in for the proof.</summary>
-    /// <remarks><see cref="Data"/> then holds the claim alone, so a stripped frame costs no more memory than its encoding;
-    /// whatever reads the length, the charge included, reads <see cref="ProofLength"/> or <see cref="DataLength"/>.</remarks>
-    public bool IsProofStripped => _strippedProofLength >= 0;
-
-    /// <summary>The length of <see cref="Proof"/>, also once <see cref="IsProofStripped"/>.</summary>
-    public int ProofLength => IsProofStripped ? _strippedProofLength : Proof.Length;
-
-    /// <summary>The length of the frame's <c>data</c>, also once <see cref="IsProofStripped"/>.</summary>
-    public int DataLength => IsProofStripped ? Data.Length + _strippedProofLength : Data.Length;
-
-    /// <summary>A stripped proof frame, see <see cref="IsProofStripped"/>.</summary>
-    /// <param name="claim">The frame's claim, which becomes its <see cref="Data"/>.</param>
-    /// <param name="proofLength">The length of the stripped proof.</param>
-    public static TxFrame CreateStripped(FrameMode mode, FrameFlags flags, Address? target, ulong executionGasLimit, ulong stateGasLimit,
-        UInt256 value, ReadOnlyMemory<byte> claim, int proofLength)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(proofLength);
-        return new(mode, flags, target, executionGasLimit, stateGasLimit, value, claim) { _strippedProofLength = proofLength };
-    }
 
     /// <summary>Whether the verified dependency proof of the block carrying this stripped proof frame proves its claim.</summary>
     public bool IsProofAggregated { get; set; }

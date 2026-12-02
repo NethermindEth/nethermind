@@ -35,11 +35,11 @@ internal sealed class AggregatedTxPicker(
     {
         BlockProcessor.AddingTxEventArgs args = inner.CanAddTransaction(block, currentTx, transactionsInBlock, stateProvider,
             cumulativeBlockExecutionGas, cumulativeBlockStateGas);
-        if (args.Action != BlockProcessor.TxAction.Add || !Eip8288Dependencies.HasStrippedFrame(currentTx)) return args;
+        if (args.Action != BlockProcessor.TxAction.Add || !FrameTxValidation.HasStrippedProof(currentTx)) return args;
 
         if (blocksConfig.DependencyProofAggregation != DependencyProofAggregation.Mempool || !specProvider.GetSpec(block.Header).IsEip8288Enabled)
             return args.Set(BlockProcessor.TxAction.Skip, NotAggregating);
         if (production.Excludes(block.Header)) return args.Set(BlockProcessor.TxAction.Skip, Excluded);
-        return proofCache.Covers(ProofWrapperCodec.AggregatedDependencies(currentTx)) ? args : args.Set(BlockProcessor.TxAction.Skip, NotCovered);
+        return proofCache.HasProvenAll(ProofWrapperCodec.AggregatedDependencies(currentTx)) ? args : args.Set(BlockProcessor.TxAction.Skip, NotCovered);
     }
 }

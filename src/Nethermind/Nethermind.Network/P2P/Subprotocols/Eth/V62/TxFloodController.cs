@@ -89,7 +89,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
                 // disconnects the peer. Rejections for hard limits still count below.
                 if (!accepted && accepted != AcceptTxResult.FrameTxVerifyGasTooHigh)
                 {
-                    if (accepted == AcceptTxResult.Invalid)
+                    if (accepted == AcceptTxResult.Invalid || accepted == AcceptTxResult.FrameTxProofClaimDoesNotHold)
                     {
                         if (!_isInvalidTransactionDisconnectRequested && disconnectRequest is null)
                         {

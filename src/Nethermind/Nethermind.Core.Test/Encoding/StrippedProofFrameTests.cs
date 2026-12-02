@@ -8,30 +8,19 @@ using Nethermind.Crypto;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.Core.Test.Encoding;
 
 /// <summary>EIP-8288 stripped proof frames: their elided encoding and the transaction identity that survives stripping.</summary>
-[NonParallelizable] // Flips the process-wide FrameTxId.IsEnabled.
 public class StrippedProofFrameTests
 {
-    private bool _wasEnabled;
-
-    [SetUp]
-    public void SetUp()
-    {
-        _wasEnabled = FrameTxId.IsEnabled;
-        FrameTxId.IsEnabled = true;
-    }
-
-    [TearDown]
-    public void TearDown() => FrameTxId.IsEnabled = _wasEnabled;
-
     [Test]
     public void Stripping_keeps_the_signature_hash_and_the_id_and_round_trips_in_the_elided_form()
     {
         Transaction complete = Decode(Encode(MixedTx()));
+        FrameTxId.Assign(complete, stable: true);
         Transaction stripped = Eip8288Dependencies.Strip(complete);
         Transaction decoded = Decode(Encode(stripped));
 
@@ -44,10 +33,10 @@ public class StrippedProofFrameTests
             Assert.That(Encode(stripped), Has.Length.LessThan(Encode(complete).Length));
             Assert.That(FrameTxSigHash.ComputeValue(decoded), Is.EqualTo(FrameTxSigHash.ComputeValue(complete)));
             Assert.That(decoded.Hash, Is.EqualTo(complete.Hash));
-            Assert.That(complete.Hash, Is.EqualTo(FrameTxId.Compute(complete)));
+            Assert.That(complete.Hash, Is.EqualTo(FrameTxId.Compute(complete, stable: true)));
             Assert.That(complete.Hash, Is.Not.EqualTo(Keccak.Compute(Encode(complete))), "the id leaves the strippable proofs out");
-            Assert.That(complete.CalculateHash(), Is.EqualTo(complete.Hash));
-            Assert.That(FrameTxId.Compute(Encode(complete)), Is.EqualTo(complete.Hash!.ValueHash256));
+            Assert.That(stripped.CalculateHash(), Is.EqualTo(complete.Hash), "a stripped proof exists only under EIP-8288");
+            Assert.That(FrameTxId.Compute(Encode(complete), stable: true), Is.EqualTo(complete.Hash!.ValueHash256));
         }
     }
 
@@ -63,7 +52,6 @@ public class StrippedProofFrameTests
     [Test]
     public void Id_without_eip8288_is_the_hash_of_the_encoding()
     {
-        FrameTxId.IsEnabled = false;
         Transaction tx = MixedTx();
         byte[] encoded = Encode(tx);
         Hash256 hash = Keccak.Compute(encoded);
@@ -72,10 +60,34 @@ public class StrippedProofFrameTests
         {
             Assert.That(Decode(encoded).Hash, Is.EqualTo(hash));
             Assert.That(tx.CalculateHash(), Is.EqualTo(hash));
-            Assert.That(FrameTxId.Compute(encoded), Is.EqualTo(hash.ValueHash256));
-            Assert.That(FrameTxId.OmitsAProof(tx), Is.False);
+            Assert.That(FrameTxId.Compute(encoded, stable: false), Is.EqualTo(hash.ValueHash256));
+            Assert.That(FrameTxId.OmitsAProof(tx, Eip8141Prototype.Instance), Is.False);
         }
     }
+
+    /// <summary>The identity follows the fork of the block or pool a transaction is in, not a process-wide setting: a block
+    /// before EIP-8288 hashes the encoding and one after takes the stable id, side by side.</summary>
+    [Test]
+    public void Id_follows_the_fork_of_each_block_and_spec()
+    {
+        Transaction tx = MixedTx();
+        Hash256 encodingHash = Keccak.Compute(Encode(tx));
+        Hash256 stableId = FrameTxId.Compute(tx, stable: true);
+        Block before = Build.A.Block.WithTransactions(tx).TestObject;
+        Block after = Build.A.Block.WithTransactions(tx).TestObject;
+        after.Header.BlockDepsHash = Keccak.OfAnEmptyString;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stableId, Is.Not.EqualTo(encodingHash), "precondition: the transaction has strippable proofs");
+            Assert.That(RoundTrip(before).Transactions[0].Hash, Is.EqualTo(encodingHash));
+            Assert.That(RoundTrip(after).Transactions[0].Hash, Is.EqualTo(stableId));
+            Assert.That(FrameTxId.OmitsAProof(tx, Eip8141Prototype.Instance), Is.False);
+            Assert.That(FrameTxId.OmitsAProof(tx, Eip8288Prototype.Instance), Is.True);
+        }
+    }
+
+    private static Block RoundTrip(Block block) => Rlp.Decode<Block>(Rlp.Encode(block))!;
 
     public enum Defect { ReadFlag, CommitFlag, OtherVerifier, ShortProof, GasBelowVerifierCost }
 

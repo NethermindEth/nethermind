@@ -21,6 +21,10 @@ public sealed class AggregatedTxProduction
     /// <summary>Whether <paramref name="header"/>'s build leaves the aggregated transactions out.</summary>
     public bool Excludes(BlockHeader header) => ExcludeAggregatedFor == (header.ParentHash!, header.Timestamp);
 
+    /// <summary>Whether the build of <paramref name="header"/> held aggregated transactions whose proof was not ready, so it
+    /// is no valid block and must be rebuilt without them.</summary>
+    public bool NeedsRebuild(BlockHeader header) => Excludes(header);
+
     /// <summary>A statement scheduled for the aggregated transactions left out of the build of a block.</summary>
     public sealed record LeftOutStatement(Hash256 Parent, ulong Timestamp, ValueHash256 DepsHash);
 }

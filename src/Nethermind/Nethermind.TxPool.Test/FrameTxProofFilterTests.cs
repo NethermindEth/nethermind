@@ -116,7 +116,10 @@ internal class FrameTxProofFilterTests
             Assert.That(result == AcceptTxResult.Accepted, Is.EqualTo(expectedError is null), result.ToString());
             if (expectedError is not null)
             {
-                Assert.That(result, Is.EqualTo(AcceptTxResult.Invalid));
+                // A claim that does not hold has a result of its own, so a relay classifies it without reading the message.
+                Assert.That(result, Is.EqualTo(expectedError == FrameTxValidation.ProofClaimDoesNotHold
+                    ? AcceptTxResult.FrameTxProofClaimDoesNotHold
+                    : AcceptTxResult.Invalid));
                 Assert.That(result.ToString(), Does.Contain(expectedError));
             }
 
@@ -357,28 +360,21 @@ internal class FrameTxProofFilterTests
     [Test]
     public void Accept_RefutedLeanSphincsProof_IsForgettableOnlyUnderTheEip8288Id([Values] bool idEnabled)
     {
+        IReleaseSpec spec = idEnabled ? Eip8288Prototype.Instance : Eip8141Prototype.Instance;
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
-        specProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
+        specProvider.GetCurrentHeadSpec().Returns(spec);
         LeanSphincsVerifierPrecompile refuting = new(new RefutingLeanSphincsVerifier());
         FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
             verifierPrecompiles: address => address == Eip8141Constants.LeanSphincsVerifierAddress ? refuting : FrameTxProofVerifier.GetVerifierPrecompile(address));
         Transaction tx = SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes));
-        TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
-        bool wasEnabled = FrameTxId.IsEnabled;
-        FrameTxId.IsEnabled = idEnabled;
-        try
-        {
-            AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
+        TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), spec);
 
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(result, Is.EqualTo(AcceptTxResult.Invalid));
-                Assert.That(state.SidecarRejected, Is.EqualTo(idEnabled), "only an id that omits the proof is shared with a valid copy");
-            }
-        }
-        finally
+        AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
+
+        using (Assert.EnterMultipleScope())
         {
-            FrameTxId.IsEnabled = wasEnabled;
+            Assert.That(result, Is.EqualTo(AcceptTxResult.FrameTxProofClaimDoesNotHold));
+            Assert.That(state.SidecarRejected, Is.EqualTo(idEnabled), "only an id that omits the proof is shared with a valid copy");
         }
     }
 
@@ -426,7 +422,7 @@ internal class FrameTxProofFilterTests
 
         AcceptTxResult result = filter.Accept(tx, ref state, TxHandlingOptions.None);
 
-        Assert.That(result.Message ?? string.Empty, accepted ? Is.Not.EqualTo(TxPoolErrorMessages.TooManyAggregatedDependencies) : Is.EqualTo(TxPoolErrorMessages.TooManyAggregatedDependencies));
+        Assert.That(result.ToString(), accepted ? Does.Not.Contain(TxPoolErrorMessages.TooManyAggregatedDependencies) : Does.Contain(TxPoolErrorMessages.TooManyAggregatedDependencies));
     }
 
     private sealed class RefutingLeanSphincsVerifier : ILeanSphincsVerifier

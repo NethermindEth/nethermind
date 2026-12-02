@@ -174,7 +174,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
                     }
                     // EIP-8437: a transaction known only from a proof wrapper has no complete form to serve.
                     else if (!unservable && TryGetPooledTransactionToServe(hash, out Transaction tx) && CanServePooledTransaction(tx)
-                        && !Eip8288Dependencies.HasStrippedFrame(tx))
+                        && !FrameTxValidation.HasStrippedProof(tx))
                     {
                         responseTx = PreparePooledTransactionForResponse(tx);
                         txSize = responseTx.GetLength();

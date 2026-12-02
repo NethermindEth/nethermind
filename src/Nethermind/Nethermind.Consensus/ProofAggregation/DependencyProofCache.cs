@@ -13,7 +13,7 @@ using Metrics = Nethermind.Blockchain.Metrics;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
-/// <summary>Serializes EIP-8288 proving, remembers verified proofs and the statements a builder has proven, and proves
+/// <summary>Serializes EIP-8288 proving, remembers verified aggregates and the statements a builder has proven, and proves
 /// production statements off the payload deadline.</summary>
 public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManager logManager) : ILeanProofVerifier
 {
@@ -33,7 +33,7 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     private readonly LinkedList<ValueHash256> _verifiedOrder = [];
     private readonly LinkedList<Statement> _statements = [];
     private long _statementBytes;
-    private (ValueHash256 DepsHash, byte[] AggregatedVk, byte[] Proof)? _lastProven;
+    private (ValueHash256 ClaimsHash, byte[] Proof)? _lastProven;
     private bool _running;
     private PendingStatement? _pending;
 
@@ -41,6 +41,7 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     public sealed record Statement(IReadOnlyList<AggregatedDependency> Deps, ValueHash256 DepsHash, byte[] Proof)
     {
         internal HashSet<AggregatedDependency> DepsSet { get; } = [.. Deps];
+        internal ValueHash256 WireDepsHash { get; } = ProofWrapperCodec.ComputeDepsHash(Deps);
     }
 
     private sealed record PendingStatement(IReadOnlyList<AggregatedDependency> Deps, ValueHash256 DepsHash, AggregationInput Input);
@@ -49,11 +50,11 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     public void EnsureAvailable() => verifier.EnsureAvailable();
 
     /// <inheritdoc/>
-    /// <remarks>A proof that verified once is accepted again without the native call: a produced block is verified when
-    /// proven and again on import.</remarks>
-    public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof)
+    /// <remarks>A proof that verified once for the same claims is accepted again without the native call: a produced block
+    /// is verified when proven and again on import.</remarks>
+    public bool VerifyAggregate(ReadOnlySpan<byte> proof, IReadOnlyList<AggregatedDependency> claims)
     {
-        ValueHash256 key = VerifiedKey(in depsHash, aggregatedVk, proof);
+        ValueHash256 key = VerifiedKey(proof, claims);
         lock (_cacheLock)
         {
             if (_verified.TryGetValue(key, out LinkedListNode<ValueHash256>? node))
@@ -65,40 +66,43 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
             }
         }
 
-        if (!verifier.VerifyDependencyProof(in depsHash, aggregatedVk, proof)) return false;
+        if (!verifier.VerifyAggregate(proof, claims)) return false;
         RememberVerified(key);
         return true;
     }
 
-    /// <summary>Whether this exact proof has verified already, so verifying it again costs no native call.</summary>
-    public bool IsVerified(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof)
+    /// <summary>Whether this exact proof has verified already for <paramref name="claims"/>, so verifying it again costs no
+    /// native call.</summary>
+    public bool IsVerified(ReadOnlySpan<byte> proof, IReadOnlyList<AggregatedDependency> claims)
     {
-        ValueHash256 key = VerifiedKey(in depsHash, aggregatedVk, proof);
+        ValueHash256 key = VerifiedKey(proof, claims);
         lock (_cacheLock) return _verified.ContainsKey(key);
     }
 
     /// <inheritdoc/>
-    /// <remarks>Runs one native proof at a time and verifies it before returning it. A request for the statement proven just
-    /// before it, as the builder and the mempool aggregation of the same pending set make, reuses that proof.</remarks>
-    public byte[] ProveDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, AggregationInput input)
+    /// <remarks>Runs one proving step at a time, as leanVM proves under a process-wide lock. A request for the statement proven
+    /// just before it, as the builder and the mempool aggregation of the same pending set make, reuses that proof.</remarks>
+    public byte[] ProveAggregate(AggregationInput input)
     {
         lock (_provingLock)
         {
-            if (_lastProven is { } last && last.DepsHash == depsHash && aggregatedVk.SequenceEqual(last.AggregatedVk)) return last.Proof;
+            ValueHash256 claimsHash = Eip8288Dependencies.ComputeDepsHash(input.Claims);
+            if (_lastProven is { } last && last.ClaimsHash == claimsHash) return last.Proof;
 
             long started = Stopwatch.GetTimestamp();
-            byte[] proof = verifier.ProveDependencyProof(in depsHash, aggregatedVk, input);
+            byte[] proof = verifier.ProveAggregate(input);
             long elapsed = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             Interlocked.Increment(ref Metrics.LeanNativeProofs);
             Interlocked.Add(ref Metrics.LeanNativeProveMilliseconds, elapsed);
             Metrics.LeanNativeProveLastMilliseconds = elapsed;
-            if (proof.Length is 0 or > Eip8288Constants.MaxAggregateProofBytes || !verifier.VerifyDependencyProof(in depsHash, aggregatedVk, proof))
-                throw new InvalidOperationException("Produced EIP-8288 proof failed verification.");
+            if (proof.Length is 0 or > Eip8288Constants.MaxDependencyProofBytes)
+                throw new InvalidOperationException($"Produced EIP-8288 aggregate is {proof.Length} bytes.");
 
-            RememberVerified(VerifiedKey(in depsHash, aggregatedVk, proof));
-            _lastProven = (depsHash, aggregatedVk.ToArray(), proof);
+            // leanVM proves only what its inputs establish, so the aggregate it returns is of exactly the listed claims.
+            RememberVerified(VerifiedKey(proof, input.Claims));
+            _lastProven = (claimsHash, proof);
             if (_logger.IsDebug)
-                _logger.Debug($"EIP-8288 proof in {elapsed} ms, {proof.Length} bytes: {input.Deps.Count} direct, {input.RecursiveProofs.Count} recursive, {input.Discards.Count} discarded");
+                _logger.Debug($"EIP-8288 proof in {elapsed} ms, {proof.Length} bytes: {input.Claims.Count} claims from {input.Deps.Count} signatures and {input.RecursiveProofs.Count} aggregates");
             return proof;
         }
     }
@@ -117,6 +121,20 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         }
 
         proof = [];
+        return false;
+    }
+
+    /// <summary>Whether a statement whose EIP-8437 <c>deps-hash</c> is <paramref name="wireDepsHash"/> is proven.</summary>
+    public bool IsProvenByWireDigest(in ValueHash256 wireDepsHash)
+    {
+        lock (_cacheLock)
+        {
+            foreach (Statement statement in _statements)
+            {
+                if (statement.WireDepsHash == wireDepsHash) return true;
+            }
+        }
+
         return false;
     }
 
@@ -142,9 +160,10 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         return best;
     }
 
-    /// <summary>Proven statements that together cover every dependency of <paramref name="needed"/>, chosen greedily by how
-    /// many still uncovered dependencies each adds, or <see langword="null"/> when the statements held do not cover them.</summary>
-    public List<Statement>? Covering(IReadOnlyCollection<AggregatedDependency> needed)
+    /// <summary>Proven statements that together contain every dependency of <paramref name="needed"/>, chosen greedily, or
+    /// <see langword="null"/> when the statements held do not.</summary>
+    /// <remarks>They are inputs to a proving step: leanVM verifies exact claim sets, so none of them verifies a block itself.</remarks>
+    public List<Statement>? FindProvenCover(IReadOnlyCollection<AggregatedDependency> needed)
     {
         HashSet<AggregatedDependency> uncovered = [.. needed];
         List<Statement> chosen = [];
@@ -175,7 +194,8 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
     }
 
     /// <summary>Whether every dependency of <paramref name="needed"/> lies in some proven statement.</summary>
-    public bool Covers(IEnumerable<AggregatedDependency> needed)
+    /// <remarks>Their proofs still need a proving step before they can verify a block.</remarks>
+    public bool HasProvenAll(IEnumerable<AggregatedDependency> needed)
     {
         lock (_cacheLock)
         {
@@ -286,7 +306,7 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         {
             if (!TryGetProof(statement.DepsHash, out _))
             {
-                byte[] proof = DependencyProofAggregator.Prove(statement.Input, this, statement.DepsHash);
+                byte[] proof = DependencyProofAggregator.Prove(statement.Input, this);
                 Remember(statement.Deps, statement.DepsHash, proof);
                 ScheduledProofCompleted?.Invoke(statement.DepsHash);
             }
@@ -332,11 +352,11 @@ public sealed class DependencyProofCache(ILeanProofVerifier verifier, ILogManage
         }
     }
 
-    private static ValueHash256 VerifiedKey(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof)
+    /// <remarks>Claims are hashed in canonical order, as leanVM accepts them in any.</remarks>
+    private static ValueHash256 VerifiedKey(ReadOnlySpan<byte> proof, IReadOnlyList<AggregatedDependency> claims)
     {
         KeccakHash hash = KeccakHash.Create();
-        hash.Update(depsHash.Bytes);
-        hash.Update(aggregatedVk);
+        hash.Update(Eip8288Dependencies.ComputeDepsHash(claims).Bytes);
         hash.Update(proof);
         return hash.GenerateValueHash();
     }

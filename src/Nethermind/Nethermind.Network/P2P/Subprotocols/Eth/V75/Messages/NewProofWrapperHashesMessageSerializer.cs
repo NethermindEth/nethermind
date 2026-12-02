@@ -31,11 +31,14 @@ public sealed class NewProofWrapperHashesMessageSerializer : IMessageSerializer<
             ValueHash256 hash = entry.DecodeValueKeccakNonNull();
             ValueHash256 depsHash = entry.DecodeValueKeccakNonNull();
             ValueHash256 txsHash = entry.DecodeValueKeccakNonNull();
+            ulong flags = entry.DecodeULong();
             entries.ExitSequence(entry, entryLength);
+            // EIP-8437: reserved bits are refused before anything is fetched.
+            if ((flags & ~(ulong)ProofWrapperCodec.BlobsFlag) != 0) throw new RlpReaderException("Announced wrapper flags set a reserved bit.");
             if (wrapperLength is <= 0 or > ProofWrapperCodec.MaxWrapperBytes) throw new RlpReaderException("Announced wrapper length is out of bounds.");
             if (announcements.Count > 0 && announcements[^1].Hash.CompareTo(hash) >= 0)
                 throw new RlpReaderException("Announced wrapper hashes are not strictly ascending.");
-            announcements.Add(new WrapperAnnouncement(wrapperLength, hash, depsHash, txsHash));
+            announcements.Add(new WrapperAnnouncement(wrapperLength, hash, depsHash, txsHash, (byte)flags));
         }
 
         reader.ExitSequence(entries, length);
@@ -56,6 +59,7 @@ public sealed class NewProofWrapperHashesMessageSerializer : IMessageSerializer<
             writer.Encode(announcement.Hash);
             writer.Encode(announcement.DepsHash);
             writer.Encode(announcement.TxsHash);
+            writer.Encode((ulong)announcement.Flags);
             writer.EndSequence(entry);
         }
 
@@ -70,5 +74,6 @@ public sealed class NewProofWrapperHashesMessageSerializer : IMessageSerializer<
         return length;
     }
 
-    private static int EntryLength(in WrapperAnnouncement announcement) => Rlp.LengthOf(announcement.Length) + 3 * Rlp.LengthOfKeccakRlp;
+    private static int EntryLength(in WrapperAnnouncement announcement) =>
+        Rlp.LengthOf(announcement.Length) + 3 * Rlp.LengthOfKeccakRlp + Rlp.LengthOf((ulong)announcement.Flags);
 }

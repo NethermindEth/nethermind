@@ -172,8 +172,9 @@ public static class FrameTxTestFrames
         return new TxFrame(FrameMode.Verify, FrameFlags.None, Eip8141Constants.ExpiryVerifierAddress, gasLimit, UInt256.Zero, data);
     }
 
-    /// <summary>A hashed frame transaction with an aggregatable leanSPHINCS proof frame per key and message, each carrying a
-    /// placeholder signature, and optionally a secp256k1 proof frame after them, which stays inline.</summary>
+    /// <summary>A frame transaction with an aggregatable leanSPHINCS proof frame per key and message, each carrying a
+    /// placeholder signature, and optionally a secp256k1 proof frame after them, which stays inline; hashed with the
+    /// EIP-8288 id.</summary>
     public static Transaction LeanSphincsTx(ulong nonce, bool withSecp256k1Claim, params (Hash256 Key, Hash256 Message)[] claims)
     {
         TxFrame[] frames = new TxFrame[claims.Length + (withSecp256k1Claim ? 2 : 1)];
@@ -184,7 +185,7 @@ public static class FrameTxTestFrames
         Transaction tx = FrameTx(TestItem.AddressA, frames);
         tx.ChainId = TestBlockchainIds.ChainId;
         tx.Nonce = nonce;
-        tx.Hash = tx.CalculateHash();
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
         return tx;
     }
 
@@ -202,7 +203,7 @@ public static class FrameTxTestFrames
         Array.Fill(proofs, proofFill);
         tx.BlobVersionedHashes = [versionedHash];
         tx.NetworkWrapper = new ShardBlobNetworkWrapper([new byte[CkzgLib.Ckzg.BytesPerBlob]], [commitment], proofs, ProofVersion.V1);
-        tx.Hash = tx.CalculateHash();
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
         return tx;
     }
 }

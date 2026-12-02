@@ -27,7 +27,7 @@ public sealed class ProofWrapper
     public required byte[][] EncodedTransactions { get; init; }
 
     /// <summary>The decoded transactions, index for index with <see cref="EncodedTransactions"/>.</summary>
-    /// <remarks>Their hashes are their <c>tx-id</c>s (<see cref="FrameTxId"/>). Once <see cref="ProofWrapperCodec.MarkCovered"/>
+    /// <remarks>Their hashes are their <c>tx-id</c>s (<see cref="FrameTxId"/>). Once <see cref="ProofWrapperCodec.MarkAggregated"/>
     /// runs, their stripped frames are proven by the wrapper's aggregate.</remarks>
     public required Transaction[] Transactions { get; init; }
 
@@ -41,8 +41,10 @@ public sealed class ProofWrapper
 
     public required Hash256 Hash { get; init; }
 
-    /// <summary>Keccak-256 of the concatenated 96-byte dependencies: EIP-8437's <c>deps-hash</c>, which is EIP-8288's
-    /// <c>get_deps_hash</c>.</summary>
+    /// <summary>EIP-8288 <c>get_deps_hash</c> of <see cref="Deps"/>, which keys the statement the proof proves.</summary>
+    public required ValueHash256 StatementHash { get; init; }
+
+    /// <summary>EIP-8437's <c>deps-hash</c>, see <see cref="ProofWrapperCodec.ComputeDepsHash"/>.</summary>
     public required ValueHash256 DepsHash { get; init; }
 
     /// <summary>Keccak-256 of the concatenated, ascending <c>tx-id</c>s: EIP-8437's <c>txs-hash</c>.</summary>
@@ -52,6 +54,21 @@ public sealed class ProofWrapper
     public required Hash256[] Manifest { get; init; }
 
     public int Length => Encoded.Length;
+
+    /// <summary>EIP-8437's announcement <c>flags</c>: <see cref="ProofWrapperCodec.BlobsFlag"/> exactly when a transaction
+    /// carries blobs.</summary>
+    public byte Flags
+    {
+        get
+        {
+            foreach (Transaction transaction in Transactions)
+            {
+                if (transaction.CarriesBlobs) return ProofWrapperCodec.BlobsFlag;
+            }
+
+            return 0;
+        }
+    }
 }
 
 /// <summary>Encodes, decodes and checks EIP-8437 proof wrappers.</summary>
@@ -59,6 +76,12 @@ public static class ProofWrapperCodec
 {
     /// <summary>EIP-8437 <c>MAX_WRAPPER_BYTES</c> (2 MiB).</summary>
     public const int MaxWrapperBytes = 1 << 21;
+
+    /// <summary>The announcement flag set when a wrapper's transactions carry blobs; every other bit is reserved.</summary>
+    public const byte BlobsFlag = 0x01;
+
+    /// <summary>A wrapper's dependency entry: <c>bytes32(LEANSPHINCS_SCHEME) || msg || key</c>.</summary>
+    public const int DependencyEntryLength = 96;
 
     /// <summary>The network encoding of an aggregate transaction: its typed envelope, with its blob sidecar, and its
     /// aggregatable proof frames stripped.</summary>
@@ -141,7 +164,8 @@ public static class ProofWrapperCodec
             Proof = proof,
             Encoded = encoded,
             Hash = Keccak.Compute(encoded),
-            DepsHash = Eip8288Dependencies.ComputeDepsHash(deps),
+            StatementHash = Eip8288Dependencies.ComputeDepsHash(deps),
+            DepsHash = ComputeDepsHash(deps),
             TxsHash = ComputeTxsHash(manifest),
             Manifest = manifest,
         };
@@ -161,8 +185,8 @@ public static class ProofWrapperCodec
     public static byte[] Encode(IReadOnlyList<byte[]> encodedTransactions, IReadOnlyList<AggregatedDependency> deps, ReadOnlySpan<byte> proof,
         Func<byte[], bool>? reference = null)
     {
-        byte[] rawDeps = new byte[deps.Count * Eip8288Constants.DependencyTripleLength];
-        for (int i = 0; i < deps.Count; i++) deps[i].WriteTo(rawDeps.AsSpan(i * Eip8288Constants.DependencyTripleLength, Eip8288Constants.DependencyTripleLength));
+        byte[] rawDeps = new byte[deps.Count * DependencyEntryLength];
+        for (int i = 0; i < deps.Count; i++) WriteEntry(deps[i], rawDeps.AsSpan(i * DependencyEntryLength, DependencyEntryLength));
         return Encode(encodedTransactions, rawDeps, proof, reference);
     }
 
@@ -178,8 +202,8 @@ public static class ProofWrapperCodec
             txsLength += references[i] ? ReferenceLength : Rlp.LengthOf(transaction);
         }
 
-        int depCount = rawDeps.Length / Eip8288Constants.DependencyTripleLength;
-        int depsLength = depCount * Rlp.LengthOfByteString(Eip8288Constants.DependencyTripleLength, 0);
+        int depCount = rawDeps.Length / DependencyEntryLength;
+        int depsLength = depCount * Rlp.LengthOfByteString(DependencyEntryLength, 0);
         int contentLength = Rlp.LengthOfSequence(txsLength) + Rlp.LengthOfSequence(depsLength) + Rlp.LengthOf(proof);
 
         byte[] encoded = new byte[Rlp.LengthOfSequence(contentLength)];
@@ -201,7 +225,7 @@ public static class ProofWrapperCodec
 
         writer.EndSequence(txs);
         RlpSequence depsSequence = writer.StartSequence(depsLength);
-        for (int i = 0; i < depCount; i++) writer.Write(rawDeps.Slice(i * Eip8288Constants.DependencyTripleLength, Eip8288Constants.DependencyTripleLength));
+        for (int i = 0; i < depCount; i++) writer.Write(rawDeps.Slice(i * DependencyEntryLength, DependencyEntryLength));
         writer.EndSequence(depsSequence);
         writer.Write(proof);
         writer.EndSequence(outer);
@@ -268,8 +292,8 @@ public static class ProofWrapperCodec
             int offset = 0;
             while (depsReader.HasNext)
             {
-                depsReader.ReadBytes(Eip8288Constants.DependencyTripleLength).CopyTo(rawDeps.AsSpan(offset));
-                offset += Eip8288Constants.DependencyTripleLength;
+                depsReader.ReadBytes(DependencyEntryLength).CopyTo(rawDeps.AsSpan(offset));
+                offset += DependencyEntryLength;
             }
 
             content.ExitSequence(depsReader, depsLength);
@@ -287,7 +311,7 @@ public static class ProofWrapperCodec
         canonicalHash = ValueKeccak.Compute(Encode(encodedTransactions, rawDeps, proof, null));
         // EIP-8437 bounds the bare STARK by MAX_DEPENDENCY_PROOF_BYTES and the deps by MAX_AGGREGATED_DEPS, before any proof work.
         if (proof.Length is 0 or > Eip8288Constants.MaxDependencyProofBytes) return Fail(Verdict.Invalid, "wrapper proof is empty or too large", out error);
-        if (rawDeps.Length / Eip8288Constants.DependencyTripleLength > Eip8288Constants.MaxProofDependencies)
+        if (rawDeps.Length / DependencyEntryLength > Eip8288Constants.MaxAggregatedDeps)
             return Fail(Verdict.Invalid, "wrapper deps exceed MAX_AGGREGATED_DEPS", out error);
 
         List<AggregatedDependency> expected = [];
@@ -310,12 +334,11 @@ public static class ProofWrapperCodec
     public static Verdict TryDecode(ReadOnlySpan<byte> item, Func<ValueHash256, byte[]?>? resolve, int maxLength,
         out ProofWrapper? wrapper, out string? error) => TryDecode(item, resolve, maxLength, out wrapper, out error, out _);
 
-    /// <summary>Verifies <paramref name="wrapper"/>'s recursive proof against its exact dependency union.</summary>
-    public static bool VerifyProof(ProofWrapper wrapper, ILeanProofVerifier verifier) =>
-        verifier.VerifyDependencyProof(wrapper.DepsHash, Eip8288Constants.AggregatedVk, wrapper.Proof);
+    /// <summary>Verifies <paramref name="wrapper"/>'s leanVM aggregate against its exact dependency union.</summary>
+    public static bool VerifyProof(ProofWrapper wrapper, ILeanProofVerifier verifier) => verifier.VerifyAggregate(wrapper.Proof, wrapper.Deps);
 
-    /// <summary>Marks the stripped proof frames of a verified wrapper's transactions as proven by its proof.</summary>
-    public static void MarkCovered(ProofWrapper wrapper)
+    /// <summary>Marks the stripped proof frames of a verified wrapper's transactions as proven by its aggregate.</summary>
+    public static void MarkAggregated(ProofWrapper wrapper)
     {
         foreach (Transaction transaction in wrapper.Transactions) Eip8288Dependencies.MarkAggregated(transaction);
     }
@@ -363,11 +386,11 @@ public static class ProofWrapperCodec
     private static Verdict CheckProofs(Transaction transaction, List<AggregatedDependency> deps, out string? error)
     {
         error = null;
-        if (transaction.Type != TxType.FrameTx || !Eip8288Dependencies.HasStrippedFrame(transaction))
+        if (transaction.Type != TxType.FrameTx || !FrameTxValidation.HasStrippedProof(transaction))
             return Fail(Verdict.Invalid, NotAggregatable, out error);
         if (transaction.CarriesBlobs ? !HasElidedSidecar(transaction) : transaction.NetworkWrapper is not null)
             return Fail(Verdict.Invalid, InvalidBlobSidecar, out error);
-        if (Eip8288Dependencies.HasStrippableFrame(transaction)) return Fail(Verdict.Invalid, CoveredProofRetained, out error);
+        if (Eip8288Dependencies.HasUnstrippedAggregatableFrame(transaction)) return Fail(Verdict.Invalid, CoveredProofRetained, out error);
 
         deps.AddRange(AggregatedDependencies(transaction));
         return Verdict.Valid;
@@ -399,15 +422,38 @@ public static class ProofWrapperCodec
 
     private static bool Matches(List<AggregatedDependency> deps, ReadOnlySpan<byte> rawDeps)
     {
-        if (rawDeps.Length != deps.Count * Eip8288Constants.DependencyTripleLength) return false;
-        Span<byte> triple = stackalloc byte[Eip8288Constants.DependencyTripleLength];
+        if (rawDeps.Length != deps.Count * DependencyEntryLength) return false;
+        Span<byte> triple = stackalloc byte[DependencyEntryLength];
         for (int i = 0; i < deps.Count; i++)
         {
-            deps[i].WriteTo(triple);
-            if (!triple.SequenceEqual(rawDeps.Slice(i * Eip8288Constants.DependencyTripleLength, Eip8288Constants.DependencyTripleLength))) return false;
+            WriteEntry(deps[i], triple);
+            if (!triple.SequenceEqual(rawDeps.Slice(i * DependencyEntryLength, DependencyEntryLength))) return false;
         }
 
         return true;
+    }
+
+    /// <summary>Writes <paramref name="dependency"/>'s 96-byte wire entry.</summary>
+    public static void WriteEntry(AggregatedDependency dependency, Span<byte> destination)
+    {
+        destination[..31].Clear();
+        destination[31] = Eip8288Constants.LeanSphincsScheme;
+        dependency.WriteTo(destination[32..]);
+    }
+
+    /// <summary>EIP-8437's <c>deps-hash</c>: Keccak-256 of the concatenated 96-byte entries, a wire hint independent of EIP-8288's
+    /// <c>block_deps_hash</c>.</summary>
+    public static ValueHash256 ComputeDepsHash(IReadOnlyList<AggregatedDependency> deps)
+    {
+        KeccakHash hash = KeccakHash.Create();
+        Span<byte> entry = stackalloc byte[DependencyEntryLength];
+        foreach (AggregatedDependency dependency in deps)
+        {
+            WriteEntry(dependency, entry);
+            hash.Update(entry);
+        }
+
+        return hash.GenerateValueHash();
     }
 
     private static Verdict Fail(Verdict verdict, string message, out string? error)

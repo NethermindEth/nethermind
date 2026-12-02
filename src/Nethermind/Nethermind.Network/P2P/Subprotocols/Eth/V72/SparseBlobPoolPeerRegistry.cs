@@ -1781,7 +1781,7 @@ public sealed class SparseBlobPoolPeerRegistry : ISparseBlobPoolPeerRegistry, ID
                 SparseBlobAttachFailureSource.Ambiguous,
                 proofCheckFailed: true);
         }
-        else if (result == AcceptTxResult.Invalid)
+        else if (result == AcceptTxResult.Invalid || result == AcceptTxResult.FrameTxProofClaimDoesNotHold)
         {
             lock (state.Lock)
             {

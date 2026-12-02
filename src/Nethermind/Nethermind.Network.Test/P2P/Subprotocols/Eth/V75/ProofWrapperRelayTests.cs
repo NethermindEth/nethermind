@@ -32,21 +32,8 @@ using NUnit.Framework;
 namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V75;
 
 /// <summary>EIP-8437 wrapper discovery, retrieval, validation, relay and mempool aggregation.</summary>
-[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class ProofWrapperRelayTests
 {
-    private bool _idWasEnabled;
-
-    [OneTimeSetUp]
-    public void EnableTheId()
-    {
-        _idWasEnabled = FrameTxId.IsEnabled;
-        FrameTxId.IsEnabled = true;
-    }
-
-    [OneTimeTearDown]
-    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
-
     [Test]
     public async Task Fetch_ValidWrapper_AdmitsItsTransactions_AndRelaysIt()
     {
@@ -60,10 +47,10 @@ public class ProofWrapperRelayTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
-            context.TxPool.Received(1).SubmitTx(Arg.Is<Transaction>(tx => Eip8288Dependencies.HasStrippedFrame(tx)), TxHandlingOptions.None);
+            context.TxPool.Received(1).SubmitTx(Arg.Is<Transaction>(tx => FrameTxValidation.HasStrippedProof(tx)), TxHandlingOptions.None);
             Assert.That(other.Announced, Has.Count.EqualTo(1));
             Assert.That(sender.Announced, Is.Empty, "the wrapper came from it");
-            Assert.That(context.ProofCache.Covers(wrapper.Deps), Is.True, "the builder can cover its transactions");
+            Assert.That(context.ProofCache.HasProvenAll(wrapper.Deps), Is.True, "the builder can cover its transactions");
         }
     }
 
@@ -120,7 +107,7 @@ public class ProofWrapperRelayTests
         context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == junk.Hash), Arg.Any<TxHandlingOptions>())
             .Returns(locallyRefused ? AcceptTxResult.FrameSimulationDeferred : AcceptTxResult.InsufficientFunds);
         ProofWrapper wrapper = context.Wrapper(pending, junk);
-        context.ProofCache.VerifyDependencyProof(wrapper.DepsHash, Eip8288Constants.AggregatedVk, wrapper.Proof);
+        context.ProofCache.VerifyAggregate(wrapper.Proof, wrapper.Deps);
         FakePeer other = context.Peer();
 
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
@@ -153,11 +140,13 @@ public class ProofWrapperRelayTests
         Assert.That(other.Announced.Select(a => a.Hash), Does.Not.Contain(second.Hash.ValueHash256));
     }
 
-    public enum Mismatch { Length, DepsHash, TxsHash }
+    public enum Mismatch { Length, DepsHash, TxsHash, BlobsFlag }
 
     [TestCase(Mismatch.Length)]
     [TestCase(Mismatch.DepsHash)]
     [TestCase(Mismatch.TxsHash)]
+    // EIP-8437: a false blob flag is a transport fault, even though the wrapper itself is valid.
+    [TestCase(Mismatch.BlobsFlag)]
     public async Task Fetch_FalseHint_DisconnectsBeforeTheProofIsVerified(Mismatch mismatch)
     {
         using Context context = new();
@@ -168,6 +157,7 @@ public class ProofWrapperRelayTests
         {
             Mismatch.Length => announcement with { Length = announcement.Length + 1 },
             Mismatch.DepsHash => announcement with { DepsHash = TestItem.KeccakF.ValueHash256 },
+            Mismatch.BlobsFlag => announcement with { Flags = ProofWrapperCodec.BlobsFlag },
             _ => announcement with { TxsHash = TestItem.KeccakF.ValueHash256 },
         };
 
@@ -707,7 +697,7 @@ public class ProofWrapperRelayTests
         using Context context = new();
         FakePeer peer = context.Peer();
         ProofWrapper known = context.Wrapper(Tx(100, TestItem.KeccakB));
-        context.ProofCache.VerifyDependencyProof(known.DepsHash, Eip8288Constants.AggregatedVk, known.Proof);
+        context.ProofCache.VerifyAggregate(known.Proof, known.Deps);
         int before = context.Verifier.Verifications;
         peer.Served = known;
         await context.Relay.OnAnnouncement(peer, [Announcement(known)]);
@@ -749,8 +739,8 @@ public class ProofWrapperRelayTests
         using Context context = new();
         FakePeer peer = await SpentBudgetPeer(context);
         ProofWrapper proven = context.Wrapper(Tx(100, TestItem.KeccakB));
-        context.ProofCache.Remember(proven.Deps, proven.DepsHash, proven.Proof);
-        context.ProofCache.VerifyDependencyProof(proven.DepsHash, Eip8288Constants.AggregatedVk, proven.Proof);
+        context.ProofCache.Remember(proven.Deps, proven.StatementHash, proven.Proof);
+        context.ProofCache.VerifyAggregate(proven.Proof, proven.Deps);
         peer.Served = proven;
 
         await context.Relay.OnAnnouncement(peer, [Announcement(proven)]);
@@ -1335,8 +1325,8 @@ public class ProofWrapperRelayTests
         FakePeer spent = await SpentBudgetPeer(context);
         Transaction tx = Tx(300, TestItem.KeccakE, withSecp256k1Claim: true);
         ProofWrapper wrapper = context.Wrapper(tx);
-        context.ProofCache.Remember(wrapper.Deps, wrapper.DepsHash, wrapper.Proof);
-        Assert.That(context.ProofCache.VerifyDependencyProof(wrapper.DepsHash, Eip8288Constants.AggregatedVk, wrapper.Proof), Is.True, "precondition");
+        context.ProofCache.Remember(wrapper.Deps, wrapper.StatementHash, wrapper.Proof);
+        Assert.That(context.ProofCache.VerifyAggregate(wrapper.Proof, wrapper.Deps), Is.True, "precondition");
         spent.Served = wrapper;
 
         await context.Relay.OnAnnouncement(spent, [Announcement(wrapper)]);
@@ -1445,7 +1435,7 @@ public class ProofWrapperRelayTests
     public async Task Fetch_RetainedProofRefusedByThePool_DiscardsTheWrapper()
     {
         using Context context = new();
-        context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.Invalid.WithMessage(FrameTxValidation.ProofClaimDoesNotHold));
+        context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.FrameTxProofClaimDoesNotHold);
         ProofWrapper wrapper = context.Wrapper(Tx(0, TestItem.KeccakA));
         FakePeer other = context.Peer();
 
@@ -1455,6 +1445,36 @@ public class ProofWrapperRelayTests
         {
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.False);
             Assert.That(other.Announced, Is.Empty);
+        }
+    }
+
+    public enum Refusal { ProofClaim, LocalBudget, ProofClaimAcrossHeads }
+
+    /// <summary>EIP-8437 scores only repeated retained-proof failures from one node under one verification context, counted
+    /// across wrapper hashes; a local refusal, or a failure under another head, does not count.</summary>
+    [TestCase(Refusal.ProofClaim, true)]
+    [TestCase(Refusal.LocalBudget, false)]
+    [TestCase(Refusal.ProofClaimAcrossHeads, false)]
+    public async Task Fetch_RepeatedRetainedProofFailures_DisconnectOnlyUnderOneContext(Refusal refusal, bool disconnected)
+    {
+        using Context context = new();
+        context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(
+            refusal == Refusal.LocalBudget ? AcceptTxResult.FrameTxVerifyGasTooHigh : AcceptTxResult.FrameTxProofClaimDoesNotHold);
+        PublicKey node = TestItem.PublicKeyB;
+        List<FakePeer> peers = [];
+        for (ulong i = 0; i < 3; i++)
+        {
+            if (refusal == Refusal.ProofClaimAcrossHeads) context.BlockTree.HeadHash.Returns(Keccak.Compute([(byte)i]));
+            ProofWrapper wrapper = context.Wrapper(Tx(i, Keccak.Compute([(byte)(10 + i)])));
+            FakePeer peer = context.Peer(wrapper, node);
+            peers.Add(peer);
+            await context.Relay.OnAnnouncement(peer, [Announcement(wrapper)]);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peers[1].Disconnected, Is.False, "a single failure is only discarded");
+            Assert.That(peers[^1].Disconnected, Is.EqualTo(disconnected));
         }
     }
 
@@ -1762,7 +1782,7 @@ public class ProofWrapperRelayTests
             Assert.That(wrapper.Manifest, Is.EqualTo(new[] { reorged.Hash }));
             Assert.That(ProofWrapperCodec.VerifyProof(wrapper, context.ProofCache), Is.True);
             Assert.That(context.Verifier.LastInput!.RecursiveProofs, Has.Count.EqualTo(1), "extends the block's proof");
-            Assert.That(context.Verifier.LastInput.Discards, Has.Count.EqualTo(1), "and discards the sibling's dependency");
+            Assert.That(context.Verifier.LastInput.Claims, Is.EqualTo(wrapper.Deps), "and proves exactly the wrapper's claims, the sibling's discarded");
         }
     }
 
@@ -1839,7 +1859,7 @@ public class ProofWrapperRelayTests
         FrameTxTestFrames.LeanSphincsTx(nonce, withSecp256k1Claim, (TestItem.KeccakA, message));
 
     private static WrapperAnnouncement Announcement(ProofWrapper wrapper) =>
-        new(wrapper.Length, wrapper.Hash.ValueHash256, wrapper.DepsHash, wrapper.TxsHash);
+        new(wrapper.Length, wrapper.Hash.ValueHash256, wrapper.DepsHash, wrapper.TxsHash, wrapper.Flags);
 
     /// <summary>Peers that each served a valid wrapper, then wait on <paramref name="gate"/> for every later request.</summary>
     private static async Task<FakePeer[]> ProvenPeers(Context context, int count, Task gate, ulong firstNonce = 100)
@@ -1941,16 +1961,16 @@ public class ProofWrapperRelayTests
 
         public void EnsureAvailable() { }
 
-        public bool VerifyDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, ReadOnlySpan<byte> proof)
+        public bool VerifyAggregate(ReadOnlySpan<byte> proof, IReadOnlyList<AggregatedDependency> claims)
         {
             Interlocked.Increment(ref _verifications);
-            return proof.SequenceEqual(depsHash.Bytes);
+            return proof.SequenceEqual(Eip8288Dependencies.ComputeDepsHash(claims).Bytes);
         }
 
-        public byte[] ProveDependencyProof(in ValueHash256 depsHash, ReadOnlySpan<byte> aggregatedVk, AggregationInput input)
+        public byte[] ProveAggregate(AggregationInput input)
         {
             LastInput = input;
-            return Prove(depsHash);
+            return Prove(Eip8288Dependencies.ComputeDepsHash(input.Claims));
         }
     }
 

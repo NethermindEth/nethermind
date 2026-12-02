@@ -69,6 +69,10 @@ namespace Nethermind.Serialization.Rlp
             // Blocks retain transactions without the return path provided by OwnedBlockBodies.Dispose.
             BlockBody body = _blockBodyDecoder.DecodeUnwrapped<TCanonicalChecks>(ref fields, rlpBehaviors, usePooledTransactions: false);
             reader.ExitSequence(in fields, itemLength);
+            if (FrameTxId.AppliesTo(header))
+            {
+                foreach (Transaction transaction in body.Transactions) FrameTxId.Assign(transaction, stable: true);
+            }
 
             return new Block(header, body)
             {

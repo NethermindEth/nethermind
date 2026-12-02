@@ -319,7 +319,7 @@ namespace Nethermind.TxPool
         public static int GetCompletePooledLength(this Transaction tx)
         {
             Transaction complete = tx;
-            if (Eip8288Dependencies.HasStrippedFrame(tx))
+            if (FrameTxValidation.HasStrippedProof(tx))
             {
                 complete = new Transaction();
                 tx.CopyTo(complete);

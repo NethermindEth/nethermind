@@ -21,22 +21,10 @@ namespace Nethermind.Consensus.Test.ProofAggregation;
 /// <summary>The EIP-8437 conformance vectors (Marchhill/EIPs#29 at 43a96746, <c>assets/eip-8437</c>, on proof frames):
 /// wrapper encoding, announcement hints and <c>tx-id</c>s, compact references, normalization of a complete transaction, and
 /// the pinned aggregate proof.</summary>
-[NonParallelizable] // Enables the process-wide FrameTxId.IsEnabled.
 public class Eip8437VectorTests
 {
     private static readonly string Directory = Path.Combine(TestContext.CurrentContext.TestDirectory, "ProofAggregation", "Eip8437Vectors");
 
-    private bool _idWasEnabled;
-
-    [SetUp]
-    public void EnableTheId()
-    {
-        _idWasEnabled = FrameTxId.IsEnabled;
-        FrameTxId.IsEnabled = true;
-    }
-
-    [TearDown]
-    public void RestoreTheId() => FrameTxId.IsEnabled = _idWasEnabled;
 
     public static IEnumerable<string> WrapperVectors() => ["aggregate", "mixed_blob"];
 

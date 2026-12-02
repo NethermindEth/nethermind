@@ -14,8 +14,9 @@ public static class Eth75Protocol
     /// <summary>Wrappers one <c>NewProofWrapperHashes</c> announces.</summary>
     public const int MaxAnnouncedWrappers = 64;
 
-    /// <summary>The largest <c>NewProofWrapperHashes</c> payload: 64 entries of the longest length and three hashes.</summary>
-    public const int MaxAnnouncementBytes = 6_723;
+    /// <summary>EIP-8437's bound on a <c>NewProofWrapperHashes</c> payload: 64 entries of the longest length, three hashes
+    /// and a one-byte flags field.</summary>
+    public const int MaxAnnouncementBytes = 6_787;
 
     /// <summary>Hashes one <c>GetProofWrappers</c> or <c>GetProofWrapperManifests</c> requests.</summary>
     public const int MaxRequestedWrappers = 32;
@@ -32,13 +33,4 @@ public static class Eth75Protocol
     /// <summary>The largest valid response, checked before decompression: the soft limit, which the last entry may cross by
     /// one complete wrapper and its hash, plus the request ID and list prefixes.</summary>
     public const int LocalMaxResponseBytes = SoftResponseLimit + ProofWrapperCodec.MaxWrapperBytes + 64;
-
-    /// <summary>Whether an advertised uncompressed size exceeds this client's cap for an <c>eth/75</c> message, checked before
-    /// decompression.</summary>
-    public static bool ExceedsMessageLimit(int code, int uncompressedLength) => code switch
-    {
-        Eth75MessageCode.NewProofWrapperHashes => uncompressedLength > MaxAnnouncementBytes,
-        Eth75MessageCode.ProofWrappers or Eth75MessageCode.ProofWrapperManifests => uncompressedLength > LocalMaxResponseBytes,
-        _ => false,
-    };
 }

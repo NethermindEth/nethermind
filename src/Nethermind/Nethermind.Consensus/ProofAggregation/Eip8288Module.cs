@@ -24,6 +24,7 @@ public sealed class Eip8288Module : Module
         .AddDecorator<IBlockProcessor, AggregatingBlockProcessor>()
         .AddDecorator<IBlockImprovementContextFactory, AggregatingBlockImprovementContextFactory>()
         .AddSingleton<AggregatedTxProduction>()
+        .AddDecorator<IBlockProducer, AggregatedTxBlockProducer>()
         .AddDecorator<BlockProcessor.IBlockProductionTransactionPicker, AggregatedTxPicker>()
         .AddLast<ITxGossipPolicy, AggregatedTxGossipPolicy>();
 }

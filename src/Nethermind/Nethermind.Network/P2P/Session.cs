@@ -32,14 +32,7 @@ namespace Nethermind.Network.P2P
         void OnSessionDisconnected(Session session, DisconnectEventArgs args);
     }
 
-    internal interface IMessageLimitSession
-    {
-        /// <summary>Whether a packet exceeds its protocol's message-data ceiling, checked against the advertised uncompressed
-        /// size before decompression.</summary>
-        bool ExceedsMessageLimit(int adaptivePacketType, int uncompressedLength);
-    }
-
-    public class Session : ISession, IMessageLimitSession
+    public class Session : ISession
     {
         private static readonly ConcurrentDictionary<string, AdaptiveCodeResolver> _resolvers = new();
         private readonly ConcurrentDictionary<string, IProtocolHandler> _protocols = new(concurrencyLevel: 1, capacity: 4);
@@ -288,23 +281,13 @@ namespace Nethermind.Network.P2P
             void TraceDeliverMessage(T msg) => _logger.Trace($"P2P to deliver {msg.Protocol}.{msg.PacketType} on {this:hide}");
         }
 
-        /// <remarks>Caps <c>eth/74</c> DependencyProofs and the <c>eth/75</c> proof wrapper messages; data within the session's
-        /// smallest cap needs no route lookup.</remarks>
-        bool IMessageLimitSession.ExceedsMessageLimit(int adaptivePacketType, int uncompressedLength)
-        {
-            if (uncompressedLength <= Subprotocols.Eth.V75.Eth75Protocol.MaxAnnouncementBytes || _routes is not { } routes
-                || !_protocols.TryGetValue(Protocol.Eth, out IProtocolHandler? eth) || eth.ProtocolVersion < EthVersions.Eth74)
-            {
-                return false;
-            }
-
-            bool eth75 = eth.ProtocolVersion >= EthVersions.Eth75;
-            if (!eth75 && uncompressedLength <= Subprotocols.Eth.V74.Eth74Protocol.LocalMaxResponseBytes) return false;
-            (string? protocol, int messageId) = routes.Resolver.ResolveProtocol(adaptivePacketType);
-            return protocol == Protocol.Eth
-                && (Subprotocols.Eth.V74.Eth74Protocol.ExceedsMessageLimit(messageId, uncompressedLength)
-                    || (eth75 && Subprotocols.Eth.V75.Eth75Protocol.ExceedsMessageLimit(messageId, uncompressedLength)));
-        }
+        /// <inheritdoc/>
+        /// <remarks>Data within the smallest cap any registered handler declares needs no protocol lookup.</remarks>
+        public bool ExceedsMessageLimit(int adaptivePacketType, int uncompressedLength) =>
+            uncompressedLength > Volatile.Read(ref _minMessageDataLimit)
+            && _routes is { } routes
+            && GetIncomingRoute(routes, adaptivePacketType) is { Handler: IMessageDataLimits limits } route
+            && uncompressedLength > limits.GetMaxMessageDataLength(route.MessageId);
 
         public bool TryGetProtocolHandler(string protocolCode, out IProtocolHandler handler) => _protocols.TryGetValue(protocolCode, out handler);
 
@@ -638,6 +621,14 @@ namespace Nethermind.Network.P2P
             }
 
             _routes = new MessageRoutes(GetOrCreateResolver(), _protocols);
+            if (handler is IMessageDataLimits limits)
+            {
+                for (int messageId = 0; messageId < handler.MessageIdSpaceSize; messageId++)
+                {
+                    int limit = limits.GetMaxMessageDataLength(messageId);
+                    if (limit < _minMessageDataLimit) Volatile.Write(ref _minMessageDataLimit, limit);
+                }
+            }
 
             [DoesNotReturn, StackTraceHidden]
             void ThrowP2PNotStarted(IProtocolHandler h)
@@ -686,6 +677,7 @@ namespace Nethermind.Network.P2P
         }
 
         private MessageRoutes _routes;
+        private int _minMessageDataLimit = int.MaxValue;
 
         private class AdaptiveCodeResolver
         {
