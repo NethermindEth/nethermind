@@ -572,7 +572,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// or a branch it cannot take in line, the comparison runs alone and the opcodes after it run as they would. A
         /// taken branch into the code that the bitmap does not hold yet runs the opcodes before the JUMPI and goes to
         /// <see cref="ExecuteJumpToUnanalyzedDestination{TConditional}"/>.
-        /// A short stack or gas runs the shared handler of the comparison instead, which faults on it.
+        /// A short stack runs the shared handler of the comparison instead, which faults on it. A short gas takes the
+        /// unfused path and leaves the gas negative, and the next test halts the frame (see <see cref="ChargeUntested"/>).
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -743,7 +744,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 }
 
                 // Unfused: the result replaces the deepest input, in limb layout.
-                if (TryCharge(ref gas, VeryLowGasCost.GasCost))
+                if (ChargeUntested(ref gas, VeryLowGasCost.GasCost))
                 {
                     nint result = -TCondition.Inputs * LimbsPerWord;
                     Unsafe.Add(ref end, result) = condition;
@@ -2008,7 +2009,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>An opcode that pushes a value below 2^64 it reads without a call, as <typeparamref name="TValue"/> reads it.</summary>
-        /// <remarks>A short gas or a full stack runs the shared handler of the opcode instead.</remarks>
+        /// <remarks>
+        /// A full stack runs the shared handler of the opcode instead, and so does a short gas for GAS. For the other
+        /// opcodes a short gas takes the fast path and leaves the gas negative, and the next test halts the frame (see
+        /// <see cref="ChargeUntested"/>).
+        /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecutePushValue<TValue>(
@@ -2022,7 +2027,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte sp)
             where TValue : struct, IStackValue
         {
-            if (head < EvmStack.MaxStackSize - 1 && TryCharge(ref gas, BaseGasCost.GasCost))
+            // GAS reads the gas, so it tests its charge; the others leave a shortfall to the next test.
+            if (head < EvmStack.MaxStackSize - 1 && (typeof(TValue) == typeof(GasValue) ? TryCharge(ref gas, BaseGasCost.GasCost) : ChargeUntested(ref gas, BaseGasCost.GasCost)))
             {
                 SetWord(ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0)), TValue.Read(ref stack, ref state, gas));
                 head++;
@@ -2282,7 +2288,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>SELFBALANCE: the balance of the executing account, read off the state with no shell around the call.</summary>
-        /// <remarks>A short gas or a full stack runs the shared handler instead, which faults on it.</remarks>
+        /// <remarks>
+        /// A full stack runs the shared handler instead, which faults on it. A short gas takes the fast path and leaves
+        /// the gas negative, and the next test halts the frame (see <see cref="ChargeUntested"/>). Its balance read then
+        /// touches only the executing account, which the frame has accessed already.
+        /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static EvmExceptionType ExecuteSelfBalance(
@@ -2295,7 +2305,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte code,
             ref byte sp)
         {
-            if (head < EvmStack.MaxStackSize - 1 && TryCharge(ref gas, SelfBalanceGasCost.GasCost))
+            if (head < EvmStack.MaxStackSize - 1 && ChargeUntested(ref gas, SelfBalanceGasCost.GasCost))
             {
                 VirtualMachine<TGasPolicy> vm = state.Vm;
                 ref readonly UInt256 balance = ref vm.WorldState.GetBalance(vm.VmState.Env.ExecutingAccount);
@@ -2318,8 +2328,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>An opcode that pushes a word of the block's, the transaction's or the frame's context, as <typeparamref name="TWord"/> writes it.</summary>
         /// <remarks>
         /// The context does not change while a frame runs, so the word comes straight off <see cref="DispatchState.Vm"/>
-        /// with no call. A short gas, a full stack, or a word the block does not have runs the shared handler of the
-        /// opcode instead. It does not record BlockContextReads, which only the host's mempool footprints read.
+        /// with no call. A full stack or a word the block does not have runs the shared handler of the opcode instead.
+        /// A short gas takes the fast path and leaves the gas negative, and the next test halts the frame (see
+        /// <see cref="ChargeUntested"/>). It does not record BlockContextReads, which only the host's mempool footprints read.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2334,7 +2345,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref byte sp)
             where TWord : struct, IContextWord
         {
-            if (head < EvmStack.MaxStackSize - 1 && TWord.IsAvailable(state.Vm) && TryCharge(ref gas, BaseGasCost.GasCost))
+            if (head < EvmStack.MaxStackSize - 1 && TWord.IsAvailable(state.Vm) && ChargeUntested(ref gas, BaseGasCost.GasCost))
             {
                 TWord.Write(state.Vm, ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0)));
                 head++;
