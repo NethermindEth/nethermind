@@ -210,7 +210,21 @@ public static class ExecutionFailureText
         EvmExceptionType failure,
         string error,
         CancellationToken token,
-        out string text)
+        out string text) =>
+        TryDescribe(transactionProcessor, tx, in blockContext, failure, error, token, out text, ExecutionOptions.None);
+
+    /// <inheritdoc cref="TryDescribe(ITransactionProcessor, Transaction, in BlockExecutionContext, EvmExceptionType, string, CancellationToken, out string)"/>
+    /// <param name="extraOptions">Options the failed run added to <see cref="ExecutionOptions.CommitAndRestore"/>, so the rerun follows the same gas rules.</param>
+    /// <returns>Whether <paramref name="text"/> holds the text to report; false keeps <paramref name="error"/>.</returns>
+    public static bool TryDescribe(
+        ITransactionProcessor transactionProcessor,
+        Transaction tx,
+        in BlockExecutionContext blockContext,
+        EvmExceptionType failure,
+        string error,
+        CancellationToken token,
+        out string text,
+        ExecutionOptions extraOptions)
     {
         text = error;
         if (failure == EvmExceptionType.PrecompileFailure)
@@ -230,7 +244,7 @@ public static class ExecutionFailureText
             case EvmExceptionType.BadInstruction
                 or EvmExceptionType.StackUnderflow
                 or EvmExceptionType.StackOverflow:
-                return TryDescribeFailingOperation(transactionProcessor, tx, in blockContext, failure, token, ref text);
+                return TryDescribeFailingOperation(transactionProcessor, tx, in blockContext, failure, token, extraOptions, ref text);
             default:
                 return false;
         }
@@ -242,13 +256,14 @@ public static class ExecutionFailureText
         in BlockExecutionContext blockContext,
         EvmExceptionType failure,
         CancellationToken token,
+        ExecutionOptions extraOptions,
         ref string text)
     {
         FailingOperationTracer tracer = new();
         TransactionResult result;
         try
         {
-            result = transactionProcessor.CallAndRestore(tx, in blockContext, tracer.WithCancellation(token));
+            result = transactionProcessor.CallAndRestore(tx, in blockContext, tracer.WithCancellation(token), extraOptions);
         }
         catch (InsufficientBalanceException)
         {
