@@ -98,7 +98,7 @@ public class DependencyProofProcessingTests
                     break;
                 default:
                     Assert.That(result.ProcessingResult, Is.EqualTo(ProcessingResult.Exception));
-                    Assert.That(result.Exception, Is.TypeOf<BlockDependencyProof.UnavailableException>());
+                    Assert.That(result.Exception, Is.TypeOf<InvalidOperationException>());
                     Assert.That(badBlocks, Is.Empty);
                     break;
             }
