@@ -109,11 +109,11 @@ public class ArkivBlockProcessor(
         }
     }
 
-    private static IEnumerable<Transaction> Prepend(Transaction first, IEnumerable<Transaction> rest)
+    private static IEnumerable<MempoolTransaction> Prepend(Transaction first, IEnumerable<MempoolTransaction> rest)
     {
         yield return first;
         // A pooled copy of the protocol purge (or any purge-shaped call) is never the block's own.
-        foreach (Transaction tx in rest)
+        foreach (MempoolTransaction tx in rest)
         {
             if (tx.SenderAddress != ArkivPurge.Sender) yield return tx;
         }

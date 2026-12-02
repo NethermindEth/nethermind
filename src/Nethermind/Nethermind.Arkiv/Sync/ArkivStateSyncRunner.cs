@@ -104,10 +104,8 @@ public sealed class ArkivStateSyncRunner(
         return peers;
     }
 
-    internal static bool IsTrustedPeer(ITrustedNodesManager trustedNodesManager, ISyncPeer peer)
-    {
-        return trustedNodesManager.IsTrusted(new Enode(peer.Node.Id, peer.Node.Address.Address, peer.Node.Port, peer.Node.DiscoveryPort));
-    }
+    internal static bool IsTrustedPeer(ITrustedNodesManager trustedNodesManager, ISyncPeer peer) =>
+        trustedNodesManager.IsTrusted(new Enode(peer.Node.Id, peer.Node.Address.Address, peer.Node.Port, peer.Node.DiscoveryPort));
 
     private async Task<bool> TrySync(CancellationToken token)
     {
