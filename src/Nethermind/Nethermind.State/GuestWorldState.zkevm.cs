@@ -27,6 +27,17 @@ public sealed partial class GuestWorldState : IGuestSlotStore
         return true;
     }
 
+    bool IGuestSlotStore.ReadMarkingBlockRead(in StorageCell storageCell, out UInt256 value)
+    {
+        int index = SlotOf(in storageCell);
+        ref SlotEntry slot = ref _slots[index];
+        slot.RoundTick = ++_accessTick;
+        value = ReadSlot(index);
+        if (slot.BlockReadLogged) return false;
+        slot.BlockReadLogged = true;
+        return true;
+    }
+
     void IGuestSlotStore.WriteAt(int slot, in StorageCell storageCell, in UInt256 current, in UInt256 newValue) => SetSlot(slot, in newValue);
 
     void IGuestSlotStore.ReadTransient(Address address, in UInt256 index, out UInt256 value)

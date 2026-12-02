@@ -61,13 +61,21 @@ public partial class TracedAccessWorldState : IGuestSlotStore
     }
 
     // The block access list lists each slot's read once per block, so a slot read before in the block records nothing.
-    partial void CheckRepeatedBlockRead(in StorageCell storageCell, ref bool repeat)
+    partial void ReadThroughSlotStore(in StorageCell storageCell, ref UInt256 value, ref int read)
     {
         IGuestSlotStore? slots = _slots;
-        if (slots is not null) repeat = !slots.MarkBlockRead(in storageCell);
+        if (slots is not null) read = slots.ReadMarkingBlockRead(in storageCell, out value) ? 1 : 2;
     }
 
     bool IGuestSlotStore.MarkBlockRead(in StorageCell storageCell) => _slots?.MarkBlockRead(in storageCell) ?? true;
+
+    bool IGuestSlotStore.ReadMarkingBlockRead(in StorageCell storageCell, out UInt256 value)
+    {
+        IGuestSlotStore? slots = _slots;
+        if (slots is not null) return slots.ReadMarkingBlockRead(in storageCell, out value);
+        Get(in storageCell, out value);
+        return true;
+    }
 
     void IGuestSlotStore.WriteAt(int slot, in StorageCell storageCell, in UInt256 current, in UInt256 newValue)
     {
