@@ -334,6 +334,26 @@ public class ReceiptsEventPayloadCacheTests
     }
 
     [Test]
+    public void Log_subscriptions_skip_receipts_without_logs([Values(0, 1, 65)] int addressCount)
+    {
+        using Fixture fixture = new();
+        ReceiptsEventArgs original = CreateEvent(removed: false, logIndexPerReceipt: false);
+        Address[]? addresses = addressCount == 0 ? null
+            : [TestItem.AddressA, .. Enumerable.Range(1, addressCount - 1).Select(i => Address.FromNumber((uint)i))];
+        Address? expectedAddress = addresses is null ? null : TestItem.AddressA;
+        int count = ExpectedLogs(original, expectedAddress).Count;
+        (CollectingClient client, Subscription subscription) = fixture.SubscribeToLogs(addresses, count);
+        if (addresses is not null) fixture.SubscribeToLogs(addresses, count);
+
+        fixture.Monitor.Raise(new ReceiptsEventArgs(original.BlockHeader, [original.TxReceipts[0], new TxReceipt(), original.TxReceipts[1]]));
+
+#pragma warning disable NUnit2045 // Wait before reading the client's messages.
+        Assert.That(client.Received.Wait(DeliveryTimeout), Is.True);
+#pragma warning restore NUnit2045
+        Assert.That(client.Messages, Is.EqualTo(ExpectedLogMessages(original, subscription.Id, expectedAddress)));
+    }
+
+    [Test]
     public void Subscribers_sharing_a_log_predicate_keep_their_own_block_bounds()
     {
         using Fixture fixture = new();

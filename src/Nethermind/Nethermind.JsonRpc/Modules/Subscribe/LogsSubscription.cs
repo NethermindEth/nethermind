@@ -167,7 +167,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             for (int r = first.Receipt; r < e.TxReceipts.Length; r++)
             {
                 TxReceipt receipt = e.TxReceipts[r];
-                LogEntry[] logs = receipt.Logs!;
+                if (receipt.Logs is not { Length: > 0 } logs) continue;
                 if (r == first.Receipt || _filter.Matches(receipt.Bloom!))
                 {
                     for (int l = r == first.Receipt ? first.Log : 0; l < logs.Length; l++)

@@ -143,7 +143,7 @@ public partial class LogsSubscription
                 for (int r = 0; r < e.TxReceipts.Length; r++)
                 {
                     TxReceipt receipt = e.TxReceipts[r];
-                    LogEntry[] logs = receipt.Logs!;
+                    if (receipt.Logs is not { Length: > 0 } logs) continue;
                     if (index.Single is null || index.Single.First._filter.Matches(receipt.Bloom!))
                     {
                         for (int l = 0; l < logs.Length; l++)
@@ -169,7 +169,7 @@ public partial class LogsSubscription
                 for (int r = 0; r < e.TxReceipts.Length; r++)
                 {
                     TxReceipt receipt = e.TxReceipts[r];
-                    LogEntry[] logs = receipt.Logs!;
+                    if (receipt.Logs is not { Length: > 0 } logs) continue;
                     if (sub._filter.Matches(receipt.Bloom!))
                         for (int l = 0; l < logs.Length; l++)
                             if (sub._filter.Accepts(logs[l])) Record(group, new(r, l, position + l));
