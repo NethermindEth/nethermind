@@ -293,7 +293,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmExceptionType exceptionType;
             if (TOpcode.HasCheckedBody)
             {
-                LoadFixedGas(out TGasPolicy fixedGas, gas);
+                // Sign-extended, so a 32-bit guest's shortfall also reads as negative to the charge.
+                LoadFixedGas(out TGasPolicy fixedGas, (ulong)(nint)gas);
                 if (!TOpcode.TryConsumeGas(ref fixedGas))
                     return ExitChain(ref state, GetExecutionGas(ref fixedGas), pc, head, EvmExceptionType.OutOfGas);
                 gas = ChainGas(GetExecutionGas(ref fixedGas));
