@@ -32,14 +32,7 @@ namespace Nethermind.Network.P2P
         void OnSessionDisconnected(Session session, DisconnectEventArgs args);
     }
 
-    internal interface IMessageLimitSession
-    {
-        /// <summary>Whether a packet exceeds the cap its protocol's handler declares through <see cref="IMessageDataLimits"/>,
-        /// checked against the advertised uncompressed size before decompression.</summary>
-        bool ExceedsMessageLimit(int adaptivePacketType, int uncompressedLength);
-    }
-
-    public class Session : ISession, IMessageLimitSession
+    public class Session : ISession
     {
         private static readonly ConcurrentDictionary<string, AdaptiveCodeResolver> _resolvers = new();
         private readonly ConcurrentDictionary<string, IProtocolHandler> _protocols = new(concurrencyLevel: 1, capacity: 4);
@@ -288,8 +281,9 @@ namespace Nethermind.Network.P2P
             void TraceDeliverMessage(T msg) => _logger.Trace($"P2P to deliver {msg.Protocol}.{msg.PacketType} on {this:hide}");
         }
 
+        /// <inheritdoc/>
         /// <remarks>Data within the smallest cap any registered handler declares needs no protocol lookup.</remarks>
-        bool IMessageLimitSession.ExceedsMessageLimit(int adaptivePacketType, int uncompressedLength) =>
+        public bool ExceedsMessageLimit(int adaptivePacketType, int uncompressedLength) =>
             uncompressedLength > Volatile.Read(ref _minMessageDataLimit)
             && _routes is { } routes
             && GetIncomingRoute(routes, adaptivePacketType) is { Handler: IMessageDataLimits limits } route
