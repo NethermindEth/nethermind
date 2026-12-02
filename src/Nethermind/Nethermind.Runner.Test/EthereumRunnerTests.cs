@@ -1492,10 +1492,10 @@ public class EthereumRunnerTests
     {
         while (true)
         {
-            if (exception is DependencyResolutionException { InnerException: not null } resolution)
-                exception = resolution.InnerException;
-            else if (exception is StepDependencyException { InnerException: not null } step)
-                exception = step.InnerException;
+            if (exception is DependencyResolutionException { InnerException: { } innerException })
+                exception = innerException;
+            else if (exception is StepDependencyException { InnerException: { } stepInnerException })
+                exception = stepInnerException;
             else
                 break;
         }
