@@ -204,18 +204,9 @@ public partial class DebugRpcModuleTests
     /// </summary>
     private static async Task<(Address Contract, Block Block)> AddStorageRangeBlocks(TestRpcBlockchain chain, int callCount = 2)
     {
-        // Each call stores 1 at the slot given by the call value.
-        byte[] runtime = Prepare.EvmCode.PushData(1).Op(Instruction.CALLVALUE).Op(Instruction.SSTORE).Log(0, 0).STOP().Done;
-        Prepare init = Prepare.EvmCode;
-        for (int slot = 1; slot <= StorageRangeInitialSlots; slot++)
-        {
-            init.PushData(slot + 0x10).PushData(slot).Op(Instruction.SSTORE);
-        }
-
         ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
         Address contract = ContractAddress.From(TestItem.AddressB, nonce);
-        await chain.AddBlock(Build.A.Transaction.WithCode(init.ForInitOf(runtime).Done).WithNonce(nonce)
-            .WithGasLimit(1_000_000).WithGasPrice(1_000_000_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject);
+        await chain.AddBlock(BuildStorageRangeDeployment(nonce));
 
         Transaction[] calls = new Transaction[callCount];
         for (int i = 0; i < calls.Length; i++)
@@ -232,6 +223,19 @@ public partial class DebugRpcModuleTests
                 Has.Count.EqualTo(StorageRangeInitialSlots + calls.Length), "precondition: every call stored a slot");
         }
         return (contract, block);
+    }
+
+    private static Transaction BuildStorageRangeDeployment(ulong nonce)
+    {
+        // Each call stores 1 at the slot given by the call value.
+        byte[] runtime = Prepare.EvmCode.PushData(1).Op(Instruction.CALLVALUE).Op(Instruction.SSTORE).Log(0, 0).STOP().Done;
+        Prepare init = Prepare.EvmCode;
+        for (int slot = 1; slot <= StorageRangeInitialSlots; slot++)
+        {
+            init.PushData(slot + 0x10).PushData(slot).Op(Instruction.SSTORE);
+        }
+        return Build.A.Transaction.WithCode(init.ForInitOf(runtime).Done).WithNonce(nonce)
+            .WithGasLimit(1_000_000).WithGasPrice(1_000_000_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject;
     }
 
     private static List<(string Key, string Value)> ExpectedSlots(int initialSlots, int extraSlots)

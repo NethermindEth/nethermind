@@ -376,6 +376,8 @@ public class GethStyleTracer(
             scope.Component.BlockchainProcessor.Process(block, TraceProcessingOptions.ReadOnlyReplay, boundary, cancellationToken);
             if (!boundary.HasExecuted) throw new InvalidOperationException($"Block {block.Hash} was replayed past transaction {txIndex}, so the state before it is not available.");
 
+            // TryGetAccount opens the storage trie, so check for pending writes before reading the account.
+            bool canReadParent = (storage is not null || txIndex == 0) && !worldState.MayHavePendingStorage(address);
             if (storage is not null)
             {
                 bool exists = worldState.TryGetAccount(address, out AccountStruct basis);
@@ -389,10 +391,14 @@ public class GethStyleTracer(
                         commitSpec = commitSpec.WithoutEip158();
                     }
                 }
-                if (storage.HasStorage(address)) storage.ApplyStorage(worldState, address);
+                if (storage.HasStorage(address))
+                {
+                    storage.ApplyStorage(worldState, address);
+                    canReadParent = false;
+                }
             }
 
-            if ((storage is not null || txIndex == 0) && !worldState.MayHavePendingStorage(address))
+            if (canReadParent)
             {
                 if (!worldState.TryGetAccount(address, out AccountStruct current) || !current.HasStorage)
                     return new StorageRangeVisitor(address, startKey, limit);

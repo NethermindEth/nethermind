@@ -26,6 +26,7 @@ using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
+using Nethermind.Evm.Tracing.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Serialization.Rlp;
@@ -546,14 +547,11 @@ public partial class DebugRpcModuleTests
         using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
         TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
         ExecutionCount counter = new();
-        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
-            .Build(builder =>
-            {
-                builder.AddSingleton<ISpecProvider>(new TestSpecProvider(useBal ? Amsterdam.Instance : Prague.Instance) { AllowTestChainOverride = false })
-                    .AddDecorator<ITransactionProcessorAdapter>((_, inner) => new BudgetCountingAdapter(inner, counter));
-                if (useBal) builder.AddDecorator<TransactionProcessorAdapterFactory>((_, inner) => processor => new BudgetCountingAdapter(inner(processor), counter));
-                else builder.AddSingleton<IPrefixStateSeedSource>(new ChangesetPrefixStateSeedSource(index));
-            });
+        using TestRpcBlockchain chain = await BuildSeededStorageRangeChain(useBal, index, builder =>
+        {
+            builder.AddDecorator<ITransactionProcessorAdapter>((_, inner) => new BudgetCountingAdapter(inner, counter));
+            if (useBal) builder.AddDecorator<TransactionProcessorAdapterFactory>((_, inner) => processor => new BudgetCountingAdapter(inner(processor), counter));
+        });
         (Address contract, Block block) = await AddStorageRangeBlocks(chain, callCount: 6);
         if (!useBal) IndexThroughTheCapture(chain, index, block, chain.BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None)!);
 
@@ -595,12 +593,67 @@ public partial class DebugRpcModuleTests
 
         counter.Calls = 0;
         List<(string Key, string Value)> expected = ExpectedSlots(StorageRangeInitialSlots, 1);
-        JToken range = await StorageRangeAt(chain, block.Hash!, 1, contract, expected[1].Key, 2);
+        await AssertFullSeededStorageRange(chain, block, contract, expected);
+        JToken page = await StorageRangeAt(chain, block.Hash!, 1, contract, expected[1].Key, 2);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(((JObject)range["storage"]!).Properties().Select(p => (p.Name, (string)p.Value["value"]!)), Is.EqualTo(expected.Skip(1).Take(2)));
-            Assert.That((string?)range["nextKey"], Is.EqualTo(expected[3].Key));
+            Assert.That(((JObject)page["storage"]!).Properties().Select(p => (p.Name, (string)p.Value["value"]!)), Is.EqualTo(expected.Skip(1).Take(2)));
+            Assert.That((string?)page["nextKey"], Is.EqualTo(expected[3].Key));
             Assert.That(counter.Calls, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Debug_storageRangeAt_commits_only_the_contract_created_in_the_prefix([Values] bool useBal)
+    {
+        using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
+        TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
+        int commits = 0;
+        using TestRpcBlockchain chain = await BuildSeededStorageRangeChain(useBal, index, builder =>
+            builder.AddDecorator<GethStyleTracer.BlockProcessingComponents>((_, components) => components with
+            {
+                WorldState = new CountingRangeWorldState(components.WorldState, () => commits++)
+            }));
+        ulong nonce = chain.WorldStateManager.GlobalStateReader.GetNonce(chain.BlockTree.Head!.Header, TestItem.AddressB);
+        Address untouched = ContractAddress.From(TestItem.AddressB, nonce);
+        Address created = ContractAddress.From(TestItem.AddressB, nonce + 1);
+        Block parent = await chain.AddBlock(BuildStorageRangeDeployment(nonce));
+        Block block = await chain.AddBlock(BuildStorageRangeDeployment(nonce + 1), Build.A.Transaction.WithTo(TestItem.AddressC)
+            .WithNonce(nonce + 2).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject);
+        Assert.That(block.Transactions, Has.Length.EqualTo(2));
+        if (!useBal) IndexThroughTheCapture(chain, index, block, parent.Header);
+
+        List<(string Key, string Value)> expected = ExpectedSlots(StorageRangeInitialSlots, 0);
+        await AssertFullSeededStorageRange(chain, block, untouched, expected);
+        Assert.That(commits, Is.Zero, "the untouched contract can be read from the parent trie");
+        await AssertFullSeededStorageRange(chain, block, created, expected);
+        Assert.That(commits, Is.EqualTo(1), "the new contract's storage must be materialized");
+    }
+
+    private static Task<TestRpcBlockchain> BuildSeededStorageRangeChain(bool useBal, TransactionChangesetIndex index, Action<ContainerBuilder> configure) =>
+        TestRpcBlockchain.ForTest(SealEngineType.NethDev).Build(builder =>
+        {
+            builder.AddSingleton<ISpecProvider>(new TestSpecProvider(useBal ? Amsterdam.Instance : Prague.Instance) { AllowTestChainOverride = false });
+            if (!useBal) builder.AddSingleton<IPrefixStateSeedSource>(new ChangesetPrefixStateSeedSource(index));
+            configure(builder);
+        });
+
+    private static async Task AssertFullSeededStorageRange(TestRpcBlockchain chain, Block block, Address contract, List<(string Key, string Value)> expected)
+    {
+        JToken range = await StorageRangeAt(chain, block.Hash!, 1, contract, "0x", expected.Count + 1);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(((JObject)range["storage"]!).Properties().Select(p => (p.Name, (string)p.Value["value"]!)), Is.EqualTo(expected));
+            Assert.That((string?)range["nextKey"], Is.Null);
+        }
+    }
+
+    private sealed class CountingRangeWorldState(IWorldState state, Action onCommit) : WorldStateDecorator(state)
+    {
+        public override void Commit(IReleaseSpec releaseSpec, IWorldStateTracer tracer, bool isGenesis = false, bool commitRoots = true)
+        {
+            onCommit();
+            base.Commit(releaseSpec, tracer, isGenesis, commitRoots);
         }
     }
 
