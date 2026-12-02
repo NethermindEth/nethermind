@@ -169,8 +169,8 @@ public static unsafe partial class EvmInstructions
     }
 
     /// <summary>EIP-8141 <c>frame_data</c>: whether the executing frame may read frame <paramref name="index"/>'s data.</summary>
-    /// <remarks>A proof frame reads no frame's data, and a proof frame's data is readable only by a <c>VERIFY</c> frame,
-    /// and only when it sets <c>PROOF_READ_FLAG</c>, so an unreadable proof can leave the transaction.</remarks>
+    /// <remarks>A proof frame reads no data; a proof frame's data is readable only by a <c>VERIFY</c> frame, and only with
+    /// <c>PROOF_READ_FLAG</c>.</remarks>
     private static bool CanReadFrameData(FrameTxContext ctx, int index)
     {
         TxFrame current = ctx.CurrentFrame;

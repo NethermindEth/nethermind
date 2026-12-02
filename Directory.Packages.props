@@ -19,6 +19,7 @@
     <PackageVersion Include="Crc32.NET" Version="1.2.0" />
     <PackageVersion Include="DnsClient" Version="1.8.0" />
     <PackageVersion Include="DynamicExpresso.Core" Version="2.19.3" />
+    <PackageVersion Include="Ethereum.LeanPq" Version="0.19.2" />
     <PackageVersion Include="FastEnum" Version="2.0.8" />
     <PackageVersion Include="Fody" Version="6.9.3" />
     <PackageVersion Include="FodyHelpers" Version="6.9.3" />
@@ -58,7 +59,6 @@
     <PackageVersion Include="ModelContextProtocol" Version="2.2.0" />
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.2.0" />
     <PackageVersion Include="Nethermind.Crypto.Bls" Version="0.3.17.15" />
-    <PackageVersion Include="Nethermind.Crypto.Lean" Version="0.24.0.134" />
     <PackageVersion Include="Nethermind.Crypto.SecP256k1" Version="0.8.0.52" />
     <PackageVersion Include="Nethermind.Crypto.SecP256r1" Version="1.2.1" />
     <PackageVersion Include="Nethermind.DotNetty.Buffers" Version="0.8.0.11" />

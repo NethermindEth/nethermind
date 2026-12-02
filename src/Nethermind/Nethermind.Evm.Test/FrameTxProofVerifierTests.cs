@@ -267,8 +267,7 @@ public class FrameTxProofVerifierTests : VirtualMachineTestsBase
 
     /// <summary>STATICCALLs <paramref name="verifier"/> with <paramref name="input"/> and <paramref name="callGas"/>.</summary>
     /// <returns>Whether the call succeeded, the word it returned, and the gas the transaction spent.</returns>
-    /// <remarks>The output lands past the input, so a failed call leaves no input bytes to be mistaken for it, and every
-    /// call of one input length expands memory alike.</remarks>
+    /// <remarks>The output lands past the input, so a failed call leaves no input bytes to be mistaken for it.</remarks>
     private (bool Succeeded, UInt256 Word, ulong GasSpent) CallVerifier(Address verifier, byte[] input, ulong callGas)
     {
         int outputOffset = (input.Length + 31) / 32 * 32;

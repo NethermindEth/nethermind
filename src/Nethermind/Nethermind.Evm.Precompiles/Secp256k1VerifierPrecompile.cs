@@ -12,8 +12,8 @@ namespace Nethermind.Evm.Precompiles;
 
 /// <summary>EIP-8141 <c>SECP256K1_VERIFIER</c>: succeeds with the word 1 when <c>proof</c> is a canonical secp256k1
 /// signature of <c>msg</c> by the address <c>key</c>.</summary>
-/// <remarks>Input <c>key (32) || msg (32) || v (1) || r (32) || s (32)</c>, <c>v</c> being the 0/1 recovery id and
-/// <c>s</c> low per EIP-2. Any other input fails, consuming all gas given.</remarks>
+/// <remarks>Input <c>key (32) || msg (32) || v (1) || r (32) || s (32)</c>, <c>v</c> the 0/1 recovery id and <c>s</c> low
+/// per EIP-2; any other input fails.</remarks>
 public sealed class Secp256k1VerifierPrecompile : IPrecompile<Secp256k1VerifierPrecompile>
 {
     private const int InputLength = 2 * 32 + Eip8141Constants.Secp256k1ProofLength;

@@ -13,8 +13,8 @@ namespace Nethermind.Evm.Precompiles;
 
 /// <summary>EIP-8141 <c>P256_VERIFIER</c>: succeeds with the word 1 when <c>proof</c> is a canonical P-256 signature of
 /// <c>msg</c> by the public key whose address is <c>key</c>.</summary>
-/// <remarks>Input <c>key (32) || msg (32) || r (32) || s (32) || qx (32) || qy (32)</c>, <c>s</c> low, and <c>key</c>
-/// the left-padded <c>keccak256(qx || qy)[12:]</c>. Any other input fails, consuming all gas given.</remarks>
+/// <remarks>Input <c>key || msg || r || s || qx || qy</c>, 32 bytes each, <c>s</c> low, <c>key</c> the left-padded
+/// <c>keccak256(qx || qy)[12:]</c>; any other input fails.</remarks>
 public sealed class P256VerifierPrecompile : IPrecompile<P256VerifierPrecompile>
 {
     private const int InputLength = 2 * 32 + Eip8141Constants.P256ProofLength;
