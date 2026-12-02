@@ -27,8 +27,8 @@ public interface IStateHeaderProvider
     BlockHeader? GetFinalizedHeader(ulong blockNumber);
 
     /// <summary>
-    /// The forkchoice-selected (canonical) head, or <c>null</c> when none is known — pre-merge, before the
-    /// first forkchoice update, or during catch-up before it resolves. Distinct from the last committed
+    /// The canonical head of the block tree (post-merge, the forkchoice-selected head), or <c>null</c> when the
+    /// provider does not track one or no head is set yet. Distinct from the last committed
     /// payload: a competing branch's newPayload advances the committed state without forkchoice selecting it,
     /// so state retention that must follow the canonical chain anchors here, not on the committed state.
     /// </summary>

@@ -142,11 +142,6 @@ public interface ISnapshotRepository
     /// <summary>Returns the most recently committed state, or <c>null</c> if nothing was committed this session.</summary>
     StateId? GetLastCommittedStateId();
 
-    /// <summary>Whether <paramref name="target"/> lies on <paramref name="head"/>'s ancestry — head's snapshot
-    /// chain descends through it (true when equal). Lets a forced persist confirm its fold endpoint is on the
-    /// forkchoice-selected head before pruning, so it never orphans that head's branch.</summary>
-    bool IsOnAncestry(in StateId head, in StateId target);
-
     /// <summary>All registered in-memory state ids at <paramref name="blockNumber"/> (a fork can have
     /// several). Caller disposes the list.</summary>
     ArrayPoolList<StateId> GetStatesAtBlockNumber(ulong blockNumber);

@@ -113,7 +113,9 @@ public class PersistenceManager(
     ///   <item>Backstop fallback (if the finalized trigger persisted nothing): if
     ///   <c>snapshotsDepth &gt; </c> the backstop depth (<c>LongFinalityMaxReorgDepth</c> when long
     ///   finality is enabled, otherwise <c>MaxReorgDepth</c>, raised to at least
-    ///   <c>MinReorgDepth + CompactSize</c>) -> seed = the committed head.</item>
+    ///   <c>MinReorgDepth + CompactSize</c>), both measured from the forkchoice head
+    ///   (<see cref="IStateHeaderProvider.ForkchoiceHead"/>) -> seed = that head; when it is unknown or at or
+    ///   below the persisted base, the committed head, then the longest chain, then <c>latestSnapshot</c>.</item>
     ///   <item>Otherwise → no candidate; Phase 1 doesn't run, fall through to Phase 2.</item>
     /// </list>
     /// Phase 2 runs only with <see cref="_enableLongFinality"/> enabled AND
@@ -186,7 +188,7 @@ public class PersistenceManager(
         // Measure the depth and seed from the forkchoice-selected head so the fold follows the chain
         // forkchoice chose, not a competing branch whose newPayload advanced the committed state (which
         // RemoveSiblingAndDescendents would then orphan). Fall back to committed, longest chain, then latest
-        // when no forkchoice head is known (pre-merge, pre-first-FCU, catch-up).
+        // when the head is unknown or at or below the persisted base.
         // The strict `>` fires one block past the backstop. FindSnapshotToPersist advances the base by up
         // to CompactSize, which can overshoot the window floor (head - backstop) and prune state the
         // EIP-8252 window still requires — including the last finalized block's post-state, which a reorg
@@ -208,17 +210,6 @@ public class PersistenceManager(
                 if (_logger.IsDebug) _logger.Debug(
                     $"Deferred force-persist at depth {forcedDepth}: its fold would cross the EIP-8252 window floor " +
                     $"(head {forcedAnchor}, backstop {_backstopReorgDepth}); memory lags the floor by at most {_compactSize} blocks.");
-                persisted?.Dispose();
-                inMemory?.Dispose();
-            }
-            else if (forkchoiceHead is { } fc && forcedTo is { } ft && !snapshotRepository.IsOnAncestry(fc, ft))
-            {
-                // The fold endpoint is not on the forkchoice-selected head's ancestry (the seed fell back off
-                // it, or the walk crossed onto a competing branch). Persisting it would prune the selected
-                // head's branch, so hold rather than orphan it.
-                deferredForcedFoldToProtectWindow = true;
-                if (_logger.IsDebug) _logger.Debug(
-                    $"Deferred force-persist: fold endpoint {ft} is not on the forkchoice head {fc}.");
                 persisted?.Dispose();
                 inMemory?.Dispose();
             }

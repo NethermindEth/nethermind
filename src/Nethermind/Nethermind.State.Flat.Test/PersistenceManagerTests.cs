@@ -925,8 +925,10 @@ public class PersistenceManagerTests
     // The forced persist must fold along the forkchoice head's branch, not the committed one — else
     // RemoveSiblingAndDescendents prunes the selected head's branch. Assert the fold endpoint lands on the
     // forkchoice branch; seeding from the committed tip instead (the prior behaviour) lands it on the competing one.
-    [Test]
-    public void DetermineSnapshotAction_ForcedPersist_FollowsForkchoiceHead_NotCommittedBranch()
+    // The depth is measured from the forkchoice head too: with only the competing tip past the backstop, nothing persists.
+    [TestCase(6UL, false, true, TestName = "DetermineSnapshotAction_ForcedPersist_FollowsForkchoiceHead_NotCommittedBranch")]
+    [TestCase(3UL, true, false, TestName = "DetermineSnapshotAction_ForcedPersist_DepthFromForkchoiceHead_NotCommittedBranch")]
+    public void DetermineSnapshotAction_ForcedPersist_AnchorsOnForkchoiceHead(ulong forkchoiceTip, bool enableLongFinality, bool expectPersist)
     {
         FlatDbConfig config = new()
         {
@@ -934,7 +936,7 @@ public class PersistenceManagerTests
             MinReorgDepth = 1,
             MaxReorgDepth = 3,
             LongFinalityMaxReorgDepth = 3,
-            EnableLongFinality = false,
+            EnableLongFinality = enableLongFinality,
             MaxInMemoryBaseSnapshotCount = 160,
         };
         using PersistenceManager pm = new(
@@ -950,13 +952,15 @@ public class PersistenceManagerTests
             Substitute.For<IProcessExitSource>());
 
         // Two branches from the persisted base (Block0): the forkchoice-selected one (root 1) and a competing
-        // one (root 2) that newPayload extended one block further and committed. Both pass the backstop depth.
+        // one (root 2) that newPayload extended further and committed.
         List<Snapshot> leases = [];
+        List<StateId> forkchoiceBranch = [];
         StateId prevC = Block0, prevO = Block0, forkchoiceHead = Block0, committedTip = Block0;
-        for (ulong b = 1; b <= 6; b++)
+        for (ulong b = 1; b <= forkchoiceTip; b++)
         {
             StateId c = CreateStateId(b, 1);
             leases.Add(CreateSnapshot(prevC, c));
+            forkchoiceBranch.Add(c);
             prevC = forkchoiceHead = c;
         }
         for (ulong b = 1; b <= 7; b++)
@@ -969,16 +973,23 @@ public class PersistenceManagerTests
         _finalizedStateProvider.SetForkchoiceHead(forkchoiceHead);
         _finalizedStateProvider.SetFinalizedBlockNumber(0);
 
-        (_, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(committedTip);
+        (PersistedSnapshot? persisted, Snapshot? toPersist, _) = pm.DetermineSnapshotAction(committedTip);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(toPersist, Is.Not.Null, "the backstop must force-persist");
-            Assert.That(_snapshotRepository.IsOnAncestry(forkchoiceHead, toPersist!.To), Is.True,
-                "forced fold followed the forkchoice-selected head, not the committed competing branch");
-            Assert.That(_snapshotRepository.IsOnAncestry(committedTip, toPersist.To), Is.False,
-                "fold endpoint is not on the competing (committed) branch");
+            Assert.That(persisted, Is.Null);
+            if (expectPersist)
+            {
+                Assert.That(toPersist, Is.Not.Null, "the backstop must force-persist");
+                Assert.That(forkchoiceBranch, Does.Contain(toPersist!.To),
+                    "forced fold followed the forkchoice-selected head, not the committed competing branch");
+            }
+            else
+            {
+                Assert.That(toPersist, Is.Null, "only the competing tip is past the backstop; the forkchoice head is not");
+            }
         }
+        persisted?.Dispose();
         toPersist?.Dispose();
         foreach (Snapshot s in leases) s.Dispose();
     }
