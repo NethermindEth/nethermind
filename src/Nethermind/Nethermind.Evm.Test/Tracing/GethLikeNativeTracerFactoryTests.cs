@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
+using System.Text.Json;
+using Nethermind.Specs.Forks;
 using Nethermind.Core;
 using Nethermind.Evm.Tracing;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native;
+using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Call;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.FourByte;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Noop;
 using Nethermind.Blockchain.Tracing.GethStyle.Custom.Native.Preimage;
@@ -57,12 +62,69 @@ public class GethLikeNativeTracerFactoryTests
         Assert.That(_createdTracer.DisposeCalls, Is.EqualTo(1));
     }
 
+    [Test]
+    public void FlatCallTracer_reuses_block_tracer_without_retaining_frames()
+    {
+        GethTraceOptions options = new() { Tracer = "flatCallTracer" };
+        GethLikeBlockNativeTracer tracer = new(null, (block, tx) =>
+            GethLikeNativeTracerFactory.CreateTracer(options, block, tx, null!, Cancun.Instance));
+        JsonElement previous = default;
+        for (int i = 0; i < 2; i++)
+        {
+            Block block = Build.A.Block.WithNumber((ulong)i + 1).WithTransactions(_tx).TestObject;
+            tracer.StartNewBlockTrace(block);
+            using (ITxTracer txTracer = ((IBlockTracer)tracer).StartNewTxTrace(_tx))
+            {
+                txTracer.ReportAction(100, 0, TestItem.AddressA, TestItem.AddressB, ReadOnlyMemory<byte>.Empty, ExecutionType.CALL);
+                txTracer.ReportActionEnd(50, new byte[] { (byte)i });
+                txTracer.MarkAsSuccess(TestItem.AddressB, new GasConsumed(50, 50), [(byte)i], []);
+                tracer.EndTxTrace();
+            }
+            tracer.EndBlockTrace();
+            using GethLikeTxTrace result = tracer.BuildResult().Single();
+            Assert.That(tracer.BuildResult().Single(), Is.SameAs(result));
+            JsonElement rows = (JsonElement)result.CustomTracerResult!.Value;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rows.GetArrayLength(), Is.EqualTo(1));
+                Assert.That(rows[0].GetProperty("blockNumber").GetUInt64(), Is.EqualTo((ulong)i + 1));
+                Assert.That(rows[0].GetProperty("result").GetProperty("output").GetString(), Is.EqualTo(i == 0 ? "0x00" : "0x01"));
+                if (i == 1) Assert.That(previous[0].GetProperty("blockNumber").GetUInt64(), Is.EqualTo(1));
+            }
+            previous = rows;
+        }
+    }
+
+    [Test]
+    public void FlatCallTracer_without_a_root_fails_instead_of_returning_an_empty_array()
+    {
+        using GethLikeNativeTxTracer tracer = GethLikeNativeTracerFactory.CreateTracer(
+            new() { Tracer = "flatCallTracer" }, _block, _tx, null!, Cancun.Instance);
+        Assert.Throws<System.IO.InvalidDataException>(() => tracer.BuildResult());
+    }
+
+    [TestCase("{\"includePrecompiles\":true,\"includePrecompiles\":null,\"convertParityErrors\":true,\"convertParityErrors\":null}", true)]
+    [TestCase("{\"INCLUDEPRECOMPILES\":true,\"ConvertParityErrors\":true}", true)]
+    [TestCase("{\"includePrecompiles\":true,\"includePrecompiles\":false,\"convertParityErrors\":true,\"convertParityErrors\":false}", false)]
+    public void FlatCallTracer_config_preserves_geth_boolean_semantics(string config, bool expected)
+    {
+        using JsonDocument document = JsonDocument.Parse(config);
+        NativeFlatCallTracer.JsonConfig parsed =
+            NativeFlatCallTracer.ParseConfig(document.RootElement);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(parsed.IncludePrecompiles, Is.EqualTo(expected));
+            Assert.That(parsed.ConvertParityErrors, Is.EqualTo(expected));
+        }
+    }
+
     private sealed class DisposeTrackingTracer(GethTraceOptions options) : GethLikeNativeTxTracer(options)
     {
         public int DisposeCalls { get; private set; }
         public override void Dispose() => DisposeCalls++;
     }
 
+    [TestCase("flatCallTracer", typeof(NativeFlatCallTracer))]
     [TestCase(Native4ByteTracer.FourByteTracer, typeof(Native4ByteTracer))]
     [TestCase(NativeNoopTracer.NoopTracer, typeof(NativeNoopTracer))]
     [TestCase(NativeKeccakPreimageTracer.KeccakPreimageTracer, typeof(NativeKeccakPreimageTracer))]
@@ -71,7 +133,7 @@ public class GethLikeNativeTracerFactoryTests
     {
         GethTraceOptions options = new() { Tracer = tracerName };
 
-        GethLikeNativeTxTracer nativeTracer = GethLikeNativeTracerFactory.CreateTracer(options, _block, _tx, null!, Substitute.For<IReleaseSpec>());
+        using GethLikeNativeTxTracer nativeTracer = GethLikeNativeTracerFactory.CreateTracer(options, _block, _tx, null!, Substitute.For<IReleaseSpec>());
 
         Assert.That(nativeTracer, Is.InstanceOf(expectedTracer));
     }

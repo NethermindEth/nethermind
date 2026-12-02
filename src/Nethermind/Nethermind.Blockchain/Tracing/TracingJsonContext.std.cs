@@ -34,6 +34,7 @@ namespace Nethermind.Blockchain.Tracing;
 [JsonSerializable(typeof(FourByteIdCounts))]
 [JsonSerializable(typeof(GethLikeTxTraceCollection))]
 [JsonSerializable(typeof(NativeCallTracerCallFrame))]
+[JsonSerializable(typeof(NativeFlatCallTracer.JsonConfig), TypeInfoPropertyName = "NativeFlatCallTracerJsonConfig")]
 [JsonSerializable(typeof(NativeCallTracerConfig))]
 [JsonSerializable(typeof(NativeCallTracerConfig.JsonConfig), TypeInfoPropertyName = "NativeCallTracerJsonConfig")]
 [JsonSerializable(typeof(NativeCallTracerLogEntry))]
