@@ -1522,9 +1522,6 @@ public class GuestDispatchDifferentialTests
                 : EvmExceptionType.Stop));
         }
 
-        static string WithoutSnapshots(string calls) =>
-            string.Join("; ", calls.Split("; ").Where(static call => !call.StartsWith("TakeSnapshot(") && !call.StartsWith("Restore(")));
-
         static byte[] Call(Instruction op, Address to, byte inputOffset, byte inputLength, byte outputOffset, byte outputLength, byte value) =>
         [
             (byte)Instruction.PUSH1, outputLength, (byte)Instruction.PUSH1, outputOffset,
@@ -1533,6 +1530,60 @@ public class GuestDispatchDifferentialTests
             (byte)Instruction.PUSH20, .. to.Bytes, (byte)Instruction.PUSH1, 0x40, (byte)op
         ];
     }
+
+    /// <remarks>
+    /// RIPEMD-160 charges 600 + 120 gas for its 32-byte input: one gas short fails the call, and the exact amount or a
+    /// surplus runs it to success in the caller. The stand-in at its address returns a fixed output, and the output
+    /// window keeps only its first half.
+    /// </remarks>
+    [Test]
+    public void Ripemd160_call_in_the_caller_matches_the_shared_handlers(
+        [Values(719, 720, 1024)] int childGas,
+        [ValueSource(nameof(StorageLoadForks))] IReleaseSpec spec)
+    {
+        const ulong ripemdCost = 720;
+        // Pushes, the input stores, a warm CALL with its memory expansion to 0xf0, and RETURNDATASIZE.
+        const ulong callerCost = 164;
+        const int outputOffset = 0xe0;
+        const int outputLength = 0x10;
+        Address ripemd = new("0x0000000000000000000000000000000000000003");
+        ICodeInfoRepository repository = Substitute.For<ICodeInfoRepository>();
+        repository.GetCachedCodeInfo(ripemd, Arg.Any<bool>(), Arg.Any<IReleaseSpec>(), out Arg.Any<Address?>())
+            .Returns(new CodeInfo(Ripemd160StandIn.Instance));
+        byte[] program =
+        [
+            (byte)Instruction.PUSH1, 0xff, (byte)Instruction.PUSH1, 0x10, (byte)Instruction.MSTORE,
+            (byte)Instruction.PUSH1, 0xee, (byte)Instruction.PUSH1, 0x10, (byte)Instruction.MSTORE8,
+            (byte)Instruction.PUSH1, outputLength, (byte)Instruction.PUSH1, outputOffset,
+            (byte)Instruction.PUSH1, 0x20, (byte)Instruction.PUSH1, 0x10, (byte)Instruction.PUSH0,
+            (byte)Instruction.PUSH20, .. ripemd.Bytes, (byte)Instruction.PUSH2, (byte)(childGas >> 8), (byte)childGas, (byte)Instruction.CALL,
+            (byte)Instruction.RETURNDATASIZE,
+            (byte)Instruction.STOP
+        ];
+        const ulong gas = 100_000;
+
+        Outcome untraced = Run(gas, [], 0, new CodeInfo(program), Table.Untraced, spec, returnData: [], codeInfoRepository: repository, onFrameGas: true);
+        Outcome shared = Run(gas, [], 0, new CodeInfo(program), Table.Cancelable, spec, returnData: [], codeInfoRepository: repository, onFrameGas: true);
+
+        bool succeeds = (ulong)childGas >= ripemdCost;
+        byte[] window = succeeds ? Ripemd160StandIn.Output[..outputLength] : new byte[outputLength];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(untraced with { WorldStateCalls = WithoutSnapshots(untraced.WorldStateCalls) },
+                Is.EqualTo(shared with { WorldStateCalls = WithoutSnapshots(shared.WorldStateCalls) }));
+            Assert.That(untraced.Exception, Is.EqualTo(EvmExceptionType.Stop));
+            Assert.That(untraced.Stack, Is.EqualTo(SmallWord(succeeds ? 1 : 0) + SmallWord(succeeds ? Ripemd160StandIn.Output.Length : 0)),
+                "call status and return data size");
+            Assert.That(untraced.Memory.Substring(outputOffset * 2, outputLength * 2), Is.EqualTo(Convert.ToHexString(window)), "output window");
+            Assert.That(untraced.GasLeft, Is.EqualTo(gas - callerCost - (succeeds ? ripemdCost : (ulong)childGas)), "remaining gas");
+        }
+
+        // The guest stack holds a word least significant byte first.
+        static string SmallWord(int value) => Convert.ToHexString([(byte)value, .. new byte[EvmStack.WordSize - 1]]);
+    }
+
+    private static string WithoutSnapshots(string calls) =>
+        string.Join("; ", calls.Split("; ").Where(static call => !call.StartsWith("TakeSnapshot(") && !call.StartsWith("Restore(")));
 
     /// <summary>A big-endian word drawn mostly from the values arithmetic splits its cases on.</summary>
     private static byte[] EdgeWord(Random random)

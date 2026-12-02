@@ -278,7 +278,8 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// comes from the code lookup. Swizzled memory, which the precompile input would need converting from, and the
     /// EIP-8151 ecrecover take the frame path. <see cref="CanExecutePrecompileCallDirectly"/> also excludes every RIPEMD-160
     /// call, for the touch of an empty account at its address, which outlives a failed call (EIP-161) as the frame path
-    /// replays it; here only a call that touches such an account takes the frame path.
+    /// replays it; here only a call that touches such an account takes the frame path. This method does not call
+    /// <see cref="CanExecutePrecompileCallDirectly"/>, so an override of it does not apply here.
     /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.NoInlining)]
