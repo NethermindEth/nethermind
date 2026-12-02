@@ -5,13 +5,13 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Autofac;
-using DotNetty.Buffers;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Network;
 using Nethermind.Network.P2P.Messages;
+using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.P2P;
 using Nethermind.Xdc.P2P;
 using Nethermind.Xdc.P2P.Messages;
@@ -61,9 +61,9 @@ public class XdcMessageDecodingCompatibilityTests
 
     private static IEnumerable<TestCaseData> Payloads()
     {
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> vote = Deserializer<VoteMsg>();
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> timeout = Deserializer<TimeoutMsg>();
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> syncInfo = Deserializer<SyncInfoMsg>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> vote = Deserializer<VoteMsg>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> timeout = Deserializer<TimeoutMsg>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> syncInfo = Deserializer<SyncInfoMsg>();
 
         yield return new TestCaseData(vote, "c0", true).SetName("xdc vote without a vote");
         yield return new TestCaseData(timeout, "c0", true).SetName("xdc timeout without a timeout");
@@ -74,7 +74,7 @@ public class XdcMessageDecodingCompatibilityTests
     }
 
     [TestCaseSource(nameof(Payloads))]
-    public void Accepts_only_what_the_handlers_accept(Func<IMessageSerializationService, IByteBuffer, P2PMessage> deserialize, string payload, bool accepted) =>
+    public void Accepts_only_what_the_handlers_accept(Func<IMessageSerializationService, ZeroPacket, P2PMessage> deserialize, string payload, bool accepted) =>
         Assert.That(IsAccepted(Service, deserialize, Bytes.FromHexString(payload)), Is.EqualTo(accepted));
 
     private static IEnumerable<TestCaseData> Encodings()

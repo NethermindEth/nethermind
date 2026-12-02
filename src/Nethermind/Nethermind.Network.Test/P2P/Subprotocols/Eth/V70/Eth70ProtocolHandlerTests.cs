@@ -27,7 +27,6 @@ using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V70;
 using Nethermind.Network.P2P.Subprotocols.Eth.V70.Messages;
-using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
@@ -1586,17 +1585,11 @@ public class Eth70ProtocolHandlerTests
     {
         using StatusMessage69 statusMsg = new() { ProtocolVersion = 70, GenesisHash = _genesisBlock.Hash!, LatestBlockHash = _genesisBlock.Hash! };
 
-        using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
-        statusPacket.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+        _handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
     }
 
-    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
-    {
-        using DisposableByteBuffer packet = _svc!.ZeroSerialize(msg).AsDisposable();
-        packet.ReadByte();
-        _handler!.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)messageCode });
-    }
+    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage =>
+        _handler!.HandleMessage(_svc!.ToPacket(msg, messageCode));
 
     [TestCase(0L, 2_000_000UL, 10_000_000UL, TestName = "Whole blocks")]
     [TestCase(2L, 2_000_000UL, 10_000_000UL, TestName = "Partial first block")]

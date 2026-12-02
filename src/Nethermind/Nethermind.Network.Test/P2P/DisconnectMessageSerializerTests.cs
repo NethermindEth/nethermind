@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using DotNetty.Buffers;
+using System;
 using Nethermind.Core.Extensions;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Serialization.FluentRlp;
@@ -29,16 +29,9 @@ namespace Nethermind.Network.Test.P2P
         public void Can_read_single_byte_message([Values] bool offset)
         {
             DisconnectMessageSerializer serializer = new();
-            using DisposableByteBuffer serialized = Unpooled.Buffer(2).AsDisposable();
-            if (offset) serialized.WriteByte(0xab);
-            serialized.WriteByte(16);
-            if (offset) serialized.SkipBytes(1);
-            using DisconnectMessage deserialized = serializer.Deserialize(serialized);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That((EthDisconnectReason)deserialized.Reason, Is.EqualTo(EthDisconnectReason.Other), "reason");
-                Assert.That(serialized.ReadableBytes, Is.Zero);
-            }
+            byte[] serialized = offset ? [0xab, 16] : [16];
+            using DisconnectMessage deserialized = serializer.Deserialize(serialized.AsSpan(offset ? 1 : 0));
+            Assert.That((EthDisconnectReason)deserialized.Reason, Is.EqualTo(EthDisconnectReason.Other), "reason");
         }
 
         [TestCase("", EthDisconnectReason.DisconnectRequested)]

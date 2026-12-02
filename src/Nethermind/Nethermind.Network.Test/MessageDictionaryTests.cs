@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Extensions;
@@ -200,7 +199,7 @@ public class MessageDictionaryTests
     }
 
     [TestCaseSource(nameof(UncorrelatedContents))]
-    public void ThrowIfNotRequested_rejects_uncorrelated_content(IByteBuffer content)
+    public void ThrowIfNotRequested_rejects_uncorrelated_content(byte[] content)
     {
         _testMessageDictionary.Send(CreateRequest(111));
 
@@ -218,10 +217,9 @@ public class MessageDictionaryTests
 #pragma warning restore NUnit2045
         Assert.That(dictionary.TryExpireRequest(111), Is.True);
 
-        using (DisposableByteBuffer content = UndecodableResponse.Create(111).AsDisposable())
+        using (MessageDictionary<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>>.ResponseScope response =
+               dictionary.BeginResponse(UndecodableResponse.Create(111)))
         {
-            using MessageDictionary<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>>.ResponseScope response =
-                dictionary.BeginResponse(content.AsSpan());
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(response.IsExpired, Is.True);
@@ -229,10 +227,7 @@ public class MessageDictionaryTests
             }
         }
 
-        using (DisposableByteBuffer repeatedContent = UndecodableResponse.Create(111).AsDisposable())
-        {
-            Assert.That(() => dictionary.BeginResponse(repeatedContent.AsSpan()), Throws.TypeOf<SubprotocolException>());
-        }
+        Assert.That(() => dictionary.BeginResponse(UndecodableResponse.Create(111)), Throws.TypeOf<SubprotocolException>());
         Assert.That(request.CompletionSource.Task.IsFaulted, Is.True);
     }
 
@@ -263,10 +258,9 @@ public class MessageDictionaryTests
         Request<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>> claimed = CreateRequest(111);
         dictionary.Send(claimed);
         Request<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>> replacement = CreateRequest(111);
-        using (DisposableByteBuffer content = UndecodableResponse.Create(111).AsDisposable())
+        using (MessageDictionary<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>>.ResponseScope response =
+               dictionary.BeginResponse(UndecodableResponse.Create(111)))
         {
-            using MessageDictionary<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>>.ResponseScope response =
-                dictionary.BeginResponse(content.AsSpan());
             Task<bool> expireTask = Task.Run(() => dictionary.TryExpireRequest(111));
 #pragma warning disable NUnit2045 // Completion must be confirmed before reading the result; .Result has no timeout.
             Assert.That(expireTask.Wait(1000), Is.True);
@@ -326,7 +320,7 @@ public class MessageDictionaryTests
         _testMessageDictionary.Send(request);
         _testMessageDictionary.Handle(111, responseData, 100);
 
-        using DisposableByteBuffer content = UndecodableResponse.Create(111).AsDisposable();
+        byte[] content = UndecodableResponse.Create(111);
         Assert.That(() => _testMessageDictionary.BeginResponse(content.AsSpan()), Throws.TypeOf<SubprotocolException>());
     }
 
@@ -336,7 +330,7 @@ public class MessageDictionaryTests
         MessageDictionary<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>> dictionary = CreateExpiringDictionary();
         Request<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>> request = CreateRequest(111);
         dictionary.Send(request);
-        using DisposableByteBuffer content = UndecodableResponse.Create(111).AsDisposable();
+        byte[] content = UndecodableResponse.Create(111);
 
         Request<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>> replacement = CreateRequest(112);
         IOwnedReadOnlyList<BlockHeader> rejectedData = Substitute.For<IOwnedReadOnlyList<BlockHeader>>();
@@ -373,7 +367,7 @@ public class MessageDictionaryTests
         Request<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>> request = new(message);
         dictionary.Send(request);
 
-        using DisposableByteBuffer content = UndecodableResponse.Create(111).AsDisposable();
+        byte[] content = UndecodableResponse.Create(111);
         Assert.Throws<InvalidOperationException>(() =>
         {
             using MessageDictionary<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>>.ResponseScope response =
@@ -423,10 +417,10 @@ public class MessageDictionaryTests
     private static IEnumerable<TestCaseData> UncorrelatedContents()
     {
         yield return new TestCaseData(UndecodableResponse.Create(112)).SetName("Not pending request id");
-        yield return new TestCaseData(Unpooled.WrappedBuffer([0x80])).SetName("Unreadable request id");
-        yield return new TestCaseData(Unpooled.WrappedBuffer(Array.Empty<byte>())).SetName("Empty payload");
-        yield return new TestCaseData(Unpooled.WrappedBuffer([0xc1])).SetName("List shorter than its header");
-        yield return new TestCaseData(Unpooled.WrappedBuffer([0xc2, 0x82, 0x01])).SetName("Request id shorter than its header");
+        yield return new TestCaseData(new byte[] { 0x80 }).SetName("Unreadable request id");
+        yield return new TestCaseData(Array.Empty<byte>()).SetName("Empty payload");
+        yield return new TestCaseData(new byte[] { 0xc1 }).SetName("List shorter than its header");
+        yield return new TestCaseData(new byte[] { 0xc2, 0x82, 0x01 }).SetName("Request id shorter than its header");
     }
 
     private static MessageDictionary<Eth66Message<GetBlockHeadersMessage>, IOwnedReadOnlyList<BlockHeader>> CreateExpiringDictionary() =>

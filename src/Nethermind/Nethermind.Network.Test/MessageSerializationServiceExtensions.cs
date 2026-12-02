@@ -6,6 +6,7 @@ using DotNetty.Buffers;
 using Nethermind.Core.Collections;
 using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Messages;
+using Nethermind.Network.Rlpx;
 using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.Test;
@@ -20,6 +21,12 @@ public static class MessageSerializationServiceExtensions
         using ArrayPoolSpan<byte> packet = service.Serialize(message);
         return ((ReadOnlySpan<byte>)packet).ToArray();
     }
+
+    /// <summary>
+    /// Serializes a message into a received packet of <paramref name="packetType"/>, as the transport hands it to a protocol handler.
+    /// </summary>
+    public static Packet ToPacket<T>(this IMessageSerializationService service, T message, int packetType) where T : MessageBase
+        => new(service.SerializeToArray(message)) { PacketType = packetType };
 
     /// <summary>
     /// Serializes a message into a new buffer as <see cref="PacketSender"/> sends it: its packet type followed by its content.

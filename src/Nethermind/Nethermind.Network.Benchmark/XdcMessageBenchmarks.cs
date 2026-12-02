@@ -2,17 +2,17 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Threading.Tasks;
 using Autofac;
 using BenchmarkDotNet.Attributes;
-using DotNetty.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Network.Test;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Xdc.P2P;
 using Nethermind.Xdc.Test.Helpers;
 using Nethermind.Xdc.Types;
@@ -42,7 +42,7 @@ public class XdcMessageBenchmarks
     private XdcTestBlockchain _chain = null!;
     private Func<int> _serialize = null!;
     private Func<ZeroPacket, P2PMessage> _deserialize = null!;
-    private NettyBufferPacket _body = null!;
+    private PooledPacket _body = null!;
 
     [ParamsAllValues]
     public Message Type { get; set; }
@@ -94,17 +94,16 @@ public class XdcMessageBenchmarks
     {
         _serialize = () =>
         {
-            IByteBuffer packet = service.ZeroSerialize(message);
-            int length = packet.ReadableBytes;
-            packet.Release();
+            (byte[] buffer, int length) = SocketRlpxConnection.Serialize(service, message, ArrayPool<byte>.Shared);
+            ArrayPool<byte>.Shared.Return(buffer);
             return length;
         };
         _deserialize = body => service.Deserialize<T>(body);
 
-        IByteBuffer packet = service.ZeroSerialize(message);
-        packet.SkipBytes(Rlp.LengthOf(message.AdaptivePacketType));
-        _body = new NettyBufferPacket(Unpooled.WrappedBuffer(packet.ReadAllBytesAsArray()));
-        packet.Release();
+        byte[] content = service.SerializeToArray(message);
+        byte[] rented = ArrayPool<byte>.Shared.Rent(content.Length);
+        content.CopyTo(rented, 0);
+        _body = new PooledPacket(ArrayPool<byte>.Shared, rented, 0, content.Length);
     }
 
     private static Signature[] Signatures()

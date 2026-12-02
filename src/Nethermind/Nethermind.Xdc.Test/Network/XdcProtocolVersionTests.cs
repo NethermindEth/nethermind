@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using DotNetty.Buffers;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
 using Nethermind.Core;
@@ -209,7 +208,7 @@ public class XdcProtocolVersionTests
 
         public void Receive(int packetType)
         {
-            NettyBufferPacket packet = new(Unpooled.Buffer()) { PacketType = (byte)packetType };
+            Packet packet = new(Array.Empty<byte>()) { PacketType = packetType };
             Handler.HandleMessage(packet);
         }
 

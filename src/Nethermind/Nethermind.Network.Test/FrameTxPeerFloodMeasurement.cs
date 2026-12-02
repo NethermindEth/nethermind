@@ -230,9 +230,7 @@ public class FrameTxPeerFloodMeasurement
     {
         IMessageSerializationService serializer = Build.A.SerializationService().WithEth68().TestObject;
         StatusMessage status = new() { GenesisHash = genesis.Hash!, BestHash = genesis.Hash! };
-        using DisposableByteBuffer buffer = serializer.ZeroSerialize(status).AsDisposable();
-        buffer.ReadByte();
-        handler.HandleMessage(new NettyBufferPacket(buffer) { PacketType = Eth62MessageCode.Status });
+        handler.HandleMessage(serializer.ToPacket(status, Eth62MessageCode.Status));
     }
 
     /// <summary>Wire bytes of one <c>Transactions</c> message, without the message-code prefix.</summary>
@@ -247,11 +245,7 @@ public class FrameTxPeerFloodMeasurement
 
         using TransactionsMessage message = new(transactions);
         IMessageSerializationService serializer = Build.A.SerializationService().WithEth68().TestObject;
-        using DisposableByteBuffer buffer = serializer.ZeroSerialize(message).AsDisposable();
-        buffer.ReadByte();
-        byte[] bytes = new byte[buffer.ReadableBytes];
-        buffer.ReadBytes(bytes);
-        return bytes;
+        return serializer.SerializeToArray(message);
     }
 
     private static void Emit(Shape shape, int rate, int txsPerMessage, Outcome[] outcomes)

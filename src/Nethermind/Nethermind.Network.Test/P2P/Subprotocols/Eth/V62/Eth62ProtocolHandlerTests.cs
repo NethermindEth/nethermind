@@ -39,8 +39,6 @@ using Nethermind.Synchronization;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
-using DotNetty.Buffers;
-using DotNetty.Transport.Channels;
 using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -300,11 +298,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             msg.Skip = 1;
             msg.Reverse = 1;
 
-            using DisposableByteBuffer packet = _svc.ZeroSerialize(msg).AsDisposable();
-            packet.ReadByte();
+            Packet packet = _svc.ToPacket(msg, Eth62MessageCode.GetBlockHeaders);
 
             Assert.Throws<SubprotocolException>(
-                () => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth62MessageCode.GetBlockHeaders }));
+                () => _handler.HandleMessage(packet));
         }
 
         [Test]
@@ -361,9 +358,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             StatusMessageSerializer69 serializer = new();
             byte[] packet = new byte[serializer.GetLength(status)];
             serializer.Serialize(packet, status);
-            using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(packet).AsDisposable();
 
-            Assert.That(() => HandleZeroMessage(buffer, Eth62MessageCode.Status), Throws.InstanceOf<RlpReaderException>());
+            Assert.That(() => HandleZeroMessage(packet, Eth62MessageCode.Status), Throws.InstanceOf<RlpReaderException>());
             stats.Received(statusReceived ? 0 : 1).ReportFailedValidation(_session.Node, CompatibilityValidationType.InvalidStatus);
         }
 
@@ -420,11 +416,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
 
             HandleIncomingStatusMessage();
 
-            using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(newBlockMessage).AsDisposable();
-            getBlockHeadersPacket.ReadByte();
-
             _syncManager.WhenForAnyArgs(w => w.AddNewBlock(null!, _handler)).Do(_ => throw new Exception());
-            _handler.HandleMessage(new NettyBufferPacket(getBlockHeadersPacket) { PacketType = Eth62MessageCode.NewBlock });
+            _handler.HandleMessage(_svc.ToPacket(newBlockMessage, Eth62MessageCode.NewBlock));
 
             _session.Received().InitiateDisconnect(DisconnectReason.BackgroundTaskFailure, Arg.Any<string>());
         }
@@ -446,24 +439,22 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 HandleIncomingStatusMessage();
 
             Block block = Build.A.Block.WithParent(_genesisBlock).TestObject;
-            using DisposableByteBuffer packet = messageCode switch
+            byte[] packet = messageCode switch
             {
                 Eth62MessageCode.Status => Serialize(new StatusMessage { GenesisHash = _genesisBlock.Hash, BestHash = _genesisBlock.Hash, ForkId = new ForkId(0xfc64ec04, 1150000) }),
                 Eth62MessageCode.NewBlockHashes => Serialize(new NewBlockHashesMessage((Keccak.Zero, 1UL))),
                 _ => Serialize(new NewBlockMessage { Block = block, TotalDifficulty = _genesisBlock.Difficulty + block.Difficulty })
             };
             if (trailingByte)
-                packet.WriteByte(0);
+                packet = [.. packet, 0];
 
-            Assert.That(() => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)messageCode }), trailingByte ? Throws.InstanceOf<RlpReaderException>() : Throws.Nothing);
+            Assert.That(() => _handler.HandleMessage(new Packet(packet) { PacketType = messageCode }), trailingByte ? Throws.InstanceOf<RlpReaderException>() : Throws.Nothing);
 
-            DisposableByteBuffer Serialize<T>(T message) where T : P2PMessage
+            byte[] Serialize<T>(T message) where T : P2PMessage
             {
                 using (message)
                 {
-                    DisposableByteBuffer serialized = _svc.ZeroSerialize(message).AsDisposable();
-                    serialized.ReadByte();
-                    return serialized;
+                    return _svc.SerializeToArray(message);
                 }
             }
         }
@@ -688,7 +679,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             {
                 oversizedItems[i] = TransactionsMessageSerializerTests.EncodeOversizedTypedItem(maxTxSize + 1, (byte)TxType.EIP1559);
             }
-            IByteBuffer packet = Unpooled.WrappedBuffer(TransactionsMessageSerializerTests.EncodeAsSequence(oversizedItems));
+            byte[] packet = TransactionsMessageSerializerTests.EncodeAsSequence(oversizedItems);
 
             HandleIncomingStatusMessage();
             HandleZeroMessage(packet, Eth62MessageCode.Transactions);
@@ -715,20 +706,19 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
         }
 
         /// <summary>
-        /// Calls <see cref="ZeroNettyP2PHandler.ExceptionCaught"/> with <see cref="RlpReaderException"/> directly
+        /// Calls <see cref="RlpxErrorHandler.TryHandle"/> with <see cref="RlpReaderException"/> directly
         /// (without testing the whole pipeline) and verifies disconnect was triggered.
         /// </summary>
         [Test]
         public void Disconnects_peer_on_transaction_deserialization_exception()
         {
             _txGossipPolicy.ShouldListenToGossipedTransactions.Returns(true);
-            IByteBuffer malformedTransactionsPacket = Unpooled.WrappedBuffer([0xc1, 0xc0]);
+            byte[] malformedTransactionsPacket = [0xc1, 0xc0];
 
             HandleIncomingStatusMessage();
             RlpReaderException exception = Assert.Throws<RlpReaderException>(() => HandleZeroMessage(malformedTransactionsPacket, Eth62MessageCode.Transactions));
 
-            ZeroNettyP2PHandler zeroNettyP2PHandler = new(_session, LimboLogs.Instance);
-            zeroNettyP2PHandler.ExceptionCaught(Substitute.For<IChannelHandlerContext>(), exception!);
+            RlpxErrorHandler.TryHandle(_session, exception!, LimboLogs.Instance.GetClassLogger<Eth62ProtocolHandlerTests>());
 
             _session.Received().InitiateDisconnect(
                 DisconnectReason.Exception,
@@ -1264,15 +1254,11 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
                 .InitiateDisconnect(DisconnectReason.UnexpectedHeaderHash, Arg.Any<string>());
         }
 
-        private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
-        {
-            using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(msg).AsDisposable();
-            getBlockHeadersPacket.ReadByte();
-            _handler.HandleMessage(new NettyBufferPacket(getBlockHeadersPacket) { PacketType = (byte)messageCode });
-        }
+        private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage =>
+            _handler.HandleMessage(_svc.ToPacket(msg, messageCode));
 
-        private void HandleZeroMessage(IByteBuffer msg, int messageCode) =>
-            _handler.HandleMessage(new NettyBufferPacket(msg) { PacketType = (byte)messageCode });
+        private void HandleZeroMessage(byte[] msg, int messageCode) =>
+            _handler.HandleMessage(new Packet(msg) { PacketType = messageCode });
 
         private BlockBody?[] RequestBlockBodies(params Hash256[] hashes)
         {
@@ -1299,20 +1285,16 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             newBlockMessage.Block = Build.A.Block.WithParent(_genesisBlock).TestObject;
             newBlockMessage.TotalDifficulty = _genesisBlock.Difficulty + newBlockMessage.Block.Difficulty;
 
-            using DisposableByteBuffer getBlockHeadersPacket = _svc.ZeroSerialize(newBlockMessage).AsDisposable();
-            getBlockHeadersPacket.ReadByte();
+            Packet getBlockHeadersPacket = _svc.ToPacket(newBlockMessage, Eth62MessageCode.NewBlock);
             Assert.Throws<SubprotocolException>(
-                () => _handler.HandleMessage(
-                    new NettyBufferPacket(getBlockHeadersPacket) { PacketType = Eth62MessageCode.NewBlock }));
+                () => _handler.HandleMessage(getBlockHeadersPacket));
         }
 
         private void HandleIncomingStatusMessage()
         {
             using StatusMessage statusMsg = new() { GenesisHash = _genesisBlock.Hash, BestHash = _genesisBlock.Hash };
 
-            using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
-            statusPacket.ReadByte();
-            _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+            _handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
         }
 
         [Test]
@@ -1321,9 +1303,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V62
             HandleIncomingStatusMessage();
 
             using StatusMessage filler = new() { GenesisHash = _genesisBlock.Hash, BestHash = _genesisBlock.Hash };
-            using DisposableByteBuffer packet = _svc.ZeroSerialize(filler).AsDisposable();
-            packet.ReadByte();
-            _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = 99 });
+            _handler.HandleMessage(_svc.ToPacket(filler, 99));
 
             _session.Received().InitiateDisconnect(DisconnectReason.BreachOfProtocol, Arg.Any<string>());
         }

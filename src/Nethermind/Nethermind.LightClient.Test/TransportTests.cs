@@ -11,7 +11,6 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Autofac;
-using DotNetty.Buffers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -71,7 +70,6 @@ using ISession = Nethermind.Network.P2P.ISession;
 using Eth62Messages = Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Eth63Messages = Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
 using Eth66Messages = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
-using ReferenceCountUtil = DotNetty.Common.Utilities.ReferenceCountUtil;
 
 namespace Nethermind.LightClient.Test;
 
@@ -2459,7 +2457,6 @@ public class TransportTests
         Assert.That(peers.Fallback.Requests, Is.Empty, "a complete fallback makes missing paging context fail without a timeout");
         Assert.That(peers.Server.FindHeader(header.Hash!), Is.Null);
         Assert.That(peers.Sessions.Sum(peer => peer.BodyRequests), Is.Zero);
-        Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
     }
 
     [Test]
@@ -2502,7 +2499,6 @@ public class TransportTests
         Assert.That(peers.Primary.WireErrors.Select(error => error.Message),
             invalid == "count" ? Has.Some.Contains("exceeds the request") : Is.Empty);
         Assert.That(peers.Server.FindHeader(header.Hash!), Is.Null);
-        Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
     }
 
     [Test]
@@ -2606,7 +2602,6 @@ public class TransportTests
             Assert.That(async () => await request, Throws.InstanceOf<OperationCanceledException>());
             using IDisposable assertionScope = Assert.EnterMultipleScope();
             Assert.That(peers.Server.FindHeader(header.Hash!), Is.Null);
-            Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
         }
         finally
         {
@@ -4594,7 +4589,6 @@ public class TransportTests
                 Assert.That(pending.Take(3).All(task => task.IsCompletedSuccessfully), Is.True);
                 Assert.That(pending[3].IsCompleted, Is.True, "Shutdown must join the suffix coordinator's last reserved owner.");
                 Assert.That(headers.All(header => peers.Server.FindHeader(header.Hash!) is null), Is.True);
-                Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
             }
             Assert.That(async () => await pending[3], Throws.InstanceOf<OperationCanceledException>());
         }
@@ -4636,7 +4630,6 @@ public class TransportTests
             Assert.That(peers.Fallback.Requests, Is.Empty);
             Assert.That(headers.All(header => peers.Server.FindHeader(header.Hash!) is null), Is.True);
             Assert.That(peers.Sessions.Sum(peer => peer.BodyRequests), Is.Zero);
-            Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
             Assert.That(peers.Sessions.Select(peer => peer.SyncPeer), Is.All.InstanceOf<Eth63ProtocolHandler>());
             foreach (ReceiptRequest request in peers.Primary.Requests)
                 Assert.That(request.Limits, Is.EqualTo(request.Hashes.Select(hash =>
@@ -4713,7 +4706,6 @@ public class TransportTests
             Assert.That(peers.Sessions.Sum(peer => peer.Requests.Count), Is.EqualTo(wires));
             if (invalid == "count") Assert.That(peers.Primary.WireErrors.Select(error => error.Message), Has.Some.Contains("exceeds the request"));
             Assert.That(headers.All(header => peers.Server.FindHeader(header.Hash!) is null), Is.True);
-            Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
         }
     }
 
@@ -4753,7 +4745,6 @@ public class TransportTests
                 Assert.That(peers.Primary.Requests, Has.Count.EqualTo(2));
                 Assert.That(peers.Fallback.Requests, Is.Empty);
                 Assert.That(headers.All(header => peers.Server.FindHeader(header.Hash!) is null), Is.True);
-                Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
             }
         }
         finally
@@ -4938,7 +4929,6 @@ public class TransportTests
         private readonly ISession _session = Substitute.For<ISession>();
         private readonly IMessageSerializationService _serializer;
         private readonly IZeroProtocolHandler _handler;
-        private readonly ConcurrentQueue<IByteBuffer> _buffers = new();
         private readonly ConcurrentDictionary<long, ReceiptRequest> _pending = new();
         private int _bodyRequests;
         internal ISyncPeer SyncPeer => (ISyncPeer)_handler;
@@ -4948,7 +4938,6 @@ public class TransportTests
         internal bool Paged;
         private readonly int _version;
         internal int BodyRequests => Volatile.Read(ref _bodyRequests);
-        internal bool BuffersReleased => _buffers.All(buffer => buffer.ReferenceCount == 0);
 
         internal ReceiptPeer(ReceiptPeers owner, IContainer services, BlockHeader initial, int identity, int version)
         {
@@ -5064,7 +5053,7 @@ public class TransportTests
 
         private void Deliver(P2PMessage message)
         {
-            IByteBuffer buffer = message switch
+            byte[] content = message switch
             {
                 StatusMessage69 value => SerializeMessage(_serializer, value),
                 Eth62Messages.StatusMessage value => SerializeMessage(_serializer, value),
@@ -5075,19 +5064,16 @@ public class TransportTests
                 Eth66Messages.BlockBodiesMessage value => SerializeMessage(_serializer, value),
                 _ => throw new ArgumentException("Unexpected ETH test message.", nameof(message)),
             };
-            _buffers.Enqueue(buffer);
-            NettyBufferPacket packet = new(buffer) { PacketType = (byte)message.PacketType };
-            try { _handler.HandleMessage(packet); }
-            finally { ReferenceCountUtil.Release(packet); }
+            _handler.HandleMessage(new Packet(content) { PacketType = message.PacketType });
         }
 
         public void Dispose() => _handler.Dispose();
     }
 
-    private static IByteBuffer SerializeMessage<T>(IMessageSerializationService serializer, T message) where T : P2PMessage
+    private static byte[] SerializeMessage<T>(IMessageSerializationService serializer, T message) where T : P2PMessage
     {
         using ArrayPoolSpan<byte> encoded = serializer.Serialize(message);
-        return Unpooled.WrappedBuffer(encoded.AsReadOnlyMemory().ToArray());
+        return encoded.AsReadOnlyMemory().ToArray();
     }
 
     private static IZeroProtocolHandler CreateProtocolHandler(IContainer services, ISession session, string protocol, int version)
@@ -5127,14 +5113,7 @@ public class TransportTests
                 }
                 else
                 {
-                    IByteBuffer buffer = Serialize(message);
-                    try
-                    {
-                        byte[] rlp = new byte[buffer.ReadableBytes];
-                        buffer.ReadBytes(rlp);
-                        _response.TrySetResult((message.PacketType, rlp));
-                    }
-                    finally { buffer.Release(); }
+                    _response.TrySetResult((message.PacketType, Serialize(message)));
                 }
             });
         }
@@ -5155,17 +5134,12 @@ public class TransportTests
             _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
         }
 
-        private void Deliver(P2PMessage message)
-        {
-            IByteBuffer buffer = Serialize(message);
-            NettyBufferPacket packet = new(buffer) { PacketType = (byte)message.PacketType };
-            try { _handler.HandleMessage(packet); }
-            finally { ReferenceCountUtil.Release(packet); }
-        }
+        private void Deliver(P2PMessage message) =>
+            _handler.HandleMessage(new Packet(Serialize(message)) { PacketType = message.PacketType });
 
         public void Dispose() => _handler.Dispose();
 
-        private IByteBuffer Serialize(P2PMessage message) => message switch
+        private byte[] Serialize(P2PMessage message) => message switch
         {
             GetAccountRangeMessage value => SerializeMessage(_serializer, value),
             AccountRangeMessage value => SerializeMessage(_serializer, value),

@@ -1047,7 +1047,7 @@ namespace Nethermind.Network.Test
         /// <summary>Completes the handshake and P2P init, which is when a session's deferred disconnect takes effect.</summary>
         private static void InitializeSessions(Peer peer)
         {
-            PacketSender packetSender = new(Substitute.For<IMessageSerializationService>(), LimboLogs.Instance, TimeSpan.Zero);
+            IPacketSender packetSender = Substitute.For<IPacketSender>();
 
             void EnsureSession(ISession? session)
             {

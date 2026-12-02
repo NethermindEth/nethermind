@@ -3,13 +3,13 @@
 
 using System;
 using System.Collections.Generic;
-using DotNetty.Buffers;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
-using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Network.Test.Builders;
+using Nethermind.Network.Test.Rlpx.Sockets;
 using Nethermind.Serialization.FluentRlp;
 using NUnit.Framework;
 
@@ -56,45 +56,48 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V63
                 .With(new NodeDataMessageSerializer())
                 .With(new Network.P2P.Subprotocols.Eth.V66.Messages.NodeDataMessageSerializer())
                 .TestObject;
-            IByteBuffer packet = eth66
+            byte[] content = eth66
                 ? Serialize(new Network.P2P.Subprotocols.Eth.V66.Messages.NodeDataMessage(1, NodeData(entry)))
                 : Serialize(NodeData(entry));
+            if (trailingByte) content = [.. content, 0];
+
+            TrackingArrayPool pool = new();
+            byte[] buffer = pool.Rent(content.Length);
+            content.CopyTo(buffer, 0);
+            PooledPacket packet = new(pool, buffer, 0, content.Length);
 
             if (trailingByte)
             {
-                packet.WriteByte(0);
                 Assert.Throws<RlpReaderException>(() => Deserialize());
-                Assert.That(packet.ReferenceCount, Is.EqualTo(1), "packet released with the rejected message");
                 packet.Release();
+                Assert.That(pool.Outstanding, Is.Empty, "packet released with the rejected message");
                 return;
             }
 
             NodeDataMessage deserialized = Deserialize();
+            packet.Release();
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(deserialized.Data[0].ToArray(), Is.EqualTo(entry));
-                Assert.That(deserialized.Data[0].Overlaps(packet.Array), Is.True, "entry points into the packet");
-                Assert.That(packet.ReferenceCount, Is.EqualTo(2), "packet held by the message");
+                Assert.That(deserialized.Data[0].Overlaps(buffer), Is.True, "entry points into the packet");
+                Assert.That(pool.Outstanding, Is.Not.Empty, "packet held by the message");
             }
 
             deserialized.Dispose();
-            Assert.That(packet.ReferenceCount, Is.EqualTo(1), "packet released with the message");
-            packet.Release();
+            Assert.That(pool.Outstanding, Is.Empty, "packet released with the message");
 
             static NodeDataMessage NodeData(byte[] entry) => new(new ByteArrayListAdapter(new ArrayPoolList<byte[]>(1) { entry }));
 
             NodeDataMessage Deserialize() => eth66
-                ? service.Deserialize<Network.P2P.Subprotocols.Eth.V66.Messages.NodeDataMessage>(new NettyBufferPacket(packet)).EthMessage
-                : service.Deserialize<NodeDataMessage>(new NettyBufferPacket(packet));
+                ? service.Deserialize<Network.P2P.Subprotocols.Eth.V66.Messages.NodeDataMessage>(packet).EthMessage
+                : service.Deserialize<NodeDataMessage>(packet);
 
-            IByteBuffer Serialize<T>(T message) where T : P2PMessage
+            byte[] Serialize<T>(T message) where T : P2PMessage
             {
                 using (message)
                 {
-                    IByteBuffer serialized = service.ZeroSerialize(message);
-                    serialized.SkipBytes(1);
-                    return serialized;
+                    return service.SerializeToArray(message);
                 }
             }
         }

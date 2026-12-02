@@ -3,7 +3,6 @@
 
 using System.Collections.Generic;
 using System.Linq;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -95,9 +94,8 @@ public class PooledTransactionsMessageSerializerTests
     [TestCaseSource(nameof(GetTransactionMessages))]
     public void Should_contain_network_form_tx_wrapper(PooledTransactionsMessage transactionsMessage)
     {
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024 * 130).AsDisposable();
         PooledTransactionsMessageSerializer serializer = new();
-        serializer.Serialize(buffer, transactionsMessage);
+        byte[] buffer = serializer.SerializeToArray(transactionsMessage);
         using PooledTransactionsMessage deserializedMessage = serializer.Deserialize(buffer);
         foreach (MempoolTransaction tx in deserializedMessage.Transactions)
         {

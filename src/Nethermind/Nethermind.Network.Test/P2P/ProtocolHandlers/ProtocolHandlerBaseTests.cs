@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -67,11 +66,11 @@ public class ProtocolHandlerBaseTests
         public void ScheduleTransactionServe(GetPooledTransactionsMessage request) =>
             BackgroundTaskScheduler.TryScheduleSyncServe(request, static (_, _) => ValueTask.FromResult(new TestResponseMessage()));
         public TestRequestMessage Deserialize(byte[] data) => Deserialize<TestRequestMessage>(data);
-        public void HandleProjectionFailure(MessageDictionary<ProjectionRequestMessage, int> requests, IByteBuffer content) =>
+        public void HandleProjectionFailure(MessageDictionary<ProjectionRequestMessage, int> requests, byte[] content) =>
             HandleCorrelatedResponse<ProjectionRequestMessage, ProjectionResponseMessage, int>(
                 requests,
-                new NettyBufferPacket(content),
-                content.ReadableBytes,
+                new Packet(content),
+                content.Length,
                 static (_, _) => throw new InvalidOperationException("projection failed"));
         public override void Init() { }
         public override void Dispose() { }
@@ -428,7 +427,7 @@ public class ProtocolHandlerBaseTests
         Request<ProjectionRequestMessage, int> request = new(new ProjectionRequestMessage(111));
         requests.Send(request);
 
-        using DisposableByteBuffer content = UndecodableResponse.Create(111).AsDisposable();
+        byte[] content = UndecodableResponse.Create(111);
         Assert.That(() => handler.HandleProjectionFailure(requests, content), Throws.TypeOf<InvalidOperationException>());
 
         using (Assert.EnterMultipleScope())

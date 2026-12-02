@@ -6,8 +6,6 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
-using DotNetty.Common.Utilities;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
@@ -24,6 +22,8 @@ using Nethermind.Network.P2P.Subprotocols.Snap;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
+using Nethermind.Network.Test.Rlpx.Sockets;
 using Nethermind.State.Snap;
 using Nethermind.State.SnapServer;
 using Nethermind.Stats;
@@ -112,18 +112,12 @@ public class Snap1ProtocolHandlerTests
                             Task.Delay(RealTimeStall).Wait();
                         }
 
-                        IByteBuffer buffer = MessageSerializationService.ZeroSerialize(new AccountRangeMessage()
+                        Packet packet = MessageSerializationService.ToPacket(new AccountRangeMessage()
                         {
                             PathsWithAccounts = new ArrayPoolList<PathWithAccount>(1) { new(Keccak.Zero, AccountStruct.TotallyEmpty) },
                             RequestId = accountRangeMessage.RequestId,
-                        });
-                        buffer.ReadByte(); // Need to skip adaptive type
-
-                        NettyBufferPacket packet = new(buffer);
-
-                        packet.PacketType = Snap1MessageCode.AccountRange;
+                        }, Snap1MessageCode.AccountRange);
                         Snap1ProtocolHandler.HandleMessage(packet);
-                        ReferenceCountUtil.Release(packet); // releases buffer
                     });
                 return this;
             }
@@ -249,8 +243,7 @@ public class Snap1ProtocolHandlerTests
             GetStorageRangeMessage request = call.Arg<GetStorageRangeMessage>();
             try
             {
-                using DisposableByteBuffer encoded = serializer.ZeroSerialize(request).AsDisposable();
-                Assert.That(encoded.ReadableBytes, Is.GreaterThan(0));
+                Assert.That(serializer.SerializeToArray(request), Is.Not.Empty);
             }
             finally
             {
@@ -292,20 +285,8 @@ public class Snap1ProtocolHandlerTests
         }
     }
 
-    private static void Deliver<T>(Snap1ProtocolHandler handler, IMessageSerializationService serializer, T message) where T : P2PMessage
-    {
-        using DisposableByteBuffer buffer = serializer.ZeroSerialize(message).AsDisposable();
-        buffer.ReadByte();
-        NettyBufferPacket packet = new(buffer.RetainedDuplicate()) { PacketType = (byte)message.PacketType };
-        try
-        {
-            handler.HandleMessage(packet);
-        }
-        finally
-        {
-            ReferenceCountUtil.Release(packet);
-        }
-    }
+    private static void Deliver<T>(Snap1ProtocolHandler handler, IMessageSerializationService serializer, T message) where T : P2PMessage =>
+        handler.HandleMessage(serializer.ToPacket(message, message.PacketType));
 
     [Test]
     public void GetPathGroups_rejects_missing_account_path()
@@ -350,25 +331,7 @@ public class Snap1ProtocolHandlerTests
             Bytes = 1234
         };
 
-        IByteBuffer? buffer = serializer.ZeroSerialize(request);
-        try
-        {
-            buffer.ReadByte();
-            NettyBufferPacket packet = new(buffer) { PacketType = Snap1MessageCode.GetTrieNodes };
-            buffer = null;
-            try
-            {
-                handler.HandleMessage(packet);
-            }
-            finally
-            {
-                ReferenceCountUtil.Release(packet);
-            }
-        }
-        finally
-        {
-            buffer?.SafeRelease();
-        }
+        handler.HandleMessage(serializer.ToPacket(request, Snap1MessageCode.GetTrieNodes));
 
         snapServer.Received(1).GetTrieNodes(Arg.Any<IReadOnlyList<PathGroup>>(), request.RootHash, request.Bytes, Arg.Any<CancellationToken>());
     }
@@ -411,10 +374,10 @@ public class Snap1ProtocolHandlerTests
         MessageDictionary<GetAccountRangeMessage, AccountRangeMessage> dictionary = GetAccountRangeDictionary(handler);
         Expire(dictionary, request!.RequestId);
 
-        using PooledBufferLeakDetector detector = new();
-        HandleUndecodableResponse(handler, detector, request.RequestId);
-        Assert.That(() => HandleUndecodableResponse(handler, detector, request.RequestId), Throws.TypeOf<SubprotocolException>());
-        Assert.That(() => HandleUndecodableResponse(handler, detector, request.RequestId + 1), Throws.TypeOf<SubprotocolException>());
+        TrackingArrayPool pool = new();
+        HandleUndecodableResponse(handler, pool, request.RequestId);
+        Assert.That(() => HandleUndecodableResponse(handler, pool, request.RequestId), Throws.TypeOf<SubprotocolException>());
+        Assert.That(() => HandleUndecodableResponse(handler, pool, request.RequestId + 1), Throws.TypeOf<SubprotocolException>());
 
         Exception? responseException = null;
         try
@@ -426,7 +389,11 @@ public class Snap1ProtocolHandlerTests
             responseException = exception;
         }
 
-        Assert.That(responseException, Is.TypeOf<TimeoutException>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(responseException, Is.TypeOf<TimeoutException>());
+            Assert.That(pool.Outstanding, Is.Empty, "packet buffers returned");
+        }
     }
 
     [Test]
@@ -464,11 +431,18 @@ public class Snap1ProtocolHandlerTests
         Assert.That(SpinWait.SpinUntil(() => dictionary.TryExpireRequest(requestId), TimeSpan.FromSeconds(1)), Is.True);
     }
 
-    private static void HandleUndecodableResponse(Snap1ProtocolHandler handler, PooledBufferLeakDetector detector, long requestId)
+    private static void HandleUndecodableResponse(Snap1ProtocolHandler handler, TrackingArrayPool pool, long requestId)
     {
-        using DisposableByteBuffer source = UndecodableResponse.Create(requestId).AsDisposable();
-        using DisposableByteBuffer content = detector.Allocator.Buffer(source.ReadableBytes).AsDisposable();
-        content.WriteBytes(source, source.ReaderIndex, source.ReadableBytes);
-        handler.HandleMessage(new NettyBufferPacket(content) { PacketType = Snap1MessageCode.AccountRange });
+        byte[] content = UndecodableResponse.Create(requestId);
+        PooledPacket packet = new(pool, pool.Rent(content.Length), 0, content.Length) { PacketType = Snap1MessageCode.AccountRange };
+        content.CopyTo(packet.Buffer, 0);
+        try
+        {
+            handler.HandleMessage(packet);
+        }
+        finally
+        {
+            packet.Release();
+        }
     }
 }

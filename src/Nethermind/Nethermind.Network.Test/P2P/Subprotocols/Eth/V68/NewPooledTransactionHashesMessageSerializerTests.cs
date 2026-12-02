@@ -4,7 +4,6 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -147,10 +146,9 @@ public class NewPooledTransactionHashesMessageSerializerTests
             Enumerable.Repeat((byte)2, count).ToPooledList(count),
             Enumerable.Repeat(100, count).ToPooledList(count),
             Enumerable.Repeat(TestItem.KeccakA.ValueHash256, count).ToPooledList(count));
-        using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(serializer.SerializeToArray(source)).AsDisposable();
+        byte[] buffer = serializer.SerializeToArray(source);
         for (int i = 0; i < 100; i++)
         {
-            buffer.SetReaderIndex(0);
             using NewPooledTransactionHashesMessage68 message = serializer.Deserialize(buffer);
             foreach (ref readonly ValueHash256 hash in message.Hashes.AsSpan())
                 if (hash != TestItem.KeccakA.ValueHash256) throw new InvalidOperationException();
@@ -159,7 +157,6 @@ public class NewPooledTransactionHashesMessageSerializerTests
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 100; i++)
         {
-            buffer.SetReaderIndex(0);
             using NewPooledTransactionHashesMessage68 message = serializer.Deserialize(buffer);
             foreach (ref readonly ValueHash256 hash in message.Hashes.AsSpan())
                 if (hash != TestItem.KeccakA.ValueHash256) throw new InvalidOperationException();
@@ -238,12 +235,12 @@ public class NewPooledTransactionHashesMessageSerializerTests
             new[] { 1, 128, 65536 }.ToPooledList(),
             new[] { TestItem.KeccakA.ValueHash256, TestItem.KeccakB.ValueHash256, TestItem.KeccakC.ValueHash256 }.ToPooledList());
         byte[] bytes = serializer.SerializeToArray(source);
-        using DisposableByteBuffer buffer = Unpooled.Buffer(bytes.Length + 7).WriteZero(7).WriteBytes(bytes).AsDisposable();
+        byte[] buffer = new byte[bytes.Length + 7];
+        bytes.CopyTo(buffer, 7);
         for (int length = 0; length < bytes.Length; length++)
         {
-            buffer.SetIndex(7, 7 + length);
             // NUnit 5.0.0 Assert.Catch(Action, string) only matches exactly System.Exception, so pass the type explicitly
-            Exception error = Assert.Catch(typeof(Exception), () => serializer.Deserialize(buffer), $"cut {length}");
+            Exception error = Assert.Catch(typeof(Exception), () => serializer.Deserialize(buffer.AsSpan(7, length)), $"cut {length}");
             Assert.That(error, Is.InstanceOf<RlpReaderException>().Or.InstanceOf<IndexOutOfRangeException>()
                 .Or.InstanceOf<ArgumentOutOfRangeException>(), $"cut {length}");
             using NewPooledTransactionHashesMessage68 next = serializer.Deserialize(bytes);

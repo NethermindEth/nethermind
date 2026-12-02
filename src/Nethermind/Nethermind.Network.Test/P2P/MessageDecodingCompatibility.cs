@@ -4,10 +4,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using DotNetty.Buffers;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.Rlpx;
-using Nethermind.Serialization.Rlp;
+using Nethermind.Network.Rlpx.Sockets;
+using Nethermind.Network.Test.Rlpx.Sockets;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Test.P2P;
@@ -25,7 +25,7 @@ public static class MessageDecodingCompatibility
     public sealed record Sample(
         Type MessageType,
         Func<IMessageSerializationService, byte[]> Payload,
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> Deserialize,
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> Deserialize,
         bool AcceptsTrailingByte)
     {
         public static Sample Of<T>(Func<T> create, bool acceptsTrailingByte = false) where T : P2PMessage =>
@@ -37,15 +37,13 @@ public static class MessageDecodingCompatibility
         {
             using (message)
             {
-                using DisposableByteBuffer packet = service.ZeroSerialize(message).AsDisposable();
-                packet.SkipBytes(Rlp.LengthOf(message.AdaptivePacketType));
-                return packet.ReadAllBytesAsArray();
+                return service.SerializeToArray(message);
             }
         }
     }
 
-    public static Func<IMessageSerializationService, IByteBuffer, P2PMessage> Deserializer<T>() where T : P2PMessage =>
-        static (service, buffer) => service.Deserialize<T>(new NettyBufferPacket(buffer));
+    public static Func<IMessageSerializationService, ZeroPacket, P2PMessage> Deserializer<T>() where T : P2PMessage =>
+        static (service, packet) => service.Deserialize<T>(packet);
 
     /// <summary>
     /// Asserts every <see cref="P2PMessage"/> with a registered <see cref="IMessageSerializer{T}"/> has one of <paramref name="samples"/>.
@@ -80,23 +78,23 @@ public static class MessageDecodingCompatibility
     public static void AssertReleasesBuffer(IMessageSerializationService service, Sample sample)
     {
         byte[] payload = sample.Payload(service);
+        TrackingArrayPool pool = new();
         for (int length = 0; length <= payload.Length + 1; length++)
         {
-            IByteBuffer buffer = Unpooled.Buffer(length + 1);
-            buffer.WriteByte(0);
-            buffer.WriteBytes(payload.AsSpan(0, Math.Min(length, payload.Length)));
-            if (length > payload.Length) buffer.WriteByte(0);
-            buffer.SkipBytes(1);
+            byte[] buffer = pool.Rent(length + 1);
+            payload.AsSpan(0, Math.Min(length, payload.Length)).CopyTo(buffer.AsSpan(1));
+            if (length > payload.Length) buffer[length] = 0;
+            PooledPacket packet = new(pool, buffer, 1, length);
             try
             {
-                using P2PMessage message = sample.Deserialize(service, buffer);
+                using P2PMessage message = sample.Deserialize(service, packet);
             }
             catch (Exception exception) when (exception is not AssertionException)
             {
             }
 
-            Assert.That(buffer.ReferenceCount, Is.EqualTo(1), $"{length} of {payload.Length} bytes");
-            buffer.Release();
+            packet.Release();
+            Assert.That(pool.Outstanding, Is.Empty, $"{length} of {payload.Length} bytes");
         }
     }
 
@@ -104,22 +102,16 @@ public static class MessageDecodingCompatibility
     /// Reports whether the payload decodes. Each serializer rejects a payload it does not read in full where the
     /// handlers require that.
     /// </summary>
-    public static bool IsAccepted(IMessageSerializationService service, Func<IMessageSerializationService, IByteBuffer, P2PMessage> deserialize, byte[] payload)
+    public static bool IsAccepted(IMessageSerializationService service, Func<IMessageSerializationService, ZeroPacket, P2PMessage> deserialize, byte[] payload)
     {
-        IByteBuffer buffer = Unpooled.Buffer(payload.Length);
-        buffer.WriteBytes(payload);
         try
         {
-            using P2PMessage message = deserialize(service, buffer);
+            using P2PMessage message = deserialize(service, new Packet(payload));
             return true;
         }
         catch (Exception exception) when (exception is not AssertionException)
         {
             return false;
-        }
-        finally
-        {
-            buffer.Release();
         }
     }
 }
