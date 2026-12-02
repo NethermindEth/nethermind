@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Multiformats.Address;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Logging;
 using Nethermind.Network.Libp2p;
 using NSubstitute;
