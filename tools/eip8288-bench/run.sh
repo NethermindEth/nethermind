@@ -19,7 +19,7 @@ mkdir -p "$out"
 arch=$(uname -m); case $arch in x86_64) rid=linux-x64 ;; aarch64) rid=linux-arm64 ;; *) echo "unsupported $arch"; exit 1 ;; esac
 
 BENCH_NETHERMIND_COMMIT=$(git -C "$root" rev-parse HEAD)
-BENCH_LEAN_PACKAGE=$(sed -nE 's/.*Include="Nethermind.Crypto.Lean" Version="([^"]+)".*/\1/p' "$root/Directory.Packages.props")
+BENCH_LEAN_PACKAGE=$(sed -nE 's/.*Include="Ethereum.LeanPq" Version="([^"]+)".*/\1/p' "$root/Directory.Packages.props")
 export BENCH_NETHERMIND_COMMIT BENCH_LEAN_PACKAGE BENCH_BIN=$out/bin POOL=$out/signatures.bin
 {
   echo "commit $BENCH_NETHERMIND_COMMIT"; echo "lean package $BENCH_LEAN_PACKAGE"; echo "machine ${BENCH_MACHINE_TYPE:-unknown}"
@@ -65,7 +65,7 @@ done
 
 {
   echo "# EIP-8288 mempool benchmark"; echo
-  echo "Nethermind \`$BENCH_NETHERMIND_COMMIT\`, Nethermind.Crypto.Lean $BENCH_LEAN_PACKAGE, machine ${BENCH_MACHINE_TYPE:-unknown}, $host_cpus vCPUs, EIP-7870 profiles at $SCALE."
+  echo "Nethermind \`$BENCH_NETHERMIND_COMMIT\`, Ethereum.LeanPq $BENCH_LEAN_PACKAGE, machine ${BENCH_MACHINE_TYPE:-unknown}, $host_cpus vCPUs, EIP-7870 profiles at $SCALE."
   for f in "$out"/mempool/*/*/aggregate.md "$out"/mempool/*/*/run*/summary.md; do
     if [[ -f $f ]]; then echo; cat "$f"; fi
   done

@@ -18,9 +18,9 @@ using NUnit.Framework;
 
 namespace Nethermind.Consensus.Test.ProofAggregation;
 
-/// <summary>The EIP-8437 conformance vectors (Marchhill/EIPs#29 at 43a96746, <c>assets/eip-8437</c>, on proof frames):
-/// wrapper encoding, announcement hints and <c>tx-id</c>s, compact references, normalization of a complete transaction, and
-/// the pinned aggregate proof.</summary>
+/// <summary>The EIP-8437 conformance vectors (Marchhill/EIPs#29 at c9e56e57, <c>assets/eip-8437</c>): wrapper encoding,
+/// announcement hints and flags, transaction hashes, compact references, normalization of a complete transaction, and the
+/// pinned leanVM aggregate.</summary>
 public class Eip8437VectorTests
 {
     private static readonly string Directory = Path.Combine(TestContext.CurrentContext.TestDirectory, "ProofAggregation", "Eip8437Vectors");
@@ -56,7 +56,7 @@ public class Eip8437VectorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(wrapper!.EncodedTransactions.Select(static e => ProofWrapperCodec.EncodingHash(e)), Contains.Item(ProofWrapperCodec.EncodingHash(normalized)));
-            Assert.That(wrapper.Manifest, Contains.Item(pooled.Hash), "the complete form has the aggregate form's tx-id");
+            Assert.That(wrapper.Manifest, Contains.Item(FrameTxId.Compute(pooled, stable: true)), "the complete form has the aggregate form's hash");
         }
     }
 
@@ -120,8 +120,8 @@ public class Eip8437VectorTests
         Assert.That(announced, Is.EquivalentTo(expected));
     }
 
-    /// <summary>The genuine aggregate proof verifies under the pinned recursive key and its one-byte mutation does not; both
-    /// match their announcements, as the transport checks run before proof verification.</summary>
+    /// <summary>The genuine leanVM aggregate verifies against its exact claims and its one-byte mutation does not; both match
+    /// their announcements, as the transport checks run before proof verification.</summary>
     [Test]
     public void ProofVectors_VerifyWithThePinnedBackend()
     {
@@ -144,7 +144,7 @@ public class Eip8437VectorTests
         {
             NativeLeanProofVerifier.Instance.EnsureAvailable();
         }
-        catch (InvalidOperationException exception)
+        catch (NativeLeanBackendException exception)
         {
             Assume.That(false, exception.Message);
         }
@@ -162,7 +162,8 @@ public class Eip8437VectorTests
 
     private static byte[] Announcement(ProofWrapper wrapper)
     {
-        byte[] content = [.. Rlp.Encode(wrapper.Length), .. Rlp.Encode(wrapper.Hash), .. Rlp.Encode(new Hash256(wrapper.DepsHash)), .. Rlp.Encode(new Hash256(wrapper.TxsHash))];
+        byte[] content = [.. Rlp.Encode(wrapper.Length), .. Rlp.Encode(wrapper.Hash), .. Rlp.Encode(new Hash256(wrapper.DepsHash)),
+            .. Rlp.Encode(new Hash256(wrapper.TxsHash)), .. Rlp.Encode((ulong)wrapper.Flags)];
         byte[] announcement = new byte[Rlp.LengthOfSequence(content.Length)];
         content.CopyTo(announcement, Rlp.StartSequence(announcement, 0, content.Length));
         return announcement;
