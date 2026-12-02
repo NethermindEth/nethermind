@@ -241,6 +241,17 @@ public static class FrameTxValidation
         return error is null;
     }
 
+    /// <summary>Whether a proof frame of <paramref name="transaction"/> is stripped, see <see cref="TxFrame.IsProofStripped"/>.</summary>
+    public static bool HasStrippedProof(Transaction transaction)
+    {
+        foreach (TxFrame frame in transaction.Frames ?? [])
+        {
+            if (frame.IsProofStripped) return true;
+        }
+
+        return false;
+    }
+
     /// <summary>The number of leading proof frames of <paramref name="frames"/>, <c>TXPARAM_PROOF_COUNT</c>.</summary>
     public static int ProofFrameCount(TxFrame[] frames)
     {
