@@ -224,7 +224,8 @@ internal static class MempoolLoad
         secp256k1[0] = signature.RecoveryId;
         signature.Bytes.CopyTo(secp256k1.AsSpan(1));
         frames[0] = Proof(Eip8141Constants.Secp256k1VerifierAddress, key.Address.Bytes, default, secp256k1, frames[0].ExecutionGasLimit);
-        transaction.Hash = transaction.CalculateHash();
+        // The genesis enables EIP-8288, under which nodes key frame transactions by their stable identity.
+        transaction.Hash = FrameTxId.Compute(transaction, stable: true);
         return transaction;
     }
 
