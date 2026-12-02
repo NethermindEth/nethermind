@@ -54,6 +54,12 @@ Per-run output in `<out>`:
 - Arms alternate run by run.
 - Output: `aggregate.md` per profile and arm, `host.txt`, and `summary.md` with everything.
 
+## Summary: `tools/eip8288-bench/summarize.cs`
+
+`dotnet run --file tools/eip8288-bench/summarize.cs -- <dir>` reads every `builder.jsonl` and mempool `results.json` under `<dir>`.
+It prints a Markdown table: per metric, the median across runs and, from three runs on, a 95% percentile-bootstrap interval of
+that median. `run-eip8288-calibration.yml` runs both benchmarks and publishes this table in the run summary.
+
 ## Caveats
 
 - Builder `proveMs` comes from 3 iterations of one launch. Repeat the script for independent samples.
@@ -63,3 +69,4 @@ Per-run output in `<out>`:
   - Compare arms only within one run of `run.sh`.
   - Compare hosts only on the same machine type.
 - Mempool latency includes the load generator's own submission time. With fewer than 20 samples, p95 and p99 are the maximum.
+- With 3-5 runs, the bootstrap interval of the median is close to the range of the runs; treat it as a spread, not a tight bound.
