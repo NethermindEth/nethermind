@@ -4,6 +4,7 @@
 using System;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Serialization.Rlp;
@@ -53,9 +54,11 @@ public static class FrameTxProofVerifier
             Address verifier = frame.Target ?? tx.SenderAddress!;
             if (!spec.IsPrecompile(verifier) || (verifierPrecompiles ?? GetVerifierPrecompile)(verifier) is not { } precompile) continue;
 
-            ReadOnlyMemory<byte> input = ResolveInput(frame, ref sigHash, tx);
+            // verifier || resolved input: the held-claim key's preimage, its tail the precompile's input.
+            using ArrayPoolSpan<byte> preimage = ResolveClaim(frame, verifier, ref sigHash, tx);
+            ReadOnlyMemory<byte> input = preimage.AsReadOnlyMemory()[Address.Size..];
             ValueHash256 claimKey = default;
-            if (heldClaims is not null && CoversGas(frame, precompile, spec, input) && heldClaims.Get(claimKey = HeldClaimKey(verifier, input.Span))) continue;
+            if (heldClaims is not null && CoversGas(frame, precompile, spec, input) && heldClaims.Get(claimKey = ValueKeccak.Compute(preimage))) continue;
 
             if (evaluated++ > 0 && preempt?.Invoke() == true)
             {
@@ -75,21 +78,14 @@ public static class FrameTxProofVerifier
         return true;
     }
 
-    private static ReadOnlyMemory<byte> ResolveInput(TxFrame frame, ref ValueHash256? sigHash, Transaction tx)
+    private static ArrayPoolSpan<byte> ResolveClaim(TxFrame frame, Address verifier, ref ValueHash256? sigHash, Transaction tx)
     {
-        if (!frame.ProvesSigHash) return frame.Data;
-
-        byte[] resolved = frame.Data.ToArray();
-        (sigHash ??= FrameTxSigHash.ComputeValue(tx)).Bytes.CopyTo(resolved.AsSpan(Hash256.Size));
-        return resolved;
-    }
-
-    private static ValueHash256 HeldClaimKey(Address verifier, ReadOnlySpan<byte> input)
-    {
-        byte[] preimage = new byte[Address.Size + input.Length];
-        verifier.Bytes.CopyTo(preimage.AsSpan());
-        input.CopyTo(preimage.AsSpan(Address.Size));
-        return ValueKeccak.Compute(preimage);
+        ArrayPoolSpan<byte> preimage = new(Address.Size + frame.Data.Length);
+        Span<byte> span = preimage;
+        verifier.Bytes.CopyTo(span);
+        frame.Data.Span.CopyTo(span[Address.Size..]);
+        if (frame.ProvesSigHash) (sigHash ??= FrameTxSigHash.ComputeValue(tx)).Bytes.CopyTo(span[(Address.Size + Hash256.Size)..]);
+        return preimage;
     }
 
     private static bool Holds(TxFrame frame, IPrecompile precompile, IReleaseSpec spec, ReadOnlyMemory<byte> input) =>

@@ -1039,6 +1039,18 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         // prove a claim a node would reject.
         if (ZkEvmFlag.IsActive && !isPrecompile) ThrowContractVerifierUnsupportedInGuest();
 
+        // A signer recovered ahead of execution settles the secp256k1 verifier without running it. Its data gas does not
+        // depend on msg, so the unresolved data prices it.
+        if (!TTracing.IsActive && precompile is not null && verifier == Eip8141Constants.Secp256k1VerifierAddress && frame.HasSecp256k1Recovery()
+            && entryExecution + precompile.BaseGasCost(spec) + precompile.DataGasCost(frame.Data, spec) <= frame.ExecutionGasLimit
+            && frame.TryGetSecp256k1Recovery(frame.ProvesSigHash ? frameContext.SigHash : new ValueHash256(frame.GetProofMsg()), out Address? signer))
+        {
+            return frame.GetProofKey()[(Hash256.Size - Address.Size)..].SequenceEqual(signer.Bytes)
+                   && frame.GetProofKey()[..(Hash256.Size - Address.Size)].IndexOfAnyExcept((byte)0) < 0
+                ? new TransactionSubstate(ReadOnlyMemory<byte>.Empty, refund: 0, destroyList: null, logs: null, shouldRevert: false)
+                : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+        }
+
         ReadOnlyMemory<byte> inputData = frame.Data;
         if (frame.ProvesSigHash)
         {
@@ -1051,16 +1063,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         // that cannot afford its verifier.
         bool affordsPrecompile = precompile is not null
             && entryExecution + precompile.BaseGasCost(spec) + precompile.DataGasCost(inputData, spec) <= frame.ExecutionGasLimit;
-
-        // A signer recovered ahead of execution settles the secp256k1 verifier without running it.
-        if (!TTracing.IsActive && affordsPrecompile && verifier == Eip8141Constants.Secp256k1VerifierAddress
-            && frame.TryGetSecp256k1Recovery(new ValueHash256(inputData.Span[Hash256.Size..TxFrame.ClaimLength]), out Address? signer))
-        {
-            return frame.GetProofKey()[(Hash256.Size - Address.Size)..].SequenceEqual(signer.Bytes)
-                   && frame.GetProofKey()[..(Hash256.Size - Address.Size)].IndexOfAnyExcept((byte)0) < 0
-                ? new TransactionSubstate(ReadOnlyMemory<byte>.Empty, refund: 0, destroyList: null, logs: null, shouldRevert: false)
-                : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
-        }
 
         if (EvmPooledMemory.IsSwizzled) inputData = SwizzledMemory.FromNatural(inputData.Span);
 

@@ -275,7 +275,8 @@ namespace Nethermind.Consensus.Processing
                     : new ValueHash256(frame.GetProofMsg());
                 if (frame.TryGetSecp256k1Recovery(in message, out _)) continue;
 
-                Address? signer = _ecdsa.RecoverAddress(new Signature(proof[1..33], proof[33..65], (ulong)proof[0] + Signature.VOffset), in message);
+                // Through the sender cache, so a proof the pool verified is not recovered again.
+                Address? signer = _ecdsa.RecoverAddressCached(proof[1..], proof[0], in message);
                 if (signer is not null) frame.SetSecp256k1Recovery(in message, signer);
             }
         }
