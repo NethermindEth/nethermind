@@ -4167,11 +4167,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ref ulong top = ref Unsafe.Add(ref product, LimbsPerWord);
             if (ZiskFlag.IsActive)
             {
-                // The result must not alias an operand; the stack is pinned.
-                UInt256 result;
                 ulong* right = (ulong*)Unsafe.AsPointer(ref product);
-                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), right, (ulong*)&result);
-                *(UInt256*)right = result;
+                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), right, right);
             }
             else
             {
@@ -4225,20 +4222,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             ref ulong product = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 2));
             ref ulong top = ref Unsafe.Add(ref product, LimbsPerWord);
-            ulong a0 = top, a1 = Unsafe.Add(ref top, 1), a2 = Unsafe.Add(ref top, 2), a3 = Unsafe.Add(ref top, 3);
-            ulong b0 = product, b1 = Unsafe.Add(ref product, 1), b2 = Unsafe.Add(ref product, 2), b3 = Unsafe.Add(ref product, 3);
-            ulong r0, r1, r2, r3;
             if (ZiskFlag.IsActive)
             {
-                UInt256 low;
-                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), (ulong*)Unsafe.AsPointer(ref product), (ulong*)&low);
-                r0 = low.u0;
-                r1 = low.u1;
-                r2 = low.u2;
-                r3 = low.u3;
+                ulong* right = (ulong*)Unsafe.AsPointer(ref product);
+                ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), right, right);
             }
             else
             {
+                ulong a0 = top, a1 = Unsafe.Add(ref top, 1), a2 = Unsafe.Add(ref top, 2), a3 = Unsafe.Add(ref top, 3);
+                ulong b0 = product, b1 = Unsafe.Add(ref product, 1), b2 = Unsafe.Add(ref product, 2), b3 = Unsafe.Add(ref product, 3);
+                ulong r0, r1, r2, r3;
                 r0 = a0 * b0;
                 ulong carry = MultiplyHigh(a0, b0);
                 r1 = MultiplyAdd(a1, b0, carry, out carry);
@@ -4251,12 +4244,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 r2 = MultiplyAccumulate(a0, b2, r2, 0, out carry);
                 r3 += a1 * b2 + carry + a0 * b3;
+
+                product = r0;
+                Unsafe.Add(ref product, 1) = r1;
+                Unsafe.Add(ref product, 2) = r2;
+                Unsafe.Add(ref product, 3) = r3;
             }
 
-            product = r0;
-            Unsafe.Add(ref product, 1) = r1;
-            Unsafe.Add(ref product, 2) = r2;
-            Unsafe.Add(ref product, 3) = r3;
             head--;
             sp = ref Moved(ref sp, -1);
             ip = ref Unsafe.Add(ref ip, 1);

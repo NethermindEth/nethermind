@@ -62,13 +62,10 @@ internal static unsafe class ZiskArithmetic
     [DllImport("*", EntryPoint = "zkvm_u256_le_sub"), SuppressGCTransition]
     private static extern void U256Sub(ulong* a, ulong* b, ulong* result);
 
-    /// <summary>Computes the low 256 bits of <c>a * b</c> into <paramref name="low"/>.</summary>
-    [SkipLocalsInit]
+    /// <summary>Computes the low 256 bits of <c>a * b</c> into <paramref name="low"/>, which may alias either operand.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void MultiplyLow(ulong* a, ulong* b, ulong* low)
-    {
-        UInt256 high;
-        fixed (UInt256* zero = &Unsafe.AsRef(in UInt256.Zero))
-            Accelerators.Arith256(a, b, (ulong*)zero, low, (ulong*)&high);
-    }
+    public static void MultiplyLow(ulong* a, ulong* b, ulong* low) => U256Mul(a, b, low);
+
+    [DllImport("*", EntryPoint = "zkvm_u256_le_mul"), SuppressGCTransition]
+    private static extern void U256Mul(ulong* a, ulong* b, ulong* result);
 }
