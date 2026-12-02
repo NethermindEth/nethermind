@@ -424,9 +424,8 @@ public static partial class EvmInstructions
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TOpCreate : struct, IOpCreate
     {
-        ReadOnlyMemory<byte> initCode;
         bool loaded = TOpCreate.IsSalted
-            ? vm.VmState.Memory.TryLoad(in memoryPositionOfInitCode, in initCodeLength, out initCode)
+            ? vm.VmState.Memory.TryLoad(in memoryPositionOfInitCode, in initCodeLength, out ReadOnlyMemory<byte> initCode)
             : vm.VmState.Memory.TryLoadOwned(in memoryPositionOfInitCode, in initCodeLength, out initCode);
         if (!loaded)
         {
@@ -455,10 +454,8 @@ public static partial class EvmInstructions
         in UInt256 initCodeLength,
         byte[] precheckInitCodeSnapshot)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
-    {
-        return vm.VmState.Memory.TryLoadSpan(in memoryPositionOfInitCode, in initCodeLength, out Span<byte> currentInitCode)
+        => vm.VmState.Memory.TryLoadSpan(in memoryPositionOfInitCode, in initCodeLength, out Span<byte> currentInitCode)
             && currentInitCode.SequenceEqual(precheckInitCodeSnapshot);
-    }
 
     /// <summary>Reports the gas the creation is about to charge, before init-code memory is expanded.</summary>
     /// <remarks>As in Geth, a creation that cannot pay the base charge reports that charge alone.</remarks>
