@@ -2324,7 +2324,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             VirtualMachine<TGasPolicy> vm = state.Vm;
             ref AddressWordCache cache = ref TWord.Cache(vm);
-            if (ReferenceEquals(cache.Key, TWord.Address(vm)) && head < EvmStack.MaxStackSize - 1 && TryCharge(ref gas, BaseGasCost.GasCost))
+            if (ReferenceEquals(cache.Key, TWord.Address(vm)) && head < EvmStack.MaxStackSize - 1 && ChargeUntested(ref gas, BaseGasCost.GasCost))
             {
                 ref ulong slot = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0));
                 slot = cache.U0;
