@@ -307,6 +307,6 @@ namespace Nethermind.TxPool
         /// <remarks>EIP-8141: a frame transaction whose segregated proofs it still carries travels in the pooled wrapper.</remarks>
         public static bool IsInMempoolForm(this Transaction tx) =>
             tx.NetworkWrapper is not null
-            || (tx.SupportsFrames && FrameTxValidation.HasSegregatedProof(tx) && !FrameTxValidation.HasElidedProof(tx));
+            || (tx.SupportsFrames && FrameTxValidation.HasSegregatedProof(tx) && !FrameTxValidation.HasStrippedProof(tx));
     }
 }

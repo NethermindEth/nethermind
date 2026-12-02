@@ -118,7 +118,7 @@ public class FrameTxDependencyProofTests
             {
                 Transaction expected = produced.Transactions[i];
                 Transaction actual = received.Transactions[i];
-                Assert.That(FrameTxValidation.HasElidedProof(actual), Is.False, $"transaction {i}");
+                Assert.That(FrameTxValidation.HasStrippedProof(actual), Is.False, $"transaction {i}");
                 Assert.That(actual.Hash, Is.EqualTo(expected.Hash), $"transaction {i} hash");
                 Assert.That(FrameTxSigHash.ComputeInlineHash(actual), Is.EqualTo(FrameTxSigHash.ComputeInlineHash(expected)), $"transaction {i} proofs");
             }
@@ -193,7 +193,7 @@ public class FrameTxDependencyProofTests
 
         Assert.That(() => Attach(received),
             Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(expectedError));
-        Assert.That(received.Transactions[0].Frames![0].IsProofElided || defect == ProofDefect.NonEmptyWithoutSegregatedProofs, Is.True);
+        Assert.That(received.Transactions[0].Frames![0].IsProofStripped || defect == ProofDefect.NonEmptyWithoutSegregatedProofs, Is.True);
     }
 
     /// <summary>The sum of the segregated proof frames' execution limits is bounded by the block gas limit before any
@@ -300,7 +300,7 @@ public class FrameTxDependencyProofTests
         TxFrame[] arrived = received.Transactions[0].Frames!;
 
         IDisposable attached = Attach(received);
-        Assume.That(received.Transactions[0].Frames![0].IsProofElided, Is.False, "precondition: the proof is re-joined");
+        Assume.That(received.Transactions[0].Frames![0].IsProofStripped, Is.False, "precondition: the proof is re-joined");
         attached.Dispose();
 
         Assert.That(received.Transactions[0].Frames, Is.SameAs(arrived));
@@ -313,7 +313,7 @@ public class FrameTxDependencyProofTests
 
         Attach(block);
 
-        Assert.That(block.Transactions[0].Frames![0].IsProofElided, Is.True);
+        Assert.That(block.Transactions[0].Frames![0].IsProofStripped, Is.True);
     }
 
     [Test]
@@ -370,7 +370,7 @@ public class FrameTxDependencyProofTests
                 break;
             case InlineDefect.TamperedProof:
                 TxFrame frame = block.Transactions[0].Frames![0];
-                block.Transactions[0].Frames![0] = frame.Elide().WithProof(Flipped(frame.Proof.ToArray()))!;
+                block.Transactions[0].Frames![0] = frame.Strip().WithProof(Flipped(frame.Proof.ToArray()))!;
                 break;
             case InlineDefect.VerifierGasPastTheGasLimit:
                 block.Header.GasLimit = block.Transactions[0].Frames![0].ExecutionGasLimit;
@@ -408,8 +408,8 @@ public class FrameTxDependencyProofTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(withProof.Transactions[0].Frames![0].IsProofElided, Is.False, "the copy is re-joined");
-            Assert.That(cached.Transactions[0].Frames![0].IsProofElided, Is.True, "the cached block keeps no proof");
+            Assert.That(withProof.Transactions[0].Frames![0].IsProofStripped, Is.False, "the copy is re-joined");
+            Assert.That(cached.Transactions[0].Frames![0].IsProofStripped, Is.True, "the cached block keeps no proof");
         }
     }
 

@@ -57,7 +57,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
 
             DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors);
             // Only a transaction with nothing to segregate may travel without the pooled wrapper.
-            if (transaction is not null && (transaction.CarriesBlobs || FrameTxValidation.HasElidedProof(transaction))) ThrowMissingWrapper();
+            if (transaction is not null && (transaction.CarriesBlobs || FrameTxValidation.HasStrippedProof(transaction))) ThrowMissingWrapper();
             return;
         }
 
@@ -125,7 +125,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         TxFrame[]? joined = null;
         for (int i = 0; i < frames.Length; i++)
         {
-            if (!frames[i].IsProofElided) continue;
+            if (!frames[i].IsProofStripped) continue;
             if (!proofs.HasNext) ThrowProofCountMismatch();
 
             ReadOnlySpan<byte> proof = proofs.DecodeByteArraySpan<TCanonicalChecks>(ProofRlpLimit);
@@ -179,7 +179,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
             frames[i] = TxFrameDecoder.Decode<TCanonicalChecks>(ref items, source, rlpBehaviors);
             // The payload has one form, FrameProofForm.Segregated, so the transaction id is unique. The zkVM guest's
             // input carries every proof inline instead, as a block's proofs are not part of it.
-            if (!ZkEvmFlag.IsActive && frames[i].IsProofElided != frames[i].IsProofSegregated) ThrowNonSegregatedFrame(i);
+            if (!ZkEvmFlag.IsActive && frames[i].IsProofStripped != frames[i].IsProofSegregated) ThrowNonSegregatedFrame(i);
         }
 
         reader.ExitSequence(in items, itemLength);
@@ -208,7 +208,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         !ZkEvmFlag.IsActive
         && form == FrameProofForm.Segregated
         && rlpBehaviors.HasFlag(RlpBehaviors.InMempoolForm)
-        && !FrameTxValidation.HasElidedProof(transaction)
+        && !FrameTxValidation.HasStrippedProof(transaction)
         && (transaction.NetworkWrapper is ShardBlobNetworkWrapper || FrameTxValidation.HasSegregatedProof(transaction));
 
     internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, bool forSigning) =>

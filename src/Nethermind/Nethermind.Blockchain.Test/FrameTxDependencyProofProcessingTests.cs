@@ -53,7 +53,7 @@ public class FrameTxDependencyProofProcessingTests
                 _ => null,
             },
         };
-        Assume.That(FrameTxValidation.HasElidedProof(received.Transactions[0]), "precondition: the block carries the proof elided");
+        Assume.That(FrameTxValidation.HasStrippedProof(received.Transactions[0]), "precondition: the block carries the proof elided");
 
         BlockRemovedEventArgs result = await Suggest(chain, received);
 
@@ -65,7 +65,7 @@ public class FrameTxDependencyProofProcessingTests
                 case ProofDelivery.Carried:
                     Assert.That(result.ProcessingResult, Is.EqualTo(ProcessingResult.Success), result.Exception?.ToString());
                     Assert.That(chain.Container.Resolve<IDependencyProofStore>().Get(block.Number, block.Hash!), Is.EqualTo(block.DependencyProof));
-                    Assert.That(FrameTxValidation.HasElidedProof(received.Transactions[0]), Is.True, "the processed block keeps no proof");
+                    Assert.That(FrameTxValidation.HasStrippedProof(received.Transactions[0]), Is.True, "the processed block keeps no proof");
                     break;
                 case ProofDelivery.Tampered:
                     Assert.That(result.ProcessingResult, Is.EqualTo(ProcessingResult.ProcessingError));
@@ -92,7 +92,7 @@ public class FrameTxDependencyProofProcessingTests
 
         Block stored = new BlockDecoder().Decode(chain.Container.Resolve<IBlockStore>().GetRlp(block.Number, block.Hash!))!;
         Assume.That(stored.DependencyProof, Is.Null, "precondition: a stored block carries no proof");
-        Assume.That(FrameTxValidation.HasElidedProof(stored.Transactions[0]), "precondition: a stored block carries the proof elided");
+        Assume.That(FrameTxValidation.HasStrippedProof(stored.Transactions[0]), "precondition: a stored block carries the proof elided");
         BlockHeader parent = chain.BlockTree.FindParentHeader(stored.Header, BlockTreeLookupOptions.None)!;
 
         IBlockProcessor processor = ((MainProcessingContext)chain.MainProcessingContext).LifetimeScope.Resolve<IBlockProcessor>();

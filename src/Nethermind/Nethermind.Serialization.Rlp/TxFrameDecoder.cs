@@ -90,7 +90,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         }
 
         fields.ExitSequence(in elided, elidedLength);
-        return TxFrame.CreateElided(flags, target, executionGasLimit, stateGasLimit, value, claim, (int)proofLength, digest);
+        return TxFrame.CreateStripped(FrameMode.Proof, flags, target, executionGasLimit, stateGasLimit, value, claim, (int)proofLength, digest);
     }
 
     [DoesNotReturn, StackTraceHidden]
@@ -178,7 +178,7 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
             _ => false,
         };
 
-        if (!elide && item.IsProofElided) ThrowProofNotAvailable();
+        if (!elide && item.IsProofStripped) ThrowProofNotAvailable();
         return elide;
     }
 
@@ -187,10 +187,10 @@ public sealed class TxFrameDecoder : RlpDecoder<TxFrame>
         throw new InvalidOperationException($"The elided proof of a {nameof(TxFrame)} is not available to encode inline.");
 
     private static ReadOnlyMemory<byte> GetClaim(TxFrame item) =>
-        item.IsProofElided ? item.Data : item.Data[..(item.Data.Length - item.Proof.Length)];
+        item.IsProofStripped ? item.Data : item.Data[..(item.Data.Length - item.Proof.Length)];
 
     private static ValueHash256 GetProofDigest(TxFrame item) =>
-        item.ElidedProofDigest ?? ValueKeccak.Compute(item.Proof.Span);
+        item.StrippedProofDigest ?? ValueKeccak.Compute(item.Proof.Span);
 
     private static int GetContentLength(TxFrame item, bool elideProof) =>
         Rlp.LengthOf((ulong)item.Mode)

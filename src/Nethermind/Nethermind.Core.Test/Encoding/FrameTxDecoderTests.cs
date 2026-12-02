@@ -59,7 +59,7 @@ public class FrameTxDecoderTests
         }
 
         // The plain form is the block form, which carries the segregated proofs elided.
-        AssertFramesEqual(decoded.Frames!, Array.ConvertAll(tx.Frames!, static frame => frame.IsProofSegregated ? frame.Elide() : frame));
+        AssertFramesEqual(decoded.Frames!, Array.ConvertAll(tx.Frames!, static frame => frame.IsProofSegregated ? frame.Strip() : frame));
     }
 
     [Test]
@@ -306,16 +306,16 @@ public class FrameTxDecoderTests
         TxFrame[] frames = decoded.Frames!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(frames[0].IsProofElided, Is.True);
+            Assert.That(frames[0].IsProofStripped, Is.True);
             Assert.That(frames[0].ProofLength, Is.EqualTo(65));
             Assert.That(frames[0].DataLength, Is.EqualTo(tx.Frames![0].Data.Length));
             Assert.That(frames[0].Data, Is.SequenceEqualTo(tx.Frames![0].Data[..TxFrame.ClaimLength]));
-            Assert.That(frames[0].ElidedProofDigest, Is.Null);
-            Assert.That(frames[1].IsProofElided, Is.False);
+            Assert.That(frames[0].StrippedProofDigest, Is.Null);
+            Assert.That(frames[1].IsProofStripped, Is.False);
             Assert.That(frames[1].Data, Is.SequenceEqualTo(tx.Frames![1].Data));
-            Assert.That(frames[2].IsProofElided, Is.True);
-            Assert.That(frames[2].ElidedProofDigest, Is.EqualTo(ValueKeccak.Compute(committedProof)));
-            Assert.That(frames[3].IsProofElided, Is.False);
+            Assert.That(frames[2].IsProofStripped, Is.True);
+            Assert.That(frames[2].StrippedProofDigest, Is.EqualTo(ValueKeccak.Compute(committedProof)));
+            Assert.That(frames[3].IsProofStripped, Is.False);
         }
     }
 
@@ -374,7 +374,7 @@ public class FrameTxDecoderTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(FrameTxValidation.HasElidedProof(decoded), Is.False);
+            Assert.That(FrameTxValidation.HasStrippedProof(decoded), Is.False);
             Assert.That(decoded.Hash, Is.EqualTo(tx.CalculateHash()));
             Assert.That((decoded.NetworkWrapper as ShardBlobNetworkWrapper)?.Blobs, Is.EqualTo((tx.NetworkWrapper as ShardBlobNetworkWrapper)?.Blobs));
             Assert.That((decoded.NetworkWrapper as ShardBlobNetworkWrapper)?.Proofs, Is.EqualTo((tx.NetworkWrapper as ShardBlobNetworkWrapper)?.Proofs));
@@ -470,7 +470,7 @@ public class FrameTxDecoderTests
     [Test]
     public void Encode_ElidedProofInline_Throws()
     {
-        TxFrame elided = ProofFrame(0x00, FilledBytes(65, 0x33)).Elide();
+        TxFrame elided = ProofFrame(0x00, FilledBytes(65, 0x33)).Strip();
 
         Assert.That(() => EncodeFrame(elided, FrameProofForm.Inline), Throws.InvalidOperationException);
     }
@@ -480,7 +480,7 @@ public class FrameTxDecoderTests
     {
         byte[] proof = FilledBytes(65, 0x33);
         TxFrame full = ProofFrame(0xab, proof, FrameFlags.ProofCommit);
-        TxFrame elided = full.Elide();
+        TxFrame elided = full.Strip();
 
         using (Assert.EnterMultipleScope())
         {
@@ -1011,9 +1011,9 @@ public class FrameTxDecoderTests
                 Assert.That(actual[i].StateGasLimit, Is.EqualTo(expected[i].StateGasLimit), $"frame {i} state gas limit");
                 Assert.That(actual[i].Value, Is.EqualTo(expected[i].Value), $"frame {i} value");
                 Assert.That(actual[i].Data, Is.SequenceEqualTo(expected[i].Data), $"frame {i} data");
-                Assert.That(actual[i].IsProofElided, Is.EqualTo(expected[i].IsProofElided), $"frame {i} elision");
+                Assert.That(actual[i].IsProofStripped, Is.EqualTo(expected[i].IsProofStripped), $"frame {i} elision");
                 Assert.That(actual[i].ProofLength, Is.EqualTo(expected[i].ProofLength), $"frame {i} proof length");
-                Assert.That(actual[i].ElidedProofDigest, Is.EqualTo(expected[i].ElidedProofDigest), $"frame {i} proof digest");
+                Assert.That(actual[i].StrippedProofDigest, Is.EqualTo(expected[i].StrippedProofDigest), $"frame {i} proof digest");
             }
         }
     }

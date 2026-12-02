@@ -85,7 +85,7 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
         if (proof is null)
         {
             // A trusted block, as one traced, cannot execute its elided frames without their proofs.
-            return HasElidedProof(block)
+            return HasStrippedProof(block)
                 ? throw new BlockDependencyProof.UnavailableException($"{BlockDependencyProof.Unavailable} for block {block.ToString(Block.Format.Short)}")
                 : null;
         }
@@ -109,7 +109,7 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
                 if (!frames[f].IsProofSegregated) continue;
                 if (next == proofs.Length) throw new InvalidBlockException(block, ProofCountMismatch);
 
-                TxFrame elided = frames[f].IsProofElided ? frames[f] : frames[f].Elide();
+                TxFrame elided = frames[f].IsProofStripped ? frames[f] : frames[f].Strip();
                 (joined[i] ??= (TxFrame[])frames.Clone())[f] = elided.WithProof(proofs[next++])
                     ?? throw new InvalidBlockException(block, ProofMismatch);
             }
@@ -169,7 +169,7 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
             foreach (TxFrame frame in tx.Frames ?? [])
             {
                 if (!frame.IsProofSegregated) continue;
-                if (frame.IsProofElided) throw new InvalidBlockException(block, MissingProof);
+                if (frame.IsProofStripped) throw new InvalidBlockException(block, MissingProof);
                 proofs.Add(frame.Proof);
             }
         }
@@ -216,7 +216,7 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
             foreach (TxFrame frame in tx.Frames ?? [])
             {
                 if (!frame.IsProofSegregated) continue;
-                if (frame.IsProofElided)
+                if (frame.IsProofStripped)
                 {
                     error = MissingProof;
                     return false;
@@ -288,11 +288,11 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
         return false;
     }
 
-    private static bool HasElidedProof(Block block)
+    private static bool HasStrippedProof(Block block)
     {
         foreach (Transaction tx in block.Transactions)
         {
-            if (tx.SupportsFrames && FrameTxValidation.HasElidedProof(tx)) return true;
+            if (tx.SupportsFrames && FrameTxValidation.HasStrippedProof(tx)) return true;
         }
 
         return false;

@@ -243,12 +243,12 @@ public static class FrameTxValidation
         return error is null;
     }
 
-    /// <summary>Whether a proof frame of <paramref name="transaction"/> carries only its claim, its proof elided.</summary>
-    public static bool HasElidedProof(Transaction transaction)
+    /// <summary>Whether a proof frame of <paramref name="transaction"/> is stripped, see <see cref="TxFrame.IsProofStripped"/>.</summary>
+    public static bool HasStrippedProof(Transaction transaction)
     {
         foreach (TxFrame frame in transaction.Frames ?? [])
         {
-            if (frame.IsProofElided) return true;
+            if (frame.IsProofStripped) return true;
         }
 
         return false;

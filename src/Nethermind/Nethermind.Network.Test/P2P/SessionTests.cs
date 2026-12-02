@@ -736,7 +736,7 @@ public class SessionTests
         session.AddProtocolHandler(BuildHandler("snap", 0x18));
         int offset = protocol == "eth" ? 16 : 16 + 0x18;
 
-        Assert.That(((IMessageLimitSession)session).ExceedsMessageLimit(offset + code, length), Is.EqualTo(exceeds));
+        Assert.That(session.ExceedsMessageLimit(offset + code, length), Is.EqualTo(exceeds));
     }
 
     [Test]
