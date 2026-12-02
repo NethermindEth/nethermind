@@ -324,7 +324,7 @@ internal sealed class EnvelopeChain
     public static readonly BeaconChainSpec Spec = Sepolia;
 
     private readonly IColumnsDb<BeaconChainDbColumns> _db;
-    private readonly Dictionary<Hash256, (ulong Slot, Hash256 BlockHash)> _blocks = [];
+    private readonly Dictionary<Hash256, (ulong Slot, Hash256 BlockHash, ulong GasLimit)> _blocks = [];
 
     public EnvelopeChain(bool withStore = true, bool withStatus = true, IColumnsDb<BeaconChainDbColumns>? db = null)
     {
@@ -361,7 +361,7 @@ internal sealed class EnvelopeChain
         Hash256 root = SszRoots.HashTreeRoot(block.Message);
         Store.PutForkedBlock(root, new ForkedSignedBeaconBlock.OfGloas(block));
         if (salt == 0) Store.SetCanonicalRoot(slot, root);
-        _blocks[root] = (slot, bid.BlockHash);
+        _blocks[root] = (slot, bid.BlockHash, bid.GasLimit);
         return (root, bid.BlockHash);
     }
 
@@ -371,7 +371,7 @@ internal sealed class EnvelopeChain
         Hash256 root = SszRoots.HashTreeRoot(block.Message!);
         Store.PutBlock(root, block);
         Store.SetCanonicalRoot(slot, root);
-        _blocks[root] = (slot, Hash256.Zero);
+        _blocks[root] = (slot, Hash256.Zero, 0);
         return root;
     }
 
@@ -407,7 +407,7 @@ internal sealed class EnvelopeChain
     {
         Message = new ExecutionPayloadEnvelope
         {
-            Payload = new ExecutionPayloadGloas { SlotNumber = _blocks[root].Slot, BlockHash = _blocks[root].BlockHash, Withdrawals = [] },
+            Payload = new ExecutionPayloadGloas { SlotNumber = _blocks[root].Slot, BlockHash = _blocks[root].BlockHash, GasLimit = _blocks[root].GasLimit, Withdrawals = [] },
             ExecutionRequests = new ExecutionRequestsGloas(),
             BuilderIndex = Presets.BuilderIndexSelfBuild,
             BeaconBlockRoot = root,

@@ -238,12 +238,12 @@ internal sealed class McpDiagnosisTools(McpToolExecutor executor, IMcpConfig con
             }
             return executor.Success(result);
 
-            void Add(Transaction[] candidates)
+            void Add(MempoolTransaction[] candidates)
             {
-                foreach (Transaction candidate in candidates)
+                foreach (MempoolTransaction candidate in candidates)
                 {
                     token.ThrowIfCancellationRequested();
-                    all[candidate.Nonce] = candidate;
+                    all[candidate.Transaction.Nonce] = candidate.Transaction;
                 }
             }
         }, cancellationToken);
@@ -289,13 +289,13 @@ internal sealed class McpDiagnosisTools(McpToolExecutor executor, IMcpConfig con
         }
         if (percentiles[0] is null || percentiles[1] is null || percentiles[2] is null)
             notes.Add("Recent tip percentiles are unavailable; a zero tip has not been assumed.");
-        bool blobIsNext = nextBlob is not null;
         if (nextBlob is null)
         {
+            // eth_blobBaseFee also returns the next block's blob base fee
             using ResultWrapper<UInt256?> fallback = eth.eth_blobBaseFee();
             if (fallback.Result.ResultType == ResultType.Success) nextBlob = fallback.Data;
         }
-        return new FeeSnapshot(nextBase, nextBlob, percentiles[0], percentiles[1], percentiles[2], blobIsNext, [.. notes]);
+        return new FeeSnapshot(nextBase, nextBlob, percentiles[0], percentiles[1], percentiles[2], nextBlob is not null, [.. notes]);
     }
 
     /// <returns><c>null</c> when the node's limit on concurrent fee history reads is reached; the caller then falls back as for a failed read.</returns>
@@ -350,8 +350,7 @@ internal sealed class McpDiagnosisTools(McpToolExecutor executor, IMcpConfig con
             fees["blobBaseFeeIsNext"] = snapshot.BlobFeeIsNext;
             notes.Add("A blob replacement must not carry fewer blobs. The fee minimum below applies to the same wrapper version; a newer wrapper version has a separate pool acceptance rule.");
             if (blobFee is null) notes.Add("The blob base fee is unavailable; blob fee readiness cannot be established.");
-            else if (snapshot.BlobFeeIsNext) notes.Add("The blob recommendation is at least twice the next block's blob base fee, or twice the old blob cap, whichever is larger.");
-            else if (!snapshot.BlobFeeIsNext) notes.Add("Only the head block's blob base fee is available; the recommendation adds 12.5% headroom.");
+            else notes.Add("The blob recommendation is at least twice the next block's blob base fee, or twice the old blob cap, whichever is larger.");
         }
 
         // Keep the rounding and zero-fee exception in sync with CompareReplacedTxByFee and CompareReplacedBlobTx.
@@ -370,8 +369,7 @@ internal sealed class McpDiagnosisTools(McpToolExecutor executor, IMcpConfig con
         {
             BigInteger recommendedTip = BigInteger.Max(minTip, middle);
             BigInteger recommendedFee = BigInteger.Max(minFee, BigInteger.Max(2 * next + middle, recommendedTip));
-            BigInteger recommendedBlob = BigInteger.Max(blobCap * 2, blobFee is { } currentBlob
-                ? snapshot.BlobFeeIsNext ? currentBlob * 2 : (currentBlob * 9 + 7) / 8 : 0);
+            BigInteger recommendedBlob = BigInteger.Max(blobCap * 2, blobFee is { } nextBlobFee ? nextBlobFee * 2 : 0);
             if (recommendedFee <= (BigInteger)UInt256.MaxValue && recommendedTip <= (BigInteger)UInt256.MaxValue && recommendedBlob <= (BigInteger)UInt256.MaxValue)
                 recommended = FeeOffer(recommendedFee, recommendedTip, recommendedBlob);
             else notes.Add("The required replacement fees exceed uint256; no valid replacement recommendation can be given.");

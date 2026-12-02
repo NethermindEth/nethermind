@@ -165,6 +165,9 @@ namespace Nethermind.TxPool
         /// <summary>An EIP-8141 frame transaction whose prefix is outside the public-mempool grammar. A propagation bound, not a validity rule.</summary>
         public static readonly AcceptTxResult FrameTxUnrecognizedPrefix = new(TxPoolErrorMessages.FrameTxUnrecognizedPrefix);
 
+        /// <summary>A blob transaction (type 3) submitted without the blob sidecar that its mempool form requires.</summary>
+        public static readonly AcceptTxResult BlobTxMissingSidecar = new(TxPoolErrorMessages.BlobTxMissingSidecar);
+
         /// <summary>An EIP-8141 blob-carrying frame transaction submitted without the blob sidecar that its mempool form requires.</summary>
         public static readonly AcceptTxResult FrameTxMissingSidecar = new(TxPoolErrorMessages.FrameTxMissingSidecar);
 
