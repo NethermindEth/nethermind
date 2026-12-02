@@ -4350,6 +4350,18 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     CopyWord(ref dividend, ref quotient);
                     ShiftRight(ref quotient, shift);
                 }
+                else if (ZiskFlag.IsActive)
+                {
+                    // The hinted division makes no call, so it runs here with no second dispatch. A zero divisor
+                    // leaves the zero its slot holds; a hint that fails its check goes to the library's division,
+                    // which halts on one.
+                    ulong* divisorWord = (ulong*)Unsafe.AsPointer(ref quotient);
+                    if (!IsZeroWord(ref quotient) && !ZiskArithmetic.TryDivide(divisorWord + LimbsPerWord, divisorWord, divisorWord))
+                    {
+                        nint wide = Entry(&ExecuteDivOfWideOperands);
+                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, wide);
+                    }
+                }
                 else
                 {
                     nint wide = Entry(&ExecuteDivOfWideOperands);

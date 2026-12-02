@@ -68,4 +68,87 @@ internal static unsafe class ZiskArithmetic
 
     [DllImport("*", EntryPoint = "zkvm_u256_le_mul"), SuppressGCTransition]
     private static extern void U256Mul(ulong* a, ulong* b, ulong* result);
+
+    /// <summary>Computes <c>a / b</c> into <paramref name="quotient"/>, which may alias either operand, if the executor's hint checks out.</summary>
+    /// <param name="a">The dividend.</param>
+    /// <param name="b">The divisor, not zero.</param>
+    /// <param name="quotient">The word to receive the quotient.</param>
+    /// <returns>Whether the hint checked out; if not, nothing is written and the caller divides another way.</returns>
+    /// <remarks>
+    /// The executor gives the quotient and the remainder as a hint (<c>FCALL_UINT256_DIV</c>), and one <c>arith256</c>
+    /// checks them: <c>q * b + r</c> must equal <paramref name="a"/> with a zero high half, and <c>r</c> must be below
+    /// <paramref name="b"/>. Only the true pair passes. The JIT emits the hint in place, so with no call a handler keeps
+    /// the registers it holds, where the library routine is a call. A hint that fails is not thrown on here, as a call
+    /// to throw would give the handler a frame.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TryDivide(ulong* a, ulong* b, ulong* quotient)
+    {
+        DivisionBlock* block = (DivisionBlock*)Unsafe.AsPointer(ref s_division);
+        ulong* words = (ulong*)block;
+        DivisionHint(a, b, words);
+        if (block->Product.A is null)
+            SetUpProduct(block);
+
+        block->Product.B = b;
+        Accelerators.Arith256(&block->Product);
+        // The quotient, the remainder, then the product's low and high halves.
+        if (CompareWords(words + 8, a) != 0 || (words[12] | words[13] | words[14] | words[15]) != 0 ||
+            !IsRemainderBelow(words, b))
+        {
+            return false;
+        }
+
+        Unsafe.CopyBlock(quotient, words, 32);
+        return true;
+    }
+
+    /// <summary>The hint's words and the <c>arith256</c> block that checks them, which only the divisor changes in.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DivisionBlock
+    {
+        public Words16 Words;
+        public Accelerators.Arith256Parameters Product;
+    }
+
+    // Written only through pointers: the hint's copy and the product's fields.
+#pragma warning disable CS0649
+    private static DivisionBlock s_division;
+#pragma warning restore CS0649
+
+    [InlineArray(16)]
+    private struct Words16
+    {
+        private ulong _element;
+    }
+
+    // In line: a call, even one never taken, would give the DIV handler a frame.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SetUpProduct(DivisionBlock* block)
+    {
+        ulong* words = (ulong*)block;
+        block->Product.A = words;
+        block->Product.C = words + 4;
+        block->Product.Low = words + 8;
+        block->Product.High = words + 12;
+    }
+
+    /// <summary>Whether the hint's remainder, the second of its words, is below <paramref name="b"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsRemainderBelow(ulong* words, ulong* b)
+    {
+        if (words[7] != b[3]) return words[7] < b[3];
+        if (words[6] != b[2]) return words[6] < b[2];
+        if (words[5] != b[1]) return words[5] < b[1];
+        return words[4] < b[0];
+    }
+
+    // The JIT emits the hint in place: the two operands as the fcall's parameters, then one 64-byte input copy of the
+    // quotient and the remainder to the third argument.
+    [DllImport("*", EntryPoint = "zisk_division_hint"), SuppressGCTransition]
+    private static extern void DivisionHint(ulong* a, ulong* b, ulong* quotientAndRemainder);
+
+    // The JIT emits one 32-byte DMA compare in place, which gives zero for equal words.
+    [DllImport("*", EntryPoint = "zisk_compare_words"), SuppressGCTransition]
+    private static extern int CompareWords(ulong* a, ulong* b);
 }
