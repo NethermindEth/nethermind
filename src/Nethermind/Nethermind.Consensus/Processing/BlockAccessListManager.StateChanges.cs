@@ -57,6 +57,7 @@ public partial class BlockAccessListManager
 
         byte[] encoded = BlockAccessListDecoder.EncodeToBytes(GeneratedBlockAccessList);
         block.EncodedBlockAccessList = encoded;
+        // Equal bytes keep the suggested hash: every source of an undecoded list (payload, sync) derives the header hash from these bytes.
         block.Header.BlockAccessListHash = _suggestedEncodedBlockAccessList is { } suggestedEncoded && _suggestedBlockAccessListHash is { } suggestedHash
             && suggestedEncoded.AsSpan().SequenceEqual(encoded)
             ? suggestedHash
