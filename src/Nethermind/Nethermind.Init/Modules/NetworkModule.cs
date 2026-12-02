@@ -178,7 +178,6 @@ public class NetworkModule(IConfigProvider configProvider) : Module
             .AddMessageSerializer<V75.ProofWrappersMessage, V75.ProofWrappersMessageSerializer>()
             .AddMessageSerializer<V75.GetProofWrapperManifestsMessage, V75.GetProofWrapperManifestsMessageSerializer>()
             .AddMessageSerializer<V75.ProofWrapperManifestsMessage, V75.ProofWrapperManifestsMessageSerializer>()
-            .AddSingleton<Subprotocols.Eth.V75.ProofWrapperRelay>()
 
             // P2P protocol handler factory (accepts any version; validation happens after Hello)
             .AddProtocolHandler<P2PProtocolHandler>(Protocol.P2P)
@@ -197,7 +196,6 @@ public class NetworkModule(IConfigProvider configProvider) : Module
             .AddProtocolHandler<Subprotocols.Eth.V72.Eth72ProtocolHandler>()
             .AddSingleton<Subprotocols.Eth.V74.DependencyProofServingBudget>()
             .AddProtocolHandler<Subprotocols.Eth.V74.Eth74ProtocolHandler>()
-            .AddProtocolHandler<Subprotocols.Eth.V75.Eth75ProtocolHandler>()
 
             ;
 

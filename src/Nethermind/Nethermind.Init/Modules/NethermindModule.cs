@@ -27,7 +27,9 @@ using Nethermind.EraE.Config;
 using Nethermind.Init.Steps;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
+using Nethermind.Network;
 using Nethermind.Network.Config;
+using Nethermind.Network.P2P.Subprotocols.Eth.V75;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
 using Nethermind.TxPool;
@@ -132,10 +134,14 @@ public class NethermindModule(ChainSpec chainSpec, IConfigProvider configProvide
             builder.AddStep(typeof(EraEStep));
         }
 
-        // Only a chain scheduling EIP-8288 runs leanVM's native backend.
+        // Only a chain scheduling EIP-8288 runs leanVM's native backend and exchanges EIP-8437 proof wrappers.
         if (chainSpec.Parameters.Eip8288TransitionTimestamp is not null)
         {
-            builder.AddModule(new Eip8288Module()).AddStep(typeof(InitializeLeanBackend));
+            builder
+                .AddModule(new Eip8288Module())
+                .AddStep(typeof(InitializeLeanBackend))
+                .AddSingleton<ProofWrapperRelay>()
+                .AddProtocolHandler<Eth75ProtocolHandler>();
         }
 
         if (configProvider.GetConfig<IReceiptConfig>().DeriveFromState)
