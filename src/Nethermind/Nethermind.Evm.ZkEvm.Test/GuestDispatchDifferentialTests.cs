@@ -1422,12 +1422,13 @@ public class GuestDispatchDifferentialTests
         }
     }
 
-    public enum CallTarget { NoCode, Code, Delegation, Precompile }
+    public enum CallTarget { NoCode, Code, Delegation, Precompile, Ripemd, EmptyRipemd }
 
     /// <remarks>
     /// Two calls reach an account with no code, first cold and then warm, and a third reaches the target: an account
-    /// with no code, one with code, one that delegates to code under EIP-7702, or the identity precompile. At code its
-    /// frame runs nested in the chain; a precompile runs inline; the chain goes on either way. The calls expand memory over their input or output, or need no expansion. Every amount
+    /// with no code, one with code, one that delegates to code under EIP-7702, the identity precompile, or RIPEMD-160
+    /// with no account or an existing empty one, whose touch outlives a failed call (EIP-161). At code its frame runs
+    /// nested in the chain; a precompile runs inline; the chain goes on either way. The calls expand memory over their input or output, or need no expansion. Every amount
     /// of gas up to the program's need puts the end of the gas inside each charge.
     /// The calls move no value, except in a static frame, where each CALL moves value and faults.
     /// The reference is the cancelable table: a traced call enters a frame even at no code, so that the tracer sees it.
@@ -1445,6 +1446,7 @@ public class GuestDispatchDifferentialTests
         Address withCode = new("0x00000000000000000000000000000000000000bb");
         Address delegating = new("0x00000000000000000000000000000000000000cc");
         Address identity = new("0x0000000000000000000000000000000000000004");
+        Address ripemd = new("0x0000000000000000000000000000000000000003");
         CodeInfo code = new(new[] { (byte)Instruction.STOP });
         ICodeInfoRepository repository = Substitute.For<ICodeInfoRepository>();
         repository.GetCachedCodeInfo(Arg.Any<Address>(), Arg.Any<bool>(), Arg.Any<IReleaseSpec>(), out Arg.Any<Address?>())
@@ -1452,11 +1454,22 @@ public class GuestDispatchDifferentialTests
             {
                 Address account = (Address)call[0];
                 call[3] = account == delegating ? withCode : null;
-                return account == withCode ? code : account == identity ? new CodeInfo(IdentityPrecompile.Instance) : CodeInfo.Empty;
+                return account == withCode ? code
+                    : account == identity ? new CodeInfo(IdentityPrecompile.Instance)
+                    : account == ripemd ? new CodeInfo(Ripemd160Precompile.Instance)
+                    : CodeInfo.Empty;
             });
         repository.GetDelegatedCodeInfo(withCode, Arg.Any<IReleaseSpec>()).Returns(code);
 
-        Address last = target switch { CallTarget.NoCode => noCode, CallTarget.Code => withCode, CallTarget.Precompile => identity, _ => delegating };
+        Address last = target switch
+        {
+            CallTarget.NoCode => noCode,
+            CallTarget.Code => withCode,
+            CallTarget.Precompile => identity,
+            CallTarget.Ripemd or CallTarget.EmptyRipemd => ripemd,
+            _ => delegating
+        };
+        Address? emptyAccount = target == CallTarget.EmptyRipemd ? ripemd : null;
         byte[] program =
         [
             .. Call(op, noCode, 0, 0x40, 0x40, 0x20, value),
@@ -1470,24 +1483,29 @@ public class GuestDispatchDifferentialTests
             (byte)Instruction.STOP
         ];
         const ulong ample = 100_000;
-        bool onFrameGas = target == CallTarget.Precompile;
+        bool onFrameGas = target is CallTarget.Precompile or CallTarget.Ripemd or CallTarget.EmptyRipemd;
         // A state-gas reservoir shows that a failed precompile call gives it back to the caller.
         EthereumGasPolicy? Funded(ulong gas) => onFrameGas && spec.IsEip8037Enabled ? EthereumGasPolicy.FromULong(gas) with { StateReservoir = 1000 } : null;
-        ulong needed = ample - Run(ample, [], 0, new CodeInfo(program), Table.Cancelable, spec, returnData: [], isStatic: isStatic, initial: Funded(ample), codeInfoRepository: repository, onFrameGas: onFrameGas).GasLeft;
+        ulong needed = ample - Run(ample, [], 0, new CodeInfo(program), Table.Cancelable, spec, returnData: [], isStatic: isStatic, initial: Funded(ample), codeInfoRepository: repository, onFrameGas: onFrameGas, emptyAccount: emptyAccount).GasLeft;
 
         List<string> mismatches = [];
         // Ample gas too: only above the need does a call leave its frame gas to refund.
         foreach (ulong gas in Enumerable.Range(0, (int)needed + 1).Select(static gas => (ulong)gas).Append(ample))
         {
             if (mismatches.Count >= 5) break;
-            Outcome untraced = Run(gas, [], 0, new CodeInfo(program), Table.Untraced, spec, returnData: [], isStatic: isStatic, initial: Funded(gas), codeInfoRepository: repository, onFrameGas: onFrameGas);
-            Outcome shared = Run(gas, [], 0, new CodeInfo(program), Table.Cancelable, spec, returnData: [], isStatic: isStatic, initial: Funded(gas), codeInfoRepository: repository, onFrameGas: onFrameGas);
-            if (target == CallTarget.Precompile)
+            Outcome untraced = Run(gas, [], 0, new CodeInfo(program), Table.Untraced, spec, returnData: [], isStatic: isStatic, initial: Funded(gas), codeInfoRepository: repository, onFrameGas: onFrameGas, emptyAccount: emptyAccount);
+            Outcome shared = Run(gas, [], 0, new CodeInfo(program), Table.Cancelable, spec, returnData: [], isStatic: isStatic, initial: Funded(gas), codeInfoRepository: repository, onFrameGas: onFrameGas, emptyAccount: emptyAccount);
+            if (onFrameGas)
             {
                 // The guest handler runs a value-less precompile call in the caller, with no frame snapshot; the shared
                 // handler's snapshot frames no state change, so only the calls between them are compared.
                 untraced = untraced with { WorldStateCalls = WithoutSnapshots(untraced.WorldStateCalls) };
                 shared = shared with { WorldStateCalls = WithoutSnapshots(shared.WorldStateCalls) };
+                // The guest handler reads whether RIPEMD-160 touches an empty account before it leaves that call to the
+                // frame path, which reads it again.
+                string probe = $"AccountExists({ripemd}); IsDeadAccount({ripemd})";
+                if (target == CallTarget.EmptyRipemd)
+                    untraced = untraced with { WorldStateCalls = untraced.WorldStateCalls.Replace($"{probe}; {probe}", probe) };
             }
 
             // A frame entered is not a fault: the gas, stack and counter it leaves the caller at must match too.
@@ -1495,7 +1513,7 @@ public class GuestDispatchDifferentialTests
                 mismatches.Add($"gas {gas}\n untraced {untraced}\n shared   {shared}");
         }
 
-        Outcome complete = Run(needed, [], 0, new CodeInfo(program), Table.Untraced, spec, returnData: [], isStatic: isStatic, initial: Funded(needed), codeInfoRepository: repository, onFrameGas: onFrameGas);
+        Outcome complete = Run(needed, [], 0, new CodeInfo(program), Table.Untraced, spec, returnData: [], isStatic: isStatic, initial: Funded(needed), codeInfoRepository: repository, onFrameGas: onFrameGas, emptyAccount: emptyAccount);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(mismatches, Is.Empty);
@@ -1745,12 +1763,19 @@ public class GuestDispatchDifferentialTests
     /// <param name="txContext">The transaction's context, which holds the versioned blob hashes; without it BLOBHASH runs as INVALID.</param>
     /// <param name="slotStore">Whether the world state is a <see cref="IGuestSlotStore"/> for transient storage, which TLOAD then reads through.</param>
     /// <param name="onFrameGas">Runs the chain on the frame's gas, which a precompile call run in a frame refunds, as the dispatch loop does; a nested code frame needs the frame loop instead.</param>
+    /// <param name="emptyAccount">An account the world state holds empty, which EIP-161 removes once touched.</param>
     private static unsafe Outcome Run(ulong gas, byte[] inputData, int head, CodeInfo codeInfo, Table table, IReleaseSpec? spec = null,
         bool loadsStorage = false, byte[]? returnData = null, bool isStatic = false, EthereumGasPolicy? initial = null,
         ICodeInfoRepository? codeInfoRepository = null, BlockExecutionContext? context = null, TxExecutionContext? txContext = null,
-        FrameTxContext? frameTxContext = null, bool advanceFrameAfterWrite = false, UInt256? balance = null, bool slotStore = false, bool onFrameGas = false)
+        FrameTxContext? frameTxContext = null, bool advanceFrameAfterWrite = false, UInt256? balance = null, bool slotStore = false, bool onFrameGas = false,
+        Address? emptyAccount = null)
     {
         DispatchingVirtualMachine vm = new(spec ?? ReleaseSpec);
+        if (emptyAccount is not null)
+        {
+            vm.WorldState.AccountExists(emptyAccount).Returns(true);
+            vm.WorldState.IsDeadAccount(emptyAccount).Returns(true);
+        }
         if (context is { } blockContext)
         {
             vm.SetBlockExecutionContext(blockContext);
