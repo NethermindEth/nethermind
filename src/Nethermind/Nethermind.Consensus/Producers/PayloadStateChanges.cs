@@ -152,11 +152,22 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
 
     internal bool PrefersFreshTrie(WorldState state)
     {
-        // Each net slot loss requires a restoring write. Credit the retained trie for every account it
-        // might reuse, then count matching slot writes only until retaining the trie breaks even.
-        long excess = -(long)_accounts.Count;
+        long restoreWrites = 0;
+        long droppedContractReads = 0;
+        long possibleMatches = _accounts.Count;
         foreach ((AddressAsKey address, SlotWrites old) in _storage)
-            excess += Math.Max(0, old.Slots.Count - state.EstimatePendingStorageWrites(address));
+        {
+            int pending = state.EstimatePendingStorageWrites(address);
+            int reusable = Math.Min(old.Slots.Count, pending);
+            possibleMatches += reusable;
+            restoreWrites += old.Slots.Count - reusable;
+            if (pending == 0) droppedContractReads += old.Slots.Count;
+        }
+        // Count a parent read and a restoring write for slots on wholly dropped contracts, and
+        // credit every possible matching slot or account before choosing a fresh trie.
+        if (restoreWrites + droppedContractReads > possibleMatches) return true;
+
+        long excess = restoreWrites - _accounts.Count;
         if (excess <= 0) return false;
 
         foreach ((AddressAsKey address, SlotWrites old) in _storage)

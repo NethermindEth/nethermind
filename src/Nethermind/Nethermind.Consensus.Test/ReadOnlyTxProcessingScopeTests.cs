@@ -132,10 +132,13 @@ public class ReadOnlyTxProcessingScopeTests
         ((IDisposable)backend).Received(1).Dispose();
     }
 
-    [TestCase(4, 4, ExpectedResult = false)]
-    [TestCase(2, 2, ExpectedResult = false)]
-    [TestCase(2, 1, ExpectedResult = true)]
-    public bool Prefers_a_fresh_trie_when_rollback_writes_exceed_matching_writes(int currentWrites, int matchingWrites)
+    [TestCase(5, 4, 0, 0, ExpectedResult = false)]
+    [TestCase(2, 2, 0, 0, ExpectedResult = false)]
+    [TestCase(2, 1, 0, 0, ExpectedResult = true)]
+    [TestCase(3, 3, 1, 0, ExpectedResult = false)]
+    [TestCase(3, 3, 2, 0, ExpectedResult = true)]
+    [TestCase(3, 3, 2, 2, ExpectedResult = false)]
+    public bool Prefers_a_fresh_trie_when_rollback_cost_exceeds_reuse(int currentWrites, int matchingWrites, int droppedSlots, int accountWrites)
     {
         WorldState state = (WorldState)TestWorldStateFactory.CreateForTest();
         using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
@@ -143,13 +146,16 @@ public class ReadOnlyTxProcessingScopeTests
         using PayloadStateChanges previous = new();
         using (IWorldStateScopeProvider.IStorageWriteBatch storage = previous.CreateStorageWriteBatch(TestItem.AddressA, 4))
         {
-            for (uint i = 0; i < 4; i++)
-            {
-                storage.Set(i, UInt256.One);
-                if (i < currentWrites)
-                    state.Set(new StorageCell(TestItem.AddressA, i), i < matchingWrites ? UInt256.One : (UInt256)2);
-            }
+            for (uint i = 0; i < 4; i++) storage.Set(i, UInt256.One);
         }
+        if (droppedSlots != 0)
+        {
+            using IWorldStateScopeProvider.IStorageWriteBatch dropped = previous.CreateStorageWriteBatch(TestItem.AddressB, droppedSlots);
+            for (uint i = 0; i < droppedSlots; i++) dropped.Set(i, UInt256.One);
+        }
+        for (int i = 0; i < accountWrites; i++) previous.Set(TestItem.Addresses[i], Account.TotallyEmpty);
+        for (uint i = 0; i < currentWrites; i++)
+            state.Set(new StorageCell(TestItem.AddressA, i), i < matchingWrites ? UInt256.One : (UInt256)2);
         state.Commit(Cancun.Instance, commitRoots: false);
         return previous.PrefersFreshTrie(state);
     }
@@ -364,13 +370,19 @@ public class ReadOnlyTxProcessingScopeTests
         }
 
         if (samples == 1) return;
-        string[] phases = ["First full", "First retained", "Rebuild full", "Rebuild retained"];
-        for (int phase = 0; phase < phases.Length; phase++)
+        double[] rebuildGaps = new double[samples];
+        for (int i = 0; i < samples; i++) rebuildGaps[i] = timings[3][i] - timings[2][i];
+        WriteMedian("First full", timings[0]);
+        WriteMedian("First retained", timings[1]);
+        WriteMedian("Rebuild full", timings[2]);
+        WriteMedian("Rebuild retained", timings[3]);
+        WriteMedian("Rebuild paired gap", rebuildGaps);
+
+        void WriteMedian(string phase, double[] times)
         {
-            double[] times = timings[phase];
             Array.Sort(times);
             double median = (times[(samples - 1) / 2] + times[samples / 2]) / 2;
-            TestContext.Out.WriteLine($"{(flat ? "FlatDB" : "Patricia")}, {(appendOnly ? "append" : "replacement")}, {phases[phase]} median {median:F3} ms");
+            TestContext.Out.WriteLine($"{(flat ? "FlatDB" : "Patricia")}, {(appendOnly ? "append" : "replacement")}, {phase} median {median:F3} ms");
         }
     }
 
