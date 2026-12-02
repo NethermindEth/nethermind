@@ -342,9 +342,20 @@ namespace Nethermind.TxPool
             _headInfo.HeadChanged += OnHeadChange;
             _headInfo.BlockRemovedFromMain += OnBlockRemovedFromMain;
 
+            List<IIncomingTxFilter> preHashPluginFilters = [];
+            List<IIncomingTxFilter> postHashPluginFilters = [];
+            if (incomingTxFilters is not null)
+            {
+                foreach (IIncomingTxFilter filter in incomingTxFilters)
+                {
+                    (filter.RunBeforeHash ? preHashPluginFilters : postHashPluginFilters).Add(filter);
+                }
+            }
+
             _preHashFilters =
             [
                 new NotSupportedTxFilter(txPoolConfig, _specProvider, _logger),
+                ..preHashPluginFilters,
                 new SizeTxFilter(txPoolConfig, _logger),
                 // before GasLimitTxFilter, the first filter that prices a frame tx: a locally built one skips
                 // the decoder that measures these, and head revalidation would then price a different transaction
@@ -385,10 +396,7 @@ namespace Nethermind.TxPool
                 new FrameTxSignatureFilter(_specProvider, ecdsa, _logger, _headInfo), // last: elliptic-curve work per signature, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
             ];
 
-            if (incomingTxFilters is not null)
-            {
-                postHashFilters.AddRange(incomingTxFilters);
-            }
+            postHashFilters.AddRange(postHashPluginFilters);
 
             postHashFilters.Add(new DeployedCodeFilter(chainHeadInfoProvider.ReadOnlyStateProvider));
             postHashFilters.Add(new BlobProofsTxFilter());

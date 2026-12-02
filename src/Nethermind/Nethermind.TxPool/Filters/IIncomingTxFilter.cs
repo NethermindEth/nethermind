@@ -12,5 +12,9 @@ namespace Nethermind.TxPool.Filters;
 /// <remarks>The default transaction pool also runs every implementation registered in the container.</remarks>
 public interface IIncomingTxFilter
 {
+    /// <summary>Whether this filter runs before the transaction hash is calculated.</summary>
+    /// <remarks>Defaults to <see langword="false"/> so existing filters remain post-hash.</remarks>
+    bool RunBeforeHash => false;
+
     AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions);
 }

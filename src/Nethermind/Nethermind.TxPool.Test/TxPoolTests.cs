@@ -3894,7 +3894,7 @@ namespace Nethermind.TxPool.Test
         [Test]
         public async Task SubmitTx_PluginTxType_RejectedByRegisteredIncomingFilter()
         {
-            // Like a deposit: unsigned, its sender a field, and valid for block validation, so only the plugin's filter keeps it out.
+            // Like a deposit: unsigned, its sender a field, and valid for block validation, so only the plugin's pre-hash filter keeps it out.
             const TxType pluginTxType = (TxType)0x7D;
             using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
                 .AddSingleton<IIncomingTxFilter>(new RejectTxTypeFilter(pluginTxType)));
@@ -3904,18 +3904,19 @@ namespace Nethermind.TxPool.Test
             {
                 Transaction tx = Build.A.Transaction
                     .WithType(pluginTxType)
-                    .WithHash(TestItem.KeccakA)
                     .WithNonce(0)
                     .WithGasLimit(100_000)
                     .WithTo(TestItem.AddressB)
-                    .WithSenderAddress(TestItem.AddressA)
+                    .WithSenderAddress(TestItem.AddressB)
                     .TestObject;
 
-                AcceptTxResult result = chain.TxPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
+                AcceptTxResult first = chain.TxPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
+                AcceptTxResult second = chain.TxPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
 
                 using (Assert.EnterMultipleScope())
                 {
-                    Assert.That(result, Is.EqualTo(AcceptTxResult.NotSupportedTxType));
+                    Assert.That(first, Is.EqualTo(AcceptTxResult.NotSupportedTxType));
+                    Assert.That(second, Is.EqualTo(AcceptTxResult.NotSupportedTxType));
                     Assert.That(chain.TxPool.GetPendingTransactionsCount(), Is.Zero);
                 }
             }
@@ -3927,8 +3928,10 @@ namespace Nethermind.TxPool.Test
 
         private sealed class RejectTxTypeFilter(TxType txType) : IIncomingTxFilter
         {
-            public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions) =>
-                tx.Type == txType ? AcceptTxResult.NotSupportedTxType : AcceptTxResult.Accepted;
+            public bool RunBeforeHash => true;
+
+            public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions) =>
+                tx.Transaction.Type == txType ? AcceptTxResult.NotSupportedTxType : AcceptTxResult.Accepted;
         }
 
         [Test]
