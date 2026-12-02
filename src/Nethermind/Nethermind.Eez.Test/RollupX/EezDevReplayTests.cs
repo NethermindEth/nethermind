@@ -275,6 +275,8 @@ public class EezDevReplayTests
 
         public Task<byte[]?> Call(Address to, byte[] data, CancellationToken token) => Task.FromResult<byte[]?>(null);
 
+        public Task<byte[]?> Call(Address to, byte[] data, Hash256 block, CancellationToken token) => Task.FromResult<byte[]?>(null);
+
         private EezL1Block Block(ulong number) =>
             _blocks.TryGetValue(number, out EezL1Block block)
                 ? block

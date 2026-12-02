@@ -126,7 +126,7 @@ public class RollupXComposerTests
     }
 
     [Test]
-    public async Task Advance_ABatchLandsInTheParentBeforeTheFollowerSeesIt_DropsTheBatch()
+    public async Task Advance_ParentSettledPastTheAnchorBeforeTheFollowerSawIt_ProvesNothing()
     {
         RegistryHolds(_chain.FindHeader(6, BlockTreeLookupOptions.None)!.Hash!);
         RollupXComposer composer = Composer(settleBlocks: 6);
@@ -134,8 +134,7 @@ public class RollupXComposerTests
         await composer.Advance(_heads, L1Block(10), CancellationToken.None);
         await composer.Settling;
 
-        await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
-        await _poster.DidNotReceive().Submit(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+        await _poster.DidNotReceive().Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -176,12 +175,12 @@ public class RollupXComposerTests
     };
 
     private PreparedWindow Window(BlockHeader anchor, ulong terminal) =>
-        new(anchor, [.. Enumerable.Range((int)anchor.Number + 1, (int)(terminal - anchor.Number)).Select(n => _chain.FindBlock((ulong)n, BlockTreeLookupOptions.None)!)], [], [], 0);
+        new(anchor, [.. Enumerable.Range((int)anchor.Number + 1, (int)(terminal - anchor.Number)).Select(n => _chain.FindBlock((ulong)n, BlockTreeLookupOptions.None)!)], [], [], default);
 
-    /// <summary>Has the registry hold <paramref name="root"/> as the rollup's root.</summary>
+    /// <summary>Has the registry hold <paramref name="root"/> as the rollup's root on L1 block 11, the parent of the next batch.</summary>
     private void RegistryHolds(Hash256 root) =>
-        _l1.Call(Registry, Arg.Is<byte[]>(static data => Bytes.AreEqual(data, QuorumRegistrationReader.RollupsCall(RollupId))), Arg.Any<CancellationToken>())
-            .Returns([.. new byte[32], .. root.Bytes, .. new byte[32]]);
+        _l1.Call(Registry, Arg.Is<byte[]>(static data => Bytes.AreEqual(data, QuorumRegistrationReader.RollupsCall(RollupId))), L1Block(11).Hash,
+            Arg.Any<CancellationToken>()).Returns([.. new byte[32], .. root.Bytes, .. new byte[32]]);
 
     private static ProveRequest Request(PreparedWindow window, EezL1Block parent, BundleTarget target, Address[] proofSystems)
     {

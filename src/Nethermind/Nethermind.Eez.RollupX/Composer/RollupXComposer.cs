@@ -29,10 +29,10 @@ internal sealed record ComposerPolicy(ulong SettleBlocks, ulong MaxBlocks, ulong
 /// </summary>
 /// <remarks>
 /// What L1 settled is the follower's safe head whoever posted it, so a batch another composer lands first only moves the
-/// next window's anchor. A batch whose anchor L1 settled past, or whose terminal block a reorg replaced, while it was
-/// being proven is dropped before submission; so is one whose anchor the registry no longer holds as the root, which
-/// catches a batch landing in the parent before the follower has processed it. A window is as long as the attesters
-/// take in one session and its blobs fit in one transaction.
+/// next window's anchor. A window whose anchor the registry no longer holds as the root on the L1 block the batch is
+/// posted after is not proven, which catches a batch landing there before the follower has processed it. A batch whose
+/// anchor L1 settled past, or whose terminal block a reorg replaced, while it was being proven is dropped before
+/// submission. A window is as long as the attesters take in one session and its blobs fit in one transaction.
 /// </remarks>
 internal sealed class RollupXComposer(
     IBlockTree blockTree,
@@ -76,19 +76,25 @@ internal sealed class RollupXComposer(
     {
         try
         {
-            SessionLimits limits = await SessionLimits.Of(quorum.Attesters, _logger, token);
+            SessionLimits limits = await SessionLimits.Of(quorum.Attesters, policy.SyncInterval, _logger, token);
             PreparedWindow window = await windows.Prepare(anchor, terminal, limits, token);
             EezL1Block parent = await NextL1Block(token);
             BundleTarget target = new(parent.Number + 1, parent.Timestamp + timing.L1BlockTimeMs / 1000);
             ProveRequest request = await windows.Bind(window, parent, target, limits, quorum.ProofSystems, token);
             Block settles = window.Blocks[checked((int)(request.ToBlock - anchor.Number)) - 1];
+            if (await RootAt(parent.Hash, request.RollupId, token) is var root && root != anchor.Hash)
+            {
+                if (_logger.IsInfo) _logger.Info($"L2 blocks {anchor.Number + 1}-{settles.Number} are not proven: the registry holds {root} as the root at L1 block {parent.Number}.");
+                return;
+            }
+
             Attestation[] attestations = await quorum.Attest(request, await registrations.Read(quorum.Attesters, token), target, token);
             PostBatch batch = AttestationQuorum.Attested(request.Batch, request.RollupId, attestations);
             SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), request.RollupX!.Sidecar, token);
 
             TimeSpan wait = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) - TimeSpan.FromMilliseconds(timing.SubmissionSlackMs) - clock.UtcNowOffset;
             if (wait > TimeSpan.Zero) await Task.Delay(wait, token);
-            if (await Stale(heads, anchor, settles, request.RollupId, token) is { } reason)
+            if (Stale(heads, anchor, settles) is { } reason)
             {
                 if (_logger.IsInfo) _logger.Info($"Batch {signed.Hash} is dropped: {reason} while it was proven.");
                 return;
@@ -113,14 +119,16 @@ internal sealed class RollupXComposer(
     }
 
     /// <returns>Why the batch no longer settles what it was proven for, or <see langword="null"/> while it still does.</returns>
-    /// <remarks>The latest L1 block is at least the parent, which the same L1 source reported before.</remarks>
-    private async Task<string?> Stale(FollowerHeads heads, BlockHeader anchor, Block terminal, ulong rollupId, CancellationToken token) =>
+    private string? Stale(FollowerHeads heads, BlockHeader anchor, Block terminal) =>
         heads.Safe.Hash != anchor.Hash ? $"L1 settled past block {anchor.Number}"
         : blockTree.FindHeader(terminal.Number, BlockTreeLookupOptions.RequireCanonical)?.Hash != terminal.Hash ? $"a reorg replaced block {terminal.Number}"
-        : await l1.Call(registry, QuorumRegistrationReader.RollupsCall(rollupId), token) is not { Length: >= 64 } rollup
-            ? throw new L1SourceIncompleteException(0, $"L1 does not serve the root of rollup {rollupId}.")
-        : new Hash256(rollup.AsSpan(32, 32)) is var root && root != anchor.Hash ? $"the registry holds {root} as the root over block {anchor.Number}"
         : null;
+
+    /// <returns>The L2 block the registry holds as the rollup's root on L1 block <paramref name="block"/>.</returns>
+    private async Task<Hash256> RootAt(Hash256 block, ulong rollupId, CancellationToken token) =>
+        await l1.Call(registry, QuorumRegistrationReader.RollupsCall(rollupId), block, token) is { Length: >= 64 } rollup
+            ? new Hash256(rollup.AsSpan(32, 32))
+            : throw new L1SourceIncompleteException(0, $"L1 does not serve the root of rollup {rollupId} on block {block}.");
 
     /// <summary>The first L1 block after the latest one now, so the batch has the whole slot to be proven in.</summary>
     private async Task<EezL1Block> NextL1Block(CancellationToken token)

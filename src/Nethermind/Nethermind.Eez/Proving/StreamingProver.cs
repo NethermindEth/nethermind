@@ -24,35 +24,77 @@ internal sealed class StreamingProver(Prover.ProverClient client)
 {
     internal const string ValidationIdentityHeader = "eez-validation-identity-bin";
 
+    /// <summary>The most frames written ahead of their answers</summary>
+    internal const int MaxInFlight = 32;
+
     public async Task<CapabilitiesResponse> Capabilities(CancellationToken token) =>
         await client.CapabilitiesAsync(new CapabilitiesRequest(), cancellationToken: token);
 
     /// <exception cref="ProveException">The prover rejected a frame or closed the stream without a proof.</exception>
+    /// <remarks>
+    /// After Begin, the blocks and Finalize are written up to <see cref="MaxInFlight"/> ahead of their answers, so a window
+    /// costs about one round trip rather than one per block. The answers come in request order, each checked against its frame.
+    /// </remarks>
     public async Task<Proof> Prove(StreamingProveRequest request, ByteString validationIdentity, CancellationToken token)
     {
         Metadata headers = new() { { ValidationIdentityHeader, validationIdentity.ToByteArray() } };
-        using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = client.ProveStream(headers, cancellationToken: token);
+        using CancellationTokenSource abort = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = client.ProveStream(headers, cancellationToken: abort.Token);
+        using SemaphoreSlim window = new(MaxInFlight);
+        Session session = new(call);
+        Task sending = Task.CompletedTask;
         try
         {
-            Session session = new(call);
-            ServerFrame ready = await session.Send(new ClientFrame { Begin = request.Begin }, ServerFrame.KindOneofCase.Ready, token);
-            session.Bind(ready);
+            await session.Write(new ClientFrame { Begin = request.Begin }, token);
+            session.Bind(await session.Read(ServerFrame.KindOneofCase.Ready, token));
+            sending = Send(session, request, window, abort);
             foreach (BlockWitness block in request.Blocks)
             {
-                ServerFrame validated = await session.Send(new ClientFrame { Block = new Block { Data = block } }, ServerFrame.KindOneofCase.Validated, token);
-                if (validated.Validated.Number != block.Number || validated.Validated.Hash != block.Hash)
+                Validated validated = (await session.Read(ServerFrame.KindOneofCase.Validated, token)).Validated;
+                if (validated.Number != block.Number || validated.Hash != block.Hash)
                 {
-                    throw new ProveException(ProveFailureKind.Backend, $"The prover validated {validated.Validated.Number} instead of block {block.Number}.");
+                    throw new ProveException(ProveFailureKind.Backend, $"The prover validated {validated.Number} instead of block {block.Number}.");
                 }
+
+                window.Release();
             }
 
-            ServerFrame proof = await session.Send(new ClientFrame { Finalize = request.Finalize }, ServerFrame.KindOneofCase.Proof, token);
+            ServerFrame proof = await session.Read(ServerFrame.KindOneofCase.Proof, token);
+            await sending;
             await call.RequestStream.CompleteAsync();
             return proof.Proof;
         }
         catch (RpcException e)
         {
-            throw Failure(e, $"Prove {request.Finalize.FromBlock}-{request.Finalize.ToBlock}", token);
+            throw Failure(sending.Exception?.InnerException as RpcException ?? e, $"Prove {request.Finalize.FromBlock}-{request.Finalize.ToBlock}", token);
+        }
+        finally
+        {
+            if (!sending.IsCompleted)
+            {
+                await abort.CancelAsync();
+                await sending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+    }
+
+    private static async Task Send(Session session, StreamingProveRequest request, SemaphoreSlim window, CancellationTokenSource abort)
+    {
+        try
+        {
+            foreach (BlockWitness block in request.Blocks)
+            {
+                await window.WaitAsync(abort.Token);
+                await session.Write(new ClientFrame { Block = new Block { Data = block } }, abort.Token);
+            }
+
+            await window.WaitAsync(abort.Token);
+            await session.Write(new ClientFrame { Finalize = request.Finalize }, abort.Token);
+        }
+        catch
+        {
+            await abort.CancelAsync();
+            throw;
         }
     }
 
@@ -70,16 +112,23 @@ internal sealed class StreamingProver(Prover.ProverClient client)
     {
         private ByteString _id = ByteString.Empty;
         private ulong _epoch;
-        private ulong _requestId;
+        private ulong _written;
+        private ulong _read;
 
         public void Bind(ServerFrame ready) => (_id, _epoch) = (ready.SessionId, ready.Epoch);
 
-        public async Task<ServerFrame> Send(ClientFrame frame, ServerFrame.KindOneofCase expected, CancellationToken token)
+        public Task Write(ClientFrame frame, CancellationToken token)
         {
             frame.SessionId = _id;
             frame.Epoch = _epoch;
-            frame.RequestId = ++_requestId;
-            await call.RequestStream.WriteAsync(frame, token);
+            frame.RequestId = ++_written;
+            return call.RequestStream.WriteAsync(frame, token);
+        }
+
+        /// <summary>The answer to the oldest frame not answered yet.</summary>
+        public async Task<ServerFrame> Read(ServerFrame.KindOneofCase expected, CancellationToken token)
+        {
+            ulong request = ++_read;
             if (!await call.ResponseStream.MoveNext(token))
             {
                 throw new ProveException(ProveFailureKind.Retryable, $"The prover closed the stream awaiting {expected}.");
@@ -88,12 +137,12 @@ internal sealed class StreamingProver(Prover.ProverClient client)
             ServerFrame response = call.ResponseStream.Current;
             return response switch
             {
-                { RequestId: var id } when id != frame.RequestId =>
-                    throw new ProveException(ProveFailureKind.Backend, $"The prover answered request {id} instead of {frame.RequestId}."),
+                { RequestId: var id } when id != request =>
+                    throw new ProveException(ProveFailureKind.Backend, $"The prover answered request {id} instead of {request}."),
                 { KindCase: ServerFrame.KindOneofCase.Rejected } =>
-                    throw new ProveException(Kind((StatusCode)response.Rejected.Code), $"The prover rejected {frame.KindCase}: {(StatusCode)response.Rejected.Code} {response.Rejected.Message}"),
+                    throw new ProveException(Kind((StatusCode)response.Rejected.Code), $"The prover rejected request {request}: {(StatusCode)response.Rejected.Code} {response.Rejected.Message}"),
                 _ when response.KindCase != expected =>
-                    throw new ProveException(ProveFailureKind.Backend, $"The prover answered {frame.KindCase} with {response.KindCase}."),
+                    throw new ProveException(ProveFailureKind.Backend, $"The prover answered request {request} with {response.KindCase} instead of {expected}."),
                 _ => response,
             };
         }
@@ -107,28 +156,62 @@ internal sealed class StreamingProver(Prover.ProverClient client)
 /// <param name="MessageBytes">The most bytes one frame holds.</param>
 internal readonly record struct SessionLimits(ulong Blocks, ulong RequestBytes, ulong WitnessItems, ulong MessageBytes)
 {
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
+
     public static SessionLimits None => new(ulong.MaxValue, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
 
-    /// <summary>The tightest limits of the attesters that answer; one that does not could not attest either.</summary>
-    public static async Task<SessionLimits> Of(IEnumerable<IAttester> attesters, ILogger logger, CancellationToken token)
+    /// <summary>The tightest limits of the attesters that take at least a Sync interval.</summary>
+    /// <remarks>
+    /// An attester that does not answer within the timeout, or takes fewer blocks than one Sync interval, could not attest
+    /// any batch, so its limits are left out, as the reference composer leaves it out of the quorum.
+    /// </remarks>
+    public static async Task<SessionLimits> Of(IReadOnlyList<IAttester> attesters, ulong syncInterval, ILogger logger, CancellationToken token)
+    {
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(ReadTimeout);
+        Task<CapabilitiesResponse?>[] reads = new Task<CapabilitiesResponse?>[attesters.Count];
+        for (int i = 0; i < reads.Length; i++)
+        {
+            reads[i] = attesters[i] is StreamingAttester attester ? Read(attester, logger, timeout.Token, token) : Task.FromResult<CapabilitiesResponse?>(null);
+        }
+
+        await Task.WhenAll(reads);
+        (Address, CapabilitiesResponse?)[] answers = new (Address, CapabilitiesResponse?)[reads.Length];
+        for (int i = 0; i < answers.Length; i++) answers[i] = (attesters[i].ProofSystem, reads[i].Result);
+        return Tightest(answers, syncInterval, logger);
+    }
+
+    /// <summary>The tightest of <paramref name="answers"/> from attesters that take at least a Sync interval.</summary>
+    internal static SessionLimits Tightest(IEnumerable<(Address ProofSystem, CapabilitiesResponse? Capabilities)> answers, ulong syncInterval, ILogger logger)
     {
         SessionLimits limits = None;
-        foreach (IAttester candidate in attesters)
+        foreach ((Address proofSystem, CapabilitiesResponse? c) in answers)
         {
-            if (candidate is not StreamingAttester attester) continue;
-            try
+            if (c is null) continue;
+            if (c.MaxWindowBlocks < syncInterval)
             {
-                CapabilitiesResponse c = await attester.Capabilities(token);
-                limits = new(Math.Min(limits.Blocks, c.MaxWindowBlocks), Math.Min(limits.RequestBytes, c.MaxRequestBytes),
-                    Math.Min(limits.WitnessItems, c.MaxRequestWitnessItems), Math.Min(limits.MessageBytes, c.MaxMessageBytes));
+                if (logger.IsWarn) logger.Warn($"Attester {proofSystem} takes {c.MaxWindowBlocks} blocks, fewer than a Sync interval; its limits are left out.");
+                continue;
             }
-            catch (ProveException e)
-            {
-                if (logger.IsDebug) logger.Debug($"Attester {attester.ProofSystem} does not advertise its limits: {e.Message}");
-            }
+
+            limits = new(Math.Min(limits.Blocks, c.MaxWindowBlocks), Math.Min(limits.RequestBytes, c.MaxRequestBytes),
+                Math.Min(limits.WitnessItems, c.MaxRequestWitnessItems), Math.Min(limits.MessageBytes, c.MaxMessageBytes));
         }
 
         return limits;
+    }
+
+    private static async Task<CapabilitiesResponse?> Read(StreamingAttester attester, ILogger logger, CancellationToken timeout, CancellationToken token)
+    {
+        try
+        {
+            return await attester.Capabilities(timeout);
+        }
+        catch (Exception e) when (e is ProveException || e is OperationCanceledException && !token.IsCancellationRequested)
+        {
+            if (logger.IsDebug) logger.Debug($"Attester {attester.ProofSystem} does not advertise its limits: {e.Message}");
+            return null;
+        }
     }
 }
 

@@ -37,4 +37,7 @@ public sealed class EezL1Api(IJsonRpcClient rpcClient) : IEezL1Api
 
     public Task<byte[]?> Call(Address to, byte[] data, CancellationToken token) =>
         rpcClient.Post<byte[]?>("eth_call", new { to, data }, "latest").WaitAsync(token);
+
+    public Task<byte[]?> Call(Address to, byte[] data, Hash256 block, CancellationToken token) =>
+        rpcClient.Post<byte[]?>("eth_call", new { to, data }, new { blockHash = block, requireCanonical = true }).WaitAsync(token);
 }
