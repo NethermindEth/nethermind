@@ -72,7 +72,10 @@ jobs:
           declare -A ere_digests=(
             [zisk]=sha256:61b04979791314d6918743d96a3ec5f60dc825f9395447ecacd4430da320e009
             [sp1]=sha256:955279c0632fd2a33f3d6d1a33aac1ace70587fdde7180956836193360ed015e
+            [openvm]=sha256:39825cf09d567cccaa02177d8d9afc4e843dc00af679906dc02b2187195ab44b
           )
+          # The OpenVM of ere-server, which proves the guest; the runner it is tested on is a newer one
+          declare -A ere_zkvm_versions=([openvm]=2.1.0-preview)
           assets=()
           digests=
 
@@ -85,26 +88,21 @@ jobs:
             # Packaged under the stateless guest's file name, which the OpenVM archive layout expects
             [ -z "$variant" ] || mv "$dir/nethermind$variant" "$dir/nethermind"
             # The zkVM version is the tag of the image the guest is run with
-            zkvm_version=$(sed -n 's/^[A-Z0-9]*_IMAGE ?= [^:]*:v\{0,1\}\([^@]*\)@.*/\1/p' \
-              "../src/Nethermind/Nethermind.Stateless.${guests[$vm]}Guest/Makefile")
+            zkvm_version=${ere_zkvm_versions[$vm]:-$(sed -n 's/^[A-Z0-9]*_IMAGE ?= [^:]*:v\{0,1\}\([^@]*\)@.*/\1/p' \
+              "../src/Nethermind/Nethermind.Stateless.${guests[$vm]}Guest/Makefile")}
             name=stateless-validator-nethermind$variant-$vm-v${zkvm_version:?}
             digests+="- **${names[$vm]} $zkvm_version${variant:+, trusted input}**"$'\n'"  - ELF: \`$(sha256sum "$dir/nethermind" | cut -d ' ' -f 1)\`"$'\n'
 
             mv "$dir/nethermind" "$name.elf"
-            # ere-server's OpenVM rejects the guest's entrypoint, so that guest gets no VK
-            if [[ "$vm" == openvm ]]; then
-              files=("$name.elf")
-            else
-              # The container sees only a read-only ELF, so it cannot alter what gets signed
-              out=$(mktemp -d)
-              docker run --rm -v "$PWD/$name.elf:/input/$name.elf:ro" -v "$out:/output" \
-                "ghcr.io/eth-act/ere/ere-server-$vm:$ERE_VERSION@${ere_digests[$vm]}" \
-                --elf-path "/input/$name.elf" keygen --program-vk-path "/output/$name.vk"
-              mv "$out/$name.vk" .
-              files=("$name.elf" "$name.vk")
-              # A proof verifies against the VK, which commits to the ELF
-              digests+="  - VK: \`$(sha256sum "$name.vk" | cut -d ' ' -f 1)\`"$'\n'
-            fi
+            # The container sees only a read-only ELF, so it cannot alter what gets signed
+            out=$(mktemp -d)
+            docker run --rm -v "$PWD/$name.elf:/input/$name.elf:ro" -v "$out:/output" \
+              "ghcr.io/eth-act/ere/ere-server-$vm:$ERE_VERSION@${ere_digests[$vm]}" \
+              --elf-path "/input/$name.elf" keygen --program-vk-path "/output/$name.vk"
+            mv "$out/$name.vk" .
+            files=("$name.elf" "$name.vk")
+            # A proof verifies against the VK, which commits to the ELF
+            digests+="  - VK: \`$(sha256sum "$name.vk" | cut -d ' ' -f 1)\`"$'\n'
 
             assets+=("${files[@]}")
           done

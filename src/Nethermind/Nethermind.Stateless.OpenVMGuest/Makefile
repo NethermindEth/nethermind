@@ -10,7 +10,7 @@ SRC_DIR := /nethermind/src
 GUEST_LIBC := openvm
 # The order of the moduli and curves in the package is part of the ABI: a guest
 # and a VM that disagree compute in the wrong field and do not fail to load.
-# Package 2.1.0.83 agrees with SdkVmConfig::standard() of the runner; check it
+# Package 2.1.0.88 agrees with SdkVmConfig::standard() of the runner; check it
 # again whenever the pin of Nethermind.OpenVM.Runtime moves.
 GUEST_PACKAGE := Nethermind.OpenVM.Runtime
 
@@ -33,14 +33,12 @@ OPT_FLAGS += \
 
 # Execution harness. OpenVM publishes no image and `cargo openvm run` only takes
 # a transpiled .vmexe, so this is our own: NethermindEth/bflat-openvm builds the
-# SDK's develop-v2.1.0 rv64 line into a harness that transpiles the ELF and runs
+# SDK's develop-v2.x.0 rv64 line into a harness that transpiles the ELF and runs
 # it. `main` is still rv32 and rejects a 64-bit ELF, so the line is not a version
 # preference. OPENVM_RUNNER overrides it with a host binary. The VM configuration
 # is SdkVmConfig::standard() of the SDK, as in ere, so the guest has no
-# openvm.toml. The runner of this tag still takes a configuration argument: "-"
-# selects the standard one that it ships. A host OPENVM_RUNNER is a build of the
-# same tag, so it gets the same arguments.
-OPENVM_IMAGE ?= nethermindeth/openvm-runner:v2.1.0-rv64@sha256:dc2db86864d19c749929b0665e909122afdfbbaecdab25dbf83f3b68549ac945
+# openvm.toml.
+OPENVM_IMAGE ?= nethermindeth/openvm-runner:v2.x.0-rv64@sha256:d7683060be5f1a7ccb02b622c693fc06a52a06fa7ed34396528c0b292b751fab
 OPENVM_RUNNER ?=
 
 run:
@@ -50,7 +48,7 @@ ifeq ($(strip $(OPENVM_RUNNER)),)
 	docker run --rm -e RUST_BACKTRACE=full \
 		--mount type=bind,source="$(GUEST_DIR)/bin",target=/n \
 		$(OPENVM_IMAGE) \
-		/n/$(GUEST_NAME) - /n/$(INPUT).raw
+		/n/$(GUEST_NAME) /n/$(INPUT).raw
 else
-	$(OPENVM_RUNNER) $(GUEST_DIR)/bin/$(GUEST_NAME) - $(GUEST_DIR)/bin/$(INPUT).raw
+	$(OPENVM_RUNNER) $(GUEST_DIR)/bin/$(GUEST_NAME) $(GUEST_DIR)/bin/$(INPUT).raw
 endif
