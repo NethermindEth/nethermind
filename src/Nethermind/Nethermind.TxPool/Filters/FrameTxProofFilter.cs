@@ -41,7 +41,7 @@ internal sealed class FrameTxProofFilter(
     private readonly LruKeyCache<ValueHash256> _heldClaims = new(HeldClaimCacheSize, nameof(FrameTxProofFilter));
     private readonly Func<bool>? _blockWorkInProgress = headInfo is null ? null : () => headInfo.IsProcessingBlock || headInfo.IsBuildingBlock;
 
-    public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
+    public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
     {
         if (!tx.SupportsFrames || tx.Frames is not [{ IsProof: true }, ..])
         {
@@ -50,22 +50,22 @@ internal sealed class FrameTxProofFilter(
         }
 
         IReleaseSpec spec = specProvider.GetCurrentHeadSpec();
-        if (spec.IsEip8288Enabled && CountDependencies(tx) > Eip8288Constants.MaxSigsPerTx)
+        if (spec.IsEip8288Enabled && CountDependencies(tx.Transaction) > Eip8288Constants.MaxSigsPerTx)
         {
             if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {TxPoolErrorMessages.TooManyAggregatedDependencies}.");
             return AcceptTxResult.Invalid.WithMessage(TxPoolErrorMessages.TooManyAggregatedDependencies);
         }
 
-        if (FrameTxValidation.HasStrippedProof(tx))
+        if (FrameTxValidation.HasStrippedProof(tx.Transaction))
         {
             // Missing coverage is unavailability, not an invalid proof, so it is not counted as one.
-            if (aggregateCoverage is null || !spec.IsEip8288Enabled || !aggregateCoverage(tx))
+            if (aggregateCoverage is null || !spec.IsEip8288Enabled || !aggregateCoverage(tx.Transaction))
             {
                 if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {TxPoolErrorMessages.AggregateNotCovered}.");
                 return AcceptTxResult.AggregateNotCovered;
             }
 
-            Eip8288Dependencies.MarkAggregated(tx);
+            Eip8288Dependencies.MarkAggregated(tx.Transaction);
         }
 
         bool local = (txHandlingOptions & TxHandlingOptions.PersistentBroadcast) != 0;
@@ -74,7 +74,7 @@ internal sealed class FrameTxProofFilter(
         string? error;
         try
         {
-            valid = FrameTxProofVerifier.VerifyPrecompileClaims(tx, spec, local || state.ReAddedFromReorg ? null : _blockWorkInProgress, out preempted, out error, verifierPrecompiles, _heldClaims);
+            valid = FrameTxProofVerifier.VerifyPrecompileClaims(tx.Transaction, spec, local || state.ReAddedFromReorg ? null : _blockWorkInProgress, out preempted, out error, verifierPrecompiles, _heldClaims);
         }
         catch (NativeLeanBackendException e)
         {
@@ -99,7 +99,7 @@ internal sealed class FrameTxProofFilter(
             Metrics.PendingTransactionsFrameTxProofInvalid++;
             // The EIP-8288 id does not cover an aggregatable proof, so a valid copy must not be shadowed by this rejection,
             // including that of a stripped copy a reorg re-adds.
-            state.SidecarRejected = FrameTxId.OmitsAProof(tx, spec);
+            state.SidecarRejected = FrameTxId.OmitsAProof(tx.Transaction, spec);
             if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {error}.");
             return error == FrameTxValidation.ProofClaimDoesNotHold
                 ? AcceptTxResult.FrameTxProofClaimDoesNotHold

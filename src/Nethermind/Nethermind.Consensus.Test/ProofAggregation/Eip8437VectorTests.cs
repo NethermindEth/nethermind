@@ -48,14 +48,14 @@ public class Eip8437VectorTests
     {
         JsonElement vector = Load("wrapper-vectors.json").GetProperty(name);
         ProofWrapperCodec.TryDecode(Hex(vector, "wrapper_rlp"), null, ProofWrapperCodec.MaxWrapperBytes, out ProofWrapper? wrapper, out _);
-        Transaction pooled = TxDecoder.Instance.DecodeCompleteNotNull(Hex(vector, "pooled_transaction"), RlpBehaviors.InMempoolForm | RlpBehaviors.SkipTypedWrapping);
+        MempoolTransaction pooled = MempoolTxDecoder.Instance.DecodeCompleteNotNull(Hex(vector, "pooled_transaction"), RlpBehaviors.SkipTypedWrapping);
 
         byte[] normalized = ProofWrapperCodec.Normalize(pooled)!;
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(wrapper!.EncodedTransactions.Select(static e => ProofWrapperCodec.EncodingHash(e)), Contains.Item(ProofWrapperCodec.EncodingHash(normalized)));
-            Assert.That(wrapper.Manifest, Contains.Item(FrameTxId.Compute(pooled, stable: true)), "the complete form has the aggregate form's hash");
+            Assert.That(wrapper.Manifest, Contains.Item(FrameTxId.Compute(pooled.Transaction, stable: true)), "the complete form has the aggregate form's hash");
         }
     }
 

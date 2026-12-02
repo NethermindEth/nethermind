@@ -29,7 +29,7 @@ public sealed class ProofWrapper
     /// <summary>The decoded transactions, index for index with <see cref="EncodedTransactions"/>.</summary>
     /// <remarks>Their hashes are their <c>tx-id</c>s (<see cref="FrameTxId"/>). Once <see cref="ProofWrapperCodec.MarkAggregated"/>
     /// runs, their stripped frames are proven by the wrapper's aggregate.</remarks>
-    public required Transaction[] Transactions { get; init; }
+    public required MempoolTransaction[] Transactions { get; init; }
 
     /// <summary>The canonical union of the transactions' aggregated dependencies.</summary>
     public required IReadOnlyList<AggregatedDependency> Deps { get; init; }
@@ -61,7 +61,7 @@ public sealed class ProofWrapper
     {
         get
         {
-            foreach (Transaction transaction in Transactions)
+            foreach (MempoolTransaction transaction in Transactions)
             {
                 if (transaction.CarriesBlobs) return ProofWrapperCodec.BlobsFlag;
             }
@@ -85,7 +85,7 @@ public static class ProofWrapperCodec
 
     /// <summary>The network encoding of an aggregate transaction: its typed envelope, with its blob sidecar, and its
     /// aggregatable proof frames stripped.</summary>
-    public const RlpBehaviors TransactionBehaviors = RlpBehaviors.InMempoolForm | RlpBehaviors.SkipTypedWrapping | RlpBehaviors.AllowStrippedProofs;
+    public const RlpBehaviors TransactionBehaviors = RlpBehaviors.SkipTypedWrapping | RlpBehaviors.AllowStrippedProofs;
 
     public const string NotAggregatable = "wrapper transaction has no aggregatable proof frame";
     public const string CoveredProofRetained = "wrapper transaction retains the proof of an aggregatable proof frame";
@@ -114,18 +114,18 @@ public static class ProofWrapperCodec
     /// with every aggregatable proof frame stripped and its blob data elided, or <see langword="null"/> when it has no
     /// aggregatable proof frame or lacks its blob sidecar.</summary>
     /// <remarks>The other proofs are kept, so the same transaction normalized from any complete copy encodes identically.</remarks>
-    public static byte[]? Normalize(Transaction tx)
+    public static byte[]? Normalize(MempoolTransaction tx)
     {
-        if (tx.Type != TxType.FrameTx || !HasAggregatableFrame(tx)) return null;
+        if (tx.Type != TxType.FrameTx || !HasAggregatableFrame(tx.Transaction)) return null;
 
         Transaction copy = new();
-        Eip8288Dependencies.Strip(tx).CopyTo(copy);
+        Eip8288Dependencies.Strip(tx.Transaction).CopyTo(copy);
         // EIP-8070 elides the blob data; the commitments and cell proofs stay, so the encoding hash binds them.
-        copy.NetworkWrapper = tx.CarriesBlobs && tx.NetworkWrapper is ShardBlobNetworkWrapper blobs
+        ShardBlobNetworkWrapper? elided = tx.CarriesBlobs && tx.NetworkWrapper is { } blobs
             ? new ShardBlobNetworkWrapper([], blobs.Commitments, blobs.Proofs, blobs.Version)
             : null;
-        if (tx.CarriesBlobs && copy.NetworkWrapper is null) return null;
-        return TxDecoder.Instance.Encode(copy, TransactionBehaviors);
+        if (tx.CarriesBlobs && elided is null) return null;
+        return MempoolTxDecoder.Instance.Encode(new MempoolTransaction(copy, elided), TransactionBehaviors);
     }
 
     /// <summary>EIP-8437's <c>encoding-hash</c>: Keccak-256 of an aggregate transaction encoding, without its RLP string prefix.</summary>
@@ -148,7 +148,7 @@ public static class ProofWrapperCodec
     /// <summary>Builds the canonical wrapper of <paramref name="encodedTransactions"/>, already in ascending <c>tx-id</c>
     /// order, proven by <paramref name="proof"/>.</summary>
     /// <exception cref="ArgumentException">The encoding exceeds <see cref="MaxWrapperBytes"/>.</exception>
-    public static ProofWrapper Create(IReadOnlyList<byte[]> encodedTransactions, IReadOnlyList<Transaction> transactions,
+    public static ProofWrapper Create(IReadOnlyList<byte[]> encodedTransactions, IReadOnlyList<MempoolTransaction> transactions,
         IReadOnlyList<AggregatedDependency> deps, byte[] proof)
     {
         byte[] encoded = Encode(encodedTransactions, deps, proof);
@@ -246,7 +246,7 @@ public static class ProofWrapperCodec
         error = null;
         canonicalHash = default;
         List<byte[]> encodedTransactions = [];
-        List<Transaction> transactions = [];
+        List<MempoolTransaction> transactions = [];
         byte[] rawDeps;
         byte[] proof;
         int bound = Math.Min(maxLength, MaxWrapperBytes);
@@ -278,7 +278,7 @@ public static class ProofWrapperCodec
                 reconstructed += Rlp.LengthOf(encoded);
                 if (reconstructed > bound) return Fail(Verdict.Malformed, "reconstructed wrapper exceeds its bound", out error);
 
-                Transaction transaction = DecodeTransaction(encoded);
+                MempoolTransaction transaction = DecodeTransaction(encoded);
                 if (previous is not null && previous.CompareTo(transaction.Hash!) >= 0)
                     return Fail(Verdict.Malformed, "wrapper transactions are not in strictly ascending tx-id order", out error);
                 previous = transaction.Hash;
@@ -315,7 +315,7 @@ public static class ProofWrapperCodec
             return Fail(Verdict.Invalid, "wrapper deps exceed MAX_AGGREGATED_DEPS", out error);
 
         List<AggregatedDependency> expected = [];
-        foreach (Transaction transaction in transactions)
+        foreach (MempoolTransaction transaction in transactions)
         {
             Verdict verdict = CheckProofs(transaction, expected, out error);
             if (verdict != Verdict.Valid) return verdict;
@@ -340,15 +340,15 @@ public static class ProofWrapperCodec
     /// <summary>Marks the stripped proof frames of a verified wrapper's transactions as proven by its aggregate.</summary>
     public static void MarkAggregated(ProofWrapper wrapper)
     {
-        foreach (Transaction transaction in wrapper.Transactions) Eip8288Dependencies.MarkAggregated(transaction);
+        foreach (MempoolTransaction transaction in wrapper.Transactions) Eip8288Dependencies.MarkAggregated(transaction.Transaction);
     }
 
-    private static Transaction DecodeTransaction(byte[] encoded)
+    private static MempoolTransaction DecodeTransaction(byte[] encoded)
     {
-        Transaction transaction;
+        MempoolTransaction transaction;
         try
         {
-            transaction = TxDecoder.Instance.DecodeCompleteNotNull(encoded, TransactionBehaviors);
+            transaction = MempoolTxDecoder.Instance.DecodeCompleteNotNull(encoded, TransactionBehaviors);
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IndexOutOfRangeException)
         {
@@ -357,7 +357,7 @@ public static class ProofWrapperCodec
 
         // EIP-8437: the elided blob field is the empty list, not an empty byte string, which the decoder would also take.
         if (transaction.CarriesBlobs && !IsBlobFieldAList(encoded)) throw new RlpReaderException("elided blob field is not a list");
-        transaction.Hash ??= transaction.CalculateHash();
+        transaction.Hash ??= transaction.Transaction.CalculateHash();
         return transaction;
     }
 
@@ -383,22 +383,22 @@ public static class ProofWrapperCodec
     }
 
     /// <remarks>The decoder admits a stripped frame only where it is aggregatable, so every other proof is inline.</remarks>
-    private static Verdict CheckProofs(Transaction transaction, List<AggregatedDependency> deps, out string? error)
+    private static Verdict CheckProofs(MempoolTransaction transaction, List<AggregatedDependency> deps, out string? error)
     {
         error = null;
-        if (transaction.Type != TxType.FrameTx || !FrameTxValidation.HasStrippedProof(transaction))
+        if (transaction.Type != TxType.FrameTx || !FrameTxValidation.HasStrippedProof(transaction.Transaction))
             return Fail(Verdict.Invalid, NotAggregatable, out error);
         if (transaction.CarriesBlobs ? !HasElidedSidecar(transaction) : transaction.NetworkWrapper is not null)
             return Fail(Verdict.Invalid, InvalidBlobSidecar, out error);
-        if (Eip8288Dependencies.HasUnstrippedAggregatableFrame(transaction)) return Fail(Verdict.Invalid, CoveredProofRetained, out error);
+        if (Eip8288Dependencies.HasUnstrippedAggregatableFrame(transaction.Transaction)) return Fail(Verdict.Invalid, CoveredProofRetained, out error);
 
-        deps.AddRange(AggregatedDependencies(transaction));
+        deps.AddRange(AggregatedDependencies(transaction.Transaction));
         return Verdict.Valid;
     }
 
     /// <summary>EIP-8070's elided sidecar: no blob data, and a commitment per versioned hash, hashing to it, with all its
     /// cell proofs.</summary>
-    private static bool HasElidedSidecar(Transaction transaction)
+    private static bool HasElidedSidecar(MempoolTransaction transaction)
     {
         if (transaction.NetworkWrapper is not ShardBlobNetworkWrapper { Blobs.Length: 0, Version: ProofVersion.V1 } sidecar
             || transaction.BlobVersionedHashes is not { } hashes || sidecar.Commitments.Length != hashes.Length

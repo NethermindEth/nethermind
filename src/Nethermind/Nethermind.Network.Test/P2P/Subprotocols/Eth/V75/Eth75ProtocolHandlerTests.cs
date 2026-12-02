@@ -177,7 +177,7 @@ public class Eth75ProtocolHandlerTests
         {
             Assert.That(request.Compact, Is.True);
             Assert.That(() => _relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True.After(5000, 10));
-            _txPool.Received(1).SubmitTx(Arg.Any<Transaction>(), TxHandlingOptions.None);
+            _txPool.Received(1).SubmitTx(Arg.Any<MempoolTransaction>(), TxHandlingOptions.None);
         }
     }
 
@@ -188,7 +188,7 @@ public class Eth75ProtocolHandlerTests
     [TestCase(false, 0)]
     public void Tracks_frame_cell_announcements_that_promise_cells(bool withMask, int providers)
     {
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
 
         Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [tx.GetLength()], [tx.Hash!.ValueHash256],
             (withMask ? BlobCellMask.Full : BlobCellMask.Empty).ToBytes()), Eth72MessageCode.NewPooledTransactionHashes);
@@ -201,9 +201,9 @@ public class Eth75ProtocolHandlerTests
     [Test]
     public void Blob_carrying_frame_transaction_is_announced_with_its_cell_mask_at_its_elided_size()
     {
-        (Transaction tx, Transaction elided) = PooledBlobFrameTransaction();
+        (MempoolTransaction tx, MempoolTransaction elided) = PooledBlobFrameTransaction();
 
-        _handler.SendNewTransaction(tx);
+        _handler.SendNewTransaction(tx.Transaction);
 
         NewPooledTransactionHashesMessage72 announcement = Delivered<NewPooledTransactionHashesMessage72>().Single();
         using (Assert.EnterMultipleScope())
@@ -218,8 +218,8 @@ public class Eth75ProtocolHandlerTests
     [Test]
     public void Complete_pooled_size_is_derived_from_the_aggregate_form()
     {
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
-        Transaction aggregate = TxDecoder.Instance.DecodeCompleteNotNull(ProofWrapperCodec.Normalize(tx)!, ProofWrapperCodec.TransactionBehaviors);
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction aggregate = MempoolTxDecoder.Instance.DecodeCompleteNotNull(ProofWrapperCodec.Normalize(tx)!, ProofWrapperCodec.TransactionBehaviors);
 
         using (Assert.EnterMultipleScope())
         {
@@ -231,12 +231,12 @@ public class Eth75ProtocolHandlerTests
     [Test]
     public void Blob_carrying_frame_transaction_is_served_with_complete_proofs_and_elided_blob_data()
     {
-        (Transaction tx, _) = PooledBlobFrameTransaction();
+        (MempoolTransaction tx, _) = PooledBlobFrameTransaction();
         using GetPooledTransactionsMessage request = new(new[] { tx.Hash!.ValueHash256 }.ToPooledList());
 
         Handle(request, Eth66MessageCode.GetPooledTransactions);
 
-        Transaction served = Delivered<PooledTransactionsMessage66>().Single().EthMessage.Transactions.Single();
+        MempoolTransaction served = Delivered<PooledTransactionsMessage66>().Single().EthMessage.Transactions.Single();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(served.Hash, Is.EqualTo(tx.Hash));
@@ -251,7 +251,7 @@ public class Eth75ProtocolHandlerTests
     [Test]
     public void Elided_blob_carrying_frame_transaction_received_is_sampled()
     {
-        (Transaction tx, Transaction elided) = PooledBlobFrameTransaction();
+        (MempoolTransaction tx, MempoolTransaction elided) = PooledBlobFrameTransaction();
         _txPool.NotifyAboutTx(default, default!).ReturnsForAnyArgs(AnnounceResult.RequestRequired);
         Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [elided.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Full.ToBytes()),
             Eth72MessageCode.NewPooledTransactionHashes);
@@ -272,7 +272,7 @@ public class Eth75ProtocolHandlerTests
     [Test]
     public void Frame_transaction_announced_with_a_mask_but_received_whole_drops_its_cell_state([Values] bool carriesBlobs)
     {
-        Transaction tx = carriesBlobs ? FrameTxTestFrames.LeanSphincsBlobTx(0) : FrameTxTestFrames.LeanSphincsTx(0, false, (TestItem.KeccakA, TestItem.KeccakB));
+        MempoolTransaction tx = carriesBlobs ? FrameTxTestFrames.LeanSphincsBlobTx(0) : FrameTxTestFrames.LeanSphincsTx(0, false, (TestItem.KeccakA, TestItem.KeccakB));
         _txPool.NotifyAboutTx(default, default!).ReturnsForAnyArgs(AnnounceResult.RequestRequired);
         Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [tx.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Full.ToBytes()),
             Eth72MessageCode.NewPooledTransactionHashes);
@@ -294,7 +294,7 @@ public class Eth75ProtocolHandlerTests
     [Test]
     public void Frame_transaction_cells_are_requested_only_once_it_validates()
     {
-        (Transaction tx, Transaction elided) = PooledBlobFrameTransaction();
+        (MempoolTransaction tx, MempoolTransaction elided) = PooledBlobFrameTransaction();
         _txPool.NotifyAboutTx(default, default!).ReturnsForAnyArgs(AnnounceResult.RequestRequired);
 
         Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [elided.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Full.ToBytes()),
@@ -316,7 +316,7 @@ public class Eth75ProtocolHandlerTests
     [Test]
     public void Frame_transaction_pending_cell_request_retried_by_maintenance_waits_for_validation()
     {
-        (Transaction tx, Transaction elided) = PooledBlobFrameTransaction();
+        (MempoolTransaction tx, MempoolTransaction elided) = PooledBlobFrameTransaction();
         _txPool.NotifyAboutTx(default, default!).ReturnsForAnyArgs(AnnounceResult.RequestRequired);
         Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [elided.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Full.ToBytes()),
             Eth72MessageCode.NewPooledTransactionHashes);
@@ -327,11 +327,11 @@ public class Eth75ProtocolHandlerTests
     }
 
     /// <summary>A blob-carrying frame transaction the pool holds, with its elided pooled form.</summary>
-    private (Transaction Tx, Transaction Elided) PooledBlobFrameTransaction()
+    private (MempoolTransaction Tx, MempoolTransaction Elided) PooledBlobFrameTransaction()
     {
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
-        Transaction elided = BlobTransactionPayload.Elide(tx);
-        _txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Arg.Any<Transaction?>())
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction elided = BlobTransactionPayload.Elide(tx);
+        _txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
                 call[1] = elided;
@@ -345,9 +345,9 @@ public class Eth75ProtocolHandlerTests
     [Test]
     public void Frame_announcement_without_a_cell_mask_is_accepted_while_an_elided_copy_awaits_cells()
     {
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
-        Transaction elided = TxDecoder.Instance.DecodeCompleteNotNull(ProofWrapperCodec.Normalize(tx)!, ProofWrapperCodec.TransactionBehaviors);
-        Eip8288Dependencies.MarkAggregated(elided);
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction elided = MempoolTxDecoder.Instance.DecodeCompleteNotNull(ProofWrapperCodec.Normalize(tx)!, ProofWrapperCodec.TransactionBehaviors);
+        Eip8288Dependencies.MarkAggregated(elided.Transaction);
         _registry.RecordTransaction(_handler, elided);
 
         Handle(new NewPooledTransactionHashesMessage72([(byte)TxType.FrameTx], [tx.GetLength()], [tx.Hash!.ValueHash256], BlobCellMask.Empty.ToBytes()),

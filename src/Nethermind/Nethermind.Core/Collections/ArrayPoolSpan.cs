@@ -39,7 +39,7 @@ public readonly struct ArrayPoolSpan<T>(ArrayPool<T> arrayPool, int length) : ID
         return _array.AsSpan(start, length);
     }
 
-    public readonly void Dispose() => arrayPool.Return(_array);
+    public readonly void Dispose() => arrayPool?.Return(_array);
 
     public IEnumerator<T> GetEnumerator() => new PooledArrayEnumerator<T>(_array, _length);
 

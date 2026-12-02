@@ -19,6 +19,7 @@ namespace Nethermind.Evm.State;
 public abstract class WorldStateDecorator(IWorldState state) : IWorldState
 {
     protected readonly IWorldState State = state;
+    internal IWorldState InnerState => State;
 
     public Hash256 StateRoot => State.StateRoot;
     public bool IsInScope => State.IsInScope;

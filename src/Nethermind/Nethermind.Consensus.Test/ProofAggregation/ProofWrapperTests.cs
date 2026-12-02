@@ -24,7 +24,7 @@ public class ProofWrapperTests
     {
         Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: true, (TestItem.KeccakA, TestItem.KeccakB));
 
-        Transaction decoded = Decode(ProofWrapperCodec.Normalize(tx)!);
+        MempoolTransaction decoded = Decode(ProofWrapperCodec.Normalize(tx)!);
 
         using (Assert.EnterMultipleScope())
         {
@@ -89,7 +89,7 @@ public class ProofWrapperTests
     [Test]
     public void Normalize_BlobTransaction_ElidesTheBlobDataOnly_AndDecodes()
     {
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
         ProofWrapper wrapper = Wrapper(tx);
 
         ProofWrapperCodec.Verdict verdict = ProofWrapperCodec.TryDecode(wrapper.Encoded, null, wrapper.Length, out ProofWrapper? decoded, out string? error);
@@ -111,8 +111,8 @@ public class ProofWrapperTests
     [Test]
     public void EncodingHash_BindsTheBlobMetadata()
     {
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0, proofFill: 1);
-        Transaction other = FrameTxTestFrames.LeanSphincsBlobTx(0, proofFill: 2);
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0, proofFill: 1);
+        MempoolTransaction other = FrameTxTestFrames.LeanSphincsBlobTx(0, proofFill: 2);
         ProofWrapper wrapper = Wrapper(tx);
         byte[] cachedOther = ProofWrapperCodec.Normalize(other)!;
         byte[] compact = ProofWrapperCodec.Encode(wrapper.EncodedTransactions, wrapper.Deps, wrapper.Proof, static _ => true);
@@ -135,17 +135,20 @@ public class ProofWrapperTests
     [TestCase(SidecarDefect.MissingCellProofs)]
     public void TryDecode_InvalidBlobSidecar_IsInvalid(SidecarDefect defect)
     {
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
-        Transaction broken = Decode(ProofWrapperCodec.Normalize(tx)!);
-        ShardBlobNetworkWrapper sidecar = (ShardBlobNetworkWrapper)broken.NetworkWrapper!;
-        broken.NetworkWrapper = defect switch
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction decoded = Decode(ProofWrapperCodec.Normalize(tx)!);
+        ShardBlobNetworkWrapper sidecar = decoded.NetworkWrapper!;
+        MempoolTransaction broken = decoded with
         {
-            SidecarDefect.BlobDataKept => tx.NetworkWrapper,
-            SidecarDefect.CommitmentMismatch => new ShardBlobNetworkWrapper([], [new byte[CkzgLib.Ckzg.BytesPerCommitment]], sidecar.Proofs, ProofVersion.V1),
-            _ => new ShardBlobNetworkWrapper([], sidecar.Commitments, sidecar.Proofs[..ShardBlobNetworkWrapper.BytesPerProof], ProofVersion.V1),
+            NetworkWrapper = defect switch
+            {
+                SidecarDefect.BlobDataKept => tx.NetworkWrapper,
+                SidecarDefect.CommitmentMismatch => new ShardBlobNetworkWrapper([], [new byte[CkzgLib.Ckzg.BytesPerCommitment]], sidecar.Proofs, ProofVersion.V1),
+                _ => new ShardBlobNetworkWrapper([], sidecar.Commitments, sidecar.Proofs[..ShardBlobNetworkWrapper.BytesPerProof], ProofVersion.V1),
+            }
         };
-        byte[] encoded = ProofWrapperCodec.Encode([TxDecoder.Instance.Encode(broken, ProofWrapperCodec.TransactionBehaviors)],
-            Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx)), [1, 2, 3]);
+        byte[] encoded = ProofWrapperCodec.Encode([MempoolTxDecoder.Instance.Encode(broken, ProofWrapperCodec.TransactionBehaviors)],
+            Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx.Transaction)), [1, 2, 3]);
 
         ProofWrapperCodec.Verdict verdict = ProofWrapperCodec.TryDecode(encoded, null, encoded.Length, out _, out string? error);
 
@@ -243,11 +246,11 @@ public class ProofWrapperTests
     public void TryDecode_StrippedNonAggregatableProof_IsMalformed()
     {
         Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: true, (TestItem.KeccakA, TestItem.KeccakB));
-        Transaction broken = Decode(ProofWrapperCodec.Normalize(tx)!);
+        MempoolTransaction broken = Decode(ProofWrapperCodec.Normalize(tx)!);
         TxFrame secp256k1 = broken.Frames![1];
         broken.Frames[1] = TxFrame.CreateStripped(secp256k1.Mode, secp256k1.Flags, secp256k1.Target, secp256k1.ExecutionGasLimit, secp256k1.StateGasLimit,
             secp256k1.Value, secp256k1.Data[..TxFrame.ClaimLength], secp256k1.Proof.Length);
-        byte[] encoded = ProofWrapperCodec.Encode([TxDecoder.Instance.Encode(broken, ProofWrapperCodec.TransactionBehaviors)],
+        byte[] encoded = ProofWrapperCodec.Encode([MempoolTxDecoder.Instance.Encode(broken, ProofWrapperCodec.TransactionBehaviors)],
             Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx)), [1, 2, 3]);
 
         Assert.That(ProofWrapperCodec.TryDecode(encoded, null, encoded.Length, out _, out _), Is.EqualTo(ProofWrapperCodec.Verdict.Malformed));
@@ -262,7 +265,7 @@ public class ProofWrapperTests
     {
         Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: true, (TestItem.KeccakA, TestItem.KeccakB));
         byte[] normalized = ProofWrapperCodec.Normalize(tx)!;
-        Transaction broken = Decode(normalized);
+        MempoolTransaction broken = Decode(normalized);
         List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx));
         switch (defect)
         {
@@ -278,7 +281,7 @@ public class ProofWrapperTests
                 break;
         }
 
-        byte[] encoded = ProofWrapperCodec.Encode([TxDecoder.Instance.Encode(broken, ProofWrapperCodec.TransactionBehaviors)], deps, [1, 2, 3]);
+        byte[] encoded = ProofWrapperCodec.Encode([MempoolTxDecoder.Instance.Encode(broken, ProofWrapperCodec.TransactionBehaviors)], deps, [1, 2, 3]);
 
         ProofWrapperCodec.Verdict verdict = ProofWrapperCodec.TryDecode(encoded, null, encoded.Length, out _, out string? error);
 
@@ -311,14 +314,14 @@ public class ProofWrapperTests
     }
 
     /// <summary>A wrapper of <paramref name="transactions"/>, proven by <paramref name="verifier"/> or by a stand-in proof.</summary>
-    internal static ProofWrapper Wrapper(FakeLeanProofVerifier? verifier, params Transaction[] transactions)
+    internal static ProofWrapper Wrapper(FakeLeanProofVerifier? verifier, params MempoolTransaction[] transactions)
     {
         Array.Sort(transactions, static (left, right) => left.Hash!.CompareTo(right.Hash!));
         List<AggregatedDependency> deps = [];
         byte[][] encodings = new byte[transactions.Length][];
         for (int i = 0; i < transactions.Length; i++)
         {
-            deps.AddRange(ProofWrapperCodec.AggregatedDependencies(transactions[i]));
+            deps.AddRange(ProofWrapperCodec.AggregatedDependencies(transactions[i].Transaction));
             encodings[i] = ProofWrapperCodec.Normalize(transactions[i])!;
         }
 
@@ -328,11 +331,11 @@ public class ProofWrapperTests
         return ProofWrapperCodec.Create(encodings, transactions, canonical, proof);
     }
 
-    private static ProofWrapper Wrapper(params Transaction[] transactions) => Wrapper(null, transactions);
+    private static ProofWrapper Wrapper(params MempoolTransaction[] transactions) => Wrapper(null, transactions);
 
-    private static Transaction Decode(byte[] encoded)
+    private static MempoolTransaction Decode(byte[] encoded)
     {
-        Transaction tx = TxDecoder.Instance.DecodeCompleteNotNull(encoded, ProofWrapperCodec.TransactionBehaviors);
+        MempoolTransaction tx = MempoolTxDecoder.Instance.DecodeCompleteNotNull(encoded, ProofWrapperCodec.TransactionBehaviors);
         return tx;
     }
 }
