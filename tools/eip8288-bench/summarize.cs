@@ -27,7 +27,7 @@ foreach (string file in Files("builder.jsonl"))
 if (builder.Count > 0)
 {
     output.AppendLine("## Builder aggregation").AppendLine();
-    foreach (string host in builder.Select(r => $"{r["cpuModel"]}, {r["processors"]} logical / {r["physicalCores"]} physical cores, leanVM tier {r["leanVmTier"]}, protocol {r["leanVmProtocolVersion"]}, profile {r["profile"]}").Distinct())
+    foreach (string host in builder.Select(r => $"{r["cpuModel"] ?? "CPU model unknown"}, {r["processors"]} logical / {r["physicalCores"]} physical cores, leanVM tier {r["leanVmTier"]}, protocol {r["leanVmProtocolVersion"]}, profile {r["profile"]}").Distinct())
         output.AppendLine($"Hardware: {host}.");
     output.AppendLine().AppendLine("| claims | schedule | runs | prove ms | CPU cores | peak RSS MiB | verify ms | proof bytes |")
         .AppendLine("|---:|---|---:|---:|---:|---:|---:|---:|");
@@ -45,7 +45,8 @@ List<JsonObject> mempool = [.. Files("results.json").Select(f => JsonNode.Parse(
 if (mempool.Count > 0)
 {
     output.AppendLine("## Mempool propagation").AppendLine();
-    foreach (string host in mempool.Select(r => r["load"]!["host"]!).Select(h => $"{h["cpuModel"]}, {h["processorCount"]} vCPUs, machine {h["machineType"]}, leanVM tier {h["leanVmTier"]}").Distinct())
+    // The load generator's container sees only its own CPU quota, so the host's vCPUs come from network.json.
+    foreach (string host in mempool.Select(r => $"{r["load"]!["host"]!["cpuModel"] ?? "CPU model unknown"}, {r["network"]?["hostCpus"]} vCPUs, machine {r["load"]!["host"]!["machineType"]}, leanVM tier {r["load"]!["host"]!["leanVmTier"]}").Distinct())
         output.AppendLine($"Hardware: {host}.");
     output.AppendLine().AppendLine("| profile | arm | runs | nodes | propagation p50 ms | propagation p95 ms | coverage % | accepted % | node CPU cores | aggregation ms/proof |")
         .AppendLine("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
