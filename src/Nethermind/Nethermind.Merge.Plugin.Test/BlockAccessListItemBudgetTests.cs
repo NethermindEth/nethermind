@@ -19,6 +19,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
+using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
@@ -129,6 +130,50 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
                 Assert.That(improved.EncodedBlockAccessList, Is.EqualTo(reference.EncodedBlockAccessList));
                 if (!withBal) Assert.That(improved.Bloom, Is.Not.EqualTo(Bloom.Empty));
                 Assert.That(nextTracer.Fees, Is.EqualTo(referenceTracer.Fees));
+            }
+        }
+        finally
+        {
+            round.CancelAndDispose();
+        }
+    }
+
+    [Test]
+    public async Task Improving_a_discarded_payload_reexecutes_a_contract_deployment()
+    {
+        IReleaseSpec spec = Osaka.Instance;
+        using MergeTestBlockchain chain = await CreateLowGasLimitChain(spec, 2_000_000, configurer: builder =>
+        {
+            UseStableSpec(builder, spec);
+            builder.AddSingleton<ICodeCache>(NoopCodeCache.Instance);
+        });
+        Transaction transfer = TxC;
+        byte[] runtimeCode = Prepare.EvmCode.PushData(0).PushData(0).Op(Instruction.LOG0).Done;
+        Transaction deploy = Build.A.Transaction.WithCode(Prepare.EvmCode.ForInitOf(runtimeCode).Done)
+            .WithNonce(1).WithGasPrice(9.GWei).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyD).TestObject;
+        Submit(chain, transfer, deploy);
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        PayloadAttributes attributes = Attributes(chain, [], slotNumber: false);
+        SharedCancellationTokenSource round = new(new());
+        try
+        {
+            PayloadImprovementTracer discard = new(new(new Block(parent), UInt256.MaxValue), round);
+            Assert.That(await chain.BlockProducer!.BuildBlock(parent, discard, attributes), Is.Null);
+
+            Address contract = ContractAddress.From(TestItem.AddressD, 1);
+            Transaction call = Build.A.Transaction.WithTo(contract)
+                .WithNonce(2).WithGasPrice(9.GWei).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyD).TestObject;
+            Submit(chain, call);
+            PayloadImprovementTracer next = new(new(null, 0), round);
+            Block improved = (await chain.BlockProducer.BuildBlock(parent, next, attributes))!;
+            Block reference = (await chain.BlockProducer.BuildBlock(parent, new FeesTracer(), attributes))!;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(improved.Transactions.Select(tx => tx.Hash), Is.EqualTo(new[] { transfer.Hash, deploy.Hash, call.Hash }));
+                Assert.That(((BlockToProduce)improved).ReusedReceiptCount, Is.EqualTo(1));
+                Assert.That(improved.Bloom, Is.Not.EqualTo(Bloom.Empty));
+                Assert.That(improved.Hash, Is.EqualTo(reference.Hash));
             }
         }
         finally
