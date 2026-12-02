@@ -484,7 +484,7 @@ internal class FrameTxProofFilterTests
     private static Transaction Signed(PrivateKey key, params TxFrame[] otherProofs) =>
         SignedWithProof(key, Secp256k1Proof(TestItem.AddressA), otherProofs);
 
-    private static Transaction SignedWithProof(PrivateKey key, TxFrame senderProof, params TxFrame[] otherProofs)
+    internal static Transaction SignedWithProof(PrivateKey key, TxFrame senderProof, params TxFrame[] otherProofs)
     {
         Transaction tx = FrameTx(TestItem.AddressA, [senderProof, .. otherProofs, DefaultSelfVerify(0, PrefixFrameGas)]);
         SignSecp256k1(tx, key);

@@ -89,7 +89,7 @@ public partial class EthRpcModule
             if (fillExecution[i] && frame.IsProof && spec.IsPrecompile(verifier) && FrameTxProofVerifier.GetVerifierPrecompile(verifier) is { } precompile)
             {
                 ulong gas = Eip8038Constants.WarmAccess + precompile.BaseGasCost(spec) + precompile.DataGasCost(frame.Data, spec);
-                tx.Frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, gas, 0, frame.Value, frame.Data);
+                tx.Frames[i] = frame.WithGasLimits(gas, 0);
                 fillExecution[i] = false;
             }
         }
