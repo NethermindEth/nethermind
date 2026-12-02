@@ -330,8 +330,9 @@ internal static class MempoolLoad
                     if (seen.TryGetValue((node, tx), out double at)) last = Math.Max(last, at);
                     else all = false;
                 }
-                if (node == wrapper.Origin || node == wrapper.Duplicate) continue;
-                if (submission.Error is null) expectedPairs++;
+                // A wrapper the origin refused is not expected anywhere, so a copy that still spread counts towards neither side.
+                if (node == wrapper.Origin || node == wrapper.Duplicate || submission.Error is not null) continue;
+                expectedPairs++;
                 if (!all) continue;
                 reached++;
                 reachedPairs++;

@@ -29,12 +29,14 @@ if (builder.Count > 0)
     output.AppendLine("## Builder aggregation").AppendLine();
     foreach (string host in builder.Select(r => $"{r["cpuModel"] ?? "CPU model unknown"}, {r["processors"]} logical / {r["physicalCores"]} physical cores, leanVM tier {r["leanVmTier"]}, protocol {r["leanVmProtocolVersion"]}, profile {r["profile"]}").Distinct())
         output.AppendLine($"Hardware: {host}.");
-    output.AppendLine().AppendLine("| claims | schedule | runs | prove ms | CPU cores | peak RSS MiB | verify ms | proof bytes |")
-        .AppendLine("|---:|---|---:|---:|---:|---:|---:|---:|");
-    foreach (IGrouping<(int Claims, string Schedule), JsonObject> group in builder.GroupBy(r => ((int)r["claims"]!, (string)r["schedule"]!)).OrderBy(g => g.Key))
+    output.AppendLine().AppendLine("| profile | claims | schedule | runs | prove ms | CPU cores | peak RSS MiB | verify ms | proof bytes |")
+        .AppendLine("|---|---:|---|---:|---:|---:|---:|---:|---:|");
+    // Runs from different machine profiles are never pooled into one median.
+    foreach (IGrouping<(string Profile, int Claims, string Schedule), JsonObject> group in builder
+        .GroupBy(r => ((string?)r["profile"] ?? "", (int)r["claims"]!, (string)r["schedule"]!)).OrderBy(g => g.Key))
     {
         List<JsonObject> rows = [.. group];
-        output.AppendLine($"| {group.Key.Claims} | {group.Key.Schedule} | {rows.Count} | {Cell(rows, "proveMs")} | {Cell(rows, "cpuCores")} | " +
+        output.AppendLine($"| {group.Key.Profile} | {group.Key.Claims} | {group.Key.Schedule} | {rows.Count} | {Cell(rows, "proveMs")} | {Cell(rows, "cpuCores")} | " +
             $"{Cell(rows, "peakRssMiB")} | {Cell(rows, "verifyMs")} | {Cell(rows, "aggregatedProofBytes")} |");
     }
     output.AppendLine();
@@ -46,7 +48,7 @@ if (mempool.Count > 0)
 {
     output.AppendLine("## Mempool propagation").AppendLine();
     // The load generator's container sees only its own CPU quota, so the host's vCPUs come from network.json.
-    foreach (string host in mempool.Select(r => $"{r["load"]!["host"]!["cpuModel"] ?? "CPU model unknown"}, {r["network"]?["hostCpus"]} vCPUs, machine {r["load"]!["host"]!["machineType"]}, leanVM tier {r["load"]!["host"]!["leanVmTier"]}").Distinct())
+    foreach (string host in mempool.Select(r => $"{r["load"]?["host"]?["cpuModel"] ?? "CPU model unknown"}, {r["network"]?["hostCpus"]} vCPUs, machine {r["load"]?["host"]?["machineType"]}, leanVM tier {r["load"]?["host"]?["leanVmTier"]}").Distinct())
         output.AppendLine($"Hardware: {host}.");
     output.AppendLine().AppendLine("| profile | arm | runs | nodes | propagation p50 ms | propagation p95 ms | coverage % | accepted % | node CPU cores | aggregation ms/proof |")
         .AppendLine("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
@@ -54,10 +56,10 @@ if (mempool.Count > 0)
     {
         List<JsonObject> runs = [.. group];
         output.AppendLine($"| {group.Key.Profile} | {group.Key.Arm} | {runs.Count} | {runs[0]["network"]?["nodes"]} | " +
-            $"{CellBy(runs, r => Number(r["load"]!["propagationMs"]!["p50"]))} | {CellBy(runs, r => Number(r["load"]!["propagationMs"]!["p95"]))} | " +
-            $"{CellBy(runs, r => Number(r["load"]!["coverage"]) * 100)} | " +
-            $"{CellBy(runs, r => Number(r["load"]!["accepted"]) / Number(r["load"]!["offered"]!["transactions"]) * 100)} | " +
-            $"{CellBy(runs, r => r["nodes"]!.AsArray().Average(n => Number(n!["cpuCores"])))} | {CellBy(runs, r => Number(r["derived"]!["aggregationMsPerProof"]))} |");
+            $"{CellBy(runs, r => Number(r["load"]?["propagationMs"]?["p50"]))} | {CellBy(runs, r => Number(r["load"]?["propagationMs"]?["p95"]))} | " +
+            $"{CellBy(runs, r => Number(r["load"]?["coverage"]) * 100)} | " +
+            $"{CellBy(runs, r => Number(r["load"]?["accepted"]) / Number(r["load"]?["offered"]?["transactions"]) * 100)} | " +
+            $"{CellBy(runs, r => r["nodes"] is JsonArray nodes && nodes.Count > 0 ? nodes.Average(n => Number(n?["cpuCores"])) : double.NaN)} | {CellBy(runs, r => Number(r["derived"]?["aggregationMsPerProof"]))} |");
     }
     output.AppendLine();
 }
@@ -81,10 +83,11 @@ static double Number(JsonNode? node) =>
 
 static string Cell(List<JsonObject> rows, string key) => CellBy(rows, r => Number(r[key]));
 
-static string CellBy(List<JsonObject> rows, Func<JsonObject, double> metric) => CellOf([.. rows.Select(metric)]);
+static string CellBy(List<JsonObject> rows, Func<JsonObject, double> metric) => CellOf([.. rows.Select(metric).Where(static v => !double.IsNaN(v))]);
 
 static string CellOf(double[] values)
 {
+    if (values.Length == 0) return "n/a";
     double median = Median(values);
     if (values.Length < 3) return Format(median);
     // Percentile bootstrap of the median with a fixed seed, so summarising the same results gives the same interval.
@@ -97,7 +100,8 @@ static string CellOf(double[] values)
         medians[b] = Median(sample);
     }
     Array.Sort(medians);
-    return $"{Format(median)} [{Format(medians[(int)(0.025 * medians.Length)])}, {Format(medians[(int)(0.975 * medians.Length) - 1])}]";
+    // As many medians fall below the low bound as above the high one.
+    return $"{Format(median)} [{Format(medians[(int)(0.025 * medians.Length) - 1])}, {Format(medians[(int)(0.975 * medians.Length)])}]";
 }
 
 static double Median(double[] values)

@@ -107,6 +107,7 @@ for _ in $(seq 60); do
   done
   (( low == 0 )) && break; sleep 2
 done
+if (( low != 0 )); then echo "a node has no peer after 120 s" >&2; exit 1; fi
 sleep "$WARMUP_SECONDS"
 
 # Kernels before 5.19 have no memory.peak, so the peak falls back to memory.current sampled during the load.
