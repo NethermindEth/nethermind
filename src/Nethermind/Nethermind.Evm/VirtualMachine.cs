@@ -230,6 +230,9 @@ public partial class VirtualMachine<TGasPolicy>(
     /// <summary>Storage-read registrations scoped to this machine; absent for machines that do not opt into the shortcut.</summary>
     internal StorageReadCallRegistry? StorageReadCalls => _storageReadCalls;
 
+    /// <summary>Whether this machine offers frames to a runner; the storage-read shortcut must not bypass those offers.</summary>
+    internal bool HasFrameCodeRunner => _frameCodeRunner is not null;
+
     private readonly UInt256 _chainId = (specProvider ?? throw new ArgumentNullException(nameof(specProvider))).ChainId;
 
     private readonly IBlockhashProvider _blockHashProvider = blockHashProvider ?? throw new ArgumentNullException(nameof(blockHashProvider));

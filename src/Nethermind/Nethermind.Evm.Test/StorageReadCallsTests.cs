@@ -7,6 +7,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Evm.State;
@@ -50,13 +51,19 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
 
     protected override StorageReadCallRegistry? CreateStorageReadCallRegistry() => _storageReadCalls = new();
 
-    [Test]
-    public void Registered_read_answers_and_charges_as_its_frame()
+    private void DeployReader(UInt256? value = null)
     {
         TestState.CreateAccount(TestItem.AddressC, 1.Ether);
         TestState.InsertCode(TestItem.AddressC, ReaderCode, Spec);
-        TestState.Set(new StorageCell(TestItem.AddressC, 7), new UInt256(0x1234));
+        if (value is { } storageValue)
+            TestState.Set(new StorageCell(TestItem.AddressC, 7), storageValue);
         TestState.Commit(Spec);
+    }
+
+    [Test]
+    public void Registered_read_answers_and_charges_as_its_frame()
+    {
+        DeployReader(new UInt256(0x1234));
 
         // Reads slot 7 twice, cold then warm, and an unset slot once, returning the three words.
         byte[] code = ReadInto(ReadInto(ReadInto(Prepare.EvmCode, 7, 0x100), 7, 0x120), 9, 0x140)
@@ -80,9 +87,7 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
     [Test]
     public void Registered_read_is_served_without_its_frame()
     {
-        TestState.CreateAccount(TestItem.AddressC, 1.Ether);
-        TestState.InsertCode(TestItem.AddressC, ReaderCode, Spec);
-        TestState.Commit(Spec);
+        DeployReader();
         byte[] code = ReadInto(ReadInto(Prepare.EvmCode, 7, 0x100), 8, 0x120).Return(64, 0x100).Done;
 
         OutputTracer framed = Execute(new OutputTracer(), code);
@@ -98,10 +103,7 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
         [Values(InvalidRegistration.WrongCode, InvalidRegistration.WrongSelector, InvalidRegistration.WrongSpec, InvalidRegistration.OverflowedBaseGas)]
         InvalidRegistration invalidRegistration)
     {
-        TestState.CreateAccount(TestItem.AddressC, 1.Ether);
-        TestState.InsertCode(TestItem.AddressC, ReaderCode, Spec);
-        TestState.Set(new StorageCell(TestItem.AddressC, 7), new UInt256(0x1234));
-        TestState.Commit(Spec);
+        DeployReader(new UInt256(0x1234));
         byte[] code = ReadInto(Prepare.EvmCode, 7, 0x100).Return(32, 0x100).Done;
 
         OutputTracer framed = Execute(new OutputTracer(), code);
@@ -121,6 +123,134 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
         {
             Assert.That(other.Output, Is.EqualTo(framed.Output));
             Assert.That(other.GasSpent, Is.EqualTo(framed.GasSpent));
+        }
+    }
+
+    [TestCase(ReaderBaseGas + 2_099UL)]
+    [TestCase(ReaderBaseGas + 2_100UL)]
+    public void Registered_read_matches_its_frame_at_the_cold_gas_boundary(ulong callGas)
+    {
+        DeployReader(new UInt256(0x1234));
+        byte[] code = ReadInto(Prepare.EvmCode, 7, 0x100, callGas: callGas, leaveResult: true)
+            .PushData(0x140)
+            .Op(Instruction.MSTORE)
+            .Op(Instruction.RETURNDATASIZE)
+            .MSTORE(0x120)
+            .Return(96, 0x100)
+            .Done;
+
+        OutputTracer framed = Execute(new OutputTracer(), code);
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas, Spec));
+        OutputTracer served = Execute(new OutputTracer(), code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(served.Success, Is.EqualTo(framed.Success));
+            Assert.That(served.Output, Is.EqualTo(framed.Output));
+            Assert.That(served.GasSpent, Is.EqualTo(framed.GasSpent));
+            Assert.That(new UInt256(served.Output.AsSpan(0, 32), isBigEndian: true),
+                Is.EqualTo(callGas >= ReaderBaseGas + 2_100 ? new UInt256(0x1234) : UInt256.Zero));
+            Assert.That(new UInt256(served.Output.AsSpan(32, 32), isBigEndian: true),
+                Is.EqualTo(callGas >= ReaderBaseGas + 2_100 ? new UInt256(32) : UInt256.Zero));
+            Assert.That(new UInt256(served.Output.AsSpan(64, 32), isBigEndian: true),
+                Is.EqualTo(callGas >= ReaderBaseGas + 2_100 ? UInt256.One : UInt256.Zero));
+        }
+    }
+
+    [TestCase(0)]
+    [TestCase(4)]
+    public void Registered_read_matches_its_frame_for_a_short_output_window(int outputLength)
+    {
+        DeployReader(new UInt256(0x1234));
+        byte[] initialOutput = new byte[32];
+        Array.Fill(initialOutput, byte.MaxValue);
+        byte[] code = ReadInto(Prepare.EvmCode, 7, 0x100, outputLength: outputLength, initialOutput: initialOutput)
+            .Return(32, 0x100)
+            .Done;
+
+        OutputTracer framed = Execute(new OutputTracer(), code);
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas, Spec));
+        OutputTracer served = Execute(new OutputTracer(), code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(served.Success, Is.True);
+            Assert.That(served.Output, Is.EqualTo(framed.Output));
+            Assert.That(served.GasSpent, Is.EqualTo(framed.GasSpent));
+        }
+    }
+
+    [Test]
+    public void Registered_read_preserves_return_data_after_caller_memory_is_overwritten()
+    {
+        DeployReader(new UInt256(0x1234));
+        byte[] overwritten = new byte[64];
+        Array.Fill(overwritten, byte.MaxValue);
+        byte[] code = ReadInto(Prepare.EvmCode, 7, 0x100, outputLength: 4)
+            .StoreDataInMemory(0, overwritten)
+            .StoreDataInMemory(0x100, overwritten)
+            .Op(Instruction.RETURNDATASIZE)
+            .MSTORE(0x100)
+            .RETURNDATACOPY(0x120, 0, 32)
+            .Return(64, 0x100)
+            .Done;
+
+        OutputTracer framed = Execute(new OutputTracer(), code);
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas, Spec));
+        OutputTracer served = Execute(new OutputTracer(), code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(served.Success, Is.True);
+            Assert.That(served.Output, Is.EqualTo(framed.Output));
+            Assert.That(served.GasSpent, Is.EqualTo(framed.GasSpent));
+            Assert.That(new UInt256(served.Output.AsSpan(0, 32), isBigEndian: true), Is.EqualTo(new UInt256(32)));
+            Assert.That(new UInt256(served.Output.AsSpan(32, 32), isBigEndian: true), Is.EqualTo(new UInt256(0x1234)));
+        }
+    }
+
+    [TestCase(TraceMode.Actions)]
+    [TestCase(TraceMode.Access)]
+    [TestCase(TraceMode.OpLevelStorage)]
+    [TestCase(TraceMode.Instructions)]
+    public void Registered_read_runs_its_frame_when_traced(TraceMode traceMode)
+    {
+        DeployReader(new UInt256(0x1234));
+        byte[] code = ReadInto(Prepare.EvmCode, 7, 0x100).Return(32, 0x100).Done;
+
+        OutputTracer framed = Execute(new OutputTracer(traceMode), code);
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas - 1, Spec));
+        OutputTracer registered = Execute(new OutputTracer(traceMode), code);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(registered.Output, Is.EqualTo(framed.Output));
+            Assert.That(registered.GasSpent, Is.EqualTo(framed.GasSpent));
+            Assert.That(registered.TraceEvents, Is.EqualTo(framed.TraceEvents));
+        }
+    }
+
+    [Test]
+    public void Registered_read_is_offered_to_an_attached_frame_runner()
+    {
+        DeployReader(new UInt256(0x1234));
+        byte[] code = ReadInto(Prepare.EvmCode, 7, 0x100).Return(32, 0x100).Done;
+        OutputTracer framed = Execute(new OutputTracer(), code);
+        _storageReadCalls.Register(new StorageReadCall(ValueKeccak.Compute(ReaderCode), Selector, ReaderBaseGas, Spec));
+
+        (Block block, Transaction transaction) = PrepareTx(Activation, 100_000, code);
+        DecliningRunner runner = new();
+        using EthereumVirtualMachine runnerMachine = new(
+            new TestBlockhashProvider(SpecProvider), SpecProvider, GetLogManager(), runner, _storageReadCalls);
+        EthereumTransactionProcessor processor = new(BlobBaseFeeCalculator.Instance, SpecProvider, TestState, runnerMachine, CodeInfoRepository, GetLogManager());
+        OutputTracer withRunner = new();
+        processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), withRunner);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(withRunner.Output, Is.EqualTo(framed.Output));
+            Assert.That(withRunner.GasSpent, Is.EqualTo(framed.GasSpent));
+            Assert.That(runner.Offers, Is.GreaterThanOrEqualTo(3));
         }
     }
 
@@ -176,31 +306,72 @@ public class StorageReadCallsTests : VirtualMachineTestsBase
         }
     }
 
-    /// <summary>STATICCALLs the reader with the selector and <paramref name="slot"/>, copying its 32-byte output to <paramref name="outputOffset"/>.</summary>
-    private static Prepare ReadInto(Prepare code, int slot, int outputOffset)
+    /// <summary>STATICCALLs the reader with the selector and <paramref name="slot"/>, copying its output to <paramref name="outputOffset"/>.</summary>
+    private static Prepare ReadInto(Prepare code, int slot, int outputOffset, int outputLength = 32,
+        ulong callGas = 50_000, byte[]? initialOutput = null, bool leaveResult = false)
     {
         byte[] input = new byte[36];
         Bytes.FromHexString(Selector.ToString("x8")).CopyTo(input, 0);
         new UInt256((ulong)slot).ToBigEndian(input.AsSpan(4, 32));
-        return code
-            .StoreDataInMemory(0, input)
-            .PushData(32)
+        code = code.StoreDataInMemory(0, input);
+        if (initialOutput is not null)
+            code = code.StoreDataInMemory(outputOffset, initialOutput);
+        Prepare call = code
+            .PushData(outputLength)
             .PushData(outputOffset)
             .PushData(36)
             .PushData(0)
             .PushData(TestItem.AddressC)
-            .PushData(50_000)
-            .Op(Instruction.STATICCALL)
-            .Op(Instruction.POP);
+            .PushData(callGas)
+            .Op(Instruction.STATICCALL);
+        return leaveResult ? call : call.Op(Instruction.POP);
     }
 
-    /// <summary>Traces the receipt only, which leaves the frameless path open: any tracing of actions or opcodes closes it.</summary>
+    public enum TraceMode
+    {
+        Actions,
+        Access,
+        OpLevelStorage,
+        Instructions,
+    }
+
+    /// <summary>Captures receipt output and optionally one trace signal for the framed-path parity cases.</summary>
     private sealed class OutputTracer : TxTracer
     {
+        public OutputTracer(TraceMode? traceMode = null)
+        {
+            switch (traceMode)
+            {
+                case TraceMode.Actions:
+                    IsTracingActions = true;
+                    break;
+                case TraceMode.Access:
+                    IsTracingAccess = true;
+                    break;
+                case TraceMode.OpLevelStorage:
+                    IsTracingOpLevelStorage = true;
+                    break;
+                case TraceMode.Instructions:
+                    IsTracingInstructions = true;
+                    break;
+            }
+        }
+
         public override bool IsTracingReceipt => true;
         public bool Success { get; private set; }
         public byte[] Output { get; private set; } = [];
         public ulong GasSpent { get; private set; }
+        public int TraceEvents { get; private set; }
+
+        public override void ReportAction(ulong gas, UInt256 value, Address from, Address to, ReadOnlyMemory<byte> input,
+            ExecutionType callType, bool isPrecompileCall = false) => TraceEvents++;
+
+        public override void StartOperation(int pc, Instruction opcode, ulong gas, in ExecutionEnvironment env) => TraceEvents++;
+
+        public override void LoadOperationStorage(Address address, UInt256 storageIndex, ReadOnlySpan<byte> value) => TraceEvents++;
+
+        public override void ReportAccess(System.Collections.Generic.IEnumerable<Address> accessedAddresses,
+            System.Collections.Generic.IEnumerable<StorageCell> accessedStorageCells) => TraceEvents++;
 
         public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
         {
