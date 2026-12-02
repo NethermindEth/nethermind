@@ -724,6 +724,24 @@ public class BlobTxStorageTests
         }
     }
 
+    // A transaction an EIP-8437 proof wrapper covers is pooled with its aggregatable proofs stripped, and is read back so.
+    [Test]
+    public void should_roundtrip_blob_carrying_frame_tx_with_stripped_proofs()
+    {
+        BlobTxStorage blobTxStorage = new();
+        MempoolTransaction complete = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction tx = complete with { Transaction = Eip8288Dependencies.Strip(complete.Transaction) };
+        blobTxStorage.Add(tx);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(blobTxStorage.TryGet(tx.Hash, tx.Transaction.SenderAddress!, tx.Transaction.Timestamp, out MempoolTransaction full), Is.True);
+            Assert.That(FrameTxValidation.HasStrippedProof(full.Transaction), Is.True);
+            Assert.That(blobTxStorage.TryGetWithoutBlobs(tx.Hash!.ValueHash256, tx.Transaction.SenderAddress!, out MempoolTransaction elided), Is.True);
+            Assert.That(FrameTxValidation.HasStrippedProof(elided.Transaction), Is.True);
+        }
+    }
+
     private static MempoolTransaction BuildBlobCarryingFrameTx(int blobCount, ProofVersion version)
     {
         // The count only has to satisfy the RLP round-trip; nothing here verifies KZG.

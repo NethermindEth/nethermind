@@ -82,7 +82,7 @@ public class BlobTxStorage(IColumnsDb<BlobTxsColumns> database, ILogManager? log
             if (!elidedBytes.IsNull())
             {
                 RlpReader reader = new(elidedBytes);
-                transaction = _txDecoder.Decode(ref reader);
+                transaction = _txDecoder.Decode(ref reader, RlpBehaviors.TrustedInput);
                 if (transaction is null)
                 {
                     return false;

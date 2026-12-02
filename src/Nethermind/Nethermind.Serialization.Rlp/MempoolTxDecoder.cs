@@ -170,10 +170,11 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
     };
 
     /// <remarks>Only a block strips EIP-8141 proofs: the mempool form carries every one, which keeps a stripped copy from
-    /// being rejected under the identity of the complete one.</remarks>
+    /// being rejected under the identity of the complete one. Trusted input was admitted already, as a transaction an EIP-8437
+    /// proof wrapper covered may be.</remarks>
     private static void ThrowIfProofStripped(Transaction transaction, RlpBehaviors rlpBehaviors)
     {
-        if (!ZkEvmFlag.IsActive && (rlpBehaviors & RlpBehaviors.AllowStrippedProofs) == 0
+        if (!ZkEvmFlag.IsActive && (rlpBehaviors & RlpBehaviors.AllowStrippedProofs) == 0 && !rlpBehaviors.IsTrustedInput()
             && transaction.SupportsFrames && FrameTxValidation.HasStrippedProof(transaction))
         {
             throw new RlpReaderException($"{nameof(TxType.FrameTx)} in mempool form must not strip a proof");
