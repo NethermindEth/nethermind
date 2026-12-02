@@ -3,6 +3,7 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 
 namespace Nethermind.Blockchain.Find
@@ -51,6 +52,21 @@ namespace Nethermind.Blockchain.Find
         }
 
         /// <summary>
+        /// Finds the canonical headers of consecutive blocks from <paramref name="firstBlockNumber"/>, one per element of
+        /// <paramref name="headers"/>, as <see cref="FindCanonicalHeaderIfBloomMatches"/> does each one.
+        /// </summary>
+        /// <param name="firstBlockNumber">The number of the first block.</param>
+        /// <param name="bloomMatches">Tells whether a bloom is a match.</param>
+        /// <param name="headers">Receives each header whose bloom is a match, else <see langword="null"/>.</param>
+        /// <param name="found">Receives whether a canonical header is stored at each number, whether or not its bloom is a match.</param>
+        /// <remarks>
+        /// Defaults to <see cref="FindCanonicalHeadersIfBloomMatches(ReadOnlyMemory{ulong}, Func{ReadOnlySpan{byte}, bool}, Memory{BlockHeader}, Memory{bool})"/>
+        /// so an implementation can read the levels and the headers in batches by overriding that overload.
+        /// </remarks>
+        void FindCanonicalHeadersIfBloomMatches(ulong firstBlockNumber, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found) =>
+            FindConsecutiveCanonicalHeadersIfBloomMatches(this, firstBlockNumber, bloomMatches, headers, found);
+
+        /// <summary>
         /// Finds the canonical headers of <paramref name="blockNumbers"/>, one per element, as
         /// <see cref="FindCanonicalHeaderIfBloomMatches"/> does each one.
         /// </summary>
@@ -71,6 +87,25 @@ namespace Nethermind.Blockchain.Find
             {
                 headerSpan[i] = FindCanonicalHeaderIfBloomMatches(numbers[i], bloomMatches, out foundSpan[i]);
             }
+        }
+
+        internal static void FindConsecutiveCanonicalHeadersIfBloomMatches(
+            IBlockFinder finder,
+            ulong firstBlockNumber,
+            Func<ReadOnlySpan<byte>, bool> bloomMatches,
+            Memory<BlockHeader?> headers,
+            Memory<bool> found)
+        {
+            ArgumentOutOfRangeException.ThrowIfNotEqual(found.Length, headers.Length);
+
+            using ArrayPoolSpan<ulong> blockNumbers = new(headers.Length);
+            Span<ulong> numbers = blockNumbers;
+            for (int i = 0; i < numbers.Length; i++)
+            {
+                numbers[i] = firstBlockNumber + (ulong)i;
+            }
+
+            finder.FindCanonicalHeadersIfBloomMatches(blockNumbers.AsReadOnlyMemory(), bloomMatches, headers, found);
         }
 
         Hash256? FindBlockHash(ulong blockNumber);
