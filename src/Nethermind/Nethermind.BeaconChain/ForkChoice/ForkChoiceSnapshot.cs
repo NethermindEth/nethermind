@@ -19,7 +19,11 @@ public sealed record ForkChoiceSnapshot(
     CheckpointRef JustifiedCheckpoint,
     CheckpointRef FinalizedCheckpoint,
     Hash256 ProposerBoostRoot,
-    IReadOnlyList<ForkChoiceSnapshotNode> Nodes);
+    IReadOnlyList<ForkChoiceSnapshotNode> Nodes)
+{
+    /// <summary>The trusted startup checkpoint, whose parentless block may be after its epoch's first slot.</summary>
+    public CheckpointRef? BootstrapCheckpoint { get; init; }
+}
 
 /// <summary>One proto-array node, with the parent index already resolved to a root.</summary>
 /// <param name="ParentRoot"><c>null</c> for the tree root, whose parent is the anchor's or was pruned.</param>

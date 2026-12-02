@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using CkzgLib;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -13,6 +12,7 @@ using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.TxDecoders;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.Core.Test.Encoding;
@@ -60,96 +60,6 @@ public class FrameTxDecoderTests
 
         // The plain form is the block form, which carries the segregated proofs elided.
         AssertFramesEqual(decoded.Frames!, Array.ConvertAll(tx.Frames!, static frame => frame.IsProofSegregated ? frame.Strip() : frame));
-    }
-
-    [Test]
-    public void Roundtrip_NetworkWrapperForm_PreservesWrapperAndConsensusHash([Values] ProofVersion version)
-    {
-        Transaction tx = CreateBlobCarryingFrameTx(version, blobCount: 2);
-
-        Transaction decoded = EncodeDecode(tx, RlpBehaviors.InMempoolForm);
-
-        ShardBlobNetworkWrapper expected = (ShardBlobNetworkWrapper)tx.NetworkWrapper!;
-        ShardBlobNetworkWrapper actual = (ShardBlobNetworkWrapper)decoded.NetworkWrapper!;
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(actual.Version, Is.EqualTo(expected.Version));
-            Assert.That(actual.Blobs, Is.EqualTo(expected.Blobs));
-            Assert.That(actual.Commitments, Is.EqualTo(expected.Commitments));
-            Assert.That(actual.Proofs, Is.EqualTo(expected.Proofs));
-            Assert.That(decoded.BlobVersionedHashes ?? [], Is.EqualTo(tx.BlobVersionedHashes ?? []));
-            Assert.That(decoded.Hash, Is.EqualTo(ConsensusHash(tx)));
-        }
-    }
-
-    [Test]
-    public void NetworkWrapper_DoesNotChangeConsensusEncodingOrSigHash([Values] ProofVersion version)
-    {
-        Transaction withWrapper = CreateBlobCarryingFrameTx(version, blobCount: 2);
-
-        Transaction withoutWrapper = EncodeDecode(withWrapper, RlpBehaviors.None);
-        withoutWrapper.NetworkWrapper = null;
-
-        byte[] consensusWithWrapper = _txDecoder.EncodeTx(withWrapper);
-        byte[] consensusWithoutWrapper = _txDecoder.EncodeTx(withoutWrapper);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(consensusWithWrapper, Is.EqualTo(consensusWithoutWrapper));
-            Assert.That(FrameTxSigHash.ComputeValue(withWrapper), Is.EqualTo(FrameTxSigHash.ComputeValue(withoutWrapper)));
-        }
-    }
-
-    [Test]
-    public void Roundtrip_BloblessFrameTx_InMempoolForm_HasNoWrapper()
-    {
-        Transaction tx = CreateFrameTx();
-
-        Transaction decoded = EncodeDecode(tx, RlpBehaviors.InMempoolForm);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(decoded.NetworkWrapper, Is.Null);
-            Assert.That(decoded.Hash, Is.EqualTo(ConsensusHash(tx)));
-        }
-    }
-
-    // Such a transaction would reach the blob pool with no sidecar to serve.
-    [Test]
-    public void Decode_BlobCarryingFrameTxWithoutWrapper_InMempoolForm_ThrowsRlpException()
-    {
-        Transaction tx = CreateBlobCarryingFrameTx(ProofVersion.V1, blobCount: 1);
-        tx.NetworkWrapper = null;
-
-        // The plain form is byte-identical to the consensus form.
-        byte[] bytes = new byte[_txDecoder.GetLength(tx, RlpBehaviors.SkipTypedWrapping)];
-        RlpWriter writer = RlpWriter.ContentWriter(bytes);
-        _txDecoder.Encode(ref writer, tx, RlpBehaviors.SkipTypedWrapping);
-
-        Assert.That(() =>
-        {
-            RlpReader reader = new(bytes);
-            _txDecoder.Decode(ref reader, RlpBehaviors.InMempoolForm | RlpBehaviors.SkipTypedWrapping);
-        }, Throws.InstanceOf<RlpReaderException>());
-
-        // The same bytes stay a valid consensus form: only the mempool form requires the sidecar.
-        RlpReader consensusReader = new(bytes);
-        Transaction decoded = _txDecoder.Decode(ref consensusReader, RlpBehaviors.SkipTypedWrapping)!;
-        Assert.That(decoded.BlobVersionedHashes, Is.EqualTo(tx.BlobVersionedHashes));
-    }
-
-    [Test]
-    public void Decode_NetworkWrapperWithoutSidecar_ThrowsRlpException()
-    {
-        // A wrapper holding only the body leaves the reader at the end of the buffer, where the peek reads out of bounds.
-        byte[] payload = TypedPayload(RlpTestHelper.EncodeSequence(new[] { FrameTxBody() }));
-
-        void Decode()
-        {
-            RlpReader reader = new(payload);
-            _txDecoder.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
-        }
-
-        Assert.That(Decode, Throws.InstanceOf<RlpReaderException>());
     }
 
     [Test]
@@ -363,22 +273,26 @@ public class FrameTxDecoderTests
     public void Roundtrip_PooledWrapper_RejoinsTheSegregatedProofs([Values] bool withBlobs)
     {
         Transaction tx = CreateSegregatedFrameTx(FilledBytes(65, 0x33));
+        ShardBlobNetworkWrapper? blobs = null;
         if (withBlobs)
         {
-            Transaction blobCarrying = CreateBlobCarryingFrameTx(ProofVersion.V1, blobCount: 1);
-            tx.BlobVersionedHashes = blobCarrying.BlobVersionedHashes;
-            tx.NetworkWrapper = blobCarrying.NetworkWrapper;
+            MempoolTransaction blobTx = Build.A.Transaction.WithShardBlobTxTypeAndFields(1, spec: Osaka.Instance).SignedAndResolved().MempoolTestObject;
+            tx.BlobVersionedHashes = blobTx.BlobVersionedHashes;
+            blobs = blobTx.NetworkWrapper;
         }
 
-        Transaction decoded = EncodeDecode(tx, RlpBehaviors.InMempoolForm);
+        MempoolTransaction pooled = new(tx, blobs);
+        byte[] encoded = MempoolTxDecoder.Instance.Encode(pooled);
+        RlpReader reader = new(encoded);
+        MempoolTransaction decoded = MempoolTxDecoder.Instance.Decode(ref reader)!;
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(FrameTxValidation.HasStrippedProof(decoded), Is.False);
+            Assert.That(FrameTxValidation.HasStrippedProof(decoded.Transaction), Is.False);
             Assert.That(decoded.Hash, Is.EqualTo(tx.CalculateHash()));
-            Assert.That((decoded.NetworkWrapper as ShardBlobNetworkWrapper)?.Blobs, Is.EqualTo((tx.NetworkWrapper as ShardBlobNetworkWrapper)?.Blobs));
-            Assert.That((decoded.NetworkWrapper as ShardBlobNetworkWrapper)?.Proofs, Is.EqualTo((tx.NetworkWrapper as ShardBlobNetworkWrapper)?.Proofs));
-            Assert.That(_txDecoder.GetLength(decoded, RlpBehaviors.InMempoolForm), Is.EqualTo(_txDecoder.GetLength(tx, RlpBehaviors.InMempoolForm)));
+            Assert.That(decoded.NetworkWrapper?.Blobs, Is.EqualTo(blobs?.Blobs));
+            Assert.That(decoded.NetworkWrapper?.Proofs, Is.EqualTo(blobs?.Proofs));
+            Assert.That(MempoolTxDecoder.Instance.GetLength(pooled), Is.EqualTo(encoded.Length));
         }
 
         AssertFramesEqual(decoded.Frames!, tx.Frames!);
@@ -387,18 +301,16 @@ public class FrameTxDecoderTests
     /// <summary>A transaction whose proofs were elided, as one read back from a block, has no proofs to wrap and keeps
     /// its plain form, which the mempool form refuses.</summary>
     [Test]
-    public void Decode_InMempoolForm_PlainFormWithSegregatedProof_Throws()
+    public void Decode_MempoolForm_PlainFormWithSegregatedProof_Throws()
     {
         Transaction stripped = EncodeDecode(CreateSegregatedFrameTx(FilledBytes(65, 0x33)));
-        byte[] bytes = new byte[_txDecoder.GetLength(stripped, RlpBehaviors.InMempoolForm)];
-        RlpWriter writer = RlpWriter.ContentWriter(bytes);
-        _txDecoder.Encode(ref writer, stripped, RlpBehaviors.InMempoolForm);
+        byte[] bytes = MempoolTxDecoder.Instance.Encode(new MempoolTransaction(stripped, null));
 
         Assert.That(bytes, Is.EqualTo(_txDecoder.EncodeTx(stripped)));
         Assert.That(() =>
         {
             RlpReader reader = new(bytes);
-            _txDecoder.Decode(ref reader, RlpBehaviors.InMempoolForm);
+            MempoolTxDecoder.Instance.Decode(ref reader);
         }, Throws.InstanceOf<RlpReaderException>());
     }
 
@@ -426,7 +338,7 @@ public class FrameTxDecoderTests
         Assert.That(() =>
         {
             RlpReader reader = new(wrapper);
-            _txDecoder.Decode(ref reader, RlpBehaviors.InMempoolForm | RlpBehaviors.SkipTypedWrapping);
+            MempoolTxDecoder.Instance.Decode(ref reader, RlpBehaviors.SkipTypedWrapping);
         }, Throws.InstanceOf<RlpReaderException>());
     }
 
@@ -953,17 +865,14 @@ public class FrameTxDecoderTests
         return _txDecoder.DecodeGuardNotNull(ref reader, RlpBehaviors.SkipTypedWrapping | rlpBehaviors);
     }
 
-    private static Transaction EncodeDecode(Transaction tx, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
+    private static Transaction EncodeDecode(Transaction tx)
     {
-        byte[] bytes = new byte[_txDecoder.GetLength(tx, rlpBehaviors)];
+        byte[] bytes = new byte[_txDecoder.GetLength(tx, RlpBehaviors.None)];
         RlpWriter writer = RlpWriter.ContentWriter(bytes);
-        _txDecoder.Encode(ref writer, tx, rlpBehaviors);
+        _txDecoder.Encode(ref writer, tx);
         RlpReader reader = new(bytes);
-        return _txDecoder.Decode(ref reader, rlpBehaviors)!;
+        return _txDecoder.Decode(ref reader)!;
     }
-
-    // The consensus form ignores any network wrapper: keccak(type || rlp(tx_payload_body)).
-    private static Hash256 ConsensusHash(Transaction tx) => Keccak.Compute(EncodeConsensusPayload(tx));
 
     private static byte[] EncodeConsensusPayload(Transaction tx)
     {
@@ -971,30 +880,6 @@ public class FrameTxDecoderTests
         RlpWriter writer = RlpWriter.ContentWriter(bytes);
         _txDecoder.Encode(ref writer, tx, RlpBehaviors.SkipTypedWrapping);
         return bytes;
-    }
-
-    private static Transaction CreateBlobCarryingFrameTx(ProofVersion version, int blobCount)
-    {
-        if (!KzgPolynomialCommitments.IsInitialized)
-        {
-            KzgPolynomialCommitments.InitializeAsync().Wait();
-        }
-
-        IBlobProofsManager proofsManager = IBlobProofsManager.For(version);
-        byte[][] blobs = new byte[blobCount][];
-        for (int i = 0; i < blobs.Length; i++)
-        {
-            blobs[i] = new byte[Ckzg.BytesPerBlob];
-            blobs[i][0] = (byte)((i + 1) % 256);
-        }
-
-        ShardBlobNetworkWrapper wrapper = proofsManager.AllocateWrapper(blobs);
-        proofsManager.ComputeProofsAndCommitments(wrapper);
-
-        Transaction tx = CreateFrameTx();
-        tx.BlobVersionedHashes = proofsManager.ComputeHashes(wrapper);
-        tx.NetworkWrapper = wrapper;
-        return tx;
     }
 
     private static void AssertFramesEqual(TxFrame[] actual, TxFrame[] expected)
@@ -1018,7 +903,7 @@ public class FrameTxDecoderTests
         }
     }
 
-    private static Transaction CreateFrameTx(TxFrame[]? frames = null) =>
+    internal static Transaction CreateFrameTx(TxFrame[]? frames = null) =>
         WithMaxFee(new Transaction
         {
             Type = TxType.FrameTx,

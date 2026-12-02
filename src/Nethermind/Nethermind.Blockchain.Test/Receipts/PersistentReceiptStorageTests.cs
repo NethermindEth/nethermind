@@ -351,7 +351,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
-    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values] bool legacyHashKeys)
+    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values] bool legacyHashKeys, [Values(null, true, false)] bool? prefetchBodies)
     {
         using PrefetchingTestDb receiptsBlocksDb = new();
         if (legacyHashKeys) receiptsBlocksDb.Set(Keccak.Zero, [1]);
@@ -361,14 +361,52 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         PersistentReceiptStorage storage = new(receiptsDb, _specProvider, _receiptsRecovery, _blockTree, new BlockStore(blocksDb), _receiptConfig, _decoder, logManager: _logManager);
         Block block = Build.A.Block.WithNumber(3).TestObject;
         byte[] key = Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray());
+        (ulong Number, ValueHash256 Hash)[] blocks = [(block.Number, block.Hash!.ValueHash256)];
 
-        storage.Prefetch(new[] { (block.Number, block.Hash!.ValueHash256) });
+        if (prefetchBodies is { } flag)
+        {
+            storage.Prefetch(blocks, flag);
+        }
+        else
+        {
+            storage.Prefetch(blocks);
+        }
 
+        bool expectsBodies = prefetchBodies ?? true;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(receiptsBlocksDb.Prefetches, legacyHashKeys ? Is.Empty : Is.EqualTo(new[] { new[] { key } }));
-            Assert.That(blocksDb.Prefetches, Is.EqualTo(new[] { new[] { key } }));
+            Assert.That(blocksDb.Prefetches, expectsBodies ? Is.EqualTo(new[] { new[] { key } }) : Is.Empty);
         }
+    }
+
+    [Test]
+    public void Prefetch_overload_dispatches_to_single_argument_override([Values] bool prefetchBodies)
+    {
+        LegacyPrefetchReceiptFinder legacyFinder = new();
+        IReceiptFinder finder = legacyFinder;
+        (ulong Number, ValueHash256 Hash)[] blocks = [(3UL, TestItem.KeccakA.ValueHash256)];
+
+        finder.Prefetch(blocks, prefetchBodies);
+
+        Assert.That(legacyFinder.PrefetchedBlocks, Is.EqualTo(blocks));
+    }
+
+    private sealed class LegacyPrefetchReceiptFinder : IReceiptFinder
+    {
+        public (ulong Number, ValueHash256 Hash)[]? PrefetchedBlocks { get; private set; }
+
+        public Hash256? FindBlockHash(Hash256 txHash) => null;
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
+        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
+        {
+            iterator = default;
+            return false;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => PrefetchedBlocks = blocks.ToArray();
     }
 
     [Test]
@@ -2398,4 +2436,205 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         return (block, receipts);
     }
 
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Concurrent_transaction_hash_calculation_during_network_receipt_insert_preserves_tx_index()
+    {
+        Assume.That(useCompactReceipts, "Only compact receipts encode network receipts.");
+
+        EthereumEcdsa ecdsa = new(_specProvider.ChainId);
+        ReceiptMessageDecoder decoder = new();
+        const int txCount = 24;
+
+        for (int iteration = 0; iteration < 16; iteration++)
+        {
+            Transaction[] sourceTxs = new Transaction[txCount];
+            TxReceipt[] receipts = new TxReceipt[txCount];
+            Hash256[] expectedTxHashes = new Hash256[txCount];
+            byte[][] encodedReceipts = new byte[txCount][];
+
+            for (int i = 0; i < txCount; i++)
+            {
+                Transaction signed = Build.A.Transaction
+                    .WithNonce((ulong)(iteration * txCount + i))
+                    .WithGasLimit(21_000)
+                    .SignedAndResolved(ecdsa, TestItem.PrivateKeyA)
+                    .TestObject;
+                expectedTxHashes[i] = signed.CalculateHash();
+                sourceTxs[i] = signed;
+
+                TxReceipt receipt = Build.A.Receipt
+                    .WithStatusCode(StatusCode.Success)
+                    .WithGasUsedTotal((ulong)(i + 1) * 21_000)
+                    .WithBloom(Bloom.Empty)
+                    .WithLogs([])
+                    .TestObject;
+                receipts[i] = receipt;
+                encodedReceipts[i] = decoder.Encode(receipt, RlpBehaviors.Eip658Receipts);
+            }
+
+            Hash256 receiptsRoot = ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, _specProvider.GenesisSpec, null);
+            Block encodedSourceBlock = Build.A.Block
+                .WithNumber(100 + iteration)
+                .WithTransactions(sourceTxs)
+                .WithReceiptsRoot(receiptsRoot)
+                .TestObject;
+            byte[] blockRlp = new BlockDecoder().Encode(encodedSourceBlock);
+            Transaction[] decodedTxs = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(blockRlp);
+            // Mix pooled-owner PreHash entries with shared-array PreHash entries to exercise both paths under contention.
+            for (int i = 0; i < txCount; i += 3)
+            {
+                byte[] standaloneTxRlp = TxDecoder.Instance.Encode(sourceTxs[i]);
+                decodedTxs[i].SetPreHash(standaloneTxRlp);
+            }
+
+            try
+            {
+                Block targetBlock = new(encodedSourceBlock.Header, new BlockBody(decodedTxs, []));
+                _blockTree.FindBlockHash(targetBlock.Number).Returns(targetBlock.Hash);
+                byte[] networkReceiptsRlp = RlpTestHelper.EncodeSequence(encodedReceipts);
+
+                using ManualResetEventSlim startGate = new(false);
+                Task racer = Task.Run(() =>
+                {
+                    startGate.Wait();
+                    for (int i = 0; i < decodedTxs.Length; i++)
+                    {
+                        _ = decodedTxs[i].Hash;
+                    }
+                });
+
+                using (IReceiptsInsertBatch batch = _storage.StartInsertBatch())
+                {
+                    startGate.Set();
+                    Assert.That(batch.TryInsertNetworkReceipts(targetBlock, networkReceiptsRlp, withBloom: true), Is.True);
+                }
+
+                racer.GetAwaiter().GetResult();
+
+                TxReceipt[] storedReceipts = _storage.Get(encodedSourceBlock);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(storedReceipts, Has.Length.EqualTo(txCount), $"iter {iteration} receipt count");
+                    for (int i = 0; i < txCount; i++)
+                    {
+                        Assert.That(_storage.FindBlockHash(expectedTxHashes[i]), Is.EqualTo(targetBlock.Hash), $"iter {iteration} tx index {i}");
+                        Assert.That(storedReceipts[i].TxHash, Is.EqualTo(expectedTxHashes[i]), $"iter {iteration} stored receipt tx hash {i}");
+                    }
+                }
+            }
+            finally
+            {
+                foreach (Transaction tx in decodedTxs) TxDecoder.TxObjectPool.Return(tx);
+            }
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Prepared_receipts_insert_releases_buffers_once_and_recovers_fallback_tx_hashes([Values] bool networkEncoded)
+    {
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(
+            Build.A.Transaction.WithNonce(0).SignedAndResolved().TestObject,
+            Build.A.Transaction.WithNonce(1).WithType(TxType.EIP1559).SignedAndResolved().TestObject).TestObject;
+        _blockTree.FindBlockHash(block.Number).Returns(block.Hash);
+        byte[] encodedBlock = new BlockDecoder().Encode(block);
+        TxReceipt[] receipts = CreateReceipts();
+        foreach (TxReceipt receipt in receipts) receipt.Bloom = new Bloom(receipt.Logs);
+        ReceiptMessageDecoder messageDecoder = new();
+        byte[] networkReceipts = RlpTestHelper.EncodeSequence([.. receipts.Select(r => messageDecoder.Encode(r, RlpBehaviors.Eip658Receipts))]);
+        IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+
+        // Simulate body pruning between preparation and commit so fallback recovery from prepared txHashes is exercised.
+        _blockStore.Get(block.Number, block.Hash!, Arg.Any<RlpBehaviors>(), Arg.Any<bool>()).Returns((Block?)null);
+        ReceiptsEventArgs? published = null;
+        _storage.ReceiptsInserted += (_, args) => published = args;
+
+        using IReceiptsInsertBatch batch = _storage.StartInsertBatch();
+        IPreparedReceiptsInsertBatch preparedBatch = (IPreparedReceiptsInsertBatch)batch;
+
+        bool TryPrepareOne(out PreparedReceiptsInsert? item) => networkEncoded
+            ? preparedBatch.TryPrepareNetworkReceipts(block.Header, encodedBlock, networkReceipts, withBloom: true, spec, out item)
+            : preparedBatch.TryPrepare(block, CreateReceipts(), spec, out item);
+
+        bool canPrepare = TryPrepareOne(out PreparedReceiptsInsert? disposedBeforeInsert);
+        if (networkEncoded && !useCompactReceipts)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(canPrepare, Is.False);
+                Assert.That(disposedBeforeInsert, Is.Null);
+            }
+
+            return;
+        }
+
+        Assert.That(canPrepare, Is.True);
+        PreparedReceiptsInsert disposedCopy = disposedBeforeInsert!;
+        disposedBeforeInsert!.Dispose();
+        disposedCopy.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => preparedBatch.InsertPrepared(disposedCopy));
+
+        Assert.That(TryPrepareOne(out PreparedReceiptsInsert? toInsert), Is.True);
+        PreparedReceiptsInsert insertedCopy = toInsert!;
+        preparedBatch.InsertPrepared(toInsert!);
+        Assert.Throws<ObjectDisposedException>(() => preparedBatch.InsertPrepared(insertedCopy));
+        insertedCopy.Dispose();
+
+        batch.Dispose();
+
+        Assert.That(published, Is.Not.Null);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_storage.HasBlock(block.Number, block.Hash!), Is.True);
+            Assert.That(_storage.FindBlockHash(block.Transactions[0].Hash!), Is.EqualTo(block.Hash));
+            Assert.That(_storage.FindBlockHash(block.Transactions[1].Hash!), Is.EqualTo(block.Hash));
+            Assert.That(published!.TxReceipts, Has.Length.EqualTo(2));
+            Assert.That(published.TxReceipts[0].BlockHash, Is.EqualTo(block.Hash));
+            Assert.That(published.TxReceipts[0].BlockNumber, Is.EqualTo(block.Number));
+            Assert.That(published.TxReceipts[0].TxHash, Is.EqualTo(block.Transactions[0].Hash));
+            Assert.That(published.TxReceipts[0].GasUsed, Is.EqualTo(21_000UL));
+            Assert.That(published.TxReceipts[1].TxHash, Is.EqualTo(block.Transactions[1].Hash));
+            Assert.That(published.TxReceipts[1].Index, Is.EqualTo(1));
+            Assert.That(published.TxReceipts[1].GasUsed, Is.EqualTo(79_000UL));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Direct_network_receipts_skip_hashing_when_hashes_are_not_stored_or_indexed()
+    {
+        Assume.That(useCompactReceipts, "Only compact receipts encode network receipts.");
+
+        using TestMemColumnsDb<ReceiptsColumns> db = new();
+        ReceiptConfig config = new() { StoreTxHashes = false };
+        PersistentReceiptStorage storage = new(db, _specProvider, _receiptsRecovery, _blockTree, _blockStore, config, ReceiptArrayStorageDecoder.WithoutTxHashes);
+
+        Block block = Build.A.Block.WithNumber(1).WithTransactions(
+            Build.A.Transaction.WithNonce(0).SignedAndResolved().TestObject,
+            Build.A.Transaction.WithNonce(1).WithType(TxType.EIP1559).SignedAndResolved().TestObject).TestObject;
+        byte[] encodedBlock = new BlockDecoder().Encode(block);
+        Transaction[] unhashedTransactions = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(encodedBlock);
+        try
+        {
+            Block unhashedBlock = new(block.Header, new BlockBody(unhashedTransactions, []));
+            TxReceipt[] receipts = CreateReceipts();
+            foreach (TxReceipt receipt in receipts) receipt.Bloom = new Bloom(receipt.Logs);
+            ReceiptMessageDecoder messageDecoder = new();
+            byte[] validMessage = RlpTestHelper.EncodeSequence([.. receipts.Select(r => messageDecoder.Encode(r, RlpBehaviors.Eip658Receipts))]);
+            byte[] wrongCountMessage = RlpTestHelper.EncodeSequence([messageDecoder.Encode(receipts[0], RlpBehaviors.Eip658Receipts)]);
+
+            Assert.Throws<InvalidDataException>(() =>
+                storage.TryInsertNetworkReceipts(unhashedBlock, wrongCountMessage, withBloom: true, ensureCanonical: false));
+            Assert.That(storage.TryInsertNetworkReceipts(unhashedBlock, validMessage, withBloom: true, ensureCanonical: false), Is.True);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(unhashedTransactions.All(static tx => !tx.IsHashCalculated), Is.True, "transactions should stay unhashed");
+                Assert.That(storage.HasBlock(block.Number, block.Hash!), Is.True);
+                Assert.That(db.GetColumnDb(ReceiptsColumns.Transactions).GetAll(), Is.Empty);
+            }
+        }
+        finally
+        {
+            foreach (Transaction tx in unhashedTransactions) TxDecoder.TxObjectPool.Return(tx);
+        }
+    }
 }

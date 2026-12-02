@@ -41,6 +41,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     private OptimizedDictionary<AddressAsKey, PerContractState>? _spareStorages;
     private readonly OptimizedDictionary<AddressAsKey, bool> _toUpdateRoots = [];
 
+    internal bool HasRootsToUpdate => _toUpdateRoots.Count > 0;
+
     /// <summary>
     /// <see href="https://eips.ethereum.org/EIPS/eip-1283"/>
     /// </summary>

@@ -171,8 +171,13 @@ namespace Ethereum.Test.Base
 
         /// <summary>Decodes a fixture's raw transaction, a frame transaction from its pooled wrapper where it is one: the only
         /// form that carries its segregated proofs.</summary>
-        internal static Transaction DecodeRawTransaction(byte[] bytes) =>
-            Rlp.Decode<Transaction>(bytes, IsFramePooledWrapper(bytes) ? RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm : RlpBehaviors.SkipTypedWrapping);
+        internal static Transaction DecodeRawTransaction(byte[] bytes)
+        {
+            if (!IsFramePooledWrapper(bytes)) return Rlp.Decode<Transaction>(bytes, RlpBehaviors.SkipTypedWrapping);
+
+            RlpReader reader = new(bytes);
+            return MempoolTxDecoder.Instance.Decode(ref reader, RlpBehaviors.SkipTypedWrapping)!.Transaction;
+        }
 
         /// <remarks>The pooled wrapper is a list that starts with the payload list; the payload starts with the chain id.</remarks>
         private static bool IsFramePooledWrapper(byte[] bytes)

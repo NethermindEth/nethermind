@@ -20,15 +20,15 @@ namespace Nethermind.TxPool.Filters
         private readonly HashCache _hashCache = hashCache;
         private readonly ILogger _logger = logger;
 
-        public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
+        public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions handlingOptions)
         {
             if (!_hashCache.Get(tx.Hash!))
             {
                 // EIP-8141: the hash of a frame transaction does not commit to its segregated proofs, so a copy rejected for
                 // a bad proof is remembered by its inline hash, leaving a copy with another proof to be judged on its own.
                 // Computed only past the id, which pooled and included transactions are remembered by.
-                state.SeenKey = tx.SupportsFrames && FrameTxValidation.HasSegregatedProof(tx) && !FrameTxValidation.HasStrippedProof(tx)
-                    ? FrameTxSigHash.ComputeInlineHash(tx)
+                state.SeenKey = tx.SupportsFrames && FrameTxValidation.HasSegregatedProof(tx.Transaction) && !FrameTxValidation.HasStrippedProof(tx.Transaction)
+                    ? FrameTxSigHash.ComputeInlineHash(tx.Transaction)
                     : tx.Hash!.ValueHash256;
 
                 if (!_hashCache.Get(state.SeenKey))
@@ -38,7 +38,7 @@ namespace Nethermind.TxPool.Filters
                 }
             }
 
-            if (_logger.IsTrace) _logger.Trace($"Found tx in _hashCache. TxHash: {tx?.Hash}, Tx: {tx}");
+            if (_logger.IsTrace) _logger.Trace($"Found tx in _hashCache. TxHash: {tx.Transaction.Hash}, Tx: {tx.Transaction}");
             Metrics.PendingTransactionsKnown++;
             return AcceptTxResult.AlreadyKnown;
         }

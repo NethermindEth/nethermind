@@ -332,7 +332,7 @@ public class TransactionJsonTest : GeneralStateTestBase
         PostStateJson postStateJson = new()
         {
             Indexes = new IndexesJson(),
-            Txbytes = Rlp.Encode(frameTx, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm),
+            Txbytes = MempoolTxDecoder.Instance.Encode(new MempoolTransaction(frameTx, null), RlpBehaviors.SkipTypedWrapping),
         };
 
         Nethermind.Core.Transaction converted = JsonToEthereumTest.Convert(postStateJson, new TransactionJson { Sender = TestItem.AddressA });

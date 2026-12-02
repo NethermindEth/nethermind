@@ -17,10 +17,9 @@ namespace Nethermind.Serialization.Rlp.TxDecoders;
 /// with EIP-8250's <c>nonce_keys, nonce_seq</c> in place of <c>nonce</c>.</summary>
 /// <remarks>The sender is explicit, so there is no envelope signature or recovery. The payload carries every proof frame
 /// without <c>PROOF_READ_FLAG</c> elided, as <see cref="FrameProofForm.Segregated"/>, so its hash, the transaction id, holds
-/// whether or not the proofs travel with it. The mempool form is the pooled wrapper
-/// <c>[tx_payload, wrapper_version, proofs, blob_sidecar...]</c>, which carries the elided proofs in frame order and,
-/// for a blob-carrying transaction, the blob sidecar's fields as the EIP-7594 wrapper lists them after its payload. The wrapper and plain forms are disjoint: a
-/// wrapper opens with a list, a plain payload with the <c>chain_id</c> scalar.</remarks>
+/// whether or not the proofs travel with it. Its mempool form, which <see cref="MempoolTxDecoder"/> encodes, is the pooled
+/// wrapper <c>[tx_payload, wrapper_version, proofs, blob_sidecar...]</c>, which carries the elided proofs in frame order and,
+/// for a blob-carrying transaction, the blob sidecar's fields as the EIP-7594 wrapper lists them after its payload.</remarks>
 public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     : BaseTxDecoder(TxType.FrameTx, transactionFactory)
 {
@@ -36,7 +35,7 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     {
         try
         {
-            DecodeFrameTransaction(ref transaction, transactionSequence, ref reader, source, rlpBehaviors);
+            DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors);
         }
         catch (RlpReaderException e) when (e.Message == RlpReader.TruncatedMessage)
         {
@@ -44,33 +43,9 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         }
     }
 
-    private void DecodeFrameTransaction(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
-        ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
-    {
-        // The zkEVM guest decodes block bodies only, so it compiles no pooled form.
-        if (!ZkEvmFlag.IsActive && (rlpBehaviors & RlpBehaviors.InMempoolForm) != 0)
-        {
-            bool isWrapper = rlpBehaviors.IsTrustedInput()
-                ? DecodeIfPooledWrapper<OffFlag>(ref transaction, ref reader, source, rlpBehaviors)
-                : DecodeIfPooledWrapper<OnFlag>(ref transaction, ref reader, source, rlpBehaviors);
-            if (isWrapper) return;
-
-            DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors);
-            // Only a transaction with nothing to segregate may travel without the pooled wrapper.
-            if (transaction is not null && (transaction.CarriesBlobs || FrameTxValidation.HasStrippedProof(transaction))) ThrowMissingWrapper();
-            return;
-        }
-
-        DecodeTransaction<Payload>(ref transaction, transactionSequence, ref reader, source, rlpBehaviors);
-    }
-
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowShortFeeList() =>
         throw new RlpReaderException($"{nameof(TxType.FrameTx)} fees must hold two items");
-
-    [DoesNotReturn, StackTraceHidden]
-    private static void ThrowMissingWrapper() =>
-        throw new RlpReaderException($"{nameof(TxType.FrameTx)} with segregated proofs or blobs in mempool form must carry the pooled wrapper");
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowUnknownWrapperVersion(byte version) =>
@@ -84,35 +59,28 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     private static TxFrame ThrowProofMismatch(int index) =>
         throw new RlpReaderException($"{nameof(TxType.FrameTx)} pooled wrapper proof {index} does not match its elided frame's length or digest");
 
-    private bool DecodeIfPooledWrapper<TCanonicalChecks>(ref Transaction? transaction, ref RlpReader reader, Memory<byte> source, RlpBehaviors rlpBehaviors)
+    /// <summary>Whether <paramref name="transaction"/> travels in the pooled wrapper rather than its plain form.</summary>
+    /// <remarks>Only with something to carry: a transaction whose proofs were elided, as one taken out of a block whose
+    /// dependency proof was not kept, travels in the plain form, which <see cref="MempoolTxDecoder"/> refuses.</remarks>
+    internal static bool UsesPooledWrapper(Transaction transaction, ShardBlobNetworkWrapper? blobs) =>
+        !ZkEvmFlag.IsActive
+        && !FrameTxValidation.HasStrippedProof(transaction)
+        && (blobs is not null || FrameTxValidation.HasSegregatedProof(transaction));
+
+    /// <summary>Whether <paramref name="transaction"/>, decoded from its plain form, should have travelled in the pooled wrapper.</summary>
+    internal static bool RequiresPooledWrapper(Transaction transaction) =>
+        !ZkEvmFlag.IsActive && FrameTxValidation.HasStrippedProof(transaction);
+
+    /// <summary>Reads the pooled wrapper's items after the payload: its version, the proofs it re-joins to
+    /// <paramref name="transaction"/>'s frames, and the blob sidecar, if any.</summary>
+    internal static ShardBlobNetworkWrapper? DecodePooledWrapperTail<TCanonicalChecks>(Transaction transaction, ref RlpReader wrapper, RlpBehaviors rlpBehaviors)
         where TCanonicalChecks : struct, IFlag
     {
-        RlpReader wrapper = reader.EnterSequence<TCanonicalChecks>(out int wrapperLength);
-        if (!wrapper.HasNext || !wrapper.IsNextSequence) return false;
-
-        RlpReader peek = wrapper;
-        ReadOnlySpan<byte> transactionSequence = peek.ReadEncodedItem<TCanonicalChecks>();
-
-        DecodeTransaction<Payload>(ref transaction, transactionSequence, ref wrapper, source,
-            (rlpBehaviors | RlpBehaviors.ExcludeHashes) & ~RlpBehaviors.InMempoolForm);
-
         byte version = wrapper.DecodeByte<TCanonicalChecks>();
         if (version != Eip8141Constants.PooledWrapperVersion) ThrowUnknownWrapperVersion(version);
 
-        JoinProofs<TCanonicalChecks>(transaction!, ref wrapper);
-        if (wrapper.HasNext)
-        {
-            transaction!.NetworkWrapper = ShardBlobNetworkWrapperRlp.Decode<TCanonicalChecks>(ref wrapper, rlpBehaviors);
-        }
-
-        reader.ExitSequence(in wrapper, wrapperLength, rlpBehaviors);
-
-        if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
-        {
-            transaction!.Hash = NetworkPayloadFormHash.Calculate(TxType.FrameTx, transactionSequence);
-        }
-
-        return true;
+        JoinProofs<TCanonicalChecks>(transaction, ref wrapper);
+        return wrapper.HasNext ? ShardBlobNetworkWrapperRlp.Decode<TCanonicalChecks>(ref wrapper, rlpBehaviors) : null;
     }
 
     /// <summary>Re-joins each elided proof frame of <paramref name="transaction"/> with its proof from the wrapper's
@@ -201,41 +169,35 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
     public override int GetLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning = false, bool isEip155Enabled = false, ulong chainId = 0) =>
         GetTransactionLength(transaction, rlpBehaviors, forSigning);
 
-    /// <summary>Whether <paramref name="transaction"/> encodes as the pooled wrapper under <paramref name="rlpBehaviors"/>.</summary>
-    /// <remarks>Only in mempool form, and only with something to carry: a transaction whose proofs were elided, as one
-    /// taken out of a block whose dependency proof was not kept, still serialises, to the plain form that Decode refuses.</remarks>
-    private static bool UsesPooledWrapper(Transaction transaction, RlpBehaviors rlpBehaviors, FrameProofForm form) =>
-        !ZkEvmFlag.IsActive
-        && form == FrameProofForm.Segregated
-        && rlpBehaviors.HasFlag(RlpBehaviors.InMempoolForm)
-        && !FrameTxValidation.HasStrippedProof(transaction)
-        && (transaction.NetworkWrapper is ShardBlobNetworkWrapper || FrameTxValidation.HasSegregatedProof(transaction));
-
     internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, bool forSigning) =>
         EncodeTransaction(transaction, ref writer, rlpBehaviors, forSigning ? FrameProofForm.Elided : FrameProofForm.Segregated);
 
     internal static void EncodeTransaction(Transaction transaction, ref RlpWriter writer, RlpBehaviors rlpBehaviors, FrameProofForm form)
     {
         int payloadContentLength = GetContentLength(transaction, form);
-        int payloadSequenceLength = Rlp.LengthOfSequence(payloadContentLength);
+        StartTypedTransaction(ref writer, TxType.FrameTx, Rlp.LengthOfSequence(payloadContentLength), rlpBehaviors);
+        RlpSequence sequence = writer.StartSequence(payloadContentLength);
+        EncodePayload(transaction, ref writer, form);
+        writer.EndSequence(sequence);
+    }
 
-        if (!UsesPooledWrapper(transaction, rlpBehaviors, form))
-        {
-            StartTypedTransaction(ref writer, TxType.FrameTx, payloadSequenceLength, rlpBehaviors);
-            RlpSequence sequence = writer.StartSequence(payloadContentLength);
-            EncodePayload(transaction, ref writer, form);
-            writer.EndSequence(sequence);
-            return;
-        }
+    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning) =>
+        GetTransactionLength(transaction, rlpBehaviors, forSigning ? FrameProofForm.Elided : FrameProofForm.Segregated);
 
-        ShardBlobNetworkWrapper? blobs = transaction.NetworkWrapper as ShardBlobNetworkWrapper;
+    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, FrameProofForm form) =>
+        GetTypedTransactionLength(Rlp.LengthOfSequence(GetContentLength(transaction, form)), rlpBehaviors);
+
+    /// <summary>Writes <paramref name="transaction"/> in the pooled wrapper, for which <see cref="UsesPooledWrapper"/> holds.</summary>
+    internal static void EncodePooledWrapper(Transaction transaction, ShardBlobNetworkWrapper? blobs, ref RlpWriter writer, RlpBehaviors rlpBehaviors)
+    {
+        int payloadContentLength = GetContentLength(transaction, FrameProofForm.Segregated);
         int proofsContentLength = GetProofsContentLength(transaction);
-        int wrapperContentLength = GetWrapperContentLength(payloadSequenceLength, proofsContentLength, blobs, rlpBehaviors);
+        int wrapperContentLength = GetWrapperContentLength(Rlp.LengthOfSequence(payloadContentLength), proofsContentLength, blobs, rlpBehaviors);
         StartTypedTransaction(ref writer, TxType.FrameTx, Rlp.LengthOfSequence(wrapperContentLength), rlpBehaviors);
 
         RlpSequence wrapperSequence = writer.StartSequence(wrapperContentLength);
         RlpSequence payloadSequence = writer.StartSequence(payloadContentLength);
-        EncodePayload(transaction, ref writer, form);
+        EncodePayload(transaction, ref writer, FrameProofForm.Segregated);
         writer.EndSequence(payloadSequence);
         writer.Encode((ulong)Eip8141Constants.PooledWrapperVersion);
         RlpSequence proofsSequence = writer.StartSequence(proofsContentLength);
@@ -249,21 +211,10 @@ public sealed class FrameTxDecoder(Func<Transaction>? transactionFactory = null)
         writer.EndSequence(wrapperSequence);
     }
 
-    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, bool forSigning) =>
-        GetTransactionLength(transaction, rlpBehaviors, forSigning ? FrameProofForm.Elided : FrameProofForm.Segregated);
-
-    internal static int GetTransactionLength(Transaction transaction, RlpBehaviors rlpBehaviors, FrameProofForm form)
-    {
-        int payloadSequenceLength = Rlp.LengthOfSequence(GetContentLength(transaction, form));
-
-        // GetLength is the pool's sizing call, so it must stay total and Encode must agree with it.
-        int bodyLength = UsesPooledWrapper(transaction, rlpBehaviors, form)
-            ? Rlp.LengthOfSequence(GetWrapperContentLength(payloadSequenceLength, GetProofsContentLength(transaction),
-                transaction.NetworkWrapper as ShardBlobNetworkWrapper, rlpBehaviors))
-            : payloadSequenceLength;
-
-        return GetTypedTransactionLength(bodyLength, rlpBehaviors);
-    }
+    /// <summary>The length <see cref="EncodePooledWrapper"/> writes.</summary>
+    internal static int GetPooledWrapperLength(Transaction transaction, ShardBlobNetworkWrapper? blobs, RlpBehaviors rlpBehaviors) =>
+        GetTypedTransactionLength(Rlp.LengthOfSequence(GetWrapperContentLength(
+            Rlp.LengthOfSequence(GetContentLength(transaction, FrameProofForm.Segregated)), GetProofsContentLength(transaction), blobs, rlpBehaviors)), rlpBehaviors);
 
     private static int GetWrapperContentLength(int payloadSequenceLength, int proofsContentLength, ShardBlobNetworkWrapper? blobs, RlpBehaviors rlpBehaviors) =>
         payloadSequenceLength
