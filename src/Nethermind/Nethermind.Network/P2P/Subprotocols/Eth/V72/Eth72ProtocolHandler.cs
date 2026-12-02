@@ -579,7 +579,7 @@ public class Eth72ProtocolHandler(
     // the sidecar-free record; a blob-carrying type-6 is served whole, as below.
     protected override bool TryGetPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? tx)
     {
-        if (!_txPool.TryGetPendingTransactionWithoutBlobs(hash, out tx))
+        if (!_txPool.TryGetPendingTransactionToServe(hash, withoutBlobs: true, out tx))
         {
             return false;
         }

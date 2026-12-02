@@ -3932,6 +3932,23 @@ namespace Nethermind.TxPool.Test
             Assert.That(tx.Hash, Is.EqualTo(FrameTxId.Compute(tx, stable: eip8288)));
         }
 
+        /// <summary>EIP-8437: a transaction known only in stripped form stays pending for the relay but is not served.</summary>
+        [Test]
+        public void TryGetPendingTransactionToServe_LeavesOutAStrippedTransaction([Values] bool stripped, [Values] bool withoutBlobs)
+        {
+            Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
+            if (stripped) tx = Eip8288Dependencies.Strip(tx);
+            ITxPool pool = Substitute.For<ITxPool>();
+            pool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<Transaction>()).Returns(call => { call[1] = tx; return true; });
+            pool.TryGetPendingTransactionWithoutBlobs(Arg.Any<ValueHash256>(), out Arg.Any<Transaction>()).Returns(call => { call[1] = tx; return true; });
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(pool.TryGetPendingTransaction(tx.Hash!.ValueHash256, out _), Is.True);
+                Assert.That(pool.TryGetPendingTransactionToServe(tx.Hash!.ValueHash256, withoutBlobs, out _), Is.EqualTo(!stripped));
+            }
+        }
+
         [Test]
         public void SubmitTx_FrameTransaction_AcceptedWhenEip8141Active()
         {

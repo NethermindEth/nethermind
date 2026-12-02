@@ -172,9 +172,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
                     {
                         txSize = encodedTx.Count;
                     }
-                    // EIP-8437: a transaction known only from a proof wrapper has no complete form to serve.
-                    else if (!unservable && TryGetPooledTransactionToServe(hash, out Transaction tx) && CanServePooledTransaction(tx)
-                        && !FrameTxValidation.HasStrippedProof(tx))
+                    else if (!unservable && TryGetPooledTransactionToServe(hash, out Transaction tx) && CanServePooledTransaction(tx))
                     {
                         responseTx = PreparePooledTransactionForResponse(tx);
                         txSize = responseTx.GetLength();
@@ -231,7 +229,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
         /// Gets the representation of a pooled transaction that this protocol version can serve.
         /// </summary>
         protected virtual bool TryGetPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? tx)
-            => _txPool.TryGetPendingTransaction(hash, out tx);
+            => _txPool.TryGetPendingTransactionToServe(hash, withoutBlobs: false, out tx);
 
         /// <summary>Gets the network encoding of a pooled transaction that is served without decoding it.</summary>
         /// <remarks>
