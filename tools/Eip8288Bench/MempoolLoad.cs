@@ -9,7 +9,6 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
@@ -189,7 +188,7 @@ internal static class MempoolLoad
             Transaction transaction = Transaction(Account(account++), pool, claims);
             int origin = random.Next(nodes);
             int? dup = nodes > 1 && random.NextDouble() < dupFraction ? (origin + 1 + random.Next(nodes - 1)) % nodes : null;
-            items.Add(new(items.Count, atMs, origin, dup, TxDecoder.Instance.Encode(transaction, RlpBehaviors.InMempoolForm | RlpBehaviors.SkipTypedWrapping),
+            items.Add(new(items.Count, atMs, origin, dup, TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping),
                 [transaction.Hash!], claims.Count, shared));
         }
         return items;
@@ -202,11 +201,10 @@ internal static class MempoolLoad
         TxFrame[] frames = new TxFrame[claims.Count + 2];
         frames[0] = Proof(Eip8141Constants.Secp256k1VerifierAddress, key.Address.Bytes, default,
             new byte[Eip8141Constants.Secp256k1ProofLength], Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost);
-        // The pool's witness is the key followed by the signature; a proof frame's proof is the signature alone.
         for (int i = 0; i < claims.Count; i++)
         {
             frames[i + 1] = Proof(Eip8141Constants.LeanSphincsVerifierAddress, pool.Key.Bytes, pool.Records[claims[i]].Message.Bytes,
-                pool.Records[claims[i]].Witness.AsSpan(ValueHash256.MemorySize), Eip8288Dependencies.StrippedFrameMinGas);
+                pool.Records[claims[i]].Signature, Eip8288Dependencies.StrippedFrameMinGas);
         }
 
         // Default code approves on the claim of the secp256k1 proof frame at index 0.
@@ -226,7 +224,8 @@ internal static class MempoolLoad
         secp256k1[0] = signature.RecoveryId;
         signature.Bytes.CopyTo(secp256k1.AsSpan(1));
         frames[0] = Proof(Eip8141Constants.Secp256k1VerifierAddress, key.Address.Bytes, default, secp256k1, frames[0].ExecutionGasLimit);
-        transaction.Hash = transaction.CalculateHash();
+        // The genesis enables EIP-8288, under which nodes key frame transactions by their stable identity.
+        transaction.Hash = FrameTxId.Compute(transaction, stable: true);
         return transaction;
     }
 

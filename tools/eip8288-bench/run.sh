@@ -33,9 +33,9 @@ declare -A label=([attester]="Attester" [full-node]="Full Node")
 host_cpus=$(nproc); host_mib=$(( $(awk '/MemAvailable/ { print $2 }' /proc/meminfo) / 1024 ))
 # `fit` gives every profile the same share of its EIP-7870 CPU, and of its memory, the largest the host holds for NODES
 # nodes of the biggest profile, keeping a quarter of the memory for the host and the load generator. The two shares differ
-# on a host whose memory is scarcer than its CPU, but the profiles keep their ratio to each other.
-[[ ${CPU_SCALE:-fit} == fit ]] && CPU_SCALE=$(awk -v c="$host_cpus" -v l="$LOAD_CPUS" -v n="$NODES" 'BEGIN { printf "%.4f", (c - l) / (n * 16) }')
-[[ ${MEMORY_SCALE:-fit} == fit ]] && MEMORY_SCALE=$(awk -v m="$host_mib" -v n="$NODES" 'BEGIN { printf "%.4f", m * 0.75 / (n * 64 * 1024) }')
+# on a host whose memory is scarcer than its CPU, but the profiles keep their ratio to each other. Neither exceeds the profile.
+[[ ${CPU_SCALE:-fit} == fit ]] && CPU_SCALE=$(awk -v c="$host_cpus" -v l="$LOAD_CPUS" -v n="$NODES" 'BEGIN { s = (c - l) / (n * 16); printf "%.4f", s < 1 ? s : 1 }')
+[[ ${MEMORY_SCALE:-fit} == fit ]] && MEMORY_SCALE=$(awk -v m="$host_mib" -v n="$NODES" 'BEGIN { s = m * 0.75 / (n * 64 * 1024); printf "%.4f", s < 1 ? s : 1 }')
 SCALE="CPU x $CPU_SCALE, memory x $MEMORY_SCALE"
 echo "scale $SCALE" >> "$out/host.txt"
 
