@@ -13,9 +13,11 @@ internal static class BalWorkerPrecompileOverrides
 {
     /// <summary>Makes the block access list workers of this scope apply the precompile overrides of its overridable env.</summary>
     /// <remarks>
-    /// A worker's repository is built once and serves every later request of the scope, while each request sets its
-    /// own overrides, so the repository reads the env's <see cref="CodeOverrideStore"/> at every lookup. It reports
-    /// <see cref="ICodeInfoRepository.IsCodeOverridable"/>, so it belongs only where a request can carry state overrides.
+    /// A worker is built once and serves the later block access list executions of its scope, while each request sets
+    /// its own overrides, so the worker's direct code and precompile dispatch consult the env's current
+    /// <see cref="CodeOverrideStore"/> at lookup time. Each resolution of the decorated factory captures one delegate,
+    /// and each worker gets one wrapper. The wrapper reports <see cref="ICodeInfoRepository.IsCodeOverridable"/>, so it
+    /// belongs only where a request can carry state overrides.
     /// </remarks>
     public static ContainerBuilder AddBalWorkerPrecompileOverrides(this ContainerBuilder builder) =>
         builder.AddDecorator<CodeInfoRepositoryFactory>(static (ctx, inner) =>

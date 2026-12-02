@@ -103,8 +103,9 @@ public partial class DebugRpcModuleTests
     }
 
     /// <summary>A block replay takes state overrides too: the block's own call to the destination runs the moved precompile.</summary>
-    /// <remarks>The destination is an existing account: on this chain a signed call to the empty
-    /// <see cref="BalPrecompileOverrideCases.Destination"/> fails before it runs anything.</remarks>
+    /// <remarks>The destination is an existing account: a transfer of the builder's default 1 wei to the empty
+    /// <see cref="BalPrecompileOverrideCases.Destination"/> would incur the Amsterdam new-account charge, which exceeds the
+    /// transaction's 100,000 gas limit.</remarks>
     [Test]
     public async Task Debug_traceBlockByNumber_applies_precompile_move_on_bal_path()
     {
@@ -124,7 +125,12 @@ public partial class DebugRpcModuleTests
                 ? await RpcTest.TestSerializedRequest(module, "debug_traceBlockByNumber", block.Number)
                 : await RpcTest.TestSerializedRequest(module, "debug_traceBlockByNumber", block.Number, new { stateOverrides });
             JToken json = JToken.Parse(response);
-            Assert.That(json["error"], Is.Null, response);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(json["error"], Is.Null, response);
+                Assert.That((bool?)json["result"]?[0]?["result"]?["failed"], Is.False, response);
+            }
+
             returned.Add((string?)json["result"]?[0]?["result"]?["returnValue"]);
         }
 
@@ -139,7 +145,13 @@ public partial class DebugRpcModuleTests
             ? await RpcTest.TestSerializedRequest(module, "debug_traceCall", call, "latest")
             : await RpcTest.TestSerializedRequest(module, "debug_traceCall", call, "latest", new { stateOverrides });
         JToken json = JToken.Parse(response);
-        Assert.That(json["error"], Is.Null, response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["error"], Is.Null, response);
+            // An empty output is an expected value, and a failed execution can return one too.
+            Assert.That((bool?)json["result"]?["failed"], Is.False, response);
+        }
+
         return (string?)json["result"]?["returnValue"];
     }
 }

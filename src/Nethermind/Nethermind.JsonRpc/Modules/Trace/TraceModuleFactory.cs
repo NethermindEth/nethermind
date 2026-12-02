@@ -58,9 +58,10 @@ public class TraceModuleFactory(
     {
         IOverridableEnv env = overridableEnvFactory.CreateForTracing();
 
-        // The trace_* calls and replays run in these two scopes. The calls run in the first, the only one whose requests
-        // carry state overrides, so its block access list workers apply the env's precompile overrides too. The modules
-        // come last, as in every query environment, so what a module registers takes precedence.
+        // Unsigned calls use the RPC processing scope. Signed execution and sequential replay use the validation scope.
+        // Only the RPC processing scope accepts state overrides, so only its block access list workers apply the env's
+        // precompile overrides. The modules come last, as in every query environment, so what a module registers takes
+        // precedence.
         ILifetimeScope rpcProcessingScope = rootLifetimeScope.BeginLifetimeScope((builder) =>
             ConfigureCommonBlockProcessing(builder, static p => new UnpricedCallTraceAdapter(p, ExecutionOptions.SkipRollupFees), validationBlockProcessingModules)
                 .AddDecorator<ITransactionProcessor.IBlobBaseFeeCalculator, UnpricedBlobFeeCalculator>()
