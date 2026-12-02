@@ -3867,16 +3867,23 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                             // The input goes in now, while it is at hand; the length that makes the entry valid goes in with the digest.
                             ref ulong key = ref Unsafe.As<byte, ulong>(ref data);
                             entry[12] = 0;
-                            entry[0] = key;
-                            entry[1] = Unsafe.Add(ref key, 1);
-                            entry[2] = Unsafe.Add(ref key, 2);
-                            entry[3] = Unsafe.Add(ref key, 3);
-                            if (length == 64)
+                            if (ZiskFlag.IsActive)
                             {
-                                entry[4] = Unsafe.Add(ref key, 4);
-                                entry[5] = Unsafe.Add(ref key, 5);
-                                entry[6] = Unsafe.Add(ref key, 6);
-                                entry[7] = Unsafe.Add(ref key, 7);
+                                Unsafe.CopyBlock(entry, Unsafe.AsPointer(ref key), (uint)length);
+                            }
+                            else
+                            {
+                                entry[0] = key;
+                                entry[1] = Unsafe.Add(ref key, 1);
+                                entry[2] = Unsafe.Add(ref key, 2);
+                                entry[3] = Unsafe.Add(ref key, 3);
+                                if (length == 64)
+                                {
+                                    entry[4] = Unsafe.Add(ref key, 4);
+                                    entry[5] = Unsafe.Add(ref key, 5);
+                                    entry[6] = Unsafe.Add(ref key, 6);
+                                    entry[7] = Unsafe.Add(ref key, 7);
+                                }
                             }
                         }
 
@@ -4005,6 +4012,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             ref ulong key = ref Unsafe.As<byte, ulong>(ref data);
             if (entry[12] != length) return false;
+            if (ZiskFlag.IsActive)
+            {
+                // A DMA compare and a DMA copy per word, where loads and stores take a step per limb.
+                ulong* input = (ulong*)Unsafe.AsPointer(ref key);
+                if (!ZiskArithmetic.AreEqualWords(entry, input) || (length == 64 && !ZiskArithmetic.AreEqualWords(entry + 4, input + 4)))
+                    return false;
+
+                Unsafe.CopyBlock(Unsafe.AsPointer(ref slot), entry + 8, EvmStack.WordSize);
+                return true;
+            }
+
             ulong difference = (entry[0] ^ key) | (entry[1] ^ Unsafe.Add(ref key, 1)) | (entry[2] ^ Unsafe.Add(ref key, 2)) | (entry[3] ^ Unsafe.Add(ref key, 3));
             if (length == 64)
                 difference |= (entry[4] ^ Unsafe.Add(ref key, 4)) | (entry[5] ^ Unsafe.Add(ref key, 5)) | (entry[6] ^ Unsafe.Add(ref key, 6)) | (entry[7] ^ Unsafe.Add(ref key, 7));

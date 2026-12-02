@@ -148,6 +148,10 @@ internal static unsafe class ZiskArithmetic
     [DllImport("*", EntryPoint = "zisk_division_hint"), SuppressGCTransition]
     private static extern void DivisionHint(ulong* a, ulong* b, ulong* quotientAndRemainder);
 
+    /// <summary>Whether the 32-byte words at <paramref name="a"/> and <paramref name="b"/> are equal, by one DMA compare.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool AreEqualWords(ulong* a, ulong* b) => CompareWords(a, b) == 0;
+
     // The JIT emits one 32-byte DMA compare in place, which gives zero for equal words.
     [DllImport("*", EntryPoint = "zisk_compare_words"), SuppressGCTransition]
     private static extern int CompareWords(ulong* a, ulong* b);
