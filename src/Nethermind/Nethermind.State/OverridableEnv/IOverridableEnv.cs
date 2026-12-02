@@ -28,7 +28,7 @@ public interface IOverridableEnv : IModule
     /// When <paramref name="blockOverride"/> is supplied it is applied to <paramref name="header"/> <b>in place</b>
     /// (mutating Number/Timestamp/BaseFee/GasLimit/etc.), so the override is visible to the caller's block-execution
     /// context after this returns. Root-based environments also assign the overridden state root. Trace environments
-    /// expose overrides through the world state. Callers must pass a header they own (e.g. a clone).
+    /// expose overrides through the world state. Callers must clone a shared block-tree header before passing it here.
     /// </remarks>
     /// <returns><c>false</c> when the state at <paramref name="header"/> is unavailable.</returns>
     bool TryBuildAndOverride(BlockHeader? header, Dictionary<Address, AccountOverride>? stateOverride, IReleaseSpec? specOverride, BlockOverride? blockOverride, [NotNullWhen(true)] out IDisposable? scope);
