@@ -52,6 +52,8 @@ public class AccountChangesAtIndex(Address address)
     // member: what reads the set, or removes a key that may be it, adds it first.
     private UInt256 _pendingRead;
     private bool _hasPendingRead;
+    // Set once StorageReads hands out the set, until Reset: a caller may hold the set, so reads go straight into it.
+    private bool _storageReadsExposed;
 
     /// <summary>The slots changed at this index, each with its change.</summary>
     public StorageChangeView StorageChanges => new(this);
@@ -65,6 +67,7 @@ public class AccountChangesAtIndex(Address address)
         get
         {
             AddPendingRead();
+            _storageReadsExposed = true;
             if (_storageReadsMayHoldChangedSlots) RemoveChangedSlotsFromReads();
             return _storageReads;
         }
@@ -160,6 +163,12 @@ public class AccountChangesAtIndex(Address address)
     /// </remarks>
     public void AddStorageReadUnchecked(in UInt256 key)
     {
+        if (_storageReadsExposed)
+        {
+            AddReadOfSlotThatMayHaveChange(key);
+            return;
+        }
+
         AddPendingRead();
         _pendingRead = key;
         _hasPendingRead = true;
@@ -171,7 +180,12 @@ public class AccountChangesAtIndex(Address address)
         if (!_hasPendingRead) return;
 
         _hasPendingRead = false;
-        if (_storageReads.Add(_pendingRead) && _storageChangeCount != 0) _storageReadsMayHoldChangedSlots = true;
+        AddReadOfSlotThatMayHaveChange(_pendingRead);
+    }
+
+    private void AddReadOfSlotThatMayHaveChange(in UInt256 key)
+    {
+        if (_storageReads.Add(key) && _storageChangeCount != 0) _storageReadsMayHoldChangedSlots = true;
     }
 
     public bool RemoveStorageRead(in UInt256 key)
@@ -213,9 +227,7 @@ public class AccountChangesAtIndex(Address address)
         if (slot.PreTx != after)
         {
             slot.Change = new StorageChange(index, after);
-            // A changed slot is not a read.
-            bool droppedRead = _hasPendingRead && _pendingRead == key;
-            if (droppedRead) _hasPendingRead = false;
+            if (_hasPendingRead && _pendingRead == key) _hasPendingRead = false;
             if (!hadChange)
             {
                 slot.HasChange = true;
@@ -366,5 +378,6 @@ public class AccountChangesAtIndex(Address address)
         _storageReads.ClearAndTrim();
         _storageReadsMayHoldChangedSlots = false;
         _hasPendingRead = false;
+        _storageReadsExposed = false;
     }
 }
