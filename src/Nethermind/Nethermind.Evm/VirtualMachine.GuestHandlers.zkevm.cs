@@ -4399,6 +4399,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     if (ZiskFlag.IsActive)
                     {
                         // The ZisK library reads both operands before it writes, so the quotient takes the divisor's slot.
+                        // Its routine changes none of the registers that hold the dispatch state past a2.
                         EvmInstructions.Divide256(in Unsafe.Add(ref divisor, 1), in divisor, out divisor);
                     }
                     else
@@ -4406,12 +4407,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         // The quotient must not alias an operand.
                         EvmInstructions.Divide256(in Unsafe.Add(ref divisor, 1), in divisor, out UInt256 result);
                         divisor = result;
-                    }
 
-                    // Reloaded rather than held across the call, where each would take a callee-saved register.
-                    handlers = state.OpcodeHandlers;
-                    code = ref stack.Code;
-                    sp = ref SlotAt(ref stack.Bottom, head);
+                        // Reloaded rather than held across the call, where each would take a callee-saved register.
+                        handlers = state.OpcodeHandlers;
+                        code = ref stack.Code;
+                        sp = ref SlotAt(ref stack.Bottom, head);
+                    }
                 }
             }
 
