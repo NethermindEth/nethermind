@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Find;
+using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Blockchain.Tracing.GethStyle;
@@ -18,6 +19,8 @@ namespace Nethermind.JsonRpc.Modules.DebugModule;
 
 public interface IDebugBridge
 {
+    internal GethStyleTracer.CallBatch? OpenCallBatch(BlockHeader header, GethTraceOptions options) => null;
+
     GethLikeTxTrace? GetTransactionTrace(Hash256 transactionHash, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions = null, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null);
 
     /// <summary>Traces a transaction whose canonical block the caller has already found, without looking it up again.</summary>

@@ -39,6 +39,27 @@ namespace Nethermind.Blockchain.Tracing.GethStyle.Custom.JavaScript;
 /// </remarks>
 internal sealed partial class TracerRuntime : IDisposable
 {
+    internal sealed class Batch : IDisposable
+    {
+        private TracerRuntime? _runtime;
+
+        public TracerRuntime Get(string tracer)
+        {
+            _runtime ??= new TracerRuntime();
+            try
+            {
+                _runtime.GetTracerScript(tracer);
+            }
+            catch (ScriptEngineException e) when (!e.IsFatal)
+            {
+                throw new InvalidDataException(e.Message, e);
+            }
+            return _runtime;
+        }
+
+        public void Dispose() => _runtime?.Dispose();
+    }
+
     private const int MaxOldSpaceMb = 16384;
     private static readonly UIntPtr HeapSoftLimit = new(128 * 1024 * 1024);
 

@@ -2948,6 +2948,20 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         _ => MicrosoftTestingPlatformEntryPoint.Main(args)
     };
 
+    [Test]
+    public void Call_batch_reuses_the_compiled_script_and_runtime()
+    {
+        const string script = "{fault:function(){},result:function(){return 1}}";
+        using TracerRuntime.Batch batch = new();
+        TracerRuntime first = batch.Get(script);
+        TracerRuntime second = batch.Get(script);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second, Is.SameAs(first));
+            Assert.That(second.GetTracerScript(script), Is.SameAs(first.GetTracerScript(script)));
+        }
+    }
+
     private static int RunAllocationBurst()
     {
         using TracerRuntime runtime = new();

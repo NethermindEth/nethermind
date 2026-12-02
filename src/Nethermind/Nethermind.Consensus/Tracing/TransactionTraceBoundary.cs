@@ -33,6 +33,7 @@ public sealed class TransactionTraceBoundary : IBlockTracer
     private bool _suppressed;
     internal bool IsComplete { get; private set; }
     internal IBlockTracer Inner => _inner;
+    internal GethStyleTracer.CallBatch? CallBatch { get; set; }
 
     internal IPrefixStateSeedSource? Seeds => _seeds;
     internal bool IsExecutionRequired { get; set; }

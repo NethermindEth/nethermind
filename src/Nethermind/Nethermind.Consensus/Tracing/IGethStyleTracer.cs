@@ -16,6 +16,8 @@ namespace Nethermind.Consensus.Tracing;
 
 public interface IGethStyleTracer
 {
+    internal GethStyleTracer.CallBatch? OpenCallBatch(BlockHeader header, GethTraceOptions options) => null;
+
     /// <summary>
     /// Trace a single transaction. When <paramref name="writer"/> is non-null and the selected
     /// tracer supports streaming, struct-log entries are serialised into the writer as they are

@@ -9,6 +9,7 @@ using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Config;
 using Nethermind.Core;
@@ -187,6 +188,76 @@ public partial class DebugRpcModuleTests
         JArray result = await RunTraceCallManyAsJson(ctx, [bundle]);
 
         Assert.That(result.Select(static r => r.Select(static trace => (bool)trace["failed"]!)), Is.EqualTo(new[] { new[] { false, true } }), result.ToString());
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_shares_preparation_and_isolates_calls([Values("buffered", "streaming", "javascript")] string mode, [Values] bool flatDb)
+    {
+        int preparations = 0;
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithFlatDb(flatDb)
+            .Build(builder => builder.AddSingleton<ISpecProvider>(new TestSpecProvider(Prague.Instance))
+                .AddDecorator<IBlockhashStore>((_, inner) => new CountingBlockhashStore(inner, () => preparations++)));
+        const string key = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        const string value = "0x000000000000000000000000000000000000000000000000000000000000002a";
+        object options = new
+        {
+            streamMode = mode == "streaming",
+            tracer = mode == "javascript" ? "{fault:function(){},result:function(ctx,db){globalThis.n=(globalThis.n||0)+1;return [n,toHex(ctx.output),db.getBalance(ctx.to).toString()]}}" : null,
+            blockOverrides = new { number = "0x123", time = "0x789", baseFeePerGas = "0x0" },
+            stateOverrides = new Dictionary<string, object>
+            {
+                [TestItem.AddressD.ToString()] = new { code = "0x6000548060010160005560005260206000f3", state = new Dictionary<string, string> { [key] = value } }
+            }
+        };
+        object call = new { from = TestItem.AddressA, to = TestItem.AddressD, gas = "0x186a0" };
+        object invalid = new { from = TestItem.AddressA, to = TestItem.AddressD, gas = "0x10" };
+        JToken expected = JToken.Parse(await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall", call, "latest", options))["result"]!;
+        preparations = 0;
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCallMany",
+            new[] { new { transactions = new[] { call, invalid, call } }, new { transactions = new[] { call } } }, "latest", options);
+        JToken result = JToken.Parse(response)["result"]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(mode == "javascript" ? (string?)expected[1] : (string?)expected["returnValue"], Is.EqualTo(value));
+            if (mode == "javascript") Assert.That((int?)expected[0], Is.EqualTo(1));
+            Assert.That(JToken.DeepEquals(result[0]![0], expected), Is.True, response);
+            Assert.That(JToken.DeepEquals(result[0]![2], expected), Is.True, response);
+            Assert.That(JToken.DeepEquals(result[1]![0], expected), Is.True, response);
+            Assert.That(preparations, Is.InRange(1, 2), "a failed call can reopen the scope");
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_keeps_blob_fee_validation_per_call([Values] bool streaming)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Cancun.Instance));
+        ctx.Blockchain.BlockTree.Head!.Header.ExcessBlobGas = 0;
+        string[] hashes = ["0x01" + new string('0', 62)];
+        object Call(string cap) => new { from = TestItem.AddressA, to = TestItem.AddressD, gas = "0x186a0", maxFeePerBlobGas = cap, blobVersionedHashes = hashes };
+        object options = new
+        {
+            streamMode = streaming,
+            blockOverrides = new { blobBaseFee = "0x9" },
+            stateOverrides = new Dictionary<string, object> { [TestItem.AddressD.ToString()] = new { code = "0x4a60005260206000f3" } }
+        };
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany",
+            new[] { new { transactions = new[] { Call("0x10"), Call("0x0"), Call("0x10") } } }, "latest", options);
+        JToken traces = JToken.Parse(response)["result"]![0]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((string?)traces[0]?["returnValue"], Is.EqualTo("0x" + new string('0', 63) + "9"), response);
+            Assert.That((bool?)traces[1]?["failed"], Is.True, response);
+            Assert.That(JToken.DeepEquals(traces[2], traces[0]), Is.True, response);
+        }
+    }
+
+    private sealed class CountingBlockhashStore(IBlockhashStore inner, System.Action count) : IBlockhashStore
+    {
+        public void ApplyBlockhashStateChanges(BlockHeader blockHeader, IReleaseSpec spec)
+        {
+            count();
+            inner.ApplyBlockhashStateChanges(blockHeader, spec);
+        }
     }
 
     [Test]

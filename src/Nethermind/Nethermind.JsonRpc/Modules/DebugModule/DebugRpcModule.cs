@@ -1415,6 +1415,7 @@ public class DebugRpcModule(
                 _logger)
             {
                 // Bundles without their own block overrides run on the header with the trace options' overrides applied.
+                Header = header,
                 Spec = specProvider.GetSpec(options?.BlockOverrides?.ApplyTo(header) ?? header)
             };
         }
