@@ -3,6 +3,7 @@
 
 using Autofac;
 using Nethermind.Blockchain.Receipts;
+using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Evm.State;
@@ -16,12 +17,16 @@ namespace Nethermind.Consensus.Producers
         IBlockProducerTxSourceFactory txSourceFactory
     ) : GlobalWorldStateBlockProducerEnvFactory(rootLifetime, worldStateManager, txSourceFactory)
     {
+        private readonly IBlocksConfig _blocksConfig = rootLifetime.Resolve<IBlocksConfig>();
+
         protected override ContainerBuilder ConfigureBuilder(ContainerBuilder builder) =>
             base.ConfigureBuilder(builder)
                 .AddScoped<IReceiptStorage>(NullReceiptStorage.Instance)
                 .AddScoped<IBlockchainProcessor, OneTimeChainProcessor>();
 
         protected override IWorldStateScopeProvider CreateWorldState() =>
-            new PayloadFinalizationScopeProvider(WorldStateManager.CreateResettableWorldState);
+            _blocksConfig.BuildPayloadsIncrementally
+                ? new PayloadFinalizationScopeProvider(WorldStateManager.CreateResettableWorldState)
+                : WorldStateManager.CreateResettableWorldState();
     }
 }

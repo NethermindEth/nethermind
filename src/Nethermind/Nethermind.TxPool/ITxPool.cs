@@ -264,6 +264,8 @@ namespace Nethermind.TxPool
         event EventHandler<TxEventArgs> RemovedPending;
         event EventHandler<TxEventArgs> EvictedPending;
         bool SupportsBlobs { get; }
+
+        /// <summary>Total pending transaction admissions over the lifetime of this pool instance.</summary>
         long PendingTransactionsAdded { get; }
 
         /// <summary>

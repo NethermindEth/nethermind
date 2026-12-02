@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Withdrawals;
@@ -75,13 +76,21 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
     [TestCase(true, 5u, 16, false, 14)] // Enough receipts to overlap BAL encoding and the state root.
     [TestCase(false, 20u, 1, false)]
     [TestCase(false, 5u, 2, true)]
-    public async Task Improved_payload_reuses_the_matching_prefix_and_matches_full_execution(bool withBal, uint tip, int reused, bool discardFirst, int extraTransactions = 0)
+    [TestCase(true, 5u, 0, false, 0, false, TestName = "Disabling incremental payloads rebuilds the full block from parent state")]
+    public async Task Improved_payload_reuses_the_matching_prefix_and_matches_full_execution(bool withBal, uint tip, int reused, bool discardFirst, int extraTransactions = 0, bool incremental = true)
     {
         IReleaseSpec spec = withBal ? Amsterdam.Instance : Osaka.Instance;
         using MergeTestBlockchain chain = await CreateLowGasLimitChain(spec, 2_000_000, state =>
             // Increment slot zero and emit a log so storage originals, receipts and blooms depend on the prefix.
             state.InsertCode(SloadContract, Bytes.FromHexString("5f546001015f555f5fa000"), spec),
-            builder => UseStableSpec(builder, spec));
+            builder =>
+            {
+                UseStableSpec(builder, spec);
+                if (!incremental)
+                    builder.Intercept<IBlocksConfig>(static config => config.BuildPayloadsIncrementally = false);
+            });
+        await using ScopedBlockProducerEnv env = chain.Container.Resolve<IBlockProducerEnvFactory>().CreateTransient();
+        Assert.That(env.ReadOnlyStateProvider.ScopeProvider is PayloadFinalizationScopeProvider, Is.EqualTo(incremental));
         Transaction a = SloadTx(TestItem.PrivateKeyB, 30, 100_000, 0, 0);
         Transaction b = SloadTx(TestItem.PrivateKeyC, 10, 100_000, 0, 0);
         Submit(chain, a, b);

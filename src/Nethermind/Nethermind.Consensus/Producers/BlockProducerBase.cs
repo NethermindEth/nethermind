@@ -142,7 +142,7 @@ namespace Nethermind.Consensus.Producers
         {
             BlockToProduce block = PrepareBlock(parent, payloadAttributes, flags);
             block.AbandonToken = _abandonToken;
-            if (SupportsIncrementalPayloads && !_blocksConfig.BuildBlocksOnMainState &&
+            if (SupportsIncrementalPayloads && _blocksConfig.BuildPayloadsIncrementally && !_blocksConfig.BuildBlocksOnMainState &&
                 payloadAttributes?.GetType() == typeof(PayloadAttributes) && blockTracer is PayloadImprovementTracer improvement)
             {
                 improvement.Discarded = false;
