@@ -25,7 +25,7 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
         : Math.Max(txPoolConfig.FrameTxMaxVerifyGas, Eip8141Constants.MaxVerifyGas);
     private readonly ulong _maxVerifyStateGas = txPoolConfig.FrameTxMaxVerifyStateGas;
 
-    public AcceptTxResult Accept(Transaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
+    public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
     {
         if (!tx.SupportsFrames)
         {
@@ -34,7 +34,7 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
 
         if (_maxVerifyGas != 0)
         {
-            ulong verifyGas = FrameTxValidation.ValidationWorkGas(tx);
+            ulong verifyGas = FrameTxValidation.ValidationWorkGas(tx.Transaction);
             if (verifyGas > _maxVerifyGas)
             {
                 Metrics.PendingTransactionsFrameTxVerifyGasTooHigh++;
@@ -45,7 +45,7 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
         else
         {
             ulong proofGas = 0;
-            TxFrame[] frames = tx.Frames ?? [];
+            TxFrame[] frames = tx.Transaction.Frames ?? [];
             for (int i = 0; i < FrameTxValidation.ProofFrameCount(frames); i++)
             {
                 proofGas = proofGas.SaturatingAdd(frames[i].ExecutionGasLimit);
@@ -61,7 +61,7 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
 
         if (_maxVerifyStateGas != 0)
         {
-            ulong verifyStateGas = FrameTxValidation.ValidationWorkStateGas(tx);
+            ulong verifyStateGas = FrameTxValidation.ValidationWorkStateGas(tx.Transaction);
             if (verifyStateGas > _maxVerifyStateGas)
             {
                 Metrics.PendingTransactionsFrameTxVerifyStateGasTooHigh++;

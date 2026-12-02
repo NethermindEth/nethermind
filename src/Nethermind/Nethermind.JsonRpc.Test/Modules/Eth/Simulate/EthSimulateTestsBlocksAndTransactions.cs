@@ -126,6 +126,32 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That(ErrorCode(response), Is.EqualTo(ErrorCodes.InvalidParams), response);
     }
 
+    [Test]
+    public async Task Simulate_returns_a_legacy_transaction_without_chain_id([Values("", ",\"chainId\":\"0x1\"")] string requestedChainId)
+    {
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain();
+        const string call = "{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc100000000000000000000000000000000000000\"";
+        JsonElement payload = ParseJson("{\"returnFullTransactions\":true,\"blockStateCalls\":[{\"calls\":[" +
+            call + ",\"gasPrice\":\"0x0\"" + requestedChainId + "}," +
+            call + ",\"maxFeePerGas\":\"0x0\"}]}]}");
+
+        string response = await chain.TestEthRpc("eth_simulateV1", payload, "latest");
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        JsonElement transactions = document.RootElement.GetProperty("result")[0].GetProperty("transactions");
+        JsonElement legacy = transactions[0];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(legacy.GetProperty("type").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(legacy.TryGetProperty("chainId", out _), Is.False, response);
+            Assert.That(legacy.GetProperty("v").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(legacy.GetProperty("r").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(legacy.GetProperty("s").GetString(), Is.EqualTo("0x0"), response);
+            Assert.That(transactions[1].GetProperty("type").GetString(), Is.EqualTo("0x2"), response);
+            Assert.That(transactions[1].GetProperty("chainId").GetString(), Is.EqualTo($"0x{chain.SpecProvider.ChainId:x}"), response);
+        }
+    }
+
     private const string ConflictingStorage = "\"stateOverrides\":{\"0xc100000000000000000000000000000000000000\":{\"state\":{},\"stateDiff\":{}}}";
     private const string MixedFeeCalls = "\"calls\":[{\"from\":\"0xc000000000000000000000000000000000000000\",\"to\":\"0xc100000000000000000000000000000000000000\",\"gasPrice\":\"0x1\",\"maxFeePerGas\":\"0x2\"}]";
 

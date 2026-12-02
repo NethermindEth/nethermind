@@ -190,7 +190,7 @@ public static class FrameTxTestFrames
 
     /// <summary>A <see cref="LeanSphincsTx"/> carrying one blob, with a placeholder commitment and cell proofs filled with
     /// <paramref name="proofFill"/>, and its blob data in full.</summary>
-    public static Transaction LeanSphincsBlobTx(ulong nonce, byte proofFill = 0)
+    public static MempoolTransaction LeanSphincsBlobTx(ulong nonce, byte proofFill = 0)
     {
         Transaction tx = LeanSphincsTx(nonce, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
         byte[] commitment = new byte[CkzgLib.Ckzg.BytesPerCommitment];
@@ -201,8 +201,7 @@ public static class FrameTxTestFrames
         byte[] proofs = new byte[CkzgLib.Ckzg.CellsPerExtBlob * ShardBlobNetworkWrapper.BytesPerProof];
         Array.Fill(proofs, proofFill);
         tx.BlobVersionedHashes = [versionedHash];
-        tx.NetworkWrapper = new ShardBlobNetworkWrapper([new byte[CkzgLib.Ckzg.BytesPerBlob]], [commitment], proofs, ProofVersion.V1);
         tx.Hash = FrameTxId.Compute(tx, stable: true);
-        return tx;
+        return new MempoolTransaction(tx, new ShardBlobNetworkWrapper([new byte[CkzgLib.Ckzg.BytesPerBlob]], [commitment], proofs, ProofVersion.V1));
     }
 }

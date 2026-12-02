@@ -938,7 +938,7 @@ public sealed class ProofWrapperRelay : IDisposable
     {
         hasRetainedProofs = false;
         ulong total = 0;
-        foreach (Transaction transaction in wrapper.Transactions)
+        foreach (MempoolTransaction transaction in wrapper.Transactions)
         {
             ulong retained = 0;
             foreach (TxFrame frame in transaction.Frames!)
@@ -974,9 +974,9 @@ public sealed class ProofWrapperRelay : IDisposable
         IReleaseSpec spec = _specProvider.GetSpec(new ForkActivation(_blockTree.Head?.Number ?? 0, _timestamper.UnixTime.Seconds));
         try
         {
-            foreach (Transaction transaction in wrapper.Transactions)
+            foreach (MempoolTransaction transaction in wrapper.Transactions)
             {
-                if (FrameTxProofVerifier.VerifyPrecompileClaims(transaction, spec, _blockWorkInProgress, out bool preempted, out string? error)) continue;
+                if (FrameTxProofVerifier.VerifyPrecompileClaims(transaction.Transaction, spec, _blockWorkInProgress, out bool preempted, out string? error)) continue;
                 if (preempted) return RetainedProofs.Deferred;
                 Discard(hash, $"retained proof of {transaction.Hash} failed: {error}");
                 return RetainedProofs.Failed;
@@ -1009,7 +1009,7 @@ public sealed class ProofWrapperRelay : IDisposable
         int skipped = 0;
         for (int i = 0; i < wrapper.Transactions.Length; i++)
         {
-            Transaction transaction = wrapper.Transactions[i];
+            MempoolTransaction transaction = wrapper.Transactions[i];
             (Admission admission, AcceptTxResult result) = Admit(transaction, wrapper.EncodedTransactions[i], source);
             switch (admission)
             {
@@ -1084,7 +1084,7 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <remarks>The wrapper's sender is not recorded as a cell provider: only cell announcements are. A copy whose blob
     /// metadata differs from the one awaiting cells is kept as the alternate while that one is sampled, so no peer can restart
     /// sampling; it is recorded once the recorded copy failed validation or expired.</remarks>
-    private (Admission Admission, AcceptTxResult Result) Admit(Transaction transaction, byte[] encoding, PeerState source)
+    private (Admission Admission, AcceptTxResult Result) Admit(MempoolTransaction transaction, byte[] encoding, PeerState source)
     {
         if (!transaction.CarriesBlobs)
         {
@@ -1119,7 +1119,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
     /// <summary>Whether the pool holds <paramref name="transaction"/>: its <c>AlreadyKnown</c> also answers for a hash it
     /// just rejected or saw included.</summary>
-    private bool IsPending(Transaction transaction) => _txPool.TryGetPendingTransaction(transaction.Hash!.ValueHash256, out _);
+    private bool IsPending(MempoolTransaction transaction) => _txPool.TryGetPendingTransaction(transaction.Hash!.ValueHash256, out _);
 
     private bool Hold(ProofWrapper wrapper)
     {
@@ -1282,7 +1282,7 @@ public sealed class ProofWrapperRelay : IDisposable
         if (FrameTxValidation.HasStrippedProof(tx)) return;
 
         // A complete transaction normalizes to the encoding a compact response refers to.
-        if (ProofWrapperCodec.Normalize(tx) is { } encoding) _encodings.Set(ProofWrapperCodec.EncodingHash(encoding), encoding);
+        if (ProofWrapperCodec.Normalize(new MempoolTransaction(tx, args.NetworkWrapper)) is { } encoding) _encodings.Set(ProofWrapperCodec.EncodingHash(encoding), encoding);
     }
 
     /// <summary>Announces held wrappers that waited only on cell sampling once one of their transactions is admitted and the
@@ -1389,17 +1389,17 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <returns>The wrapper, or <see langword="null"/> when there is nothing to aggregate.</returns>
     internal ProofWrapper? Aggregate()
     {
-        List<(Transaction Tx, byte[] Encoding)> chosen = [];
+        List<(MempoolTransaction Tx, byte[] Encoding)> chosen = [];
         List<Transaction> complete = [];
         List<AggregatedDependency> unwitnessed = [];
         int length = 0;
-        foreach (Transaction tx in AggregationCandidates())
+        foreach (MempoolTransaction tx in AggregationCandidates())
         {
             if (chosen.Count == MaxProducedTransactions) break;
             if (tx.Type != TxType.FrameTx || IsCovered(tx.Hash!) || ProofWrapperCodec.Normalize(tx) is not { } encoding) continue;
 
-            bool aggregated = FrameTxValidation.HasStrippedProof(tx);
-            List<AggregatedDependency> deps = ProofWrapperCodec.AggregatedDependencies(tx);
+            bool aggregated = FrameTxValidation.HasStrippedProof(tx.Transaction);
+            List<AggregatedDependency> deps = ProofWrapperCodec.AggregatedDependencies(tx.Transaction);
             if (aggregated && !_proofCache.HasProvenAll(deps)) continue;
 
             int added = Serialization.Rlp.Rlp.LengthOf(encoding);
@@ -1408,7 +1408,7 @@ public sealed class ProofWrapperRelay : IDisposable
             length += added;
             chosen.Add((tx, encoding));
             if (aggregated) unwitnessed.AddRange(deps);
-            else complete.Add(tx);
+            else complete.Add(tx.Transaction);
         }
 
         if (chosen.Count == 0) return null;
@@ -1429,7 +1429,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
         chosen.Sort(static (left, right) => left.Tx.Hash!.CompareTo(right.Tx.Hash!));
         byte[][] encodings = new byte[chosen.Count][];
-        Transaction[] transactions = new Transaction[chosen.Count];
+        MempoolTransaction[] transactions = new MempoolTransaction[chosen.Count];
         for (int i = 0; i < chosen.Count; i++) (transactions[i], encodings[i]) = chosen[i];
         return ProofWrapperCodec.Create(encodings, transactions, canonical, proof);
     }
@@ -1441,22 +1441,22 @@ public sealed class ProofWrapperRelay : IDisposable
     /// a transaction whose fee cap stays under the base fee after two blocks of the steepest EIP-1559 decrease, or whose fees
     /// cannot cover its blob gas at the blob base fee after two blocks without blobs, cannot be included soon, nor can an
     /// account-nonce transaction after a nonce gap or after such a transaction. An EIP-8250 keyed transaction is judged alone.</remarks>
-    private IEnumerable<Transaction> AggregationCandidates()
+    private IEnumerable<MempoolTransaction> AggregationCandidates()
     {
         BlockHeader? head = _blockTree.Head?.Header;
         UInt256 baseFee = head?.BaseFeePerGas ?? UInt256.Zero;
         UInt256 feeFloor = baseFee * 49 / 64;
         UInt256 blobFeeFloor = BlobFeeFloor(head);
-        List<(Transaction Tx, bool Light, bool Payable, UInt256 Tip)> candidates = [];
-        void AddExecutable(Address sender, Transaction[] senderTxs, bool light)
+        List<(MempoolTransaction Tx, bool Light, bool Payable, UInt256 Tip)> candidates = [];
+        void AddExecutable(Address sender, MempoolTransaction[] senderTxs, bool light)
         {
             if (!Array.Exists(senderTxs, static tx => tx.Type == TxType.FrameTx)) return;
             ulong? nextNonce = null;
             bool blocked = false;
-            foreach (Transaction tx in senderTxs)
+            foreach (MempoolTransaction tx in senderTxs)
             {
-                bool priced = tx.MaxFeePerGas >= feeFloor && tx.CanPayForBlobGas(blobFeeFloor);
-                if (KeyedNonceManager.UsesKeyedNonce(tx))
+                bool priced = tx.MaxFeePerGas >= feeFloor && tx.Transaction.CanPayForBlobGas(blobFeeFloor);
+                if (KeyedNonceManager.UsesKeyedNonce(tx.Transaction))
                 {
                     if (!priced) continue;
                 }
@@ -1468,22 +1468,22 @@ public sealed class ProofWrapperRelay : IDisposable
                 }
 
                 if (tx.Type != TxType.FrameTx || IsCovered(tx.Hash!)) continue;
-                bool payable = tx.TryCalculatePremiumPerGas(baseFee, out UInt256 tip);
+                bool payable = tx.Transaction.TryCalculatePremiumPerGas(baseFee, out UInt256 tip);
                 candidates.Add((tx, light, payable, tip));
             }
         }
 
-        foreach ((AddressAsKey sender, Transaction[] senderTxs) in _txPool.GetPendingTransactionsBySender()) AddExecutable(sender, senderTxs, light: false);
-        foreach ((AddressAsKey sender, Transaction[] senderTxs) in _txPool.GetPendingLightBlobTransactionsBySender()) AddExecutable(sender, senderTxs, light: true);
+        foreach ((AddressAsKey sender, MempoolTransaction[] senderTxs) in _txPool.GetPendingTransactionsBySender()) AddExecutable(sender, senderTxs, light: false);
+        foreach ((AddressAsKey sender, MempoolTransaction[] senderTxs) in _txPool.GetPendingLightBlobTransactionsBySender()) AddExecutable(sender, senderTxs, light: true);
 
         candidates.Sort(static (left, right) =>
             right.Payable.CompareTo(left.Payable) is var byPayable and not 0 ? byPayable
             : right.Tip.CompareTo(left.Tip) is var byTip and not 0 ? byTip
             : right.Tx.MaxFeePerGas.CompareTo(left.Tx.MaxFeePerGas));
-        foreach ((Transaction tx, bool light, _, _) in candidates)
+        foreach ((MempoolTransaction tx, bool light, _, _) in candidates)
         {
             if (!light) yield return tx;
-            else if (_txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out Transaction? full)) yield return full;
+            else if (_txPool.TryGetPendingTransactionWithoutBlobs(tx.Hash!.ValueHash256, out MempoolTransaction? full)) yield return full;
         }
     }
 
@@ -1628,7 +1628,7 @@ public sealed class ProofWrapperRelay : IDisposable
     }
 
     /// <summary>A blob-carrying transaction from a verified wrapper, waiting for the recorded copy of it to give way.</summary>
-    private sealed record BlobAlternate(Transaction Transaction, ValueHash256 EncodingHash, ISparseBlobPoolPeer Peer);
+    private sealed record BlobAlternate(MempoolTransaction Transaction, ValueHash256 EncodingHash, ISparseBlobPoolPeer Peer);
 
     /// <summary>A wanted wrapper: the peers that announced it, and the one it is being fetched from, if any.</summary>
     private sealed class Fetch(IProofWrapperPeer announcer, NodeBudget opener, bool pooled)

@@ -114,7 +114,11 @@ public class StrippedProofFrameTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(() => Decode(encoded), Throws.Nothing);
-            Assert.That(() => Decode(encoded, RlpBehaviors.InMempoolForm), Throws.InstanceOf<RlpReaderException>());
+            Assert.That(() =>
+            {
+                RlpReader reader = new(encoded);
+                MempoolTxDecoder.Instance.Decode(ref reader, RlpBehaviors.SkipTypedWrapping);
+            }, Throws.InstanceOf<RlpReaderException>());
         }
     }
 
@@ -131,9 +135,9 @@ public class StrippedProofFrameTests
 
     private static byte[] Encode(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
 
-    private static Transaction Decode(byte[] encoded, RlpBehaviors behaviors = RlpBehaviors.None)
+    private static Transaction Decode(byte[] encoded)
     {
         RlpReader reader = new(encoded);
-        return TxDecoder.Instance.Decode(ref reader, behaviors | RlpBehaviors.SkipTypedWrapping)!;
+        return TxDecoder.Instance.Decode(ref reader, RlpBehaviors.SkipTypedWrapping)!;
     }
 }

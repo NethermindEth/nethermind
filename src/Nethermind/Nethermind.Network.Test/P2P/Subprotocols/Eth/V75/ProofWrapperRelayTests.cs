@@ -47,7 +47,7 @@ public class ProofWrapperRelayTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(context.Relay.TryGetHeld(wrapper.Hash.ValueHash256, out _), Is.True);
-            context.TxPool.Received(1).SubmitTx(Arg.Is<Transaction>(tx => FrameTxValidation.HasStrippedProof(tx)), TxHandlingOptions.None);
+            context.TxPool.Received(1).SubmitTx(Arg.Is<MempoolTransaction>(tx => FrameTxValidation.HasStrippedProof(tx.Transaction)), TxHandlingOptions.None);
             Assert.That(other.Announced, Has.Count.EqualTo(1));
             Assert.That(sender.Announced, Is.Empty, "the wrapper came from it");
             Assert.That(context.ProofCache.HasProvenAll(wrapper.Deps), Is.True, "the builder can cover its transactions");
@@ -74,7 +74,7 @@ public class ProofWrapperRelayTests
             for (int i = 0; i < count; i++)
             {
                 Transaction tx = Tx((ulong)transactions.Count, Keccak.Compute([(byte)transactions.Count]));
-                context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == tx.Hash), Arg.Any<TxHandlingOptions>()).Returns(result);
+                context.TxPool.SubmitTx(Arg.Is<MempoolTransaction>(t => t.Hash == tx.Hash), Arg.Any<TxHandlingOptions>()).Returns(result);
                 if (isPending) context.Holds(tx);
                 transactions.Add(tx);
             }
@@ -103,8 +103,8 @@ public class ProofWrapperRelayTests
         Transaction pending = Tx(0, TestItem.KeccakA);
         Transaction junk = Tx(1, TestItem.KeccakB);
         context.Holds(pending);
-        context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == pending.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.AlreadyKnown);
-        context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == junk.Hash), Arg.Any<TxHandlingOptions>())
+        context.TxPool.SubmitTx(Arg.Is<MempoolTransaction>(t => t.Hash == pending.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.AlreadyKnown);
+        context.TxPool.SubmitTx(Arg.Is<MempoolTransaction>(t => t.Hash == junk.Hash), Arg.Any<TxHandlingOptions>())
             .Returns(locallyRefused ? AcceptTxResult.FrameSimulationDeferred : AcceptTxResult.InsufficientFunds);
         ProofWrapper wrapper = context.Wrapper(pending, junk);
         context.ProofCache.VerifyAggregate(wrapper.Proof, wrapper.Deps);
@@ -130,7 +130,7 @@ public class ProofWrapperRelayTests
         using Context context = new();
         ProofWrapper first = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0));
         Transaction rejected = Tx(1, TestItem.KeccakC);
-        context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == rejected.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.FeeTooLow);
+        context.TxPool.SubmitTx(Arg.Is<MempoolTransaction>(t => t.Hash == rejected.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.FeeTooLow);
         ProofWrapper second = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0), rejected);
         await context.Relay.OnAnnouncement(context.Peer(first), [Announcement(first)]);
         FakePeer other = context.Peer();
@@ -764,7 +764,7 @@ public class ProofWrapperRelayTests
         await Task.Delay(10);
         context.Relay.Tick();
 
-        Assert.That(() => context.TxPool.ReceivedCalls().Any(c => c.GetArguments()[0] is Transaction submitted && submitted.Hash == tx.Hash),
+        Assert.That(() => context.TxPool.ReceivedCalls().Any(c => c.GetArguments()[0] is MempoolTransaction submitted && submitted.Hash == tx.Hash),
             Is.True.After(5000, 10));
     }
 
@@ -816,13 +816,13 @@ public class ProofWrapperRelayTests
         context.TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.FeeTooLow);
         Transaction[] refused = new Transaction[rejected];
         for (int i = 0; i < rejected; i++) refused[i] = Tx((ulong)(i + 1), Keccak.Compute([(byte)i]));
-        Transaction blob = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction blob = FrameTxTestFrames.LeanSphincsBlobTx(0);
         ProofWrapper wrapper = context.Wrapper([blob, .. refused]);
         FakePeer other = context.Peer();
 
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
         bool announcedWhileAwaiting = other.Announced.Count != 0;
-        context.TxPool.NewPending += Raise.Event<EventHandler<TxEventArgs>>(context.TxPool, new TxEventArgs(blob));
+        context.TxPool.NewPending += Raise.Event<EventHandler<TxEventArgs>>(context.TxPool, new TxEventArgs(blob.Transaction));
 
         using (Assert.EnterMultipleScope())
         {
@@ -838,7 +838,7 @@ public class ProofWrapperRelayTests
     {
         using Context context = new(samplesBlobs: false);
         Transaction refused = Tx(2, TestItem.KeccakD);
-        context.TxPool.SubmitTx(Arg.Is<Transaction>(t => t.Hash == refused.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.FeeTooLow);
+        context.TxPool.SubmitTx(Arg.Is<MempoolTransaction>(t => t.Hash == refused.Hash), Arg.Any<TxHandlingOptions>()).Returns(AcceptTxResult.FeeTooLow);
         ProofWrapper wrapper = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0), Tx(1, TestItem.KeccakC), refused);
         FakePeer other = context.Peer();
 
@@ -933,7 +933,7 @@ public class ProofWrapperRelayTests
         await Task.Delay(10);
         context.Relay.Tick();
 
-        Assert.That(() => context.TxPool.ReceivedCalls().Any(c => c.GetArguments()[0] is Transaction submitted && submitted.Hash == tx.Hash),
+        Assert.That(() => context.TxPool.ReceivedCalls().Any(c => c.GetArguments()[0] is MempoolTransaction submitted && submitted.Hash == tx.Hash),
             Is.True.After(5000, 10));
     }
 
@@ -967,7 +967,7 @@ public class ProofWrapperRelayTests
         context.Relay.VerificationWindow = TimeSpan.FromMilliseconds(1);
         await Task.Delay(10);
         context.Relay.Tick();
-        Assert.That(() => context.TxPool.ReceivedCalls().Any(c => c.GetArguments() is [Transaction submitted, ..] && submitted.Hash == tx.Hash),
+        Assert.That(() => context.TxPool.ReceivedCalls().Any(c => c.GetArguments() is [MempoolTransaction submitted, ..] && submitted.Hash == tx.Hash),
             Is.True.After(5000, 10));
     }
 
@@ -1072,7 +1072,7 @@ public class ProofWrapperRelayTests
     public async Task Fetch_BlobCarryingWrapper_AwaitsCellsWithoutProviders()
     {
         using Context context = new();
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
         ProofWrapper wrapper = context.Wrapper(tx);
 
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
@@ -1124,7 +1124,7 @@ public class ProofWrapperRelayTests
     {
         ISparseBlobPoolPeerRegistry registry = Substitute.For<ISparseBlobPoolPeerRegistry>();
         bool recorded = false;
-        registry.When(r => r.RecordTransaction(Arg.Any<ISparseBlobPoolPeer>(), Arg.Any<Transaction>())).Do(_ => recorded = true);
+        registry.When(r => r.RecordTransaction(Arg.Any<ISparseBlobPoolPeer>(), Arg.Any<MempoolTransaction>())).Do(_ => recorded = true);
         registry.HasRecordedTransaction(Arg.Any<ValueHash256>()).Returns(_ => recorded && stillRecorded);
         using Context context = new(registry: registry);
         ProofWrapper first = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0, proofFill: 1));
@@ -1146,10 +1146,10 @@ public class ProofWrapperRelayTests
     {
         ISparseBlobPoolPeerRegistry registry = Substitute.For<ISparseBlobPoolPeerRegistry>();
         bool recorded = false;
-        registry.When(r => r.RecordTransaction(Arg.Any<ISparseBlobPoolPeer>(), Arg.Any<Transaction>())).Do(_ => recorded = true);
+        registry.When(r => r.RecordTransaction(Arg.Any<ISparseBlobPoolPeer>(), Arg.Any<MempoolTransaction>())).Do(_ => recorded = true);
         registry.HasRecordedTransaction(Arg.Any<ValueHash256>()).Returns(_ => recorded);
         using Context context = new(registry: registry);
-        Transaction alternate = FrameTxTestFrames.LeanSphincsBlobTx(0, proofFill: 2);
+        MempoolTransaction alternate = FrameTxTestFrames.LeanSphincsBlobTx(0, proofFill: 2);
         ProofWrapper first = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0, proofFill: 1));
         ProofWrapper second = context.Wrapper(alternate, Tx(1, TestItem.KeccakC));
         await context.Relay.OnAnnouncement(context.Peer(first), [Announcement(first)]);
@@ -1163,7 +1163,7 @@ public class ProofWrapperRelayTests
         {
             registry.ReceivedWithAnyArgs(2).RecordTransaction(default!, default!);
             registry.Received(1).RecordTransaction(Arg.Any<ISparseBlobPoolPeer>(),
-                Arg.Is<Transaction>(tx => ((ShardBlobNetworkWrapper)tx.NetworkWrapper!).Proofs[0] == 2));
+                Arg.Is<MempoolTransaction>(tx => ((ShardBlobNetworkWrapper)tx.NetworkWrapper!).Proofs[0] == 2));
         }
     }
 
@@ -1172,7 +1172,7 @@ public class ProofWrapperRelayTests
     public async Task Fetch_SecondWrapperOfABlobTransaction_AddsNoProvider()
     {
         using Context context = new();
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
         Transaction sibling = Tx(1, TestItem.KeccakC);
         ProofWrapper first = context.Wrapper(tx);
         ProofWrapper second = context.Wrapper(FrameTxTestFrames.LeanSphincsBlobTx(0), sibling);
@@ -1192,9 +1192,9 @@ public class ProofWrapperRelayTests
     public async Task Fetch_BlobCarryingWrapperWithAnInvalidProof_RecordsNothing()
     {
         using Context context = new();
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
         ProofWrapper wrapper = ProofWrapperCodec.Create([ProofWrapperCodec.Normalize(tx)!], [tx],
-            Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx)), [1, 2, 3]);
+            Eip8288Dependencies.Canonicalize(ProofWrapperCodec.AggregatedDependencies(tx.Transaction)), [1, 2, 3]);
 
         await context.Relay.OnAnnouncement(context.Peer(wrapper), [Announcement(wrapper)]);
 
@@ -1208,8 +1208,8 @@ public class ProofWrapperRelayTests
     {
         using Context context = new();
         FakePeer peer = context.Peer();
-        Transaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
-        if (elided) tx.NetworkWrapper = ((ShardBlobNetworkWrapper)tx.NetworkWrapper!) with { Blobs = [] };
+        MempoolTransaction tx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        if (elided) tx = tx with { NetworkWrapper = tx.NetworkWrapper! with { Blobs = [] } };
 
         context.Registry.RecordTransaction(peer, tx);
 
@@ -1682,12 +1682,11 @@ public class ProofWrapperRelayTests
     public async Task Aggregate_PendingBlobTransaction_IsCoveredByARelayedWrapper()
     {
         using Context producer = new();
-        Transaction blobTx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        MempoolTransaction blobTx = FrameTxTestFrames.LeanSphincsBlobTx(0);
         Transaction light = new();
-        blobTx.CopyTo(light, copyHash: true);
-        light.NetworkWrapper = null;
-        producer.TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [blobTx.SenderAddress!] = [light] });
-        producer.TxPool.TryGetPendingTransactionWithoutBlobs(blobTx.Hash!.ValueHash256, out Arg.Any<Transaction?>())
+        blobTx.Transaction.CopyTo(light, copyHash: true);
+        producer.TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { [blobTx.SenderAddress!] = [light] });
+        producer.TxPool.TryGetPendingTransactionWithoutBlobs(blobTx.Hash!.ValueHash256, out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
                 call[1] = BlobTransactionPayload.Elide(blobTx);
@@ -1716,13 +1715,13 @@ public class ProofWrapperRelayTests
         using Context context = new();
         Transaction[] plain = new Transaction[256];
         for (int i = 0; i < plain.Length; i++) plain[i] = WithFee(Tx((ulong)i, Keccak.Compute([(byte)(i >> 8), (byte)i])), 1);
-        Transaction blobTx = WithFee(FrameTxTestFrames.LeanSphincsBlobTx(0), 2);
+        MempoolTransaction blobTx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        WithFee(blobTx.Transaction, 2);
         Transaction light = new();
-        blobTx.CopyTo(light, copyHash: true);
-        light.NetworkWrapper = null;
-        context.Pending(plain);
-        context.TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [blobTx.SenderAddress!] = [light] });
-        context.TxPool.TryGetPendingTransactionWithoutBlobs(blobTx.Hash!.ValueHash256, out Arg.Any<Transaction?>())
+        blobTx.Transaction.CopyTo(light, copyHash: true);
+        context.Pending([.. plain]);
+        context.TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { [blobTx.SenderAddress!] = [light] });
+        context.TxPool.TryGetPendingTransactionWithoutBlobs(blobTx.Hash!.ValueHash256, out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
                 call[1] = BlobTransactionPayload.Elide(blobTx);
@@ -1830,14 +1829,13 @@ public class ProofWrapperRelayTests
         ulong floorExcess = 10 * spec.BlobBaseFeeUpdateFraction;
         BlobGasCalculator.TryCalculateFeePerBlobGas(floorExcess, spec.BlobBaseFeeUpdateFraction, out UInt256 floor);
         context.BlockTree.Head.Returns(Build.A.Block.WithExcessBlobGas(floorExcess + 2 * spec.GasCosts.TargetBlobGasPerBlock).TestObject);
-        Transaction blobTx = FrameTxTestFrames.LeanSphincsBlobTx(0);
-        blobTx.MaxFee = (UInt256)blobTx.GetBlobGas() * floor - (UInt256)belowFloor;
-        blobTx.Hash = FrameTxId.Compute(blobTx, stable: true);
+        MempoolTransaction blobTx = FrameTxTestFrames.LeanSphincsBlobTx(0);
+        blobTx.MaxFee = (UInt256)blobTx.Transaction.GetBlobGas() * floor - (UInt256)belowFloor;
+        blobTx.Hash = FrameTxId.Compute(blobTx.Transaction, stable: true);
         Transaction light = new();
-        blobTx.CopyTo(light, copyHash: true);
-        light.NetworkWrapper = null;
-        context.TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]> { [blobTx.SenderAddress!] = [light] });
-        context.TxPool.TryGetPendingTransactionWithoutBlobs(blobTx.Hash!.ValueHash256, out Arg.Any<Transaction?>())
+        blobTx.Transaction.CopyTo(light, copyHash: true);
+        context.TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]> { [blobTx.SenderAddress!] = [light] });
+        context.TxPool.TryGetPendingTransactionWithoutBlobs(blobTx.Hash!.ValueHash256, out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
                 call[1] = BlobTransactionPayload.Elide(blobTx);
@@ -1887,9 +1885,9 @@ public class ProofWrapperRelayTests
         {
             TxPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.Accepted);
             TxPool.ValidateTxForBlobSampling(default!).ReturnsForAnyArgs(AcceptTxResult.Accepted);
-            TxPool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]>());
+            TxPool.GetPendingTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]>());
             TxPool.GetLatestPendingNonce(default!).ReturnsForAnyArgs(ulong.MaxValue);
-            TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, Transaction[]>());
+            TxPool.GetPendingLightBlobTransactionsBySender().Returns(new Dictionary<AddressAsKey, MempoolTransaction[]>());
             ProofCache = new DependencyProofCache(Verifier, LimboLogs.Instance);
             Registry = new SparseBlobPoolPeerRegistry(TxPool, new BlobCustodyTracker(), RunImmediatelyScheduler.Instance, LimboLogs.Instance);
             Relay = new ProofWrapperRelay(TxPool, ProofCache, new TestSingleReleaseSpecProvider(spec ?? Eip8288Prototype.Instance),
@@ -1909,15 +1907,15 @@ public class ProofWrapperRelayTests
         public ProofWrapperRelay Relay { get; }
 
         /// <summary>Has the pool find <paramref name="tx"/> among its pending transactions by hash.</summary>
-        public void Holds(Transaction tx) =>
-            TxPool.TryGetPendingTransaction(tx.Hash!.ValueHash256, out Arg.Any<Transaction?>()).Returns(call =>
+        public void Holds(MempoolTransaction tx) =>
+            TxPool.TryGetPendingTransaction(tx.Hash!.ValueHash256, out Arg.Any<MempoolTransaction?>()).Returns(call =>
             {
                 call[1] = tx;
                 return true;
             });
 
         /// <summary>Makes <paramref name="transactions"/> pending, by sender in nonce order.</summary>
-        public void Pending(params Transaction[] transactions) =>
+        public void Pending(params MempoolTransaction[] transactions) =>
             TxPool.GetPendingTransactionsBySender().Returns(transactions.GroupBy(static tx => tx.SenderAddress!)
                 .ToDictionary(static sender => new AddressAsKey(sender.Key), static sender => sender.OrderBy(static tx => tx.Nonce).ToArray()));
 
@@ -1929,14 +1927,14 @@ public class ProofWrapperRelayTests
             return peer;
         }
 
-        public ProofWrapper Wrapper(params Transaction[] transactions)
+        public ProofWrapper Wrapper(params MempoolTransaction[] transactions)
         {
             Array.Sort(transactions, static (left, right) => left.Hash!.CompareTo(right.Hash!));
             List<AggregatedDependency> deps = [];
             byte[][] encodings = new byte[transactions.Length][];
             for (int i = 0; i < transactions.Length; i++)
             {
-                deps.AddRange(ProofWrapperCodec.AggregatedDependencies(transactions[i]));
+                deps.AddRange(ProofWrapperCodec.AggregatedDependencies(transactions[i].Transaction));
                 encodings[i] = ProofWrapperCodec.Normalize(transactions[i])!;
             }
 
