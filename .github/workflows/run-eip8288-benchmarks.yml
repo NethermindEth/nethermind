@@ -363,10 +363,10 @@ jobs:
             else
               echo "_No results to summarise; see the job logs._"
             fi
-            shopt -s nullglob
-            for host in "$RESULTS"/*/host.txt; do
+            # A pattern matching one artifact extracts it into $RESULTS itself, not a directory of its own.
+            find "$RESULTS" -name host.txt 2> /dev/null | sort | while IFS= read -r host; do
               echo
-              echo "<details><summary>Hardware: $(basename "$(dirname "$host")")</summary>"
+              echo "<details><summary>Hardware: $(grep -m 1 -E '^(runner|machine) ' "$host" || echo host)</summary>"
               echo
               echo '```'
               cat "$host"
