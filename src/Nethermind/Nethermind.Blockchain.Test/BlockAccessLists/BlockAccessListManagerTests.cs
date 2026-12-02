@@ -33,6 +33,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs;
+using Nethermind.Serialization.Rlp.Eip7928;
 
 namespace Nethermind.Blockchain.Test.BlockAccessLists;
 
@@ -297,6 +298,8 @@ public class BlockAccessListManagerTests
         (Block Block, TxReceipt[] Receipts, bool Parallel) sequential = Process(ProcessingOptions.ReadOnlyChain | ProcessingOptions.ForceSequentialBlockAccessList);
         // A second parallel run sets up the pool again, so it releases the readers kept for the first run.
         (Block Block, TxReceipt[] Receipts, bool Parallel) parallelAgain = Process(ProcessingOptions.ReadOnlyChain);
+        // A list kept undecoded runs sequentially and is checked by its bytes.
+        (Block Block, TxReceipt[] Receipts, bool Parallel) undecoded = Process(ProcessingOptions.ReadOnlyChain, decoded: false);
 
         chain.StateReader.GetStorage(block.Header, Counter, UInt256.Zero, out UInt256 count);
         using (Assert.EnterMultipleScope())
@@ -306,8 +309,11 @@ public class BlockAccessListManagerTests
             Assert.That(parallel.Parallel, Is.True, "the first run took the parallel path");
             Assert.That(sequential.Parallel, Is.False, "the second run took the sequential path");
             Assert.That(parallelAgain.Parallel, Is.True, "the third run took the parallel path");
+            Assert.That(undecoded.Parallel, Is.False, "the undecoded run took the sequential path");
+            Assert.That(undecoded.Block.Header.BlockAccessListHash, Is.SameAs(block.Header.BlockAccessListHash),
+                "equal bytes keep the block's own hash, with no hash of the generated encoding");
 
-            foreach ((Block Block, TxReceipt[] Receipts, bool Parallel) run in new[] { parallel, sequential, parallelAgain })
+            foreach ((Block Block, TxReceipt[] Receipts, bool Parallel) run in new[] { parallel, sequential, parallelAgain, undecoded })
             {
                 Assert.That(run.Block.Header.StateRoot, Is.EqualTo(block.Header.StateRoot));
                 Assert.That(run.Block.Header.BlockAccessListHash, Is.EqualTo(block.Header.BlockAccessListHash));
@@ -316,10 +322,13 @@ public class BlockAccessListManagerTests
             }
         }
 
-        (Block Block, TxReceipt[] Receipts, bool Parallel) Process(ProcessingOptions options)
+        (Block Block, TxReceipt[] Receipts, bool Parallel) Process(ProcessingOptions options, bool decoded = true)
         {
             Block suggested = block.WithReplacedHeader(block.Header.Clone());
-            suggested.BlockAccessList = bal;
+            if (decoded)
+                suggested.BlockAccessList = bal;
+            else
+                suggested.EncodedBlockAccessList = BlockAccessListDecoder.EncodeToBytes(bal);
             using IDisposable scope = chain.MainWorldState.BeginScope(parent);
             (Block processed, TxReceipt[] receipts) = chain.BlockProcessor.ProcessOne(
                 suggested, options, NullBlockTracer.Instance, spec, CancellationToken.None);
