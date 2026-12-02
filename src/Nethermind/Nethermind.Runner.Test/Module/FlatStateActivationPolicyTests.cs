@@ -227,7 +227,7 @@ public class FlatStateActivationPolicyTests
     [TestCase(true, true, false, false, true, FlatDbOnRepair.Resync, RepairOutcome.Wiped, TestName = "Repaired flat with leftover legacy files resyncs")]
     [TestCase(true, true, false, false, false, FlatDbOnRepair.Resync, RepairOutcome.Wiped, TestName = "Repaired flat resyncs")]
     [TestCase(true, false, false, true, true, FlatDbOnRepair.Resync, RepairOutcome.Wiped, TestName = "Repair that dropped the state pointer still resyncs")]
-    [TestCase(true, false, false, false, false, FlatDbOnRepair.Resync, RepairOutcome.Acknowledged, TestName = "Repaired empty flat is acknowledged")]
+    [TestCase(true, false, false, false, false, FlatDbOnRepair.Resync, RepairOutcome.Wiped, TestName = "Repaired empty flat resyncs")]
     [TestCase(true, false, true, false, true, FlatDbOnRepair.Resync, RepairOutcome.Wiped, TestName = "Restart between wipe and acknowledge redoes the wipe")]
     [TestCase(true, true, false, false, false, FlatDbOnRepair.Ignore, RepairOutcome.Acknowledged, TestName = "Repaired flat with Ignore keeps its data")]
     [TestCase(false, true, false, false, false, FlatDbOnRepair.Resync, RepairOutcome.Untouched, TestName = "Unrepaired flat is left alone")]
@@ -269,7 +269,7 @@ public class FlatStateActivationPolicyTests
         }
     }
 
-    [TestCase(true, false, false, FlatDbOnRepair.Resync, "holds no state; the repair is acknowledged")]
+    [TestCase(true, false, false, FlatDbOnRepair.Resync, "flat state will be wiped")]
     [TestCase(true, true, false, FlatDbOnRepair.Ignore, "may diverge")]
     [TestCase(true, true, true, FlatDbOnRepair.Resync, "interrupted flat DB wipe was detected after a RocksDB auto-repair")]
     public void Repair_logs_what_the_policy_did(bool repaired, bool flatHasData, bool wipedForSync, FlatDbOnRepair onRepair, string expectedLog)

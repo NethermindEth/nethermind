@@ -101,19 +101,22 @@ public sealed class FlatStateActivationPolicy
         }
         else if (db.WasRepairedOnOpen)
         {
-            // The data columns are checked too, since the repair may have dropped the state pointer itself.
+            // A repaired empty primary still needs a resync in Flat-only mode. Keep the legacy-state check here so an
+            // ambiguous store fails closed instead of wiping the flat DB and booting against another schema.
             bool flatHeldState = flatHasData || wipedForSync || HasAnyDataKey(db);
-            if (!flatHeldState)
-            {
-                if (logger.IsWarn)
-                    logger.Warn("Flat DB was auto-repaired by RocksDB but holds no state; the repair is acknowledged.");
-                db.AcknowledgeRepair();
-            }
-            else if (flatDbConfig.OnRepair == FlatDbOnRepair.Resync)
+            bool resync = flatDbConfig.OnRepair == FlatDbOnRepair.Resync
+                && (flatHeldState || !ContainsLegacyState(fileSystem, dbFactory.GetFullDbPath(new DbSettings("State", DbNames.State))));
+            if (resync)
             {
                 if (logger.IsError)
                     logger.Error("Flat DB was auto-repaired by RocksDB; the flat state will be wiped and state-synced again (FlatDb.OnRepair=Resync).");
                 wipe = true;
+            }
+            else if (!flatHeldState)
+            {
+                if (logger.IsWarn)
+                    logger.Warn("Flat DB was auto-repaired by RocksDB but holds no state; the repair is acknowledged.");
+                db.AcknowledgeRepair();
             }
             else
             {
