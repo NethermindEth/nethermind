@@ -16,8 +16,8 @@ public class JsonRpcContextTests
     [TestCase("2001:db8:1:2::1", "2001:db8:1:3::1", false, TestName = "Adjacent IPv6 /64s are distinct clients")]
     public void ClientKey_groups_http_addresses(string first, string second, bool sameClient)
     {
-        object? firstKey = HttpContext(first).ClientKey;
-        object? secondKey = HttpContext(second).ClientKey;
+        string? firstKey = HttpContext(first).ClientKey;
+        string? secondKey = HttpContext(second).ClientKey;
 
         Assert.That(firstKey, Is.Not.Null);
         Assert.That(firstKey!.Equals(secondKey), Is.EqualTo(sameClient));

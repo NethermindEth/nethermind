@@ -255,19 +255,15 @@ public class FilterStoreTests
     [Test]
     public void Owner_cannot_save_more_filters_than_the_limit_while_others_can()
     {
-        object? currentOwner = "first";
-        using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: 2, ownerResolver: () => currentOwner);
-
-        store.SaveFilter(store.CreateBlockFilter());
-        store.SaveFilter(store.CreatePendingTransactionFilter());
+        using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: 2);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.Throws<FilterLimitExceededException>(() => store.SaveFilter(store.CreateBlockFilter()));
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), "first"), Is.True);
+            Assert.That(store.TrySaveFilter(store.CreatePendingTransactionFilter(), "first"), Is.True);
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), "first"), Is.False);
             Assert.That(store.FilterExists(2), Is.False, "the rejected filter is not stored");
-
-            currentOwner = "second";
-            Assert.DoesNotThrow(() => store.SaveFilter(store.CreateBlockFilter()));
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), "second"), Is.True);
         }
     }
 
@@ -277,10 +273,10 @@ public class FilterStoreTests
         ITimer timer = Substitute.For<ITimer>();
         ITimerFactory timerFactory = Substitute.For<ITimerFactory>();
         timerFactory.CreateTimer(Arg.Any<TimeSpan>()).Returns(timer);
-        using FilterStore store = new(timerFactory, maxFiltersPerOwner: 1, ownerResolver: static () => "owner");
+        using FilterStore store = new(timerFactory, maxFiltersPerOwner: 1);
         BlockFilter filter = store.CreateBlockFilter();
-        store.SaveFilter(filter);
-        Assert.Throws<FilterLimitExceededException>(() => store.SaveFilter(store.CreateBlockFilter()));
+        store.TrySaveFilter(filter, "owner");
+        Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), "owner"), Is.False);
 
         if (removeStale)
         {
@@ -292,35 +288,34 @@ public class FilterStoreTests
             store.RemoveFilter(filter.Id);
         }
 
-        Assert.DoesNotThrow(() => store.SaveFilter(store.CreateBlockFilter()));
+        Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), "owner"), Is.True);
     }
 
     [Test]
     public void Removing_a_filter_twice_frees_only_one_slot()
     {
-        using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: 2, ownerResolver: static () => "owner");
+        using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: 2);
         BlockFilter first = store.CreateBlockFilter();
-        store.SaveFilter(first);
-        store.SaveFilter(store.CreateBlockFilter());
+        store.TrySaveFilter(first, "owner");
+        store.TrySaveFilter(store.CreateBlockFilter(), "owner");
 
         store.RemoveFilter(first.Id);
         store.RemoveFilter(first.Id);
-        store.SaveFilter(store.CreateBlockFilter());
+        store.TrySaveFilter(store.CreateBlockFilter(), "owner");
 
-        Assert.Throws<FilterLimitExceededException>(() => store.SaveFilter(store.CreateBlockFilter()));
+        Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), "owner"), Is.False);
     }
 
-    [TestCase(0, true)]
-    [TestCase(0, false)]
-    [TestCase(1, false)]
-    public void Filters_are_not_limited_when_limit_is_disabled_or_owner_is_unknown(int maxFiltersPerOwner, bool hasOwner)
+    [TestCase(0, "owner")]
+    [TestCase(0, null)]
+    [TestCase(1, null)]
+    public void Filters_are_not_limited_when_limit_is_disabled_or_owner_is_unknown(int maxFiltersPerOwner, string? owner)
     {
-        using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: maxFiltersPerOwner,
-            ownerResolver: () => hasOwner ? "owner" : null);
+        using FilterStore store = new(new TimerFactory(), maxFiltersPerOwner: maxFiltersPerOwner);
 
-        Assert.DoesNotThrow(() =>
+        for (int i = 0; i < 5; i++)
         {
-            for (int i = 0; i < 5; i++) store.SaveFilter(store.CreateBlockFilter());
-        });
+            Assert.That(store.TrySaveFilter(store.CreateBlockFilter(), owner), Is.True);
+        }
     }
 }

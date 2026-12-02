@@ -54,7 +54,7 @@ namespace Nethermind.JsonRpc
         /// Uses the connection ID rather than the connection, so a closed connection is not kept alive by the key.
         /// IPv6 addresses are grouped by /64, since one host usually controls a whole /64 and could otherwise rotate addresses to dodge a limit.
         /// </remarks>
-        public object? ClientKey => (object?)DuplexClient?.Id ?? GetAddressKey(RemoteAddress);
+        public string? ClientKey => DuplexClient?.Id ?? GetAddressKey(RemoteAddress)?.ToString();
 
         private static IPAddress? GetAddressKey(IPAddress? address)
         {
