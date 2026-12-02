@@ -649,9 +649,9 @@ public class LongFinalityIntegrationTests
             Assert.That(config.EnableLongFinality, Is.True);
             Assert.That(config.MaxReorgDepth, Is.EqualTo(256));
             // EIP-8252: the default long-finality backstop borrows the REORG_RETENTION_WINDOW number. It
-            // caps how deep the retained span may grow while finality is stalled — the inactivity-leak bound
-            // on non-finality — rather than being an always-on retention target. Under healthy finality state
-            // still folds toward the finalized boundary as usual, which EIP-8252 permits.
+            // caps how deep the retained span may grow while finality is stalled — the retention horizon
+            // EIP-8252 chooses, not a cap on stall duration — rather than being an always-on retention target.
+            // Under healthy finality state still folds toward the finalized boundary as usual, which EIP-8252 permits.
             Assert.That(config.LongFinalityMaxReorgDepth, Is.EqualTo(262144));
             Assert.That(config.LongFinalityMaxReorgDepth, Is.EqualTo(FlatDbConfig.ReorgRetentionWindow));
             Assert.That(config.LongFinalityMaxReorgDepth, Is.EqualTo(8192UL * 32),

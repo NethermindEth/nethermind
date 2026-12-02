@@ -20,8 +20,7 @@ public class FlatDbConfig : IFlatDbConfig
     /// stays reconstructable to within one CompactSize of persist timing. A positive MaxInMemorySnapshotBytes
     /// (byte pressure) can still shorten the window, and CompactSize=1 disables finalized folds. Under
     /// healthy finality state folds toward the finalized boundary as usual; this only bounds how deep the
-    /// retained span may
-    /// grow while finality is stuck.
+    /// retained span may grow while finality is stuck.
     /// </summary>
     public const ulong ReorgRetentionWindow = 262_144;
 
