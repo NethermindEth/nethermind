@@ -170,7 +170,7 @@ internal class FrameTxProofFilterTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(result, Is.EqualTo(failing < 0 ? AcceptTxResult.Accepted : AcceptTxResult.Invalid), result.ToString());
+            Assert.That(result, Is.EqualTo(failing < 0 ? AcceptTxResult.Accepted : AcceptTxResult.FrameTxProofClaimDoesNotHold), result.ToString());
             _ = headInfo.Received(expectedPolls).IsProcessingBlock;
         }
     }

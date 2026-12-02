@@ -18,12 +18,12 @@ public class Eth75MessageSerializerTests
 {
     // EIP-8437 assets/eip-8518/announcement-vectors.json, first entry, inside the message's list.
     private const string VectorEntry =
-        "f866820374a074a7c142cb06efdf93d5a1a98937c0e18acb1a1214f2760b7d85d49abf0ffaa5a0593eed8f1bd308761eb8e4fc09f16a000c81de7a5d9108feea2973bee75efa01a0450aa1895ab2464f0bbbf0c53abdbdcbb6d34caa741c1f3eb0b7a8c70936257c";
+        "f867821ab5a07e314014534a27c16e5f31e4fbec40993d159bac1b70d5e588f48d9911875187a02faed12dd7050e508b2f040a88f3ea0c6eec6f0b87d63791c169d4dae4f5b9f4a0b81cee873c4f659f378597461e851c6fb36c2adcc027667c55338d56153394e401";
 
     [Test]
     public void Announcement_DecodesTheSpecVector_AndRoundTrips()
     {
-        byte[] encoded = Bytes.FromHexString("f868" + VectorEntry);
+        byte[] encoded = Bytes.FromHexString("f869" + VectorEntry);
         NewProofWrapperHashesMessageSerializer serializer = new();
 
         NewProofWrapperHashesMessage message = serializer.Deserialize(encoded);
@@ -31,8 +31,9 @@ public class Eth75MessageSerializerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(message.Announcements, Has.Count.EqualTo(1));
-            Assert.That(message.Announcements[0].Length, Is.EqualTo(0x374));
-            Assert.That(message.Announcements[0].Hash, Is.EqualTo(new ValueHash256("0x74a7c142cb06efdf93d5a1a98937c0e18acb1a1214f2760b7d85d49abf0ffaa5")));
+            Assert.That(message.Announcements[0].Length, Is.EqualTo(0x1ab5));
+            Assert.That(message.Announcements[0].Hash, Is.EqualTo(new ValueHash256("0x7e314014534a27c16e5f31e4fbec40993d159bac1b70d5e588f48d9911875187")));
+            Assert.That(message.Announcements[0].Flags, Is.EqualTo(ProofWrapperCodec.BlobsFlag));
             Assert.That(Serialize(serializer, message), Is.EqualTo(encoded));
         }
     }

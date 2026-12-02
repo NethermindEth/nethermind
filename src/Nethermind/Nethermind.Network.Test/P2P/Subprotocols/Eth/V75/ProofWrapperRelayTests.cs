@@ -1299,7 +1299,7 @@ public class ProofWrapperRelayTests
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, lean,
             FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA, ulong.MaxValue), FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA, 2), FrameTxTestFrames.SelfVerify());
         tx.ChainId = TestBlockchainIds.ChainId;
-        tx.Hash = tx.CalculateHash();
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
         ProofWrapper wrapper = context.Wrapper(tx);
         int verifications = context.Verifier.Verifications;
 
@@ -1353,7 +1353,7 @@ public class ProofWrapperRelayTests
         // Both retained proofs hold, so verification yields at the second and completes on the retry.
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 1);
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 2);
-        tx.Hash = tx.CalculateHash();
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
         ProofWrapper wrapper = context.Wrapper(tx);
 
         FakePeer peer = context.Peer(wrapper);
@@ -1426,7 +1426,7 @@ public class ProofWrapperRelayTests
         tx.Nonce = nonce;
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 1);
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA, proofIndex: 2);
-        tx.Hash = tx.CalculateHash();
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
         return tx;
     }
 
@@ -1758,7 +1758,7 @@ public class ProofWrapperRelayTests
     {
         tx.GasPrice = tip * 1_000_000_000UL;
         tx.DecodedMaxFeePerGas = maxFee * 1_000_000_000UL;
-        tx.Hash = tx.CalculateHash();
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
         return tx;
     }
 
@@ -1830,7 +1830,7 @@ public class ProofWrapperRelayTests
         context.BlockTree.Head.Returns(Build.A.Block.WithExcessBlobGas(floorExcess + 2 * spec.GasCosts.TargetBlobGasPerBlock).TestObject);
         Transaction blobTx = FrameTxTestFrames.LeanSphincsBlobTx(0);
         blobTx.MaxFee = (UInt256)blobTx.GetBlobGas() * floor - (UInt256)belowFloor;
-        blobTx.Hash = blobTx.CalculateHash();
+        blobTx.Hash = FrameTxId.Compute(blobTx, stable: true);
         Transaction light = new();
         blobTx.CopyTo(light, copyHash: true);
         light.NetworkWrapper = null;

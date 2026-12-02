@@ -82,6 +82,8 @@ public class Eth75ProtocolHandlerTests
         BlobCustodyTracker custody = new();
         _txPool = Substitute.For<ITxPool>();
         _txPool.SubmitTx(default!, default).ReturnsForAnyArgs(AcceptTxResult.Accepted);
+        // eth/75 runs under EIP-8288, so the pool hashes frame transactions with the stable id.
+        _txPool.When(static pool => pool.AssignTransactionHash(Arg.Any<Transaction>())).Do(static call => FrameTxId.Assign(call.Arg<Transaction>(), stable: true));
         _txPool.ValidateTxForBlobSampling(default!).ReturnsForAnyArgs(AcceptTxResult.Accepted);
         _registry = new SparseBlobPoolPeerRegistry(_txPool, custody, RunImmediatelyScheduler.Instance, LimboLogs.Instance);
         _relay = new ProofWrapperRelay(_txPool, new DependencyProofCache(new AcceptingVerifier(), LimboLogs.Instance), new TestSingleReleaseSpecProvider(Eip8288Prototype.Instance),
