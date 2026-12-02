@@ -2457,6 +2457,7 @@ public class TransportTests
         Assert.That(peers.Fallback.Requests, Is.Empty, "a complete fallback makes missing paging context fail without a timeout");
         Assert.That(peers.Server.FindHeader(header.Hash!), Is.Null);
         Assert.That(peers.Sessions.Sum(peer => peer.BodyRequests), Is.Zero);
+        Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
     }
 
     [Test]
@@ -2499,6 +2500,7 @@ public class TransportTests
         Assert.That(peers.Primary.WireErrors.Select(error => error.Message),
             invalid == "count" ? Has.Some.Contains("exceeds the request") : Is.Empty);
         Assert.That(peers.Server.FindHeader(header.Hash!), Is.Null);
+        Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
     }
 
     [Test]
@@ -2602,6 +2604,7 @@ public class TransportTests
             Assert.That(async () => await request, Throws.InstanceOf<OperationCanceledException>());
             using IDisposable assertionScope = Assert.EnterMultipleScope();
             Assert.That(peers.Server.FindHeader(header.Hash!), Is.Null);
+            Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
         }
         finally
         {
@@ -4589,6 +4592,7 @@ public class TransportTests
                 Assert.That(pending.Take(3).All(task => task.IsCompletedSuccessfully), Is.True);
                 Assert.That(pending[3].IsCompleted, Is.True, "Shutdown must join the suffix coordinator's last reserved owner.");
                 Assert.That(headers.All(header => peers.Server.FindHeader(header.Hash!) is null), Is.True);
+                Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
             }
             Assert.That(async () => await pending[3], Throws.InstanceOf<OperationCanceledException>());
         }
@@ -4630,6 +4634,7 @@ public class TransportTests
             Assert.That(peers.Fallback.Requests, Is.Empty);
             Assert.That(headers.All(header => peers.Server.FindHeader(header.Hash!) is null), Is.True);
             Assert.That(peers.Sessions.Sum(peer => peer.BodyRequests), Is.Zero);
+            Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
             Assert.That(peers.Sessions.Select(peer => peer.SyncPeer), Is.All.InstanceOf<Eth63ProtocolHandler>());
             foreach (ReceiptRequest request in peers.Primary.Requests)
                 Assert.That(request.Limits, Is.EqualTo(request.Hashes.Select(hash =>
@@ -4706,6 +4711,7 @@ public class TransportTests
             Assert.That(peers.Sessions.Sum(peer => peer.Requests.Count), Is.EqualTo(wires));
             if (invalid == "count") Assert.That(peers.Primary.WireErrors.Select(error => error.Message), Has.Some.Contains("exceeds the request"));
             Assert.That(headers.All(header => peers.Server.FindHeader(header.Hash!) is null), Is.True);
+            Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
         }
     }
 
@@ -4745,6 +4751,7 @@ public class TransportTests
                 Assert.That(peers.Primary.Requests, Has.Count.EqualTo(2));
                 Assert.That(peers.Fallback.Requests, Is.Empty);
                 Assert.That(headers.All(header => peers.Server.FindHeader(header.Hash!) is null), Is.True);
+                Assert.That(peers.Sessions.All(peer => peer.BuffersReleased), Is.True);
             }
         }
         finally
@@ -4931,6 +4938,7 @@ public class TransportTests
         private readonly IZeroProtocolHandler _handler;
         private readonly ConcurrentDictionary<long, ReceiptRequest> _pending = new();
         private int _bodyRequests;
+        private int _leases;
         internal ISyncPeer SyncPeer => (ISyncPeer)_handler;
         internal ConcurrentQueue<ReceiptRequest> Requests { get; } = new();
         internal ConcurrentQueue<Exception> WireErrors { get; } = new();
@@ -4938,6 +4946,7 @@ public class TransportTests
         internal bool Paged;
         private readonly int _version;
         internal int BodyRequests => Volatile.Read(ref _bodyRequests);
+        internal bool BuffersReleased => Volatile.Read(ref _leases) == 0;
 
         internal ReceiptPeer(ReceiptPeers owner, IContainer services, BlockHeader initial, int identity, int version)
         {
@@ -5064,10 +5073,34 @@ public class TransportTests
                 Eth66Messages.BlockBodiesMessage value => SerializeMessage(_serializer, value),
                 _ => throw new ArgumentException("Unexpected ETH test message.", nameof(message)),
             };
-            _handler.HandleMessage(new Packet(content) { PacketType = message.PacketType });
+            _handler.HandleMessage(new LeaseCountingPacket(this, content) { PacketType = (byte)message.PacketType });
         }
 
         public void Dispose() => _handler.Dispose();
+
+        /// <summary>A received packet that counts the content leases its handler has not released yet.</summary>
+        private sealed class LeaseCountingPacket(ReceiptPeer peer, byte[] content) : ZeroPacket
+        {
+            public override Memory<byte> Content => content;
+
+            public override IMemoryOwner<byte> LeaseContent()
+            {
+                Interlocked.Increment(ref peer._leases);
+                return new Lease(peer, content);
+            }
+
+            private sealed class Lease(ReceiptPeer peer, byte[] content) : IMemoryOwner<byte>
+            {
+                private ReceiptPeer? _peer = peer;
+
+                public Memory<byte> Memory => content;
+
+                public void Dispose()
+                {
+                    if (Interlocked.Exchange(ref _peer, null) is { } owner) Interlocked.Decrement(ref owner._leases);
+                }
+            }
+        }
     }
 
     private static byte[] SerializeMessage<T>(IMessageSerializationService serializer, T message) where T : P2PMessage
