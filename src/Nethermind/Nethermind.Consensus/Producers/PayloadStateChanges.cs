@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -25,6 +26,7 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
     {
         private readonly List<KeyValuePair<UInt256, UInt256>> _slots = [with(estimate)];
         private Dictionary<UInt256, int>? _positions;
+        internal int Count => _slots.Count;
         internal ReadOnlySpan<KeyValuePair<UInt256, UInt256>> Slots => CollectionsMarshal.AsSpan(_slots);
         internal bool Cleared;
         internal bool HadParentStorage;
@@ -105,8 +107,11 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
     public void Dispose() { }
 
     /// <summary>Records a fresh candidate's changes as the underlying batch builds its trie.</summary>
-    internal IWorldStateWriteBatch WriteThrough(IScope parent, IWorldStateWriteBatch destination, PayloadStateChanges? discarded = null, WorldState? executionState = null) =>
-        new FirstBatch(this, parent, destination, discarded, executionState);
+    internal IWorldStateWriteBatch WriteThrough(IScope parent, int estimatedAccountNum, PayloadStateChanges? discarded = null, WorldState? executionState = null)
+    {
+        if (executionState is not null) _storage.EnsureCapacity(executionState.PendingStorageRootCount);
+        return new FirstBatch(this, parent, parent.StartWriteBatch(estimatedAccountNum), discarded, executionState);
+    }
 
     internal bool CanRetainFreshTrie { get; private set; } = true;
 
@@ -203,6 +208,8 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
         return true;
     }
 
+    // A payload rebuild calls this once even when it compares many contracts.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     internal bool PrefersFreshTrie(WorldState state)
     {
         long restoreWrites = 0;
@@ -211,10 +218,11 @@ internal sealed class PayloadStateChanges(bool uniqueStorageWrites = false) : IW
         foreach ((AddressAsKey address, SlotWrites old) in _storage)
         {
             int pending = state.EstimatePendingStorageWrites(address);
-            int reusable = Math.Min(old.Slots.Length, pending);
+            int count = old.Count;
+            int reusable = Math.Min(count, pending);
             possibleMatches += reusable;
-            restoreWrites += old.Slots.Length - reusable;
-            if (pending == 0) droppedContractReads += old.Slots.Length;
+            restoreWrites += count - reusable;
+            if (pending == 0) droppedContractReads += count;
         }
         // Count a parent read and a restoring write for slots on wholly dropped contracts, and
         // credit every possible matching slot or account before choosing a fresh trie.

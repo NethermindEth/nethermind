@@ -254,7 +254,7 @@ public class ReadOnlyTxProcessingScopeTests
         parent.Get(TestItem.AddressB).Returns(Account.TotallyEmpty.WithChangedStorageRoot(TestItem.KeccakA));
         IWorldStateScopeProvider.IWorldStateWriteBatch destination = parent.StartWriteBatch(0);
         using PayloadStateChanges current = new(uniqueStorageWrites: true);
-        using (IWorldStateScopeProvider.IWorldStateWriteBatch batch = current.WriteThrough(parent, destination, discarded))
+        using (IWorldStateScopeProvider.IWorldStateWriteBatch batch = current.WriteThrough(parent, 0, discarded))
         using (IWorldStateScopeProvider.IStorageWriteBatch storage = batch.CreateStorageWriteBatch(TestItem.AddressB, 2))
         {
             Assert.That(ReferenceEquals(storage, old), Is.EqualTo(oldCapacity == 2));
@@ -416,7 +416,7 @@ public class ReadOnlyTxProcessingScopeTests
         PayloadStateChanges changes = new();
         void FinalizeCandidate()
         {
-            using (IWorldStateScopeProvider.IWorldStateWriteBatch recording = firstBuild ? changes.WriteThrough(target, batch) : changes)
+            using (IWorldStateScopeProvider.IWorldStateWriteBatch recording = firstBuild ? changes.WriteThrough(target, 0) : changes)
             {
                 IWorldStateScopeProvider.IStorageWriteBatch[] pending = new IWorldStateScopeProvider.IStorageWriteBatch[writers.Length];
                 for (int i = 0; i < pending.Length; i++)

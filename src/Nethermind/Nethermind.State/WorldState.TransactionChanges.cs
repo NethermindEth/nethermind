@@ -13,7 +13,9 @@ namespace Nethermind.State;
 
 public sealed partial class WorldState
 {
-    internal int EstimatePendingStorageWrites(Address address) => _persistentStorageProvider.EstimatePendingWrites(address);
+    internal int PendingStorageRootCount => _persistentStorageProvider.PendingStorageRootCount;
+
+    internal int EstimatePendingStorageWrites(AddressAsKey address) => _persistentStorageProvider.EstimatePendingWrites(address);
 
     internal bool MayHaveHadStorageBeforeBlock(Address address) => _persistentStorageProvider.MayHaveHadStorageBeforeBlock(address);
 
@@ -130,7 +132,9 @@ internal partial class StateProvider
 
 internal sealed partial class PersistentStorageProvider
 {
-    internal int EstimatePendingWrites(Address address) =>
+    internal int PendingStorageRootCount => _toUpdateRoots.Count;
+
+    internal int EstimatePendingWrites(AddressAsKey address) =>
         _storages.TryGetValue(address, out PerContractState? storage) ? storage.EstimatedChanges : 0;
 
     internal bool MayHaveHadStorageBeforeBlock(Address address) =>

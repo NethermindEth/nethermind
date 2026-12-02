@@ -184,7 +184,7 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
                 }
                 if (_trie is not null) return _changes;
                 _freshChanges = _changes;
-                return _changes.WriteThrough(parent, parent.StartWriteBatch(estimatedAccountNum), discarded, _executionState);
+                return _changes.WriteThrough(parent, estimatedAccountNum, discarded, _executionState);
             }
             _round = null;
             return Current.StartWriteBatch(estimatedAccountNum);
