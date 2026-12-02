@@ -347,7 +347,7 @@ public class AccountChangesAtIndex(Address address)
         PreTxBalance = null;
         PreTxNonce = null;
         PreTxCode = default;
-        // Most accounts a transaction touches hold no slots, and clearing an empty map still walks its buckets.
+        // Most accounts a transaction touches hold no slots; skip the clear and trim calls for them.
         if (_storageSlots.Count != 0)
         {
             _storageSlotIndex.ClearAndTrim();
