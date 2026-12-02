@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
 using System.Numerics;
 using System.Text.Json;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -206,7 +206,15 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             BaseFeePerGas = block.BaseFeePerGas,
             Withdrawals = block.Withdrawals,
         };
-        executionPayload.SetTransactions(block.Transactions);
+        if (!ZkEvmFlag.IsActive && block is BlockToProduce { CommittedTransactions: { } committed })
+        {
+            executionPayload.Transactions = Array.ConvertAll(committed.Encoded, static bytes => (byte[])bytes.Clone());
+            executionPayload._transactions = block.Transactions;
+        }
+        else
+        {
+            executionPayload.SetTransactions(block.Transactions);
+        }
         return executionPayload;
     }
 

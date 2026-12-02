@@ -21,6 +21,7 @@ namespace Nethermind.Consensus.Producers
                 .AddScoped<IReceiptStorage>(NullReceiptStorage.Instance)
                 .AddScoped<IBlockchainProcessor, OneTimeChainProcessor>();
 
-        protected override IWorldStateScopeProvider CreateWorldState() => WorldStateManager.CreateResettableWorldState();
+        protected override IWorldStateScopeProvider CreateWorldState() =>
+            new PayloadFinalizationScopeProvider(WorldStateManager.CreateResettableWorldState);
     }
 }

@@ -287,6 +287,28 @@ public partial class BlockAccessListManager(
         return slice is null ? 0 : _currentGeneratedBlockAccessList.CountNewItems(slice);
     }
 
+    internal BlockAccessListAtIndex? RetainProductionSlice(int remainingCapacity, out int retainedItems, bool advance = true)
+    {
+        TracedAccessWorldState state = _txProcessorWithWorldStateManager!.Get(null).WorldState;
+        BlockAccessListAtIndex slice = state.GetGeneratingBlockAccessList()!;
+        retainedItems = slice.ChangeCapacity + slice.AccountCount;
+        foreach (AccountChangesAtIndex account in slice.AccountChanges)
+        {
+            retainedItems += account.StorageReads.Count + account.StorageChangeCount;
+            if (retainedItems > remainingCapacity) return null;
+        }
+        if (retainedItems > remainingCapacity) return null;
+        GeneratedBlockAccessList.Merge(slice);
+        state.SetGeneratingBlockAccessList(new(8, 4) { Index = advance ? slice.Index + 1 : slice.Index });
+        return slice;
+    }
+
+    internal void ApplyProductionSlice(BlockAccessListAtIndex slice)
+    {
+        GeneratedBlockAccessList.Merge(slice);
+        _txProcessorWithWorldStateManager!.NextTransaction();
+    }
+
     public void Rollback()
     {
         if (Enabled)

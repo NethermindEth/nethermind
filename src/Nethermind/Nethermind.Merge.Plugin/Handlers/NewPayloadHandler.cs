@@ -13,6 +13,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -182,7 +183,8 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         // Every wait this request takes comes out of one budget, taken here.
         long deadline = _timeProvider.GetTimestamp() + (long)(_timeout.TotalSeconds * _timeProvider.TimestampFrequency);
 
-        using ExecutionPayloadPreparation preparation = new(request);
+        PayloadTransactions? committed = (_payloadPreparationService as PayloadPreparationService)?.GetCommittedTransactions(request.BlockHash);
+        using ExecutionPayloadPreparation preparation = new(request, committed);
         using CancellationTokenSource senderRecoveryCancellation = new();
         Result<Block> decodingResult;
         using (preparation.Workers.Enter())
@@ -289,6 +291,8 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
             block.BlockAccessList = blockAccessList;
         }
+
+        committed?.StatePrefetch?.Attach(block, parentHeader);
 
         if (_simulateBlockProduction)
         {

@@ -19,6 +19,12 @@ public class FeesTracer : TxTracer, IBlockTracer, ITxDiscardAwareTracer
         BurntFees += burntFees;
     }
 
+    internal void RestoreFees(UInt256 fees, UInt256 burntFees)
+    {
+        Fees = fees;
+        BurntFees = burntFees;
+    }
+
     public bool IsTracingRewards => false;
 
     public void ReportReward(Address author, string rewardType, UInt256 rewardValue) { }

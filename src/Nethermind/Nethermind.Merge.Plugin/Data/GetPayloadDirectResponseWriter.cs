@@ -6,6 +6,7 @@ using System.Buffers;
 using System.IO.Pipelines;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -143,7 +144,7 @@ internal static class GetPayloadDirectResponseWriter
 
     private static async ValueTask<bool> WriteTransactionsAsync(PipeWriter writer, Block block, CancellationToken cancellationToken)
     {
-        if (block.EncodedTransactions is { } encodedTransactions)
+        if (((block as BlockToProduce)?.CommittedTransactions?.Encoded ?? block.EncodedTransactions) is { } encodedTransactions)
         {
             return await WriteHexByteArraysAsync(writer, encodedTransactions, chunked: true, cancellationToken);
         }

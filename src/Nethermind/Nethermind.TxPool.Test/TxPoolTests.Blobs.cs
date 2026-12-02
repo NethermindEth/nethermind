@@ -4767,6 +4767,8 @@ namespace Nethermind.TxPool.Test
                 }
             };
 
+            int recoveries = 0;
+            _txPool.BlobDataReady += (_, e) => { if (e.Transaction.Hash == sparseBlobTx.Hash) recoveries++; };
             Assert.That(_txPool.SubmitTx(sparseBlobTx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
             if (!cellsArriveBeforeInsertion)
             {
@@ -4780,6 +4782,7 @@ namespace Nethermind.TxPool.Test
 #pragma warning disable NUnit2045 // Cell extraction must succeed before those cells are merged.
                 Assert.That(BlobCellsHelper.TryGetFlattenedCells(fullWrapper, additionalMask, out byte[][] additionalCells), Is.True);
 #pragma warning restore NUnit2045
+                Assert.That(_txPool.MergeBlobCells(sparseBlobTx.Hash!, additionalMask, additionalCells), Is.EqualTo(BlobCellMergeResult.Accepted));
                 Assert.That(_txPool.MergeBlobCells(sparseBlobTx.Hash!, additionalMask, additionalCells), Is.EqualTo(BlobCellMergeResult.Accepted));
             }
 
@@ -4796,6 +4799,7 @@ namespace Nethermind.TxPool.Test
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(reconstructed.HasFullBlobs(), Is.True);
+                Assert.That(recoveries, Is.EqualTo(cellsArriveBeforeInsertion ? 0 : 1));
                 Assert.That(reconstructed.Blobs, Is.EqualTo(fullWrapper.Blobs));
                 Assert.That(recomputed.Commitments, Is.EqualTo(reconstructed.Commitments));
                 Assert.That(recoveredHashes, Is.EqualTo(sparseBlobTx.BlobVersionedHashes));

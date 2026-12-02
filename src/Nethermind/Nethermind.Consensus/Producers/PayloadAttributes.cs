@@ -71,6 +71,28 @@ public class PayloadAttributes
 
 
     private string? _payloadId;
+    internal WithdrawalCommitment? PreparedWithdrawalsRoot { get; private set; }
+
+    // A producer can replace withdrawals or change a withdrawal in place after computing the payload id.
+    internal sealed class WithdrawalCommitment(Withdrawal[] withdrawals)
+    {
+        internal Hash256 Root { get; } = WithdrawalTrie.CalculateRoot(withdrawals);
+        private readonly Entry?[] _entries = Array.ConvertAll(withdrawals, Entry.From);
+
+        internal bool Matches(Withdrawal[] current)
+        {
+            if (current.Length != _entries.Length) return false;
+            for (int i = 0; i < current.Length; i++)
+                if (_entries[i] != Entry.From(current[i])) return false;
+            return true;
+        }
+
+        private readonly record struct Entry(ulong Index, ulong ValidatorIndex, Address Address, ulong Amount)
+        {
+            internal static Entry? From(Withdrawal? withdrawal) => withdrawal is null ? null :
+                new Entry(withdrawal.Index, withdrawal.ValidatorIndex, withdrawal.Address, withdrawal.AmountInGwei);
+        }
+    }
 
     /// <remarks>
     /// Should not be called with different <paramref name="parentHeader"/> parameter
@@ -121,7 +143,8 @@ public class PayloadAttributes
 
         if (Withdrawals is not null)
         {
-            Hash256 withdrawalsRootHash = WithdrawalTrie.CalculateRoot(Withdrawals);
+            PreparedWithdrawalsRoot = new(Withdrawals);
+            Hash256 withdrawalsRootHash = PreparedWithdrawalsRoot.Root;
             withdrawalsRootHash.Bytes.CopyTo(inputSpan.Slice(position, Keccak.Size));
             position += Keccak.Size;
         }

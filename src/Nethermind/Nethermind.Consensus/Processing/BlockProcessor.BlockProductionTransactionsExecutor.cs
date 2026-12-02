@@ -16,9 +16,11 @@ using Nethermind.Core.Exceptions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
+using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.State;
 using Nethermind.State.Proofs;
 using Nethermind.TxPool;
 using Nethermind.TxPool.Comparison;
@@ -38,6 +40,7 @@ namespace Nethermind.Consensus.Processing
         {
             private readonly ILogger _logger = logManager.GetClassLogger<BlockProductionTransactionsExecutor>();
             private IReleaseSpec? _spec;
+            private readonly ConditionalWeakTable<object, BlockBuildingSession> _sessions = [];
 
             // Items added to the end-of-block reserve after a build on _learnedItemReserveParent overshot the block access
             // list item limit, for end-of-block work the reserve does not model (e.g. a withdrawal contract instead of
@@ -88,13 +91,26 @@ namespace Nethermind.Consensus.Processing
                 HashSet<Transaction> consideredTx = [with(ByHashTxComparer.Instance)];
                 HashSet<Transaction>? executedAndSkippedTx = null;
                 BlockAccessListItemBudget itemBudget = CreateItemBudget(block);
+                BlockBuildingSession? session = OpenSession(blockToProduce, receiptsTracer.OtherTracer);
                 foreach (MempoolTransaction mempoolTx in transactions)
                 {
                     // Check if we have gone over time or the payload has been requested
                     if (token.IsCancellationRequested) break;
 
                     Transaction currentTx = mempoolTx.Transaction;
-                    TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, out bool executed);
+                    if (session is not null && currentTx.IsSystem())
+                    {
+                        session.Truncate(includedTx.Count);
+                        session = null;
+                    }
+                    ulong previousBlockGas = currentTx.BlockGasUsed;
+                    bool previouslyMeasured = currentTx.HasBlockGasUsed;
+                    TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, out bool executed, session);
+                    if (blockToProduce?.ArrivalWatermark is { } arrival)
+                    {
+                        if (arrival.HasStableGasEstimate(currentTx, previousBlockGas, previouslyMeasured)) arrival.Observe(currentTx);
+                        else blockToProduce.ArrivalWatermark = null;
+                    }
                     if (action == TxAction.Stop) break;
 
                     consideredTx.Add(currentTx);
@@ -107,9 +123,14 @@ namespace Nethermind.Consensus.Processing
                             blockToProduce.TxByteLength += currentTx.GetLength();
                         }
                     }
-                    else if (executed && blockToProduce?.InclusionList is { Length: > 0 })
+                    else
                     {
-                        (executedAndSkippedTx ??= [with(ByHashTxComparer.Instance)]).Add(currentTx);
+                        // Keep only the contiguous candidate prefix. A rejected execution can also modify
+                        // state before reporting failure, so later entries cannot be transplanted past it.
+                        session?.Truncate(includedTx.Count);
+                        session = null;
+                        if (executed && blockToProduce?.InclusionList is { Length: > 0 })
+                            (executedAndSkippedTx ??= [with(ByHashTxComparer.Instance)]).Add(currentTx);
                     }
                 }
 
@@ -212,12 +233,54 @@ namespace Nethermind.Consensus.Processing
                     throw new InvalidBlockException(block, "Could not include all required payload transactions in order.");
                 }
 
-                block.Header.TxRoot = TxTrie.CalculateRoot(includedTx.AsSpan());
+                if (blockToProduce?.ArrivalWatermark is { } watermark)
+                {
+                    watermark.Complete(blockToProduce, includedTx.AsSpan(), token.IsCancellationRequested);
+                    if (itemBudget.IsFull) watermark.RecordFullAccessList(balManager.GeneratedBlockAccessList);
+                }
+                if (blockToProduce?.PayloadRound is not null && receiptsTracer.OtherTracer is PayloadImprovementTracer improvement &&
+                    !improvement.Improves(block.GasUsed))
+                {
+                    throw new PayloadImprovementTracer.CandidateDiscardedException();
+                }
+
+                if (blockToProduce?.PayloadRound is not null)
+                {
+                    blockToProduce.CommittedTransactions = new PayloadTransactions(includedTx.AsSpan());
+                    block.Header.TxRoot = blockToProduce.CommittedTransactions.Root;
+                }
+                else
+                {
+                    block.Header.TxRoot = TxTrie.CalculateRoot(includedTx.AsSpan());
+                }
                 if (blockToProduce is not null)
                 {
                     blockToProduce.SetTransactions(includedMempoolTx.ToArray(), includedTx.ToArray());
                 }
                 return receiptsTracer.TxReceipts.ToArray();
+            }
+
+            private BlockBuildingSession GetSession(object identity, CancellationToken round)
+            {
+                if (_sessions.TryGetValue(identity, out BlockBuildingSession? existing)) return existing;
+
+                BlockBuildingSession session = new();
+                _sessions.Add(identity, session);
+                // A sealed block can outlive getPayload. Release its checkpoints on cancellation; a build
+                // still unwinding has its own reference and is the only thread accessing the entries.
+                round.Register(() => _sessions.Remove(identity));
+                return session;
+            }
+
+            internal BlockBuildingSession? OpenSession(BlockToProduce? block, IBlockTracer tracer)
+            {
+                if (block?.PayloadRound is not { } identity || tracer is not PayloadImprovementTracer ||
+                    stateProvider is not WorldState || _spec is not { IsEip658Enabled: true } || _transactionProcessed is not null ||
+                    (balManager.Enabled && balManager is not BlockAccessListManager { ParallelExecutionEnabled: false }))
+                    return null;
+                BlockBuildingSession session = GetSession(identity, identity.Token);
+                session.Begin(block.Header, _spec);
+                return session;
             }
 
             /// <summary>
@@ -250,7 +313,8 @@ namespace Nethermind.Consensus.Processing
                 ProcessingOptions processingOptions,
                 HashSet<Transaction> transactionsInBlock,
                 ref BlockAccessListItemBudget itemBudget,
-                out bool executed)
+                out bool executed,
+                BlockBuildingSession? session = null)
             {
                 executed = false;
                 AddingTxEventArgs args = txPicker.CanAddTransaction(
@@ -268,12 +332,27 @@ namespace Nethermind.Consensus.Processing
                 else
                 {
                     executed = true;
+                    if (session?.Match(index, currentTx) is { } entry &&
+                        (!itemBudget.Enabled || itemBudget.TryConsume(entry.BalItems)))
+                    {
+                        entry.Changes.Apply((WorldState)stateProvider);
+                        currentTx.BlockGasUsed = entry.ExecutionGas - receiptsTracer.CumulativeExecutionGasUsed;
+                        receiptsTracer.AppendExecutedReceipt(entry.Receipt, entry.ExecutionGas, entry.StateGas);
+                        ((FeesTracer)receiptsTracer.OtherTracer).RestoreFees(entry.Fees, entry.BurntFees);
+                        currentTx.SpentGas = entry.Receipt.GasUsed;
+                        if (entry.Bal is { } slice) ((BlockAccessListManager)balManager).ApplyProductionSlice(slice);
+                        ((BlockToProduce)block).ReusedReceiptCount++;
+                        return TxAction.Add;
+                    }
+
+                    int capacity = session?.RemainingCapacity(index) ?? 0;
                     ITransactionProcessorAdapter processor = balManager.Enabled ? balManager.GetTxProcessor() : transactionProcessor;
-                    Snapshot snapshot = itemBudget.Enabled ? stateProvider.TakeSnapshot() : Snapshot.Empty;
+                    Snapshot snapshot = itemBudget.Enabled || capacity > 0 ? stateProvider.TakeSnapshot() : Snapshot.Empty;
                     int receiptsSnapshot = receiptsTracer.TakeSnapshot();
                     TransactionResult result = processor.ProcessTransaction(currentTx, receiptsTracer, processingOptions, stateProvider);
 
-                    if (result && itemBudget.Enabled && !itemBudget.TryConsume(balManager.CountPendingTransactionItems()))
+                    int balItems = result && itemBudget.Enabled ? balManager.CountPendingTransactionItems() : 0;
+                    if (result && itemBudget.Enabled && !itemBudget.TryConsume(balItems))
                     {
                         // Leave the executed transaction out: undo its state, its slice and its receipt.
                         stateProvider.Restore(snapshot);
@@ -286,7 +365,25 @@ namespace Nethermind.Consensus.Processing
                     {
                         _transactionProcessed?.Invoke(this,
                             new TxProcessedEventArgs(index, currentTx, block.Header, receiptsTracer.TxReceipts[index]));
-                        balManager.NextTransaction();
+                        WorldState.TransactionChanges? changes = capacity > balItems && currentTx.Hash is not null && currentTx.SenderAddress is not null
+                            ? ((WorldState)stateProvider).CaptureTransactionChanges(snapshot, capacity - balItems)
+                            : null;
+                        BlockAccessListAtIndex? slice = null;
+                        int retainedItems = 0;
+                        if (changes is not null && balManager.Enabled)
+                        {
+                            slice = ((BlockAccessListManager)balManager).RetainProductionSlice(
+                                capacity - changes.Accounts.Length - changes.Slots.Length, out retainedItems);
+                            if (slice is null) changes = null;
+                        }
+                        if (slice is null)
+                            balManager.NextTransaction();
+                        if (changes is not null)
+                        {
+                            FeesTracer feesTracer = (FeesTracer)receiptsTracer.OtherTracer;
+                            session!.Add(currentTx, changes, slice, balItems, retainedItems, receiptsTracer.LastReceipt, receiptsTracer.CumulativeExecutionGasUsed,
+                                receiptsTracer.BlockStateGasUsed, feesTracer.Fees, feesTracer.BurntFees);
+                        }
                     }
                     else
                     {
@@ -311,6 +408,7 @@ namespace Nethermind.Consensus.Processing
             {
                 public readonly bool Enabled = true;
                 private long _remaining = remaining;
+                public readonly bool IsFull => Enabled && _remaining <= 0;
 
                 public bool TryConsume(int items)
                 {

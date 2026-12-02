@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -242,7 +243,8 @@ public class BranchProcessor(
                 DrainAndClear(ref prewarming);
 
                 // be cautious here as AuRa depends on processing
-                PreCommitBlock(suggestedBlock.Header);
+                if (notReadOnly || i != blocksCount - 1 || suggestedBlock is not BlockToProduce { PayloadRound: not null })
+                    PreCommitBlock(suggestedBlock.Header);
                 processedBlocksCount = i + 1;
 
                 if (notReadOnly)
@@ -275,7 +277,7 @@ public class BranchProcessor(
         {
             processingException = ex;
             // Cancelling the token is reported by whoever cancelled it: a processing timeout or shutdown.
-            if (_logger.IsWarn && !(ex is OperationCanceledException && token.IsCancellationRequested)) _logger.Warn($"Encountered exception {ex} while processing blocks.");
+            if (_logger.IsWarn && ex is not PayloadImprovementTracer.CandidateDiscardedException && !(ex is OperationCanceledException && token.IsCancellationRequested)) _logger.Warn($"Encountered exception {ex} while processing blocks.");
             CancellationTokenExtensions.CancelDisposeAndClear(ref backgroundCancellation);
             DrainAndClear(ref prewarming);
 

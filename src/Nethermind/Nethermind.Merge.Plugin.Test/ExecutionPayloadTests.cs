@@ -9,6 +9,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
+using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -363,6 +365,40 @@ public class ExecutionPayloadTests
             Assert.That(resent.Data!.Header.TxRoot, Is.SameAs(block.Data.Header.TxRoot));
             Assert.That(payload.TransactionsRoot, Is.SameAs(block.Data.Header.TxRoot));
         }
+    }
+
+    [Test]
+    public void Local_transaction_root_is_reused_only_for_the_matching_order([Values] bool swap)
+    {
+        byte[][] bytes = EncodeTxs(3);
+        ExecutionPayload payload = new() { Transactions = bytes };
+        PayloadTransactions committed = new(payload.TryGetTransactions().Data!);
+        if (swap) (bytes[0], bytes[2]) = (bytes[2], bytes[0]);
+        ExecutionPayload incoming = new() { Transactions = bytes };
+        using ExecutionPayloadPreparation preparation = new(incoming, committed);
+        Block block = preparation.TryGetBlock().Data!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReferenceEquals(block.TxRoot, committed.Root), Is.EqualTo(!swap));
+            Assert.That(block.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(bytes)));
+        }
+    }
+
+    [Test]
+    public void Withdrawal_root_tracks_the_values_in_the_produced_body([Values] bool changeAmount)
+    {
+        Withdrawal withdrawal = new() { Address = TestItem.AddressA, AmountInGwei = 1 };
+        PayloadAttributes attributes = new() { Withdrawals = [withdrawal] };
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        attributes.GetPayloadId(parent);
+        BlockToProduce block = new(parent.Clone(), [], [], attributes.Withdrawals)
+        {
+            PreparedWithdrawalsRoot = attributes.PreparedWithdrawalsRoot
+        };
+        if (changeAmount) withdrawal.AmountInGwei++;
+
+        new BlockProductionWithdrawalProcessor(Substitute.For<IWithdrawalProcessor>()).ProcessWithdrawals(block, Shanghai.Instance);
+        Assert.That(block.WithdrawalsRoot, Is.EqualTo(WithdrawalTrie.CalculateRoot(block.Withdrawals)));
     }
 
     [Test]

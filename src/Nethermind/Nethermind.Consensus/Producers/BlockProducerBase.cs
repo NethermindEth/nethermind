@@ -49,6 +49,7 @@ namespace Nethermind.Consensus.Producers
         private CancellationToken _abandonToken;
         protected ILogger Logger { get; }
         protected readonly IBlocksConfig _blocksConfig;
+        internal virtual bool SupportsIncrementalPayloads => false;
 
         protected BlockProducerBase(
             ITxSource? txSource,
@@ -92,6 +93,10 @@ namespace Nethermind.Consensus.Producers
                 try
                 {
                     block = await TryProduceNewBlock(token, parentHeader, blockTracer, payloadAttributes, flags);
+                }
+                catch (PayloadImprovementTracer.CandidateDiscardedException)
+                {
+                    return null;
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
@@ -141,6 +146,16 @@ namespace Nethermind.Consensus.Producers
         {
             BlockToProduce block = PrepareBlock(parent, payloadAttributes, flags);
             block.AbandonToken = _abandonToken;
+            if (SupportsIncrementalPayloads && !_blocksConfig.BuildBlocksOnMainState &&
+                payloadAttributes?.GetType() == typeof(PayloadAttributes) && blockTracer is PayloadImprovementTracer improvement)
+            {
+                block.PayloadRound = improvement.Round;
+                if (payloadAttributes.InclusionListTransactions is not { Length: > 0 } &&
+                    TxSource is TxPoolTxSource { UsesStandardFeeOrder: true } or CompositeTxSource { UsesStandardFeeOrderWithoutInclusionList: true })
+                {
+                    block.ArrivalWatermark = new(block.Header, _specProvider.GetSpec(block.Header), _blocksConfig);
+                }
+            }
             if (StateProvider.HasStateForTargetBlock(block.Header))
             {
                 if (PreparedBlockCanBeMined(block))
@@ -251,7 +266,10 @@ namespace Nethermind.Consensus.Producers
                 Array.Empty<MempoolTransaction>() :
                 TxSource.GetTransactions(parent, header, header.GasLimit, payloadAttributes, filterSource: true);
 
-            return new BlockToProduce(header, transactions, Array.Empty<BlockHeader>(), payloadAttributes?.Withdrawals);
+            return new BlockToProduce(header, transactions, Array.Empty<BlockHeader>(), payloadAttributes?.Withdrawals)
+            {
+                PreparedWithdrawalsRoot = payloadAttributes?.PreparedWithdrawalsRoot
+            };
         }
 
         private ProcessingOptions GetProcessingOptions()

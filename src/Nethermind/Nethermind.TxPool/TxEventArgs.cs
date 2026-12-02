@@ -12,6 +12,9 @@ namespace Nethermind.TxPool
 
         public Transaction Transaction { get; } = transaction;
 
+        /// <summary>True when this admission or eviction only changes the end of a sender's nonce queue.</summary>
+        public bool ChangesOnlySenderTail { get; init; }
+
         /// <summary>The blob sidecar the transaction was admitted with; set only for <see cref="ITxPool.NewPending"/>.</summary>
         public ShardBlobNetworkWrapper? NetworkWrapper { get; } = networkWrapper;
     }

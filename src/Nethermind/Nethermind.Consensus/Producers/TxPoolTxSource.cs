@@ -654,6 +654,9 @@ namespace Nethermind.Consensus.Producers
 
         public bool SupportsBlobs => _transactionPool.SupportsBlobs;
 
+        internal bool UsesStandardFeeOrder => GetType() == typeof(TxPoolTxSource) &&
+            _transactionComparerProvider.GetType() == typeof(TransactionComparerProvider);
+
         public override string ToString() => $"{nameof(TxPoolTxSource)}";
 
         private readonly ref struct ArrayPoolBitMap : IDisposable

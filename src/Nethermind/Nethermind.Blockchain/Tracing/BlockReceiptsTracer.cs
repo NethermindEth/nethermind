@@ -420,6 +420,15 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
 
     public int TakeSnapshot() => _txReceipts.Count;
 
+    internal void AppendExecutedReceipt(TxReceipt receipt, ulong execution, ulong state)
+    {
+        _cumulativeReceiptGas += receipt.GasUsed;
+        _txReceipts.Add(new TxReceipt(receipt) { GasUsedTotal = _cumulativeReceiptGas });
+        _cumulativeBlockGasPerTx.Add((execution, state));
+        Block.Header.GasUsed = EthereumGasPolicy.CombineBlockGas(execution, state);
+        Block.Header.GasUsedPerDimension = (execution, state);
+    }
+
     public void Restore(int snapshot)
     {
         int numToRemove = _txReceipts.Count - snapshot;

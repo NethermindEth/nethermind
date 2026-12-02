@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Threading;
 using Nethermind.Core.Timers;
@@ -18,6 +21,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.BlockProduction;
 using Nethermind.Merge.Plugin.BlockProduction.Boost;
+using Nethermind.Specs.Forks;
 using Nethermind.State;
 using Nethermind.TxPool;
 using NSubstitute;
@@ -285,48 +289,199 @@ public class PayloadPreparationServiceTests
     }
 
     [TestCase(0, 10000)]
-    [TestCase(1, 100)]
+    [TestCase(200, 100)]
     [CancelAfter(30000)]
-    public async Task Improvement_rebuilds_without_new_transactions_once_the_tx_pool_has_processed_the_parent(int timeoutsBeforeCatchUp, int improvementDelayMs)
+    public async Task Improvement_rebuilds_without_new_transactions_once_the_tx_pool_has_processed_the_parent(int catchUpDelayMs, int improvementDelayMs)
     {
         ITxPool txPool = Substitute.For<ITxPool>();
-        EventHandler<Block>? headChanged = null;
-        txPool.TxPoolHeadChanged += Arg.Do<EventHandler<Block>>(handler => headChanged = handler);
-        void CatchUp()
-        {
-            headChanged!(txPool, Build.A.Block.WithNumber(5).TestObject);
-            headChanged(txPool, Build.A.Block.WithHeader(ParentHeader).TestObject);
-        }
-
-        // The service reads the counter once per build and once after each improvement delay times out.
-        // No transaction is ever added, so without the fix the improvement loop never rebuilds.
-        int counterReads = 0;
-        txPool.PendingTransactionsAdded.Returns(_ =>
-        {
-            if (Interlocked.Increment(ref counterReads) == 1 + timeoutsBeforeCatchUp && timeoutsBeforeCatchUp > 0) CatchUp();
-            return 0L;
-        });
-
         RecordingBlockImprovementContextFactory factory = new();
         TaskCompletionSource firstBuild = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<int> rebuild = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource rebuild = new(TaskCreationOptions.RunContinuationsAsynchronously);
         factory.OnContextCreated = () =>
         {
             if (factory.Contexts.Count == 1) firstBuild.TrySetResult();
-            else rebuild.TrySetResult(Volatile.Read(ref counterReads));
+            else rebuild.TrySetResult();
         };
         using TestPayloadPreparationService service = new(Substitute.For<IBlockProducer>(), txPool, factory,
             Substitute.For<ITimerFactory>(), LimboLogs.Instance, TimePerSlot, TimeSpan.FromMilliseconds(improvementDelayMs));
 
         service.StartPreparingPayload(ParentHeader, Attributes);
-        if (timeoutsBeforeCatchUp == 0)
+        await firstBuild.Task.WaitAsync(WaitTimeout);
+        txPool.TxPoolHeadChanged += Raise.Event<EventHandler<Block>>(txPool, Build.A.Block.WithNumber(5).TestObject);
+        await Task.Delay(catchUpDelayMs);
+        Assert.That(rebuild.Task.IsCompleted, Is.False);
+        txPool.TxPoolHeadChanged += Raise.Event<EventHandler<Block>>(txPool, Build.A.Block.WithHeader(ParentHeader).TestObject);
+        await rebuild.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestCase(9, 21000, true, false)]   // Below base fee
+    [TestCase(11, 21001, true, false)]  // Lower than every considered tip and too large for the tail
+    [TestCase(11, 21000, true, true)]   // Fits the tail
+    [TestCase(20, 21001, true, true)]   // Equal tip can win a tie in the producer's order
+    [TestCase(11, 21001, false, true)]  // Replaces or unblocks a sender's existing transaction
+    public void Marginal_arrivals_respect_the_fee_order_and_tail_capacity(int price, int gas, bool extendsQueue, bool rebuild)
+    {
+        BlockHeader header = Build.A.BlockHeader.WithGasLimit(42000).WithGasUsed(21000).WithBaseFee(10).TestObject;
+        Transaction included = Build.A.Transaction.WithGasPrice(30).WithHash(TestItem.KeccakA).TestObject;
+        BlockMarginalWatermark watermark = new(header, Prague.Instance, new BlocksConfig());
+        watermark.Observe(included);
+        watermark.Observe(Build.A.Transaction.WithGasPrice(20).TestObject);
+        watermark.Complete(new BlockToProduce(header), [included], false);
+
+        Transaction arrival = Build.A.Transaction.WithGasPrice((ulong)price).WithGasLimit((ulong)gas).TestObject;
+        Assert.That(watermark.MayImprove(arrival, extendsQueue), Is.EqualTo(rebuild));
+    }
+
+    [TestCase(21000, 21000, false, true)]
+    [TestCase(64000, 21000, false, false)]
+    [TestCase(64000, 64000, false, false)]
+    [TestCase(64000, 64000, true, true)]
+    public void Gas_estimates_must_preserve_the_next_pool_order(int before, int after, bool measured, bool stable)
+    {
+        BlockMarginalWatermark watermark = new(ParentHeader, Prague.Instance, new BlocksConfig());
+        Transaction tx = Build.A.Transaction.WithGasLimit((ulong)before).TestObject;
+        tx.BlockGasUsed = (ulong)after;
+        Assert.That(watermark.HasStableGasEstimate(tx, (ulong)before, measured), Is.EqualTo(stable));
+    }
+
+    [Test]
+    public async Task Equal_fee_and_gas_candidate_leaves_the_next_arrival_unfiltered()
+    {
+        Block best = FullBlock();
+        BlockToProduce candidate = new(best.Header) { ArrivalWatermark = new(best.Header, Prague.Instance, new BlocksConfig()) };
+        IBlockProducer producer = Substitute.For<IBlockProducer>();
+        BuildCall(producer, IBlockProducer.Flags.None).Returns(Task.FromResult<Block?>(candidate));
+        using BlockImprovementContext context = new(best, producer, TimePerSlot, ParentHeader, Attributes, DateTimeOffset.UtcNow,
+            UInt256.Zero, new(new CancellationTokenSource()));
+        try
         {
-            await firstBuild.Task.WaitAsync(WaitTimeout);
-            CatchUp();
+            Block? result = await context.ImprovementTask.WaitAsync(WaitTimeout);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.SameAs(best));
+                Assert.That(context.ArrivalWatermark, Is.Null);
+            }
+        }
+        finally { context.CancelOngoingImprovements(); }
+    }
+
+    [Test]
+    public async Task Slot_expiry_detaches_pool_events_while_the_builder_is_still_running()
+    {
+        ITxPool pool = Substitute.For<ITxPool>();
+        IBlockProducer producer = Substitute.For<IBlockProducer>();
+        TaskCompletionSource<Block?> stalled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        BuildCall(producer, IBlockProducer.Flags.None).Returns(stalled.Task);
+        using TestPayloadPreparationService service = new(producer, pool, new BlockImprovementContextFactory(producer, TimePerSlot),
+            Substitute.For<ITimerFactory>(), LimboLogs.Instance, TimeSpan.FromMilliseconds(150), TimeSpan.FromMilliseconds(1));
+        SharedCancellationTokenSource round = new(new CancellationTokenSource());
+        try
+        {
+            service.Improve("payload", round);
+            Assert.That(() => pool.ReceivedCalls().Any(c => c.GetMethodInfo().Name == "remove_NewPending"), Is.True.After(5000, 10));
+            Assert.That(round.IsCancellationRequested, Is.False);
+        }
+        finally
+        {
+            stalled.TrySetResult(null);
+            await service.Stored("payload")!.ImprovementTask.WaitAsync(WaitTimeout);
+            round.CancelAndDispose();
+        }
+    }
+
+    [TestCase(1, 1, true)]
+    [TestCase(1, 0, false)]
+    [TestCase(2, 1, false)]
+    public void Blob_arrivals_can_repack_a_full_block_within_the_producer_limit(int count, int blobFeeCap, bool rebuild)
+    {
+        BlockHeader header = Build.A.BlockHeader.WithGasLimit(21000).WithGasUsed(21000).WithBaseFee(10).WithExcessBlobGas(0).TestObject;
+        Transaction included = Build.A.Transaction.WithGasPrice(30).WithHash(TestItem.KeccakA).TestObject;
+        BlockMarginalWatermark watermark = new(header, Prague.Instance, new BlocksConfig { BlockProductionBlobLimit = 1 });
+        watermark.Observe(included);
+        watermark.Complete(new BlockToProduce(header), [included], false);
+
+        Transaction arrival = Build.A.Transaction.WithType(TxType.Blob).WithMaxFeePerGas(11)
+            .WithMaxFeePerBlobGas((ulong)blobFeeCap).WithBlobVersionedHashes(count).TestObject;
+        Assert.That(watermark.MayImprove(arrival, true), Is.EqualTo(rebuild));
+    }
+
+    [Test]
+    public void A_lower_tip_transaction_must_fit_the_gas_and_access_list_budgets([Values] bool stateGasFits, [Values] bool senderInAccessList)
+    {
+        BlockHeader header = Build.A.BlockHeader.WithGasLimit(42000).WithBaseFee(10).TestObject;
+        header.GasUsedPerDimension = (21000, stateGasFits ? 21000UL : 21001UL);
+        Transaction included = Build.A.Transaction.WithGasPrice(30).WithHash(TestItem.KeccakA).TestObject;
+        BlockMarginalWatermark watermark = new(header, Amsterdam.Instance, new BlocksConfig());
+        watermark.Observe(included);
+        watermark.Complete(new BlockToProduce(header), [included], false);
+        BlockAccessListAtIndex slice = new();
+        slice.RecordReadAndGet(TestItem.AddressA);
+        GeneratedBlockAccessList accessList = new();
+        accessList.Merge(slice);
+        watermark.RecordFullAccessList(accessList);
+        accessList.Clear();
+
+        Transaction arrival = Build.A.Transaction.WithGasPrice(11).WithGasLimit(21000)
+            .WithSenderAddress(senderInAccessList ? TestItem.AddressA : TestItem.AddressB).TestObject;
+        Assert.That(watermark.MayImprove(arrival, true), Is.EqualTo(stateGasFits && senderInAccessList));
+    }
+
+    [Test]
+    [CancelAfter(30000)]
+    public async Task Full_payload_rebuilds_once_for_a_higher_bid_after_eight_separate_lower_bids()
+    {
+        const int lowerBids = 8;
+        int arrival = 0;
+        ITxPool pool = Substitute.For<ITxPool>();
+        Transaction included = Build.A.Transaction.WithGasPrice(30).WithHash(TestItem.KeccakA).TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithGasLimit(21000).WithGasUsed(21000).WithBaseFee(10).TestObject;
+        BlockToProduce full = new(header, [(MempoolTransaction)included], []);
+        full.ArrivalWatermark = new(header, Prague.Instance, new BlocksConfig());
+        full.ArrivalWatermark.Observe(included);
+        full.ArrivalWatermark.Complete(full, [included], false);
+
+        ConcurrentQueue<int> unfilteredCalls = new(), gatedCalls = new();
+        using SemaphoreSlim unfilteredBuilt = new(0), gatedBuilt = new(0);
+        using TestPayloadPreparationService unfiltered = StartProducer(new Block(header, [included], []), unfilteredCalls, unfilteredBuilt);
+        using TestPayloadPreparationService gated = StartProducer(full, gatedCalls, gatedBuilt);
+        await WaitForBuild(unfilteredBuilt);
+        await WaitForBuild(gatedBuilt);
+
+        for (int i = 1; i <= lowerBids + 1; i++)
+        {
+            Volatile.Write(ref arrival, i);
+            Transaction tx = Build.A.Transaction.WithSenderAddress(Address.FromNumber((uint)(1000 + i)))
+                .WithGasPrice(i <= lowerBids ? 11UL : 31UL).TestObject;
+            pool.NewPending += Raise.Event<EventHandler<TxEventArgs>>(pool, new TxEventArgs(tx) { ChangesOnlySenderTail = true });
+            // Separate scheduling windows: the unfiltered producer begins a build before the next admission.
+            await WaitForBuild(unfilteredBuilt);
+        }
+        await WaitForBuild(gatedBuilt);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(unfilteredCalls.ToArray(), Is.EqualTo(Enumerable.Range(0, lowerBids + 2)));
+            Assert.That(gatedCalls.ToArray(), Is.EqualTo(new[] { 0, lowerBids + 1 }));
         }
 
-        int readsBeforeRebuild = await rebuild.Task.WaitAsync(WaitTimeout);
-        Assert.That(readsBeforeRebuild, Is.EqualTo(2 + timeoutsBeforeCatchUp), "improvement delays timed out before the rebuild");
+        TestPayloadPreparationService StartProducer(Block result, ConcurrentQueue<int> calls, SemaphoreSlim built)
+        {
+            IBlockProducer producer = Substitute.For<IBlockProducer>();
+            BuildCall(producer, IBlockProducer.Flags.PrepareEmptyBlock).Returns(Task.FromResult<Block?>(Build.A.Block.TestObject));
+            BuildCall(producer, IBlockProducer.Flags.None).Returns(_ =>
+            {
+                calls.Enqueue(Volatile.Read(ref arrival));
+                built.Release();
+                return Task.FromResult<Block?>(result);
+            });
+            TestPayloadPreparationService service = new(producer, pool, new BlockImprovementContextFactory(producer, TimePerSlot),
+                Substitute.For<ITimerFactory>(), LimboLogs.Instance, TimePerSlot, TimeSpan.FromMilliseconds(1));
+            service.StartPreparingPayload(ParentHeader, Attributes);
+            return service;
+        }
+
+        static async Task WaitForBuild(SemaphoreSlim signal) =>
+            Assert.That(await signal.WaitAsync(WaitTimeout), Is.True, "the producer did not begin its next build");
     }
 
     private static (MockBlockImprovementContext Context, SharedCancellationTokenSource Cts) CreateRound(DateTimeOffset startDateTime, Action? onCancelling = null)
@@ -398,8 +553,11 @@ public class PayloadPreparationServiceTests
             .Returns(Task.FromResult<Block?>(Build.A.Block.TestObject));
 
         ITxPool txPool = Substitute.For<ITxPool>();
-        // The improvement loop only rebuilds once new transactions have arrived.
-        txPool.PendingTransactionsAdded.Returns(0, 1);
+        int subscriptions = 0;
+        txPool.NewPending += Arg.Do<EventHandler<TxEventArgs>>(handler =>
+        {
+            if (Interlocked.Increment(ref subscriptions) == 1) handler(txPool, new(Build.A.Transaction.TestObject));
+        });
 
         return new TestPayloadPreparationService(
             blockProducer,

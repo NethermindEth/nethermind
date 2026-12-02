@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
@@ -26,10 +27,11 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
 
     public ParallelUnbalancedWork.WorkerGroup Workers { get; } = new(RuntimeInformation.ProcessorCount);
 
-    public ExecutionPayloadPreparation(ExecutionPayload payload)
+    public ExecutionPayloadPreparation(ExecutionPayload payload, PayloadTransactions? committed = null)
     {
         _payload = payload;
         _encodedTransactions = payload.Transactions;
+        if (committed?.Matches(_encodedTransactions) == true) payload.TransactionsRoot = committed.Root;
         if (payload.TransactionsRoot is null && _encodedTransactions.Length >= MinTxsForBackgroundRoot && !RuntimeInformation.IsSingleProcessor)
         {
             using ParallelUnbalancedWork.WorkerScope workers = Workers.Enter();
