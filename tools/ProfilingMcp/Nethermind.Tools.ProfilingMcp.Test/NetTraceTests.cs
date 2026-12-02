@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Nethermind.Tools.ProfilingMcp.Analysis;
 using Nethermind.Tools.ProfilingMcp.EventPipe;
+using Nethermind.Tools.ProfilingMcp.Memory;
 using NUnit.Framework;
 
 namespace Nethermind.Tools.ProfilingMcp.Test;
@@ -17,6 +18,14 @@ public class NetTraceTests
     [TestCase("System.Runtime.CompilerServices.AsyncMethodBuilderCore.Start[System.__Canon](!!0&)", ExpectedResult = "System.Runtime.CompilerServices.AsyncMethodBuilderCore.Start")]
     [TestCase("?", ExpectedResult = "?")]
     public string Cleans_frame_names_to_type_and_method(string frame) => NetTraceReader.CleanFrameName(frame);
+
+    [TestCase(2.5, ExpectedResult = 2.5)]
+    [TestCase(3f, ExpectedResult = 3)]
+    [TestCase(7L, ExpectedResult = 7)]
+    [TestCase("12", ExpectedResult = null)]
+    [TestCase(true, ExpectedResult = null)]
+    [TestCase(null, ExpectedResult = null)]
+    public double? Skips_a_counter_value_that_is_not_a_number(object? raw) => EventPipeCollector.Numeric(raw);
 
     [TestCase(null, ExpectedResult = null)]
     [TestCase("getlogs.html", ExpectedResult = "getlogs.html")]
@@ -177,9 +186,14 @@ public class NetTraceTests
 
             AllocationProfile all = AllocationSampler.Read(trace, include: null);
             AllocationProfile filtered = AllocationSampler.Read(trace, new Regex(@"\.AllocatingWork$"));
+            AllocationProfile bounded = AllocationSampler.Read(trace, include: null, maxDistinct: 0);
 
             using (Assert.EnterMultipleScope())
             {
+                Assert.That(bounded.Stacks.Select(static s => s.Frames), Is.EqualTo(new[] { new[] { AllocationSampler.Unkept } }));
+                Assert.That(bounded.Stacks.Sum(static s => s.Events), Is.EqualTo(all.Stacks.Sum(static s => s.Events)));
+                Assert.That(bounded.ByType.Select(static s => s.Top), Has.All.EqualTo(AllocationSampler.Unkept));
+                Assert.That(bounded.ByType.Sum(static s => s.SampledBytes), Is.EqualTo(all.ByType.Sum(static s => s.SampledBytes)));
                 Assert.That(all.BySite.Single(static s => s.Name.EndsWith(".AllocatingWork", StringComparison.Ordinal)).Top, Is.EqualTo("System.Byte[]"));
                 Assert.That(filtered.BySite.Select(static s => s.Name), Has.All.EndsWith(".AllocatingWork"));
                 Assert.That(filtered.Stacks[0].Frames.Take(2), Is.EqualTo(new[] { "new System.Byte[]", filtered.BySite[0].Name }));

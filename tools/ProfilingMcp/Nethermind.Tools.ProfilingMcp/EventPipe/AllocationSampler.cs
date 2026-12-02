@@ -29,12 +29,19 @@ internal static class AllocationSampler
 
     private const int MaxStackFrames = 16;
 
+    /// <summary>How many distinct call stacks, and type-and-method pairs, are kept; later ones are counted together under <see cref="Unkept"/>.</summary>
+    /// <remarks>Each event can bring a new stack, so a long capture of varied code would otherwise hold them all in memory, however few rows are asked for.</remarks>
+    internal const int MaxDistinct = 100_000;
+
+    internal const string Unkept = "(others, not told apart once 100,000 were seen)";
+
     public static Task CollectAsync(int pid, TimeSpan duration, string output, CancellationToken cancellationToken) =>
         CpuSampler.RecordAsync(pid, [new(ClrTraceEventParser.ProviderName, EventLevel.Verbose, RuntimeKeywords)], duration, output, cancellationToken);
 
     /// <param name="include">When set, only allocations with a frame matching it are counted.</param>
-    public static AllocationProfile Read(string path, Regex? include)
+    public static AllocationProfile Read(string path, Regex? include, int maxDistinct = MaxDistinct)
     {
+        int pairs = 0;
         Dictionary<string, Group> byType = [with(StringComparer.Ordinal)];
         Dictionary<string, Group> bySite = [with(StringComparer.Ordinal)];
         Dictionary<string, (string[] Frames, long Events, long Bytes)> byStack = [with(StringComparer.Ordinal)];
@@ -54,12 +61,14 @@ internal static class AllocationSampler
                 string type = string.IsNullOrEmpty(data.TypeName) ? "?" : data.TypeName;
                 string site = NetTraceReader.InnermostApplicationFrame(frames);
                 long bytes = data.AllocationAmount64;
-                Add(byType, type, site, bytes);
-                Add(bySite, site, type, bytes);
+                Add(byType, type, site, bytes, ref pairs, maxDistinct);
+                Add(bySite, site, type, bytes, ref pairs, maxDistinct);
 
                 string[] stack = frames.Length > MaxStackFrames ? frames[..MaxStackFrames] : frames;
                 string key = string.Join('\n', [type, .. stack]);
-                (string[] Frames, long Events, long Bytes) seen = byStack.GetValueOrDefault(key, ([$"new {type}", .. stack], 0, 0));
+                if (!byStack.ContainsKey(key) && byStack.Count >= maxDistinct)
+                    key = Unkept;
+                (string[] Frames, long Events, long Bytes) seen = byStack.GetValueOrDefault(key, (key == Unkept ? [Unkept] : [$"new {type}", .. stack], 0, 0));
                 byStack[key] = (seen.Frames, seen.Events + 1, seen.Bytes + bytes);
             };
             source.Process();
@@ -78,12 +87,21 @@ internal static class AllocationSampler
         return new AllocationProfile(Sorted(byType), Sorted(bySite), stacks);
     }
 
-    private static void Add(Dictionary<string, Group> groups, string name, string other, long bytes)
+    /// <remarks>Types and methods are as many as the code has; the pairs of them, counted by <paramref name="pairs"/> across both groupings, are bounded.</remarks>
+    private static void Add(Dictionary<string, Group> groups, string name, string other, long bytes, ref int pairs, int maxDistinct)
     {
         if (!groups.TryGetValue(name, out Group? group))
             groups[name] = group = new Group();
         group.Events++;
         group.Bytes += bytes;
+        if (!group.ByOther.ContainsKey(other))
+        {
+            if (pairs >= maxDistinct)
+                other = Unkept;
+            else
+                pairs++;
+        }
+
         group.ByOther[other] = group.ByOther.GetValueOrDefault(other) + bytes;
     }
 

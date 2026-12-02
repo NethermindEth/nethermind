@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using NuGet.Packaging;
 using NuGet.Packaging.Core;
 using NuGet.Packaging.Signing;
+using NuGet.Versioning;
 
 namespace Nethermind.Tools.ProfilingMcp.Memory;
 
@@ -208,6 +209,9 @@ internal static partial class DebuggingLibraries
         await using MemoryStream buffer = await FetchAsync(Http, url, DownloadTimeout, cancellationToken);
         await VerifyAsync(buffer, cancellationToken);
         buffer.Position = 0;
+        using (PackageArchiveReader reader = new(buffer, leaveStreamOpen: true))
+            CheckIdentity(await reader.GetIdentityAsync(cancellationToken), package, version);
+        buffer.Position = 0;
         using ZipArchive archive = new(buffer, ZipArchiveMode.Read);
         ZipArchiveEntry entry = archive.GetEntry($"runtimes/{rid}/native/{Dac}")
             ?? throw new InvalidOperationException($"The .NET {version} runtime pack for {rid} has no {Dac}.");
@@ -267,6 +271,14 @@ internal static partial class DebuggingLibraries
         }
 
         CheckSigner(signature.SignerInfo.Certificate, signature.SignedCms.Certificates);
+    }
+
+    /// <summary>Checks that a signed runtime pack is the one that was asked for, so a pack of another version is never cached as this one's.</summary>
+    /// <exception cref="InvalidDataException">Its ID or version differ.</exception>
+    internal static void CheckIdentity(PackageIdentity identity, string id, string version)
+    {
+        if (!string.Equals(identity.Id, id, StringComparison.OrdinalIgnoreCase) || !NuGetVersion.TryParse(version, out NuGetVersion? expected) || identity.Version != expected)
+            throw new InvalidDataException($"Asked for the runtime pack {id} {version}, but got {identity.Id} {identity.Version}.");
     }
 
     /// <summary>Checks that <paramref name="signer"/> is Microsoft's code signing certificate, issued under <see cref="SigningRoot"/>.</summary>

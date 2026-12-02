@@ -231,9 +231,10 @@ internal sealed class ContainerRouter : IAsyncDisposable
                 {
                     await (await entry.Value.Value).DisposeAsync();
                 }
-                catch (Exception)
+                catch (Exception e)
                 {
                     // It failed to start, or saw the router disposed and disposed itself; either way nothing is left to dispose.
+                    Console.Error.WriteLine($"Sidecar connection for {entry.Key.Item2} ended with an error while the router was disposed: {e.Message}");
                 }
             }
         }

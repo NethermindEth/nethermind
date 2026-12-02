@@ -103,6 +103,7 @@ public class ContainerRouterTests
     [TestCase("TMPDIR=/data/tmp\0", null, "runs with TMPDIR=/data/tmp, but the container's configuration has TMPDIR=unset (/tmp),")]
     [TestCase("PATH=/usr/bin\0", "/data/tmp", "runs with TMPDIR=unset (/tmp), but the container's configuration has TMPDIR=/data/tmp,")]
     [TestCase("TMPDIR=/data/tmp\0DOTNET_EnableDiagnostics=0\0", null, "disables the .NET diagnostics port")]
+    [TestCase("DOTNET_EnableDiagnostics=0\0PROFILING_MCP_SIDECAR=profmcp-3f2a6b9c1d0e-0123456789ab\0", null, null)]
     public void Tells_why_the_sidecar_cannot_see_a_process(string environ, string? configured, string? expected) =>
         Assert.That(ContainerSidecar.UnreachableReason(environ, configured), expected is null ? Is.Null : Does.StartWith(expected));
 

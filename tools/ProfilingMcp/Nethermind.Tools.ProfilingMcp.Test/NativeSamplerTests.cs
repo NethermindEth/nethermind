@@ -51,12 +51,13 @@ public class NativeSamplerTests
     [Test]
     public void Finds_the_jit_range_containing_an_address()
     {
-        JitMap jit = JitMap.Parse(["0x1000 10 void [A] A::M1()", "2000 10 void [B] B::M2()", "not a line", "0x3000 0 void [E] Empty::M()"]);
+        JitMap jit = JitMap.Parse(["0x1000 10 void [A] A::M1()", "0x1004 fffffffffffffff0 void [W] Wraps::M()", "2000 10 void [B] B::M2()", "not a line", "0x3000 0 void [E] Empty::M()"]);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(jit.Count, Is.EqualTo(2));
             Assert.That(jit.Find(0x1000), Is.EqualTo("A.M1"));
+            Assert.That(jit.Find(0x1008), Is.EqualTo("A.M1"));
             Assert.That(jit.Find(0x200f), Is.EqualTo("B.M2"));
             Assert.That(jit.Find(0x2010), Is.Null);
             Assert.That(jit.Find(0x0fff), Is.Null);
@@ -235,20 +236,64 @@ public class NativeSamplerTests
     {
         RequirePerf();
 
-        // An idle parent that starts a busy child once perf is attached.
-        using Process parent = Process.Start("sh", ["-c", "sleep 0.5; (while :; do :; done) & sleep 3; kill $!"]);
+        // A busy parent that starts a busy child of another name once told to, after perf has attached.
+        string started = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using Process parent = Process.Start("sh", ["-c", "while [ ! -e \"$0\" ]; do :; done; yes >/dev/null & while :; do :; done", started]);
         string output = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}{NativeSampler.Extension}");
         try
         {
-            await NativeSampler.CollectAsync(parent.Id, TimeSpan.FromSeconds(2), output, cancellationToken);
+            Task sampling = NativeSampler.CollectAsync(parent.Id, TimeSpan.FromSeconds(3), output, cancellationToken);
+            // perf record -p of the parent, which starts sampling once it has attached.
+            string target = $"\0-p\0{parent.Id.ToString(CultureInfo.InvariantCulture)}\0";
+            while (!Directory.EnumerateDirectories("/proc").Any(process => ReadCommandLine(process) is { } line && line.Contains("perf\0record\0", StringComparison.Ordinal) && line.Contains(target, StringComparison.Ordinal)))
+                await Task.Delay(50, cancellationToken);
+            await Task.Delay(500, cancellationToken);
+            await File.WriteAllTextAsync(started, "", cancellationToken);
+            await sampling;
 
-            long samples = File.ReadLines(output).Sum(static line => long.Parse(line[(line.LastIndexOf(' ') + 1)..], CultureInfo.InvariantCulture));
-            Assert.That(samples, Is.LessThan(NativeSampler.Hz / 10), "the child's busy loop was charged to its parent");
+            Dictionary<string, long> byThread = [];
+            foreach (string line in File.ReadLines(output))
+            {
+                string thread = line[..line.IndexOf(']')];
+                byThread[thread] = byThread.GetValueOrDefault(thread) + long.Parse(line[(line.LastIndexOf(' ') + 1)..], CultureInfo.InvariantCulture);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(byThread.GetValueOrDefault("[thread sh"), Is.GreaterThan(NativeSampler.Hz), "the parent's own samples were lost");
+                Assert.That(byThread.GetValueOrDefault("[thread yes"), Is.Zero, "the child's samples were charged to its parent");
+            }
         }
         finally
         {
             parent.Kill(entireProcessTree: true);
             File.Delete(output);
+            File.Delete(started);
+        }
+
+        static string? ReadCommandLine(string process)
+        {
+            try
+            {
+                return File.ReadAllText(Path.Combine(process, "cmdline"));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+    }
+
+    [Test]
+    public void Reads_libraries_through_the_root_of_the_process_it_samples()
+    {
+        if (!OperatingSystem.IsLinux())
+            Assert.Ignore("Needs /proc.");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(NativeSampler.ScriptArguments(Environment.ProcessId, "data"), Is.SupersetOf(new[] { "--pid", "--symfs", $"/proc/{Environment.ProcessId}/root" }));
+            Assert.That(NativeSampler.ScriptArguments(int.MaxValue, "data"), Does.Not.Contain("--symfs"));
         }
     }
 

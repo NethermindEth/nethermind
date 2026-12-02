@@ -103,7 +103,8 @@ public static class NativeMemory
     public static IReadOnlyList<MemoryShare> Attribute(IReadOnlyList<Mapping> mappings, IReadOnlyList<KnownRange> known)
     {
         List<MemoryShare> shares = [];
-        KnownRange[] ranges = [.. known.OrderBy(static r => r.Start)];
+        List<KnownRange> ranges = [.. known];
+        Sorting.SortAscending(ranges, static r => r.Start);
         foreach (Mapping mapping in mappings)
         {
             if (mapping.Rss == 0 && mapping.Swap == 0)
@@ -158,7 +159,7 @@ public static class NativeMemory
         $"{(mapping.Name.Length == 0 ? "mapping" : mapping.Name)} at {mapping.Start:x}, {(mapping.End - mapping.Start) / (1024.0 * 1024):N1} MB";
 
     /// <summary>Bytes of <paramref name="mapping"/> in each label and detail, counting each byte once.</summary>
-    private static Dictionary<(string Label, string? Detail), ulong> Overlaps(Mapping mapping, KnownRange[] sortedRanges)
+    private static Dictionary<(string Label, string? Detail), ulong> Overlaps(Mapping mapping, List<KnownRange> sortedRanges)
     {
         Dictionary<(string, string?), ulong> bytes = [];
         ulong next = mapping.Start;
@@ -256,7 +257,8 @@ public static class NativeMemory
     /// <remarks>A thread running at the moment of reading reports no stack pointer; ClrMD's ranges cover the managed ones among them.</remarks>
     public static IEnumerable<KnownRange> ThreadStackRanges(int pid, IReadOnlyList<Mapping> mappings)
     {
-        Mapping[] sorted = [.. mappings.OrderBy(static m => m.Start)];
+        List<Mapping> sorted = [.. mappings];
+        Sorting.SortAscending(sorted, static m => m.Start);
         foreach (string task in Directory.EnumerateDirectories($"/proc/{pid}/task"))
         {
             string syscall;
@@ -296,9 +298,9 @@ public static class NativeMemory
             : null;
     }
 
-    private static Mapping? Find(Mapping[] sorted, ulong address)
+    private static Mapping? Find(List<Mapping> sorted, ulong address)
     {
-        int low = 0, high = sorted.Length - 1;
+        int low = 0, high = sorted.Count - 1;
         while (low <= high)
         {
             int middle = (low + high) >>> 1;

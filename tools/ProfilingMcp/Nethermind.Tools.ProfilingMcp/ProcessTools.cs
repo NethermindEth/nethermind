@@ -18,7 +18,9 @@ public sealed class ProcessTools
     {
         TextTable table = new("pid", "working set", "name", "path");
         HashSet<int> published = [.. DiagnosticsClient.GetPublishedProcesses()];
-        foreach (int pid in published.Order())
+        int[] pids = [.. published];
+        Array.Sort(pids);
+        foreach (int pid in pids)
         {
             if (pid == Environment.ProcessId)
                 continue;
@@ -34,7 +36,7 @@ public sealed class ProcessTools
             }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException)
             {
-                // Exited between enumeration and inspection.
+                Console.Error.WriteLine($"Left PID {pid} out of the listing, as it exited while being inspected: {e.Message}");
             }
         }
 

@@ -10,6 +10,8 @@ using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Nethermind.Tools.ProfilingMcp.Memory;
+using NuGet.Packaging.Core;
+using NuGet.Versioning;
 using NUnit.Framework;
 
 namespace Nethermind.Tools.ProfilingMcp.Test;
@@ -134,6 +136,19 @@ public class DebuggingLibrariesTests
         using X509Certificate2 signer = signerRequest.Create(root, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddMonths(1), [1, 2, 3, 4]);
 
         Assert.That(() => DebuggingLibraries.CheckSigner(signer, [root, signer]), Throws.InstanceOf<InvalidDataException>());
+    }
+
+    [TestCase("Microsoft.NETCore.App.Runtime.linux-x64", "11.0.0", null)]
+    [TestCase("Microsoft.NETCore.App.Runtime.linux-x64", "11.0.1", "11.0.1")]
+    [TestCase("Microsoft.NETCore.App.Runtime.linux-arm64", "11.0.0", "linux-arm64")]
+    public void Refuses_a_runtime_pack_other_than_the_one_asked_for(string id, string version, string? refusal)
+    {
+        PackageIdentity identity = new(id, NuGetVersion.Parse(version));
+
+        if (refusal is null)
+            Assert.That(() => DebuggingLibraries.CheckIdentity(identity, "microsoft.netcore.app.runtime.linux-x64", "11.0.0"), Throws.Nothing);
+        else
+            Assert.That(() => DebuggingLibraries.CheckIdentity(identity, "microsoft.netcore.app.runtime.linux-x64", "11.0.0"), Throws.InstanceOf<InvalidDataException>().With.Message.Contains(refusal));
     }
 
     [Test]

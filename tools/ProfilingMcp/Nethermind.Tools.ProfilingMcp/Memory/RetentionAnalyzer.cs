@@ -62,8 +62,10 @@ internal static class RetentionAnalyzer
         List<RetentionPath> paths = FindPaths(heap, targets, statics, maxPaths, maxVisited, out bool complete);
         TimeSpan pathSearch = phase.Elapsed - scan - referrerScan - staticsScan;
 
+        string[] typeNames = [.. matchedTypes];
+        Array.Sort(typeNames);
         return new RetentionReport(
-            [.. matchedTypes.Order()],
+            typeNames,
             targets.Count,
             targetBytes,
             referrers,
@@ -170,8 +172,10 @@ internal static class RetentionAnalyzer
             }
         }
 
+        string[] typeNames = [.. matchedTypes];
+        Array.Sort(typeNames);
         return new RetentionReport(
-            [.. matchedTypes.Order()],
+            typeNames,
             targetCount,
             targetBytes,
             sortedReferrers,

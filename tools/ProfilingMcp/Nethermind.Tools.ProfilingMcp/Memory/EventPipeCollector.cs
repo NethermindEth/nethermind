@@ -90,7 +90,15 @@ internal static class EventPipeCollector
 
                 string name = Field(payload, "Name") ?? "?";
                 bool isRate = Field(payload, "CounterType") == "Sum";
-                double value = payload.TryGetValue(isRate ? "Increment" : "Mean", out object? raw) ? Convert.ToDouble(raw, CultureInfo.InvariantCulture) : 0;
+                double value = 0;
+                if (payload.TryGetValue(isRate ? "Increment" : "Mean", out object? raw))
+                {
+                    // Another EventSource of the same name can describe the field as something else.
+                    if (Numeric(raw) is not { } number)
+                        return;
+                    value = number;
+                }
+
                 if (!samples.TryGetValue(name, out (string DisplayName, string Units, bool IsRate, List<double> Values) series))
                 {
                     series = (Field(payload, "DisplayName") ?? name, Field(payload, "DisplayUnits") ?? "", isRate, []);
@@ -125,6 +133,10 @@ internal static class EventPipeCollector
         summaries.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
         return (summaries, gc.ToSummary());
     }
+
+    /// <summary>The value of a counter's <c>Mean</c> or <c>Increment</c> field, or null when it is not a number.</summary>
+    internal static double? Numeric(object? raw) =>
+        raw is IConvertible value && value.GetTypeCode() is >= TypeCode.SByte and <= TypeCode.Decimal ? value.ToDouble(CultureInfo.InvariantCulture) : null;
 
     private static string? Field(IDictionary<string, object> payload, string name) =>
         payload.TryGetValue(name, out object? value) ? value?.ToString() : null;

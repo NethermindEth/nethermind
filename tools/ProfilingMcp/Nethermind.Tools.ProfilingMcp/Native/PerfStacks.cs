@@ -102,7 +102,7 @@ public sealed class JitMap
         foreach (string line in lines)
         {
             string[] parts = line.Split(' ', 3);
-            if (parts.Length == 3 && TryParseHex(parts[0], out ulong start) && TryParseHex(parts[1], out ulong size) && size > 0)
+            if (parts.Length == 3 && TryParseHex(parts[0], out ulong start) && TryParseHex(parts[1], out ulong size) && size > 0 && size <= ulong.MaxValue - start)
             {
                 if (ranges.Count == maxRanges)
                     throw new InvalidDataException($"The perf map has more than {maxRanges:N0} entries.");

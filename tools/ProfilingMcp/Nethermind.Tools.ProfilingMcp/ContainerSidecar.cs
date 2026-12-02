@@ -218,7 +218,7 @@ internal static class ContainerSidecar
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                // The process ended, or belongs to the target and is not readable.
+                Console.Error.WriteLine($"Skipped PID {pid} while looking for running servers, as it ended or cannot be read: {e.Message}");
             }
         }
 
@@ -244,24 +244,25 @@ internal static class ContainerSidecar
 
             try
             {
-                if (new FileInfo(Path.Combine(process, "ns", "mnt")).LinkTarget == ownMounts || !File.ReadAllText(Path.Combine(process, "maps")).Contains("/libcoreclr.so", StringComparison.Ordinal))
+                string name = File.ReadAllText(Path.Combine(process, "comm")).TrimEnd();
+                if (new FileInfo(Path.Combine(process, "ns", "mnt")).LinkTarget == ownMounts ||
+                    !ProcessTools.Matches(filter, name, new FileInfo(Path.Combine(process, "exe")).LinkTarget ?? "") ||
+                    !File.ReadAllText(Path.Combine(process, "maps")).Contains("/libcoreclr.so", StringComparison.Ordinal))
                     continue;
 
-                string name = File.ReadAllText(Path.Combine(process, "comm")).TrimEnd();
-                if (ProcessTools.Matches(filter, name, new FileInfo(Path.Combine(process, "exe")).LinkTarget ?? "") &&
-                    UnreachableReason(File.ReadAllText(Path.Combine(process, "environ")), configured) is { } reason)
+                if (UnreachableReason(File.ReadAllText(Path.Combine(process, "environ")), configured) is { } reason)
                     unreachable.Add($"PID {pid} ({name}) {reason}.");
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                // The process ended.
+                Console.Error.WriteLine($"Skipped PID {pid} while looking for unreachable .NET processes, as it ended or cannot be read: {e.Message}");
             }
         }
 
         return unreachable;
     }
 
-    /// <summary>Why a .NET process with the given <c>/proc/&lt;pid&gt;/environ</c> publishes no socket the sidecar sees, or null when nothing in it explains that.</summary>
+    /// <summary>Why a .NET process with the given <c>/proc/&lt;pid&gt;/environ</c> publishes no socket the sidecar sees, or null when nothing in it explains that or it is a profiler sidecar's own.</summary>
     /// <param name="configured">The TMPDIR of the container's configuration, or null when it sets none.</param>
     internal static string? UnreachableReason(string environ, string? configured)
     {
@@ -272,6 +273,10 @@ internal static class ContainerSidecar
             if (equals > 0)
                 environment[entry[..equals]] = entry[(equals + 1)..];
         }
+
+        // Another sidecar of the same target, such as one left from an earlier image, turns its own diagnostics off.
+        if (environment.ContainsKey(NameVariable))
+            return null;
 
         if (environment.GetValueOrDefault("DOTNET_EnableDiagnostics") == "0" || environment.GetValueOrDefault("DOTNET_EnableDiagnostics_IPC") == "0")
             return "disables the .NET diagnostics port (DOTNET_EnableDiagnostics=0)";
@@ -334,9 +339,10 @@ internal static class ContainerSidecar
                 Directory.CreateDirectory(Path.GetDirectoryName(temp)!);
                 File.CreateSymbolicLink(temp, target);
             }
-            catch (IOException)
+            catch (IOException e)
             {
                 // Another server in the sidecar is replacing it at the same time; look again.
+                Console.Error.WriteLine($"Looking again for the temp folder link, as it changed while being replaced: {e.Message}");
             }
         }
     }
@@ -569,9 +575,9 @@ internal static class ContainerSidecar
             {
                 process.Kill(entireProcessTree: true);
             }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException e)
             {
-                // It has already exited.
+                Console.Error.WriteLine($"'{command}' had already exited when its time ran out: {e.Message}");
             }
         });
 

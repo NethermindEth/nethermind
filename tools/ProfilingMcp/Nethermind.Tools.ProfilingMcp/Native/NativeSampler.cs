@@ -68,8 +68,7 @@ public static class NativeSampler
 
             JitMap jit = isDotNet ? JitMap.Load(perfMap) : JitMap.Empty;
             PerfScriptFolder folder = new(jit);
-            // perf record -p also follows children started during the sample; --pid keeps the threads of the process itself, new ones included.
-            await RunPerfAsync(["script", "--input", data, "--pid", pid.ToString(CultureInfo.InvariantCulture), "-F", "comm,tid,ip,sym,dso"], folder.Add, cancellationToken);
+            await RunPerfAsync(ScriptArguments(pid, data), folder.Add, cancellationToken);
             await File.WriteAllLinesAsync(output, folder.Fold(), cancellationToken);
             return isDotNet ? (perfMap, jit.Count, leaveOn) : null;
         }
@@ -85,6 +84,22 @@ public static class NativeSampler
                     DisablePerfMap(runtime, perfMap);
             }
         }
+    }
+
+    /// <summary>The <c>perf script</c> command line that prints the samples of <paramref name="pid"/> recorded in <paramref name="data"/>.</summary>
+    /// <remarks>
+    /// <c>perf record -p</c> also follows children started during the sample; <c>--pid</c> keeps the threads of the process itself, new ones
+    /// included. Libraries are read through the process's root, as it sees them: perf cannot enter the mount namespace of a target in another
+    /// container, and would otherwise name its frames from a different build at the same path in this one. A root that cannot be read, as for
+    /// another user's process, leaves perf to its own lookup.
+    /// </remarks>
+    internal static string[] ScriptArguments(int pid, string data)
+    {
+        string id = pid.ToString(CultureInfo.InvariantCulture);
+        string root = $"/proc/{id}/root";
+        return Directory.Exists(root + "/")
+            ? ["script", "--input", data, "--pid", id, "--symfs", root, "-F", "comm,tid,ip,sym,dso"]
+            : ["script", "--input", data, "--pid", id, "-F", "comm,tid,ip,sym,dso"];
     }
 
     /// <summary>Deletes a recording, and the copy perf keeps of an earlier one at the same path, as a failed attempt of <see cref="RecordAsync"/> leaves.</summary>
@@ -206,7 +221,7 @@ public static class NativeSampler
         }
         catch (Exception e) when (e is ServerNotAvailableException or ServerErrorException or TimeoutException)
         {
-            // The process exited.
+            Console.Error.WriteLine($"Could not turn the perf map off, as the process likely exited: {e.Message}");
         }
 
         // The runtime would otherwise leave them in the target's temp folder; it writes them afresh when enabled again.
@@ -264,9 +279,9 @@ public static class NativeSampler
                 {
                     process.Kill(entireProcessTree: true);
                 }
-                catch (InvalidOperationException)
+                catch (InvalidOperationException e)
                 {
-                    // It has already exited.
+                    Console.Error.WriteLine($"perf had already exited when it was cancelled: {e.Message}");
                 }
             });
             Task<string> error = process.StandardError.ReadToEndAsync(CancellationToken.None);
