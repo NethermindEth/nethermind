@@ -663,10 +663,7 @@ namespace Nethermind.Synchronization.Blocks
                         continue;
                     }
 
-                    Block block = new(entry.Header, body)
-                    {
-                        EncodedBlockAccessList = entry.EncodedAccessList
-                    };
+                    Block block = CreateBlock(entry, body);
 
                     if (_logger.IsTrace) _logger.Trace($"Adding block to requests map {entry.Header.Number}");
                     entry.Block = block;
@@ -716,13 +713,7 @@ namespace Nethermind.Synchronization.Blocks
                     continue;
                 }
 
-                Block block = new(entry.Header, body)
-                {
-                    EncodedBlockAccessList = entry.EncodedAccessList,
-                    // A block committing to the empty proof carries it, so it is stored and served as for a block from newPayload.
-                    DependencyProof = entry.DependencyProof
-                        ?? (entry.Header.DependencyProofHash == Keccak.OfAnEmptyString ? Array.Empty<byte>() : null)
-                };
+                Block block = CreateBlock(entry, body);
 
                 if (_logger.IsTrace) _logger.Trace($"Adding block to requests map {entry.Header.Number}");
                 entry.Block = block;
@@ -883,6 +874,14 @@ namespace Nethermind.Synchronization.Blocks
 
             return result;
         }
+
+        private static Block CreateBlock(BlockEntry entry, BlockBody body) => new(entry.Header, body)
+        {
+            EncodedBlockAccessList = entry.EncodedAccessList,
+            // A block committing to the empty proof carries it, so it is stored and served as for a block from newPayload.
+            DependencyProof = entry.DependencyProof
+                ?? (entry.Header.DependencyProofHash == Keccak.OfAnEmptyString ? Array.Empty<byte>() : null)
+        };
 
         /// <summary>Takes the EIP-8141 dependency proofs of a response, by EIP-8512 rules.</summary>
         /// <remarks>An empty entry, or one past a response the soft limit cut short, is requested again without penalty; a
