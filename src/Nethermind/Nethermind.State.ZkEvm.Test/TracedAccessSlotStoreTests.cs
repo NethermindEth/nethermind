@@ -85,6 +85,40 @@ public class TracedAccessSlotStoreTests
         }
     }
 
+    /// <summary>
+    /// A slot the block read before reads its current value without recording the read again, and the block access list
+    /// still holds the read once.
+    /// </summary>
+    [Test]
+    public void Repeated_block_read_reads_current_value_and_lists_one_read()
+    {
+        (TracedAccessWorldState state, _, IDisposable scope) = CreateState(parallel: false, generating: true);
+        using (scope)
+        {
+            state.Get(in Cell, out UInt256 first);
+            state.Get(in OtherCell, out _);
+            state.Get(in Cell, out UInt256 again);
+            state.Get(in OtherCell, out _);
+            IGuestSlotStore slotStore = state;
+            int slot = slotStore.ReadForStore(in OtherCell, out UInt256 current, out _);
+            slotStore.WriteAt(slot, in OtherCell, in current, 5);
+            state.Get(in OtherCell, out UInt256 written);
+            state.Get(in Cell, out _);
+            state.Get(in OtherCell, out UInt256 writtenAgain);
+
+            AccountChangesAtIndex changes = state.GetGeneratingBlockAccessList()!.GetAccountChanges(Contract)!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(first, Is.EqualTo(TrieValue));
+                Assert.That(again, Is.EqualTo(TrieValue), "read again");
+                Assert.That(written, Is.EqualTo((UInt256)5), "read after a write");
+                Assert.That(writtenAgain, Is.EqualTo((UInt256)5), "read again after a write");
+                Assert.That(changes.StorageReads, Is.EquivalentTo(new[] { Cell.Index }), "the written slot is a change, not a read");
+                Assert.That(changes.StorageChanges.Select(static change => change.Key), Is.EquivalentTo(new[] { OtherCell.Index }), "the written slot");
+            }
+        }
+    }
+
     private static void Prepare(TracedAccessWorldState state, Scenario scenario)
     {
         if (scenario is not (Scenario.AfterClear or Scenario.OtherReadThenSameValue or Scenario.OtherReadThenNewValue)) return;
