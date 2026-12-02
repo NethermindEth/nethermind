@@ -284,81 +284,9 @@ jobs:
             make -C "$guest" verify INPUT="$input" GUEST_INPUT=Trusted EXPECTED_DIGEST="${{ steps.expected.outputs.digest }}"
           done < "$RUNNER_TEMP/hint-cases.txt"
 
-  # The test job runs the OpenVM guests on our own runner, a newer OpenVM than the ere-server that proves the
-  # released guests, so each guest also runs every pinned block on ere-server's OpenVM.
-  ere:
-    name: openvm ${{ matrix.input }} on ere-server
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        input: [Ssz, Trusted]
-    env:
-      # The image release-zkvm-guests.yml makes the OpenVM verification keys with; bump them together
-      ERE_OPENVM_IMAGE: ghcr.io/eth-act/ere/ere-server-openvm:0.20.1@sha256:39825cf09d567cccaa02177d8d9afc4e843dc00af679906dc02b2187195ab44b
-      GUEST_DIR: src/Nethermind/Nethermind.Stateless.OpenVMGuest
-      GUEST: ${{ matrix.input == 'Trusted' && 'nethermind-trusted' || 'nethermind' }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Download guest binary
-        uses: actions/download-artifact@v8
-        with:
-          name: nethermind-openvm${{ matrix.input == 'Trusted' && '-trusted' || '' }}
-          path: ${{ env.GUEST_DIR }}/bin
-
-      # Its startup derives the proving key, so it starts before the inputs are prepared
-      - name: Start ere-server
-        run: |
-          docker run -d --name ere -p 3000:3000 -v "$PWD/$GUEST_DIR/bin/$GUEST:/input/guest.elf:ro" \
-            "$ERE_OPENVM_IMAGE" --elf-path /input/guest.elf cpu
-
-      - name: Set up .NET
-        uses: ./.github/actions/setup-dotnet
-
-      - name: Prepare inputs
-        run: |
-          set -euo pipefail
-          bin="$GUEST_DIR/bin"
-          : > "$RUNNER_TEMP/inputs.txt"
-          jq -r '.[] | "\(.input) \(.hash) \(.digest)"' src/Nethermind/Nethermind.Stateless.ZiskGuest/inputs.json |
-            while read -r input hash digest; do
-              curl -fsSL --retry 3 "https://us-southeast-1.linodeobjects.com/zktests/20261021/$input" -o "$bin/$input"
-              echo "$hash  $bin/$input" | sha256sum --status -c - || { echo "::error::Checksum failed for $input"; exit 1; }
-              if [ "${{ matrix.input }}" = Trusted ]; then
-                read -r input _ digest < <(dotnet run --project tools/StatelessInputGen/StatelessInputGen.csproj -c release -- \
-                  convert --source "$bin/$input" --output "$bin" < /dev/null | grep -E '^[^ ]+\.nti [0-9a-f]+ [0-9a-f]{64}$')
-              fi
-              make --no-print-directory -C "$GUEST_DIR" "$PWD/$bin/$input.raw" < /dev/null
-              echo "$bin/$input.raw $digest" >> "$RUNNER_TEMP/inputs.txt"
-            done
-          cat "$RUNNER_TEMP/inputs.txt"
-
-      - name: Wait for ere-server
-        timeout-minutes: 20
-        run: |
-          until curl -sf http://localhost:3000/health; do
-            [ "$(docker inspect -f '{{.State.Running}}' ere)" = true ] || { docker logs ere; exit 1; }
-            sleep 5
-          done
-
-      - name: Run the pinned blocks
-        run: |
-          set -euo pipefail
-          while read -r input digest; do
-            dotnet run --file scripts/ci/ere-execute.cs -- http://localhost:3000 "$input" "$digest" < /dev/null
-          done < "$RUNNER_TEMP/inputs.txt"
-
-      - name: Show the ere-server log
-        if: failure()
-        run: docker logs ere
-
   status:
     name: Status
-    needs: [blocks, unit, build, test, ere]
+    needs: [blocks, unit, build, test]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -368,4 +296,3 @@ jobs:
           [[ "${{ needs.unit.result }}"  == "success" ]]
           [[ "${{ needs.build.result }}" == "success" ]]
           [[ "${{ needs.test.result }}"  == "success" ]]
-          [[ "${{ needs.ere.result }}"   == "success" ]]

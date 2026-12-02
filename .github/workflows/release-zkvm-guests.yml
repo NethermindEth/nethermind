@@ -74,7 +74,7 @@ jobs:
             [sp1]=sha256:955279c0632fd2a33f3d6d1a33aac1ace70587fdde7180956836193360ed015e
             [openvm]=sha256:39825cf09d567cccaa02177d8d9afc4e843dc00af679906dc02b2187195ab44b
           )
-          # The OpenVM of ere-server, which proves the guest and runs it in stateless-tests.yml (ERE_OPENVM_IMAGE)
+          # The OpenVM of ere-server, which proves the guest; the runner it is tested on is a newer one
           declare -A ere_zkvm_versions=([openvm]=2.1.0-preview)
           assets=()
           digests=
