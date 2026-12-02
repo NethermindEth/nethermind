@@ -76,7 +76,7 @@ public class DependencyProofProcessingTests
         byte[]? proof = delivery switch
         {
             ProofDelivery.Carried => block.DependencyProof,
-            ProofDelivery.Tampered => [TestHandler.ProofVersion, 0xff],
+            ProofDelivery.Tampered => [0x7f, 0xff],
             _ => null,
         };
         BlockRemovedEventArgs result = await Suggest(chain, Received(block, proof));
@@ -134,16 +134,14 @@ public class DependencyProofProcessingTests
     /// <summary>A proof version whose proof names its block's number, so a proof for another block does not prove it.</summary>
     private sealed class TestHandler : IDependencyProofHandler
     {
-        public const byte ProofVersion = 0x7f;
-
         public int Built { get; private set; }
         public int Restored { get; private set; }
         public List<byte[]?> Attached { get; } = [];
 
-        public byte Version => ProofVersion;
+        public bool IsActive(IReleaseSpec spec) => spec.IsDependencyProofEnabled;
         public int MaxBytes => 64;
 
-        public static byte[] ProofOf(Block block) => [ProofVersion, (byte)block.Number];
+        public static byte[] ProofOf(Block block) => [0x7f, (byte)block.Number];
 
         public IDisposable? Attach(Block block, byte[]? proof, bool trusted)
         {

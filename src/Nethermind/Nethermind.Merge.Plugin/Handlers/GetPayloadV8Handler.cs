@@ -10,16 +10,16 @@ using Nethermind.Merge.Plugin.Data;
 
 namespace Nethermind.Merge.Plugin.Handlers;
 
-/// <summary>Handles <c>engine_getPayloadV7</c>, which returns the EIP-8141 dependency proof with the payload.</summary>
-public class GetPayloadV7Handler(
+/// <summary>Handles <c>engine_getPayloadV8</c>, which returns the EIP-8141 dependency proof with the payload.</summary>
+public class GetPayloadV8Handler(
     IPayloadPreparationService payloadPreparationService,
     ISpecProvider specProvider,
     ILogManager logManager,
     IBuilderOverridePolicy builderOverridePolicy)
-    : GetPayloadHandlerBase<GetPayloadV7Result>(EngineApiVersions.GetPayload.V7, payloadPreparationService, specProvider, logManager, builderOverridePolicy)
+    : GetPayloadHandlerBase<GetPayloadV8Result>(EngineApiVersions.GetPayload.V8, payloadPreparationService, specProvider, logManager, builderOverridePolicy)
 {
     // ExecutionPayloadV5 extends Amsterdam's payload, so a frame fork without Amsterdam has no payload version.
     protected override bool ValidateFork(IReleaseSpec spec) => spec.IsDependencyProofEnabled && spec.IsAmsterdamEnabled;
 
-    protected override GetPayloadV7Result GetPayloadResultFromBlock(IBlockProductionContext context) => new GetPayloadV7DirectResponse(context.CurrentBestBlock!, context.BlockFees, new BlobsBundleV2(context.CurrentBestBlock!), context.CurrentBestBlock!.ExecutionRequests!, ShouldOverrideBuilder(context.CurrentBestBlock!));
+    protected override GetPayloadV8Result GetPayloadResultFromBlock(IBlockProductionContext context) => new GetPayloadV8DirectResponse(context.CurrentBestBlock!, context.BlockFees, new BlobsBundleV2(context.CurrentBestBlock!), context.CurrentBestBlock!.ExecutionRequests!, ShouldOverrideBuilder(context.CurrentBestBlock!));
 }

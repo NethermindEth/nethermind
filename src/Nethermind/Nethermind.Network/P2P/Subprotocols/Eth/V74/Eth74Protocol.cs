@@ -40,9 +40,4 @@ public static class Eth74Protocol
     /// past the limit by at most one EIP-8141 <c>MAX_DEPENDENCY_PROOF_BYTES</c> proof and its 4-byte prefix; the rest is the request ID
     /// and the two list prefixes. Peers with a larger soft limit exceed this local cap.</remarks>
     public const int LocalMaxResponseBytes = SoftResponseLimit + Eip8141Constants.MaxDependencyProofBytes + 4 + 19;
-
-    /// <summary>Whether an advertised uncompressed size exceeds this client's cap for an <c>eth/74</c> message, checked before
-    /// decompression.</summary>
-    public static bool ExceedsMessageLimit(int code, int uncompressedLength) =>
-        code == Eth74MessageCode.DependencyProofs && uncompressedLength > LocalMaxResponseBytes;
 }

@@ -640,7 +640,7 @@ public partial class EngineModuleTests
                 Substitute.For<IAsyncHandler<byte[], GetPayloadV4Result?>>(),
                 Substitute.For<IAsyncHandler<byte[], GetPayloadV5Result?>>(),
                 Substitute.For<IAsyncHandler<byte[], GetPayloadV6Result?>>(),
-                Substitute.For<IAsyncHandler<byte[], GetPayloadV7Result?>>(),
+                Substitute.For<IAsyncHandler<byte[], GetPayloadV8Result?>>(),
                 newPayloadHandlerMock,
                 Substitute.For<IForkchoiceUpdatedHandler>(),
                 Substitute.For<IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV1Result?>>>(),

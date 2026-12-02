@@ -51,7 +51,7 @@ public class Eth74ProtocolHandler(
     ITxGossipPolicy? transactionsGossipPolicy = null)
     : Eth72ProtocolHandler(session, serializer, nodeStatsManager, syncServer, backgroundTaskScheduler, txPool, gossipPolicy, forkInfo,
         logManager, txPoolConfig, specProvider, blobCustodyTracker, sparseBlobPoolPeerRegistry, transactionsGossipPolicy),
-    ISyncPeer, IStaticProtocolInfo
+    ISyncPeer, IStaticProtocolInfo, IMessageDataLimits
 {
     private static readonly Func<DependencyProofsMessage, int, DependencyProofsMessage> SelectProofs = static (message, _) => message;
 
@@ -67,6 +67,11 @@ public class Eth74ProtocolHandler(
     public new static byte Version => EthVersions.Eth74;
     public override byte ProtocolVersion => Version;
     public override int MessageIdSpaceSize => Eth74Protocol.MessageIdSpaceSize;
+
+    /// <inheritdoc/>
+    /// <remarks>Caps <c>DependencyProofs</c> at <see cref="Eth74Protocol.LocalMaxResponseBytes"/>.</remarks>
+    public virtual int GetMaxMessageDataLength(int messageId) =>
+        messageId == Eth74MessageCode.DependencyProofs ? Eth74Protocol.LocalMaxResponseBytes : int.MaxValue;
 
     public override void Init()
     {
