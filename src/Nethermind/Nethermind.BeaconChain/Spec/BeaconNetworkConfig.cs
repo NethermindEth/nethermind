@@ -25,13 +25,19 @@ namespace Nethermind.BeaconChain.Spec;
 /// The file stands in for a built-in <see cref="BeaconNetwork"/>: it gives the fork versions and the Altair and Bellatrix epochs,
 /// and <c>genesis.ssz</c> gives the genesis time and genesis validators root. Everything else this release either derives from
 /// the execution chainspec, as for a built-in network, or fixes at compile time, so the file may only repeat it
-/// (<see cref="ThrowIfContradicts"/>). Keys this release does not use are ignored.
+/// (<see cref="ThrowIfContradicts"/>). Keys this release does not use are only served by the beacon API.
 /// </remarks>
 internal sealed class BeaconNetworkConfig(string path, Dictionary<string, string?> values, BlobScheduleEntry[] blobSchedule, BeaconNetwork network)
 {
     private const string GenesisStateFileName = "genesis.ssz";
 
     public BeaconNetwork Network => network;
+
+    /// <summary>The keys that hold a single value, as written.</summary>
+    public Dictionary<string, string> Scalars { get; } = values.Where(static entry => entry.Value is not null).ToDictionary(static entry => entry.Key, static entry => entry.Value!);
+
+    /// <summary>The <c>BLOB_SCHEDULE</c> entries, without those at <c>FAR_FUTURE_EPOCH</c>.</summary>
+    public BlobScheduleEntry[] BlobSchedule => blobSchedule;
 
     /// <summary>Reads <paramref name="path"/> and the <c>genesis.ssz</c> in its directory as the network of <paramref name="chainId"/>.</summary>
     /// <exception cref="InvalidConfigurationException">Either file is unreadable, the config lacks a fork version or the Altair or Bellatrix epoch,

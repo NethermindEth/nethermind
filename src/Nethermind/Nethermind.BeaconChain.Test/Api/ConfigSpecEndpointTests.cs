@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Test.Spec;
 
 namespace Nethermind.BeaconChain.Test.Api;
 
@@ -17,8 +18,10 @@ public class ConfigSpecEndpointTests
     /// <summary>The keys this endpoint serves beyond the pinned files: the slot time in seconds that the pinned config replaced by <c>SLOT_DURATION_MS</c>.</summary>
     private static readonly string[] ServedBeyondPinnedFiles = ["SECONDS_PER_SLOT"];
 
-    private static Dictionary<string, string> PinnedScalars() =>
-        ScalarLine.Matches(PinnedMainnetSpec.Yaml)
+    private static Dictionary<string, string> PinnedScalars() => Scalars(PinnedMainnetSpec.Yaml);
+
+    private static Dictionary<string, string> Scalars(string yaml) =>
+        ScalarLine.Matches(yaml)
             .Select(m => (Key: m.Groups["key"].Value, Value: Unquote(m.Groups["value"].Value)))
             .Where(entry => entry.Value.Length > 0 && entry.Value != "[]")
             .ToDictionary(entry => entry.Key, entry => entry.Value);
@@ -153,6 +156,20 @@ public class ConfigSpecEndpointTests
             Assert.That(compared, Has.Count.GreaterThan(60), "the comparison must reach most preset constants");
             Assert.That(mismatched, Is.Empty);
         }
+    }
+
+    [Test]
+    public async Task A_network_config_file_serves_its_own_value_for_every_key_it_sets([Values] bool throughContainer)
+    {
+        JsonElement served = await ServedSpecAsync(BeaconChainSpecTests.ForDevnet(BeaconChainSpecTests.DevnetConfig, writeGenesisState: true, chainspecGenesisTime: null, throughContainer: throughContainer));
+        Dictionary<string, string> configured = Scalars(BeaconChainSpecTests.DevnetConfig);
+
+        using IDisposable assertionScope = Assert.EnterMultipleScope();
+        Assert.That(configured, Has.Count.GreaterThan(25));
+        Assert.That(configured.Where(entry => !served.TryGetProperty(entry.Key, out JsonElement actual) || actual.GetString() != entry.Value)
+            .Select(entry => $"{entry.Key}={(served.TryGetProperty(entry.Key, out JsonElement actual) ? actual.ToString() : "missing")} (configured {entry.Value})"), Is.Empty);
+        Assert.That(served.GetProperty("BLOB_SCHEDULE").EnumerateArray().Select(e => (e.GetProperty("EPOCH").GetString(), e.GetProperty("MAX_BLOBS_PER_BLOCK").GetString())),
+            Is.EqualTo(ScheduleEntry.Matches(BeaconChainSpecTests.DevnetConfig).Select(m => (m.Groups["epoch"].Value, m.Groups["blobs"].Value))));
     }
 
     // eth-clients hoodi and sepolia metadata/config.yaml.
