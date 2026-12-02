@@ -10,8 +10,9 @@ namespace Nethermind.Facade;
 /// A chain registers one to give <c>eth_call</c> rules of its own, such as running calls without charging fees, by
 /// composing them around its transaction processor. Without one, <c>eth_call</c> runs on the processor itself.
 /// <para>
-/// The wrapper runs everything the call runs: the call itself, with <see cref="ExecutionOptions.SkipValidation"/> and
-/// <see cref="ExecutionOptions.BuildUp"/>, and the rerun that names an exceptional halt, as a
+/// The wrapper runs everything the call runs: the call itself, with <see cref="ExecutionOptions.SkipValidation"/>,
+/// <see cref="ExecutionOptions.BuildUp"/> and <see cref="ExecutionOptions.SkipRollupFees"/>, and the rerun that names
+/// an exceptional halt, as a
 /// <see cref="ExecutionOptions.CommitAndRestore"/> call. Estimates, access lists, traces and simulations run on the
 /// processor unwrapped.
 /// </para>

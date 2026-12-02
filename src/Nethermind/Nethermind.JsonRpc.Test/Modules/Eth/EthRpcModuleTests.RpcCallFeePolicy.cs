@@ -200,7 +200,7 @@ public partial class EthRpcModuleTests
             Assert.That((string?)response["error"]?["message"], Does.Contain("invalid opcode"), response.ToString());
             Assert.That(executions.Options, Is.EqualTo(new[]
             {
-                ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp,
+                ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees,
                 ExecutionOptions.CommitAndRestore,
             }), "the call and its diagnostic rerun both run through the decorator");
         }
