@@ -9,6 +9,7 @@ using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Threading;
 using Nethermind.Int256;
+using Nethermind.State;
 using static Nethermind.Evm.State.IWorldStateScopeProvider;
 
 namespace Nethermind.Consensus.Producers;
@@ -19,25 +20,39 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
     private readonly Dictionary<AddressAsKey, Account?> _accounts = [];
     private readonly Dictionary<AddressAsKey, SlotWrites> _storage = [];
 
-    // Each contract gets its own batch before the world's parallel storage flush starts.
     private sealed class SlotWrites(int estimate) : IStorageWriteBatch
     {
         internal readonly Dictionary<UInt256, UInt256> Slots = [with(estimate)];
         internal bool Cleared;
+        internal bool HadParentStorage;
+        internal IStorageWriteBatch? Destination;
 
-        public void Set(in UInt256 index, in UInt256 value) => Slots[index] = value;
+        public void Set(in UInt256 index, in UInt256 value)
+        {
+            Slots[index] = value;
+            Destination?.Set(in index, in value);
+        }
         public void Clear()
         {
             Slots.Clear();
             Cleared = true;
+            Destination?.Clear();
         }
-        public void Dispose() { }
+
+        public void Dispose()
+        {
+            IStorageWriteBatch? destination = Destination;
+            Destination = null;
+            destination?.Dispose();
+        }
     }
 
     public event EventHandler<AccountUpdated>? OnAccountUpdated;
     public void Set(Address key, Account? account) => _accounts[key] = account;
 
-    public IStorageWriteBatch CreateStorageWriteBatch(Address key, int estimatedEntries)
+    public IStorageWriteBatch CreateStorageWriteBatch(Address key, int estimatedEntries) => AddStorage(key, estimatedEntries);
+
+    private SlotWrites AddStorage(Address key, int estimatedEntries)
     {
         SlotWrites storage = new(estimatedEntries);
         _storage.Add(key, storage);
@@ -45,6 +60,55 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
     }
 
     public void Dispose() { }
+
+    /// <summary>Records a fresh candidate's changes as the underlying batch builds its trie.</summary>
+    internal IWorldStateWriteBatch WriteThrough(IScope parent, IWorldStateWriteBatch destination) => new FirstBatch(this, parent, destination);
+
+    internal bool CanRetainFreshTrie { get; private set; } = true;
+
+    private sealed class FirstBatch(PayloadStateChanges changes, IScope parent, IWorldStateWriteBatch destination) : IWorldStateWriteBatch
+    {
+        public event EventHandler<AccountUpdated> OnAccountUpdated
+        {
+            add => destination.OnAccountUpdated += value;
+            remove => destination.OnAccountUpdated -= value;
+        }
+
+        public void Set(Address key, Account? account)
+        {
+            if (changes.CanRetainFreshTrie && (account?.StorageRoot ?? Keccak.EmptyTreeHash) != (parent.Get(key)?.StorageRoot ?? Keccak.EmptyTreeHash))
+                changes.CanRetainFreshTrie = false;
+            changes.Set(key, account);
+            destination.Set(key, account);
+        }
+
+        public IStorageWriteBatch CreateStorageWriteBatch(Address key, int estimatedEntries)
+        {
+            SlotWrites slots = changes.AddStorage(key, estimatedEntries);
+            slots.HadParentStorage = parent.Get(key)?.HasStorage == true;
+            slots.Destination = destination.CreateStorageWriteBatch(key, estimatedEntries);
+            return slots;
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                // All writers are opened before the workers start. Setup or worker failure can leave some unprocessed.
+                List<Exception>? failures = null;
+                foreach (SlotWrites slots in changes._storage.Values)
+                {
+                    // Clear may erase parent slots absent from this candidate's journal.
+                    if (slots.Cleared && slots.HadParentStorage) changes.CanRetainFreshTrie = false;
+                    if (slots.Destination is null) continue;
+                    try { slots.Dispose(); }
+                    catch (Exception error) { (failures ??= []).Add(error); }
+                }
+                if (failures is not null) throw new AggregateException(failures);
+            }
+            finally { destination.Dispose(); }
+        }
+    }
 
     internal PayloadStatePrefetch? GetPrefetchKeys(Hash256 parentRoot)
     {
@@ -83,6 +147,23 @@ internal sealed class PayloadStateChanges : IWorldStateWriteBatch
         foreach ((AddressAsKey address, Account? account) in _accounts)
             if ((account?.StorageRoot ?? Keccak.EmptyTreeHash) != (parent.Get(address)?.StorageRoot ?? Keccak.EmptyTreeHash))
                 return false;
+        return true;
+    }
+
+    internal bool PrefersFreshTrie(WorldState state)
+    {
+        // Each net slot loss requires a restoring write. Credit the retained trie for every account it
+        // might reuse, then count matching slot writes only until retaining the trie breaks even.
+        long excess = -(long)_accounts.Count;
+        foreach ((AddressAsKey address, SlotWrites old) in _storage)
+            excess += Math.Max(0, old.Slots.Count - state.EstimatePendingStorageWrites(address));
+        if (excess <= 0) return false;
+
+        foreach ((AddressAsKey address, SlotWrites old) in _storage)
+        {
+            excess -= state.CountMatchingStorageWrites(address, old.Slots, excess);
+            if (excess <= 0) return false;
+        }
         return true;
     }
 

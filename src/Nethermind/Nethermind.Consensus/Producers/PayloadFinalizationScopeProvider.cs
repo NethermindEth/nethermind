@@ -10,6 +10,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
+using Nethermind.State;
 using static Nethermind.Evm.State.IWorldStateScopeProvider;
 
 namespace Nethermind.Consensus.Producers;
@@ -17,23 +18,45 @@ namespace Nethermind.Consensus.Producers;
 /// <summary>Runs each candidate against fresh parent state and retains the last candidate's trie for finalization.</summary>
 internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProvider> createProvider) : IWorldStateScopeProvider, IDisposable
 {
-    private readonly IWorldStateScopeProvider _reader = createProvider();
+    private readonly Lazy<IWorldStateScopeProvider> _reader = new(createProvider);
+    private IWorldStateScopeProvider? _executionProvider;
+    private int _disposed;
     private CandidateScope? _candidate;
     private Round? _round;
 
-    public bool HasRoot(BlockHeader? baseBlock) => _reader.HasRoot(baseBlock);
-    public bool HasStateForTargetBlock(BlockHeader targetBlock) => _reader.HasStateForTargetBlock(targetBlock);
+    public bool HasRoot(BlockHeader? baseBlock) => _reader.Value.HasRoot(baseBlock);
+    public bool HasStateForTargetBlock(BlockHeader targetBlock) => _reader.Value.HasStateForTargetBlock(targetBlock);
     public bool TryBeginScope(BlockHeader? baseBlock, LocalMetrics metrics, [NotNullWhen(true)] out IScope? scope) =>
-        _reader.TryBeginScope(baseBlock, metrics, out scope);
+        _reader.Value.TryBeginScope(baseBlock, metrics, out scope);
 
     public bool TryBeginScopeAtTarget(BlockHeader target, LocalMetrics metrics, [NotNullWhen(true)] out IScope? scope)
     {
-        if (!_reader.TryBeginScopeAtTarget(target, metrics, out scope)) return false;
-        scope = _candidate = new CandidateScope(this, scope, target);
-        return true;
+        IWorldStateScopeProvider execution = Interlocked.Exchange(ref _executionProvider, null) ?? createProvider();
+        try
+        {
+            if (execution.TryBeginScopeAtTarget(target, metrics, out scope))
+            {
+                scope = _candidate = new CandidateScope(this, execution, scope);
+                return true;
+            }
+        }
+        catch
+        {
+            (execution as IDisposable)?.Dispose();
+            throw;
+        }
+        ReturnProvider(execution);
+        return false;
     }
 
-    internal void BeginFinalization(BlockToProduce block, bool hasBlockAccessList = false)
+    private void ReturnProvider(IWorldStateScopeProvider execution)
+    {
+        (Interlocked.Exchange(ref _executionProvider, execution) as IDisposable)?.Dispose();
+        if (Volatile.Read(ref _disposed) != 0)
+            (Interlocked.Exchange(ref _executionProvider, null) as IDisposable)?.Dispose();
+    }
+
+    internal void BeginFinalization(BlockToProduce block, WorldState? executionState = null, bool hasBlockAccessList = false)
     {
         if (block.PayloadRound is not { IsCancellationRequested: false } identity || _candidate is not { CanCapture: true } candidate) return;
 
@@ -42,13 +65,15 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
             _round?.Dispose();
             _round = new Round(identity, identity.Token);
         }
-        candidate.BeginFinalization(_round, hasBlockAccessList ? null : block.CommittedTransactions);
+        candidate.BeginFinalization(_round, hasBlockAccessList ? null : block.CommittedTransactions, executionState);
     }
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _round?.Dispose();
-        (_reader as IDisposable)?.Dispose();
+        (Interlocked.Exchange(ref _executionProvider, null) as IDisposable)?.Dispose();
+        if (_reader.IsValueCreated) (_reader.Value as IDisposable)?.Dispose();
     }
 
     // A round has at most one idle scope. Cancellation takes ownership of the idle scope, while an in-flight
@@ -104,33 +129,18 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
         }
     }
 
-    private RetainedTrie? OpenTrie(BlockHeader target, Hash256 parentRoot)
-    {
-        // A Patricia provider owns its StateTree. Two scopes over the same provider would reset each other's root.
-        IWorldStateScopeProvider provider = createProvider();
-        try
-        {
-            if (provider.TryBeginScopeAtTarget(target, new LocalMetrics(), out IScope? scope))
-                return new RetainedTrie(provider, scope, parentRoot);
-        }
-        catch
-        {
-            (provider as IDisposable)?.Dispose();
-            throw;
-        }
-
-        (provider as IDisposable)?.Dispose();
-        return null;
-    }
-
-    private sealed class CandidateScope(PayloadFinalizationScopeProvider owner, IScope parent, BlockHeader target) : IScope
+    private sealed class CandidateScope(PayloadFinalizationScopeProvider owner, IWorldStateScopeProvider executionProvider, IScope parent) : IScope
     {
         private Round? _round;
         private PayloadStateChanges? _changes;
         private PayloadTransactions? _handoff;
         private RetainedTrie? _trie;
+        private Hash256? _parentRoot;
+        private PayloadStateChanges? _freshChanges;
+        private WorldState? _executionState;
         private bool _applied;
         private bool _hashed;
+        private bool _disposed;
         internal bool CanCapture { get; private set; } = parent.StorageRootsAreAuthoritative;
 
         private IScope Current => _applied && _trie is not null ? _trie.Scope : parent;
@@ -147,9 +157,11 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
         public IStorageTree CreateStorageTree(Address address) => Current.CreateStorageTree(address);
         public Task HintBal(ReadOnlyBlockAccessList bal, IAsyncBalReaderSink? sink = null) => parent.HintBal(bal, sink);
 
-        internal void BeginFinalization(Round round, PayloadTransactions? handoff)
+        internal void BeginFinalization(Round round, PayloadTransactions? handoff, WorldState? executionState)
         {
+            _executionState = executionState;
             _round = round;
+            _hashed = false;
             _handoff = parent.SupportsPrefetch ? handoff : null;
             _changes = new PayloadStateChanges();
         }
@@ -157,45 +169,79 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
         public IWorldStateWriteBatch StartWriteBatch(int estimatedAccountNum)
         {
             // A plugin that flushes an intermediate root no longer has the entire candidate in its last batch.
+            if (!CanCapture) ApplyPendingChanges();
             CanCapture = false;
-            if (_changes is not null) return _changes;
+            if (_changes is not null)
+            {
+                _parentRoot = parent.RootHash;
+                _trie ??= TakePreviousTrie();
+                if (_trie?.Previous is { } previous && _executionState is { } state && previous.PrefersFreshTrie(state))
+                {
+                    _trie.Dispose();
+                    _trie = null;
+                }
+                if (_trie is not null) return _changes;
+                _freshChanges = _changes;
+                return _changes.WriteThrough(parent, parent.StartWriteBatch(estimatedAccountNum));
+            }
             _round = null;
             return Current.StartWriteBatch(estimatedAccountNum);
         }
 
         public void UpdateRootHash()
         {
+            _hashed = false;
+            ApplyPendingChanges();
+            Current.UpdateRootHash();
+            _hashed = true;
+        }
+
+        private void ApplyPendingChanges()
+        {
             if (_changes is { } changes)
             {
                 _changes = null;
                 Apply(changes);
             }
-            Current.UpdateRootHash();
-            _hashed = true;
         }
 
         private void Apply(PayloadStateChanges changes)
         {
-            if (_handoff is not null) _handoff.StatePrefetch = changes.GetPrefetchKeys(parent.RootHash);
-            _trie = _round!.Take();
+            _parentRoot ??= parent.RootHash;
+            if (_handoff is not null) _handoff.StatePrefetch = changes.GetPrefetchKeys(_parentRoot);
+            if (_freshChanges is not null)
+            {
+                if (!changes.CanRetainFreshTrie) _round = null;
+                return;
+            }
+            _trie ??= TakePreviousTrie();
             bool incremental = changes.CanApplyIncrementally(parent);
-            if (_trie?.ParentRoot != parent.RootHash || !incremental)
+            if (!incremental)
             {
                 _trie?.Dispose();
                 _trie = null;
+                _round = null;
             }
-            if (_trie is null && incremental)
-                _trie = owner.OpenTrie(target, parent.RootHash);
 
             // A clear or root replacement can erase untouched parent slots. Building it on the clean parent also
             // discards any cached storage trees whose root no longer identifies that contract's storage.
             changes.Apply(_trie?.Scope ?? parent, parent, _trie?.Previous);
             if (_trie is not null) _trie.Previous = changes;
+            else _freshChanges = changes;
             _applied = true;
+        }
+
+        private RetainedTrie? TakePreviousTrie()
+        {
+            RetainedTrie? trie = _round!.Take();
+            if (trie is null || trie.ParentRoot == parent.RootHash) return trie;
+            trie.Dispose();
+            return null;
         }
 
         public void ApplyBal(ReadOnlyBlockAccessList bal, CancellationToken token = default)
         {
+            ApplyPendingChanges();
             CanCapture = false;
             _round = null;
             Current.ApplyBal(bal, token);
@@ -203,6 +249,7 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
 
         public void Commit(ulong blockNumber)
         {
+            ApplyPendingChanges();
             CanCapture = false;
             _round = null;
             Current.Commit(blockNumber);
@@ -212,7 +259,15 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
 
         public void Dispose()
         {
+            if (_disposed) return;
+            _disposed = true;
             owner._candidate = null;
+            // A Patricia scope and its provider share one StateTree; both move to the round together.
+            if (_freshChanges is not null && _hashed && _round is not null)
+            {
+                _round.Return(new RetainedTrie(executionProvider, parent, _parentRoot!) { Previous = _freshChanges });
+                return;
+            }
             try
             {
                 if (_trie is not null)
@@ -223,7 +278,13 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
             }
             finally
             {
-                parent.Dispose();
+                try { parent.Dispose(); }
+                catch
+                {
+                    (executionProvider as IDisposable)?.Dispose();
+                    throw;
+                }
+                owner.ReturnProvider(executionProvider);
             }
         }
     }

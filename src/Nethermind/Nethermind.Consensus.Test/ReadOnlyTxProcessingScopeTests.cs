@@ -49,18 +49,9 @@ public class ReadOnlyTxProcessingScopeTests
         IWorldStateScopeProvider.IScope parent = Substitute.For<IWorldStateScopeProvider.IScope>();
         parent.StorageRootsAreAuthoritative.Returns(true);
         parent.RootHash.Returns(Keccak.EmptyTreeHash);
-        IWorldStateScopeProvider.IScope trie = Substitute.For<IWorldStateScopeProvider.IScope>();
         using ManualResetEventSlim released = new();
-        trie.When(s => s.Dispose()).Do(_ => released.Set());
-        int opened = 0;
-        using PayloadFinalizationScopeProvider provider = new(() =>
-        {
-            IWorldStateScopeProvider.IScope next = ++opened == 1 ? parent : trie;
-            IWorldStateScopeProvider backend = Substitute.For<IWorldStateScopeProvider>();
-            backend.TryBeginScopeAtTarget(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope>())
-                .Returns(call => { call[2] = next; return true; });
-            return backend;
-        });
+        parent.When(s => s.Dispose()).Do(_ => released.Set());
+        using PayloadFinalizationScopeProvider provider = CreateProvider(parent);
         using CancellationTokenSource round = new();
         BlockToProduce block = new(Build.A.BlockHeader.TestObject)
         {
@@ -73,12 +64,94 @@ public class ReadOnlyTxProcessingScopeTests
             if (inFlight)
             {
                 round.Cancel();
-                trie.DidNotReceive().Dispose();
+                parent.DidNotReceive().Dispose();
             }
         }
         if (!inFlight) round.Cancel();
         Assert.That(released.Wait(TimeSpan.FromSeconds(5)), Is.True);
-        trie.Received(1).Dispose();
+        parent.Received(1).Dispose();
+    }
+
+    [Test]
+    public void Fresh_trie_retention_depends_on_previous_storage([Values] bool clear, [Values] bool hadStorage)
+    {
+        IWorldStateScopeProvider.IScope parent = Substitute.For<IWorldStateScopeProvider.IScope>();
+        parent.StorageRootsAreAuthoritative.Returns(true);
+        parent.RootHash.Returns(Keccak.EmptyTreeHash);
+        parent.Get(TestItem.AddressA).Returns(hadStorage ? Account.TotallyEmpty.WithChangedStorageRoot(TestItem.KeccakA) : Account.TotallyEmpty);
+        parent.When(s => s.UpdateRootHash()).Do(_ => parent.RootHash.Returns(TestItem.KeccakB));
+        using PayloadFinalizationScopeProvider provider = CreateProvider(parent);
+        using CancellationTokenSource round = new();
+        BlockToProduce block = new(Build.A.BlockHeader.TestObject) { PayloadRound = new(round) };
+        using (IWorldStateScopeProvider.IScope candidate = provider.BeginScopeAtTarget(block.Header, new LocalMetrics()))
+        {
+            provider.BeginFinalization(block);
+            using (IWorldStateScopeProvider.IWorldStateWriteBatch batch = candidate.StartWriteBatch(1))
+            {
+                if (clear)
+                {
+                    using IWorldStateScopeProvider.IStorageWriteBatch storage = batch.CreateStorageWriteBatch(TestItem.AddressA, 0);
+                    storage.Clear();
+                }
+                else batch.Set(TestItem.AddressA, Account.TotallyEmpty);
+            }
+            candidate.UpdateRootHash();
+            Assert.That(candidate.RootHash, Is.EqualTo(TestItem.KeccakB));
+        }
+        parent.Received(hadStorage ? 1 : 0).Dispose();
+    }
+
+    private static PayloadFinalizationScopeProvider CreateProvider(IWorldStateScopeProvider.IScope parent) =>
+        new(() =>
+        {
+            IWorldStateScopeProvider backend = Substitute.For<IWorldStateScopeProvider>();
+            backend.TryBeginScopeAtTarget(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope>())
+                .Returns(call => { call[2] = parent; return true; });
+            return backend;
+        });
+
+    [Test]
+    public void Execution_provider_is_released_when_the_owner_closed_or_scope_disposal_fails([Values] bool closeOwner)
+    {
+        IWorldStateScopeProvider.IScope parent = Substitute.For<IWorldStateScopeProvider.IScope>();
+        IWorldStateScopeProvider backend = Substitute.For<IWorldStateScopeProvider, IDisposable>();
+        backend.TryBeginScopeAtTarget(Arg.Any<BlockHeader>(), Arg.Any<LocalMetrics>(), out Arg.Any<IWorldStateScopeProvider.IScope>())
+            .Returns(call => { call[2] = parent; return true; });
+        using PayloadFinalizationScopeProvider provider = new(() => backend);
+        IWorldStateScopeProvider.IScope candidate = provider.BeginScopeAtTarget(Build.A.BlockHeader.TestObject, new LocalMetrics());
+        if (closeOwner)
+        {
+            provider.Dispose();
+            candidate.Dispose();
+        }
+        else
+        {
+            parent.When(s => s.Dispose()).Do(_ => throw new InvalidOperationException());
+            Assert.Throws<InvalidOperationException>(candidate.Dispose);
+        }
+        ((IDisposable)backend).Received(1).Dispose();
+    }
+
+    [TestCase(4, 4, ExpectedResult = false)]
+    [TestCase(2, 2, ExpectedResult = false)]
+    [TestCase(2, 1, ExpectedResult = true)]
+    public bool Prefers_a_fresh_trie_when_rollback_writes_exceed_matching_writes(int currentWrites, int matchingWrites)
+    {
+        WorldState state = (WorldState)TestWorldStateFactory.CreateForTest();
+        using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
+        state.CreateAccount(TestItem.AddressA, UInt256.One);
+        using PayloadStateChanges previous = new();
+        using (IWorldStateScopeProvider.IStorageWriteBatch storage = previous.CreateStorageWriteBatch(TestItem.AddressA, 4))
+        {
+            for (uint i = 0; i < 4; i++)
+            {
+                storage.Set(i, UInt256.One);
+                if (i < currentWrites)
+                    state.Set(new StorageCell(TestItem.AddressA, i), i < matchingWrites ? UInt256.One : (UInt256)2);
+            }
+        }
+        state.Commit(Cancun.Instance, commitRoots: false);
+        return previous.PrefersFreshTrie(state);
     }
 
     [Test]
@@ -132,11 +205,17 @@ public class ReadOnlyTxProcessingScopeTests
             Hash256 expected = BuildCandidate(reference, i);
             Hash256 actual = BuildCandidate(builder, i);
             Assert.That(actual, Is.EqualTo(expected), $"candidate {i}");
+            if (i == 0)
+            {
+                using IWorldStateScopeProvider.IScope read = provider.BeginScope(headers.Parent, new LocalMetrics());
+                read.CreateStorageTree(first.Address).Get(first.Index, out UInt256 value);
+                Assert.That(value, Is.EqualTo((UInt256)101), "an auxiliary read sees parent storage while the candidate trie is retained");
+            }
             if (i == 2)
             {
                 using (Assert.EnterMultipleScope())
                 {
-                    Assert.That(providers, Is.EqualTo(2), "three candidates share one retained trie");
+                    Assert.That(providers, Is.EqualTo(3), "one retained trie, one reusable execution provider and one auxiliary reader");
                     Assert.That(fullWrites.GetSnapshot().Count(l => l.Contains(", Set ")), Is.EqualTo(33), "storage writes from the parent");
                     Assert.That(incrementalWrites.GetSnapshot().Count(l => l.Contains(", Set ")), Is.Zero, "all 33 slots still have the previous candidate's values");
                     Assert.That(incrementalWrites.GetSnapshot().Count(l => l.Contains(": Set account ")), Is.EqualTo(1), "only the changed balance reaches the state trie");
@@ -165,7 +244,7 @@ public class ReadOnlyTxProcessingScopeTests
                 state.ClearStorage(TestItem.AddressA);
                 state.Set(second, (UInt256)45);
             }
-            if (ReferenceEquals(state, builder)) provider.BeginFinalization(block);
+            if (ReferenceEquals(state, builder)) provider.BeginFinalization(block, builder);
             state.Commit(Cancun.Instance);
             state.RecalculateStateRoot();
             return state.StateRoot;
@@ -177,7 +256,7 @@ public class ReadOnlyTxProcessingScopeTests
         RunMultiContractFinalization(flat, contractCount: 8, warmups: 0, samples: 1);
 
     [Test]
-    public void Multi_contract_finalization_disposes_open_writers_on_failure([Values] bool failOpening)
+    public void Multi_contract_finalization_disposes_open_writers_on_failure([Values] bool failOpening, [Values] bool firstBuild)
     {
         IWorldStateScopeProvider.IScope target = Substitute.For<IWorldStateScopeProvider.IScope>();
         IWorldStateScopeProvider.IWorldStateWriteBatch batch = Substitute.For<IWorldStateScopeProvider.IWorldStateWriteBatch>();
@@ -190,13 +269,23 @@ public class ReadOnlyTxProcessingScopeTests
         if (!failOpening) writers[2].When(w => w.Dispose()).Do(_ => throw failure);
 
         PayloadStateChanges changes = new();
-        for (int i = 0; i < writers.Length; i++)
+        void FinalizeCandidate()
         {
-            using IWorldStateScopeProvider.IStorageWriteBatch storage = changes.CreateStorageWriteBatch(Address.FromNumber((ulong)i), 1);
-            storage.Set(UInt256.Zero, UInt256.One);
+            using (IWorldStateScopeProvider.IWorldStateWriteBatch recording = firstBuild ? changes.WriteThrough(target, batch) : changes)
+            {
+                IWorldStateScopeProvider.IStorageWriteBatch[] pending = new IWorldStateScopeProvider.IStorageWriteBatch[writers.Length];
+                for (int i = 0; i < pending.Length; i++)
+                    pending[i] = recording.CreateStorageWriteBatch(Address.FromNumber((ulong)i), 1);
+                foreach (IWorldStateScopeProvider.IStorageWriteBatch storage in pending)
+                {
+                    storage.Set(UInt256.Zero, UInt256.One);
+                    storage.Dispose();
+                }
+            }
+            if (!firstBuild) changes.Apply(target, target, null);
         }
 
-        InvalidOperationException thrown = Assert.Throws<InvalidOperationException>(() => changes.Apply(target, target, null));
+        InvalidOperationException thrown = Assert.Throws<InvalidOperationException>(FinalizeCandidate);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(thrown, Is.SameAs(failure));
@@ -207,10 +296,10 @@ public class ReadOnlyTxProcessingScopeTests
     }
 
     [Test, NonParallelizable, Explicit("Measures first and repeated state finalization across independent storage tries")]
-    public void Measure_multi_contract_payload_finalization([Values] bool flat) =>
-        RunMultiContractFinalization(flat, contractCount: 128, warmups: 5, samples: 20);
+    public void Measure_multi_contract_payload_finalization([Values] bool flat, [Values] bool appendOnly) =>
+        RunMultiContractFinalization(flat, contractCount: 128, warmups: 10, samples: 40, appendOnly);
 
-    private static void RunMultiContractFinalization(bool flat, int contractCount, int warmups, int samples)
+    private static void RunMultiContractFinalization(bool flat, int contractCount, int warmups, int samples, bool appendOnly = false)
     {
         TestStateHeaderProvider headers = new();
         using IContainer container = CreateContainer(flat, headers);
@@ -231,13 +320,14 @@ public class ReadOnlyTxProcessingScopeTests
 
         IWorldStateScopeProvider referenceProvider = manager.CreateResettableWorldState();
         using IDisposable referenceLifetime = referenceProvider as IDisposable;
-        WorldState reference = new(referenceProvider, LimboLogs.Instance);
+        ILogManager logs = container.Resolve<ILogManager>();
+        WorldState reference = new(referenceProvider, logs);
         double[][] timings = [new double[samples], new double[samples], new double[samples], new double[samples]];
         for (int trial = -warmups; trial < samples; trial++)
         {
             using CancellationTokenSource round = new();
             using PayloadFinalizationScopeProvider provider = new(manager.CreateResettableWorldState);
-            WorldState builder = new(provider, LimboLogs.Instance);
+            WorldState builder = new(provider, logs);
             BlockToProduce block = new(Build.A.BlockHeader.WithParent(headers.Parent).TestObject) { PayloadRound = new(round) };
             for (int phase = 0; phase < 2; phase++)
             {
@@ -249,18 +339,20 @@ public class ReadOnlyTxProcessingScopeTests
                     using IDisposable scope = state.BeginScopeAtTarget(block.Header);
                     for (int i = 0; i < contracts.Length; i++)
                     {
-                        // The second candidate drops a quarter of the contracts, changes a quarter (restoring slot zero),
-                        // leaves a quarter unchanged, and introduces the final quarter.
+                        // A replacement drops, edits, preserves and introduces one quarter of the contracts each.
+                        // An append keeps the first candidate's writes and introduces one contract.
                         int group = i % 4;
-                        if ((phase == 0 && group == 3) || (phase == 1 && group == 0)) continue;
-                        bool replace = phase == 1 && group == 1;
+                        bool replacement = phase == 1 && !appendOnly;
+                        bool append = phase == 1 && appendOnly && i == contracts.Length - 1;
+                        if (replacement ? group == 0 : group == 3 && !append) continue;
+                        bool replace = replacement && group == 1;
                         int slots = 8 + 8 * (i / 4 % 4);
                         for (int slot = replace ? 1 : 0; slot < slots; slot++)
                             state.Set(new StorageCell(contracts[i], (ulong)slot), (UInt256)(200 + i + slot + (replace ? 1 : 0)));
                     }
 
                     long start = Stopwatch.GetTimestamp();
-                    if (retained) provider.BeginFinalization(block);
+                    if (retained) provider.BeginFinalization(block, builder);
                     state.Commit(Cancun.Instance);
                     state.RecalculateStateRoot();
                     double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -278,7 +370,7 @@ public class ReadOnlyTxProcessingScopeTests
             double[] times = timings[phase];
             Array.Sort(times);
             double median = (times[(samples - 1) / 2] + times[samples / 2]) / 2;
-            TestContext.Out.WriteLine($"{(flat ? "FlatDB" : "Patricia")}, {phases[phase]} median {median:F3} ms");
+            TestContext.Out.WriteLine($"{(flat ? "FlatDB" : "Patricia")}, {(appendOnly ? "append" : "replacement")}, {phases[phase]} median {median:F3} ms");
         }
     }
 

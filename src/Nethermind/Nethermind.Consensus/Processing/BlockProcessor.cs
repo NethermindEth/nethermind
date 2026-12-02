@@ -329,7 +329,7 @@ public partial class BlockProcessor(
         {
             if (!ZkEvmFlag.IsActive && block is BlockToProduce { PayloadRound: not null } candidate &&
                 _stateProvider.ScopeProvider is PayloadFinalizationScopeProvider finalizer)
-                finalizer.BeginFinalization(candidate, spec.BlockLevelAccessListsEnabled);
+                finalizer.BeginFinalization(candidate, _stateProvider as WorldState, spec.BlockLevelAccessListsEnabled);
             CommitStateAndStorageRoots(spec);
         }
         else

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Evm.State;
@@ -12,6 +13,11 @@ namespace Nethermind.State;
 
 public sealed partial class WorldState
 {
+    internal int EstimatePendingStorageWrites(Address address) => _persistentStorageProvider.EstimatePendingWrites(address);
+
+    internal int CountMatchingStorageWrites(Address address, Dictionary<UInt256, UInt256> slots, long limit) =>
+        _persistentStorageProvider.CountMatchingWrites(address, slots, limit);
+
     internal sealed record PreExecutionChanges(List<KeyValuePair<AddressAsKey, Account?>> Accounts, List<(SlotWrite Write, bool IsBlind)> Slots)
     {
         public void Apply(WorldState state)
@@ -122,6 +128,12 @@ internal partial class StateProvider
 
 internal sealed partial class PersistentStorageProvider
 {
+    internal int EstimatePendingWrites(Address address) =>
+        _storages.TryGetValue(address, out PerContractState? storage) ? storage.EstimatedChanges : 0;
+
+    internal int CountMatchingWrites(Address address, Dictionary<UInt256, UInt256> slots, long limit) =>
+        _storages.TryGetValue(address, out PerContractState? storage) ? storage.CountMatchingWrites(slots, limit) : 0;
+
     internal List<(WorldState.SlotWrite Write, bool IsBlind)>? CopyPreExecutionChanges(int maxEntries)
     {
         List<(WorldState.SlotWrite, bool)> slots = [];
@@ -134,6 +146,18 @@ internal sealed partial class PersistentStorageProvider
 
     private sealed partial class PerContractState
     {
+        internal int CountMatchingWrites(Dictionary<UInt256, UInt256> slots, long limit)
+        {
+            int matches = 0;
+            foreach ((UInt256 index, UInt256 value) in slots)
+            {
+                ref StorageChangeTrace trace = ref BlockChange.GetValueRefOrNullRef(in index);
+                if (!Unsafe.IsNullRef(ref trace) && trace.IsPendingWrite && trace.After == value && ++matches >= limit)
+                    break;
+            }
+            return matches;
+        }
+
         internal bool CopyPreExecutionChanges(List<(WorldState.SlotWrite, bool)> slots, int maxEntries)
         {
             if (BlockChange.Count > maxEntries - slots.Count) return false;
