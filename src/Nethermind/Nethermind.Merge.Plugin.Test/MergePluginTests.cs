@@ -196,13 +196,14 @@ public class MergePluginTests
         }
     }
 
-    /// <summary>The block producer the node resolves, decorators included, keeps its merge form, which the producer runner
+    /// <summary>The block producer the node resolves under mempool aggregation, decorators included, keeps its merge form, which the producer runner
     /// requires.</summary>
     [Test]
     public async Task Resolved_block_producer_initializes_the_merge_runner()
     {
-        await using IContainer container = BuildContainer(configure: static builder => builder
-            .Register(static ctx => ctx.Resolve<IBlockProducerFactory>().InitBlockProducer()).As<IBlockProducer>().SingleInstance());
+        await using IContainer container = BuildContainer(
+            new ConfigProvider(_mergeConfig, _jsonRpcConfig, new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool }),
+            static builder => builder.Register(static ctx => ctx.Resolve<IBlockProducerFactory>().InitBlockProducer()).As<IBlockProducer>().SingleInstance());
         await container.Resolve<InitializeMergePlugin>().Execute(default);
 
         IBlockProducerRunner runner = container.Resolve<IBlockProducerRunnerFactory>().InitBlockProducerRunner(container.Resolve<IBlockProducer>());

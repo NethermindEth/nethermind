@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Autofac;
+using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
@@ -24,7 +25,10 @@ public sealed class Eip8288Module : Module
         .AddDecorator<IBlockProcessor, AggregatingBlockProcessor>()
         .AddDecorator<IBlockImprovementContextFactory, AggregatingBlockImprovementContextFactory>()
         .AddSingleton<AggregatedTxProduction>()
-        .AddDecorator<IBlockProducerEnv, AggregatedTxBlockProducerEnv>()
+        // Only a mempool-aggregated transaction can leave a build without its proof.
+        .AddDecorator<IBlockProducerEnv>(static (ctx, inner) => ctx.Resolve<IBlocksConfig>().DependencyProofAggregation == DependencyProofAggregation.Mempool
+            ? new AggregatedTxBlockProducerEnv(inner, ctx.Resolve<AggregatedTxProduction>(), ctx.Resolve<ILogManager>())
+            : inner)
         .AddDecorator<BlockProcessor.IBlockProductionTransactionPicker, AggregatedTxPicker>()
         .AddLast<ITxGossipPolicy, AggregatedTxGossipPolicy>();
 }
