@@ -95,7 +95,11 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
         if (ExceedsGasLimit(block)) throw new InvalidBlockException(block, VerifierGasExceedsBlockGasLimit);
         // Counted before decoding, so a proof listing more proofs than the block has frames for allocates nothing for them.
         if (CountProofs(proof) is { } listed && listed != CountSegregatedProofs(block)) throw new InvalidBlockException(block, ProofCountMismatch);
-        if (!TryDecode(proof, out byte[][] proofs)) throw new InvalidBlockException(block, Malformed);
+        if (!IsWellFormed(proof)) throw new InvalidBlockException(block, Malformed);
+
+        // Read in place: each proof is copied only into the frame it re-joins.
+        RlpReader proofs = new(ReadOnlySpan<byte>.Empty);
+        if (proof.Length != 0) proofs = new RlpReader(proof).EnterSequence(out _);
 
         Transaction[] transactions = block.Transactions;
         TxFrame[]?[] joined = new TxFrame[]?[transactions.Length];
@@ -107,15 +111,16 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
             for (int f = 0; f < frames.Length; f++)
             {
                 if (!frames[f].IsProofSegregated) continue;
-                if (next == proofs.Length) throw new InvalidBlockException(block, ProofCountMismatch);
+                if (!proofs.HasNext) throw new InvalidBlockException(block, ProofCountMismatch);
 
                 TxFrame elided = frames[f].IsProofStripped ? frames[f] : frames[f].Strip();
-                (joined[i] ??= (TxFrame[])frames.Clone())[f] = elided.WithProof(proofs[next++])
+                (joined[i] ??= (TxFrame[])frames.Clone())[f] = elided.WithProof(proofs.DecodeByteArraySpan())
                     ?? throw new InvalidBlockException(block, ProofMismatch);
+                next++;
             }
         }
 
-        if (next != proofs.Length) throw new InvalidBlockException(block, ProofCountMismatch);
+        if (proofs.HasNext) throw new InvalidBlockException(block, ProofCountMismatch);
         if (next == 0) return null;
 
         TxFrame[]?[] originals = new TxFrame[]?[transactions.Length];
@@ -236,6 +241,27 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
 
         /// <summary>Records the proofs a transaction added once it is in the block.</summary>
         public void Include(int addedLength) => _contentLength += addedLength;
+    }
+
+    /// <summary>Whether <paramref name="dependencyProof"/> decodes as <see cref="TryDecode"/> decodes it, without copying its
+    /// proofs.</summary>
+    private static bool IsWellFormed(byte[] dependencyProof)
+    {
+        if (dependencyProof.Length == 0) return true;
+
+        try
+        {
+            RlpReader reader = new(dependencyProof);
+            RlpReader proofs = reader.EnterSequence(out int length);
+            if (proofs.CountItems(ProofsCountLimit) == 0) return false;
+            while (proofs.HasNext) proofs.DecodeByteArraySpan();
+            reader.ExitSequence(in proofs, length);
+            return !reader.HasNext;
+        }
+        catch (RlpReaderException)
+        {
+            return false;
+        }
     }
 
     /// <returns>The number of proofs <paramref name="dependencyProof"/> lists, or <see langword="null"/> when it is malformed.</returns>

@@ -202,7 +202,7 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
         if (proof.Length != _strippedProofLength) return null;
         if (_strippedProofDigest is { } digest && ValueKeccak.Compute(proof) != digest) return null;
 
-        byte[] data = new byte[Data.Length + proof.Length];
+        byte[] data = GC.AllocateUninitializedArray<byte>(Data.Length + proof.Length);
         Data.Span.CopyTo(data);
         proof.CopyTo(data.AsSpan(Data.Length));
         return new TxFrame(Mode, Flags, Target, ExecutionGasLimit, StateGasLimit, Value, data);
