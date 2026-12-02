@@ -1892,6 +1892,22 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        /// <summary>A frame transaction with a segregated proof travels in the pooled wrapper, so its proof counts towards the size cap.</summary>
+        [Test]
+        public void should_count_the_segregated_proofs_towards_the_max_size([Values] bool sizeExceeded)
+        {
+            Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.DefaultSelfVerify());
+            int pooledLength = ((MempoolTransaction)tx).GetLength();
+            SizeTxFilter filter = new(new TxPoolConfig { MaxTxSize = pooledLength - (sizeExceeded ? 1 : 0) }, LimboLogs.Instance.GetClassLogger<TxPoolTests>());
+            TxFilteringState state = new(tx, new TestReadOnlyStateProvider(), Eip8141Prototype.Instance);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(pooledLength, Is.GreaterThan(tx.GetLength()), "precondition: the pooled wrapper carries the proof");
+                Assert.That(filter.Accept(tx, ref state, TxHandlingOptions.None), Is.EqualTo(sizeExceeded ? AcceptTxResult.MaxTxSizeExceeded : AcceptTxResult.Accepted));
+            }
+        }
+
         [Test]
         public void should_reject_tx_if_max_size_is_exceeded([Values(true, false)] bool sizeExceeded)
         {
