@@ -79,6 +79,8 @@ public class ConfigFilesTests : ConfigFileTestsBase
         {
             Assert.That(snapshotConfig.Enabled, Is.False, configFile);
             Assert.That(snapshotConfig.Streaming, Is.True, configFile);
+            Assert.That(snapshotConfig.StreamingConnections, Is.InRange(1, 16), configFile);
+            Assert.That(snapshotConfig.SnapshotFileName, Does.EndWith(".tar.zst"), configFile);
             Assert.That(snapshotConfig.DownloadUrl, Does.StartWith("https://").And.EndWith($"/{snapshotConfig.SnapshotFileName}"), configFile);
             Assert.That(snapshotConfig.Checksum, Does.Match("^0x[0-9a-f]{64}$"), configFile);
             Assert.That(flatDbConfig.Enabled, Is.True, configFile);

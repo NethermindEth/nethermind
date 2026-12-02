@@ -23,6 +23,6 @@ internal static class SnapshotDiskSpace
             throw new IOException(
                 $"Insufficient disk space on '{drive.RootDirectory.FullName}' to {operation} the snapshot: " +
                 $"need at least {required} bytes, {drive.AvailableFreeSpace} available. " +
-                "Free up disk space, or set Snapshot.Enabled to false to sync without the snapshot.");
+                "Free up disk space, or set Snapshot.Enabled to false to start without restoring the snapshot.");
     }
 }
