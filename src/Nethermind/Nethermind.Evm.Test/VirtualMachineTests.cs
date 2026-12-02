@@ -4353,17 +4353,19 @@ public sealed class VirtualMachineExtensionHooksTests
             ? ContractAddress.FromTransientCreate(creator, salt, changedInitCode)
             : ContractAddress.From(creator, salt, changedInitCode);
         _hookedMachine.CreateInitCodeMutation = ((UInt256)(initCode.Length - 1), changedInitCode[^1]);
-        UInt256 creatorBalance = _worldState.GetBalance(creator);
 
         Prepare code = Prepare.EvmCode.StoreDataInMemory(0, initCode);
         AppendMeasuredOperation(code, (p, operand) => transient
             ? p.PushData(salt).PushSequence((UInt256)initCode.Length, 0, operand).Op(Instruction.TCREATE)
             : p.PushData(salt).CREATEx(2, operand, 0, (UInt256)initCode.Length), 7, 64);
-        TestAllTracerWithOutput result = Execute(code.RETURN(64, 224).Done, transactionValue: 0);
+        (Block block, Transaction transaction) prepared = PrepareTx(code.RETURN(64, 224).Done, value: 0);
+        UInt256 creatorBalance = _worldState.GetBalance(creator);
+        TestAllTracerWithOutput result = ExecutePrepared(prepared);
         byte[] output = result.ReturnValue!;
 
+        ulong initCodeWords = (ulong)((initCode.Length + 31) / 32);
         UInt256 createGas = (transient ? GasCostOf.TCreate : GasCostOf.Create)
-            + GasCostOf.InitCodeWord + GasCostOf.Sha3Word + GasCostOf.VeryLow * 4 + GasCostOf.Base;
+            + (GasCostOf.InitCodeWord + GasCostOf.Sha3Word) * initCodeWords + GasCostOf.VeryLow * 4 + GasCostOf.Base;
 
         using (Assert.EnterMultipleScope())
         {
@@ -4376,6 +4378,7 @@ public sealed class VirtualMachineExtensionHooksTests
             Assert.That(_worldState.GetBalance(creator), Is.EqualTo(creatorBalance), "creator balance remains untouched");
             Assert.That(_worldState.GetNonce(creator), Is.Zero, "creator nonce remains unchanged");
             Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Is.EqualTo([(creator, originalAddress, (UInt256)7)]));
+            Assert.That(result.ActionRevertOutputs, Is.EqualTo([Array.Empty<byte>()]), "mismatched target has empty revert data");
         }
     }
 
