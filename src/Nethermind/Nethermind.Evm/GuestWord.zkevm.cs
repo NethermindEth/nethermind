@@ -219,8 +219,8 @@ internal static unsafe class GuestWord
     }
 
     /// <summary>Copies the word at <paramref name="source"/> over the one at <paramref name="destination"/>, both in limb layout.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     /// <remarks>On ZisK a constant 32-byte block copy compiles to one DMA memcpy step instead of four loads and four stores.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void CopyWord(ref ulong source, ref ulong destination)
     {
         if (ZiskFlag.IsActive)
