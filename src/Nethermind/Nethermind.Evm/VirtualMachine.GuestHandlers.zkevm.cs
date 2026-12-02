@@ -128,6 +128,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.CALLDATASIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.CallDataSizeValue>);
         lookup[(int)Instruction.GAS] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.GasValue>);
         lookup[(int)Instruction.MSIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.MemorySizeValue>);
+        lookup[(int)Instruction.CODESIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.CodeSizeValue>);
         lookup[(int)Instruction.JUMPDEST] = AsTableEntry(&RawCalliHelper.ExecuteJumpDest);
         if (spec.ReturnDataOpcodesEnabled)
         {
@@ -2063,6 +2064,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => gas;
+        }
+
+        /// <summary>CODESIZE: the length of the running frame's code.</summary>
+        internal readonly struct CodeSizeValue : IStackValue
+        {
+            public static nint SharedHandler =>
+                Entry(&ExecuteOpcode<CodeSizeOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => (ulong)stack.CodeLength;
         }
 
         /// <summary>MSIZE: the size of the running frame's memory.</summary>
