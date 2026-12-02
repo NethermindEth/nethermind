@@ -38,7 +38,17 @@ public sealed class P256VerifierPrecompile : IPrecompile<P256VerifierPrecompile>
         inputData.Length == InputLength ? inputData : ReadOnlyMemory<byte>.Empty;
 
     public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) =>
-        Verify(inputData, releaseSpec) ? FrameTxVerifierResult.Success : Errors.Failed;
+        VerifyCached(inputData, releaseSpec) ? FrameTxVerifierResult.Success : Errors.Failed;
+
+    private static bool VerifyCached(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
+    {
+        if (ZkEvmFlag.IsActive || inputData.Length != InputLength) return Verify(inputData, releaseSpec);
+        if (Verified.Inputs.Contains(inputData.Span, out ValueHash256 key)) return true;
+        if (!Verify(inputData, releaseSpec)) return false;
+
+        Verified.Inputs.Add(in key);
+        return true;
+    }
 
     private static bool Verify(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
     {
@@ -56,5 +66,11 @@ public sealed class P256VerifierPrecompile : IPrecompile<P256VerifierPrecompile>
         // P256VERIFY's input is msg || r || s || qx || qy: this input past the key.
         Result<byte[]> verified = SecP256r1Precompile.Instance.Run(inputData[32..], releaseSpec);
         return verified && verified.Data is { Length: > 0 };
+    }
+
+    // Nested so the zkEVM guest, which never reaches it, allocates and links none of it.
+    private static class Verified
+    {
+        public static readonly VerifiedInputCache Inputs = new(1 << 15);
     }
 }
