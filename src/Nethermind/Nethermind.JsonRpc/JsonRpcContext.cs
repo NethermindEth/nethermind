@@ -5,6 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Microsoft.Extensions.Primitives;
 using Nethermind.JsonRpc.Modules;
@@ -56,28 +57,26 @@ namespace Nethermind.JsonRpc
         /// IPv4 addresses are keyed in their IPv4-mapped IPv6 form, so both forms of one address are one client.
         /// IPv6 addresses are grouped by /64, since one host usually controls a whole /64 and could otherwise rotate addresses to dodge a limit.
         /// </remarks>
-        public UInt128? ClientKey
+        public UInt128? ClientKey => RemoteAddress is { } address ? GetAddressKey(address) : null;
+
+        [SkipLocalsInit]
+        private static UInt128 GetAddressKey(IPAddress address)
         {
-            get
+            Span<byte> bytes = stackalloc byte[16];
+            if (address.AddressFamily == AddressFamily.InterNetwork)
             {
-                if (RemoteAddress is not { } address) return null;
-
-                Span<byte> bytes = stackalloc byte[16];
-                bytes.Clear();
-                if (address.AddressFamily == AddressFamily.InterNetwork)
-                {
-                    bytes[10] = 0xFF;
-                    bytes[11] = 0xFF;
-                    address.TryWriteBytes(bytes[12..], out _);
-                }
-                else
-                {
-                    address.TryWriteBytes(bytes, out _);
-                    if (!address.IsIPv4MappedToIPv6) bytes[8..].Clear();
-                }
-
-                return BinaryPrimitives.ReadUInt128BigEndian(bytes);
+                bytes[..10].Clear();
+                bytes[10] = 0xFF;
+                bytes[11] = 0xFF;
+                address.TryWriteBytes(bytes[12..], out _);
             }
+            else
+            {
+                address.TryWriteBytes(bytes, out _);
+                if (!address.IsIPv4MappedToIPv6) bytes[8..].Clear();
+            }
+
+            return BinaryPrimitives.ReadUInt128BigEndian(bytes);
         }
 
         /// <summary>Raw <c>X-Forwarded-For</c> header values of the request, empty when absent.</summary>
