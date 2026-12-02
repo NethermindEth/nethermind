@@ -14,9 +14,8 @@ namespace Nethermind.Specs.Test.ChainSpecStyle;
 [TestFixture]
 public class ChainSpecParametersProviderTests
 {
-    [TestCase("Ethash")]
-    [TestCase("eThAsH")]
-    public void Accepts_engine_sections_with_a_loaded_owner_case_insensitively(string engineName)
+    [Test]
+    public void Accepts_engine_sections_with_a_loaded_owner_case_insensitively([Values("Ethash", "eThAsH")] string engineName)
     {
         Dictionary<string, JsonElement> engineParameters = new()
         {
