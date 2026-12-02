@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Abstractions;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network;
@@ -47,6 +49,7 @@ public sealed class ArkivStateSyncRunner(
     IBlockTree blockTree,
     INodeStorage nodeStorage,
     ITreeSyncStore treeSyncStore,
+    IFileSystem fileSystem,
     ILogManager logManager) : IStateSyncRunner
 {
     private const int ChunkSize = ArkivSyncProtocol.MaxChunk;
@@ -162,7 +165,7 @@ public sealed class ArkivStateSyncRunner(
     private async Task<bool> Download(IArkivSyncPeer peer, StoreManifestMessage manifest, string directory, CancellationToken token)
     {
         long total = ValidateManifest(manifest, config.MaxStateSyncBytes);
-        long available = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(directory))!).AvailableFreeSpace;
+        long available = GetAvailableFreeSpace(fileSystem, directory);
         if (total > available) throw new InvalidDataException($"the store copy needs {total} bytes, but only {available} are available");
         if (_logger.IsInfo) _logger.Info($"Arkiv state sync: fetching the store copy at block {manifest.Number} ({manifest.Hash}), {manifest.Files.Count} files, {total / (1024 * 1024)} MiB");
         Stopwatch elapsed = Stopwatch.StartNew();
@@ -230,6 +233,10 @@ public sealed class ArkivStateSyncRunner(
         }
         return total;
     }
+
+    internal static long GetAvailableFreeSpace(IFileSystem fileSystem, string directory) =>
+        fileSystem.GetDriveInfos(directory).FirstOrDefault()?.AvailableFreeSpace
+        ?? throw new InvalidDataException($"the state-sync directory has no supported drive: {directory}");
 
     /// <summary>
     /// The local account trie at the synced block: the genesis trie (whose predeploys keep their code and storage) with

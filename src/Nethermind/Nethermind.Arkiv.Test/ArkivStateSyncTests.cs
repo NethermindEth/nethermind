@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Abstractions;
 using System.Linq;
 using System.Net;
 using System.Threading;
@@ -113,6 +114,41 @@ public class ArkivStateSyncTests
             Assert.That(ArkivStateSyncRunner.IsTrustedPeer(trustedNodes, sameIdentity), Is.True);
             Assert.That(ArkivStateSyncRunner.IsTrustedPeer(trustedNodes, sameEndpoint), Is.False);
         }
+    }
+
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public void State_sync_free_space_uses_the_incoming_directory_drive()
+    {
+        const long MainDriveFreeSpace = 1;
+        const long IncomingDriveFreeSpace = 2;
+        string mainRoot = Path.GetPathRoot(Path.GetTempPath())!;
+        string incomingRoot = Path.Combine(mainRoot, "mounted") + Path.DirectorySeparatorChar;
+        string incoming = Path.Combine(incomingRoot, "arkiv.incoming");
+        IDirectoryInfo directory = Substitute.For<IDirectoryInfo>();
+        directory.FullName.Returns(incoming);
+        directory.Exists.Returns(true);
+        directory.EnumerateDirectories().Returns(Array.Empty<IDirectoryInfo>());
+        directory.ResolveLinkTarget(returnFinalTarget: true).Returns((IFileSystemInfo?)null);
+        IDirectoryInfo ordinaryDirectory = Substitute.For<IDirectoryInfo>();
+        ordinaryDirectory.Exists.Returns(true);
+
+        IDriveInfo mainDrive = Drive(mainRoot, MainDriveFreeSpace);
+        IDriveInfo incomingDrive = Drive(incomingRoot, IncomingDriveFreeSpace);
+        IFileSystem fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.DirectoryInfo.New(Arg.Any<string>()).Returns(ordinaryDirectory);
+        fileSystem.DirectoryInfo.New(incoming).Returns(directory);
+        fileSystem.DriveInfo.GetDrives().Returns([incomingDrive, mainDrive]);
+
+        Assert.That(ArkivStateSyncRunner.GetAvailableFreeSpace(fileSystem, incoming), Is.EqualTo(IncomingDriveFreeSpace));
+    }
+
+    private static IDriveInfo Drive(string root, long availableFreeSpace)
+    {
+        IDriveInfo drive = Substitute.For<IDriveInfo>();
+        drive.RootDirectory.FullName.Returns(root);
+        drive.AvailableFreeSpace.Returns(availableFreeSpace);
+        return drive;
     }
 
     [TestCase(-1L)]
