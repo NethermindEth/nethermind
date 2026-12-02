@@ -2028,7 +2028,7 @@ public class ProofWrapperRelayTests
 
             if (Served is not { } wrapper || !Enumerable.Contains(hashes, wrapper.Hash.ValueHash256)) return [];
             byte[] item = Substitute ?? (compact && CompactReferencesEverything
-                ? ProofWrapperCodec.Encode(wrapper.EncodedTransactions, wrapper.Deps, wrapper.Proof, static _ => true)
+                ? ProofWrapperCodec.EncodeCompact(wrapper, static _ => true)
                 : wrapper.Encoded);
             return [new ServedWrapper(wrapper.Hash.ValueHash256, item)];
         }

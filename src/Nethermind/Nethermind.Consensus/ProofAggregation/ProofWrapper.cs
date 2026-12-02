@@ -26,6 +26,9 @@ public sealed class ProofWrapper
     /// <c>FRAME_TX_TYPE || rlp([tx, version, [], commitments, cell_proofs])</c>, in strictly ascending <c>tx-id</c> order.</summary>
     public required byte[][] EncodedTransactions { get; init; }
 
+    /// <summary>The <c>encoding-hash</c> of each of <see cref="EncodedTransactions"/>, index for index.</summary>
+    public required ValueHash256[] EncodingHashes { get; init; }
+
     /// <summary>The decoded transactions, index for index with <see cref="EncodedTransactions"/>.</summary>
     /// <remarks>Their hashes are their <c>tx-id</c>s (<see cref="FrameTxId"/>). Once <see cref="ProofWrapperCodec.MarkAggregated"/>
     /// runs, their stripped frames are proven by the wrapper's aggregate.</remarks>
@@ -118,8 +121,15 @@ public static class ProofWrapperCodec
     {
         if (tx.Type != TxType.FrameTx || !HasAggregatableFrame(tx.Transaction)) return null;
 
-        Transaction copy = new();
-        Eip8288Dependencies.Strip(tx.Transaction).CopyTo(copy);
+        // Strip copies a transaction it strips; one already stripped is copied here, so encoding leaves the pooled instance as
+        // it was.
+        Transaction copy = Eip8288Dependencies.Strip(tx.Transaction);
+        if (ReferenceEquals(copy, tx.Transaction))
+        {
+            copy = new Transaction();
+            tx.Transaction.CopyTo(copy);
+        }
+
         // EIP-8070 elides the blob data; the commitments and cell proofs stay, so the encoding hash binds them.
         ShardBlobNetworkWrapper? elided = tx.CarriesBlobs && tx.NetworkWrapper is { } blobs
             ? new ShardBlobNetworkWrapper([], blobs.Commitments, blobs.Proofs, blobs.Version)
@@ -152,18 +162,29 @@ public static class ProofWrapperCodec
         IReadOnlyList<AggregatedDependency> deps, byte[] proof)
     {
         byte[] encoded = Encode(encodedTransactions, deps, proof);
+        return Create(encodedTransactions, transactions, deps, proof, encoded, Keccak.Compute(encoded));
+    }
+
+    /// <param name="encoded">The canonical encoding of the wrapper, already built.</param>
+    /// <param name="hash">The hash of <paramref name="encoded"/>.</param>
+    private static ProofWrapper Create(IReadOnlyList<byte[]> encodedTransactions, IReadOnlyList<MempoolTransaction> transactions,
+        IReadOnlyList<AggregatedDependency> deps, byte[] proof, byte[] encoded, Hash256 hash)
+    {
         if (encoded.Length > MaxWrapperBytes) throw new ArgumentException("Proof wrapper exceeds MAX_WRAPPER_BYTES.", nameof(encodedTransactions));
 
         Hash256[] manifest = new Hash256[transactions.Count];
         for (int i = 0; i < manifest.Length; i++) manifest[i] = transactions[i].Hash!;
+        ValueHash256[] encodingHashes = new ValueHash256[encodedTransactions.Count];
+        for (int i = 0; i < encodingHashes.Length; i++) encodingHashes[i] = EncodingHash(encodedTransactions[i]);
         return new ProofWrapper
         {
             EncodedTransactions = [.. encodedTransactions],
+            EncodingHashes = encodingHashes,
             Transactions = [.. transactions],
             Deps = deps,
             Proof = proof,
             Encoded = encoded,
-            Hash = Keccak.Compute(encoded),
+            Hash = hash,
             StatementHash = Eip8288Dependencies.ComputeDepsHash(deps),
             DepsHash = ComputeDepsHash(deps),
             TxsHash = ComputeTxsHash(manifest),
@@ -179,18 +200,24 @@ public static class ProofWrapperCodec
         return hash.GenerateValueHash();
     }
 
-    /// <summary>Encodes <c>[transactions, deps, recursive-stark]</c>.</summary>
-    /// <param name="reference">Selects the transactions written as <c>[encoding-hash]</c> references, for a compact response;
-    /// <see langword="null"/> for the canonical encoding.</param>
-    public static byte[] Encode(IReadOnlyList<byte[]> encodedTransactions, IReadOnlyList<AggregatedDependency> deps, ReadOnlySpan<byte> proof,
-        Func<byte[], bool>? reference = null)
+    /// <summary>Encodes <c>[transactions, deps, recursive-stark]</c> canonically.</summary>
+    public static byte[] Encode(IReadOnlyList<byte[]> encodedTransactions, IReadOnlyList<AggregatedDependency> deps, ReadOnlySpan<byte> proof) =>
+        Encode(encodedTransactions, RawDeps(deps), proof, null, null);
+
+    /// <summary>Encodes <paramref name="wrapper"/> for a compact response, writing the transactions <paramref name="reference"/>
+    /// selects by their <c>encoding-hash</c> as <c>[encoding-hash]</c> references.</summary>
+    public static byte[] EncodeCompact(ProofWrapper wrapper, Func<ValueHash256, bool> reference) =>
+        Encode(wrapper.EncodedTransactions, RawDeps(wrapper.Deps), wrapper.Proof, wrapper.EncodingHashes, reference);
+
+    private static byte[] RawDeps(IReadOnlyList<AggregatedDependency> deps)
     {
         byte[] rawDeps = new byte[deps.Count * DependencyEntryLength];
         for (int i = 0; i < deps.Count; i++) WriteEntry(deps[i], rawDeps.AsSpan(i * DependencyEntryLength, DependencyEntryLength));
-        return Encode(encodedTransactions, rawDeps, proof, reference);
+        return rawDeps;
     }
 
-    private static byte[] Encode(IReadOnlyList<byte[]> encodedTransactions, ReadOnlySpan<byte> rawDeps, ReadOnlySpan<byte> proof, Func<byte[], bool>? reference)
+    private static byte[] Encode(IReadOnlyList<byte[]> encodedTransactions, ReadOnlySpan<byte> rawDeps, ReadOnlySpan<byte> proof,
+        ValueHash256[]? encodingHashes, Func<ValueHash256, bool>? reference)
     {
         bool[] references = new bool[encodedTransactions.Count];
         int txsLength = 0;
@@ -198,7 +225,7 @@ public static class ProofWrapperCodec
         {
             byte[] transaction = encodedTransactions[i];
             // A reference is used only where it is smaller, as EIP-8437 asks.
-            references[i] = reference is not null && Rlp.LengthOf(transaction) > ReferenceLength && reference(transaction);
+            references[i] = reference is not null && Rlp.LengthOf(transaction) > ReferenceLength && reference(encodingHashes![i]);
             txsLength += references[i] ? ReferenceLength : Rlp.LengthOf(transaction);
         }
 
@@ -219,7 +246,7 @@ public static class ProofWrapperCodec
             }
 
             RlpSequence referenceSequence = writer.StartSequence(Rlp.LengthOfKeccakRlp);
-            writer.Encode(EncodingHash(encodedTransactions[i]));
+            writer.Encode(encodingHashes![i]);
             writer.EndSequence(referenceSequence);
         }
 
@@ -308,7 +335,9 @@ public static class ProofWrapperCodec
         }
 
         if (transactions.Count == 0) return Fail(Verdict.Malformed, "wrapper carries no transaction", out error);
-        canonicalHash = ValueKeccak.Compute(Encode(encodedTransactions, rawDeps, proof, null));
+        byte[] canonical = Encode(encodedTransactions, rawDeps, proof, null, null);
+        Hash256 hash = Keccak.Compute(canonical);
+        canonicalHash = hash.ValueHash256;
         // EIP-8437 bounds the bare STARK by MAX_DEPENDENCY_PROOF_BYTES and the deps by MAX_AGGREGATED_DEPS, before any proof work.
         if (proof.Length is 0 or > Eip8288Constants.MaxDependencyProofBytes) return Fail(Verdict.Invalid, "wrapper proof is empty or too large", out error);
         if (rawDeps.Length / DependencyEntryLength > Eip8288Constants.MaxAggregatedDeps)
@@ -324,7 +353,8 @@ public static class ProofWrapperCodec
         List<AggregatedDependency> deps = Eip8288Dependencies.Canonicalize(expected);
         if (!Matches(deps, rawDeps)) return Fail(Verdict.Invalid, DepsMismatch, out error);
 
-        ProofWrapper created = Create(encodedTransactions, transactions, deps, proof);
+        // Matching deps encode exactly as the wire ones did.
+        ProofWrapper created = Create(encodedTransactions, transactions, deps, proof, canonical, hash);
         if (created.Length > bound) return Fail(Verdict.Malformed, "reconstructed wrapper exceeds its bound", out error);
         wrapper = created;
         return Verdict.Valid;

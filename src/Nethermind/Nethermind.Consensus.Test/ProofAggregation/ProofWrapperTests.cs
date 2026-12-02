@@ -115,7 +115,7 @@ public class ProofWrapperTests
         MempoolTransaction other = FrameTxTestFrames.LeanSphincsBlobTx(0, proofFill: 2);
         ProofWrapper wrapper = Wrapper(tx);
         byte[] cachedOther = ProofWrapperCodec.Normalize(other)!;
-        byte[] compact = ProofWrapperCodec.Encode(wrapper.EncodedTransactions, wrapper.Deps, wrapper.Proof, static _ => true);
+        byte[] compact = ProofWrapperCodec.EncodeCompact(wrapper, static _ => true);
 
         ProofWrapperCodec.Verdict verdict = ProofWrapperCodec.TryDecode(compact,
             hash => hash == ProofWrapperCodec.EncodingHash(cachedOther) ? cachedOther : null, wrapper.Length, out _, out _);
@@ -187,7 +187,7 @@ public class ProofWrapperTests
         ProofWrapper wrapper = Wrapper(tx);
         // The requester's cache entry comes from its pooled copy, normalized.
         byte[] cached = ProofWrapperCodec.Normalize(tx)!;
-        byte[] compact = ProofWrapperCodec.Encode(wrapper.EncodedTransactions, wrapper.Deps, wrapper.Proof, static _ => true);
+        byte[] compact = ProofWrapperCodec.EncodeCompact(wrapper, static _ => true);
 
         ProofWrapperCodec.Verdict verdict = ProofWrapperCodec.TryDecode(compact,
             hash => hash == ProofWrapperCodec.EncodingHash(cached) ? cached : null, wrapper.Length, out ProofWrapper? decoded, out _);
@@ -205,7 +205,7 @@ public class ProofWrapperTests
     public void TryDecode_UnresolvedOrForbiddenReference(bool referencesAllowed, ProofWrapperCodec.Verdict expected)
     {
         ProofWrapper wrapper = Wrapper(FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB)));
-        byte[] compact = ProofWrapperCodec.Encode(wrapper.EncodedTransactions, wrapper.Deps, wrapper.Proof, static _ => true);
+        byte[] compact = ProofWrapperCodec.EncodeCompact(wrapper, static _ => true);
 
         Assert.That(ProofWrapperCodec.TryDecode(compact, referencesAllowed ? static _ => null : null, wrapper.Length, out _, out _),
             Is.EqualTo(expected));

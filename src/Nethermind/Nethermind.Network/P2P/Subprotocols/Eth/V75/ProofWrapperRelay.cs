@@ -140,6 +140,8 @@ public sealed class ProofWrapperRelay : IDisposable
     private long _heldProofBytes;
 
     private readonly Dictionary<ValueHash256, Fetch> _fetches = [];
+    /// <summary>The fetches without a fetcher, the only ones a schedule round can assign.</summary>
+    private readonly HashSet<ValueHash256> _unassigned = [];
     private int _pooledFetches;
     /// <summary>Fetches deferred because their retained proof checks yielded to block work, retried at the next round.</summary>
     private readonly HashSet<ValueHash256> _yieldedToBlockWork = [];
@@ -294,6 +296,7 @@ public sealed class ProofWrapperRelay : IDisposable
                 else if (CanOpenFetch(state.Budget, proven, ref evictable))
                 {
                     _fetches[announcement.Hash] = new Fetch(peer, state.Budget, pooled: !proven);
+                    _unassigned.Add(announcement.Hash);
                     if (proven)
                     {
                         state.Budget.Opened++;
@@ -328,8 +331,7 @@ public sealed class ProofWrapperRelay : IDisposable
             if (!state.AnnouncedTo.Get(hash) || !TryGetHeld(hash, out ProofWrapper? wrapper)) continue;
 
             byte[] item = compact
-                ? ProofWrapperCodec.Encode(wrapper!.EncodedTransactions, wrapper.Deps, wrapper.Proof,
-                    transaction => state.Encodings.Get(ProofWrapperCodec.EncodingHash(transaction)))
+                ? ProofWrapperCodec.EncodeCompact(wrapper!, encodingHash => state.Encodings.Get(encodingHash))
                 : wrapper!.Encoded;
             if (!TryTakeServing(item.Length)) break;
             served.Add(new ServedWrapper(hash, item));
@@ -452,9 +454,10 @@ public sealed class ProofWrapperRelay : IDisposable
         lock (_lock)
         {
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
-            foreach ((ValueHash256 hash, Fetch fetch) in _fetches)
+            foreach (ValueHash256 hash in _unassigned)
             {
-                if (fetch.Fetcher is not null || (fetch.DeferredAt != 0 && now - fetch.DeferredAt < _verificationWindow)) continue;
+                Fetch fetch = _fetches[hash];
+                if (fetch.DeferredAt != 0 && now - fetch.DeferredAt < _verificationWindow) continue;
                 foreach (IProofWrapperPeer announcer in fetch.Announcers)
                 {
                     // A node whose verification budget is spent would have its wrappers fetched only to be dropped, unless
@@ -486,6 +489,8 @@ public sealed class ProofWrapperRelay : IDisposable
                     break;
                 }
             }
+
+            foreach ((_, List<ValueHash256> assigned) in batches.Values) _unassigned.ExceptWith(assigned);
         }
 
         if (batches.Count == 0) return Task.CompletedTask;
@@ -548,6 +553,7 @@ public sealed class ProofWrapperRelay : IDisposable
                 bool yielded = _yieldedToBlockWork.Remove(hash);
                 if (!_fetches.TryGetValue(hash, out Fetch? fetch) || fetch.Fetcher != peer) continue;
                 fetch.Fetcher = null;
+                _unassigned.Add(hash);
                 // A deferral keeps every announcer: the fetch stays bounded by its opener's share and MaxFetches.
                 if (deferred.Contains(hash))
                 {
@@ -669,6 +675,7 @@ public sealed class ProofWrapperRelay : IDisposable
     private void RemoveFetch(in ValueHash256 hash)
     {
         if (!_fetches.Remove(hash, out Fetch? fetch)) return;
+        _unassigned.Remove(hash);
         if (fetch.Pooled)
         {
             fetch.Opener.PooledOpened--;
@@ -760,6 +767,7 @@ public sealed class ProofWrapperRelay : IDisposable
                 // A removed peer's request may never end, so its fetches are reassigned now; a late end finds them moved.
                 if (_peers.ContainsKey(peer)) continue;
                 fetch.Fetcher = null;
+                _unassigned.Add(hash);
             }
 
             fetch.Announcers.Remove(peer);
@@ -1010,7 +1018,7 @@ public sealed class ProofWrapperRelay : IDisposable
         for (int i = 0; i < wrapper.Transactions.Length; i++)
         {
             MempoolTransaction transaction = wrapper.Transactions[i];
-            (Admission admission, AcceptTxResult result) = Admit(transaction, wrapper.EncodedTransactions[i], source);
+            (Admission admission, AcceptTxResult result) = Admit(transaction, wrapper.EncodingHashes[i], source);
             switch (admission)
             {
                 case Admission.Admitted: admitted++; break;
@@ -1084,7 +1092,7 @@ public sealed class ProofWrapperRelay : IDisposable
     /// <remarks>The wrapper's sender is not recorded as a cell provider: only cell announcements are. A copy whose blob
     /// metadata differs from the one awaiting cells is kept as the alternate while that one is sampled, so no peer can restart
     /// sampling; it is recorded once the recorded copy failed validation or expired.</remarks>
-    private (Admission Admission, AcceptTxResult Result) Admit(MempoolTransaction transaction, byte[] encoding, PeerState source)
+    private (Admission Admission, AcceptTxResult Result) Admit(MempoolTransaction transaction, in ValueHash256 encodingHash, PeerState source)
     {
         if (!transaction.CarriesBlobs)
         {
@@ -1097,7 +1105,6 @@ public sealed class ProofWrapperRelay : IDisposable
         if (_sparseBlobPoolPeerRegistry is null || source.SparsePeer is not { } peer) return (Admission.Rejected, AcceptTxResult.Invalid);
 
         ValueHash256 txHash = transaction.Hash!.ValueHash256;
-        ValueHash256 encodingHash = ProofWrapperCodec.EncodingHash(encoding);
         bool recordedAlready = _sparseBlobPoolPeerRegistry.HasRecordedTransaction(txHash);
         if (recordedAlready && _sampledEncodings.TryGet(txHash, out ValueHash256 recorded) && recorded != encodingHash)
         {
@@ -1138,7 +1145,7 @@ public sealed class ProofWrapperRelay : IDisposable
 
             for (int i = 0; i < wrapper.EncodedTransactions.Length; i++)
             {
-                _encodings.Set(ProofWrapperCodec.EncodingHash(wrapper.EncodedTransactions[i]), wrapper.EncodedTransactions[i]);
+                _encodings.Set(wrapper.EncodingHashes[i], wrapper.EncodedTransactions[i]);
             }
 
             while (_heldOrder.Count > MaxHeldWrappers || _heldBytes > MaxHeldBytes || _heldProofBytes > MaxHeldProofBytes) Release(_heldOrder.First!.Value);
@@ -1672,7 +1679,7 @@ public sealed class ProofWrapperRelay : IDisposable
         {
             Exchanged.Set(wrapper.Hash.ValueHash256);
             Cover(wrapper);
-            foreach (byte[] encoding in wrapper.EncodedTransactions) Encodings.Set(ProofWrapperCodec.EncodingHash(encoding));
+            foreach (ValueHash256 encodingHash in wrapper.EncodingHashes) Encodings.Set(encodingHash);
         }
 
         public void Cover(ProofWrapper wrapper)
