@@ -1,18 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
 using System.IO;
 using System.Linq;
 using DotNetty.Buffers;
-using DotNetty.Transport.Channels;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
-using Nethermind.Network.P2P;
-using Nethermind.Network.P2P.ProtocolHandlers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Serialization.Rlp;
-using NSubstitute;
 using NUnit.Framework;
 using Snappier;
 
@@ -20,6 +17,7 @@ namespace Nethermind.Network.Test.Rlpx;
 
 public class SnappyTests
 {
+    private static readonly ILogger Logger = LimboLogs.Instance.GetClassLogger<SnappyTests>();
     private readonly string _uncompressedTestFileName = Path.Combine(TestContext.CurrentContext.WorkDirectory, "Rlpx", "block.rlp");
 
     public class ZeroSnappyEncoderForTest : ZeroSnappyEncoder
@@ -27,13 +25,6 @@ public class SnappyTests
         public ZeroSnappyEncoderForTest()
             : base(LimboLogs.Instance)
         {
-        }
-
-        public byte[] TestEncode(byte[] input)
-        {
-            IByteBuffer result = UnpooledByteBufferAllocator.Default.Buffer();
-            Encode(null, input.ToUnpooledByteBuffer(), result);
-            return result.ReadAllBytesAsArray();
         }
 
         public void TestEncode(IByteBuffer input, IByteBuffer output) => Encode(null, input, output);
@@ -54,49 +45,16 @@ public class SnappyTests
     }
 
     [Test]
-    public void Zero_netty_p2p_handler_can_decompress_compressed_file([Values("block.go.snappy", "block.py.snappy")] string compressedFileName)
+    public void Can_decompress_compressed_file([Values("block.go.snappy", "block.py.snappy")] string compressedFileName)
     {
-        const byte packetType = 0x05;
         byte[] expectedUncompressed = Bytes.FromHexString(File.ReadAllText(_uncompressedTestFileName));
         byte[] compressed = Bytes.FromHexString(File.ReadAllText(Path.Combine(TestContext.CurrentContext.WorkDirectory, "Rlpx", compressedFileName)));
 
-        ISession session = Substitute.For<ISession>();
-        IChannelHandlerContext context = Substitute.For<IChannelHandlerContext>();
-        context.Allocator.Returns(UnpooledByteBufferAllocator.Default);
+        Assert.That(SnappyDecoder.TryGetUncompressedLength(compressed, out int uncompressedLength, Logger), Is.True);
+        ArrayBufferWriter<byte> output = new(uncompressedLength);
+        SnappyDecoder.Decompress(compressed, output, Logger);
 
-        NettyBufferPacket received = null;
-        session.When(static s => s.ReceiveMessage(Arg.Any<NettyBufferPacket>()))
-            .Do(call =>
-            {
-                received = call.Arg<NettyBufferPacket>();
-                received.Retain();
-            });
-
-        IByteBuffer content = Unpooled.Buffer(compressed.Length);
-        content.WriteBytes(compressed);
-        NettyBufferPacket packet = new(content)
-        {
-            PacketType = packetType
-        };
-
-        ZeroNettyP2PHandler handler = new(session, LimboLogs.Instance);
-        handler.EnableSnappy();
-
-        try
-        {
-            handler.ChannelRead(context, packet);
-
-            Assert.That(received, Is.Not.Null);
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(received.PacketType, Is.EqualTo(packetType));
-                Assert.That(received.Buffer.ReadAllBytesAsArray(), Is.EqualTo(expectedUncompressed));
-            }
-        }
-        finally
-        {
-            received?.Release();
-        }
+        Assert.That(output.WrittenSpan.ToArray(), Is.EqualTo(expectedUncompressed));
     }
 
     [Test]
@@ -108,8 +66,7 @@ public class SnappyTests
         byte[] bytesGo = Bytes.FromHexString(File.ReadAllText(Path.Combine(rlpxDir, "block.go.snappy")));
         byte[] bytesUncompressed = Bytes.FromHexString(File.ReadAllText(_uncompressedTestFileName));
 
-        ZeroSnappyEncoderForTest encoder = new();
-        byte[] compressed = encoder.TestEncode(Bytes.Concat(1, bytesUncompressed));
+        byte[] compressed = Compress(Bytes.Concat(1, bytesUncompressed));
         bool oneOfTwoMatches = Bytes.AreEqual(bytesGo, compressed) || Bytes.AreEqual(bytesPy, compressed);
         Assert.That(oneOfTwoMatches, Is.True);
     }
@@ -117,9 +74,8 @@ public class SnappyTests
     [Test]
     public void Roundtrip_zero()
     {
-        ZeroSnappyEncoderForTest encoder = new();
         byte[] expectedUncompressed = Bytes.FromHexString(File.ReadAllText(_uncompressedTestFileName));
-        byte[] compressed = encoder.TestEncode(Bytes.Concat(1, expectedUncompressed));
+        byte[] compressed = Compress(Bytes.Concat(1, expectedUncompressed));
         byte[] uncompressedResult = Snappy.DecompressToArray(compressed.Skip(1).ToArray());
         Assert.That(uncompressedResult, Is.EqualTo(expectedUncompressed));
     }
@@ -145,5 +101,11 @@ public class SnappyTests
         input.WriteBytes(payload);
 
         encoder.TestEncode(input, output);
+    }
+
+    private static byte[] Compress(byte[] packet)
+    {
+        byte[] compressed = new byte[Snappy.GetMaxCompressedLength(packet.Length)];
+        return compressed[..FrameEncoder.Compress(packet, compressed, Logger)];
     }
 }

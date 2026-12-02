@@ -2,11 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using DotNetty.Buffers;
-using DotNetty.Transport.Channels;
-using DotNetty.Transport.Channels.Embedded;
+using System.Linq;
 using Nethermind.Core.Extensions;
-using Nethermind.Logging;
 using Nethermind.Network.Rlpx;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
@@ -47,81 +44,29 @@ public abstract class HobbitTestsBase
 
     protected Packet Run(Packet packet, StackType inbound, StackType outbound, bool framingEnabled)
     {
-        EmbeddedChannel embeddedChannel = null;
-        try
-        {
-            embeddedChannel = BuildEmbeddedChannel(inbound, outbound, framingEnabled);
-
-            if (outbound == StackType.Zero)
-            {
-                byte[] rlpPacketType = Rlp.Encode((long)packet.PacketType);
-                IByteBuffer packetBuffer = embeddedChannel.Allocator.Buffer(rlpPacketType.Length + packet.Data.Length);
-                packetBuffer.WriteBytes(rlpPacketType);
-                packetBuffer.WriteBytes(packet.Data);
-                embeddedChannel.WriteOutbound(packetBuffer);  // packetBuffer is released here
-            }
-            else // allocating
-            {
-                embeddedChannel.WriteOutbound(packet);
-            }
-
-            while (embeddedChannel.OutboundMessages.Count != 0)
-            {
-                IByteBuffer encodedPacket = embeddedChannel.ReadOutbound<IByteBuffer>();
-                embeddedChannel.WriteInbound(encodedPacket);
-            }
-
-            if (inbound == StackType.Zero)
-            {
-                NettyBufferPacket decodedPacket = embeddedChannel.ReadInbound<NettyBufferPacket>();
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(decodedPacket.PacketType, Is.EqualTo(packet.PacketType));
-                    Assert.That(decodedPacket.Buffer.ReadAllHex(), Is.EqualTo(packet.Data.ToHexString()));
-                }
-                decodedPacket.Release();
-            }
-            else // allocating
-            {
-                Packet decodedPacket = embeddedChannel.ReadInbound<Packet>();
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(decodedPacket.PacketType, Is.EqualTo(packet.PacketType));
-                    Assert.That(decodedPacket.Data.ToHexString(), Is.EqualTo(packet.Data.ToHexString()));
-                }
-            }
-        }
-        finally
-        {
-            embeddedChannel?.Finish();
-        }
-
-        return packet;
-    }
-
-    private EmbeddedChannel BuildEmbeddedChannel(StackType inbound, StackType outbound, bool framingEnabled = true)
-    {
         if (inbound != StackType.Zero ||
             outbound != StackType.Zero)
         {
             throw new NotSupportedException();
         }
 
-        IChannelHandler decoder = new ZeroFrameDecoder(_frameCipherB, _macProcessorB);
-        IChannelHandler merger = new ZeroFrameMerger(LimboLogs.Instance);
-        ZeroPacketSplitter splitter = new(_frameCipherA, _macProcessorA);
-
+        FrameEncoder encoder = new(_frameCipherA, _macProcessorA);
         if (!framingEnabled)
         {
-            splitter.DisableFraming();
+            encoder.DisableFraming();
         }
 
-        EmbeddedChannel embeddedChannel = new();
-        embeddedChannel.Pipeline.AddLast(decoder);
-        embeddedChannel.Pipeline.AddLast(merger);
-        embeddedChannel.Pipeline.AddLast(splitter);
+        byte[] rlpPacketType = Rlp.Encode((long)packet.PacketType);
+        byte[] encodedPacket = FrameCodec.Encode(encoder, [.. rlpPacketType, .. packet.Data]);
+        FrameDecoder decoder = new(_frameCipherB, _macProcessorB, int.MaxValue);
+        (byte packetType, byte[] data) = FrameCodec.ReadPackets(decoder, new FrameMerger(), encodedPacket).Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(packetType, Is.EqualTo(packet.PacketType));
+            Assert.That(data.ToHexString(), Is.EqualTo(packet.Data.ToHexString()));
+        }
 
-        return embeddedChannel;
+        return packet;
     }
 
     public enum StackType

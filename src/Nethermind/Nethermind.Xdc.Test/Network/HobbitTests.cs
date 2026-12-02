@@ -7,7 +7,6 @@ using Nethermind.Network;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test;
 using Nethermind.Network.Test.Rlpx;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Xdc.P2P;
 using Nethermind.Xdc.Types;
 using NUnit.Framework;
@@ -26,8 +25,7 @@ namespace Nethermind.Xdc.Test.Network
             msg.Timeout = XdcTestHelper.BuildSignedTimeout(Build.A.PrivateKey.TestObject, 123, 400);
 
             MessageSerializationService service = new(SerializerInfo.Create(new TimeoutMsgSerializer()));
-            using DisposableByteBuffer dataBuffer = service.ZeroSerialize(msg).AsDisposable();
-            Packet packet = new("eth", msg.AdaptivePacketType, dataBuffer.AsSpan().ToArray());
+            Packet packet = new("eth", msg.AdaptivePacketType, service.SerializeToArray(msg));
 
             Run(packet, inbound, outbound, framingEnabled);
         }
@@ -41,8 +39,7 @@ namespace Nethermind.Xdc.Test.Network
                 new BlockRoundInfo(Hash256.Zero, 123, 100), 400, Build.A.PrivateKey.TestObject);
 
             MessageSerializationService service = new(SerializerInfo.Create(new VoteMsgSerializer()));
-            using DisposableByteBuffer dataBuffer = service.ZeroSerialize(msg).AsDisposable();
-            Packet packet = new("eth", msg.AdaptivePacketType, dataBuffer.AsSpan().ToArray());
+            Packet packet = new("eth", msg.AdaptivePacketType, service.SerializeToArray(msg));
 
             Run(packet, inbound, outbound, framingEnabled);
         }
@@ -55,8 +52,7 @@ namespace Nethermind.Xdc.Test.Network
             msg.SyncInfo = XdcTestHelper.BuildSyncInfo(Build.A.PrivateKey.TestObject, 123, 400);
 
             MessageSerializationService service = new(SerializerInfo.Create(new SyncInfoMsgSerializer()));
-            using DisposableByteBuffer dataBuffer = service.ZeroSerialize(msg).AsDisposable();
-            Packet packet = new("eth", msg.AdaptivePacketType, dataBuffer.AsSpan().ToArray());
+            Packet packet = new("eth", msg.AdaptivePacketType, service.SerializeToArray(msg));
 
             Run(packet, inbound, outbound, framingEnabled);
         }

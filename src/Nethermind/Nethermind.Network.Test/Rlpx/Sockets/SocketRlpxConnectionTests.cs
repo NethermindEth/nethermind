@@ -9,6 +9,7 @@ using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
@@ -795,6 +796,20 @@ public class SocketRlpxConnectionTests
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
+    /// <remarks>The claimed lengths encode into the shared send batch and into a buffer of the packet's own.</remarks>
+    [Test]
+    public async Task Sends_the_next_packet_after_one_fails_to_encode([Values(100, SocketRlpxConnection.SendBatchSize)] int claimedLength)
+    {
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(overclaimedLength: claimedLength);
+        byte[] content = Content(100, 1);
+
+        test.Enqueue(Content(10, 2));
+        test.Enqueue(content);
+
+        Assert.That((await test.Peer.ReceivePacketAsync(test.Cancellation)).Content, Is.EqualTo(content), "the packet that failed to encode is dropped");
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
     [Test]
     public async Task Closes_without_reporting_a_failed_send()
     {
@@ -859,6 +874,30 @@ public class SocketRlpxConnectionTests
         public PayloadMessage Deserialize(ReadOnlySpan<byte> data) => throw new NotSupportedException();
     }
 
+    /// <summary>Claims more content than it wrote for the first message, which then fails to encode.</summary>
+    private sealed class OverclaimingSerializationService(IMessageSerializationService inner, int claimedLength) : IMessageSerializationService
+    {
+        private int _overclaimed;
+
+        public void Serialize<T>(T message, IBufferWriter<byte> writer) where T : MessageBase
+        {
+            if (Interlocked.Exchange(ref _overclaimed, 1) == 1)
+            {
+                inner.Serialize(message, writer);
+                return;
+            }
+
+            writer.GetSpan(1);
+            writer.Advance(claimedLength);
+        }
+
+        public ArrayPoolSpan<byte> Serialize<T>(T message) where T : MessageBase => inner.Serialize(message);
+
+        public T Deserialize<T>(ArraySegment<byte> bytes) where T : MessageBase => inner.Deserialize<T>(bytes);
+
+        public T Deserialize<T>(ZeroPacket packet) where T : MessageBase => inner.Deserialize<T>(packet);
+    }
+
     /// <summary>Rents from the shared memory pool and counts the rentals.</summary>
     private sealed class CountingMemoryPool : MemoryPool<byte>
     {
@@ -895,7 +934,8 @@ public class SocketRlpxConnectionTests
             long? maxQueuedReceiveBytes,
             Func<ValueTask>? beforeDecoding,
             Action? afterDecoding,
-            Action<ZeroPacket>? onReceive)
+            Action<ZeroPacket>? onReceive,
+            int overclaimedLength)
         {
             _role = role;
             (EncryptionSecrets initiator, EncryptionSecrets recipient) = NetTestVectors.GetSecretsPair();
@@ -905,11 +945,12 @@ public class SocketRlpxConnectionTests
             Peer = new ScriptedRlpxPeer(peerSocket, remote);
             Handshake = new FakeHandshakeService(local, TestItem.PublicKeyB);
             Threads = new RlpxProcessingThreads(1, LimboLogs.Instance.GetClassLogger<SocketRlpxConnectionTests>());
+            IMessageSerializationService serializationService = new MessageSerializationService(SerializerInfo.Create(new PayloadSerializer()));
             Connection = new SocketRlpxConnection(
                 Socket,
                 role,
                 Handshake,
-                new MessageSerializationService(SerializerInfo.Create(new PayloadSerializer())),
+                overclaimedLength > 0 ? new OverclaimingSerializationService(serializationService, overclaimedLength) : serializationService,
                 Threads.Next(),
                 LimboLogs.Instance,
                 sendLatency,
@@ -970,7 +1011,7 @@ public class SocketRlpxConnectionTests
             TimeSpan? readTimeout = null,
             Func<ValueTask>? beforeDecoding = null,
             Action<ZeroPacket>? onReceive = null)
-            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, afterDecoding: null, onReceive);
+            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, afterDecoding: null, onReceive, overclaimedLength: 0);
 
         /// <summary>Starts the connection and completes the handshake as the peer.</summary>
         public static async Task<ConnectionUnderTest> StartAsync(
@@ -981,9 +1022,10 @@ public class SocketRlpxConnectionTests
             long? maxQueuedReceiveBytes = null,
             Func<ValueTask>? beforeDecoding = null,
             Action? afterDecoding = null,
-            Action<ZeroPacket>? onReceive = null)
+            Action<ZeroPacket>? onReceive = null,
+            int overclaimedLength = 0)
         {
-            ConnectionUnderTest test = new(HandshakeRole.Recipient, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding, onReceive);
+            ConnectionUnderTest test = new(HandshakeRole.Recipient, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding, onReceive, overclaimedLength);
             test.Start();
             await test.Peer.SendAsync(FakeHandshakeService.Message);
             await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
