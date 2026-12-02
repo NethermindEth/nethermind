@@ -1034,8 +1034,9 @@ public class DebugRpcModule(
             return ResultWrapper<ArrayPoolList<byte>>.Success(ArrayPoolList<byte>.Empty());
         }
 
-        // A mined transaction is served in its canonical form, a pending one that carries a sidecar in its mempool form.
-        return ResultWrapper<ArrayPoolList<byte>>.Success(transaction.NetworkWrapper is null
+        // A mined transaction, which holds no sidecar, is served in its canonical form, a pending one in its mempool form
+        // unless it lacks the sidecar that form needs.
+        return ResultWrapper<ArrayPoolList<byte>>.Success(transaction is { NetworkWrapper: null, Transaction: { Type: TxType.Blob } or { CarriesBlobs: true } }
             ? TxRlpDecoder.EncodeToArrayPoolList(transaction.Transaction, RlpBehaviors.SkipTypedWrapping)
             : MempoolTxDecoder.Instance.EncodeToArrayPoolList(transaction, RlpBehaviors.SkipTypedWrapping));
     }

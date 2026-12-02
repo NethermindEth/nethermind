@@ -567,7 +567,8 @@ public partial class EthRpcModule(
 
     private static ResultWrapper<SignTransactionResult> BuildSignedResult(MempoolTransaction tx)
     {
-        ArrayPoolList<byte> buffer = tx.NetworkWrapper is null
+        // The mempool form, unless the transaction lacks the sidecar that form needs.
+        ArrayPoolList<byte> buffer = tx is { NetworkWrapper: null, Transaction: { Type: TxType.Blob } or { CarriesBlobs: true } }
             ? TxRlpDecoder.EncodeToArrayPoolList(tx.Transaction, RlpBehaviors.SkipTypedWrapping)
             : MempoolTxRlpDecoder.EncodeToArrayPoolList(tx, RlpBehaviors.SkipTypedWrapping);
         try
@@ -944,11 +945,10 @@ public partial class EthRpcModule(
 
         Transaction transaction = transactionResult.Value.Transaction;
         ShardBlobNetworkWrapper? networkWrapper = transactionResult.Value.NetworkWrapper;
-        // A mined transaction is served in its canonical form, a pending one that carries a sidecar or EIP-8141 segregated
-        // proofs in its mempool form. A cached instance of a mined frame transaction may still carry its proofs.
-        bool pending = transactionResult.Value.ExtraData.BlockHash is null;
-        bool mempoolForm = networkWrapper is not null
-            || (pending && FrameTxValidation.HasSegregatedProof(transaction) && !FrameTxValidation.HasStrippedProof(transaction));
+        // A mined transaction is served in its canonical form, whatever a cached instance of it still carries; a pending one
+        // in its mempool form, unless it lacks the sidecar that form needs.
+        bool mempoolForm = transactionResult.Value.ExtraData.BlockHash is null
+            && (networkWrapper is not null || transaction is not ({ Type: TxType.Blob } or { CarriesBlobs: true }));
         return ResultWrapper<ArrayPoolList<byte>?>.Success(mempoolForm
             ? MempoolTxRlpDecoder.EncodeToArrayPoolList(new MempoolTransaction(transaction, networkWrapper), RlpBehaviors.SkipTypedWrapping)
             : TxRlpDecoder.EncodeToArrayPoolList(transaction, RlpBehaviors.SkipTypedWrapping));

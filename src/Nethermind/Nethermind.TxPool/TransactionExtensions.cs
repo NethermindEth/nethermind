@@ -28,8 +28,14 @@ namespace Nethermind.TxPool
             : MempoolTxDecoder.Instance.GetLength(tx, RlpBehaviors.SkipTypedWrapping);
 
         /// <summary>Size in bytes of the mempool (network) encoding of a pooled <paramref name="tx"/>.</summary>
-        /// <remarks>A pooled blob transaction is a <see cref="LightTransaction"/> that remembers the size of the sidecar it no longer holds.</remarks>
-        public static int GetNetworkLength(this Transaction tx) => tx is LightTransaction lightTx ? lightTx.NetworkLength : tx.GetLength();
+        /// <remarks>A pooled blob transaction is a <see cref="LightTransaction"/> that remembers the size of the sidecar it no longer holds.
+        /// An EIP-8141 frame transaction with segregated proofs travels in the pooled wrapper, which carries them.</remarks>
+        public static int GetNetworkLength(this Transaction tx) => tx switch
+        {
+            LightTransaction lightTx => lightTx.NetworkLength,
+            { SupportsFrames: true, CarriesBlobs: false } => MempoolTxDecoder.Instance.GetLength(new MempoolTransaction(tx, null), RlpBehaviors.SkipTypedWrapping),
+            _ => tx.GetLength(),
+        };
 
         /// <summary>
         /// Size in bytes of the blob-elided typed transaction encoding of <paramref name="tx"/>, as announced in
