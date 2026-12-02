@@ -1273,6 +1273,11 @@ jobs:
               exit 1
             fi
           fi
+          # Without a snapshot checkpoint, wait for the client head instead: JSON-RPC opens while the startup fixer
+          # still replays blocks, and a payload sent then is answered SYNCING.
+          if [[ "${CLIENT}" == "nethermind" && -z "${startup_block}" ]]; then
+            SK="${scenario_key}" "${YQ}" -i '.scenarios.[strenv(SK)].startup_wait_for_head = true' "${RENDERED_CONFIG_FILE}"
+          fi
           echo "startup_block=${startup_block}" >> "${GITHUB_OUTPUT}"
           echo "expected_amount=${expected_amount}" >> "${GITHUB_OUTPUT}"
           echo "rendered_config_file=${RENDERED_CONFIG_FILE}" >> "${GITHUB_OUTPUT}"

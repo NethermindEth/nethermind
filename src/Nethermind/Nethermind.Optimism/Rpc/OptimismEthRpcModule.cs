@@ -90,6 +90,12 @@ public class OptimismEthRpcModule(
 {
     internal ForwardedNonceTracker NonceTracker => nonceTracker;
 
+    /// <remarks>
+    /// Every OP block has zero excess blob gas (see <see cref="OptimismHeaderValidator"/>), and after Jovian
+    /// <see cref="BlockHeader.BlobGasUsed"/> holds the DA footprint rather than blob gas.
+    /// </remarks>
+    protected override ulong? GetNextExcessBlobGas(BlockHeader head, IReleaseSpec spec) => 0;
+
     public override ResultWrapper<IEnumerable<ReceiptForRpc>?> eth_getBlockReceipts(BlockParameter blockParameter)
     {
         SearchResult<Block> searchResult = _blockFinder.SearchForBlock(blockParameter);
