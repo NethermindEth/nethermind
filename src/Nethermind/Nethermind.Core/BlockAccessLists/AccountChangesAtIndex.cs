@@ -330,12 +330,17 @@ public class AccountChangesAtIndex(Address address)
         PreTxBalance = null;
         PreTxNonce = null;
         PreTxCode = default;
-        _storageSlotIndex.ClearAndTrim();
-        _storageSlots.Clear();
-        if (_storageSlots.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity)
-            _storageSlots.Capacity = Collections.CollectionExtensions.DefaultTrimToCapacity;
+        // Most accounts a transaction touches hold no slots, and clearing an empty map still walks its buckets.
+        if (_storageSlots.Count != 0)
+        {
+            _storageSlotIndex.ClearAndTrim();
+            _storageSlots.Clear();
+            if (_storageSlots.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity)
+                _storageSlots.Capacity = Collections.CollectionExtensions.DefaultTrimToCapacity;
+        }
+
         _storageChangeCount = 0;
-        _storageReads.ClearAndTrim();
+        if (_storageReads.Count != 0) _storageReads.ClearAndTrim();
         _storageReadsMayHoldChangedSlots = false;
     }
 }
