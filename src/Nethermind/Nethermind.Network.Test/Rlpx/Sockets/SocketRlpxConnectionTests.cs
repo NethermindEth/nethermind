@@ -261,18 +261,21 @@ public class SocketRlpxConnectionTests
     public async Task Waits_for_data_only_after_a_read_that_left_its_buffer_space()
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
-        // Several 16 KiB segments' worth, so most reads fill their buffer and the last one doesn't.
-        byte[] content = Content(64 * 1024, 1);
-        byte[] packet = test.Peer.Encode(0x10, content, EncodingMode.Framed);
+        // 72 full frames, so the reads fill their 16 KiB buffers except the last, which reads more than half of one.
+        // The next packet then ends a wait only if the connection waits again after that read.
+        byte[] content = Content(72 * 1024 - 1, 1);
+        byte[] next = Content(100, 2);
         int waits = test.Socket.ZeroByteReceives;
 
-        await test.Peer.SendAsync(packet);
+        await test.Peer.SendAsync(test.Peer.Encode(0x10, content, EncodingMode.Framed));
         await test.WaitForEventsAsync(1);
+        await test.Peer.SendAsync(test.Peer.Encode(0x11, next, EncodingMode.Framed));
+        await test.WaitForEventsAsync(2);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(test.Socket.ZeroByteReceives - waits, Is.EqualTo(1), "only the wait the packet ended");
-            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x10, content) }));
+            Assert.That(test.Socket.ZeroByteReceives - waits, Is.EqualTo(2), "only the waits the packets ended");
+            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x10, content), (0x11, next) }));
         }
 
         await test.StopAndAssertBuffersReturnedAsync();
