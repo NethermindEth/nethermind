@@ -43,6 +43,7 @@ public class AccountChangesAtIndexTests
     /// <remarks>
     /// Nonce changes move between three accounts, so each resolves through the last slot, the previous slot and the map;
     /// the second round, after a clear that pools the entries, gives the accounts the order the first round did not.
+    /// A read-only lookup of the next account before each change moves the slots as well, as a nonce increment does.
     /// </remarks>
     [Test]
     public void Changes_alternating_between_accounts_reach_each_accounts_entry()
@@ -56,6 +57,8 @@ public class AccountChangesAtIndexTests
             ulong[] nonces = [100, 200, 300];
             foreach (int account in order)
             {
+                Address next = accounts[(account + 1) % accounts.Length];
+                Assert.That(slice.GetAccountChanges(next)?.Address, Is.EqualTo(slice.HasAccount(next) ? next : null));
                 nonces[account]++;
                 slice.AddNonceChange(accounts[account], nonces[account] - 1, nonces[account]);
             }

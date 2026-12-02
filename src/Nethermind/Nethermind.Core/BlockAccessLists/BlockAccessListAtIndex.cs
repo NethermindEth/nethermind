@@ -62,16 +62,11 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     public bool HasAccount(Address address) => _accountChanges.ContainsKey(address);
     public AccountChangesAtIndex? GetAccountChanges(Address address)
     {
-        // Read-only fast path reusing the single-slot cache (see RecordReadAndGet). Never creates an
+        // Read-only path through the two-slot cache (see RecordReadAndGet). Never creates an
         // entry; only memoizes a dict hit, so it cannot change recorded BAL contents.
         if (address.Equals(_lastReadAddress)) return _lastReadChanges;
-        if (_accountChanges.TryGetValue(address, out AccountChangesAtIndex? value))
-        {
-            _lastReadAddress = address;
-            _lastReadChanges = value;
-            return value;
-        }
-        return null;
+        if (address.Equals(_previousAddress)) return PromoteToLast(address, _previousChanges!);
+        return _accountChanges.TryGetValue(address, out AccountChangesAtIndex? value) ? PromoteToLast(address, value) : null;
     }
 
     public void Clear()
@@ -300,8 +295,8 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     public void Restore(int snapshot)
     {
         _storageJournalEpoch++;
-        // Intentionally does not reset _lastReadAddress/_lastReadChanges: Restore reverts entry values
-        // in place and never evicts an entry, so the cached reference stays valid. See class invariant.
+        // Intentionally does not reset the last or previous slot: Restore reverts entry values
+        // in place and never evicts an entry, so the cached references stay valid. See class invariant.
         snapshot = int.Max(0, snapshot);
         Span<Change> span = CollectionsMarshal.AsSpan(_changes);
         int end = span.Length;
@@ -386,18 +381,16 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     /// <summary>Resolves an account other than the last one, through the previous slot or the map.</summary>
     private AccountChangesAtIndex GetOrAddOtherAccountChanges(Address address)
     {
-        AccountChangesAtIndex changes;
-        if (address.Equals(_previousAddress))
-        {
-            changes = _previousChanges!;
-        }
-        else
-        {
-            ref AccountChangesAtIndex? existing = ref CollectionsMarshal.GetValueRefOrAddDefault(_accountChanges, address, out _);
-            // Renting touches only the pool and rented entry, never _accountChanges, so the ref stays valid.
-            changes = existing ??= RentAccountChanges(address);
-        }
+        if (address.Equals(_previousAddress)) return PromoteToLast(address, _previousChanges!);
 
+        ref AccountChangesAtIndex? existing = ref CollectionsMarshal.GetValueRefOrAddDefault(_accountChanges, address, out _);
+        // Renting touches only the pool and rented entry, never _accountChanges, so the ref stays valid.
+        return PromoteToLast(address, existing ??= RentAccountChanges(address));
+    }
+
+    /// <summary>Caches <paramref name="changes"/> in the last slot and moves the last slot to the previous one.</summary>
+    private AccountChangesAtIndex PromoteToLast(Address address, AccountChangesAtIndex changes)
+    {
         _previousAddress = _lastReadAddress;
         _previousChanges = _lastReadChanges;
         _lastReadAddress = address;
