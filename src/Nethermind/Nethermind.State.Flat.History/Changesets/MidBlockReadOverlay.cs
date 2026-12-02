@@ -11,7 +11,7 @@ namespace Nethermind.State.Flat.History.Changesets;
 /// <summary>Reads through a block prefix: an account the prefix touched is the parent's account with the changed
 /// fields laid over it, the empty account if the prefix destroyed and re-created it, gone if it destroyed it; a slot of
 /// an account the prefix wiped is zero unless written after the wipe. Nothing here touches the state underneath.</summary>
-internal sealed class MidBlockReadOverlay(MidBlockOverlay overlay) : IStateReadOverlay
+internal sealed class MidBlockReadOverlay(MidBlockOverlay overlay) : IStorageRangeOverlay
 {
     public bool TryGetAccount(Address address, Account? underlying, out Account? overlaid)
     {
@@ -62,4 +62,18 @@ internal sealed class MidBlockReadOverlay(MidBlockOverlay overlay) : IStateReadO
     public bool TryGetStorage(Address address, in UInt256 index, out UInt256 value) => overlay.TryGetStorage(new StorageCell(address, index), out value);
 
     public bool HasStorage(Address address) => overlay.HasStorage(address);
+
+    public void ApplyStorage(IWorldState state, Address address)
+    {
+        int clearedAt = overlay.TryGetAccount(address, out MidBlockOverlay.AccountOverlay? account)
+            ? account.StorageClearedAt : MidBlockOverlay.NeverCleared;
+        if (clearedAt != MidBlockOverlay.NeverCleared || account is { Emptied: true }) state.ClearStorage(address);
+        if (!overlay.HasStorageWrites(address)) return;
+        using Dictionary<StorageCell, MidBlockOverlay.StorageWrite>.Enumerator writes = overlay.Writes;
+        while (writes.MoveNext())
+        {
+            (StorageCell cell, MidBlockOverlay.StorageWrite write) = writes.Current;
+            if (cell.Address == address && write.Transaction >= clearedAt) state.Set(cell, write.Value);
+        }
+    }
 }

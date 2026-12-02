@@ -19,6 +19,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     private readonly Context _ctx = new();
     private readonly Db _db = new(worldState);
     private int _index;
+    private Transaction? _indexedCall;
     // Validated on construction so an unusable tracer is refused before any transaction; inline code keeps the
     // runtime it was compiled in, with its script cached.
     private TracerRuntime? _runtime = CreateRuntime(options);
@@ -46,6 +47,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
         _blockHash = block.Hash;
         _baseFee = block.BaseFeePerGas;
         _index = options.TxHash is { } txHash ? block.GetTransactionIndex(txHash.ValueHash256) : 0;
+        _indexedCall = options.TxIndex is { } index && index < (ulong)block.Transactions.Length ? block.Transactions[(int)index] : null;
         base.StartNewBlockTrace(block);
     }
 
@@ -88,6 +90,8 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
         // Geth exposes the effective gas tip, not the effective gas price, as ctx.gasPrice.
         _ctx.GasPrice = tx!.CalculateMaxPriorityFeePerGas(spec.IsEip1559Enabled, _baseFee);
         _ctx.TxHash = tx.Hash;
+        // A seeded synthetic call can share a hash with an earlier transaction that was skipped.
+        if (options.TxIndex is { } index && ReferenceEquals(tx, _indexedCall)) _index = (int)index;
         _ctx.txIndex = tx.Hash is not null ? _index++ : null;
         _ctx.gas = tx.GasLimit;
         _ctx.type = "CALL";

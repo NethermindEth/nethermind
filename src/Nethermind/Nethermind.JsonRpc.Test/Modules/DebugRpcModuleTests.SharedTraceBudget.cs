@@ -4,10 +4,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
@@ -25,6 +27,7 @@ using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -534,6 +537,70 @@ public partial class DebugRpcModuleTests
                 Assert.That(parsed["result"]?["failed"]?.Value<bool>(), Is.False);
                 Assert.That(parsed["result"]?["gas"]?.Value<int>(), Is.EqualTo(21_000));
             }
+        }
+    }
+
+    [Test]
+    public async Task Indexed_call_and_storage_range_use_canonical_prefix([Values] bool useBal, [Values] bool replaceStorage)
+    {
+        using SnapshotableMemColumnsDb<FlatHistoryColumns> columns = new();
+        TransactionChangesetIndex index = new(columns, new FlatDbConfig { HistoryTransactionIndexEnabled = true });
+        ExecutionCount counter = new();
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder =>
+            {
+                builder.AddSingleton<ISpecProvider>(new TestSpecProvider(useBal ? Amsterdam.Instance : Prague.Instance) { AllowTestChainOverride = false })
+                    .AddDecorator<ITransactionProcessorAdapter>((_, inner) => new BudgetCountingAdapter(inner, counter));
+                if (useBal) builder.AddDecorator<TransactionProcessorAdapterFactory>((_, inner) => processor => new BudgetCountingAdapter(inner(processor), counter));
+                else builder.AddSingleton<IPrefixStateSeedSource>(new ChangesetPrefixStateSeedSource(index));
+            });
+        (Address contract, Block block) = await AddStorageRangeBlocks(chain, callCount: 6);
+        if (!useBal) IndexThroughTheCapture(chain, index, block, chain.BlockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None)!);
+
+        counter.Enabled = true;
+        string slot = new string('0', 63) + "6";
+        string value = "0x" + new string('0', 63) + "7";
+        byte[] probe = Prepare.EvmCode.Log(0, 0).PushData(6).Op(Instruction.SLOAD).PushData(0).Op(Instruction.MSTORE).Return(32, 0).Done;
+        Dictionary<string, object> account = new() { ["code"] = probe.ToHexString(true) };
+        account[replaceStorage ? "state" : "stateDiff"] = new Dictionary<string, string> { ["0x" + (replaceStorage ? new string('0', 64) : slot)] = value };
+        string response = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
+            new { to = contract, gas = "0xf4240" }, block.Hash!, new { txIndex = "0x1", tracer = "callTracer", tracerConfig = new { withLog = true }, stateOverrides = new Dictionary<Address, object> { [contract] = account } });
+        JToken? result = JToken.Parse(response)["result"];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((string?)result?["output"], Is.EqualTo(replaceStorage ? "0x" + new string('0', 64) : value), response);
+            Assert.That((string?)result?["logs"]?[0]?["index"], Is.EqualTo($"0x{chain.ReceiptStorage.Get(block)[0].Logs!.Length:x}"), response);
+            Assert.That(counter.Calls, Is.EqualTo(1));
+        }
+
+        counter.Calls = 0;
+        const string script = "{fault:function(){},result:function(ctx){return ctx.txIndex;}}";
+        LegacyTransactionForRpc duplicate = new(block.Transactions[0], default);
+        string duplicateResponse = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceCall",
+            duplicate, block.Hash!, new { txIndex = "0x5", tracer = "muxTracer", tracerConfig = new Dictionary<string, object> { [script] = new { }, ["callTracer"] = new { withLog = true } } });
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(duplicateResponse)["result"]?[script]?.Value<int>(), Is.EqualTo(5), duplicateResponse);
+            Assert.That(counter.Calls, Is.EqualTo(1));
+        }
+
+        // A lookup under the same hash must retain the length of the complete block.
+        counter.Calls = 0;
+        string later = await RpcTest.TestSerializedRequest(chain.DebugRpcModule, "debug_traceTransaction", block.Transactions[5].Hash!, new { tracer = "callTracer" });
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(later)["result"]?["type"]?.Value<string>(), Is.EqualTo("CALL"), later);
+            Assert.That(counter.Calls, Is.EqualTo(1));
+        }
+
+        counter.Calls = 0;
+        List<(string Key, string Value)> expected = ExpectedSlots(StorageRangeInitialSlots, 1);
+        JToken range = await StorageRangeAt(chain, block.Hash!, 1, contract, expected[1].Key, 2);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(((JObject)range["storage"]!).Properties().Select(p => (p.Name, (string)p.Value["value"]!)), Is.EqualTo(expected.Skip(1).Take(2)));
+            Assert.That((string?)range["nextKey"], Is.EqualTo(expected[3].Key));
+            Assert.That(counter.Calls, Is.Zero);
         }
     }
 
