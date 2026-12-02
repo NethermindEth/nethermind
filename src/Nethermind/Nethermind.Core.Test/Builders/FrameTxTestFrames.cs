@@ -92,8 +92,7 @@ public static class FrameTxTestFrames
 
     /// <summary>A chain of secp256k1 proof frames over explicit digests that all require curve recovery, the last one
     /// failing.</summary>
-    /// <remarks>The admission measurements need the worst case: no claim short-circuits before the mismatch,
-    /// so the whole chain is recovered before the transaction is rejected.</remarks>
+    /// <remarks>The worst case for admission measurements: the whole chain is recovered before the rejection.</remarks>
     public static TxFrame[] RecoveredSecp256k1Proofs(int count)
     {
         TxFrame[] proofs = new TxFrame[count];

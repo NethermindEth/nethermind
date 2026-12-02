@@ -993,14 +993,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
     /// <summary>EIP-8141 proof frame: calls <paramref name="verifier"/> in the pure context with calldata
     /// <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
-    /// <remarks>
-    /// The claim holds if and only if the call succeeds. The frame runs under its own EIP-2929 access sets, holding only
-    /// the precompiles when it begins, so a contract verifier is charged cold and warms nothing for later frames. A
-    /// verifier with no code reverts, as default code does for a proof frame, and an EIP-7702 delegation halts, since
-    /// its code can change. The pure context itself is enforced by the virtual machine.
-    /// </remarks>
-    /// <param name="gasUsed">Always the frame's full <see cref="TxFrame.ExecutionGasLimit"/>, so its charge does not
-    /// depend on the proof.</param>
+    /// <remarks>The claim holds iff the call succeeds. The frame runs under its own EIP-2929 access sets holding only the
+    /// precompiles, so a contract verifier is charged cold and warms nothing for later frames.</remarks>
+    /// <param name="gasUsed">Always the frame's full <see cref="TxFrame.ExecutionGasLimit"/>.</param>
     private TransactionSubstate ExecuteProofFrame<TTracing>(TxFrame frame, Address verifier, FrameTxContext frameContext, IReleaseSpec spec, ITxTracer tracer, out ulong gasUsed)
         where TTracing : struct, IFlag
     {
@@ -1112,12 +1107,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
     /// <summary>
     /// EIP-8141 default code of a <c>VERIFY</c> frame whose target has no code: require a one-byte <c>proof_index</c> naming
-    /// a proof frame that proves the target's secp256k1 signature over the canonical signature hash, then APPROVE. The
-    /// default code draws no execution gas of its own beyond the frame's entry access charge, which is already accounted for.
-    /// Every claim holds by the time a non-proof frame runs, so default code checks only the claim's shape.
+    /// a proof frame that proves the target's secp256k1 signature over the canonical signature hash, then APPROVE.
     /// </summary>
-    /// <remarks>The approval runs the same guards and effects as the <c>APPROVE</c> opcode, so a default-code
-    /// frame the approval context refuses fails exactly as an opcode approval would.</remarks>
+    /// <remarks>Every claim holds by the time a non-proof frame runs, so only the claim's shape is checked. The approval
+    /// runs the same guards as the <c>APPROVE</c> opcode.</remarks>
     /// <param name="entryExecution">
     /// Execution gas the frame already owes for its target's access, charged before dispatch and known to
     /// fit within <see cref="TxFrame.ExecutionGasLimit"/>.

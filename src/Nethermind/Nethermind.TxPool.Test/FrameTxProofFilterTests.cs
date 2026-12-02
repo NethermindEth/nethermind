@@ -24,8 +24,7 @@ using static Nethermind.Core.Test.Builders.FrameTxTestFrames;
 namespace Nethermind.TxPool.Test;
 
 /// <summary>The EIP-8141 acceptance step that evaluates the claims of precompile-verified proof frames before any
-/// state is read: a frame transaction carries an explicit sender, so this is where a refuted claim is caught before
-/// admission.</summary>
+/// state is read.</summary>
 // The cases assert against the shared rejection counter.
 [NonParallelizable]
 internal class FrameTxProofFilterTests
@@ -138,8 +137,7 @@ internal class FrameTxProofFilterTests
         }
     }
 
-    // The preemption poll runs before every evaluation but the first, so the polls it took count the claims evaluated.
-    // A contract-verified frame is skipped without evaluation, so it costs no poll.
+    // The poll runs before every evaluation but the first, so its count tracks the claims evaluated.
     [TestCase(-1, 2, TestName = "Accept_EvaluatesEveryClaimWhenAllHold")]
     [TestCase(0, 0, TestName = "Accept_StopsAtAFailingFirstClaim")]
     [TestCase(1, 1, TestName = "Accept_StopsAtAFailingSecondClaim")]

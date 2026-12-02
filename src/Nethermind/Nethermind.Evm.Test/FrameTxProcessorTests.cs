@@ -320,8 +320,8 @@ public partial class FrameTxProcessorTests
 
     /// <summary>The default code approves only on a one-byte <c>proof_index</c> naming a secp256k1 proof frame keyed to
     /// the target over the canonical signature hash.</summary>
-    /// <remarks>Run as the pool's prefix simulation with the verifier precompile claims already evaluated, so the proof
-    /// frames are charged without running and only the default code's own checks decide.</remarks>
+    /// <remarks>Run as the pool's prefix simulation with the precompile claims pre-evaluated, so only the default code's
+    /// checks decide.</remarks>
     [TestCaseSource(nameof(DefaultCodeProofReferences))]
     public void DefaultCodeVerify_ApprovesOnlyAMatchingSecp256k1Proof(TxFrame proof, byte[] verifyData, bool approves)
     {
