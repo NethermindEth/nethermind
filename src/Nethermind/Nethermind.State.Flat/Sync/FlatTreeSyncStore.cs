@@ -34,8 +34,11 @@ public class FlatTreeSyncStore(
     // anything was saved under since: what SaveNode deletes the missing children of when it saves a branch at the path. An
     // extension has the first nibble of its key as its only child. Without one, SaveNode deletes every child range the new
     // branch lacks, which below the storage key prefix reads all storage of the accounts under the branch, as healing does
-    // each round for the parent of a large contract.
-    private readonly ConcurrentDictionary<TreePath, ushort> _removedBranches = new();
+    // each round for the parent of a large contract. A full tracker deliberately falls back to that conservative deletion.
+    internal const int MaxRemovedBranchCount = 1 << 10;
+    private readonly ConcurrentDictionary<TreePath, ushort> _removedBranches = new(Environment.ProcessorCount, MaxRemovedBranchCount);
+    private readonly Lock _removedBranchesLock = new();
+    private int _removedBranchCount;
     private int _deepestRemovedBranch = -1;
 
     // Shallower, the ranges of the children a branch lacks hold the keys of no other account under it.
@@ -91,7 +94,7 @@ public class FlatTreeSyncStore(
         if (address is null)
         {
             if (_removedLeaves.TryRemove(path, out TrieNode? removedLeaf)) existingNode ??= removedLeaf;
-            bool branchRemoved = _removedBranches.TryRemove(path, out ushort removedBranchChildren);
+            bool branchRemoved = TryRemoveRemovedBranch(path, out ushort removedBranchChildren);
             // A leaf writes its account at its full path, which can be under a removed leaf below the node.
             TreePath written = node.IsLeaf ? path.Append(node.Key) : path;
             ForgetRemovedLeavesAbove(written, savedNodeLength: path.Length, writtenAccount: node.IsLeaf ? written.Path : null);
@@ -138,12 +141,27 @@ public class FlatTreeSyncStore(
 
     private void RecordRemovedBranch(in TreePath path, ushort children)
     {
-        _removedBranches.AddOrUpdate(path, static (_, added) => added, static (_, recorded, added) => (ushort)(recorded | added), children);
-        int deepest;
-        while ((deepest = Volatile.Read(ref _deepestRemovedBranch)) < path.Length
-               && Interlocked.CompareExchange(ref _deepestRemovedBranch, path.Length, deepest) != deepest)
+        lock (_removedBranchesLock)
         {
+            if (_removedBranches.TryGetValue(path, out ushort recorded))
+            {
+                _removedBranches[path] = (ushort)(recorded | children);
+                return;
+            }
+
+            if (Volatile.Read(ref _removedBranchCount) >= MaxRemovedBranchCount) return;
+
+            _removedBranches[path] = children;
+            Interlocked.Increment(ref _removedBranchCount);
+            if (path.Length > _deepestRemovedBranch) Volatile.Write(ref _deepestRemovedBranch, path.Length);
         }
+    }
+
+    private bool TryRemoveRemovedBranch(in TreePath path, out ushort children)
+    {
+        if (!_removedBranches.TryRemove(path, out children)) return false;
+        Interlocked.Decrement(ref _removedBranchCount);
+        return true;
     }
 
     /// <summary>
@@ -358,7 +376,11 @@ public class FlatTreeSyncStore(
     {
         if (Interlocked.CompareExchange(ref _wasFinalized, true, false)) throw new InvalidOperationException("Db was finalized");
         _removedLeaves.Clear();
-        _removedBranches.Clear();
+        lock (_removedBranchesLock)
+        {
+            _removedBranches.Clear();
+            Interlocked.Exchange(ref _removedBranchCount, 0);
+        }
 
         using IPersistence.IPersistenceReader reader = persistence.CreateReader(ReaderFlags.Sync);
         StateId from = reader.CurrentState;

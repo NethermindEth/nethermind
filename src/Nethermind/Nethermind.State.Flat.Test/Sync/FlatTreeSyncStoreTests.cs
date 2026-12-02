@@ -499,11 +499,102 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         Assert.That(batch.SelfDestructRangeCalls.SelectMany(call => ChildrenIn(path, call.FromPath, call.ToPath)), Is.EqualTo(deletedChildren));
     }
 
+    [Test]
+    public void SaveNode_uses_conservative_deletion_when_removed_branch_tracker_is_full()
+    {
+        using FlatTestContainer recording = CreateRemovedBranchTracker(true, out FlatTreeSyncStore store, out FakeWriteBatch batch, out TreePath[] paths);
+
+        TreePath untrackedPath = paths[^1];
+        DeleteStateNode(untrackedPath);
+        batch.SelfDestructRangeCalls.Clear();
+
+        byte[] replacement = Branch(untrackedPath, children: 0b0010);
+        store.SaveNode(null, untrackedPath, ValueHash(replacement), replacement);
+
+        int[] conservativeChildren = [.. Enumerable.Range(0, 16).Where(static child => child != 1)];
+        Assert.That(batch.SelfDestructRangeCalls.SelectMany(call => ChildrenIn(untrackedPath, call.FromPath, call.ToPath)), Is.EqualTo(conservativeChildren));
+    }
+
+    [Test]
+    public void SaveNode_keeps_existing_removed_branch_tracking_when_full_and_reclaims_consumed_slot()
+    {
+        using FlatTestContainer recording = CreateRemovedBranchTracker(false, out FlatTreeSyncStore store, out FakeWriteBatch batch, out TreePath[] paths);
+
+        TreePath trackedPath = paths[0];
+        byte[] updatedRemovedBranch = Branch(trackedPath, children: 0b0100);
+        SetStateNode(trackedPath, updatedRemovedBranch);
+        store.RemoveMismatchedNode(null, trackedPath, ValueHash(Branch(trackedPath, children: 0b1000)));
+
+        Hash256 descendantAccount = new(("0x" + BranchPathText(0) + "5").PadRight(66, '0'));
+        SaveAccountLeaf(store, descendantAccount, depth: trackedPath.Length + 1);
+
+        DeleteStateNode(trackedPath);
+        batch.SelfDestructRangeCalls.Clear();
+        byte[] trackedReplacement = Branch(trackedPath, children: 0b0010);
+        store.SaveNode(null, trackedPath, ValueHash(trackedReplacement), trackedReplacement);
+
+        Assert.That(batch.SelfDestructRangeCalls.SelectMany(call => ChildrenIn(trackedPath, call.FromPath, call.ToPath)), Is.EqualTo(new[] { 2, 5 }));
+
+        TreePath newlyTrackedPath = paths[^1];
+        byte[] differentBranch = Branch(newlyTrackedPath, children: 0b0100);
+        store.RemoveMismatchedNode(null, newlyTrackedPath, ValueHash(differentBranch));
+        DeleteStateNode(newlyTrackedPath);
+        batch.SelfDestructRangeCalls.Clear();
+
+        byte[] newlyTrackedReplacement = Branch(newlyTrackedPath, children: 0b0010);
+        store.SaveNode(null, newlyTrackedPath, ValueHash(newlyTrackedReplacement), newlyTrackedReplacement);
+
+        Assert.That(batch.SelfDestructRangeCalls, Is.Empty);
+    }
+
     /// <summary>The children of the branch at the path whose ranges [from, to] covers.</summary>
     private static IEnumerable<int> ChildrenIn(TreePath path, ValueHash256 from, ValueHash256 to)
     {
         for (int child = new TreePath(from, 64)[path.Length]; child <= new TreePath(to, 64)[path.Length]; child++) yield return child;
     }
+
+    private FlatTestContainer CreateRemovedBranchTracker(bool trackOverflowPath, out FlatTreeSyncStore store, out FakeWriteBatch batch, out TreePath[] paths)
+    {
+        paths = [.. Enumerable.Range(0, FlatTreeSyncStore.MaxRemovedBranchCount + 1).Select(BranchPath)];
+        SeedStateBranches(paths, children: 0b0010);
+
+        batch = new FakeWriteBatch();
+        FlatTestContainer recording = CreateContainer(new BatchRecordingPersistence(_persistence, batch));
+        store = recording.Resolve<FlatTreeSyncStore>();
+        int pathsToTrack = trackOverflowPath ? paths.Length : FlatTreeSyncStore.MaxRemovedBranchCount;
+        for (int i = 0; i < pathsToTrack; i++)
+        {
+            TreePath path = paths[i];
+            byte[] differentBranch = Branch(path, children: 0b0100);
+            store.RemoveMismatchedNode(null, path, ValueHash(differentBranch));
+        }
+
+        return recording;
+    }
+
+    private void SeedStateBranches(TreePath[] paths, ushort children)
+    {
+        using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        foreach (TreePath path in paths) batch.SetStateTrieNode(path, Branch(path, children));
+    }
+
+    private void SetStateNode(in TreePath path, byte[] rlp)
+    {
+        using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        batch.SetStateTrieNode(path, rlp);
+    }
+
+    private void DeleteStateNode(in TreePath path)
+    {
+        using IPersistence.IWriteBatch batch = _persistence.CreateWriteBatch(StateId.Sync, StateId.Sync, WriteFlags.DisableWAL);
+        batch.SetStateTrieNode(path, default);
+    }
+
+    private static TreePath BranchPath(int index) => TreePath.FromHexString(BranchPathText(index));
+
+    private static string BranchPathText(int index) => index.ToString("x8");
+
+    private static ValueHash256 ValueHash(byte[] rlp) => ValueKeccak.Compute(rlp);
 
     /// <summary>The branch at the path with a hashed leaf under each child in the mask.</summary>
     private static byte[] Branch(TreePath path, ushort children)
