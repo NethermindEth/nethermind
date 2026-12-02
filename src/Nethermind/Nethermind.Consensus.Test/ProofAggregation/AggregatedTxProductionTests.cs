@@ -158,6 +158,23 @@ public class AggregatedTxProductionTests
         }
     }
 
+    /// <summary>Only a node aggregating its mempool covers a transaction's stripped proof frames, and only with a held
+    /// proof, so the pool of any other node refuses it as before.</summary>
+    [TestCase(DependencyProofAggregation.Mempool, true, true)]
+    [TestCase(DependencyProofAggregation.Mempool, false, false)]
+    [TestCase(DependencyProofAggregation.BuilderOnly, true, false)]
+    [TestCase(DependencyProofAggregation.None, true, false)]
+    public void Coverage_HoldsOnlyOnAMempoolAggregatingNode(DependencyProofAggregation aggregation, bool held, bool expected)
+    {
+        FakeLeanProofVerifier verifier = new();
+        DependencyProofCache cache = new(verifier, LimboLogs.Instance);
+        Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, true, (TestItem.KeccakA, TestItem.KeccakB));
+        Transaction stripped = held ? Covered(cache, verifier, tx) : Eip8288Dependencies.Strip(tx);
+        MempoolAggregateCoverage coverage = new(cache, new BlocksConfig { DependencyProofAggregation = aggregation });
+
+        Assert.That(coverage.Covers(stripped), Is.EqualTo(expected));
+    }
+
     /// <summary><paramref name="tx"/> stripped, as a proof wrapper hands it, with a proof covering it remembered.</summary>
     internal static Transaction Covered(DependencyProofCache cache, FakeLeanProofVerifier verifier, Transaction tx)
     {

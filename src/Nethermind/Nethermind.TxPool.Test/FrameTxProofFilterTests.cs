@@ -388,7 +388,7 @@ internal class FrameTxProofFilterTests
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(eip8288 ? Eip8288Prototype.Instance : Eip8141Prototype.Instance);
         FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
-            aggregateCoverage: aggregating ? _ => covered : null);
+            aggregatedProofCoverage: aggregating ? Coverage(covered) : null);
         Transaction tx = Eip8288Dependencies.Strip(
             SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes)));
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
@@ -412,7 +412,7 @@ internal class FrameTxProofFilterTests
     {
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(Eip8288Prototype.Instance);
-        FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(), aggregateCoverage: static _ => true);
+        FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(), aggregatedProofCoverage: Coverage(true));
         TxFrame[] lean = new TxFrame[distinct + repeated];
         for (int i = 0; i < lean.Length; i++) lean[i] = LeanSphincsProof(TestItem.KeccakA.Bytes, Keccak.Compute([(byte)(i % distinct)]).Bytes);
         Transaction tx = Eip8288Dependencies.Strip(SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA), lean));
@@ -508,5 +508,12 @@ internal class FrameTxProofFilterTests
         proof[offset] = edit(proof[offset]);
         return new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value,
             ProofData(frame.GetProofKey(), frame.GetProofMsg(), proof));
+    }
+
+    private static IAggregatedProofCoverage Coverage(bool covers)
+    {
+        IAggregatedProofCoverage coverage = Substitute.For<IAggregatedProofCoverage>();
+        coverage.Covers(Arg.Any<Transaction>()).Returns(covers);
+        return coverage;
     }
 }

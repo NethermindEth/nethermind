@@ -14,7 +14,6 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Data;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Services;
-using Nethermind.Config;
 using Nethermind.Consensus.AuRa.Config;
 using Nethermind.Consensus.AuRa.Contracts;
 using Nethermind.Consensus.AuRa.Contracts.DataStore;
@@ -25,7 +24,6 @@ using Nethermind.Consensus.AuRa.Rewards;
 using Nethermind.Consensus.AuRa.Services;
 using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Processing;
-using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Transactions;
 using Nethermind.Consensus.Validators;
@@ -175,10 +173,7 @@ namespace Nethermind.Consensus.AuRa
                 txPriorityContract is not null || localDataSource is not null,
                 frameTxPrefixSimulator: ctx.ResolveOptional<IFrameTxPrefixSimulator>(),
                 stateHeaderProvider: ctx.Resolve<IStateHeaderProvider>(),
-                blocksConfig: ctx.Resolve<IBlocksConfig>(),
-                aggregateCoverage: ctx.ResolveOptional<DependencyProofCache>() is { } proofCache
-                    ? tx => proofCache.HasProvenAll(ProofWrapperCodec.AggregatedDependencies(tx))
-                    : null);
+                aggregatedProofCoverage: ctx.ResolveOptional<IAggregatedProofCoverage>());
         }
 
         private static IComparer<MempoolTransaction> CreateTxPoolTxComparer(IComponentContext ctx, TxPriorityContract? txPriorityContract, TxPriorityContract.LocalDataSource? localDataSource)

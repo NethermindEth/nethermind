@@ -22,6 +22,7 @@ public sealed class Eip8288Module : Module
         .AddSingleton<DependencyProofCache, NativeLeanProofVerifier, ILogManager>(static (native, logManager) => new DependencyProofCache(native, logManager))
         .Bind<ILeanProofVerifier, DependencyProofCache>()
         .AddSingleton<IDependencyProofHandler, AggregatedDependencyProofHandler>()
+        .AddSingleton<IAggregatedProofCoverage, MempoolAggregateCoverage>()
         .AddDecorator<IBlockProcessor, AggregatingBlockProcessor>()
         .AddDecorator<IBlockImprovementContextFactory, AggregatingBlockImprovementContextFactory>()
         .AddSingleton<AggregatedTxProduction>()

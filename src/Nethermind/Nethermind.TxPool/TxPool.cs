@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Autofac.Features.AttributeFilters;
-using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Buffers;
 using Nethermind.Core.Caching;
@@ -204,9 +203,8 @@ namespace Nethermind.TxPool
         /// <param name="thereIsPriorityContract"></param>
         /// <param name="frameTxPrefixSimulator">Optional EIP-8141 opaque-prefix simulator; unwired on chains without frame transactions.</param>
         /// <param name="stateHeaderProvider">Optional source of the finalized block number, used to prune the locations of included blobs; without it they are bounded by reorg depth alone.</param>
-        /// <param name="blocksConfig">Optional block configuration; a node aggregating its mempool admits EIP-8288 aggregated transactions.</param>
-        /// <param name="aggregateCoverage">Whether held, verified EIP-8288 proofs cover a transaction's stripped proof frames; an
-        /// aggregated transaction is admitted only while they do.</param>
+        /// <param name="aggregatedProofCoverage">Whether held, verified proofs cover a transaction's stripped proof frames; such a
+        /// transaction is admitted only while they do.</param>
         public TxPool(IEthereumEcdsa ecdsa,
             IBlobTxStorage blobTxStorage,
             IChainHeadInfoProvider chainHeadInfoProvider,
@@ -221,8 +219,7 @@ namespace Nethermind.TxPool
             bool thereIsPriorityContract = false,
             IFrameTxPrefixSimulator? frameTxPrefixSimulator = null,
             IStateHeaderProvider? stateHeaderProvider = null,
-            IBlocksConfig? blocksConfig = null,
-            Func<Transaction, bool>? aggregateCoverage = null)
+            IAggregatedProofCoverage? aggregatedProofCoverage = null)
         {
             _logger = logManager?.GetClassLogger<TxPool>() ?? throw new ArgumentNullException(nameof(logManager));
             _senderWidth = frameTxWidthLedger.SenderWidth;
@@ -389,8 +386,7 @@ namespace Nethermind.TxPool
                 new RecoverAuthorityFilter(ecdsa),
                 new DelegatedAccountFilter(_transactions, _blobTransactions, chainHeadInfoProvider.ReadOnlyStateProvider, _pendingDelegations),
                 new FrameTxSimulationBudgetFilter(frameTxPrefixSimulator, _logger), // before FrameTxProofFilter: no verifications for a transaction the spent budget will defer anyway
-                new FrameTxProofFilter(_specProvider, _logger, _headInfo,
-                    aggregateCoverage: blocksConfig?.DependencyProofAggregation == DependencyProofAggregation.Mempool ? aggregateCoverage : null), // last: verifier work per claim, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
+                new FrameTxProofFilter(_specProvider, _logger, _headInfo, aggregatedProofCoverage: aggregatedProofCoverage), // last: verifier work per claim, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
             ];
 
             if (incomingTxFilters is not null)

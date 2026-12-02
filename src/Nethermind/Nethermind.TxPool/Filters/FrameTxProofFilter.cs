@@ -24,16 +24,14 @@ namespace Nethermind.TxPool.Filters;
 /// as <see cref="FrameTxSimulationFilter"/> defers its simulation. Records <see cref="TxFilteringState.FrameProofsVerified"/>.
 /// </remarks>
 /// <param name="verifierPrecompiles">Resolves a verifier precompile; the node's own by default.</param>
-/// <param name="aggregateCoverage">For a node aggregating its mempool, which can build such a transaction into a block:
-/// whether held, verified EIP-8288 proofs cover a transaction's stripped proof frames. A stripped frame, as an EIP-8437
-/// proof wrapper or a reorged block hands it, is then admitted once EIP-8288 is active, and only while that coverage is
-/// held: EIP-8437 readmits a reorged transaction with omitted proofs only with it.</param>
+/// <param name="aggregatedProofCoverage">Whether held, verified proofs cover a transaction's stripped proof frames, which is
+/// then admitted once EIP-8288 is active.</param>
 internal sealed class FrameTxProofFilter(
     IChainHeadSpecProvider specProvider,
     ILogger logger,
     IChainHeadInfoProvider? headInfo = null,
     Func<Address, IPrecompile?>? verifierPrecompiles = null,
-    Func<Transaction, bool>? aggregateCoverage = null)
+    IAggregatedProofCoverage? aggregatedProofCoverage = null)
     : IIncomingTxFilter
 {
     private const int HeldClaimCacheSize = 4096;
@@ -59,7 +57,7 @@ internal sealed class FrameTxProofFilter(
         if (FrameTxValidation.HasStrippedProof(tx.Transaction))
         {
             // Missing coverage is unavailability, not an invalid proof, so it is not counted as one.
-            if (aggregateCoverage is null || !spec.IsEip8288Enabled || !aggregateCoverage(tx.Transaction))
+            if (aggregatedProofCoverage is null || !spec.IsEip8288Enabled || !aggregatedProofCoverage.Covers(tx.Transaction))
             {
                 if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {TxPoolErrorMessages.AggregateNotCovered}.");
                 return AcceptTxResult.AggregateNotCovered;
