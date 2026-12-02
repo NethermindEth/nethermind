@@ -128,10 +128,13 @@ public class ArkivStateSyncTests
         IDirectoryInfo directory = Substitute.For<IDirectoryInfo>();
         directory.FullName.Returns(incoming);
         directory.Exists.Returns(true);
+        directory.LinkTarget.Returns((string?)null);
         directory.EnumerateDirectories().Returns(Array.Empty<IDirectoryInfo>());
         directory.ResolveLinkTarget(returnFinalTarget: true).Returns((IFileSystemInfo?)null);
         IDirectoryInfo ordinaryDirectory = Substitute.For<IDirectoryInfo>();
+        ordinaryDirectory.FullName.Returns(mainRoot);
         ordinaryDirectory.Exists.Returns(true);
+        ordinaryDirectory.LinkTarget.Returns((string?)null);
 
         IDriveInfo mainDrive = Drive(mainRoot, MainDriveFreeSpace);
         IDriveInfo incomingDrive = Drive(incomingRoot, IncomingDriveFreeSpace);
