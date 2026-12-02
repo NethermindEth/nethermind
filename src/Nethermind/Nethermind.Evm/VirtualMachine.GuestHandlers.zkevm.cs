@@ -4086,7 +4086,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>MUL of the top two stack words.</summary>
         /// <remarks>
         /// Factors below 2^64 multiply here. Wider factors go to <see cref="ExecuteMulOfHalfWidthFactors"/> or <see cref="ExecuteMulOfWideFactors"/>,
-        /// so this handler needs no frame; in the SP1 and OpenVM guests every product goes to <see cref="GuestMul.MultiplyAndDispatch"/>.
+        /// so this handler needs no frame; the ZisK guest multiplies them here with one zkvmcall, and in the SP1 and OpenVM
+        /// guests every product goes to <see cref="GuestMul.MultiplyAndDispatch"/>.
         /// A short stack or gas runs the shared MUL handler instead.
         /// </remarks>
         [SkipLocalsInit]
@@ -4125,6 +4126,18 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ulong upperHalves = Unsafe.Add(ref top, 2) | Unsafe.Add(ref top, 3) | Unsafe.Add(ref product, 2) | Unsafe.Add(ref product, 3);
                 if ((Unsafe.Add(ref top, 1) | Unsafe.Add(ref product, 1) | upperHalves) != 0)
                 {
+                    // One zkvmcall takes every width, written over the second word.
+                    if (ZiskFlag.IsActive)
+                    {
+                        ulong* factor = (ulong*)Unsafe.AsPointer(ref product);
+                        ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), factor, factor);
+                        head--;
+                        sp = ref Moved(ref sp, -1);
+                        ip = ref Unsafe.Add(ref ip, 1);
+                        nint afterProduct = NextHandler(handlers, ref ip);
+                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, afterProduct);
+                    }
+
                     nint wide = upperHalves == 0
                         ? Entry(&ExecuteMulOfHalfWidthFactors)
                         : Entry(&ExecuteMulOfWideFactors);
