@@ -2155,12 +2155,13 @@ public sealed class BeaconSyncOrchestrator(
             // A verdict abandoned while queued is not given; the envelope is still gossip-sourced and unverified.
             GossipVerdict? verdict = gossip.Verdict is { IsCompleted: false } pending ? pending : null;
 
-            // gloas/p2p-interface.md execution_payload: [REJECT] the signature is valid for the builder (or self-building proposer) of the block it
-            // names, after the block-seen IGNORE; the payload's execution is not a gossip rule, so the envelope is accepted before the engine call.
+            // gloas/p2p-interface.md execution_payload: [REJECT] the payload agrees with the post-state of the block it names, and the signature is
+            // valid for that block's builder (or self-building proposer), after the block-seen IGNORE; the payload's execution is not a gossip rule,
+            // so the envelope is accepted before the engine call.
             bool? signed;
             try
             {
-                signed = await _importThread.RunAsync(() => _importer!.VerifyEnvelopeSignature(item.Envelope));
+                signed = await _importThread.RunAsync(() => _importer!.VerifyGossipEnvelope(item.Envelope));
             }
             catch (Exception e)
             {

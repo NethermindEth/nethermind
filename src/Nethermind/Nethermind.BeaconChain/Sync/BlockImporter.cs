@@ -1167,7 +1167,7 @@ public sealed class BlockImporter : IBlockImporter
     }
 
     /// <inheritdoc/>
-    public bool? VerifyEnvelopeSignature(SignedExecutionPayloadEnvelope envelope) => _envelopes.VerifySignature(envelope);
+    public bool? VerifyGossipEnvelope(SignedExecutionPayloadEnvelope envelope) => _envelopes.VerifyGossip(envelope);
 
     /// <summary>Advances fork-choice time to the node's clock when the block reached the importer, before <c>on_block</c>, whose proposer boost and <c>record_block_timeliness</c> read <c>store.time_ms</c>.</summary>
     /// <remarks>

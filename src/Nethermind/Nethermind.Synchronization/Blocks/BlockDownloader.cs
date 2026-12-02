@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,6 +17,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Threading;
 using Nethermind.History;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
@@ -586,14 +588,70 @@ namespace Nethermind.Synchronization.Blocks
 
             // Body replies are sparse: a peer omits the bodies it does not have, so the reply is consumed
             // with a cursor and a body that does not fit its header is retried against the headers behind it.
-            int bodyIndex = 0;
+            int requestedBodiesCount = response.BodiesRequests.Count;
+            int receivedBodiesCount = bodies?.Length ?? 0;
+            int speculativeBodyCount = Math.Min(requestedBodiesCount, receivedBodiesCount);
+            int requestedReceiptsCount = response.ReceiptsRequests.Count;
+            int receiptsServed = response.Receipts?.Count ?? 0;
+            int preparedReceiptsCount = Math.Min(requestedReceiptsCount, receiptsServed);
+            int processorCount = Environment.ProcessorCount;
+            using ParallelUnbalancedWork.WorkerScope? workerScope =
+                (speculativeBodyCount >= 2 || preparedReceiptsCount >= 2) && processorCount > 1
+                    ? ParallelUnbalancedWork.BeginWorkerScope(processorCount)
+                    : null;
+
+            int firstBodyMismatch = 0;
+            if (speculativeBodyCount >= 2)
+            {
+                firstBodyMismatch = speculativeBodyCount;
+                ParallelUnbalancedWork.For(0, speculativeBodyCount, i =>
+                {
+                    if (i >= Volatile.Read(ref firstBodyMismatch)) return;
+                    BlockBody? candidate = bodies![i];
+                    if (candidate is null) return;
+                    if (!_blockValidator.ValidateBodyAgainstHeader(response.BodiesRequests[i], candidate, out string? ignoredError))
+                    {
+                        InterlockedEx.Min(ref firstBodyMismatch, i);
+                    }
+                });
+
+                for (int i = 0; i < firstBodyMismatch; i++)
+                {
+                    BlockHeader header = response.BodiesRequests[i];
+                    _downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry);
+                    BlockBody? body = bodies![i];
+                    if (body is null)
+                    {
+                        entry?.RetryBlockRequest();
+                        continue;
+                    }
+
+                    if (entry is null)
+                    {
+                        continue;
+                    }
+
+                    Block block = new(entry.Header, body)
+                    {
+                        EncodedBlockAccessList = entry.EncodedAccessList
+                    };
+
+                    if (_logger.IsTrace) _logger.Trace($"Adding block to requests map {entry.Header.Number}");
+                    entry.Block = block;
+                    entry.PeerInfo = peer;
+                    blocks.Add(block);
+                    bodiesCount++;
+                }
+            }
+
+            int bodyIndex = firstBodyMismatch;
             Hash256? rejectedBodyTxRoot = null;
-            for (int i = 0; i < response.BodiesRequests.Count; i++)
+            for (int i = firstBodyMismatch; i < requestedBodiesCount; i++)
             {
                 BlockHeader header = response.BodiesRequests[i];
                 _downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry);
 
-                if ((bodies?.Length ?? 0) <= bodyIndex)
+                if (receivedBodiesCount <= bodyIndex)
                 {
                     entry?.RetryBlockRequest();
                     continue;
@@ -638,7 +696,7 @@ namespace Nethermind.Synchronization.Blocks
                 bodiesCount++;
             }
 
-            if (bodyIndex < (bodies?.Length ?? 0))
+            if (bodyIndex < receivedBodiesCount)
             {
                 if (_logger.IsDebug) _logger.Debug($"Invalid downloaded block from {peer:hide}, a body matches none of the requested headers");
 
@@ -659,78 +717,90 @@ namespace Nethermind.Synchronization.Blocks
                 }
             }
 
-            for (int i = 0; i < response.ReceiptsRequests.Count; i++)
+            if (preparedReceiptsCount > 0)
             {
-                BlockHeader header = response.ReceiptsRequests[i];
-                if (!_downloadRequests.TryGetValue(header.Hash, out BlockEntry entry))
-                {
-                    continue;
-                }
-
-                int receiptsServed = response.Receipts?.Count ?? 0;
-                if (receiptsServed <= i)
-                {
-                    // A non-empty reply cut short by the peer's size limit is not evidence the data is missing.
-                    if (receiptsServed == 0) entry.RecordMissingReceipt();
-                    entry.RetryReceiptRequest();
-                    continue;
-                }
-
-                TxReceipt[]? receipts;
+                ReceiptValidationItem[] items = ArrayPool<ReceiptValidationItem>.Shared.Rent(preparedReceiptsCount);
+                items.AsSpan(0, preparedReceiptsCount).Clear();
                 try
                 {
-                    receipts = response.Receipts[i];
+                    if (preparedReceiptsCount == 1)
+                    {
+                        PrepareReceiptItem(response.ReceiptsRequests[0], response.Receipts!, 0, ref items[0]);
+                    }
+                    else
+                    {
+                        ParallelUnbalancedWork.For(0, preparedReceiptsCount, i =>
+                            PrepareReceiptItem(response.ReceiptsRequests[i], response.Receipts!, i, ref items[i]));
+                    }
+
+                    for (int i = 0; i < preparedReceiptsCount; i++)
+                    {
+                        BlockHeader header = response.ReceiptsRequests[i];
+                        ref ReceiptValidationItem item = ref items[i];
+                        switch (item.Outcome)
+                        {
+                            case ReceiptItemOutcome.NotInMap:
+                                break;
+
+                            case ReceiptItemOutcome.DecodeFailed:
+                                if (_logger.IsDebug) _logger.Debug($"Invalid receipts from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}: {item.ErrorMessage}");
+                                if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid receipts received");
+                                result = SyncResponseHandlingResult.LesserQuality;
+                                item.Entry!.RetryReceiptRequest();
+                                break;
+
+                            case ReceiptItemOutcome.NullReceipts:
+                                item.Entry!.RecordMissingReceipt();
+                                item.Entry.RetryReceiptRequest();
+                                break;
+
+                            case ReceiptItemOutcome.MissingBlock:
+                                // Could happen if the buffer is reduced and then reenlarged.
+                                item.Entry!.RetryBlockRequest();
+                                item.Entry.RetryReceiptRequest();
+                                break;
+
+                            case ReceiptItemOutcome.RecoveryFailed:
+                                if (_logger.IsDebug) _logger.Debug($"Recovery failure from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}");
+                                if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "receipt recovery failed");
+                                result = SyncResponseHandlingResult.LesserQuality;
+                                item.Entry!.RetryReceiptRequest();
+                                break;
+
+                            case ReceiptItemOutcome.InvalidRoot:
+                                if (_logger.IsDebug) _logger.Debug($"Invalid receipt root from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}");
+                                if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid receipt root");
+                                result = SyncResponseHandlingResult.LesserQuality;
+                                item.Entry!.RetryReceiptRequest();
+                                break;
+
+                            case ReceiptItemOutcome.Valid:
+                                if (_logger.IsTrace) _logger.Trace($"Adding receipts to requests map {item.Entry!.Header.Number}");
+                                item.Entry!.ResetMissingReceipt();
+                                item.Entry.Receipts = item.Receipts;
+                                item.Entry.PeerInfo = peer;
+                                receiptsCount++;
+                                break;
+                        }
+                    }
                 }
-                // Receipts kept encoded decode on this first read, so a failure comes from the bytes the peer sent.
-                catch (Exception e)
+                finally
                 {
-                    if (_logger.IsDebug) _logger.Debug($"Invalid receipts from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}: {e.Message}");
-                    if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid receipts received");
-                    result = SyncResponseHandlingResult.LesserQuality;
-                    entry.RetryReceiptRequest();
+                    ArrayPool<ReceiptValidationItem>.Shared.Return(items, clearArray: true);
+                }
+            }
+
+            for (int i = preparedReceiptsCount; i < requestedReceiptsCount; i++)
+            {
+                BlockHeader header = response.ReceiptsRequests[i];
+                if (!_downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry))
+                {
                     continue;
                 }
 
-                if (receipts is null)
-                {
-                    entry.RecordMissingReceipt();
-                    entry.RetryReceiptRequest();
-                    continue;
-                }
-
-                Block block = entry.Block!;
-
-                if (block is null)
-                {
-                    // Could happen if the buffer is reduced and then reenlarged.
-                    entry.RetryBlockRequest();
-                    entry.RetryReceiptRequest();
-                    continue;
-                }
-
-                if (_receiptsRecovery.TryRecover(block, receipts, false) == ReceiptsRecoveryResult.Fail)
-                {
-                    if (_logger.IsDebug) _logger.Debug($"Recovery failure from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}");
-                    if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "receipt recovery failed");
-                    result = SyncResponseHandlingResult.LesserQuality;
-                    entry.RetryReceiptRequest();
-                    continue;
-                }
-                if (!ValidateReceiptsRoot(block, receipts))
-                {
-                    if (_logger.IsDebug) _logger.Debug($"Invalid receipt root from {peer:hide} for block {header.ToString(BlockHeader.Format.Short)}");
-
-                    if (peer is not null) _syncPeerPool.ReportBreachOfProtocol(peer, DisconnectReason.ForwardSyncFailed, "invalid receipt root");
-                    result = SyncResponseHandlingResult.LesserQuality;
-                    entry.RetryReceiptRequest();
-                    continue;
-                }
-
-                if (_logger.IsTrace) _logger.Trace($"Adding receipts to requests map {entry.Header.Number}");
-                entry.ResetMissingReceipt();
-                entry.Receipts = receipts;
-                entry.PeerInfo = peer;
-                receiptsCount++;
+                // A non-empty reply cut short by the peer's size limit is not evidence the data is missing.
+                if (receiptsServed == 0) entry.RecordMissingReceipt();
+                entry.RetryReceiptRequest();
             }
 
             long blockAccessListsBytes = 0;
@@ -882,9 +952,100 @@ namespace Nethermind.Synchronization.Blocks
             Receipts
         }
 
-        private bool ValidateReceiptsRoot(Block block, TxReceipt[] blockReceipts)
+        private enum ReceiptItemOutcome : byte
         {
-            Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(_specProvider.GetSpec(block.Header), blockReceipts, _receiptEncoder);
+            NotInMap,
+            DecodeFailed,
+            NullReceipts,
+            MissingBlock,
+            RecoveryFailed,
+            InvalidRoot,
+            Valid
+        }
+
+        private struct ReceiptValidationItem
+        {
+            public ReceiptItemOutcome Outcome;
+            public BlockEntry? Entry;
+            public TxReceipt[]? Receipts;
+            public string? ErrorMessage;
+        }
+
+        private void PrepareReceiptItem(
+            BlockHeader header,
+            IOwnedReadOnlyList<TxReceipt[]?> responseReceipts,
+            int index,
+            ref ReceiptValidationItem result)
+        {
+            if (!_downloadRequests.TryGetValue(header.Hash, out BlockEntry? entry))
+            {
+                result.Outcome = ReceiptItemOutcome.NotInMap;
+                return;
+            }
+
+            result.Entry = entry;
+            TxReceipt[]? receipts;
+            try
+            {
+                receipts = responseReceipts[index];
+            }
+            // Receipts kept encoded decode on this first read, so a failure comes from the bytes the peer sent.
+            catch (Exception e)
+            {
+                result.Outcome = ReceiptItemOutcome.DecodeFailed;
+                result.ErrorMessage = e.Message;
+                return;
+            }
+
+            if (receipts is null)
+            {
+                result.Outcome = ReceiptItemOutcome.NullReceipts;
+                return;
+            }
+
+            Block? block = entry.Block;
+            if (block is null)
+            {
+                result.Outcome = ReceiptItemOutcome.MissingBlock;
+                return;
+            }
+
+            if (_receiptsRecovery.TryRecover(block, receipts, false) == ReceiptsRecoveryResult.Fail)
+            {
+                result.Outcome = ReceiptItemOutcome.RecoveryFailed;
+                return;
+            }
+
+            if (!ValidateReceiptsRoot(block, receipts, responseReceipts, index))
+            {
+                result.Outcome = ReceiptItemOutcome.InvalidRoot;
+                return;
+            }
+
+            result.Outcome = ReceiptItemOutcome.Valid;
+            result.Receipts = receipts;
+        }
+
+        private bool ValidateReceiptsRoot(
+            Block block,
+            TxReceipt[] blockReceipts,
+            IOwnedReadOnlyList<TxReceipt[]?> responseReceipts,
+            int index)
+        {
+            IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+            if (block.ReceiptsRoot == Keccak.EmptyTreeHash)
+            {
+                return blockReceipts.Length == 0;
+            }
+
+            if (responseReceipts is NetworkBlockReceipts { WithBloom: false } network
+                && ReceiptTrie.TryCalculateRoot(spec, network.GetEncoded(index).Span, withBloom: false, out Hash256 encodedRoot)
+                && encodedRoot == block.ReceiptsRoot)
+            {
+                return true;
+            }
+
+            Hash256 receiptsRoot = ReceiptTrie.CalculateRoot(spec, blockReceipts, _receiptEncoder);
             return receiptsRoot == block.ReceiptsRoot;
         }
 

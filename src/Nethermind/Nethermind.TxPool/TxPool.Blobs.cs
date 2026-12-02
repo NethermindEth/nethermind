@@ -7,6 +7,7 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Threading;
 using Nethermind.Int256;
 using Nethermind.TxPool.Collections;
 using System;
@@ -20,13 +21,13 @@ namespace Nethermind.TxPool
 {
     public partial class TxPool
     {
-        public IDictionary<AddressAsKey, Transaction[]> GetPendingLightBlobTransactionsBySender() =>
+        public IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingLightBlobTransactionsBySender() =>
             _blobTransactions.GetBucketSnapshot();
 
-        public IDictionary<AddressAsKey, Transaction[]> GetPendingLightBlobTransactionsBySender(bool filterToReadyTx, UInt256 baseFee = default) =>
+        public IDictionary<AddressAsKey, MempoolTransaction[]> GetPendingLightBlobTransactionsBySender(bool filterToReadyTx, UInt256 baseFee = default) =>
             DropUnreadySenders(_blobTransactions.GetBucketSnapshot(), filterToReadyTx, baseFee);
 
-        public Transaction[] GetPendingLightBlobTransactionsBySender(Address address) =>
+        public MempoolTransaction[] GetPendingLightBlobTransactionsBySender(Address address) =>
             _blobTransactions.GetBucketSnapshot(address);
 
         public int GetPendingBlobTransactionsCount() => _blobTransactions.Count;
@@ -89,14 +90,7 @@ namespace Nethermind.TxPool
         public int TryGetBlobCellsAndProofsV1(byte[][] requestedBlobVersionedHashes, BlobCellMask requestedMask,
             BlobCellMask[] availableMasks, byte[][]?[] cells, byte[][]?[] proofs)
         {
-            int found = 0;
-            for (int i = 0; i < requestedBlobVersionedHashes.Length; i++)
-            {
-                if (_blobTransactions.TryGetBlobCellsAndProofsV1(requestedBlobVersionedHashes[i], requestedMask, out availableMasks[i], out cells[i], out proofs[i]))
-                {
-                    found++;
-                }
-            }
+            int found = _blobTransactions.TryGetBlobCellsAndProofsV1(requestedBlobVersionedHashes, requestedMask, availableMasks, cells, proofs);
 
             return found == requestedBlobVersionedHashes.Length || _includedBlobLocations is null
                 ? found
@@ -111,7 +105,7 @@ namespace Nethermind.TxPool
                 return result;
             }
 
-            if (_blobTransactions.TryGetValue(hash, out Transaction? transaction))
+            if (_blobTransactions.TryGetValue(hash, out MempoolTransaction? transaction))
             {
                 _broadcaster.Broadcast(transaction, isPersistent: false);
             }
@@ -119,10 +113,10 @@ namespace Nethermind.TxPool
             return BlobCellMergeResult.Accepted;
         }
 
-        public bool TryGetPendingBlobTransaction(Hash256 hash, [NotNullWhen(true)] out Transaction? blobTransaction) =>
-            _blobTransactions.TryGetValue(hash, out blobTransaction);
+        public bool TryGetPendingBlobTransaction(Hash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTransaction) =>
+            _blobTransactions.TryGetMempoolTransaction(hash, out blobTransaction);
 
-        public AcceptTxResult ValidateTxForBlobSampling(Transaction tx)
+        public AcceptTxResult ValidateTxForBlobSampling(MempoolTransaction tx)
         {
             if (!tx.SupportsBlobs)
             {
@@ -133,7 +127,7 @@ namespace Nethermind.TxPool
             _newHeadLock.EnterReadLock();
             try
             {
-                state = new(tx, _accounts, _specProvider.GetCurrentHeadSpec());
+                state = new(tx.Transaction, _accounts, _specProvider.GetCurrentHeadSpec()) { NetworkWrapper = tx.NetworkWrapper };
                 bool canRecycle = false;
                 return FilterTransactions(tx, TxHandlingOptions.None, ref state, ref canRecycle, skipSamplingDeferredFilters: true);
             }
@@ -145,7 +139,7 @@ namespace Nethermind.TxPool
         }
 
         // only for tests - to test sorting
-        internal void TryGetBlobTxSortingEquivalent(Hash256 hash, out Transaction? transaction)
+        internal void TryGetBlobTxSortingEquivalent(Hash256 hash, out MempoolTransaction? transaction)
             => _blobTransactions.TryGetBlobTxSortingEquivalent(hash, out transaction);
 
         public void ForgetRejectedBlobTransaction(Hash256 hash) => _hashCache.DeleteFromCurrentBlock(hash);
@@ -177,7 +171,7 @@ namespace Nethermind.TxPool
             blobIndex = -1;
             if (_includedBlobLocations is null
                 || !_includedBlobLocations.TryGetLocation(blobVersionedHash, out IncludedBlobLocation location)
-                || !_processedBlobTxStorage!.TryGetProcessedTransaction(location.BlockNumber, location.Position, out Transaction? row))
+                || !_processedBlobTxStorage!.TryGetProcessedTransaction(location.BlockNumber, location.Position, out MempoolTransaction? row))
             {
                 return false;
             }
@@ -193,7 +187,7 @@ namespace Nethermind.TxPool
             Span<byte[]?> blobs, Span<ReadOnlyMemory<byte>> proofs)
         {
             using ArrayPoolListRef<IncludedBlobRead> reads = new(requestedBlobVersionedHashes.Length, requestedBlobVersionedHashes.Length);
-            using ArrayPoolListRef<Transaction?> rows = ReadIncludedBlobRows(requestedBlobVersionedHashes, blobs, reads.AsSpan(), out int readCount);
+            using ArrayPoolListRef<MempoolTransaction?> rows = ReadIncludedBlobRows(requestedBlobVersionedHashes, blobs, reads.AsSpan(), out int readCount);
 
             int filled = 0;
             foreach (IncludedBlobRead read in reads.AsSpan()[..readCount])
@@ -216,7 +210,7 @@ namespace Nethermind.TxPool
         /// <param name="reads">Receives one read per indexed blob, pointing into the returned rows.</param>
         /// <param name="readCount">The number of reads written to <paramref name="reads"/>.</param>
         /// <returns>The rows, <see langword="null"/> where a row is missing.</returns>
-        private ArrayPoolListRef<Transaction?> ReadIncludedBlobRows<T>(byte[][] requestedBlobVersionedHashes, Span<T?> served,
+        private ArrayPoolListRef<MempoolTransaction?> ReadIncludedBlobRows<T>(byte[][] requestedBlobVersionedHashes, Span<T?> served,
             Span<IncludedBlobRead> reads, out int readCount) where T : class
         {
             using ArrayPoolListRef<ProcessedBlobTxKey> rowKeys = new(requestedBlobVersionedHashes.Length);
@@ -240,7 +234,7 @@ namespace Nethermind.TxPool
                 reads[readCount++] = new IncludedBlobRead(i, rowIndex, location.BlobIndex);
             }
 
-            ArrayPoolListRef<Transaction?> rows = new(rowKeys.Count, rowKeys.Count);
+            ArrayPoolListRef<MempoolTransaction?> rows = new(rowKeys.Count, rowKeys.Count);
             if (rowKeys.Count > 0)
             {
                 try
@@ -263,7 +257,7 @@ namespace Nethermind.TxPool
         /// is served only when it holds the requested versioned hash at the indexed blob index, with full blobs and proofs
         /// of <paramref name="requiredVersion"/>, as the blob pool requires of its own transactions.
         /// </remarks>
-        private static bool TryGetServableIncludedBlob(Transaction? row, byte[] blobVersionedHash, int blobIndex,
+        private static bool TryGetServableIncludedBlob(MempoolTransaction? row, byte[] blobVersionedHash, int blobIndex,
             ProofVersion requiredVersion, [NotNullWhen(true)] out ShardBlobNetworkWrapper? wrapper)
         {
             int proofsPerBlob = requiredVersion == ProofVersion.V1 ? Ckzg.CellsPerExtBlob : 1;
@@ -287,27 +281,77 @@ namespace Nethermind.TxPool
 
         private readonly record struct IncludedBlobRead(int OutputIndex, int RowIndex, int BlobIndex);
 
+        private readonly record struct ServableIncludedBlob(int OutputIndex, ShardBlobNetworkWrapper Wrapper, int BlobIndex);
+
         /// <summary>Fills the entries the blob pool left empty from the processed rows of recently included transactions.</summary>
         /// <returns>The number of entries filled.</returns>
         private int FillIncludedBlobCellsAndProofsV1(byte[][] requestedBlobVersionedHashes, BlobCellMask requestedMask,
-            Span<BlobCellMask> availableMasks, Span<byte[][]?> cells, Span<byte[][]?> proofs)
+            BlobCellMask[] availableMasks, byte[][]?[] cells, byte[][]?[] proofs)
         {
             using ArrayPoolListRef<IncludedBlobRead> reads = new(requestedBlobVersionedHashes.Length, requestedBlobVersionedHashes.Length);
-            using ArrayPoolListRef<Transaction?> rows = ReadIncludedBlobRows(requestedBlobVersionedHashes, cells, reads.AsSpan(), out int readCount);
+            using ArrayPoolListRef<MempoolTransaction?> rows = ReadIncludedBlobRows(requestedBlobVersionedHashes, cells, reads.AsSpan(), out int readCount);
 
-            int filled = 0;
+            if (readCount == 0)
+            {
+                return 0;
+            }
+
+            if (readCount == 1 || !BlobTxDistinctSortedPool.HasExtendedCells(requestedMask) || !BlobTxDistinctSortedPool.CanParallelizePeerKzg)
+            {
+                int filled = 0;
+                foreach (IncludedBlobRead read in reads.AsSpan()[..readCount])
+                {
+                    int i = read.OutputIndex;
+                    if (TryGetServableIncludedBlob(rows[read.RowIndex], requestedBlobVersionedHashes[i], read.BlobIndex,
+                            ProofVersion.V1, out ShardBlobNetworkWrapper? wrapper)
+                        && TryBuildIncludedBlobCellsAndProofs(wrapper, read.BlobIndex, requestedBlobVersionedHashes[i], requestedMask, out availableMasks[i], out cells[i], out proofs[i]))
+                    {
+                        filled++;
+                    }
+                }
+
+                return filled;
+            }
+
+            ServableIncludedBlob[] servable = new ServableIncludedBlob[readCount];
+            int servableCount = 0;
             foreach (IncludedBlobRead read in reads.AsSpan()[..readCount])
             {
                 int i = read.OutputIndex;
                 if (TryGetServableIncludedBlob(rows[read.RowIndex], requestedBlobVersionedHashes[i], read.BlobIndex,
-                        ProofVersion.V1, out ShardBlobNetworkWrapper? wrapper)
-                    && TryBuildIncludedBlobCellsAndProofs(wrapper, read.BlobIndex, requestedMask, out availableMasks[i], out cells[i], out proofs[i]))
+                        ProofVersion.V1, out ShardBlobNetworkWrapper? wrapper))
                 {
-                    filled++;
+                    servable[servableCount++] = new ServableIncludedBlob(i, wrapper, read.BlobIndex);
                 }
             }
 
-            return filled;
+            if (servableCount == 0)
+            {
+                return 0;
+            }
+
+            if (servableCount == 1)
+            {
+                ServableIncludedBlob item = servable[0];
+                return TryBuildIncludedBlobCellsAndProofs(item.Wrapper, item.BlobIndex, requestedBlobVersionedHashes[item.OutputIndex], requestedMask,
+                    out availableMasks[item.OutputIndex], out cells[item.OutputIndex], out proofs[item.OutputIndex])
+                    ? 1
+                    : 0;
+            }
+
+            int parallelFilled = 0;
+            ParallelUnbalancedWork.For(0, servableCount, BlobTxDistinctSortedPool.PeerKzgParallelOptions, index =>
+            {
+                ServableIncludedBlob item = servable[index];
+                int i = item.OutputIndex;
+                if (TryBuildIncludedBlobCellsAndProofs(item.Wrapper, item.BlobIndex, requestedBlobVersionedHashes[i], requestedMask,
+                        out availableMasks[i], out cells[i], out proofs[i]))
+                {
+                    Interlocked.Increment(ref parallelFilled);
+                }
+            });
+
+            return parallelFilled;
         }
 
         /// <summary>Gets the requested cells and their proofs of a blob from the processed row of a recently included transaction.</summary>
@@ -316,7 +360,7 @@ namespace Nethermind.TxPool
         {
             if (TryGetIncludedBlob(blobVersionedHash, ProofVersion.V1, out ShardBlobNetworkWrapper? wrapper, out int blobIndex))
             {
-                return TryBuildIncludedBlobCellsAndProofs(wrapper, blobIndex, requestedMask, out availableMask, out cells, out proofs);
+                return TryBuildIncludedBlobCellsAndProofs(wrapper, blobIndex, blobVersionedHash, requestedMask, out availableMask, out cells, out proofs);
             }
 
             availableMask = default;
@@ -327,11 +371,17 @@ namespace Nethermind.TxPool
 
         /// <summary>Builds the requested cells and their proofs of the blob at <paramref name="blobIndex"/> of an included transaction's wrapper.</summary>
         /// <remarks>The row holds the full blob, so the cells are computed from that blob alone, as the blob pool does for its full-blob transactions.</remarks>
-        private static bool TryBuildIncludedBlobCellsAndProofs(ShardBlobNetworkWrapper wrapper, int blobIndex, BlobCellMask requestedMask,
+        private bool TryBuildIncludedBlobCellsAndProofs(ShardBlobNetworkWrapper wrapper, int blobIndex, byte[] blobVersionedHash, BlobCellMask requestedMask,
             out BlobCellMask availableMask, [NotNullWhen(true)] out byte[][]? cells, [NotNullWhen(true)] out byte[][]? proofs)
         {
             if (!BlobTxDistinctSortedPool.TryBuildBlobCellsAndProofsResponse(
-                    [new BlobTxDistinctSortedPool.BlobCellsCandidate(wrapper, blobIndex)], requestedMask, out availableMask, out cells, out proofs)
+                    [new BlobTxDistinctSortedPool.BlobCellsCandidate(wrapper, blobIndex)],
+                    blobVersionedHash,
+                    requestedMask,
+                    _blobTransactions.ExtendedCellsCache,
+                    out availableMask,
+                    out cells,
+                    out proofs)
                 // Never null on success; TryBuildBlobCellsAndProofsResponse does not annotate its outs, so these satisfy the [NotNullWhen] contract.
                 || cells is null
                 || proofs is null)
@@ -380,7 +430,7 @@ namespace Nethermind.TxPool
             }
 
             Transaction[] blockTransactions = block.Transactions;
-            using ArrayPoolListRef<Transaction> blobTxsToSave = new((int)_specProvider.GetSpec(block.Header).MaxBlobCount);
+            using ArrayPoolListRef<MempoolTransaction> blobTxsToSave = new((int)_specProvider.GetSpec(block.Header).MaxBlobCount);
             try
             {
                 for (int i = 0; i < blockTransactions.Length; i++)
@@ -391,7 +441,7 @@ namespace Nethermind.TxPool
                         continue;
                     }
 
-                    if (_blobTransactions.TryGetValue(blockTx.Hash, out Transaction? fullBlobTx)
+                    if (_blobTransactions.TryGetMempoolTransaction(blockTx.Hash, out MempoolTransaction? fullBlobTx)
                         || (_reorganisedBlobTxs.TryGetValue(blockTx.Hash!.ValueHash256, out fullBlobTx) && fullBlobTx is not null))
                     {
                         if (_logger.IsTrace) _logger.Trace($"Saved processed blob tx {blockTx.Hash} from block {block.Number} to ProcessedTxs db");

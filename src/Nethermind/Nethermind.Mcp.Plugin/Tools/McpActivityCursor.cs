@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Buffers;
+using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Nethermind.Core.Crypto;
@@ -42,15 +44,26 @@ internal sealed class McpActivityCursor
         signature = default;
         if (text.Length > 4096) return false;
         int separator = text.IndexOf('.');
-        if (separator <= 0 || !McpLogCursor.TryDecode(text[(separator + 1)..], out _, out signature, "address_activity")) return false;
+        if (separator <= 0 || !McpLogCursor.TryDecode(text.AsSpan(separator + 1), out _, out signature, "address_activity")) return false;
+
+        ReadOnlySpan<char> encoded = text.AsSpan(0, separator);
+        Span<byte> buffer = stackalloc byte[Base64.GetMaxDecodedLength(encoded.Length)];
+        if (Base64.DecodeFromChars(encoded, buffer, out _, out int bytesWritten) != OperationStatus.Done)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> data = buffer[..bytesWritten];
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(data, hash);
+        if (!signature.Matches(hash)) return false;
+
         try
         {
-            byte[] data = Convert.FromBase64String(text[..separator]);
-            if (!signature.Matches(SHA256.HashData(data))) return false;
             cursor = JsonSerializer.Deserialize<McpActivityCursor>(data);
             return cursor is not null && cursor.Positions.Length is >= 4 and <= 5 && cursor.To == signature.Block;
         }
-        catch (Exception e) when (e is FormatException or JsonException)
+        catch (JsonException)
         {
             return false;
         }

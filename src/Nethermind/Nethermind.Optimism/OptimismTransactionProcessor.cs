@@ -43,9 +43,11 @@ public class OptimismTransactionProcessor(
 
         IReleaseSpec spec = SpecProvider.GetSpec(header);
         _currentTxL1Cost = null;
-        // Matches op-geth, which charges neither the L1 data fee nor the operator fee for eth_call and eth_estimateGas.
-        // Replays of mined transactions also run with SkipValidation, so only the restoring call mode is exempt.
-        _chargesRollupFees = !opts.HasFlag(ExecutionOptions.CommitAndRestore);
+        // op-geth reserves neither the L1 data fee nor the operator fee when it buys gas for a message built from call
+        // arguments; an exempt run here also refunds and pays out neither. The restoring call mode (eth_estimateGas,
+        // eth_createAccessList) is exempt as before. The other call routes ask for it with SkipRollupFees, because some
+        // of their modes (Trace, Commit) are shared with mined transactions.
+        _chargesRollupFees = !opts.HasFlag(ExecutionOptions.CommitAndRestore) && !opts.HasFlag(ExecutionOptions.SkipRollupFees);
         if (tx.IsDeposit())
         {
             WorldState.AddToBalanceAndCreateIfNotExists(tx.SenderAddress!, tx.Mint, spec);

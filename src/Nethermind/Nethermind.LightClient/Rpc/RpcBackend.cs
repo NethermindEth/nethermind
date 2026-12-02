@@ -73,9 +73,11 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
         using DataRequest admission = new(cancellationToken);
         BlockHeader header = await execution.GetHeaderAsync(latest, cancellationToken);
         IReleaseSpec spec = specProvider.GetSpec(header);
-        if (!spec.IsEip4844Enabled || header.ExcessBlobGas is not { } excess)
+        if (!spec.IsEip4844Enabled || header.ExcessBlobGas is null)
             throw new RpcException(-32001, "Blob fees are unavailable for this authenticated execution head.");
-        if (!BlobGasCalculator.TryCalculateFeePerBlobGas(excess, spec.BlobBaseFeeUpdateFraction, out UInt256 fee))
+        // The next block's blob fee, from the head's blob parameters, as in EthRpcModule (ethereum/execution-apis#1004)
+        ulong nextExcess = BlobGasCalculator.CalculateExcessBlobGas(header, spec) ?? 0;
+        if (!BlobGasCalculator.TryCalculateFeePerBlobGas(nextExcess, spec.BlobBaseFeeUpdateFraction, out UInt256 fee))
             throw new RpcException(-32000, "Authenticated blob fee exceeds the supported integer range.");
         return fee;
     }

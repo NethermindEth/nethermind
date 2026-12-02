@@ -55,10 +55,10 @@ public class BeaconNodeValidatorApiTests
 
     public enum HeadKind { Synced, Optimistic, Gloas }
 
-    public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock }
+    public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock, GloasSlot }
 
     [TestCase(0UL, true, false, false)]
-    [TestCase(2UL, true, true, false)]
+    [TestCase(2UL, true, false, false)]
     [TestCase(1UL, false, false, true)]
     public async Task Syncing_status_and_head_root_follow_the_published_head(ulong headLag, bool executionInSync, bool syncing, bool optimistic)
     {
@@ -71,6 +71,28 @@ public class BeaconNodeValidatorApiTests
         using IDisposable scope = Assert.EnterMultipleScope();
         Assert.That(status, Is.EqualTo(new SyncingStatus(HeadSlot, headLag, syncing, optimistic, ExecutionLayerOffline: false)));
         Assert.That(headRoot, Is.EqualTo(HeadRoot));
+    }
+
+    [TestCase(0UL, false)]
+    [TestCase(2UL, false)]
+    [TestCase(32UL, false)]
+    [TestCase(33UL, true)]
+    [TestCase(34UL, true)]
+    public async Task Attestation_readiness_and_syncing_status_agree_for_a_verified_published_head(ulong headLag, bool syncing)
+    {
+        ulong headSlot = EpochStart - 4;
+        ulong slot = headSlot + headLag;
+        using ValidatorNode node = new(Presets.FarFutureEpoch, slot, AttestationTimeMs);
+        node.Heads.Current = Head(HeadState(headSlot), HeadRoot, executionInSync: true);
+
+        SyncingStatus status = await node.Api.GetSyncingStatus(CancellationToken.None);
+        BeaconNodeApiError? refusal = await Refusal(() => node.Api.ProduceAttestationData(slot, 0, CancellationToken.None).AsTask());
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(status.IsSyncing, Is.EqualTo(syncing));
+        Assert.That(status.SyncDistance, Is.EqualTo(headLag));
+        Assert.That(status.IsOptimistic, Is.False);
+        Assert.That(refusal, Is.EqualTo(syncing ? BeaconNodeApiError.NotReady : (BeaconNodeApiError?)null));
     }
 
     [Test]
@@ -178,6 +200,68 @@ public class BeaconNodeValidatorApiTests
     }
 
     [Test]
+    public async Task Sync_duties_preserve_requested_order_and_duplicates_after_a_head_change([Values] bool nextPeriod)
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        ulong member = nextPeriod ? 3UL : 0UL;
+        int distinctMembers = nextPeriod ? 2 : 3;
+        ulong[] requested = [ulong.MaxValue, 63, member + 1, member, member];
+        ulong epoch = (SyncPeriod + (nextPeriod ? 1UL : 0UL)) * Presets.EpochsPerSyncCommitteePeriod;
+        for (int head = 0; head < 2; head++)
+        {
+            BeaconStateFulu state = HeadState(HeadSlot + (ulong)head);
+            SyncCommittee committee = nextPeriod ? state.NextSyncCommittee! : state.CurrentSyncCommittee!;
+            if (head == 1) Array.Reverse(committee.Pubkeys!);
+            node.Heads.Current = Head(state, head == 0 ? HeadRoot : SiblingRoot, executionInSync: true);
+
+            DutiesResult<SyncDuty> result = await node.Api.GetSyncDuties(epoch, requested, CancellationToken.None);
+
+            Assert.That(result.Duties.Select(static duty => duty.ValidatorIndex), Is.EqualTo(new[] { member + 1, member, member }));
+            using IDisposable scope = Assert.EnterMultipleScope();
+            foreach (SyncDuty duty in result.Duties)
+            {
+                IEnumerable<ulong> positions = Enumerable.Range(0, Presets.SyncCommitteeSize)
+                    .Where(position => (ulong)((head == 0 ? position : Presets.SyncCommitteeSize - 1 - position) % distinctMembers) + member == duty.ValidatorIndex)
+                    .Select(static position => (ulong)position);
+                Assert.That(duty.PublicKey, Is.EqualTo(state.Validators![(int)duty.ValidatorIndex].Pubkey));
+                Assert.That(duty.ValidatorSyncCommitteeIndices, Is.EqualTo(positions));
+            }
+        }
+    }
+
+    [Test]
+    [Explicit("Reports production sync-duty allocations; run by method name with --output Detailed --show-stdout All")]
+    public void Measure_sync_duty_request_allocations([Values(1, 2, Presets.SyncCommitteeSize)] int requestedCount)
+    {
+        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        BeaconStateFulu state = HeadState(HeadSlot);
+        Validator[] validators = GloasTestFixtures.CreateFuluState(Presets.SyncCommitteeSize).Validators!;
+        GloasTestFixtures.InstallValidatorKeys(validators, validators.Length);
+        state.Validators = validators;
+        state.CurrentSyncCommittee = new SyncCommittee
+        {
+            Pubkeys = [.. validators.Select(static validator => validator.Pubkey)],
+            AggregatePubkey = GloasTestFixtures.Pubkey(0x60),
+        };
+        node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
+        ulong[] requested = [.. Enumerable.Range(0, requestedCount).Select(static index => (ulong)index)];
+        ulong epoch = SyncPeriod * Presets.EpochsPerSyncCommitteePeriod;
+        for (int i = 0; i < 50; i++) node.Api.GetSyncDuties(epoch, requested, CancellationToken.None).GetAwaiter().GetResult();
+
+        const int iterations = 200;
+        for (int replicate = 0; replicate < 5; replicate++)
+        {
+            int dutyCount = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < iterations; i++)
+                dutyCount += node.Api.GetSyncDuties(epoch, requested, CancellationToken.None).GetAwaiter().GetResult().Duties.Count;
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.That(dutyCount, Is.EqualTo(iterations * requestedCount));
+            TestContext.Progress.WriteLine($"requested={requestedCount} replicate={replicate} bytes/request={allocated / iterations}");
+        }
+    }
+
+    [Test]
     public async Task Attestation_data_votes_for_the_head_with_the_source_of_its_state_processed_to_the_slot([Values] bool crossesEpoch, [Values(1UL, 2UL)] ulong headLag)
     {
         ulong headSlot = crossesEpoch ? EpochStart - 1 : HeadSlot;
@@ -259,8 +343,6 @@ public class BeaconNodeValidatorApiTests
             api => api.ProduceAttestationData(HeadSlot - 1, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.InvalidRequest);
         yield return Refused("Attestation data in a Gloas epoch", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
             api => api.ProduceAttestationData(HeadSlot, 0, CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
-        yield return Refused("Attestations of a Gloas slot", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
-            api => api.SubmitAttestations([new SingleAttestation { Data = new AttestationData { Slot = HeadSlot } }], CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
         yield return Refused("Sync committee messages of a Gloas slot", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
             api => api.SubmitSyncCommitteeMessages([new SyncCommitteeMessage { Slot = HeadSlot, BeaconBlockRoot = HeadRoot }], CancellationToken.None).AsTask(), BeaconNodeApiError.NotSupported);
         yield return Refused("Sync committee contribution of a Gloas slot", HeadSlot, AttestationTimeMs, HeadEpoch, HeadKind.Synced,
@@ -313,9 +395,10 @@ public class BeaconNodeValidatorApiTests
     [TestCase(Flaw.TargetNotAncestor, "is not the checkpoint block")]
     [TestCase(Flaw.NotFinalizedDescendant, "does not descend from the finalized checkpoint")]
     [TestCase(Flaw.InvalidExecutionBlock, "execution payload is invalid")]
+    [TestCase(Flaw.GloasSlot, "is a Gloas epoch")]
     public async Task Submitted_attestation_is_published_on_its_subnet_and_queued_for_fork_choice_unless_a_gossip_check_refuses_it(Flaw flaw, string? refusal)
     {
-        using ValidatorNode node = new(Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
+        using ValidatorNode node = new(flaw == Flaw.GloasSlot ? HeadEpoch + 1 : Presets.FarFutureEpoch, HeadSlot, AttestationTimeMs);
         BeaconStateFulu state = HeadState(HeadSlot);
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
         int[] committee = CommitteeCache.Build(state, HeadEpoch).GetBeaconCommittee(HeadSlot, 0).ToArray();
@@ -332,6 +415,7 @@ public class BeaconNodeValidatorApiTests
             case Flaw.NotInCommittee: submitted.AttesterIndex = (ulong)Enumerable.Range(0, ValidatorCount).First(index => !committee.Contains(index)); break;
             case Flaw.TargetNotAncestor: data.BeaconBlockRoot = SiblingRoot; break;
             case Flaw.NotFinalizedDescendant: data.BeaconBlockRoot = data.Target!.Root = OrphanRoot; break;
+            case Flaw.GloasSlot: data.Slot = BeaconStateAccessors.ComputeStartSlotAtEpoch(HeadEpoch + 1); break;
             case Flaw.InvalidExecutionBlock:
                 data.BeaconBlockRoot = data.Target!.Root = SiblingRoot;
                 node.Heads.Current = node.Heads.Current! with
@@ -1208,7 +1292,7 @@ public class BeaconNodeValidatorApiTests
     }
 
     /// <summary>The validator API as the container wires it, on a wall clock at <paramref name="millisecondsIntoSlot"/> into <paramref name="wallSlot"/>, recording what it publishes.</summary>
-    private sealed class ValidatorNode : IDisposable
+    private sealed class ValidatorNode : IDisposable, IGossipPublisher
     {
         private readonly IContainer _container;
 
@@ -1219,12 +1303,12 @@ public class BeaconNodeValidatorApiTests
             _container = BeaconChainTestContainer.Builder()
                 .AddSingleton(spec)
                 .AddSingleton<ITimestamper>(Clock)
+                .AddSingleton<IGossipPublisher>(this)
                 .Build();
-            Api = (BeaconNodeValidatorApi)_container.Resolve<IBeaconNodeValidatorApi>();
-            Api.PublishGossip = (topic, message) => Published.Add((topic, message));
+            Api = _container.Resolve<IBeaconNodeValidatorApi>();
         }
 
-        public BeaconNodeValidatorApi Api { get; }
+        public IBeaconNodeValidatorApi Api { get; }
         public ManualTimestamper Clock { get; }
         public List<(string Topic, byte[] Message)> Published { get; } = [];
         public BeaconChainSpec Spec => _container.Resolve<BeaconChainSpec>();
@@ -1239,6 +1323,8 @@ public class BeaconNodeValidatorApiTests
         public BeaconDiscovery Discovery => _container.Resolve<BeaconDiscovery>();
         public BeaconChainStore Store => _container.Resolve<BeaconChainStore>();
         public FailedBlockRoots FailedBlocks => _container.Resolve<FailedBlockRoots>();
+
+        void IGossipPublisher.Publish(string topicId, byte[] data) => Published.Add((topicId, data));
 
         public void Dispose() => _container.Dispose();
     }
