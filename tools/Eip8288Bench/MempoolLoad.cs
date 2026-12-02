@@ -9,7 +9,6 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
@@ -202,11 +201,10 @@ internal static class MempoolLoad
         TxFrame[] frames = new TxFrame[claims.Count + 2];
         frames[0] = Proof(Eip8141Constants.Secp256k1VerifierAddress, key.Address.Bytes, default,
             new byte[Eip8141Constants.Secp256k1ProofLength], Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost);
-        // The pool's witness is the key followed by the signature; a proof frame's proof is the signature alone.
         for (int i = 0; i < claims.Count; i++)
         {
             frames[i + 1] = Proof(Eip8141Constants.LeanSphincsVerifierAddress, pool.Key.Bytes, pool.Records[claims[i]].Message.Bytes,
-                pool.Records[claims[i]].Witness.AsSpan(ValueHash256.MemorySize), Eip8288Dependencies.StrippedFrameMinGas);
+                pool.Records[claims[i]].Signature, Eip8288Dependencies.StrippedFrameMinGas);
         }
 
         // Default code approves on the claim of the secp256k1 proof frame at index 0.
