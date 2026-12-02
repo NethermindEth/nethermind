@@ -167,23 +167,13 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         TKadKey hash = nodeHashProvider.GetHash(node);
         lock (_stateGate)
         {
-            if (!_peerFailures.TryGet(hash, out int currentFailure))
-            {
-                _peerFailures.Set(hash, 1);
-                return;
-            }
-
-            if (currentFailure >= config.NodeRequestFailureThreshold)
+            if (_peerFailures.RecordFailure(hash, config.NodeRequestFailureThreshold))
             {
                 // The eviction ends the entry this refresh was armed against: disarm it so a stale
                 // ping timeout cannot later remove a re-admitted entry.
                 _isRefreshing.TryRemove(hash, out _);
                 routingTable.Remove(hash);
-                _peerFailures.Delete(hash);
-                return;
             }
-
-            _peerFailures.Set(hash, currentFailure + 1);
         }
     }
 
@@ -302,41 +292,39 @@ public class NodeHealthTracker<TKey, TNode, TKadKey>(
         private readonly Dictionary<TKadKey, (int FailureCount, LinkedListNode<TKadKey> OrderNode)> _values = [with(capacity)];
         private readonly LinkedList<TKadKey> _order = [];
 
-        public bool TryGet(TKadKey hash, out int failureCount)
-        {
-            lock (_lock)
-            {
-                if (!_values.TryGetValue(hash, out (int FailureCount, LinkedListNode<TKadKey> OrderNode) entry))
-                {
-                    failureCount = 0;
-                    return false;
-                }
-
-                _order.Remove(entry.OrderNode);
-                _order.AddLast(entry.OrderNode);
-                failureCount = entry.FailureCount;
-                return true;
-            }
-        }
-
-        public void Set(TKadKey hash, int failureCount)
+        /// <summary>
+        /// Records one failed request in a single lock acquisition: a miss starts the failure count at one,
+        /// a hit below <paramref name="failureThreshold"/> increments it, and a hit at or above the threshold
+        /// removes the entry instead.
+        /// </summary>
+        /// <returns>Whether the entry was removed for having reached the threshold, so the caller must evict it.</returns>
+        public bool RecordFailure(TKadKey hash, int failureThreshold)
         {
             lock (_lock)
             {
                 ref (int FailureCount, LinkedListNode<TKadKey> OrderNode) entry =
                     ref CollectionsMarshal.GetValueRefOrAddDefault(_values, hash, out bool exists);
-                if (exists)
+                if (!exists)
                 {
-                    LinkedListNode<TKadKey> existingOrderNode = entry.OrderNode;
-                    _order.Remove(existingOrderNode);
-                    _order.AddLast(existingOrderNode);
-                    entry = (failureCount, existingOrderNode);
-                    return;
+                    LinkedListNode<TKadKey> orderNode = _order.AddLast(hash);
+                    entry = (1, orderNode);
+                    Trim();
+                    return false;
                 }
 
-                LinkedListNode<TKadKey> orderNode = _order.AddLast(hash);
-                entry = (failureCount, orderNode);
-                Trim();
+                if (entry.FailureCount >= failureThreshold)
+                {
+                    LinkedListNode<TKadKey> orderNode = entry.OrderNode;
+                    _values.Remove(hash);
+                    _order.Remove(orderNode);
+                    return true;
+                }
+
+                LinkedListNode<TKadKey> existingOrderNode = entry.OrderNode;
+                _order.Remove(existingOrderNode);
+                _order.AddLast(existingOrderNode);
+                entry = (entry.FailureCount + 1, existingOrderNode);
+                return false;
             }
         }
 

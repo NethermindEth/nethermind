@@ -191,6 +191,22 @@ public class NodeHealthTrackerTests
     }
 
     [Test]
+    public void OnRequestFailed_ShouldEvictOnlyAfterFailuresAccumulate()
+    {
+        (NodeHealthTracker<int, int, int> tracker, RoutingTableStub routing, _) = CreateTracker(failureThreshold: 2);
+
+        tracker.OnRequestFailed(Remote);
+        tracker.OnRequestFailed(Remote);
+
+        Assert.That(routing.RemoveCalls, Is.Empty);
+
+        tracker.OnRequestFailed(Remote);
+
+        Assert.That(routing.RemoveCalls, Has.Count.EqualTo(1));
+        Assert.That(routing.RemoveCalls[0], Is.EqualTo(Remote));
+    }
+
+    [Test]
     [CancelAfter(10000)]
     public async Task TryRefresh_ShouldNotRemoveNode_WhenFreshLivenessOverlapsTheRemoveDecision(CancellationToken token)
     {
