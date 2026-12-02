@@ -299,8 +299,9 @@ public class BlockAccessListManagerTests
         (Block Block, TxReceipt[] Receipts, bool Parallel) sequential = Process(ProcessingOptions.ReadOnlyChain | ProcessingOptions.ForceSequentialBlockAccessList);
         // A second parallel run sets up the pool again, so it releases the readers kept for the first run.
         (Block Block, TxReceipt[] Receipts, bool Parallel) parallelAgain = Process(ProcessingOptions.ReadOnlyChain);
-        // A list kept undecoded runs sequentially and is checked by its bytes.
-        (Block Block, TxReceipt[] Receipts, bool Parallel) undecoded = Process(ProcessingOptions.ReadOnlyChain, BlockAccessListDecoder.EncodeToBytes(bal));
+        // A list kept undecoded runs sequentially. Outside the guest, equal bytes with an unchecked header hash
+        // (a re-processed block that holds its own generated encoding) still get the hash of the generated encoding.
+        (Block Block, TxReceipt[] Receipts, bool Parallel) undecoded = Process(ProcessingOptions.ReadOnlyChain, BlockAccessListDecoder.EncodeToBytes(bal), Keccak.Zero);
         // Other bytes, with a header hash of those bytes, get the hash of the generated encoding instead.
         byte[] otherEncoded = BlockAccessListDecoder.EncodeToBytes(new GeneratedBlockAccessList());
         (Block Block, TxReceipt[] Receipts, bool Parallel) otherBytes = Process(ProcessingOptions.ReadOnlyChain, otherEncoded, Keccak.Compute(otherEncoded));
@@ -314,8 +315,6 @@ public class BlockAccessListManagerTests
             Assert.That(sequential.Parallel, Is.False, "the second run took the sequential path");
             Assert.That(parallelAgain.Parallel, Is.True, "the third run took the parallel path");
             Assert.That(undecoded.Parallel, Is.False, "the undecoded run took the sequential path");
-            Assert.That(undecoded.Block.Header.BlockAccessListHash, Is.SameAs(block.Header.BlockAccessListHash),
-                "equal bytes keep the block's own hash, with no hash of the generated encoding");
 
             foreach ((Block Block, TxReceipt[] Receipts, bool Parallel) run in new[] { parallel, sequential, parallelAgain, undecoded, otherBytes })
             {
