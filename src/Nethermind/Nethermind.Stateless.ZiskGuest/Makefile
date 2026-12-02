@@ -24,7 +24,8 @@ OPT_FLAGS += \
 	--codegenopt JitExtDefaultPolicyMaxILRoot=800 \
 	--codegenopt JitExtDefaultPolicyMaxBB=40 \
 	--codegenopt JitInlineAdditionalMultiplier=6 \
-	--codegenopt JitZkInlineCallPInvokes=U256Add:886,U256Sub:887,U256Mul:888
+	--codegenopt JitZkInlineCallPInvokes=U256Add:886,U256Sub:887,U256Mul:888 \
+	--codegenopt JitZkThunkCallPInvokes=zkvm_u256_le_div:880
 
 # Fewer executed instructions for more compile time and code size (values in hex).
 # Tracking every local is most of the gain: the default 0x400 leaves locals of the
