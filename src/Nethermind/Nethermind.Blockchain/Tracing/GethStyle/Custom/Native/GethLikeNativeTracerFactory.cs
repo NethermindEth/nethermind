@@ -68,11 +68,12 @@ public static class GethLikeNativeTracerFactory
         string name = path[2..];
         foreach (JsonPropertyInfo property in typeInfo.Properties)
         {
-            if (property.Name != name || Nullable.GetUnderlyingType(property.PropertyType) != typeof(bool)) continue;
+            // Keys bind case-insensitively, as in Go; the path keeps the input spelling while Go reports the field's JSON name.
+            if (!property.Name.Equals(name, StringComparison.OrdinalIgnoreCase) || Nullable.GetUnderlyingType(property.PropertyType) != typeof(bool)) continue;
             foreach (JsonProperty member in config.EnumerateObject())
             {
                 if (member.Name == name && member.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
-                    return $"json: cannot unmarshal {GoJsonKind(member.Value.ValueKind)} into Go struct field {goTypeName}.{name} of type bool";
+                    return $"json: cannot unmarshal {GoJsonKind(member.Value.ValueKind)} into Go struct field {goTypeName}.{property.Name} of type bool";
             }
         }
 

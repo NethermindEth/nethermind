@@ -58,12 +58,14 @@ public class GethLikeNativeTracerFactoryTests
     }
 
     [TestCase("callTracer", """{"onlyTopCall":"abc"}""", "json: cannot unmarshal string into Go struct field callTracerConfig.onlyTopCall of type bool")]
+    [TestCase("callTracer", """{"OnlyTopCall":"abc"}""", "json: cannot unmarshal string into Go struct field callTracerConfig.onlyTopCall of type bool")]
+    [TestCase("prestateTracer", """{"diffMode":false,"DIFFMODE":0}""", "json: cannot unmarshal number into Go struct field PrestateTracerConfig.diffMode of type bool")]
     [TestCase("callTracer", """{"withLog":1}""", "json: cannot unmarshal number into Go struct field callTracerConfig.withLog of type bool")]
-    [TestCase("prestateTracer", """{"diffMode":{}}""", "json: cannot unmarshal object into Go struct field prestateTracerConfig.diffMode of type bool")]
-    [TestCase("prestateTracer", """{"disableStorage":[]}""", "json: cannot unmarshal array into Go struct field prestateTracerConfig.disableStorage of type bool")]
+    [TestCase("prestateTracer", """{"diffMode":{}}""", "json: cannot unmarshal object into Go struct field PrestateTracerConfig.diffMode of type bool")]
+    [TestCase("prestateTracer", """{"disableStorage":[]}""", "json: cannot unmarshal array into Go struct field PrestateTracerConfig.disableStorage of type bool")]
     [TestCase("callTracer", "\"x\"", "json: cannot unmarshal string into Go value of type native.callTracerConfig")]
-    [TestCase("prestateTracer", "[]", "json: cannot unmarshal array into Go value of type native.prestateTracerConfig")]
-    [TestCase("prestateTracer", "1", "json: cannot unmarshal number into Go value of type native.prestateTracerConfig")]
+    [TestCase("prestateTracer", "[]", "json: cannot unmarshal array into Go value of type native.PrestateTracerConfig")]
+    [TestCase("prestateTracer", "1", "json: cannot unmarshal number into Go value of type native.PrestateTracerConfig")]
     public void ValidateTracerConfig_ReportsGoUnmarshalError(string tracer, string config, string message)
     {
         using System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(config);

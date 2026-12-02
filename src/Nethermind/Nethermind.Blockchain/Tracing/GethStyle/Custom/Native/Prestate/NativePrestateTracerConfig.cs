@@ -20,7 +20,7 @@ public class NativePrestateTracerConfig
 
     internal static NativePrestateTracerConfig FromJson(JsonElement? json, JsonSerializerOptions options)
     {
-        JsonConfig? config = GethLikeNativeTracerFactory.ParseConfig<JsonConfig>(json, options, "prestateTracerConfig");
+        JsonConfig? config = GethLikeNativeTracerFactory.ParseConfig<JsonConfig>(json, options, "PrestateTracerConfig");
         if (config is { DiffMode: true, IncludeEmpty: true })
             throw new NativeTracerConfigException("cannot use diffMode with includeEmpty");
         return new()
