@@ -222,7 +222,7 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
     [Test, NonParallelizable, Explicit("Measures first and repeated native payload builds with a fixed transaction prefix")]
     public async Task Measure_incremental_payload_builds([Values] bool storageReads)
     {
-        const int count = 128, warmups = 5, samples = 20;
+        const int count = 128, warmups = 30, samples = 20;
         IReleaseSpec spec = Amsterdam.Instance;
         using MergeTestBlockchain chain = await CreateLowGasLimitChain(spec, 60_000_000, state =>
             state.InsertCode(SloadContract, Bytes.FromHexString("6020355f355b8115601a578054506001019060019003906005565b50505f3560015500"), spec),
@@ -237,6 +237,7 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
         double[][] timings = [new double[samples], new double[samples], new double[samples], new double[samples]];
         for (int trial = -warmups; trial < samples; trial++)
         {
+            if (trial == 0) await Task.Delay(TimeSpan.FromSeconds(1));
             SharedCancellationTokenSource round = new(new());
             try
             {

@@ -529,7 +529,7 @@ public class ReadOnlyTxProcessingScopeTests
 
     [Test, NonParallelizable, Explicit("Measures first and repeated state finalization across independent storage tries")]
     public void Measure_multi_contract_payload_finalization([Values] bool flat, [Values] bool appendOnly) =>
-        RunMultiContractFinalization(flat, contractCount: 128, warmups: 10, orderBlocks: 20, appendOnly);
+        RunMultiContractFinalization(flat, contractCount: 128, warmups: 30, orderBlocks: 20, appendOnly);
 
     private static void RunMultiContractFinalization(bool flat, int contractCount, int warmups, int orderBlocks, bool appendOnly = false)
     {
@@ -556,6 +556,7 @@ public class ReadOnlyTxProcessingScopeTests
         double[] gapsThroughDisposal = new double[samples];
         for (int trial = -warmups; trial < samples; trial++)
         {
+            if (trial == 0 && warmups > 0) Thread.Sleep(TimeSpan.FromSeconds(1));
             IWorldStateScopeProvider referenceProvider = manager.CreateResettableWorldState();
             using Reactive.AnonymousDisposable referenceLifetime = new(() => (referenceProvider as IDisposable)?.Dispose());
             WorldState reference = new(referenceProvider, logs);
