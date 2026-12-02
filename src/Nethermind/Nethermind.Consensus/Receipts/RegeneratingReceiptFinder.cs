@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
@@ -34,6 +35,9 @@ public sealed class RegeneratingReceiptFinder(
     public Hash256? FindBlockHash(Hash256 txHash) => inner.FindBlockHash(txHash);
 
     public bool CanGetReceiptsByHash(ulong blockNumber) => inner.CanGetReceiptsByHash(blockNumber);
+
+    public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => inner.Prefetch(blocks);
+    public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies) => inner.Prefetch(blocks, prefetchBodies);
 
     /// <inheritdoc/>
     /// <remarks>Serves stored receipts only; a block that needs regenerating reports <c>false</c> and goes through <see cref="Get(Block, bool, bool)"/>.</remarks>

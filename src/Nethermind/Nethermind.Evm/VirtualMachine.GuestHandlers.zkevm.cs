@@ -127,6 +127,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.CALLDATALOAD] = AsTableEntry(&RawCalliHelper.ExecuteCallDataLoadOfWholeWord);
         lookup[(int)Instruction.CALLDATASIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.CallDataSizeValue>);
         lookup[(int)Instruction.GAS] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.GasValue>);
+        lookup[(int)Instruction.MSIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.MemorySizeValue>);
+        lookup[(int)Instruction.CODESIZE] = AsTableEntry(&RawCalliHelper.ExecutePushValue<RawCalliHelper.CodeSizeValue>);
         lookup[(int)Instruction.JUMPDEST] = AsTableEntry(&RawCalliHelper.ExecuteJumpDest);
         if (spec.ReturnDataOpcodesEnabled)
         {
@@ -1914,15 +1916,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>Exchanges the words <paramref name="first"/> and <paramref name="second"/> below <paramref name="end"/>, the slot above the top word.</summary>
+        /// <remarks>
+        /// Each word is addressed once, and its limbs off that address: the JIT does not take a variable depth out of the
+        /// limb offsets, so addressing every limb off <paramref name="end"/> computes the depth again for each one.
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SwapWords(ref ulong end, nint first, nint second)
         {
-            nint top = -first * LimbsPerWord;
-            nint bottom = -second * LimbsPerWord;
-            SwapLimbs(ref end, top, bottom);
-            SwapLimbs(ref end, top + 1, bottom + 1);
-            SwapLimbs(ref end, top + 2, bottom + 2);
-            SwapLimbs(ref end, top + 3, bottom + 3);
+            ref ulong top = ref Unsafe.Subtract(ref end, first * LimbsPerWord);
+            ref ulong bottom = ref Unsafe.Subtract(ref end, second * LimbsPerWord);
+            SwapLimbs(ref top, ref bottom, 0);
+            SwapLimbs(ref top, ref bottom, 1);
+            SwapLimbs(ref top, ref bottom, 2);
+            SwapLimbs(ref top, ref bottom, 3);
         }
 
         /// <summary>Exchanges the limbs at <paramref name="top"/> and <paramref name="bottom"/> limbs from <paramref name="end"/>.</summary>
@@ -1933,6 +1939,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ulong limb = Unsafe.Add(ref end, bottom);
             Unsafe.Add(ref end, bottom) = Unsafe.Add(ref end, top);
             Unsafe.Add(ref end, top) = limb;
+        }
+
+        /// <summary>Exchanges the limbs <paramref name="limb"/> of the words at <paramref name="top"/> and <paramref name="bottom"/>.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SwapLimbs(ref ulong top, ref ulong bottom, nint limb)
+        {
+            ulong value = Unsafe.Add(ref bottom, limb);
+            Unsafe.Add(ref bottom, limb) = Unsafe.Add(ref top, limb);
+            Unsafe.Add(ref top, limb) = value;
         }
 
         /// <summary>PUSH1 with its immediate and the opcode after it read from one address.</summary>
@@ -2021,6 +2036,15 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
+        /// <summary>Widens a non-negative native-width value to 64 bits.</summary>
+        /// <remarks>
+        /// A 64-bit target keeps the register as it is. A 32-bit target goes through <see cref="uint"/>, so the upper
+        /// half is a constant zero; a signed widening there would spend an instruction sign-extending it.
+        /// </remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong ZeroExtendNative(nint value) =>
+            IntPtr.Size == sizeof(ulong) ? (ulong)value : (uint)value;
+
         /// <summary>A value of base cost that <see cref="ExecutePushValue{TValue}"/> pushes.</summary>
         internal interface IStackValue
         {
@@ -2051,7 +2075,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 Entry(&ExecuteOpcode<EnvUInt32Opcode<EvmInstructions.OpCallDataSize<TGasPolicy>, OffFlag>, OffFlag, OffFlag, OnFlag>);
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => (ulong)stack.InputDataLength;
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => ZeroExtendNative(stack.InputDataLength);
         }
 
         /// <summary>GAS: the gas left once its own charge is paid.</summary>
@@ -2062,6 +2086,26 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => gas;
+        }
+
+        /// <summary>CODESIZE: the length of the running frame's code.</summary>
+        internal readonly struct CodeSizeValue : IStackValue
+        {
+            public static nint SharedHandler =>
+                Entry(&ExecuteOpcode<CodeSizeOpcode<OffFlag>, OffFlag, OffFlag, OnFlag>);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => (ulong)stack.CodeLength;
+        }
+
+        /// <summary>MSIZE: the size of the running frame's memory.</summary>
+        internal readonly struct MemorySizeValue : IStackValue
+        {
+            public static nint SharedHandler =>
+                Entry(&ExecuteOpcode<EnvUInt64Opcode<EvmInstructions.OpMSize<TGasPolicy>, OffFlag>, OffFlag, OffFlag, OnFlag>);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static ulong Read(ref EvmStack stack, ref DispatchState state, ulong gas) => AlignedMemory(ref state).Size;
         }
 
         /// <summary>RETURNDATASIZE: the length of the last call's return data.</summary>
@@ -2434,7 +2478,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                LoadBigEndian(ref slot, ref Unsafe.As<ValueHash256, byte>(ref Unsafe.AsRef(in vm.BlockExecutionContext.PrevRandao)));
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.PrevRandaoLimbs), ref slot);
         }
 
         /// <summary>GASLIMIT: the block's gas limit.</summary>
@@ -2480,7 +2524,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static void Write(VirtualMachine<TGasPolicy> vm, ref ulong slot) =>
-                LoadBigEndian(ref slot, ref Unsafe.As<ValueHash256, byte>(ref Unsafe.AsRef(in vm.BlockExecutionContext.BlobBaseFee)));
+                CopyWord(ref Unsafe.As<UInt256, ulong>(ref vm.BlobBaseFeeLimbs), ref slot);
         }
 
         /// <summary>SLOTNUM: the block's slot number, zero where the header has none.</summary>

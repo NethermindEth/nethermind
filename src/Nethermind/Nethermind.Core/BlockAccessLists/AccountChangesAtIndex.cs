@@ -37,7 +37,7 @@ public class AccountChangesAtIndex(Address address)
     // resolves both with a single lookup. The records sit in a list, found through the index, so walking the changes
     // reads them in place.
     private readonly List<StorageSlot> _storageSlots = [];
-    private readonly Dictionary<UInt256, int> _storageSlotIndex = [with(UInt256Comparer.GetOptimized())];
+    private readonly OptimizedDictionary<StorageSlotKey, int> _storageSlotIndex = [];
     // The record GetOrAddSlot last resolved: a contract writing one slot again and again skips the index. A hit needs the
     // full key to match. An index left over from before a reset meets the emptied list and fails the bounds check, and
     // that first miss overwrites it. The key's low limb sits beside it, so a different slot, which almost always differs
@@ -72,7 +72,7 @@ public class AccountChangesAtIndex(Address address)
 
     private ref StorageSlot FindSlot(in UInt256 key)
     {
-        ref int index = ref CollectionsMarshal.GetValueRefOrNullRef(_storageSlotIndex, key);
+        ref int index = ref _storageSlotIndex.GetValueRefOrNullRef(StorageSlotKey.Of(in key));
         if (Unsafe.IsNullRef(ref index)) return ref Unsafe.NullRef<StorageSlot>();
 
         return ref CollectionsMarshal.AsSpan(_storageSlots)[index];
@@ -87,7 +87,7 @@ public class AccountChangesAtIndex(Address address)
             if ((uint)last < (uint)slots.Length && slots[last].Key == key) return ref slots[last];
         }
 
-        ref int index = ref CollectionsMarshal.GetValueRefOrAddDefault(_storageSlotIndex, key, out bool exists);
+        ref int index = ref _storageSlotIndex.GetValueRefOrAddDefault(StorageSlotKey.Of(in key), out bool exists);
         if (!exists)
         {
             index = _storageSlots.Count;

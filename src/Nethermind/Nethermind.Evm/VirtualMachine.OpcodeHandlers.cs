@@ -1230,6 +1230,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             EvmInstructions.InstructionCallDataCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
+    /// <summary>Pushes a non-negative native-width value.</summary>
+    /// <remarks>
+    /// A 64-bit target pushes the full limb: narrowing to <see cref="uint"/> costs a sign extension and a zero
+    /// extension on RISC-V. A 32-bit target pushes a <see cref="uint"/>, whose upper limb half is stored from the
+    /// zero register; any 64-bit conversion there spends an instruction building that half.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static EvmExceptionType PushNativeUInt<TTracingInst>(ref EvmStack stack, nint value)
+        where TTracingInst : struct, IFlag =>
+        IntPtr.Size == sizeof(ulong)
+            ? stack.PushUInt64<TTracingInst, OffFlag>((ulong)value)
+            : stack.PushUInt32<TTracingInst, OffFlag>((uint)value);
+
     [SkipLocalsInit]
     private readonly struct CodeSizeOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
     {
@@ -1244,7 +1257,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)stack.CodeLength)
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, stack.CodeLength)
                 : EvmInstructions.InstructionCodeSize<TGasPolicy, TTracingInst>(ref stack, ref gas);
     }
 
@@ -1305,7 +1318,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static ulong? TraceGasCost => GasPolicy.BaseGasCost.GasCost;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)vm.ReturnDataBuffer.Length)
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, vm.ReturnDataBuffer.Length)
                 : EvmInstructions.InstructionReturnDataSize<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
@@ -1760,7 +1773,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         public static int StackGrowth => 1;
 
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasCheckedBody ? stack.PushUInt32<TTracingInst, OffFlag>((uint)(programCounter - 1))
+            HasCheckedBody ? PushNativeUInt<TTracingInst>(ref stack, programCounter - 1)
                 : EvmInstructions.InstructionProgramCounter<TGasPolicy, TTracingInst>(ref stack, ref gas, vm, programCounter);
     }
 

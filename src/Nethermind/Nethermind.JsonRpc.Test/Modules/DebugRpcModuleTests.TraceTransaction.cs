@@ -825,10 +825,15 @@ public partial class DebugRpcModuleTests
             return result.Result.Error;
         }
 
-        // The receipt proof is built from the replay's receipts and the transaction proof from the block's own
-        // transactions, so both must still prove against the block's roots.
+        // The receipt proof is built from the replay's receipts when stored receipts do not match receiptsRoot, and
+        // the transaction proof from the block's own transactions, so both must still prove against the block's roots.
         static string? ProveReceipt(TestRpcBlockchain chain, Hash256 txHash, BlockHeader head)
         {
+            Block headBlock = chain.BlockTree.Head!;
+            TxReceipt[] storedReceipts = chain.ReceiptStorage.Get(headBlock);
+            storedReceipts[0].GasUsedTotal++;
+            chain.ReceiptStorage.Insert(headBlock, storedReceipts);
+
             ResultWrapper<ReceiptWithProof?> result = chain.ProofRpcModule.proof_getTransactionReceipt(txHash, false);
             if (result.Data is not { } proof) return result.Result.Error ?? "no receipt";
             using (Assert.EnterMultipleScope())
