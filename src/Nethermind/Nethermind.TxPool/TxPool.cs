@@ -3085,6 +3085,12 @@ namespace Nethermind.TxPool
             + _blobTransactions.GetRemovalGeneration(sender)
             + _broadcaster.GetRemovalGeneration(sender);
 
+        /// <inheritdoc/>
+        public void AssignTransactionHash(Transaction transaction)
+        {
+            if (transaction.SupportsFrames) FrameTxId.Assign(transaction, FrameTxId.AppliesTo(_specProvider.GetCurrentHeadSpec()));
+        }
+
         public bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out Transaction? transaction) =>
             _transactions.TryGetValue(hash, out transaction)
             || _blobTransactions.TryGetValue(hash, out transaction)
