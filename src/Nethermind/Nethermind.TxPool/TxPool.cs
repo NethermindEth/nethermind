@@ -495,11 +495,12 @@ namespace Nethermind.TxPool
         {
             if (!filterToReadyTx) return bySender;
 
+            IReleaseSpec spec = _specProvider.GetCurrentHeadSpec();
             // Dictionary.Remove does not invalidate an in-flight enumerator (.NET Core 3.0+); taking the
             // concrete type rather than the IDictionary the caller returns is what holds us to that guarantee.
             foreach ((AddressAsKey sender, Transaction[] bucket) in bySender)
             {
-                if (bucket.Length == 0 || !HasReadyTransaction(bucket, _accounts.GetNonce(sender), baseFee, _headInfo.ReadOnlyStateProvider)) bySender.Remove(sender);
+                if (bucket.Length == 0 || !HasReadyTransaction(bucket, _accounts.GetNonce(sender), baseFee, spec, _headInfo.ReadOnlyStateProvider)) bySender.Remove(sender);
             }
 
             return bySender;
@@ -520,14 +521,14 @@ namespace Nethermind.TxPool
         /// the way down. Judging one reads a NONCE_MANAGER slot per key it selects, so the whole scan is bounded by
         /// the pool's configured size times <see cref="Eip8250Constants.MaxNonceKeys"/>; a per-sender limit spreads
         /// that same total over more buckets rather than lowering it.</remarks>
-        private static bool HasReadyTransaction(ReadOnlySpan<Transaction> bucket, ulong accountNonce, in UInt256 baseFee, IReadOnlyStateProvider state)
+        private static bool HasReadyTransaction(ReadOnlySpan<Transaction> bucket, ulong accountNonce, in UInt256 baseFee, IReleaseSpec spec, IReadOnlyStateProvider state)
         {
             bool accountNonceBlocked = false;
             foreach (Transaction tx in bucket)
             {
                 bool keyed = KeyedNonceManager.UsesKeyedNonce(tx);
                 if (!keyed && accountNonceBlocked) continue;
-                if (tx.CanPayBaseFee(baseFee) && IsNonceReady(tx, accountNonce, state)) return true;
+                if (tx.CanPayBaseFee(baseFee, spec) && IsNonceReady(tx, accountNonce, state)) return true;
 
                 // An entry under the account nonce is stale rather than blocking: it awaits a head change the
                 // pool has not processed yet, and the next entry may sit exactly at the nonce.
@@ -545,7 +546,7 @@ namespace Nethermind.TxPool
         /// the payload parent's state: the snapshot can predate the parent's block and include an already spent entry
         /// before a ready one, and the producer ends the sender's chain at the first rejected candidate.</remarks>
         private IDictionary<AddressAsKey, Transaction[]> SelectReadySenders(
-            IDictionary<AddressAsKey, Transaction[]> bySender, in UInt256 baseFee, ParentNonces? parent = null)
+            IDictionary<AddressAsKey, Transaction[]> bySender, in UInt256 baseFee, IReleaseSpec spec, ParentNonces? parent = null)
         {
             IAccountStateProvider accounts = parent ?? _accounts;
             IReadOnlyStateProvider? parentState = parent?.State;
@@ -555,7 +556,7 @@ namespace Nethermind.TxPool
             {
                 if (bucket.Length == 0) continue;
                 ulong accountNonce = accounts.GetNonce(sender);
-                if (HasReadyTransaction(bucket, accountNonce, baseFee, state))
+                if (HasReadyTransaction(bucket, accountNonce, baseFee, spec, state))
                 {
                     ready.Add(sender, parentState is null ? bucket : WithoutSpentNonces(bucket, accountNonce, parentState));
                 }
@@ -3099,6 +3100,7 @@ namespace Nethermind.TxPool
         public PendingTransactionsView GetPendingForProduction(BlockHeader targetBlock, bool filterToReadyTx, UInt256 baseFee)
         {
             long forkStateVersion = Volatile.Read(ref _forkStateVersion);
+            IReleaseSpec spec = _specProvider.GetSpec(targetBlock);
             IDictionary<AddressAsKey, Transaction[]> transactions;
             if (filterToReadyTx)
             {
@@ -3107,11 +3109,11 @@ namespace Nethermind.TxPool
                 // can return membership that predates the parent.
                 if (_headInfo.GetProductionParentState(targetBlock) is { } state)
                 {
-                    transactions = SelectReadySenders(transactions, baseFee, GetParentNonces(targetBlock.ParentHash!, state));
+                    transactions = SelectReadySenders(transactions, baseFee, spec, GetParentNonces(targetBlock.ParentHash!, state));
                 }
                 else if (!preUpdate)
                 {
-                    transactions = SelectReadySenders(transactions, baseFee);
+                    transactions = SelectReadySenders(transactions, baseFee, spec);
                 }
                 // Without parent state, keep candidates for the producer to judge against its own state.
             }
@@ -3122,7 +3124,7 @@ namespace Nethermind.TxPool
 
             // Blob selection reserves slots before execution, so a stale candidate can displace an includable one.
             IDictionary<AddressAsKey, Transaction[]> blobTransactions = _blobTransactions.GetProductionSnapshot();
-            if (filterToReadyTx) blobTransactions = SelectReadySenders(blobTransactions, baseFee);
+            if (filterToReadyTx) blobTransactions = SelectReadySenders(blobTransactions, baseFee, spec);
 
             return new(transactions, blobTransactions, IsRevalidatedFor(targetBlock, forkStateVersion));
         }
