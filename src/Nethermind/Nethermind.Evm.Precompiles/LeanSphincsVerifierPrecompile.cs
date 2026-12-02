@@ -11,9 +11,8 @@ namespace Nethermind.Evm.Precompiles;
 
 /// <summary>EIP-8141 <c>LEANSPHINCS_VERIFIER</c>: succeeds with the word 1 when <c>proof</c> is a leanSPHINCS signature
 /// of <c>msg</c> under the public key <c>key</c>.</summary>
-/// <remarks>Input <c>key (32) || msg (32) || signature</c>. Any other input fails, consuming all gas given. A verifier
-/// that cannot reach a verdict throws <see cref="NativeLeanBackendException"/>, a fault of the node rather than of the
-/// call.</remarks>
+/// <remarks>Input <c>key (32) || msg (32) || signature</c>; any other input fails. A verifier without a verdict throws
+/// <see cref="NativeLeanBackendException"/>, a fault of the node rather than of the call.</remarks>
 /// <param name="verifier">Checks the signature; the native Lean backend in a node.</param>
 public sealed partial class LeanSphincsVerifierPrecompile(ILeanSphincsVerifier verifier) : IPrecompile<LeanSphincsVerifierPrecompile>
 {

@@ -11,9 +11,8 @@ using Nethermind.Serialization.Rlp;
 namespace Nethermind.Evm.Precompiles;
 
 /// <summary>EIP-8141 direct evaluation of the proof frames whose verifier is a verifier precompile.</summary>
-/// <remarks>Precompiles are pure, so such a claim depends on no state and evaluating the precompile is equivalent to
-/// executing the frame: the frame pays its verifier's warm access and the precompile's gas from its limit, and the claim
-/// holds if and only if both fit and the precompile succeeds.</remarks>
+/// <remarks>Precompiles are pure, so a claim holds iff the frame's gas limit covers the warm access plus the precompile's gas
+/// and the precompile succeeds.</remarks>
 public static class FrameTxProofVerifier
 {
     /// <summary>The verifier precompile at <paramref name="verifier"/>, or <see langword="null"/> when it names none.</summary>
@@ -26,14 +25,11 @@ public static class FrameTxProofVerifier
     /// <summary>Evaluates, in frame order, the claims of <paramref name="tx"/>'s proof frames whose verifier is a verifier
     /// precompile active at <paramref name="spec"/>, stopping at the first that does not hold.</summary>
     /// <remarks>Assumes <paramref name="tx"/> is well-formed. Other proof frames are left to execution.</remarks>
-    /// <param name="preempt">Polled before every evaluation but the first, so a caller yielding to other work holds the
-    /// CPU for at most one more verification.</param>
+    /// <param name="preempt">Polled before every evaluation but the first.</param>
     /// <param name="preempted">Set when evaluation stopped early. No verdict was reached then, so the result is
     /// <see langword="false"/> and <paramref name="error"/> is <see langword="null"/>.</param>
     /// <param name="verifierPrecompiles">Resolves a verifier precompile; <see cref="GetVerifierPrecompile"/> by default.</param>
-    /// <param name="heldClaims">Verifier precompile runs known to succeed, keyed by verifier and resolved input. The gas a
-    /// claim needs is checked against <paramref name="spec"/> every time, so only a claim found here whose frame covers that
-    /// gas skips the run; one that holds is added.</param>
+    /// <param name="heldClaims">Succeeded runs keyed by verifier and resolved input; gas is still checked every time.</param>
     /// <exception cref="Crypto.NativeLeanBackendException">The leanSPHINCS verifier could not reach a verdict.</exception>
     public static bool VerifyPrecompileClaims(Transaction tx, IReleaseSpec spec, Func<bool>? preempt, out bool preempted, out string? error,
         Func<Address, IPrecompile?>? verifierPrecompiles = null, LruKeyCache<ValueHash256>? heldClaims = null)
