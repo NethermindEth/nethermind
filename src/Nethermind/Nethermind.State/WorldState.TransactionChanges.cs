@@ -22,10 +22,7 @@ public sealed partial class WorldState
                 state._stateProvider.SetState(address.Value, account);
             }
             foreach (ref readonly SlotWrite slot in CollectionsMarshal.AsSpan(Slots))
-            {
-                state.Get(in slot.Cell, out _);
-                state.Set(in slot.Cell, in slot.Value);
-            }
+                state._persistentStorageProvider.ReplayWrite(in slot);
         }
     }
 
@@ -45,11 +42,7 @@ public sealed partial class WorldState
             state.TakeSnapshot(newTransactionStart: true);
             state._stateProvider.ApplyTransactionChanges(Accounts);
             foreach (ref readonly SlotWrite slot in Slots.AsSpan())
-            {
-                // SSTORE reads the slot first, capturing its block-start value for future EIP-2200 originals.
-                state.Get(in slot.Cell, out _);
-                state.Set(in slot.Cell, in slot.Value);
-            }
+                state._persistentStorageProvider.ReplayWrite(in slot);
         }
     }
 
@@ -60,10 +53,11 @@ public sealed partial class WorldState
         public readonly ChangeType Type = type;
     }
 
-    internal readonly struct SlotWrite(in StorageCell cell, in UInt256 value)
+    internal readonly struct SlotWrite(in StorageCell cell, in UInt256 value, in UInt256 original)
     {
         public readonly StorageCell Cell = cell;
         public readonly UInt256 Value = value;
+        public readonly UInt256 Original = original;
     }
 
     internal TransactionChanges? CaptureTransactionChanges(in Snapshot before, int remainingEntries)
@@ -77,8 +71,8 @@ public sealed partial class WorldState
             || _stateProvider.HasStagedCode || !_persistentStorageProvider.CanReplayWrites)
             return null;
 
-        return new(_stateProvider.CopyTransactionChanges(before.StateSnapshot),
-            _persistentStorageProvider.CopyTransactionChanges(before.StorageSnapshot.PersistentStorageSnapshot));
+        SlotWrite[]? slotWrites = _persistentStorageProvider.CopyTransactionChanges(before.StorageSnapshot.PersistentStorageSnapshot);
+        return slotWrites is null ? null : new(_stateProvider.CopyTransactionChanges(before.StateSnapshot), slotWrites);
     }
 }
 
@@ -138,20 +132,46 @@ internal sealed partial class PersistentStorageProvider
         {
             if (BlockChange.Count > maxEntries - slots.Count) return false;
             foreach ((SlotKey key, StorageChangeTrace trace) in BlockChange)
-                if (trace.IsPendingWrite) slots.Add(new(new StorageCell(Address, in key.Index), trace.After));
+            {
+                if (trace.IsInitialValue) return false; // A blind write has no known parent value.
+                if (trace.IsPendingWrite) slots.Add(new(new StorageCell(Address, in key.Index), trace.After, trace.Before));
+            }
             return true;
+        }
+
+        internal void SeedOriginal(in WorldState.SlotWrite slot)
+        {
+            EnsureStorageTree();
+            ref StorageChangeTrace trace = ref BlockChange.GetValueRefOrAddDefault(in slot.Cell.Index, out bool exists);
+            if (!exists) trace.Set(slot.Original, slot.Original, isInitialValue: false);
+            if (trace.CapturedRound != Provider._originalsRound)
+            {
+                // Pre-execution may already have committed a new value into this round.
+                Provider.CaptureOriginalValue(in slot.Cell, trace.After);
+                trace.SetCapturedRound(Provider._originalsRound);
+            }
         }
     }
 
     internal bool CanReplayWrites => _storageClearJournal.Count == 0 && _destroyedThisRound.Count == 0;
 
-    internal WorldState.SlotWrite[] CopyTransactionChanges(int before)
+    internal void ReplayWrite(in WorldState.SlotWrite slot)
+    {
+        GetOrCreateStorage(slot.Cell.Address).SeedOriginal(in slot);
+        Set(in slot.Cell, in slot.Value);
+    }
+
+    internal WorldState.SlotWrite[]? CopyTransactionChanges(int before)
     {
         ReadOnlySpan<Change> changes = CollectionsMarshal.AsSpan(_changes)[(before + 1)..];
         if (changes.IsEmpty) return [];
         WorldState.SlotWrite[] writes = new WorldState.SlotWrite[changes.Length];
         for (int i = 0; i < changes.Length; i++)
-            writes[i] = new(in changes[i].StorageCell, in changes[i].Value);
+        {
+            ref readonly Change change = ref changes[i];
+            if (!TryGetRoundOriginal(in change.StorageCell, out UInt256 original)) return null;
+            writes[i] = new(in change.StorageCell, in change.Value, in original);
+        }
         return writes;
     }
 }

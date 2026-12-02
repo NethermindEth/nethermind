@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Rlp.Eip7928;
 
@@ -15,15 +16,21 @@ public partial class BlockAccessListManager
 {
     public void SetBlockAccessList(Block block)
     {
+        if (PrepareBlockAccessList(block) is { } generated)
+            (block.EncodedBlockAccessList, block.Header.BlockAccessListHash) = EncodeBlockAccessList(generated);
+    }
+
+    internal GeneratedBlockAccessList? PrepareBlockAccessList(Block block)
+    {
         if (!_blockAccessListsEnabled)
         {
-            return;
+            return null;
         }
 
         if (block.IsGenesis)
         {
             block.Header.BlockAccessListHash = Keccak.OfAnEmptySequenceRlp;
-            return;
+            return null;
         }
 
         CheckInitialized();
@@ -36,7 +43,7 @@ public partial class BlockAccessListManager
             // (txCount + 1) was just merged but not yet compared.
             ValidateBlockAccessList(block, postExecutionIndex);
             ValidateStructuralEquivalence(block);
-            return;
+            return null;
         }
 
         block.GeneratedBlockAccessList = GeneratedBlockAccessList;
@@ -51,10 +58,15 @@ public partial class BlockAccessListManager
             ValidateBlockAccessList(block, postExecutionIndex);
             ValidateGeneratedStructuralEquivalence(block);
             block.Header.BlockAccessListHash = wireHash;
-            return;
+            return null;
         }
 
-        block.EncodedBlockAccessList = BlockAccessListDecoder.EncodeToBytes(GeneratedBlockAccessList);
-        block.Header.BlockAccessListHash = new(ValueKeccak.Compute(block.EncodedBlockAccessList).Bytes);
+        return GeneratedBlockAccessList;
+    }
+
+    internal static (byte[] Bytes, Hash256 Hash) EncodeBlockAccessList(GeneratedBlockAccessList generated)
+    {
+        byte[] bytes = BlockAccessListDecoder.EncodeToBytes(generated);
+        return (bytes, new(ValueKeccak.Compute(bytes).Bytes));
     }
 }

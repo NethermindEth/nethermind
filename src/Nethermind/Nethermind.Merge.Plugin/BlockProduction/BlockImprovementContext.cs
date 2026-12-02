@@ -62,6 +62,7 @@ public class BlockImprovementContext : IBlockImprovementContext
         if (task.IsCompletedSuccessfully)
         {
             Block? block = task.Result;
+            ArrivalWatermark = _feesTracer.DiscardedWatermark;
             if (block is not null)
             {
                 UInt256 fees = _feesTracer.Fees;

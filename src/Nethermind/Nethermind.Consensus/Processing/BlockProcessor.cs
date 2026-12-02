@@ -51,7 +51,7 @@ public partial class BlockProcessor(
     IBlockAccessListManager balManager)
     : IBlockProcessor
 {
-    private static readonly ParallelOptions SmallBloomOptions = new() { MaxDegreeOfParallelism = 2 };
+    private static readonly ParallelOptions TwoThreadOptions = new() { MaxDegreeOfParallelism = 2 };
     protected readonly ISpecProvider _specProvider = specProvider;
     protected readonly IWorldState _stateProvider = stateProvider;
     protected readonly IBlockAccessListManager _balManager = balManager;
@@ -90,6 +90,7 @@ public partial class BlockProcessor(
         try
         {
             receipts = ProcessBlock(block, blockTracer, options, spec, token);
+            if (!ZkEvmFlag.IsActive && blockTracer is PayloadImprovementTracer { Discarded: true }) return (block, receipts);
             processed = true;
             ValidateProcessedBlock(suggestedBlock, options, block, receipts);
             _blockTransactionsExecutor.PublishTransactionProcessedEvents();
@@ -235,6 +236,8 @@ public partial class BlockProcessor(
 
         TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
 
+        if (!ZkEvmFlag.IsActive && blockTracer is PayloadImprovementTracer { Discarded: true }) return receipts;
+
         // Signal that transactions are done — subscribers can cancel background work (e.g. prewarmer)
         // to free the thread pool for blooms, receipts root, state root parallel work below
         TransactionsExecuted?.Invoke(block);
@@ -283,7 +286,7 @@ public partial class BlockProcessor(
         using ParallelUnbalancedWork.BackgroundWork? receiptWork = bloomWork is not null
             ? bloomWork.ContinueWith(() => receiptResults = (AccumulateBlockBloom(receipts), CalculateReceiptsRoot(receipts, spec, block)))
             : inBackground
-                ? ParallelUnbalancedWork.BackgroundFor(0, 1, SmallBloomOptions, _ => receiptResults = (Bloom.ZeroLength, CalculateReceiptsRoot(receipts, spec, block)))
+                ? ParallelUnbalancedWork.BackgroundFor(0, 1, TwoThreadOptions, _ => receiptResults = (Bloom.ZeroLength, CalculateReceiptsRoot(receipts, spec, block)))
                 : null;
 
         CommitState(spec);
@@ -314,6 +317,14 @@ public partial class BlockProcessor(
 
         ReceiptsTracer.EndBlockTrace(accumulateBlockBloom: receiptWork is null && TComputesCommitments.IsActive && !bloomsRemoved);
 
+        // The last system call has finished the producer's BAL. Join its encoder before the next build can reset the list.
+        BlockAccessListManager? producerBal = !ZkEvmFlag.IsActive && inBackground && block is BlockToProduce { PayloadRound: not null }
+            && _balManager is BlockAccessListManager { Enabled: true } manager ? manager : null;
+        (byte[] Bytes, Hash256 Hash) encodedBal = default;
+        using ParallelUnbalancedWork.BackgroundWork? balWork = producerBal?.PrepareBlockAccessList(block) is { } generated
+            ? ParallelUnbalancedWork.BackgroundFor(0, 1, TwoThreadOptions, _ => encodedBal = BlockAccessListManager.EncodeBlockAccessList(generated))
+            : null;
+
         if (TComputesCommitments.IsActive)
         {
             if (!ZkEvmFlag.IsActive && block is BlockToProduce { PayloadRound: not null } candidate &&
@@ -342,7 +353,15 @@ public partial class BlockProcessor(
             (header.Bloom, header.ReceiptsRoot) = receiptResults;
         }
 
-        _balManager.SetBlockAccessList(block);
+        if (balWork is not null)
+        {
+            balWork.WaitForCompletion();
+            (block.EncodedBlockAccessList, header.BlockAccessListHash) = encodedBal;
+        }
+        else if (producerBal is null)
+        {
+            _balManager.SetBlockAccessList(block);
+        }
 
         if (TComputesCommitments.IsActive)
         {
@@ -413,7 +432,7 @@ public partial class BlockProcessor(
     {
         long started = ExecutionMetricsFlag.IsActive ? Stopwatch.GetTimestamp() : 0;
         ParallelOptions options = receipts.Length <= Environment.ProcessorCount
-            ? SmallBloomOptions : ParallelUnbalancedWork.DefaultOptions;
+            ? TwoThreadOptions : ParallelUnbalancedWork.DefaultOptions;
         return ParallelUnbalancedWork.BackgroundFor(firstNewReceipt, receipts.Length, options,
             i => receipts[i].CalculateBloom(), () =>
             {

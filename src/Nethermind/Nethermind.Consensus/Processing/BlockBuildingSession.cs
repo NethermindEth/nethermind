@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -26,9 +28,14 @@ internal sealed class BlockBuildingSession
     internal WorldState.PreExecutionChanges? PreExecution { get; set; }
     internal BlockAccessListAtIndex? PreExecutionBal { get; set; }
 
-    internal sealed record Entry(Hash256 Hash, Address Sender, WorldState.TransactionChanges Changes,
+    internal ReadOnlySpan<Entry> Entries => CollectionsMarshal.AsSpan(_entries);
+
+    internal sealed record Entry(Hash256 Hash, Address Sender, bool IsServiceTransaction, WorldState.TransactionChanges Changes,
         BlockAccessListAtIndex? Bal, int BalItems, TxReceipt Receipt, ulong ExecutionGas, ulong StateGas,
-        UInt256 Fees, UInt256 BurntFees, int TotalChanges);
+        UInt256 Fees, UInt256 BurntFees, int TotalChanges)
+    {
+        internal byte[]? Encoded { get; set; }
+    }
 
     private readonly record struct ExecutionInputs(Hash256? Parent, ulong Number, ulong Timestamp, Address? Coinbase,
         Hash256? Random, Hash256? BeaconRoot, ulong? Slot, ulong GasLimit, UInt256 BaseFee, ulong? ExcessBlobGas, IReleaseSpec Spec);
@@ -50,7 +57,7 @@ internal sealed class BlockBuildingSession
     {
         if (index >= _entries.Count) return null;
         Entry entry = _entries[index];
-        if (entry.Hash == tx.Hash && entry.Sender == tx.SenderAddress) return entry;
+        if (entry.Hash == tx.Hash && entry.Sender == tx.SenderAddress && entry.IsServiceTransaction == tx.IsServiceTransaction) return entry;
         Truncate(index);
         return null;
     }
@@ -68,7 +75,7 @@ internal sealed class BlockBuildingSession
         int balItems, int retainedItems, TxReceipt receipt, ulong executionGas, ulong stateGas, UInt256 fees, UInt256 burntFees)
     {
         int previousChanges = _entries.Count == 0 ? 0 : _entries[^1].TotalChanges;
-        _entries.Add(new(tx.Hash!, tx.SenderAddress!, changes, bal, balItems, receipt, executionGas, stateGas,
+        _entries.Add(new(tx.Hash!, tx.SenderAddress!, tx.IsServiceTransaction, changes, bal, balItems, receipt, executionGas, stateGas,
             fees, burntFees, previousChanges + changes.Accounts.Length + changes.Slots.Length + retainedItems));
     }
 }

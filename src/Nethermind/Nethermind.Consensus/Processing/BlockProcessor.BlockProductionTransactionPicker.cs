@@ -31,6 +31,8 @@ namespace Nethermind.Consensus.Processing
 
             public event EventHandler<AddingTxEventArgs>? AddingTransaction;
 
+            internal bool CanReuseAdmission => GetType() == typeof(BlockProductionTransactionPicker) && AddingTransaction is null;
+
             protected void OnAddingTransaction(AddingTxEventArgs e) => AddingTransaction?.Invoke(this, e);
 
             public virtual AddingTxEventArgs CanAddTransaction(

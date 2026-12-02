@@ -92,13 +92,15 @@ namespace Nethermind.Consensus.Processing
                 HashSet<Transaction>? executedAndSkippedTx = null;
                 BlockAccessListItemBudget itemBudget = CreateItemBudget(block);
                 BlockBuildingSession? session = OpenSession(blockToProduce, receiptsTracer.OtherTracer);
+                BlockBuildingSession? encodingSession = session;
                 foreach (MempoolTransaction mempoolTx in transactions)
                 {
                     // Check if we have gone over time or the payload has been requested
                     if (token.IsCancellationRequested) break;
 
                     Transaction currentTx = mempoolTx.Transaction;
-                    if (session is not null && currentTx.IsSystem())
+                    bool standardAdmission = txPicker is BlockProductionTransactionPicker { CanReuseAdmission: true };
+                    if (session is not null && (currentTx.IsSystem() || !standardAdmission))
                     {
                         session.Truncate(includedTx.Count);
                         session = null;
@@ -108,7 +110,7 @@ namespace Nethermind.Consensus.Processing
                     TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, out bool executed, session);
                     if (blockToProduce?.ArrivalWatermark is { } arrival)
                     {
-                        if (arrival.HasStableGasEstimate(currentTx, previousBlockGas, previouslyMeasured)) arrival.Observe(currentTx);
+                        if (standardAdmission && arrival.HasStableGasEstimate(currentTx, previousBlockGas, previouslyMeasured)) arrival.Observe(currentTx);
                         else blockToProduce.ArrivalWatermark = null;
                     }
                     if (action == TxAction.Stop) break;
@@ -241,12 +243,14 @@ namespace Nethermind.Consensus.Processing
                 if (blockToProduce?.PayloadRound is not null && receiptsTracer.OtherTracer is PayloadImprovementTracer improvement &&
                     !improvement.Improves(block.GasUsed))
                 {
-                    throw new PayloadImprovementTracer.CandidateDiscardedException();
+                    improvement.Discarded = true;
+                    if (!token.IsCancellationRequested) improvement.DiscardedWatermark = blockToProduce.ArrivalWatermark;
+                    return [];
                 }
 
                 if (blockToProduce?.PayloadRound is not null)
                 {
-                    blockToProduce.CommittedTransactions = new PayloadTransactions(includedTx.AsSpan());
+                    blockToProduce.CommittedTransactions = new PayloadTransactions(includedTx.AsSpan(), encodingSession is null ? [] : encodingSession.Entries);
                     block.Header.TxRoot = blockToProduce.CommittedTransactions.Root;
                 }
                 else
@@ -268,13 +272,18 @@ namespace Nethermind.Consensus.Processing
                 _sessions.Add(identity, session);
                 // A sealed block can outlive getPayload. Release its checkpoints on cancellation; a build
                 // still unwinding has its own reference and is the only thread accessing the entries.
-                round.Register(() => _sessions.Remove(identity));
+                round.UnsafeRegister(static state =>
+                {
+                    (ConditionalWeakTable<object, BlockBuildingSession> sessions, object key) = ((ConditionalWeakTable<object, BlockBuildingSession>, object))state!;
+                    sessions.Remove(key);
+                }, (_sessions, identity));
                 return session;
             }
 
             internal BlockBuildingSession? OpenSession(BlockToProduce? block, IBlockTracer tracer)
             {
                 if (block?.PayloadRound is not { } identity || tracer is not PayloadImprovementTracer ||
+                    block.TransactionsExemptFromByteLimit is not null || txPicker is not BlockProductionTransactionPicker { CanReuseAdmission: true } ||
                     stateProvider is not WorldState || _spec is not { IsEip658Enabled: true } || _transactionProcessed is not null ||
                     (balManager.Enabled && balManager is not BlockAccessListManager { ParallelExecutionEnabled: false }))
                     return null;
@@ -316,6 +325,25 @@ namespace Nethermind.Consensus.Processing
                 out bool executed,
                 BlockBuildingSession? session = null)
             {
+                // The standard picker admitted this exact prefix with the same header and byte limit.
+                // A failed finalization can increase the BAL reserve between attempts.
+                if (session?.Match(index, currentTx) is { } entry &&
+                    (!itemBudget.Enabled || itemBudget.TryConsume(entry.BalItems)))
+                {
+                    executed = true;
+                    entry.Changes.Apply((WorldState)stateProvider);
+                    currentTx.BlockGasUsed = entry.ExecutionGas - receiptsTracer.CumulativeExecutionGasUsed;
+                    receiptsTracer.AppendExecutedReceipt(entry.Receipt, entry.ExecutionGas, entry.StateGas);
+                    ((FeesTracer)receiptsTracer.OtherTracer).RestoreFees(entry.Fees, entry.BurntFees);
+                    currentTx.SpentGas = entry.Receipt.GasUsed;
+                    if (entry.Bal is { } slice) ((BlockAccessListManager)balManager).ApplyProductionSlice(slice);
+                    ((BlockToProduce)block).ReusedReceiptCount++;
+                    return TxAction.Add;
+                }
+
+                int capacity = session?.RemainingCapacity(index) ?? 0;
+                // Include reads performed by admission in the replayable state journal.
+                Snapshot beforeAdmission = capacity > 0 ? stateProvider.TakeSnapshot() : Snapshot.Empty;
                 executed = false;
                 AddingTxEventArgs args = txPicker.CanAddTransaction(
                     block,
@@ -332,22 +360,8 @@ namespace Nethermind.Consensus.Processing
                 else
                 {
                     executed = true;
-                    if (session?.Match(index, currentTx) is { } entry &&
-                        (!itemBudget.Enabled || itemBudget.TryConsume(entry.BalItems)))
-                    {
-                        entry.Changes.Apply((WorldState)stateProvider);
-                        currentTx.BlockGasUsed = entry.ExecutionGas - receiptsTracer.CumulativeExecutionGasUsed;
-                        receiptsTracer.AppendExecutedReceipt(entry.Receipt, entry.ExecutionGas, entry.StateGas);
-                        ((FeesTracer)receiptsTracer.OtherTracer).RestoreFees(entry.Fees, entry.BurntFees);
-                        currentTx.SpentGas = entry.Receipt.GasUsed;
-                        if (entry.Bal is { } slice) ((BlockAccessListManager)balManager).ApplyProductionSlice(slice);
-                        ((BlockToProduce)block).ReusedReceiptCount++;
-                        return TxAction.Add;
-                    }
-
-                    int capacity = session?.RemainingCapacity(index) ?? 0;
                     ITransactionProcessorAdapter processor = balManager.Enabled ? balManager.GetTxProcessor() : transactionProcessor;
-                    Snapshot snapshot = itemBudget.Enabled || capacity > 0 ? stateProvider.TakeSnapshot() : Snapshot.Empty;
+                    Snapshot snapshot = capacity > 0 ? beforeAdmission : itemBudget.Enabled ? stateProvider.TakeSnapshot() : Snapshot.Empty;
                     int receiptsSnapshot = receiptsTracer.TakeSnapshot();
                     TransactionResult result = processor.ProcessTransaction(currentTx, receiptsTracer, processingOptions, stateProvider);
 

@@ -94,10 +94,6 @@ namespace Nethermind.Consensus.Producers
                 {
                     block = await TryProduceNewBlock(token, parentHeader, blockTracer, payloadAttributes, flags);
                 }
-                catch (PayloadImprovementTracer.CandidateDiscardedException)
-                {
-                    return null;
-                }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
                     if (Logger.IsError) Logger.Error("Failed to produce block", e);
@@ -149,11 +145,15 @@ namespace Nethermind.Consensus.Producers
             if (SupportsIncrementalPayloads && !_blocksConfig.BuildBlocksOnMainState &&
                 payloadAttributes?.GetType() == typeof(PayloadAttributes) && blockTracer is PayloadImprovementTracer improvement)
             {
+                improvement.Discarded = false;
+                improvement.DiscardedWatermark = null;
                 block.PayloadRound = improvement.Round;
-                if (payloadAttributes.InclusionListTransactions is not { Length: > 0 } &&
-                    TxSource is TxPoolTxSource { UsesStandardFeeOrder: true } or CompositeTxSource { UsesStandardFeeOrderWithoutInclusionList: true })
+                TxPoolTxSource? pool = TxSource as TxPoolTxSource ?? (TxSource as CompositeTxSource)?.StandardPoolWithoutInclusionList;
+                if ((flags & IBlockProducer.Flags.EmptyBlock) == 0 && payloadAttributes.InclusionListTransactions is not { Length: > 0 } &&
+                    pool is { UsesStandardFeeOrder: true })
                 {
                     block.ArrivalWatermark = new(block.Header, _specProvider.GetSpec(block.Header), _blocksConfig);
+                    block.Transactions = pool.GetTransactions(parent, block.Header, block.GasLimit, filterSource: true, block.ArrivalWatermark);
                 }
             }
             if (StateProvider.HasStateForTargetBlock(block.Header))
@@ -163,6 +163,7 @@ namespace Nethermind.Consensus.Producers
                     Block? processedBlock = ProcessPreparedBlock(block, blockTracer, token);
                     if (processedBlock is null)
                     {
+                        if (blockTracer is PayloadImprovementTracer { Discarded: true }) return Task.FromResult<Block?>(null);
                         if (Logger.IsError) Logger.Error("Block prepared by block producer was rejected by processor.");
                         Metrics.FailedBlockSeals++;
                     }

@@ -6,9 +6,11 @@ using Nethermind.Int256;
 
 namespace Nethermind.Evm.Tracing;
 
-public class FeesTracer : TxTracer, IBlockTracer, ITxDiscardAwareTracer
+public class FeesTracer : TxTracer, IBlockTracer, ITxDiscardAwareTracer, ITxOutputTracingFilter
 {
     public override bool IsTracingFees => true;
+    // A derived tracer can inspect output in MarkAsSuccess or MarkAsFailed.
+    public virtual bool IsTracingOutput => GetType() != typeof(FeesTracer);
 
     public UInt256 Fees { get; private set; } = UInt256.Zero;
     public UInt256 BurntFees { get; private set; } = UInt256.Zero;

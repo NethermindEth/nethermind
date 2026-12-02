@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
@@ -71,9 +72,10 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
 
     [TestCase(true, 20u, 1, false)]
     [TestCase(true, 5u, 2, false)]
+    [TestCase(true, 5u, 16, false, 14)] // Enough receipts to overlap BAL encoding and the state root.
     [TestCase(false, 20u, 1, false)]
     [TestCase(false, 5u, 2, true)]
-    public async Task Improved_payload_reuses_the_matching_prefix_and_matches_full_execution(bool withBal, uint tip, int reused, bool discardFirst)
+    public async Task Improved_payload_reuses_the_matching_prefix_and_matches_full_execution(bool withBal, uint tip, int reused, bool discardFirst, int extraTransactions = 0)
     {
         IReleaseSpec spec = withBal ? Amsterdam.Instance : Osaka.Instance;
         using MergeTestBlockchain chain = await CreateLowGasLimitChain(spec, 2_000_000, state =>
@@ -83,6 +85,8 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
         Transaction a = SloadTx(TestItem.PrivateKeyB, 30, 100_000, 0, 0);
         Transaction b = SloadTx(TestItem.PrivateKeyC, 10, 100_000, 0, 0);
         Submit(chain, a, b);
+        for (int nonce = 1; nonce <= extraTransactions; nonce++)
+            Submit(chain, SloadTx(TestItem.PrivateKeyB, 30, 100_000, 0, 0, (ulong)nonce));
         BlockHeader parent = chain.BlockTree.Head!.Header;
         PayloadAttributes attributes = Attributes(chain, Withdrawals(1), withBal);
         SharedCancellationTokenSource round = new(new());
@@ -91,7 +95,7 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
             PayloadImprovementTracer firstTracer = new(discardFirst ? new(new Block(parent), UInt256.MaxValue) : new(null, 0), round);
             Block? first = await chain.BlockProducer!.BuildBlock(parent, firstTracer, attributes);
             if (discardFirst) Assert.That(first, Is.Null);
-            else Assert.That(first!.Transactions, Has.Length.EqualTo(2));
+            else Assert.That(first!.Transactions, Has.Length.EqualTo(2 + extraTransactions));
 
             Submit(chain, SloadTx(TestItem.PrivateKeyD, tip, 100_000, 0, 0));
             PayloadImprovementTracer nextTracer = new(new(first, firstTracer.Fees), round);
@@ -100,12 +104,54 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
             Block reference = (await chain.BlockProducer.BuildBlock(parent, referenceTracer, attributes))!;
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(((Block)improved).Transactions, Has.Length.EqualTo(3));
+                Assert.That(((Block)improved).Transactions, Has.Length.EqualTo(3 + extraTransactions));
                 Assert.That(improved.ReusedReceiptCount, Is.EqualTo(reused));
+                if (first is BlockToProduce { CommittedTransactions: { } previous })
+                {
+                    byte[][] encoded = improved.CommittedTransactions!.Encoded;
+                    byte[][] dto = ExecutionPayload.Create(improved).Transactions;
+                    for (int i = 0; i < reused; i++)
+                    {
+                        Assert.That(encoded[i], Is.SameAs(previous.Encoded[i]));
+                        Assert.That(dto[i], Is.Not.SameAs(encoded[i]));
+                    }
+                }
                 Assert.That(improved.Hash, Is.EqualTo(reference.Hash));
                 Assert.That(improved.EncodedBlockAccessList, Is.EqualTo(reference.EncodedBlockAccessList));
                 if (!withBal) Assert.That(improved.Bloom, Is.Not.EqualTo(Bloom.Empty));
                 Assert.That(nextTracer.Fees, Is.EqualTo(referenceTracer.Fees));
+            }
+        }
+        finally
+        {
+            round.CancelAndDispose();
+        }
+    }
+
+    [Test]
+    public async Task Picker_can_reject_a_transaction_in_a_cached_prefix()
+    {
+        IReleaseSpec spec = Osaka.Instance;
+        BlockProcessor.BlockProductionTransactionPicker picker = new(new TestSpecProvider(spec));
+        using MergeTestBlockchain chain = await CreateLowGasLimitChain(spec, 2_000_000, configurer: builder =>
+        {
+            UseStableSpec(builder, spec);
+            builder.AddSingleton<BlockProcessor.IBlockProductionTransactionPicker>(picker);
+        });
+        Submit(chain, TxC);
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        PayloadAttributes attributes = Attributes(chain, [], slotNumber: false);
+        SharedCancellationTokenSource round = new(new());
+        try
+        {
+            Block? first = await chain.BlockProducer!.BuildBlock(parent, new PayloadImprovementTracer(new(null, 0), round), attributes);
+            Assert.That(first!.Transactions, Has.Length.EqualTo(1));
+            picker.AddingTransaction += (_, args) => args.Set(BlockProcessor.TxAction.Skip, "Skipped by picker");
+            Block? next = await chain.BlockProducer.BuildBlock(parent, new PayloadImprovementTracer(new(null, 0), round), attributes);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(next!.Transactions, Is.Empty);
+                Assert.That(((BlockToProduce)next).ArrivalWatermark, Is.Null);
             }
         }
         finally
@@ -218,6 +264,7 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(rebuilt is not null, Is.EqualTo(moreGas));
+                Assert.That(retry.DiscardedWatermark is not null, Is.EqualTo(!moreGas));
                 Assert.That(factory.Calls - withdrawalsBefore, Is.EqualTo(moreGas ? 1 : 0));
             }
         }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Rlp;
@@ -17,12 +18,17 @@ internal sealed class PayloadTransactions
     internal Hash256 Root { get; }
     internal PayloadStatePrefetch? StatePrefetch { get; set; }
 
-    internal PayloadTransactions(ReadOnlySpan<Transaction> transactions)
+    internal PayloadTransactions(ReadOnlySpan<Transaction> transactions, ReadOnlySpan<BlockBuildingSession.Entry> checkpoints = default)
     {
         Encoded = new byte[transactions.Length][];
-        for (int i = 0; i < Encoded.Length; i++)
-            Encoded[i] = Rlp.Encode(transactions[i], RlpBehaviors.SkipTypedWrapping);
+        int i = 0;
+        for (; i < Math.Min(transactions.Length, checkpoints.Length) && checkpoints[i].Hash == transactions[i].Hash; i++)
+            Encoded[i] = checkpoints[i].Encoded ??= Encode(transactions[i]);
+        for (; i < Encoded.Length; i++)
+            Encoded[i] = Encode(transactions[i]);
         Root = TxTrie.CalculateRoot(Encoded);
+
+        static byte[] Encode(Transaction tx) => Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping);
     }
 
     internal bool Matches(byte[][] transactions)

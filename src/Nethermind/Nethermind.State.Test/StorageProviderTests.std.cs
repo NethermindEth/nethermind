@@ -18,6 +18,64 @@ namespace Nethermind.Store.Test;
 public partial class StorageProviderTests
 {
     [Test]
+    public void Replayed_storage_writes_preserve_transaction_originals_without_reading_parent_slots([Values] bool systemWrite)
+    {
+        using Context ctx = new(UseFlat, setInitialState: false);
+        WorldState state = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        BlockHeader parent;
+        using (state.BeginScope(IWorldState.PreGenesis))
+        {
+            state.CreateAccount(cell.Address, 1);
+            state.Set(cell, 17);
+            state.Commit(Frontier.Instance);
+            state.CommitTree(0);
+            parent = Build.A.BlockHeader.WithStateRoot(state.StateRoot).TestObject;
+        }
+
+        WorldState.PreExecutionChanges preExecution = null;
+        WorldState.TransactionChanges prefix;
+        using (state.BeginScope(parent))
+        {
+            if (systemWrite)
+            {
+                state.Get(cell, out _);
+                state.Set(cell, 19);
+                state.Commit(Frontier.Instance, commitRoots: false);
+                preExecution = state.CapturePreExecutionChanges(16);
+                Assert.That(preExecution, Is.Not.Null);
+            }
+            Snapshot start = state.TakeSnapshot(newTransactionStart: true);
+            state.Get(cell, out _);
+            state.Set(cell, 25);
+            prefix = state.CaptureTransactionChanges(start, 16);
+            Assert.That(prefix, Is.Not.Null);
+        }
+
+        using (state.BeginScope(parent))
+        {
+            LocalMetrics metrics = (LocalMetrics)GetPrivateField(state, "_localMetrics");
+            if (systemWrite)
+            {
+                preExecution.Apply(state);
+                Assert.That(metrics.StorageTreeReads, Is.Zero);
+                state.Commit(Frontier.Instance, commitRoots: false);
+            }
+            prefix.Apply(state);
+            state.GetOriginal(cell, out UInt256 firstOriginal);
+            state.TakeSnapshot(newTransactionStart: true);
+            state.Set(cell, 17);
+            state.GetOriginal(cell, out UInt256 suffixOriginal);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(firstOriginal, Is.EqualTo((UInt256)(systemWrite ? 19 : 17)));
+                Assert.That(suffixOriginal, Is.EqualTo((UInt256)25));
+                Assert.That(metrics.StorageTreeReads, Is.Zero);
+            }
+        }
+    }
+
+    [Test]
     public void Commit_ReadOnlyRounds_ReusesPendingBuffer([Values(2, 2048)] int slotCount)
     {
         using Context ctx = new(UseFlat, preBlockCaches: null);

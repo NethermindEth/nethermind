@@ -51,7 +51,10 @@ namespace Nethermind.Consensus.Producers
             BlockHeader targetBlock,
             ulong gasLimit,
             PayloadAttributes? payloadAttributes = null,
-            bool filterSource = false)
+            bool filterSource = false) => GetTransactions(parent, targetBlock, gasLimit, filterSource, null);
+
+        internal IEnumerable<MempoolTransaction> GetTransactions(
+            BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, bool filterSource, BlockMarginalWatermark? watermark)
         {
             IReleaseSpec spec = _specProvider.GetSpec(targetBlock);
             UInt256 baseFee = BaseFeeCalculator.Calculate(parent, spec);
@@ -97,7 +100,7 @@ namespace Nethermind.Consensus.Producers
                     BlobFilter,
                     maxBlobCount,
                     spec);
-                fullBlobTxs = SelectBlobTransactions(blobTransactions, parent, spec, baseFee, selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget);
+                fullBlobTxs = SelectBlobTransactions(blobTransactions, parent, spec, baseFee, selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget, watermark);
             }
 
             int selectedBlobIndex = 0;
@@ -165,7 +168,8 @@ namespace Nethermind.Consensus.Producers
             in UInt256 baseFee,
             ArrayPoolList<MempoolTransaction> selectedBlobTxs,
             ulong maxBlobs,
-            bool validateForkSensitiveState)
+            bool validateForkSensitiveState,
+            BlockMarginalWatermark? watermark)
         {
             // Allow more rejected sidecar loads than valid candidates, but keep storage work bounded. Light-only
             // rejections do no I/O and are bounded by the pool size instead, so they do not consume this budget.
@@ -288,7 +292,7 @@ namespace Nethermind.Consensus.Producers
                 }
                 else
                 {
-                    ChooseBestBlobTransactions(candidates, (int)leftoverCapacity, baseFee, selectedBlobTxs);
+                    ChooseBestBlobTransactions(candidates, (int)leftoverCapacity, baseFee, selectedBlobTxs, watermark);
                 }
             }
 
@@ -332,7 +336,8 @@ namespace Nethermind.Consensus.Producers
             ArrayPoolList<(MempoolTransaction tx, ulong blobChain)> candidateTxs,
             int leftoverCapacity,
             in UInt256 baseFee,
-            ArrayPoolList<MempoolTransaction> selectedBlobTxs)
+            ArrayPoolList<MempoolTransaction> selectedBlobTxs,
+            BlockMarginalWatermark? watermark)
         {
             int maxCapacity = leftoverCapacity + 1;
             // The maximum total fee achievable with capacity
@@ -363,7 +368,9 @@ namespace Nethermind.Consensus.Producers
                 int blobCapacityNeeded = (int)blobChain + blobCount;
                 // Compute the total fee this tx contributes (premium * gas used).
                 // Use actual gas used (SpentGas) when available as the tx may be using over-estimated gaslimit
-                ulong feeValue = (ulong)premiumPerGas * tx.SpentGas;
+                ulong spentGas = tx.SpentGas;
+                watermark?.RecordBlobScore(tx.Hash, spentGas);
+                ulong feeValue = (ulong)premiumPerGas * spentGas;
 
                 int dependencyIndex = -1;
                 // If dependencies, look back for the one direct predecessor tx.

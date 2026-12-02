@@ -38,6 +38,24 @@ namespace Nethermind.Consensus.Producers.Test;
 public class TxPoolSourceTests
 {
     [Test]
+    public void Only_standard_inclusion_list_sources_may_precede_the_gated_pool()
+    {
+        TestSingleReleaseSpecProvider spec = new(Cancun.Instance);
+        ITxValidator validator = CreateSpecChangeTxValidator(spec);
+        IEthereumEcdsa ecdsa = Substitute.For<IEthereumEcdsa>();
+        InclusionListTxSource inclusionList = new(ecdsa, spec, validator, LimboLogs.Instance);
+        InclusionListTxSource derived = Substitute.For<InclusionListTxSource>(ecdsa, spec, validator, LimboLogs.Instance);
+        TxPoolTxSource pool = new(Substitute.For<ITxPool>(), spec, new TransactionComparerProvider(spec, Build.A.BlockTree().TestObject),
+            LimboLogs.Instance, Substitute.For<ITxFilterPipeline>(), new BlocksConfig(), validator);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new CompositeTxSource(inclusionList, inclusionList, pool).StandardPoolWithoutInclusionList, Is.SameAs(pool));
+            Assert.That(new CompositeTxSource(inclusionList, derived, pool).StandardPoolWithoutInclusionList, Is.Null);
+            Assert.That(new CompositeTxSource(inclusionList, pool, inclusionList).StandardPoolWithoutInclusionList, Is.Null);
+        }
+    }
+
+    [Test]
     public void Ordering_preserves_sender_chains_and_stops_at_rejected_transaction([Values] bool rejectByFilter)
     {
         Transaction a0 = Build.A.Transaction.WithNonce(0).WithGasPrice(10).WithGasLimit(21_000).TestObject;
@@ -398,23 +416,25 @@ public class TxPoolSourceTests
         TxPoolTxSource txSource = new(txPool, specProvider, new TransactionComparerProvider(specProvider, Build.A.BlockTree().TestObject),
             LimboLogs.Instance, txFilterPipeline, new BlocksConfig { SecondsPerSlot = 12 }, CreateSpecChangeTxValidator(specProvider));
 
-        Hash256?[] ProduceBlock()
+        (Hash256? Hash, bool Stable)[] ProduceBlock()
         {
-            List<Hash256?> built = [];
+            BlockHeader target = Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject;
+            BlockMarginalWatermark watermark = new(target, Cancun.Instance, new BlocksConfig());
+            List<(Hash256?, bool)> built = [];
             foreach (MempoolTransaction tx in txSource.GetTransactions(Build.A.BlockHeader.WithNumber(0).WithExcessBlobGas(0).TestObject,
-                Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject, long.MaxValue))
+                target, long.MaxValue, false, watermark))
             {
-                built.Add(tx.Hash);
-                // Execution measures the gas on the full transaction it was handed.
-                if (ReferenceEquals(tx, overEstimated)) tx.Transaction.SpentGas = 20_000;
+                tx.Transaction.SpentGas = ReferenceEquals(tx, overEstimated) ? 20_000UL : 80_000UL;
+                built.Add((tx.Hash, watermark.HasStableGasEstimate(tx.Transaction, tx.GasLimit, false)));
             }
             return [.. built];
         }
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ProduceBlock(), Is.EqualTo(new[] { overEstimated.Hash }), "its gas limit outscores the other");
-            Assert.That(ProduceBlock(), Is.EqualTo(new[] { exact.Hash }), "the gas it measured no longer does");
+            Assert.That(ProduceBlock(), Is.EqualTo(new[] { (overEstimated.Hash, false) }), "its gas limit outscores the other");
+            Assert.That(ProduceBlock(), Is.EqualTo(new[] { (exact.Hash, false) }), "the gas it measured no longer does");
+            Assert.That(ProduceBlock(), Is.EqualTo(new[] { (exact.Hash, true) }), "the light record now scores the measured contract call");
         }
     }
 

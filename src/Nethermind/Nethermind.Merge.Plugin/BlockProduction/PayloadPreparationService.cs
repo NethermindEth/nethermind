@@ -317,7 +317,9 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
 
                 BlockProductionSnapshot best = blockImprovementContext.Best;
                 changes.SetWatermark((blockImprovementContext as BlockImprovementContext)?.ArrivalWatermark);
-                await Task.WhenAny(changes.ParentReady.Task, Task.Delay(dynamicDelay, token));
+                if (!changes.ParentReady.Task.IsCompleted)
+                    await changes.ParentReady.Task.WaitAsync(dynamicDelay, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (token.IsCancellationRequested) return;
 
                 remaining = deadline - buildTime - DateTimeOffset.UtcNow;
                 if (remaining <= TimeSpan.Zero) return;

@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Config;
 using Nethermind.Consensus;
+using Nethermind.Consensus.Comparers;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -332,6 +333,23 @@ public class PayloadPreparationServiceTests
         Assert.That(watermark.MayImprove(arrival, extendsQueue), Is.EqualTo(rebuild));
     }
 
+    [Test]
+    public void Maximum_priority_fee_keeps_its_place_in_the_pool_and_the_watermark()
+    {
+        BlockHeader header = Build.A.BlockHeader.WithGasLimit(21000).WithGasUsed(21000).WithBaseFee(10).TestObject;
+        Transaction maximum = Build.A.Transaction.WithType(TxType.EIP1559).WithMaxFeePerGas(UInt256.MaxValue)
+            .WithMaxPriorityFeePerGas(UInt256.MaxValue).WithHash(TestItem.KeccakA).TestObject;
+        Transaction dust = Build.A.Transaction.WithGasPrice(11).WithGasLimit(21000).TestObject;
+        BlockMarginalWatermark watermark = new(header, Prague.Instance, new BlocksConfig());
+        watermark.Observe(maximum);
+        watermark.Complete(new BlockToProduce(header), [maximum], false);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(GasPriceTxComparerHelper.Compare(maximum, dust, header.BaseFeePerGas, true), Is.Negative);
+            Assert.That(watermark.MayImprove(dust, true), Is.False);
+        }
+    }
+
     [TestCase(21000, 21000, false, true)]
     [TestCase(64000, 21000, false, false)]
     [TestCase(64000, 64000, false, false)]
@@ -345,12 +363,18 @@ public class PayloadPreparationServiceTests
     }
 
     [Test]
-    public async Task Equal_fee_and_gas_candidate_leaves_the_next_arrival_unfiltered()
+    public async Task Discarded_candidate_publishes_only_a_completed_watermark([Values] bool stable)
     {
         Block best = FullBlock();
         BlockToProduce candidate = new(best.Header) { ArrivalWatermark = new(best.Header, Prague.Instance, new BlocksConfig()) };
         IBlockProducer producer = Substitute.For<IBlockProducer>();
-        BuildCall(producer, IBlockProducer.Flags.None).Returns(Task.FromResult<Block?>(candidate));
+        BuildCall(producer, IBlockProducer.Flags.None).Returns(call =>
+        {
+            PayloadImprovementTracer tracer = (PayloadImprovementTracer)call.Arg<IBlockTracer>();
+            tracer.Discarded = true;
+            tracer.DiscardedWatermark = stable ? candidate.ArrivalWatermark : null;
+            return Task.FromResult<Block?>(null);
+        });
         using BlockImprovementContext context = new(best, producer, TimePerSlot, ParentHeader, Attributes, DateTimeOffset.UtcNow,
             UInt256.Zero, new(new CancellationTokenSource()));
         try
@@ -359,7 +383,7 @@ public class PayloadPreparationServiceTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(result, Is.SameAs(best));
-                Assert.That(context.ArrivalWatermark, Is.Null);
+                Assert.That(context.ArrivalWatermark, Is.SameAs(stable ? candidate.ArrivalWatermark : null));
             }
         }
         finally { context.CancelOngoingImprovements(); }

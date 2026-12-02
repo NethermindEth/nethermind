@@ -30,27 +30,33 @@ internal sealed class BlockMarginalWatermark(BlockHeader header, IReleaseSpec sp
     private long _bytesLeft;
     private HashSet<Hash256>? _included;
     private HashSet<AddressAsKey>? _accountsInFullAccessList;
+    private Dictionary<Hash256, ulong>? _scoredBlobGas;
 
     // A skipped sender head can expose another candidate, so include every considered fee in the lower bound.
     internal void Observe(Transaction tx)
     {
         if (_lowestPrice.IsZero) return;
-        _lowestPrice = tx.SupportsFrames ? UInt256.Zero : UInt256.Min(_lowestPrice,
-            UInt256.Min(tx.MaxFeePerGas, tx.MaxPriorityFeePerGas + _baseFee));
+        _lowestPrice = tx.SupportsFrames ? UInt256.Zero : UInt256.Min(_lowestPrice, tx.CalculateEffectiveGasPrice(true, _baseFee));
     }
 
-    // The next pool enumeration uses measured block gas for sender chains and paid gas for blob packing.
-    // A freshly loaded blob body can have a different estimate from its light pool record.
+    internal void RecordBlobScore(Hash256? hash, ulong spentGas)
+    {
+        if (hash is not null) (_scoredBlobGas ??= [])[hash] = spentGas;
+    }
+
     internal bool HasStableGasEstimate(Transaction tx, ulong previousBlockGas, bool previouslyMeasured)
     {
+        if (tx.SupportsFrames) return false;
+        // Blob sender chains are limited by blob count. Only the knapsack uses paid gas to select them.
+        if (tx.CarriesBlobs) return _scoredBlobGas is null || (tx.Hash is not null &&
+            (!_scoredBlobGas.TryGetValue(tx.Hash, out ulong scoredGas) || scoredGas == tx.SpentGas));
         ulong minimumGas = spec.IsEip2780Enabled ? GasCostOf.TransactionEip2780 : GasCostOf.Transaction;
-        return !tx.SupportsFrames && previousBlockGas == tx.BlockGasUsed &&
-            (previouslyMeasured || !tx.HasBlockGasUsed || previousBlockGas <= minimumGas) &&
-            (!tx.CarriesBlobs || tx.GasLimit <= minimumGas);
+        return previousBlockGas == tx.BlockGasUsed && (previouslyMeasured || !tx.HasBlockGasUsed || previousBlockGas <= minimumGas);
     }
 
     internal void Complete(BlockToProduce block, ReadOnlySpan<Transaction> included, bool interrupted)
     {
+        _scoredBlobGas = null;
         (ulong executionGas, ulong stateGas) = block.Header.GasUsedPerDimension ?? (block.GasUsed, 0UL);
         _executionGasLeft = block.GasLimit.SaturatingSub(executionGas);
         _stateGasLeft = block.GasLimit.SaturatingSub(stateGas);

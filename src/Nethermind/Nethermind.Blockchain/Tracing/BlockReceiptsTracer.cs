@@ -63,7 +63,9 @@ public partial class BlockReceiptsTracer(bool parallel = false) : IBlockTracer, 
     public bool IsCancelable => _currentTxTracer.IsCancelable;
     public bool IsCancelled => _currentTxTracer.IsCancelled;
     public bool IsTracingReceipt => true;
-    public bool IsTracingOutput => !IsTracingOnlyReceipts;
+    public bool IsTracingOutput => !IsTracingOnlyReceipts &&
+        (_otherTracer is not ITxOutputTracingFilter { IsTracingOutput: false } ||
+         _currentTxTracer is not ITxOutputTracingFilter { IsTracingOutput: false });
     public bool IsCollectingLogs => BuildsReceipts || _currentTxTracer.IsCollectingLogs || _otherTracer is ITxTracer { IsCollectingLogs: true };
     public bool IsTracingActions => _currentTxTracer.IsTracingActions;
     public bool IsTracingOpLevelStorage => _currentTxTracer.IsTracingOpLevelStorage;

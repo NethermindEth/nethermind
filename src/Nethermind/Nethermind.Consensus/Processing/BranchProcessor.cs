@@ -189,6 +189,12 @@ public class BranchProcessor(
                 // Block is processed, ensure background tasks are cancelled (may already be via TransactionsExecuted event)
                 CancellationTokenExtensions.CancelDisposeAndClear(ref backgroundCancellation);
 
+                if (blockTracer is PayloadImprovementTracer { Discarded: true })
+                {
+                    DrainAndClear(ref prewarming);
+                    return [];
+                }
+
                 processedBlocks[i] = processedBlock;
 
                 // Only the processed header carries the EIP-8037 dimensions, and its consensus twin is what a
@@ -277,7 +283,7 @@ public class BranchProcessor(
         {
             processingException = ex;
             // Cancelling the token is reported by whoever cancelled it: a processing timeout or shutdown.
-            if (_logger.IsWarn && ex is not PayloadImprovementTracer.CandidateDiscardedException && !(ex is OperationCanceledException && token.IsCancellationRequested)) _logger.Warn($"Encountered exception {ex} while processing blocks.");
+            if (_logger.IsWarn && !(ex is OperationCanceledException && token.IsCancellationRequested)) _logger.Warn($"Encountered exception {ex} while processing blocks.");
             CancellationTokenExtensions.CancelDisposeAndClear(ref backgroundCancellation);
             DrainAndClear(ref prewarming);
 
