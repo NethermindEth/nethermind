@@ -76,7 +76,7 @@ public partial class GasEstimator
     private static TxFrame WithGas(TxFrame frame, ulong execution, ulong state) =>
         frame.ExecutionGasLimit == execution && frame.StateGasLimit == state
             ? frame
-            : new(frame.Mode, frame.Flags, frame.Target, execution, state, frame.Value, frame.Data);
+            : frame.WithGasLimits(execution, state);
 
     private struct FrameReservation
     {
