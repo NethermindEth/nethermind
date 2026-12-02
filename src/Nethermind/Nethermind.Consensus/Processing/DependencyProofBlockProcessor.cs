@@ -26,8 +26,10 @@ public sealed class DependencyProofBlockProcessor : IBlockProcessor
     private IDisposable? _attached;
     private IReleaseSpec? _producingSpec;
 
-    public DependencyProofBlockProcessor(IBlockProcessor inner, IBlockProcessor.IBlockTransactionsExecutor executor,
-        IDependencyProofStore? proofStore = null, IDependencyProofHandler? handler = null)
+    /// <param name="executor">The scope's executor; only a production executor builds a proof, and a scope that registers
+    /// none, such as one supplying its own block processor, never does.</param>
+    public DependencyProofBlockProcessor(IBlockProcessor inner, IDependencyProofStore? proofStore = null,
+        IDependencyProofHandler? handler = null, IBlockProcessor.IBlockTransactionsExecutor? executor = null)
     {
         _inner = inner;
         _proofStore = proofStore;
