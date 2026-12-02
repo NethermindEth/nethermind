@@ -155,8 +155,9 @@ public class RecoverSignaturesTest
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 0x5c),
             FrameTxTestFrames.DefaultSelfVerify());
         Assert.That(FrameTxProofVerifier.VerifyPrecompileClaims(tx, Eip8141Prototype.Instance, preempt: null, out _, out string error), Is.True, error);
+        IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(ReleaseSpecSubstitute.Create());
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
         RecoverSignatures sut = new(Substitute.For<IEthereumEcdsa>(), specProvider, Substitute.For<ILogManager>());
 
         sut.RecoverData(Build.A.Block.WithTransactions([tx]).TestObject);
@@ -304,8 +305,9 @@ public class RecoverSignaturesTest
         RecoverSignatures recovery = new(ecdsa, specProvider, Substitute.For<ILogManager>());
 
         TxFrame[] frames = new TxFrame[7];
+        // Digests unique to each case, as the sender cache would otherwise serve the second case from the first.
         for (int i = 0; i < 6; i++)
-            frames[i] = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyA, (byte)(i + 1));
+            frames[i] = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyA, (byte)(i + (background ? 0xa1 : 0xb1)));
         frames[6] = FrameTxTestFrames.DefaultSelfVerify();
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, frames);
         tx.ChainId = BlockchainIds.GenericNonRealNetwork;
