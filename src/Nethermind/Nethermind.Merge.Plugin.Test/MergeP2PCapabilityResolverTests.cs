@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
-using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
@@ -79,62 +78,6 @@ public class MergeP2PCapabilityResolverTests
         resolver.Resolve(capabilities);
 
         Assert.That(capabilities.Contains(new Capability(Protocol.Eth, 72)), Is.EqualTo(eip7594Enabled));
-    }
-
-    [TestCase(BlobsSupportMode.Disabled, false, true, true, TestName = "No blob support, EIP-8141 scheduled, no PeerDAS: eth72 and eth74")]
-    [TestCase(BlobsSupportMode.Disabled, false, false, false, TestName = "No blob support, no EIP-8141: neither")]
-    [TestCase(BlobsSupportMode.StorageWithReorgs, false, true, false, TestName = "Blob support without PeerDAS: neither")]
-    [TestCase(BlobsSupportMode.StorageWithReorgs, true, true, true, TestName = "Blob support with PeerDAS, EIP-8141 scheduled: eth72 and eth74")]
-    public void Resolve_advertises_eth74_once_eip8141_is_scheduled(BlobsSupportMode blobs, bool eip7594Enabled, bool eip8141Scheduled, bool advertised)
-    {
-        IPoSSwitcher poSSwitcher = Substitute.For<IPoSSwitcher>();
-        poSSwitcher.TransitionFinished.Returns(true);
-        IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
-        IReleaseSpec head = Substitute.For<IReleaseSpec>();
-        head.IsEip7594Enabled.Returns(eip7594Enabled);
-        head.IsDependencyProofEnabled.Returns(false);
-        IReleaseSpec final = Substitute.For<IReleaseSpec>();
-        final.IsDependencyProofEnabled.Returns(eip8141Scheduled);
-        specProvider.GetCurrentHeadSpec().Returns(head);
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(final);
-        using MergeP2PCapabilityResolver resolver = new(poSSwitcher, new TxPoolConfig { BlobsSupport = blobs }, specProvider);
-
-        HashSet<Capability> capabilities = [];
-        resolver.Resolve(capabilities);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(capabilities.Contains(new Capability(Protocol.Eth, 72)), Is.EqualTo(advertised));
-            Assert.That(capabilities.Contains(new Capability(Protocol.Eth, 74)), Is.EqualTo(advertised));
-        }
-    }
-
-    [TestCase(DependencyProofAggregation.Mempool, true, true, TestName = "Mempool aggregation, EIP-8288 scheduled: eth75")]
-    [TestCase(DependencyProofAggregation.Mempool, false, false, TestName = "Mempool aggregation, no EIP-8288: no eth75")]
-    [TestCase(DependencyProofAggregation.BuilderOnly, true, false, TestName = "Builder-only aggregation: no eth75")]
-    [TestCase(DependencyProofAggregation.None, true, false, TestName = "No aggregation: no eth75")]
-    public void Resolve_advertises_eth75_when_aggregating_the_mempool_once_eip8288_is_scheduled(DependencyProofAggregation mode, bool eip8288Scheduled, bool advertised)
-    {
-        IPoSSwitcher poSSwitcher = Substitute.For<IPoSSwitcher>();
-        poSSwitcher.TransitionFinished.Returns(true);
-        IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
-        specProvider.GetCurrentHeadSpec().Returns(Substitute.For<IReleaseSpec>());
-        IReleaseSpec final = Substitute.For<IReleaseSpec>();
-        final.IsEip8141Enabled.Returns(true);
-        final.IsEip8288Enabled.Returns(eip8288Scheduled);
-        final.IsDependencyProofEnabled.Returns(eip8288Scheduled);
-        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(final);
-        using MergeP2PCapabilityResolver resolver = new(poSSwitcher, new TxPoolConfig { BlobsSupport = BlobsSupportMode.Disabled }, specProvider,
-            chainHeadInfoProvider: null, new BlocksConfig { DependencyProofAggregation = mode });
-
-        HashSet<Capability> capabilities = [];
-        resolver.Resolve(capabilities);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(capabilities.Contains(new Capability(Protocol.Eth, 74)), Is.EqualTo(eip8288Scheduled));
-            Assert.That(capabilities.Contains(new Capability(Protocol.Eth, 75)), Is.EqualTo(advertised));
-        }
     }
 
     [Test]

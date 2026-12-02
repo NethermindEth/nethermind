@@ -165,7 +165,7 @@ public class AggregatedDependencyProofTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(() => Verify(stripped, new FakeLeanProofVerifier()), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
+            Assert.That(() => Verify(stripped, new FakeLeanProofVerifier()), Throws.TypeOf<InvalidOperationException>());
             Assert.That(() => Verify(plain, new FakeLeanProofVerifier()), Throws.Nothing);
             Assert.That(() => Verify(stripped, new FakeLeanProofVerifier { Fault = true }, trusted: true), Throws.Nothing);
             Assert.That(stripped.Transactions[0].Frames![0].IsProofAggregated, Is.True);
@@ -183,6 +183,7 @@ public class AggregatedDependencyProofTests
         DependencyProofCache cache = new(verifier, LimboLogs.Instance);
         List<MempoolTransaction> pending = [];
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+            .AddModule(new Eip8288Module())
             .AddSingleton<ISpecProvider>(new TestSpecProvider(Spec) { AllowTestChainOverride = false })
             .Intercept<IBlocksConfig>(blocksConfig =>
             {

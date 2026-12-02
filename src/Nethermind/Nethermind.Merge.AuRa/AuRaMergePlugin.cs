@@ -51,6 +51,7 @@ namespace Nethermind.Merge.AuRa
                 .AddModule(new BaseMergePluginModule())
 
                 .AddLast<IP2PCapabilityResolver, MergeP2PCapabilityResolver>()
+                .AddLast<IP2PCapabilityResolver, DependencyProofP2PCapabilityResolver>()
 
                 // The post-merge env uses the plain AuRa tx pool source (no posdao/randomness txs).
                 .Bind<IBlockProducerTxSourceFactory, AuRaTxPoolTxSourceFactory>()

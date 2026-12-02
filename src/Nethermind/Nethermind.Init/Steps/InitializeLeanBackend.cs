@@ -10,6 +10,7 @@ using Nethermind.Core.Specs;
 namespace Nethermind.Init.Steps;
 
 /// <summary>Fails startup when a configured EIP-8288 chain cannot run leanVM's backend, and warms up its prover.</summary>
+[RunnerStepDependencies([], dependents: [typeof(InitializeBlockchain)])]
 public sealed class InitializeLeanBackend(ISpecProvider specProvider, ILeanProofVerifier proofVerifier) : IStep
 {
     /// <inheritdoc/>

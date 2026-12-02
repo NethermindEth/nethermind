@@ -62,7 +62,7 @@ public class BlockDependencyProofTests
         }
         else
         {
-            Assert.That(() => BlockDependencyProof.Attach(block, handler, Spec, trusted: false), Throws.TypeOf<BlockDependencyProof.UnavailableException>());
+            Assert.That(() => BlockDependencyProof.Attach(block, handler, Spec, trusted: false), Throws.TypeOf<InvalidOperationException>());
             Assert.That(handler.Calls, Is.Zero);
         }
     }

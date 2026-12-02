@@ -210,8 +210,4 @@ public static class Metrics
     [CounterMetric]
     [Description("Number of produced blocks that kept their leanSPHINCS proofs inline because their EIP-8288 proof was not ready or not smaller.")]
     public static long LeanRawFallbacks;
-
-    [CounterMetric]
-    [Description("Number of scheduled EIP-8288 production proofs skipped because the prover was busy.")]
-    public static long LeanBackgroundProofsSkipped;
 }

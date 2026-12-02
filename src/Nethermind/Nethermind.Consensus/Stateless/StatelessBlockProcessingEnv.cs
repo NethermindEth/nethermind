@@ -71,7 +71,10 @@ public partial class StatelessBlockProcessingEnv(
     /// <summary>Creates the provider of world-state scopes over the witness.</summary>
     private static partial IWorldStateScopeProvider CreateScopeProvider(Witness witness, ILogManager logManager);
 
-    private BlockProcessor GetProcessor()
+    /// <summary>Wraps <paramref name="processor"/> with the processing the block's EIP-8141 dependency proof needs.</summary>
+    private static partial IBlockProcessor WithDependencyProof(BlockProcessor processor, IBlockProcessor.IBlockTransactionsExecutor executor);
+
+    private IBlockProcessor GetProcessor()
     {
         using ArrayPoolList<BlockHeader>? readOnlyCollection = _blockTree is null ? witness.DecodeHeaders() : null;
         StatelessBlockTree statelessBlockTree = _blockTree ?? new(readOnlyCollection!);
@@ -101,7 +104,7 @@ public partial class StatelessBlockProcessingEnv(
             logManager
         );
 
-        return new BlockProcessor(
+        return WithDependencyProof(new BlockProcessor(
             specProvider,
             _blockValidator ?? CreateBlockValidator(statelessBlockTree),
             NoBlockRewards.Instance,
@@ -114,7 +117,7 @@ public partial class StatelessBlockProcessingEnv(
             new WithdrawalProcessor(WorldState, logManager),
             new ExecutionRequestsProcessor(txProcessor),
             blockAccessListManager
-        );
+        ), txExecutor);
     }
 
     private BlockValidator CreateBlockValidator(StatelessBlockTree blockTree)

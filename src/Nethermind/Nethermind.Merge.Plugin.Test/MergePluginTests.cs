@@ -14,6 +14,7 @@ using Nethermind.Consensus;
 using Nethermind.Consensus.Clique;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.HealthChecks;
@@ -203,7 +204,8 @@ public class MergePluginTests
     {
         await using IContainer container = BuildContainer(
             new ConfigProvider(_mergeConfig, _jsonRpcConfig, new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool }),
-            static builder => builder.Register(static ctx => ctx.Resolve<IBlockProducerFactory>().InitBlockProducer()).As<IBlockProducer>().SingleInstance());
+            static builder => builder.AddModule(new Eip8288Module())
+                .Register(static ctx => ctx.Resolve<IBlockProducerFactory>().InitBlockProducer()).As<IBlockProducer>().SingleInstance());
         await container.Resolve<InitializeMergePlugin>().Execute(default);
 
         IBlockProducerRunner runner = container.Resolve<IBlockProducerRunnerFactory>().InitBlockProducerRunner(container.Resolve<IBlockProducer>());
