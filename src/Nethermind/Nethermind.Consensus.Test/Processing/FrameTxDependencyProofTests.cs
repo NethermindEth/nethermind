@@ -11,6 +11,8 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Core.Specs;
+using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
 namespace Nethermind.Consensus.Test.Processing;
@@ -20,6 +22,7 @@ namespace Nethermind.Consensus.Test.Processing;
 public class FrameTxDependencyProofTests
 {
     private static readonly FrameTxDependencyProof Handler = new();
+    private static readonly IReleaseSpec Spec = Eip8141Prototype.Instance;
 
     [Test]
     public void Encode_NoProofs_IsTheEmptyProof() =>
@@ -38,7 +41,7 @@ public class FrameTxDependencyProofTests
     }
 
     [Test]
-    public void Encode_IsTheRawVersionByteThenTheProofList()
+    public void Encode_IsTheBareProofList()
     {
         byte[][] proofs = [[1, 2, 3], [], [0xff]];
 
@@ -46,18 +49,17 @@ public class FrameTxDependencyProofTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(dependencyProof[0], Is.EqualTo(Eip8141Constants.DependencyProofVersionRaw));
-            // [0x010203, 0x, 0xff] as an RLP list: 0x83 010203, 0x80, 0x81 ff.
-            Assert.That(dependencyProof[1..], Is.EqualTo(new byte[] { 0xc7, 0x83, 0x01, 0x02, 0x03, 0x80, 0x81, 0xff }));
+            // [0x010203, 0x, 0xff] as an RLP list: 0x83 010203, 0x80, 0x81 ff, with no version byte.
+            Assert.That(dependencyProof, Is.EqualTo(new byte[] { 0xc7, 0x83, 0x01, 0x02, 0x03, 0x80, 0x81, 0xff }));
             Assert.That(FrameTxDependencyProof.TryDecode(dependencyProof, out byte[][] decoded), Is.True);
             Assert.That(decoded, Is.EqualTo(proofs));
         }
     }
 
-    [TestCase(new byte[] { 0x00, 0xc0 }, TestName = "TryDecode_AVersionedEmptyList_IsRefused")]
-    [TestCase(new byte[] { 0x01, 0xc0 }, TestName = "TryDecode_AnUnknownVersion_IsRefused")]
-    [TestCase(new byte[] { 0x00, 0xc1, 0x80, 0x80 }, TestName = "TryDecode_BytesAfterTheList_AreRefused")]
-    [TestCase(new byte[] { 0x00, 0xc2, 0x80 }, TestName = "TryDecode_ATruncatedList_IsRefused")]
+    [TestCase(new byte[] { 0xc0 }, TestName = "TryDecode_AnEmptyList_IsRefused")]
+    [TestCase(new byte[] { 0x00, 0xc1, 0x80 }, TestName = "TryDecode_AVersionByte_IsRefused")]
+    [TestCase(new byte[] { 0xc1, 0x80, 0x80 }, TestName = "TryDecode_BytesAfterTheList_AreRefused")]
+    [TestCase(new byte[] { 0xc2, 0x80 }, TestName = "TryDecode_ATruncatedList_IsRefused")]
     public void TryDecode_Malformed_IsRefused(byte[] dependencyProof) =>
         Assert.That(FrameTxDependencyProof.TryDecode(dependencyProof, out _), Is.False);
 
@@ -131,7 +133,7 @@ public class FrameTxDependencyProofTests
         Block received = ReceivedCopy(ProducedBlock());
 
         using IDisposable attached = BlockDependencyProof.Attach(
-            received, new FrameTxDependencyProof(new EthereumEcdsa(BlockchainIds.GenericNonRealNetwork)), trusted: false);
+            received, new FrameTxDependencyProof(new EthereumEcdsa(BlockchainIds.GenericNonRealNetwork)), Spec, trusted: false);
 
         TxFrame frame = received.Transactions[0].Frames![0];
         using (Assert.EnterMultipleScope())
@@ -176,7 +178,7 @@ public class FrameTxDependencyProofTests
             ProofDefect.ProofLength => Encode([proofs[0][..^1], .. proofs[1..]]),
             // The second proof is the committed one.
             ProofDefect.CommittedDigest => Encode([proofs[0], Flipped(proofs[1]), .. proofs[2..]]),
-            ProofDefect.Malformed => [Eip8141Constants.DependencyProofVersionRaw, 0xc2, 0x80],
+            ProofDefect.Malformed => [0xc2, 0x80],
             _ => received.DependencyProof!,
         };
 
@@ -258,11 +260,11 @@ public class FrameTxDependencyProofTests
 
         if (elided)
         {
-            Assert.That(() => BlockDependencyProof.Attach(block, Handler, trusted: true), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
+            Assert.That(() => BlockDependencyProof.Attach(block, Handler, Spec, trusted: true), Throws.InstanceOf<BlockDependencyProof.UnavailableException>());
         }
         else
         {
-            Assert.That(() => BlockDependencyProof.Attach(block, Handler, trusted: true), Throws.Nothing);
+            Assert.That(() => BlockDependencyProof.Attach(block, Handler, Spec, trusted: true), Throws.Nothing);
         }
     }
 
@@ -434,9 +436,9 @@ public class FrameTxDependencyProofTests
         ProofStripped,
     }
 
-    private static IDisposable Attach(Block block) => BlockDependencyProof.Attach(block, Handler, trusted: false);
+    private static IDisposable Attach(Block block) => BlockDependencyProof.Attach(block, Handler, Spec, trusted: false);
 
-    private static void BuildProof(Block block) => BlockDependencyProof.Build(block, Handler);
+    private static void BuildProof(Block block) => BlockDependencyProof.Build(block, Handler, Spec);
 
     private static Block ProducedBlock()
     {

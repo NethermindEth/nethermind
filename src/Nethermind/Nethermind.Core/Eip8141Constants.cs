@@ -18,9 +18,6 @@ public static class Eip8141Constants
     /// <remarks>A proof version may bound its own proofs lower.</remarks>
     public const int MaxDependencyProofBytes = 8_388_608;
 
-    /// <summary>The version byte of a dependency proof that lists the segregated proofs raw.</summary>
-    public const byte DependencyProofVersionRaw = 0x00;
-
     /// <summary>The version of the pooled wrapper that carries a frame transaction's segregated proofs and blob sidecar.</summary>
     public const byte PooledWrapperVersion = 0;
     public const long IntrinsicGasCost = 12_000;

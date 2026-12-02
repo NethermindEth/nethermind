@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 using Nethermind.Serialization.FluentRlp;
@@ -14,12 +15,12 @@ using Nethermind.Serialization.Rlp;
 namespace Nethermind.Consensus.Processing;
 
 /// <summary>
-/// The segregated proofs <c>dependency_proof</c> version: the proofs of the block's segregated proof frames, which the
-/// block's transactions carry elided.
+/// The segregated proofs <c>dependency_proof</c>: the proofs of the block's segregated proof frames, which the block's
+/// transactions carry elided.
 /// </summary>
-/// <remarks>Encoded as <c>DEPENDENCY_PROOF_VERSION_RAW || rlp([proof, ...])</c>, the proofs in block order: transaction
-/// order, then frame order, one per proof frame without <c>PROOF_READ_FLAG</c>, with no deduplication. A block without
-/// such a frame carries the empty proof.</remarks>
+/// <remarks>Encoded as <c>rlp([proof, ...])</c>, the proofs in block order: transaction order, then frame order, one per
+/// proof frame without <c>PROOF_READ_FLAG</c>, with no deduplication. A block without such a frame carries the empty
+/// proof.</remarks>
 /// <param name="ecdsa">Recovers the signers of the re-joined secp256k1 proofs ahead of execution; without it they are
 /// recovered as they execute.</param>
 public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDependencyProofHandler
@@ -32,7 +33,8 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
 
     private static readonly RlpLimit ProofsCountLimit = RlpLimit.For<Block>(Eip8141Constants.MaxDependencyProofBytes, nameof(Block.DependencyProof));
 
-    public byte Version => Eip8141Constants.DependencyProofVersionRaw;
+    /// <inheritdoc/>
+    public bool IsActive(IReleaseSpec spec) => spec.IsDependencyProofEnabled;
 
     public int MaxBytes => Eip8141Constants.MaxDependencyProofBytes;
 
@@ -44,9 +46,8 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
         int contentLength = 0;
         foreach (ReadOnlyMemory<byte> proof in proofs) contentLength += Rlp.LengthOf(proof.Span);
 
-        byte[] dependencyProof = new byte[1 + Rlp.LengthOfSequence(contentLength)];
-        dependencyProof[0] = Eip8141Constants.DependencyProofVersionRaw;
-        RlpWriter writer = RlpWriter.ContentWriter(dependencyProof.AsSpan(1));
+        byte[] dependencyProof = new byte[Rlp.LengthOfSequence(contentLength)];
+        RlpWriter writer = RlpWriter.ContentWriter(dependencyProof);
         RlpSequence sequence = writer.StartSequence(contentLength);
         foreach (ReadOnlyMemory<byte> proof in proofs) writer.Encode(proof.Span);
         writer.EndSequence(sequence);
@@ -54,16 +55,14 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
     }
 
     /// <summary>Decodes a dependency proof into its proofs.</summary>
-    /// <remarks>A block without proofs carries the empty proof, so a versioned proof listing none is malformed.</remarks>
+    /// <remarks>A block without proofs carries the empty proof, so a proof listing none is malformed.</remarks>
     public static bool TryDecode(byte[] dependencyProof, out byte[][] proofs)
     {
         proofs = [];
         if (dependencyProof.Length == 0) return true;
-        if (dependencyProof.Length < 2 || dependencyProof[0] != Eip8141Constants.DependencyProofVersionRaw) return false;
-
         try
         {
-            RlpReader reader = new(dependencyProof.AsSpan(1));
+            RlpReader reader = new(dependencyProof);
             proofs = reader.DecodeByteArrays(ProofsCountLimit);
             return !reader.HasNext && proofs.Length != 0;
         }
@@ -226,7 +225,7 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
                 addedLength += Rlp.LengthOf(frame.Proof.Span);
             }
 
-            if (1 + Rlp.LengthOfSequence(_contentLength + addedLength) > Eip8141Constants.MaxDependencyProofBytes)
+            if (Rlp.LengthOfSequence(_contentLength + addedLength) > Eip8141Constants.MaxDependencyProofBytes)
             {
                 error = BlockDependencyProof.TooLarge;
                 return false;
@@ -243,11 +242,10 @@ public sealed class FrameTxDependencyProof(IEthereumEcdsa? ecdsa = null) : IDepe
     private static int? CountProofs(byte[] dependencyProof)
     {
         if (dependencyProof.Length == 0) return 0;
-        if (dependencyProof.Length < 2 || dependencyProof[0] != Eip8141Constants.DependencyProofVersionRaw) return null;
 
         try
         {
-            RlpReader reader = new(dependencyProof.AsSpan(1));
+            RlpReader reader = new(dependencyProof);
             return reader.EnterSequence(out _).CountItems(ProofsCountLimit);
         }
         catch (RlpReaderException)
