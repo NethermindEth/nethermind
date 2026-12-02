@@ -10,6 +10,7 @@ EXPB-COUNT lines and the block pairing between the two runs are pinned here.
 
 import importlib.util
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -82,6 +83,52 @@ class ParseTests(unittest.TestCase):
         rows = counts.parse_log("\n".join(count_line(block, 1_000_000) for block in (103, 100, 102, 101)))
         self.assertEqual([102, 103], [row["block"] for row in counts.measured(rows, 2)])
         self.assertEqual(4, len(counts.measured(rows, None)))
+
+    def test_expected_blocks_use_the_exact_zero_based_payload_positions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "data"
+            data.mkdir()
+            payloads = data / "payloads.jsonl"
+            payloads.write_text(
+                "\n".join(
+                    json.dumps({"jsonrpc": "2.0", "method": "engine_newPayloadV3", "params": [{"blockNumber": hex(block)}]})
+                    for block in (99, 100, 101, 102)
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            indices = root / "indices.txt"
+            indices.write_text("1\n2\n3\n", encoding="utf-8")
+            self.assertEqual([100, 101, 102], counts.read_expected_blocks(Path("payloads.jsonl"), indices, data))
+            self.assertEqual([100, 101, 102], counts.read_expected_blocks(payloads, indices))
+
+            duplicate_payloads = data / "duplicate.jsonl"
+            duplicate_payloads.write_text(
+                "\n".join(
+                    json.dumps({"jsonrpc": "2.0", "method": "engine_newPayloadV3", "params": [{"blockNumber": hex(block)}]})
+                    for block in (99, 100, 100, 102)
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            duplicate_indices = root / "duplicate-indices.txt"
+            duplicate_indices.write_text("1\n2\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate block numbers"):
+                counts.read_expected_blocks(duplicate_payloads, duplicate_indices)
+
+    def test_count_filter_requires_every_expected_block_and_tolerates_duplicates(self):
+        text = "\n".join(
+            [count_line(99, 900_000), count_line(100, 1_000_000), count_line(101, 1_000_000),
+             count_line(101, 1_100_000), count_line(102, 1_000_000)]
+        )
+        filtered = counts.filter_count_lines(text, [100, 101, 102])
+        self.assertEqual([100, 101, 102], [int(counts.BLOCK_LINE.search(line).group(1)) for line in filtered])
+        self.assertIn("instr=1100000", filtered[1])
+        with self.assertRaisesRegex(ValueError, "expected block 102"):
+            counts.filter_count_lines("\n".join(count_line(block, 1_000_000) for block in (99, 100, 101)), [100, 101, 102])
+        with self.assertRaisesRegex(ValueError, "counter stopped"):
+            counts.filter_count_lines("\n".join(count_line(block, 1_000_000) for block in (100, 101, 102)) + "\nEXPB-COUNT stopped: read failed", [100, 101, 102])
 
 
 class ReportTests(unittest.TestCase):

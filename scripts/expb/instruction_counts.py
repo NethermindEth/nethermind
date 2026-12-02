@@ -8,8 +8,9 @@ A client run with NETHERMIND_COUNT_INSTRUCTIONS=1 logs one `EXPB-COUNT block=...
 user-space instructions and cycles its processing thread retired, the bytes it allocated, and the split into
 transaction execution, roots and commit.
 
-  parse LOG CSV                      keep the block lines of a run log as a CSV
-  report --pr FILE [--master FILE]   print the markdown section for the PR comment or the step summary
+  parse LOG CSV                                      keep the block lines of a run log as a CSV
+  verify --log LOG --payloads FILE --indices FILE    keep exactly the measured block lines
+  report --pr FILE [--master FILE]                   print the markdown section for the PR comment or the step summary
 
 report reads either a run log (or its EXPB-COUNT lines) or a CSV written by parse.
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import math
 import re
 import statistics
@@ -27,6 +29,7 @@ from pathlib import Path
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 BLOCK_LINE = re.compile(r"EXPB-COUNT block=(\d+)(.*)$")
 FIELD = re.compile(r"(\w+)=(\S+)")
+HEX_BLOCK = re.compile(r"0x[0-9a-fA-F]+\Z")
 
 COLUMNS = [
     "block", "txs", "gas", "instr", "cycles", "alloc",
@@ -82,6 +85,80 @@ def parse_log(text: str) -> list[dict]:
         row["gc"] = fields.get("gc", "")
         rows[row["block"]] = row
     return [rows[number] for number in sorted(rows)]
+
+
+def read_request_indices(path: Path) -> list[int]:
+    """Read the unique zero-based EXPB payload indices from the validated timing table."""
+    indices = []
+    seen = set()
+    for line_number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        value = raw.strip()
+        if not value or not value.isdigit():
+            raise ValueError(f"request index line {line_number} is not a non-negative integer")
+        index = int(value)
+        if index in seen:
+            raise ValueError(f"request index {index} occurs more than once")
+        seen.add(index)
+        indices.append(index)
+    if not indices:
+        raise ValueError("the timing table contains no request indices")
+    return indices
+
+
+def read_expected_blocks(payloads: Path, indices: Path, data_dir: Path | None = None) -> list[int]:
+    """Read JSON-RPC newPayload block numbers at EXPB's exact zero-based payload positions."""
+    payloads = payloads if payloads.is_absolute() or data_dir is None else data_dir / payloads
+    request_indices = read_request_indices(indices)
+    wanted = set(request_indices)
+    blocks = {}
+    with payloads.open(encoding="utf-8") as handle:
+        for line_index, raw in enumerate(handle):
+            if line_index not in wanted:
+                continue
+            try:
+                payload = json.loads(raw)
+                block_number = payload["params"][0]["blockNumber"]
+            except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
+                raise ValueError(f"payload line {line_index} has no newPayload blockNumber") from error
+            if not isinstance(block_number, str) or not HEX_BLOCK.fullmatch(block_number):
+                raise ValueError(f"payload line {line_index} has an invalid blockNumber")
+            blocks[line_index] = int(block_number, 16)
+            if len(blocks) == len(wanted):
+                break
+    missing = sorted(wanted.difference(blocks))
+    if missing:
+        raise ValueError(f"payload file has no line for request index {missing[0]}")
+    expected_blocks = [blocks[index] for index in request_indices]
+    if len(set(expected_blocks)) != len(expected_blocks):
+        raise ValueError("request indices resolve to duplicate block numbers")
+    return expected_blocks
+
+
+def filter_count_lines(text: str, expected_blocks: list[int]) -> list[str]:
+    """Keep the last valid count line for every expected block, rejecting incomplete runs."""
+    clean = ANSI.sub("", text)
+    if "EXPB-COUNT stopped:" in clean:
+        raise ValueError("the instruction counter stopped; refusing incomplete counts")
+
+    expected = set(expected_blocks)
+    rows = {}
+    for raw in clean.splitlines():
+        match = BLOCK_LINE.search(raw)
+        if not match:
+            continue
+        block = int(match.group(1))
+        if block not in expected:
+            continue
+        fields = dict(FIELD.findall(match.group(2)))
+        instruction_count = fields.get("instr")
+        if instruction_count is None or not instruction_count.isdigit():
+            raise ValueError(f"count line for expected block {block} has no valid instruction count")
+        rows[block] = raw
+
+    missing = [block for block in expected_blocks if block not in rows]
+    if missing:
+        raise ValueError(f"no instruction count was logged for expected block {missing[0]}")
+    return [rows[block] for block in sorted(expected)]
 
 
 def write_csv(rows: list[dict], path: Path) -> None:
@@ -295,6 +372,13 @@ def main(argv: list[str] | None = None) -> int:
     parse.add_argument("log", type=Path)
     parse.add_argument("csv", type=Path)
 
+    verify = commands.add_parser("verify", help="keep exactly the measured block lines from a run log")
+    verify.add_argument("--log", type=Path, required=True)
+    verify.add_argument("--payloads", type=Path, required=True, help="the scenario's JSONL payload file")
+    verify.add_argument("--indices", type=Path, required=True, help="validated zero-based timing-table request indices")
+    verify.add_argument("--data-dir", type=Path, help="base directory for a relative payloads path")
+    verify.add_argument("--output", type=Path, required=True)
+
     report = commands.add_parser("report", help="print the markdown section")
     report.add_argument("--pr", type=Path, required=True, help="the run to report")
     report.add_argument("--master", type=Path, help="the run to compare with; a missing file says there is no baseline")
@@ -309,6 +393,16 @@ def main(argv: list[str] | None = None) -> int:
         rows = parse_log(args.log.read_text(encoding="utf-8", errors="replace"))
         write_csv(rows, args.csv)
         print(f"{len(rows)} blocks counted")
+        return 0
+
+    if args.command == "verify":
+        try:
+            expected_blocks = read_expected_blocks(args.payloads, args.indices, args.data_dir)
+            lines = filter_count_lines(args.log.read_text(encoding="utf-8", errors="replace"), expected_blocks)
+        except (OSError, ValueError) as error:
+            print(f"Instruction count validation failed: {error}", file=sys.stderr)
+            return 2
+        args.output.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return 0
 
     before_label, _, after_label = args.labels.partition(",")

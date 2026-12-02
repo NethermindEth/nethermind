@@ -986,7 +986,7 @@ jobs:
       MEASUREMENT_SOURCE: ${{ needs.resolve.outputs.measurement_source }}
     steps:
       - name: Check out profiling validation scripts
-        if: needs.resolve.outputs.perf == 'true'
+        if: needs.resolve.outputs.perf == 'true' || matrix.cell.mode == 'instructions'
         uses: actions/checkout@v6
         with:
           path: expb-ci-tools
@@ -1360,6 +1360,7 @@ jobs:
           "${YQ}" '.resources' "${RENDERED_CONFIG_FILE}"
 
           expected_amount="$("${YQ}" -r ".scenarios.\"${scenario_key}\".amount // \"\"" "${RENDERED_CONFIG_FILE}")"
+          payloads_file="$(SK="${scenario_key}" "${YQ}" -r '.scenarios.[strenv(SK)].payloads // ""' "${RENDERED_CONFIG_FILE}")"
           snapshot_source="$(SK="${scenario_key}" "${YQ}" -r '.scenarios.[strenv(SK)].snapshot_source // ""' "${RENDERED_CONFIG_FILE}")"
           startup_block=""
           if [[ "${CLIENT}" == "nethermind" && "${PAYLOAD_SET}" == "fusaka" && "${STATE_LAYOUT}" == "flat" && -n "${FLAT_SNAPSHOT_BLOCK_DIR}" && "${snapshot_source}" == "${FLAT_SNAPSHOT_BLOCK_DIR}" ]]; then
@@ -1377,6 +1378,7 @@ jobs:
           fi
           echo "startup_block=${startup_block}" >> "${GITHUB_OUTPUT}"
           echo "expected_amount=${expected_amount}" >> "${GITHUB_OUTPUT}"
+          echo "payloads_file=${payloads_file}" >> "${GITHUB_OUTPUT}"
           echo "rendered_config_file=${RENDERED_CONFIG_FILE}" >> "${GITHUB_OUTPUT}"
 
       - name: Install or upgrade expb
@@ -1732,6 +1734,9 @@ jobs:
           MEASUREMENT_MODE: ${{ needs.resolve.outputs.measurement_mode }}
           MEASUREMENT_SOURCE: ${{ needs.resolve.outputs.measurement_source }}
           EXPECTED_AMOUNT: ${{ steps.render-config.outputs.expected_amount }}
+          PAYLOADS_FILE: ${{ steps.render-config.outputs.payloads_file }}
+          EXPB_DATA_DIR: ${{ needs.resolve.outputs.expb_data_dir }}
+          INSTRUCTION_COUNTS_SCRIPT: ${{ github.workspace }}/expb-ci-tools/scripts/expb/instruction_counts.py
           CELL_MODE: ${{ matrix.cell.mode }}
         run: |
           set -euo pipefail
@@ -1786,27 +1791,11 @@ jobs:
             exit 1
           fi
 
-          # An instruction cell keeps the client's EXPB-COUNT lines, one per block, for the report and the master
-          # baseline; every measured block must have one, or the counter did not run.
+          # An instruction cell keeps only the client's EXPB-COUNT lines for the exact payloads measured by EXPB. The
+          # request table is validated below before it is used to select the corresponding JSONL payload positions.
           counts_file="${RUNNER_TEMP}/expb-counts.log"
           rm -f "${counts_file}"
           counts_status="not-requested"
-          if [[ "${CELL_MODE:-}" == "instructions" ]]; then
-            grep -a 'EXPB-COUNT' "${clean_log}" > "${counts_file}" || true
-            # Distinct block numbers in order. The measured payloads are the last EXPECTED_AMOUNT of them and follow one
-            # another, so they must span exactly that many numbers; warm-up blocks and repeats don't count towards it.
-            mapfile -t counted_blocks < <(grep -oa 'EXPB-COUNT block=[0-9]*' "${counts_file}" | cut -d= -f2 | sort -nu)
-            counted=${#counted_blocks[@]}
-            echo "Instruction counts: ${counted} blocks."
-            if [[ "${EXPECTED_AMOUNT}" =~ ^[1-9][0-9]*$ ]] && (( counted >= EXPECTED_AMOUNT )) \
-              && (( counted_blocks[counted - 1] - counted_blocks[counted - EXPECTED_AMOUNT] + 1 == EXPECTED_AMOUNT )) \
-              && ! grep -q 'EXPB-COUNT stopped:' "${counts_file}"; then
-              counts_status="ok"
-            else
-              counts_status="missing"
-              grep -m 5 'EXPB-COUNT' "${counts_file}" || echo "The client logged no EXPB-COUNT lines."
-            fi
-          fi
 
           warmup_status="not-requested"
           if [[ "${MEASUREMENT_MODE}" == "compute-warm" ]]; then
@@ -1886,6 +1875,25 @@ jobs:
           else
             echo "::error::No usable amount ('${EXPECTED_AMOUNT}') in the rendered config; benchmark completeness cannot be checked."
             exit 1
+          fi
+
+          if [[ "${CELL_MODE:-}" == "instructions" ]]; then
+            counts_candidate="${counts_file}.candidate"
+            rm -f "${counts_candidate}"
+            if python3 "${INSTRUCTION_COUNTS_SCRIPT}" verify \
+              --log "${clean_log}" \
+              --payloads "${PAYLOADS_FILE}" \
+              --indices "${request_ids}" \
+              --data-dir "${EXPB_DATA_DIR:-}" \
+              --output "${counts_candidate}"; then
+              mv "${counts_candidate}" "${counts_file}"
+              counts_status="ok"
+              echo "Instruction counts verified for ${EXPECTED_AMOUNT} measured payloads."
+            else
+              counts_status="missing"
+              rm -f "${counts_candidate}"
+              echo "The client did not log every exact measured block count."
+            fi
           fi
 
           compute_percentiles() {

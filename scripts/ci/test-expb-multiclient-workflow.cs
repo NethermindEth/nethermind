@@ -227,12 +227,22 @@ else foreach (var (cpu, cpuset, infra, expectedCpuSet, expectedInfra) in new[] {
 {
     var directory = Directory.CreateDirectory(Path.Combine(tests.DirectoryPath, Guid.NewGuid().ToString("N"))).FullName;
     var logPath = Path.Combine(directory, "run.log");
+    var payloads = Path.Combine(directory, "payloads.jsonl");
     File.WriteAllText(logPath, contents);
+    File.WriteAllText(payloads, """
+{"jsonrpc":"2.0","method":"engine_newPayloadV3","params":[{"blockNumber":"0x63"}]}
+{"jsonrpc":"2.0","method":"engine_newPayloadV3","params":[{"blockNumber":"0x64"}]}
+{"jsonrpc":"2.0","method":"engine_newPayloadV3","params":[{"blockNumber":"0x65"}]}
+{"jsonrpc":"2.0","method":"engine_newPayloadV3","params":[{"blockNumber":"0x66"}]}
+""");
     var environment = new Dictionary<string, string>()
     {
         ["RAW_RUN_LOG"] = logPath, ["RUNNER_TEMP"] = directory, ["TAG"] = "latest-0", ["RUN"] = "1",
         ["RUN_OUTCOME"] = "success", ["MEASUREMENT_SOURCE"] = "engine-api", ["MEASUREMENT_MODE"] = "standard",
-        ["EXPECTED_AMOUNT"] = "3", ["GITHUB_STEP_SUMMARY"] = Path.Combine(directory, "summary"), ["LC_ALL"] = "C.UTF-8"
+        ["EXPECTED_AMOUNT"] = "3", ["PAYLOADS_FILE"] = payloads,
+        ["EXPB_DATA_DIR"] = directory,
+        ["INSTRUCTION_COUNTS_SCRIPT"] = Path.Combine(workflow.Root, "scripts/expb/instruction_counts.py"),
+        ["GITHUB_STEP_SUMMARY"] = Path.Combine(directory, "summary"), ["LC_ALL"] = "C.UTF-8"
     };
     foreach (var (key, value) in overrides) environment[key] = value;
     var (code, values, log) = Run("set +e\n" + analyzer, environment);
@@ -367,6 +377,8 @@ tests.Case("dispatch counts instructions of one nethermind image", () =>
     Require(values["mode"] == "single" && values["measurement_mode"] == "instructions", "instruction dispatch mode");
     Require(JsonNode.DeepEquals(JsonNode.Parse(values["cells"]), JsonNode.Parse("""[{"id":"fusaka","payload_set":"fusaka","amount":"25","delay_seconds":"0","mode":"instructions"}]""")), "instruction dispatch cell");
 });
+tests.Case("instruction cells check out the verifier", () =>
+    Contains(text, "if: needs.resolve.outputs.perf == 'true' || matrix.cell.mode == 'instructions'"));
 foreach (var (key, value, message) in new[]
 {
     ("DISPATCH_CLIENT", "reth", "measurement_mode=instructions is Nethermind-only"),
@@ -428,14 +440,28 @@ if (yq.Length > 0)
         var timing = RenderScenario("timing", "", "");
         Require(timing["extra_env"] is null && timing["cap_add"] is null && !(timing["extra_flags"]?.AsArray().Any(flag => flag!.ToString() == "--Blocks.PreWarming=None") ?? false), "timing cell got the counting setup");
     });
-foreach (var (blocks, status) in new[] { (new[] { 100, 101, 102 }, "ok"), (new[] { 50, 100, 101, 102 }, "ok"), (new[] { 100, 101 }, "missing"), (new[] { 100, 101, 103 }, "missing"), (new[] { 100, 101, 101 }, "missing") })
+foreach (var (blocks, status) in new[]
+{
+    (new[] { 100, 101, 102 }, "ok"),
+    (new[] { 50, 100, 101, 102 }, "ok"),
+    (new[] { 100, 101, 101, 102 }, "ok"),
+    (new[] { 99, 100, 101 }, "missing"),
+    (new[] { 100, 101 }, "missing"),
+    (new[] { 100, 101, 103 }, "missing"),
+    (new[] { 100, 101, 101 }, "missing")
+})
     tests.Case($"instruction cell counts every measured block {string.Join(',', blocks)}", () =>
     {
         var counts = string.Concat(blocks.Select(block => $"EXPB-COUNT block={block} instr=1000 cycles=500\n"));
         var (code, values, log, _) = Analyze(counts + Table(3), ("CELL_MODE", "instructions"));
         Require(code == 0 && values["counts_status"] == status, log);
-        var kept = File.ReadAllText(Path.Combine(Path.GetDirectoryName(values["metrics_file"])!, "expb-counts.log"));
-        Require(kept.Split("EXPB-COUNT block=").Length - 1 == blocks.Length, "counted lines not kept");
+        var countsPath = Path.Combine(Path.GetDirectoryName(values["metrics_file"])!, "expb-counts.log");
+        if (status == "ok")
+        {
+            var kept = File.ReadAllText(countsPath);
+            Require(kept.Split("EXPB-COUNT block=").Length - 1 == 3 && !kept.Contains("block=50", StringComparison.Ordinal), "counted lines not kept");
+        }
+        else Require(!File.Exists(countsPath), "incomplete counts were kept");
     });
 tests.Case("adjacent warm-up cannot replace a measured block after counting stops", () =>
 {
