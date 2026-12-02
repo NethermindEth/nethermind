@@ -134,6 +134,16 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
         }
     }
 
+    public (bool? Verdict, Inputs? Retained) Lookup(Hash256 blockHash)
+    {
+        lock (_lock)
+        {
+            if (_verdicts.TryGetValue(blockHash, out Verdict verdict)) return (verdict.Satisfied, null);
+            if (_recentVerdicts.TryGet(blockHash, out bool recent)) return (recent, null);
+            return (null, _tips.TryGetValue(blockHash, out Inputs? retained) ? retained : null);
+        }
+    }
+
     public bool TryGet(Hash256 blockHash, [NotNullWhen(true)] out Inputs? inputs)
     {
         lock (_lock) return _tips.TryGetValue(blockHash, out inputs);

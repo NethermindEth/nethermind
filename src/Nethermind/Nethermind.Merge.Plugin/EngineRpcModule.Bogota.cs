@@ -118,9 +118,8 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     /// <returns><c>null</c> when the head was not seen by <c>engine_newPayloadV6</c> or its check is undecidable.</returns>
     private async Task<bool?> HeadInclusionVerdict(Hash256 headBlockHash)
     {
-        if (RetainedInclusionInputs.TryGetVerdict(headBlockHash, out bool kept)) return kept;
-        if (RetainedInclusionInputs.TryGetRecentVerdict(headBlockHash, out bool recent)) return recent;
-        if (!RetainedInclusionInputs.TryGet(headBlockHash, out InclusionInputRetention.Inputs? retained)) return null;
+        (bool? cached, InclusionInputRetention.Inputs? retained) = RetainedInclusionInputs.Lookup(headBlockHash);
+        if (cached.HasValue || retained is null) return cached;
 
         bool? verdict = await _inclusionChecks.CheckAsync(retained.ExecutionPayload, retained.InclusionLists, retained.OmissionClaims, CancellationToken.None);
         if (verdict is { } satisfied) RetainedInclusionInputs.Decide(retained, satisfied);

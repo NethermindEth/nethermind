@@ -219,6 +219,25 @@ public class InclusionInputRetentionTests
     }
 
     [Test]
+    public void Lookup_returns_the_verdict_that_replaced_retained_inputs()
+    {
+        InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
+        retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
+        (bool? undecided, InclusionInputRetention.Inputs? retained) = retention.Lookup(Payload.BlockHash);
+
+        retention.Decide(retained!, false);
+        (bool? decided, InclusionInputRetention.Inputs? released) = retention.Lookup(Payload.BlockHash);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(undecided, Is.Null);
+            Assert.That(retained, Is.Not.Null);
+            Assert.That(decided, Is.False);
+            Assert.That(released, Is.Null);
+        }
+    }
+
+    [Test]
     public void Child_submission_retires_the_verdict_of_its_parent()
     {
         InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
