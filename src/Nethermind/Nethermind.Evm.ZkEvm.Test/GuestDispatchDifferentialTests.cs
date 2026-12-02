@@ -240,13 +240,11 @@ public class GuestDispatchDifferentialTests
             AddressWord(ContextAccount), AddressWord(ContextCaller), ContextCallValue
         ];
         Assert.That(Convert.ToHexString(output), Is.EqualTo(string.Concat(expected.Select(static word => Convert.ToHexString(word.ToBigEndian())))));
-
-        static UInt256 AddressWord(Address address) => new(address.Bytes, isBigEndian: true);
     }
 
     /// <remarks>
-    /// A frame calls a child that returns its ADDRESS and CALLER, then delegates to it, so the second child frame can run in
-    /// the environment the first one returned to the pool, with another account and caller than those it read.
+    /// A frame calls a child that returns its ADDRESS and CALLER, then delegates to it, so the second child frame runs in
+    /// the environment the VM keeps at that call depth, whose limbs the first one kept for another account and caller.
     /// </remarks>
     [Test]
     public void Frame_words_follow_reused_environments()
@@ -277,9 +275,35 @@ public class GuestDispatchDifferentialTests
             .. call is Instruction.CALL ? [(byte)Instruction.PUSH0] : (byte[])[],
             (byte)Instruction.PUSH20, .. child.Bytes, (byte)Instruction.GAS, (byte)call, (byte)Instruction.POP
         ];
-
-        static UInt256 AddressWord(Address address) => new(address.Bytes, isBigEndian: true);
     }
+
+    /// <remarks>
+    /// COINBASE runs twice on one VM, the second time from the limbs the first one kept. A block of the same fork with
+    /// another beneficiary, which differs in every limb, follows, so limbs kept for the first beneficiary show.
+    /// </remarks>
+    [Test]
+    public void Coinbase_follows_the_block_context()
+    {
+        Address[] beneficiaries = [ContextAddress(0xc0), ContextAddress(0xe0)];
+        byte[] code =
+        [
+            .. StoreWords([Instruction.COINBASE, Instruction.COINBASE], 0),
+            (byte)Instruction.PUSH1, 2 * EvmStack.WordSize, (byte)Instruction.PUSH0, (byte)Instruction.RETURN
+        ];
+        GuestTransactionVirtualMachine vm = new(code, ContextOrigin, ContextGasPrice);
+
+        foreach (Address beneficiary in beneficiaries)
+        {
+            vm.SetBlockExecutionContext(new BlockExecutionContext(
+                new BlockHeader(Hash256.Zero, Hash256.Zero, beneficiary, UInt256.Zero, 1, 60_000_000, 1, []), Osaka.Instance));
+            byte[] output = vm.Call(code, 1_000_000, ContextAccount, ContextCaller, ContextCallValue);
+
+            string word = Convert.ToHexString(AddressWord(beneficiary).ToBigEndian());
+            Assert.That(Convert.ToHexString(output), Is.EqualTo(word + word), beneficiary.ToString());
+        }
+    }
+
+    private static UInt256 AddressWord(Address address) => new(address.Bytes, isBigEndian: true);
 
     /// <summary>Code that stores <paramref name="words"/> in consecutive memory words from <paramref name="offset"/>.</summary>
     private static IEnumerable<byte> StoreWords(Instruction[] words, byte offset) =>

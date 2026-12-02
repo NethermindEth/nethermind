@@ -2307,7 +2307,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// <summary>An opcode that pushes an address of the context, from the limbs last pushed for it.</summary>
         /// <remarks>
         /// The limbs are kept for the address instance they were read from. Any other instance, a short gas or a full
-        /// stack runs <see cref="ExecutePushContextWord{TWord}"/>, which reads the limbs again and keeps them.
+        /// stack runs <see cref="ExecutePushContextWord{TWord}"/>, which reads the limbs again and keeps them when it
+        /// pushes the word, and hands a short gas or a full stack on to the shared handler.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2324,7 +2325,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             VirtualMachine<TGasPolicy> vm = state.Vm;
             ref AddressWordCache cache = ref TWord.Cache(vm);
-            if (ReferenceEquals(cache.Key, TWord.Address(vm)) && head < EvmStack.MaxStackSize - 1 && ChargeUntested(ref gas, BaseGasCost.GasCost))
+            if (TWord.IsAvailable(vm) && ReferenceEquals(cache.Key, TWord.Address(vm)) && head < EvmStack.MaxStackSize - 1 && ChargeUntested(ref gas, BaseGasCost.GasCost))
             {
                 ref ulong slot = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 0));
                 slot = cache.U0;
