@@ -19,7 +19,12 @@ public sealed partial class LeanSphincsVerifierPrecompile(ILeanSphincsVerifier v
     // EIP8141-ISSUE: the spec fixes a 7,740-byte signature; the native backend uses leanVM's parameters, which agree.
     private const int InputLength = 2 * 32 + Eip8141Constants.LeanSphincsSignatureSize;
 
+    private const int VerifiedInputCapacity = 1 << 12;
+
     public static LeanSphincsVerifierPrecompile Instance { get; } = new(DefaultVerifier);
+
+    // Per instance, so a verdict is only ever reused with the verifier that reached it.
+    private readonly VerifiedInputCache? _verified = ZkEvmFlag.IsActive ? null : new(VerifiedInputCapacity);
 
     public static Address Address => Eip8141Constants.LeanSphincsVerifierAddress;
 
@@ -37,8 +42,13 @@ public sealed partial class LeanSphincsVerifierPrecompile(ILeanSphincsVerifier v
     public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
     {
         ReadOnlySpan<byte> input = inputData.Span;
-        return input.Length == InputLength && verifier.Verify(new ValueHash256(input[..32]), new ValueHash256(input[32..64]), input[64..])
-            ? FrameTxVerifierResult.Success
-            : Errors.Failed;
+        if (input.Length != InputLength) return Errors.Failed;
+
+        ValueHash256 key = default;
+        if (_verified?.Contains(input, out key) == true) return FrameTxVerifierResult.Success;
+        if (!verifier.Verify(new ValueHash256(input[..32]), new ValueHash256(input[32..64]), input[64..])) return Errors.Failed;
+
+        _verified?.Add(in key);
+        return FrameTxVerifierResult.Success;
     }
 }

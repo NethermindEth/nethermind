@@ -111,7 +111,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     /// EIP-8141 pure context: every opcode that reads the call's context, another account, the chain, the block or the
     /// transaction, and every opcode the pure context does not admit, halts exceptionally.
     /// </summary>
-    /// <remarks>Rebuilt for each proof frame because the source table can be a filtered one refilled in place.
+    /// <remarks>Rebuilt only when the source table changes; a filtered source refilled in place drops the cached build.
     /// <c>STATICCALL</c> stays and refuses non-precompile targets. <c>PUSH2</c> runs unfused, as the untraced one otherwise
     /// runs a following EIP-7979 <c>CALLSUB</c> without dispatching it.</remarks>
     private void PreparePureOpcodes<TTracingInst, TCancelable>(IReleaseSpec spec)
@@ -119,8 +119,17 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TCancelable : struct, IFlag
     {
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] source = _opcodeHandlers;
+        bool unfusePush2 = !TTracingInst.IsActive && spec.IsEip7979Enabled;
+        if (_pureOpcodeHandlers is not null && _pureSource == source && _pureUnfusedPush2 == unfusePush2)
+        {
+            _opcodeHandlers = _pureOpcodeHandlers;
+            return;
+        }
+
         if (_pureOpcodeHandlers is null || _pureOpcodeHandlers.Length != source.Length)
             _pureOpcodeHandlers = new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[source.Length];
+        _pureSource = source;
+        _pureUnfusedPush2 = unfusePush2;
 
         // Every undefined opcode holds the one bad-instruction entry, in both halves of a table; 0x0c is never assigned.
         const int NeverAssigned = 0x0c;
@@ -128,7 +137,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         for (int i = 0; i < source.Length; i++)
             _pureOpcodeHandlers[i] = IsAdmittedInPureContext((Instruction)(i % FallbackHandlersOffset)) ? source[i] : badInstruction;
 
-        if (!TTracingInst.IsActive && spec.IsEip7979Enabled)
+        if (unfusePush2)
         {
             delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> push2 =
                 OpcodeHandler<Push2Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
@@ -140,6 +149,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _pureOpcodeHandlers;
+    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _pureSource;
+    private bool _pureUnfusedPush2;
 
     /// <summary>Whether <paramref name="opcode"/> may run in the EIP-8141 pure context.</summary>
     /// <remarks>An allowlist, so an opcode a later EIP introduces halts until that EIP admits it.</remarks>
@@ -172,6 +183,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             _filteredTracedSource = _opcodeHandlers;
             _filteredSilentSource = silent;
             _filteredInstructionMask = mask;
+            if (_pureSource == _filteredOpcodeHandlers) _pureSource = null;
             for (int opcode = 0; opcode < _filteredOpcodeHandlers.Length; opcode++)
             {
                 _filteredOpcodeHandlers[opcode] = (mask & (UInt256.One << opcode)) != UInt256.Zero
