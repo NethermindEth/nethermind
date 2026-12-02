@@ -719,11 +719,12 @@ public partial class VirtualMachine<TGasPolicy>(
     /// A rejection pushes zero, stages the revert data as return data and leaves the remaining gas with the
     /// caller, so the nonce and the address warmth are unchanged. Unlike <see cref="OnValueTransferCallPrecheck"/>,
     /// the hook reports no consumed gas: it runs before any gas is reserved for the creation, so a rejection has no
-    /// reservation to charge and costs the caller the operation's own gas only. State and access-list changes made by
-    /// the hook persist whether the creation is then rejected, fails a later check or proceeds. The hook must not
-    /// change the creator's nonce: the address it is given is derived from the nonce read before the hook. If the hook
-    /// leaves the nonce and salted init-code bytes unchanged, the creation reuses that address; otherwise it reloads
-    /// and rehashes the changed input before it proceeds. The default continues.
+    /// reservation to charge and costs the caller the operation's own gas only. The address is derived from the creator's
+    /// nonce before the hook. If the hook changes the nonce or salted init-code bytes, execution reloads and rehashes the
+    /// input. If the resulting destination differs from the approved address,
+    /// creation returns zero with empty return data and keeps the existing no-child-gas rejection accounting. State and
+    /// access-list changes made by the hook are journaled and persist whether creation is rejected, fails a later check or
+    /// proceeds. The default continues.
     /// </remarks>
     protected internal virtual byte[]? OnValueTransferCreatePrecheck(Address creator, Address contractAddress, in UInt256 value) => null;
 

@@ -229,8 +229,9 @@ public static partial class EvmInstructions
         }
 
         // Load the initialization code from memory based on the specified position and length. A value-bearing hooked
-        // CREATE2/TCREATE already loaded and hashed it for the precheck. Keep that work when the hook left memory
-        // unchanged, but retain the normal loader for a hook that changed the input.
+        // CREATE2/TCREATE already loaded and hashed the input for the precheck. Reuse that snapshot when the hook left
+        // memory unchanged. A nonce or input change recomputes the target below. A different target is rejected with
+        // zero and empty return data instead of following an address the hook did not approve.
         ReadOnlyMemory<byte> initCode;
         bool reusedPrecheckInitCode = false;
         if (TOpCreate.HasOpcodeHooks && precheckInitCodeSnapshot is not null
