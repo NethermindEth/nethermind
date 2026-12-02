@@ -3,7 +3,6 @@
 
 using System;
 using System.IO;
-using Nethermind.Api;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.State;
@@ -12,13 +11,11 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Evm.TransactionProcessing;
-using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
 

@@ -27,7 +27,6 @@ using Nethermind.Network;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State;
 using Nethermind.Synchronization.FastSync;
-using Nethermind.Synchronization;
 
 namespace Nethermind.Arkiv;
 

@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
-using Nethermind.Evm;
 using Nethermind.Evm.State;
 
 namespace Nethermind.Arkiv.Execution;
