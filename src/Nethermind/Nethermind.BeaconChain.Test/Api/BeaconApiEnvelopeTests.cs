@@ -203,6 +203,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
 
     [TestCase(null, TestName = "Events_without_a_topics_query_parameter_is_400")]
     [TestCase("chain_reorg", TestName = "Events_with_an_unsupported_topic_is_400_naming_the_supported_set")]
+    [TestCase("head&topics=chain_reorg", TestName = "Events_with_an_unsupported_topic_in_repeated_query_values_is_400")]
     public async Task Events_rejects_missing_or_unsupported_topics(string? topic)
     {
         using HttpResponseMessage response = await _host.Client.GetAsync(topic is null ? "/eth/v1/events" : $"/eth/v1/events?topics={topic}");

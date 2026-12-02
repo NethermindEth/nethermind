@@ -24,6 +24,10 @@ public sealed partial class KeccakHash
     /// <summary>Largest padded length the batch kernels are used with, four rate blocks.</summary>
     internal const int MaxBatchablePaddedLength = 4 * RateBlockLength;
 
+    /// <summary>Number of <see cref="ulong"/> elements per rate lane in <see cref="ComputeShortBatchPrefixes"/> (5 rate lanes of 8 elements each).</summary>
+    internal const int ShortBatchLaneStride = 8;
+    internal const int ShortBatchRateLanes = 5;
+
     internal static bool ArmSha3BatchSupported =>
 #if ZK_EVM
         false;
@@ -68,6 +72,23 @@ public sealed partial class KeccakHash
         }
     }
 
+    /// <summary>Hashes up to eight transposed short pre-padded messages (five rate lanes of <see cref="ShortBatchLaneStride"/> <see cref="ulong"/>s) into the first 8 bytes of each digest.</summary>
+    /// <remarks>The caller supplies a supported kernel width, five rate lanes with <paramref name="width"/> populated elements at stride <see cref="ShortBatchLaneStride"/>, and <paramref name="width"/> output <see cref="ulong"/> slots.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void ComputeShortBatchPrefixes(ref ulong lanes, int width, ref ulong outputPrefixes)
+    {
+        Debug.Assert(width is 2 or 4 or 8 && width == GetBatchWidth(width));
+#if !ZK_EVM
+        if (ArmSha3BatchSupported)
+        {
+            ComputeShortPairArmSha3(ref lanes, ref outputPrefixes);
+            return;
+        }
+#endif
+        if (width == 8) ComputeShortBlocks8Avx512(ref lanes, ref outputPrefixes);
+        else ComputeShortBlocks4Avx2(ref lanes, ref outputPrefixes);
+    }
+
     private const int HASH_SIZE = 32;
     private const int STATE_SIZE = 200;
     private const int STATE_LANES = STATE_SIZE / sizeof(ulong);
@@ -76,8 +97,9 @@ public sealed partial class KeccakHash
     // size <= STATE_SIZE / 3. Covers every standard Keccak width; 512 bits is the widest at 64 bytes.
     private const int MAX_HASH_SIZE = STATE_SIZE / 3;
     private const int ROUNDS = 24;
+    private const ulong FinalRoundConstant = 0x8000000080008008UL;
 
-    private static readonly ulong[] RoundConstants =
+    private static ReadOnlySpan<ulong> RoundConstantsSpan =>
     [
         0x0000000000000001UL, 0x0000000000008082UL, 0x800000000000808aUL,
         0x8000000080008000UL, 0x000000000000808bUL, 0x0000000080000001UL,
@@ -86,8 +108,10 @@ public sealed partial class KeccakHash
         0x000000008000808bUL, 0x800000000000008bUL, 0x8000000000008089UL,
         0x8000000000008003UL, 0x8000000000008002UL, 0x8000000000000080UL,
         0x000000000000800aUL, 0x800000008000000aUL, 0x8000000080008081UL,
-        0x8000000000008080UL, 0x0000000080000001UL, 0x8000000080008008UL
+        0x8000000000008080UL, 0x0000000080000001UL, FinalRoundConstant
     ];
+
+    private static readonly ulong[] RoundConstants = RoundConstantsSpan.ToArray();
 
     private byte[] _remainderBuffer = [];
     private ulong[] _state = [];
