@@ -8,6 +8,8 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Nethermind.Config;
+using Nethermind.Core.Exceptions;
 
 namespace Nethermind.Arkiv.Native;
 
@@ -121,8 +123,17 @@ internal static unsafe partial class ArkivNative
         fixed (byte* g = genesis)
         fixed (byte* d = dir)
         {
-            int status = arkiv_open(g, (nuint)genesis.Length, d, (nuint)dir.Length, out byte* ptr, out nuint len);
-            return Take(status, ptr, len);
+            try
+            {
+                int status = arkiv_open(g, (nuint)genesis.Length, d, (nuint)dir.Length, out byte* ptr, out nuint len);
+                return Take(status, ptr, len);
+            }
+            catch (Exception exception) when (exception is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
+            {
+                throw new InvalidConfigurationException(
+                    $"Arkiv is enabled, but its native library could not be loaded from '{_libraryPath ?? Library}'. Build src/native/arkiv-ffi first (for example with -p:BuildArkivNative=true), or set Arkiv.NativeLibrary to a usable library path.",
+                    ExitCodes.ConflictingConfigurations);
+            }
         }
     }
 
