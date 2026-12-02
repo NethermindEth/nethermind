@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Int256;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -45,7 +46,7 @@ namespace Nethermind.Synchronization.Blocks
             (PeerInfo? Info, long TransferSpeed) fastestPeer = (currentPeer, currentSpeed);
             (PeerInfo? Info, long TransferSpeed) bestDiffPeer = (currentPeer, currentSpeed);
 
-            UInt256 localTotalDiff = blockTree.BestSuggestedHeader?.TotalDifficulty ?? UInt256.Zero;
+            UInt256 localTotalDiff = (blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? blockTree.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero;
 
             foreach (PeerInfo info in peers)
             {

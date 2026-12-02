@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -486,7 +487,7 @@ public class PowForwardHeaderProvider(
     /// <summary>Whether the seal validator needs a range hint to validate <paramref name="header"/>.</summary>
     protected virtual bool NeedsSealHint(BlockHeader header) => true;
 
-    protected virtual bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty ?? UInt256.Zero) > (blockTree.BestSuggestedHeader?.TotalDifficulty ?? UInt256.Zero);
+    protected virtual bool ImprovementRequirementSatisfied(PeerInfo? bestPeer) => (bestPeer!.TotalDifficulty ?? UInt256.Zero) > ((blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? blockTree.GetTotalDifficulty(bestSuggestedHeader) : null) ?? UInt256.Zero);
 
     protected virtual IOwnedReadOnlyList<BlockHeader> FilterPosHeader(IOwnedReadOnlyList<BlockHeader> headers) => headers;
 }

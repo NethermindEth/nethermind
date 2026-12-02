@@ -6,6 +6,7 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
+using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Era1.Exceptions;
 
@@ -47,15 +48,15 @@ public class EraWriter : IDisposable
         _entryIndexes = [with(MaxEra1Size)];
     }
 
-    public async Task Add(Block block, TxReceipt[] receipts, CancellationToken cancellation = default)
+    public async Task Add(Block block, UInt256 totalDifficulty, TxReceipt[] receipts, CancellationToken cancellation = default)
     {
         using ArrayPoolSpan<byte> bodyBytes = _blockBodyDecoder.EncodeToArrayPoolSpan(block.Body);
-        await Add(block, bodyBytes.AsMemory(), receipts, cancellation);
+        await Add(block, totalDifficulty, bodyBytes.AsMemory(), receipts, cancellation);
     }
 
     /// <summary>Adds <paramref name="block"/> with its body already encoded, so its transactions are not encoded again.</summary>
     /// <param name="encodedBody">The encoded body of <paramref name="block"/> with its sequence prefix.</param>
-    public async Task Add(Block block, Memory<byte> encodedBody, TxReceipt[] receipts, CancellationToken cancellation = default)
+    public async Task Add(Block block, UInt256 totalDifficulty, Memory<byte> encodedBody, TxReceipt[] receipts, CancellationToken cancellation = default)
     {
         if (_finalized)
             throw new EraException($"Finalized() has been called on this {nameof(EraWriter)}, and no more blocks can be added. ");
@@ -68,10 +69,8 @@ public class EraWriter : IDisposable
         if (_entryIndexes.Count >= MaxEra1Size)
             throw new ArgumentException($"Era file should not contain more than {MaxEra1Size} blocks");
 
-        if (block.TotalDifficulty is not { } totalDifficulty)
-            throw new ArgumentException("The block must have a total difficulty.", nameof(block));
         if (totalDifficulty < block.Difficulty)
-            throw new ArgumentOutOfRangeException(nameof(block.TotalDifficulty), $"Cannot be less than the block difficulty.");
+            throw new ArgumentOutOfRangeException(nameof(totalDifficulty), $"Cannot be less than the block difficulty.");
 
         if (_firstBlock)
         {

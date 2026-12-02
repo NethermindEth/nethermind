@@ -6,7 +6,6 @@ using Nethermind.Core;
 using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Threading;
-using Nethermind.Int256;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.State.Proofs;
 
@@ -38,7 +37,7 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
         }
     }
 
-    public Result<Block> TryGetBlock(UInt256? totalDifficulty = null)
+    public Result<Block> TryGetBlock()
     {
         using ParallelUnbalancedWork.WorkerScope workers = Workers.Enter();
         Result<Transaction[]> transactions = _payload.TryGetTransactions();
@@ -58,7 +57,7 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
             _txRootWork?.Dispose();
         }
 
-        return _payload.TryGetBlock(totalDifficulty);
+        return _payload.TryGetBlock();
     }
 
     public void Dispose() => _txRootWork?.Dispose();

@@ -46,7 +46,7 @@ internal class XdcBlockProducer(
 
     protected override BlockHeader PrepareBlockHeader(BlockHeader parent, PayloadAttributes payloadAttributes)
     {
-        if (parent is not XdcBlockHeader xdcParent)
+        if (parent is not XdcBlockHeader)
             throw new ArgumentException("Only XDC header are supported.");
 
         QuorumCertificate highestCert = xdcContext.HighestQC;
@@ -71,8 +71,6 @@ internal class XdcBlockProducer(
         xdcBlockHeader.Timestamp = payloadAttributes?.Timestamp ?? parent.Timestamp + spec.MinePeriod;
 
         xdcBlockHeader.Difficulty = 1;
-
-        xdcBlockHeader.TotalDifficulty = xdcParent.TotalDifficulty + 1;
 
         xdcBlockHeader.BaseFeePerGas = BaseFeeCalculator.Calculate(parent, spec);
 

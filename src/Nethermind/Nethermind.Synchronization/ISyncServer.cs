@@ -9,6 +9,7 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Synchronization.FastSync;
 
@@ -17,7 +18,7 @@ namespace Nethermind.Synchronization
     public interface ISyncServer : IDisposable
     {
         void HintBlock(Hash256 hash, ulong number, ISyncPeer receivedFrom);
-        void AddNewBlock(Block block, ISyncPeer node);
+        void AddNewBlock(Block block, UInt256 totalDifficulty, ISyncPeer node);
         TxReceipt[]? GetReceipts(Hash256 blockHashes);
         /// <summary>Adds the receipts of the block with <paramref name="blockHash"/> as a receipts message carries them.</summary>
         /// <remarks>
@@ -49,6 +50,8 @@ namespace Nethermind.Synchronization
         ulong NetworkId { get; }
         BlockHeader Genesis { get; }
         BlockHeader? Head { get; }
+        /// <summary>The total difficulty of <paramref name="header"/>, or <c>null</c> when it is not known.</summary>
+        UInt256? GetTotalDifficulty(BlockHeader header);
         ulong LowestBlock { get; }
     }
 }

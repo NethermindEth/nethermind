@@ -7,6 +7,7 @@ using System.ComponentModel;
 using System.Linq;
 using FastEnumUtility;
 using Nethermind.Blockchain;
+using Nethermind.Blockchain.Find;
 using Nethermind.Int256;
 using Nethermind.Stats;
 
@@ -33,7 +34,7 @@ namespace Nethermind.Synchronization.Peers.AllocationStrategies
 
         public PeerInfo? Allocate(PeerInfo? currentPeer, IEnumerable<PeerInfo> peers, INodeStatsManager nodeStatsManager, IBlockTree blockTree)
         {
-            UInt256? currentDiffOrNull = blockTree.BestSuggestedHeader?.TotalDifficulty;
+            UInt256? currentDiffOrNull = blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? blockTree.GetTotalDifficulty(bestSuggestedHeader) : null;
             if (currentDiffOrNull is null)
             {
                 return _strategy.Allocate(currentPeer, peers, nodeStatsManager, blockTree);

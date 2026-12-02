@@ -17,7 +17,7 @@ namespace Nethermind.Facade.Proxy.Models.Simulate;
 /// or <see cref="Traces"/> when used in <c>debug_simulateV1</c>.
 /// </remarks>
 public class SimulateBlockResult<TTrace>(Block source, bool includeFullTransactionData, ISpecProvider specProvider)
-    : BlockForRpc(source, includeFullTransactionData, specProvider)
+    : BlockForRpc(source, null, includeFullTransactionData, specProvider)
 {
     private static bool ShouldSerializeCalls => typeof(TTrace) == typeof(SimulateCallResult);
     private readonly IReadOnlyCollection<TTrace> _calls = [];

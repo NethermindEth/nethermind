@@ -65,8 +65,6 @@ public sealed class MainStateBlockBuildingChainProcessor(
         if (processedBlocks.Length > 0)
         {
             lastProcessed = processedBlocks[^1];
-            if (_logger.IsTrace) _logger.Trace($"Setting total on last processed to {lastProcessed.ToString(Block.Format.Short)}");
-            lastProcessed.Header.TotalDifficulty = suggestedBlock.TotalDifficulty;
         }
         else
         {

@@ -294,7 +294,7 @@ public class AdminRpcModule : IAdminRpcModule
         // One read of the head, so its hash and total difficulty belong to the same block.
         Block? head = _blockTree.Head;
         EthProtocolInfo eth = nodeInfo.Protocols[Protocol.Eth];
-        eth.Difficulty = head?.TotalDifficulty ?? 0;
+        eth.Difficulty = head is null ? 0 : _blockTree.GetTotalDifficulty(head.Header) ?? 0;
         eth.NetworkId = _blockTree.NetworkId;
         eth.ChainId = _blockTree.ChainId;
         eth.HeadHash = head?.Hash;

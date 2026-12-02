@@ -11,6 +11,7 @@ using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Stateless;
 
@@ -103,11 +104,11 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
     public ulong BestKnownNumber => throw new NotSupportedException();
     public ulong BestKnownBeaconNumber => throw new NotSupportedException();
 
-    public AddBlockResult Insert(BlockHeader header,
+    public AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty,
         BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
         => throw new NotSupportedException();
 
-    public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers,
+    public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties,
         BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
         => throw new NotSupportedException();
 

@@ -5,6 +5,7 @@ using System.IO.Abstractions;
 using System.Buffers;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
+using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus;
 using Nethermind.Core;
@@ -197,7 +198,7 @@ public sealed class EraExporter(
                             }
                         }
 
-                        await eraWriter.Add(block, bodies.GetEncoded(0), receipts, cancel);
+                        await eraWriter.Add(block, blockTree.GetTotalDifficulty(block.Header), bodies.GetEncoded(0), receipts, cancel);
                     }
                     finally
                     {

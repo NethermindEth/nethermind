@@ -155,7 +155,6 @@ internal static class StartupPipelineWarmer
         genesisHeader.ReceiptsRoot = Keccak.EmptyTreeHash;
         genesisHeader.Bloom = Bloom.Empty;
         genesisHeader.Difficulty = 0;
-        genesisHeader.TotalDifficulty = 0;
         genesisHeader.GasLimit = 60_000_000;
         genesisHeader.GasUsed = 0;
         ChainSpec chainSpec = new()
