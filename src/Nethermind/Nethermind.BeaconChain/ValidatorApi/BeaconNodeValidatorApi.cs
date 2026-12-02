@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Runtime.CompilerServices;
 using CkzgLib;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
@@ -26,7 +27,7 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// Every call reads one <see cref="HeadSnapshot"/>, whose post-state and fork-choice copy are never mutated after publication,
 /// so reading duties never waits for the import worker. A submitted attestation is checked as gossip against that snapshot on the calling
 /// thread by <see cref="SingleAttestationValidator"/>, which also adds it to the <see cref="AttestationPool"/> aggregates are
-/// served from, published, and only then queued to the worker for fork choice.
+/// served from, admitted to the worker's bounded fork-choice queue, and then published.
 /// </para>
 /// <para>
 /// A submitted aggregate goes through the <c>beacon_aggregate_and_proof</c> checks a gossip aggregate does: the stateless ones in
@@ -47,15 +48,16 @@ namespace Nethermind.BeaconChain.ValidatorApi;
 /// layer. A published block is checked as gossip on the calling thread, published with its data column sidecars, and queued to the worker
 /// for import.
 /// </para>
-/// <para>Validator duties are served up to Fulu; a Gloas head or slot is refused as not supported.</para>
+/// <para>Validator duties are served up to Fulu; a Gloas head or epoch is refused as not supported, and a submitted Gloas-slot attestation is refused as a submission failure.</para>
 /// </remarks>
 public sealed class BeaconNodeValidatorApi(
     BeaconChainSpec spec,
     SlotClock slotClock,
     HeadSnapshotHolder headSnapshots,
+    CommitteeCacheLru committeeCache,
     IEngineDriver engine,
     BeaconSyncOrchestrator orchestrator,
-    BeaconP2P p2p,
+    IGossipPublisher gossipPublisher,
     GossipRouter gossip,
     SingleAttestationValidator attestationValidator,
     AttestationPool attestationPool,
@@ -75,8 +77,13 @@ public sealed class BeaconNodeValidatorApi(
 
     private static readonly ulong[] AllColumns = CreateAllColumns();
 
-    /// <summary>Publishes a gossip message on a topic, subscribed or not; tests script it, otherwise <see cref="BeaconP2P.Publish"/>.</summary>
-    internal Action<string, byte[]> PublishGossip { get; set; } = p2p.Publish;
+    // This is an API work budget, not the block's MAX_ATTESTATIONS_ELECTRA limit of aggregated attestations.
+    internal const int MaxAttestationsPerRequest = 128;
+
+    private readonly Lock _submissionLock = new();
+    private readonly HashSet<(ulong Epoch, ulong Attester)> _acceptedAttestations = [];
+    private ulong _acceptedEpoch;
+    private readonly ConditionalWeakTable<BeaconStateFulu, Lazy<Checkpoint>> _unrealizedJustification = [];
 
     /// <inheritdoc/>
     public ValueTask<SyncingStatus> GetSyncingStatus(CancellationToken cancellationToken) => new(Status(headSnapshots.Current));
@@ -111,7 +118,7 @@ public sealed class BeaconNodeValidatorApi(
         if (epoch > headEpoch + 1) throw NotReady($"The head at epoch {headEpoch} is too far behind to know the committees of epoch {epoch}.");
         if (epoch + 1 < headEpoch) throw InvalidRequest($"Epoch {epoch} is before the previous epoch of the head at epoch {headEpoch}.");
 
-        CommitteeCache committees = attestationValidator.GetCommittees(state, epoch);
+        CommitteeCache committees = committeeCache.GetOrBuild(state, epoch);
         ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
         HashSet<ulong> wanted = [.. validatorIndices];
         List<AttesterDuty> duties = [];
@@ -170,20 +177,27 @@ public sealed class BeaconNodeValidatorApi(
             : period > headPeriod ? throw NotReady($"The head in sync-committee period {headPeriod} is too far behind to know period {period}.")
             : throw InvalidRequest($"Sync-committee period {period} is before the period {headPeriod} of the head.");
 
-        Dictionary<BlsPublicKey, List<ulong>> positions = [];
         BlsPublicKey[] members = committee.Pubkeys!;
+        ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
+        Dictionary<BlsPublicKey, List<ulong>?> positions = [with(Math.Min(validatorIndices.Count, members.Length))];
+        foreach (ulong validatorIndex in validatorIndices)
+        {
+            if (validatorIndex < (ulong)validators.Length)
+                positions.TryAdd(validators[(int)validatorIndex].Pubkey, null);
+        }
         for (int position = 0; position < members.Length; position++)
         {
-            if (!positions.TryGetValue(members[position], out List<ulong>? held))
-                positions[members[position]] = held = [];
-            held.Add((ulong)position);
+            if (positions.TryGetValue(members[position], out List<ulong>? held))
+            {
+                if (held is null) positions[members[position]] = held = [];
+                held.Add((ulong)position);
+            }
         }
 
-        ReadOnlySpan<Validator> validators = state.ReadOnlyValidators;
         List<SyncDuty> duties = [];
         foreach (ulong validatorIndex in validatorIndices)
         {
-            if (validatorIndex < (ulong)validators.Length && positions.TryGetValue(validators[(int)validatorIndex].Pubkey, out List<ulong>? held))
+            if (validatorIndex < (ulong)validators.Length && positions.TryGetValue(validators[(int)validatorIndex].Pubkey, out List<ulong>? held) && held is not null)
                 duties.Add(new SyncDuty(validators[(int)validatorIndex].Pubkey, validatorIndex, held));
         }
 
@@ -204,12 +218,14 @@ public sealed class BeaconNodeValidatorApi(
         if (slot < earliestSlot || slot > latestSlot) throw InvalidRequest($"Slot {slot} is not the current slot {slotClock.CurrentSlot}.");
         (HeadSnapshot head, BeaconStateFulu state) = RequireHeadState();
         SyncingStatus status = Status(head);
-        if (status.IsSyncing || status.IsOptimistic) throw NotReady(status.IsSyncing ? $"The node is syncing: its head is {status.SyncDistance} slots behind." : "The head's execution payload is not yet verified.");
+        if (status.IsOptimistic) throw NotReady("The head's execution payload is not yet verified.");
+        if (status.IsSyncing) throw NotReady("The consensus head is more than an epoch behind the current slot.");
         if (slot < status.HeadSlot) throw InvalidRequest($"Slot {slot} is before the head at slot {status.HeadSlot}.");
 
         ulong headEpoch = state.GetCurrentEpoch();
         Checkpoint source = epoch == headEpoch ? state.CurrentJustifiedCheckpoint!
-            : epoch == headEpoch + 1 ? EpochProcessing.ComputeJustificationAndFinalization(state, new EpochCache()).CurrentJustifiedCheckpoint
+            : epoch == headEpoch + 1 ? _unrealizedJustification.GetValue(state,
+                static snapshot => new(() => EpochProcessing.ComputeJustificationAndFinalization(snapshot, new EpochCache()).CurrentJustifiedCheckpoint)).Value
             : throw NotReady($"The head state at epoch {headEpoch} is not advanced to epoch {epoch}.");
         return new(new AttestationData
         {
@@ -222,33 +238,54 @@ public sealed class BeaconNodeValidatorApi(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Applies the electra/p2p-interface.md <c>beacon_attestation_{subnet_id}</c> checks against the head snapshot, except the
-    /// per-validator "already seen" IGNORE, which guards relays rather than a node's own validators. Fork choice checks the vote
-    /// again on the worker against its target state, so a vote whose committee differs there is not counted.
+    /// Applies the electra/p2p-interface.md <c>beacon_attestation_{subnet_id}</c> checks against the head snapshot, including
+    /// suppression of accepted attester/epoch pairs. Fork choice checks the vote again on the worker against its target state,
+    /// so a vote whose committee differs there is not counted.
     /// </remarks>
     public ValueTask<IReadOnlyList<SubmissionFailure>> SubmitAttestations(IReadOnlyList<SingleAttestation> attestations, CancellationToken cancellationToken)
     {
-        foreach (SingleAttestation attestation in attestations)
+        if (attestations.Count > MaxAttestationsPerRequest) throw InvalidRequest($"At most {MaxAttestationsPerRequest} attestations may be submitted at once.");
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_submissionLock.TryEnter()) throw NotReady("The node is already verifying an attestation submission. Retry later.");
+        try
         {
-            if (attestation.Data is { } data) RefuseGloas(spec.GetEpoch(data.Slot));
+            HeadSnapshot head = RequireHeadState().Head;
+            if (head.ForkChoice is null) throw NotReady("The node has no fork-choice view yet.");
+
+            ulong earliestEpoch = spec.GetEpoch(attestationValidator.CurrentSlots().Earliest);
+            if (_acceptedEpoch != earliestEpoch)
+            {
+                _acceptedAttestations.RemoveWhere(pair => pair.Epoch + 1 < earliestEpoch);
+                _acceptedEpoch = earliestEpoch;
+            }
+
+            List<SubmissionFailure> failures = [];
+            for (int i = 0; i < attestations.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                SingleAttestation attestation = attestations[i];
+                if (attestation.Data is { } data && spec.GetEpoch(data.Slot) is var epoch && epoch >= spec.GloasForkEpoch)
+                {
+                    failures.Add(new SubmissionFailure(i, $"Epoch {epoch} is a Gloas epoch; this node serves attestations up to Fulu."));
+                    continue;
+                }
+
+                if (attestation.Data?.Target is { } target && _acceptedAttestations.Contains((target.Epoch, attestation.AttesterIndex))) continue;
+                AttestationCheck check = attestationValidator.Check(attestation, subnet: null);
+                string? refusal = check.Refusal
+                    ?? (orchestrator.QueueGossipAttestation(check.Vote!) ? Publish(attestation, check.Subnet) : "The local attestation queue is full. Retry later.");
+                if (refusal is null)
+                    _acceptedAttestations.Add((attestation.Data!.Target!.Epoch, attestation.AttesterIndex));
+                else
+                    failures.Add(new SubmissionFailure(i, refusal));
+            }
+
+            return new(failures);
         }
-
-        HeadSnapshot head = RequireHeadState().Head;
-        if (head.ForkChoice is null) throw NotReady("The node has no fork-choice view yet.");
-
-        List<SubmissionFailure> failures = [];
-        for (int i = 0; i < attestations.Count; i++)
+        finally
         {
-            SingleAttestation attestation = attestations[i];
-            AttestationCheck check = attestationValidator.Check(attestation, subnet: null);
-            string? refusal = check.Refusal ?? Publish(attestation, check.Subnet);
-            if (refusal is null)
-                orchestrator.QueueGossipAttestation(check.Vote!);
-            else
-                failures.Add(new SubmissionFailure(i, refusal));
+            _submissionLock.Exit();
         }
-
-        return new(failures);
     }
 
     /// <inheritdoc/>
@@ -680,7 +717,7 @@ public sealed class BeaconNodeValidatorApi(
     {
         try
         {
-            PublishGossip(topic, message);
+            gossipPublisher.Publish(topic, message);
             return null;
         }
         catch (InvalidOperationException e)

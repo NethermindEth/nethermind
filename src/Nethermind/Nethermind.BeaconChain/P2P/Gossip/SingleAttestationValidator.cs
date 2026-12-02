@@ -37,21 +37,15 @@ public sealed class SingleAttestationValidator(
     SlotClock slotClock,
     HeadSnapshotHolder headSnapshots,
     PubkeyCache pubkeys,
+    CommitteeCacheLru committees,
     FailedBlockRoots failedBlocks,
     AttestationPool pool)
 {
     /// <summary>The (target epoch, attester) pairs remembered: two epochs of two subnets with mainnet-sized committees of about 512; an evicted pair only has a later copy of its vote checked again.</summary>
     internal const int SeenAttesterCapacity = 1 << 16;
 
-    private readonly CommitteeCacheLru _committees = new();
     private readonly LruKeyCache<(ulong TargetEpoch, ulong AttesterIndex)> _seenAttesters = new(SeenAttesterCapacity, "beacon gossip seen attesters");
     private volatile SnapshotNodes? _nodes;
-
-    /// <summary>The committees of <paramref name="epoch"/> as <paramref name="state"/> shuffles them, built once for each shuffling.</summary>
-    internal CommitteeCache GetCommittees(BeaconStateFulu state, ulong epoch)
-    {
-        lock (_committees) return _committees.GetOrBuild(state, epoch);
-    }
 
     /// <summary>The slots the wall clock may be in, allowing <c>MAXIMUM_GOSSIP_CLOCK_DISPARITY</c> either way.</summary>
     internal (ulong Earliest, ulong Latest) CurrentSlots()
@@ -81,10 +75,12 @@ public sealed class SingleAttestationValidator(
             return AttestationCheck.Ignore(GossipDropReason.Unverifiable, "The head state is not captured yet.");
 
         Dictionary<Hash256, ForkChoiceSnapshotNode> nodes = NodesOf(forkChoice);
-        if (!nodes.ContainsKey(blockRoot))
+        if (!nodes.TryGetValue(blockRoot, out ForkChoiceSnapshotNode? block))
             return failedBlocks.Contains(blockRoot)
                 ? AttestationCheck.Reject(GossipDropReason.InvalidField, $"Block {blockRoot} failed validation.")
                 : AttestationCheck.Ignore(GossipDropReason.UnknownBlock, $"Block {blockRoot} is not known.");
+        if (block.ExecutionStatus == ExecutionStatus.Invalid)
+            return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Block {blockRoot}'s execution payload is invalid.");
 
         ulong epoch = spec.GetEpoch(data.Slot);
         ulong headEpoch = state.GetCurrentEpoch();
@@ -92,10 +88,10 @@ public sealed class SingleAttestationValidator(
         if (epoch > headEpoch + 1 || epoch + 1 < headEpoch)
             return AttestationCheck.Ignore(GossipDropReason.Unverifiable, $"The head at epoch {headEpoch} does not know the committees of epoch {epoch}.");
 
-        CommitteeCache committees = GetCommittees(state, epoch);
-        if (attestation.CommitteeIndex >= (ulong)committees.CommitteesPerSlot)
-            return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Committee index {attestation.CommitteeIndex} is out of range ({committees.CommitteesPerSlot} committees per slot).");
-        ulong expectedSubnet = GossipTopics.ComputeSubnetForAttestation((ulong)committees.CommitteesPerSlot, data.Slot, attestation.CommitteeIndex);
+        CommitteeCache epochCommittees = committees.GetOrBuild(state, epoch);
+        if (attestation.CommitteeIndex >= (ulong)epochCommittees.CommitteesPerSlot)
+            return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Committee index {attestation.CommitteeIndex} is out of range ({epochCommittees.CommitteesPerSlot} committees per slot).");
+        ulong expectedSubnet = GossipTopics.ComputeSubnetForAttestation((ulong)epochCommittees.CommitteesPerSlot, data.Slot, attestation.CommitteeIndex);
         if (subnet is { } receivedOn && receivedOn != expectedSubnet)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, $"The attestation belongs on subnet {expectedSubnet}, not {receivedOn}.");
 
@@ -104,7 +100,7 @@ public sealed class SingleAttestationValidator(
         if (epoch + 1 < spec.GetEpoch(earliestSlot)) return AttestationCheck.Ignore(GossipDropReason.StaleSlot, $"Epoch {epoch} is neither the current nor the previous epoch.");
         if (target.Epoch != epoch) return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Target epoch {target.Epoch} is not the epoch {epoch} of the slot.");
 
-        ReadOnlySpan<int> committee = committees.GetBeaconCommittee(data.Slot, (int)attestation.CommitteeIndex);
+        ReadOnlySpan<int> committee = epochCommittees.GetBeaconCommittee(data.Slot, (int)attestation.CommitteeIndex);
         int position = attestation.AttesterIndex < int.MaxValue ? committee.IndexOf((int)attestation.AttesterIndex) : -1;
         if (position < 0)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Validator {attestation.AttesterIndex} is not in committee {attestation.CommitteeIndex} at slot {data.Slot}.");
@@ -112,10 +108,11 @@ public sealed class SingleAttestationValidator(
         Hash256 dataRoot = SszRoots.HashTreeRoot(data);
         if (!IsSignatureValid(state, attestation.AttesterIndex, dataRoot, target.Epoch, attestation.Signature))
             return AttestationCheck.Reject(GossipDropReason.InvalidSignature, "The signature is invalid.");
-        if (CheckpointBlock(nodes, blockRoot, epoch) != targetRoot)
+        if (CheckpointBlock(nodes, blockRoot, epoch, null) != targetRoot)
             return AttestationCheck.Reject(GossipDropReason.InvalidField, $"Target {targetRoot} is not the checkpoint block of {blockRoot}.");
         CheckpointRef finalized = forkChoice.FinalizedCheckpoint;
-        if (CheckpointBlock(nodes, blockRoot, finalized.Epoch) != finalized.Root)
+        CheckpointRef? trusted = finalized == forkChoice.BootstrapCheckpoint ? forkChoice.BootstrapCheckpoint : null;
+        if (CheckpointBlock(nodes, blockRoot, finalized.Epoch, trusted) != finalized.Root)
             return AttestationCheck.Ignore(GossipDropReason.NotFinalizedDescendant, $"Block {blockRoot} does not descend from the finalized checkpoint {finalized}.");
 
         // Set is false when a concurrent copy of the vote was accepted first.
@@ -136,7 +133,7 @@ public sealed class SingleAttestationValidator(
     {
         if (!SignatureSets.TryGetValidatorKey(pubkeys, state.ReadOnlyValidators, validatorIndex, out G1Affine key)) return false;
         Hash256 domain = state.GetDomain(DomainType.BeaconAttester, targetEpoch);
-        return BlockSignatureBatch.Verify(key, signature, Domains.ComputeSigningRoot(dataRoot, domain), null);
+        return BlockSignatureBatch.Verify(pubkeys.SignatureVerifier, key, signature, Domains.ComputeSigningRoot(dataRoot, domain), null);
     }
 
     private Dictionary<Hash256, ForkChoiceSnapshotNode> NodesOf(ForkChoiceSnapshot forkChoice)
@@ -153,13 +150,16 @@ public sealed class SingleAttestationValidator(
     }
 
     /// <summary>fork-choice.md <c>get_checkpoint_block</c> over the snapshot: the latest block of <paramref name="blockRoot"/>'s chain at or before the first slot of <paramref name="epoch"/>.</summary>
+    /// <param name="trusted">The bootstrap checkpoint, whose parentless block counts as the checkpoint block of its epoch though it may be after the epoch's first slot.</param>
     /// <returns><c>null</c> when that block is below the snapshot.</returns>
-    private static Hash256? CheckpointBlock(Dictionary<Hash256, ForkChoiceSnapshotNode> nodes, Hash256 blockRoot, ulong epoch)
+    private static Hash256? CheckpointBlock(Dictionary<Hash256, ForkChoiceSnapshotNode> nodes, Hash256 blockRoot, ulong epoch, CheckpointRef? trusted)
     {
         ulong startSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(epoch);
         for (ForkChoiceSnapshotNode? node = nodes.GetValueOrDefault(blockRoot); node is not null; node = node.ParentRoot is { } parent ? nodes.GetValueOrDefault(parent) : null)
         {
             if (node.Slot <= startSlot) return node.Root;
+            if (node.ParentRoot is null && trusted is { } checkpoint && node.Root == checkpoint.Root && epoch == checkpoint.Epoch)
+                return node.Root;
         }
 
         return null;

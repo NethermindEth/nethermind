@@ -255,7 +255,7 @@ public class BlockProductionTests
     /// with real keys, one of them due a partial withdrawal, and an execution layer that builds the payload its attributes describe, with
     /// <c>blobCount</c> blobs and one withdrawal request, and answers every payload VALID.
     /// </summary>
-    private sealed class ProposingNode : IDisposable
+    private sealed class ProposingNode : IDisposable, IGossipPublisher
     {
         private readonly IContainer _container;
         private readonly ManualTimestamper _time = new();
@@ -286,10 +286,9 @@ public class BlockProductionTests
                 NewPayloads.Add((call.ArgAt<ExecutionPayloadV3>(0).BlockHash, call.ArgAt<Hash256?[]>(1).Length, call.ArgAt<byte[][]?>(3)!));
                 return Task.FromResult(ResultWrapper<PayloadStatusV1>.Success(new PayloadStatusV1 { Status = PayloadStatus.Valid, LatestValidHash = call.ArgAt<ExecutionPayloadV3>(0).BlockHash }));
             });
-            _container = BeaconChainTestContainer.Builder(engine: engine).AddSingleton(Spec).AddSingleton<ITimestamper>(_time).Build();
+            _container = BeaconChainTestContainer.Builder(engine: engine).AddSingleton(Spec).AddSingleton<ITimestamper>(_time).AddSingleton<IGossipPublisher>(this).Build();
             _container.Resolve<PubkeyCache>().Build(State.Validators!);
             _container.Resolve<BeaconDiscovery>().CreateDiscv5Services(IPAddress.Loopback);
-            Api.PublishGossip = (topic, message) => Published.Add((topic, message));
         }
 
         public BeaconStateFulu State { get; }
@@ -305,6 +304,8 @@ public class BlockProductionTests
         public BeaconSyncOrchestrator Orchestrator => _container.Resolve<BeaconSyncOrchestrator>();
         public HeadSnapshotHolder Heads => _container.Resolve<HeadSnapshotHolder>();
         public List<(string Topic, byte[] Message)> Published { get; } = [];
+
+        void IGossipPublisher.Publish(string topicId, byte[] data) => Published.Add((topicId, data));
         public List<(Hash256 BlockHash, int BlobCount, byte[][] Requests)> NewPayloads { get; } = [];
         public int Builds => _builds.Count;
 

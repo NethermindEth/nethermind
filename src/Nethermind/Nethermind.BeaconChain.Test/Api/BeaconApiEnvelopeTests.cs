@@ -49,7 +49,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
         ServiceCollection services = new();
         CommitteeCacheLru committees = new();
         BeaconApiEndpoints.AddServices(services, Spec, status, _host.Clock, _host.Store,
-            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, committees, Substitute.For<IBeaconNodeValidatorApi>(), headSnapshots: heads);
+            new LocalMetadataSource(), new NoOpEngineDriver(), LimboLogs.Instance, Substitute.For<IBeaconNodeValidatorApi>(), committees, headSnapshots: heads);
         using ServiceProvider provider = services.BuildServiceProvider(validateScopes: true);
         using IServiceScope firstScope = provider.CreateScope();
         BeaconApiHead firstView = firstScope.ServiceProvider.GetRequiredService<BeaconApiHead>();
@@ -203,6 +203,7 @@ public class BeaconApiEnvelopeTests : BeaconApiFixture
 
     [TestCase(null, TestName = "Events_without_a_topics_query_parameter_is_400")]
     [TestCase("chain_reorg", TestName = "Events_with_an_unsupported_topic_is_400_naming_the_supported_set")]
+    [TestCase("head&topics=chain_reorg", TestName = "Events_with_an_unsupported_topic_in_repeated_query_values_is_400")]
     public async Task Events_rejects_missing_or_unsupported_topics(string? topic)
     {
         using HttpResponseMessage response = await _host.Client.GetAsync(topic is null ? "/eth/v1/events" : $"/eth/v1/events?topics={topic}");
