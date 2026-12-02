@@ -86,7 +86,7 @@ public class FlatStateActivationPolicyTests
         Assert.That(policy.ShouldTurnOnFlatDb(), Is.EqualTo(expected));
     }
 
-    // Advisory fires only when flat is actually activated, the layout is not FlatInTrie, and available memory < 16 GB.
+    // Advisory fires only when flat is actually activated, the layout is not FlatInTrie, history is off, and available memory < 16 GB.
     [TestCase(true, FlatLayout.Flat, 8, true, Description = "Flat active, Flat layout, low RAM → warn")]
     [TestCase(true, FlatLayout.FlatInTrie, 8, false, Description = "Already FlatInTrie → no warn")]
     [TestCase(true, FlatLayout.Flat, 32, false, Description = "Ample RAM → no warn")]
@@ -105,6 +105,16 @@ public class FlatStateActivationPolicyTests
 
         bool warned = testLogger.LogList.Any(l => l.Contains("--FlatDb.Layout") && l.Contains(nameof(FlatLayout.FlatInTrie)));
         Assert.That(warned, Is.EqualTo(expectWarn));
+    }
+
+    [Test]
+    public void DoesNotAdviseFlatInTrieLayout_WhenHistoryEnabled()
+    {
+        TestLogger testLogger = new();
+        CreateSetup(Flags.Enabled, FlatLayout.Flat, 8.GiB, new OneLoggerLogManager(new ILogger(testLogger)), historyEnabled: true);
+
+        bool warned = testLogger.LogList.Any(l => l.Contains("--FlatDb.Layout") && l.Contains(nameof(FlatLayout.FlatInTrie)));
+        Assert.That(warned, Is.False, "flat history requires the Flat layout, so FlatInTrie must not be advised");
     }
 
     // Soak #13577: repair left CurrentState intact ("already have state") and leftover patricia
