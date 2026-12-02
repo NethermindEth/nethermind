@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Nethermind.Int256;
 using Nethermind.Zkvm.Abstractions;
 
@@ -44,6 +45,22 @@ internal static unsafe class ZiskArithmetic
         fixed (UInt256* one = &Unsafe.AsRef(in UInt256.One), zero = &Unsafe.AsRef(in UInt256.Zero))
             Accelerators.Arith256Mod(a, (ulong*)one, (ulong*)zero, modulus, result);
     }
+
+    /// <summary>Computes <c>(a + b) mod 2^256</c> into <paramref name="result"/>, which may alias either operand.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Add(ulong* a, ulong* b, ulong* result) => U256Add(a, b, result);
+
+    /// <summary>Computes <c>(a - b) mod 2^256</c> into <paramref name="result"/>, which may alias either operand.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Subtract(ulong* a, ulong* b, ulong* result) => U256Sub(a, b, result);
+
+    // Inline zkvmcalls: the JIT writes the id CSR and one argument CSR per later operand, and the transpiler expands
+    // the routine in place. Each routine reads both operands before it writes the result.
+    [DllImport("*", EntryPoint = "zkvm_u256_le_add"), SuppressGCTransition]
+    private static extern void U256Add(ulong* a, ulong* b, ulong* result);
+
+    [DllImport("*", EntryPoint = "zkvm_u256_le_sub"), SuppressGCTransition]
+    private static extern void U256Sub(ulong* a, ulong* b, ulong* result);
 
     /// <summary>Computes the low 256 bits of <c>a * b</c> into <paramref name="low"/>.</summary>
     [SkipLocalsInit]

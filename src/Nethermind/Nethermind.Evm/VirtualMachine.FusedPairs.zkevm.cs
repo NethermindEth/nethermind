@@ -1587,19 +1587,35 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return;
                 }
 
+                if (ZiskFlag.IsActive && typeof(TOperation) == typeof(SubtractOperation))
+                {
+                    ulong* result = (ulong*)Unsafe.AsPointer(ref word);
+                    ZiskArithmetic.Subtract((ulong*)Unsafe.AsPointer(ref copied), result, result);
+                    return;
+                }
+
                 if (typeof(TOperation) == typeof(AddOperation))
                 {
                     ulong left = word;
                     ulong sum = left + copied;
-                    word = sum;
                     ulong carry = sum < left ? 1UL : 0UL;
                     // Most additions add an offset or a length below 2^64, so only a carry reaches the limbs above.
                     if ((Unsafe.Add(ref copied, 1) | Unsafe.Add(ref copied, 2) | Unsafe.Add(ref copied, 3)) == 0)
                     {
+                        word = sum;
                         if (carry != 0 && ++Unsafe.Add(ref word, 1) == 0 && ++Unsafe.Add(ref word, 2) == 0)
                             Unsafe.Add(ref word, 3)++;
                         return;
                     }
+
+                    if (ZiskFlag.IsActive)
+                    {
+                        ulong* result = (ulong*)Unsafe.AsPointer(ref word);
+                        ZiskArithmetic.Add(result, (ulong*)Unsafe.AsPointer(ref copied), result);
+                        return;
+                    }
+
+                    word = sum;
 
                     carry = AddLimbs(ref Unsafe.Add(ref word, 1), Unsafe.Add(ref copied, 1), carry);
                     carry = AddLimbs(ref Unsafe.Add(ref word, 2), Unsafe.Add(ref copied, 2), carry);

@@ -1028,13 +1028,21 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 ulong left = Unsafe.Add(ref end, -8);
                 ulong sum = left + Unsafe.Add(ref end, -4);
-                Unsafe.Add(ref end, -8) = sum;
                 if ((Unsafe.Add(ref end, -3) | Unsafe.Add(ref end, -2) | Unsafe.Add(ref end, -1)) == 0)
                 {
+                    Unsafe.Add(ref end, -8) = sum;
                     if (sum < left) IncrementUpperLimbs(ref end);
                     return;
                 }
 
+                if (ZiskFlag.IsActive)
+                {
+                    ulong* second = (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -8));
+                    ZiskArithmetic.Add(second, (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -4)), second);
+                    return;
+                }
+
+                Unsafe.Add(ref end, -8) = sum;
                 ulong carry = sum < left ? 1UL : 0UL;
                 carry = AddLimb(ref end, -7, carry);
                 carry = AddLimb(ref end, -6, carry);
@@ -1090,9 +1098,9 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 ulong minuend = Unsafe.Add(ref end, -4);
                 ulong subtrahend = Unsafe.Add(ref end, -8);
                 ulong borrow = minuend < subtrahend ? 1UL : 0UL;
-                Unsafe.Add(ref end, -8) = minuend - subtrahend;
                 if ((Unsafe.Add(ref end, -7) | Unsafe.Add(ref end, -6) | Unsafe.Add(ref end, -5)) == 0)
                 {
+                    Unsafe.Add(ref end, -8) = minuend - subtrahend;
                     ulong upper = Unsafe.Add(ref end, -3);
                     Unsafe.Add(ref end, -7) = upper - borrow;
                     if (upper >= borrow)
@@ -1109,6 +1117,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return;
                 }
 
+                if (ZiskFlag.IsActive)
+                {
+                    ulong* second = (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -8));
+                    ZiskArithmetic.Subtract((ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -4)), second, second);
+                    return;
+                }
+
+                Unsafe.Add(ref end, -8) = minuend - subtrahend;
                 borrow = SubtractLimb(ref end, -7, borrow);
                 borrow = SubtractLimb(ref end, -6, borrow);
                 Unsafe.Add(ref end, -5) = Unsafe.Add(ref end, -1) - Unsafe.Add(ref end, -5) - borrow;
