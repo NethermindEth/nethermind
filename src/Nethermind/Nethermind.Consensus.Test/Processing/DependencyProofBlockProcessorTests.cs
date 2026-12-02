@@ -88,9 +88,9 @@ public class DependencyProofBlockProcessorTests
     }
 
     private static DependencyProofBlockProcessor Processor(InnerProcessor inner, TestHandler handler, bool producing) =>
-        new(inner, producing
+        new(inner, handler: handler, executor: producing
             ? Substitute.For<BlockProcessor.IBlockProductionTransactionsExecutor>()
-            : Substitute.For<IBlockProcessor.IBlockTransactionsExecutor>(), handler: handler);
+            : Substitute.For<IBlockProcessor.IBlockTransactionsExecutor>());
 
     private static Block BlockWithProof(byte[] proof)
     {
