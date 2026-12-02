@@ -20,8 +20,8 @@ using NUnit.Framework;
 namespace Nethermind.Evm.ZkEvm.Test;
 
 /// <summary>
-/// A precompile the guest runs inline in a frame takes it from the per-depth frame cache, not the shared pool; a value-less
-/// CALL or STATICCALL takes no frame at all.
+/// A precompile the guest runs inline in a frame takes it from the per-depth frame cache, not the shared pool; a STATICCALL,
+/// a DELEGATECALL or a value-less CALL or CALLCODE takes no frame at all.
 /// </summary>
 public class GuestPrecompileFrameCacheTests
 {
@@ -33,7 +33,7 @@ public class GuestPrecompileFrameCacheTests
     [Test]
     public void Inline_precompile_calls_reuse_the_cached_frame([Values] bool outOfGas)
     {
-        PrecompileVirtualMachine vm = new();
+        PrecompileVirtualMachine vm = new() { Framed = true };
         byte[] code = [.. CallIdentity(Instruction.DELEGATECALL, outOfGas), .. CallIdentity(Instruction.DELEGATECALL, outOfGas)];
 
         vm.Call(code);
@@ -47,16 +47,26 @@ public class GuestPrecompileFrameCacheTests
         }
     }
 
+    /// <remarks>
+    /// A DELEGATECALL or CALLCODE runs as the executing account, which is never dead, so the call does not read it to
+    /// see whether the call touches it.
+    /// </remarks>
     [Test]
     public void Value_less_precompile_calls_take_no_frame(
-        [Values(Instruction.CALL, Instruction.STATICCALL)] Instruction op,
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op,
         [Values] bool outOfGas)
     {
         PrecompileVirtualMachine vm = new();
 
         vm.Call([.. CallIdentity(op, outOfGas), .. CallIdentity(op, outOfGas)]);
 
-        Assert.That(vm.FrameCache[1], Is.Null);
+        int senderReads = vm.State.ReceivedCalls().Count(static call =>
+            call.GetMethodInfo().Name is nameof(IWorldState.AccountExists) or nameof(IWorldState.IsDeadAccount) && Sender.Equals(call.GetArguments()[0]));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(vm.FrameCache[1], Is.Null);
+            Assert.That(senderReads, Is.Zero, "the executing account is not read for the touch");
+        }
     }
 
     /// <remarks>
@@ -79,7 +89,7 @@ public class GuestPrecompileFrameCacheTests
         Assert.That(touches, Is.EqualTo(outOfGas ? 0 : 1));
     }
 
-    /// <param name="op">The call; a CALL moves no value.</param>
+    /// <param name="op">The call; a CALL or CALLCODE moves no value.</param>
     /// <param name="outOfGas">Forwards 1 gas, so identity fails and a frame it took is released on the hard-failure exit.</param>
     private static byte[] CallIdentity(Instruction op, bool outOfGas)
     {
@@ -87,7 +97,7 @@ public class GuestPrecompileFrameCacheTests
         return
         [
             (byte)Instruction.PUSH0, (byte)Instruction.PUSH0, (byte)Instruction.PUSH0, (byte)Instruction.PUSH0,
-            .. op == Instruction.CALL ? (byte[])[(byte)Instruction.PUSH0] : [],
+            .. op is Instruction.CALL or Instruction.CALLCODE ? (byte[])[(byte)Instruction.PUSH0] : [],
             (byte)Instruction.PUSH20, .. Identity.Bytes, .. gas, (byte)op, (byte)Instruction.POP
         ];
     }
@@ -96,6 +106,12 @@ public class GuestPrecompileFrameCacheTests
     private sealed class PrecompileVirtualMachine : VirtualMachine<EthereumGasPolicy>
     {
         public IWorldState State { get; } = Substitute.For<IWorldState>();
+
+        /// <summary>Whether every precompile call takes the frame path, as the precompiles the base check excludes do.</summary>
+        public bool Framed { get; init; }
+
+        protected internal override bool CanExecutePrecompileCallDirectly(IPrecompile precompile, Address codeSource) =>
+            !Framed && base.CanExecutePrecompileCallDirectly(precompile, codeSource);
 
         public PrecompileVirtualMachine()
             : base(Substitute.For<IBlockhashProvider>(), new SingleReleaseSpecProvider(Fork, BlockchainIds.Mainnet, BlockchainIds.Mainnet), LimboLogs.Instance)
