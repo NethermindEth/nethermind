@@ -15,7 +15,6 @@ using Nethermind.Core;
 using Nethermind.Core.Authentication;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Hive;
-using Nethermind.Init;
 using Nethermind.Init.Modules;
 using Nethermind.Init.Steps;
 using Nethermind.JsonRpc;

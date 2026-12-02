@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using ModelContextProtocol.Protocol;
-using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
@@ -11,11 +10,9 @@ using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Facade.Eth;
 using Nethermind.History;
-using Nethermind.Init;
 using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.Logging;
 using Nethermind.State;
-using Nethermind.Trie;
 
 namespace Nethermind.Mcp.Plugin.Tools;
 

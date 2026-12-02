@@ -6,7 +6,6 @@ using System.IO;
 using System.IO.Abstractions;
 using Autofac;
 using Nethermind.Api.Monitoring;
-using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;

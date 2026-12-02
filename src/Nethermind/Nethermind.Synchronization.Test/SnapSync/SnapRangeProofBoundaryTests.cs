@@ -23,7 +23,6 @@ using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.Sync.Snap;
 using Nethermind.State.Proofs;
 using Nethermind.State.Snap;
-using Nethermind.State.SnapServer;
 using Nethermind.Synchronization.ParallelSync;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.SnapSync;

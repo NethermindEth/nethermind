@@ -14,7 +14,6 @@ using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Test.Modules;
-using Nethermind.Init;
 using Nethermind.Init.Steps;
 using Nethermind.JsonRpc;
 using Nethermind.KeyStore.Config;
