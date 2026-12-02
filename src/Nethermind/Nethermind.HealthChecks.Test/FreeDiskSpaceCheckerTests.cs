@@ -20,7 +20,10 @@ public class FreeDiskSpaceCheckerTests
     [TestCase(1f, 5f, 2.5f, false)]
     [TestCase(1f, 5f, 3f, false)]
     [TestCase(4f, 5f, 3f, true)]
-    [TestCase(4f, 5f, 4f, false)]
+    [TestCase(4f, 5f, 4f, true)]
+    [TestCase(4f, 5f, 8f, false)]
+    [TestCase(4f, 4f, 6f, true)]
+    [TestCase(4f, 0f, 8f, false)]
     public void free_disk_check_ensure_free_on_startup_no_wait(
         float shutdownThreshold, float warningThreshold, float availableDiskSpacePercent, bool exitExpected)
     {
