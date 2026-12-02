@@ -18,6 +18,5 @@ public interface ILeanProofVerifier
 
     /// <summary>Proves exactly <see cref="AggregationInput.Claims"/> in one leanVM proving step.</summary>
     /// <remarks>On the same seam as verification so a node cannot prove and verify with different backends.</remarks>
-    /// <exception cref="LeanProverBusyException">The prover cannot take the proof now.</exception>
     byte[] ProveAggregate(AggregationInput input);
 }
