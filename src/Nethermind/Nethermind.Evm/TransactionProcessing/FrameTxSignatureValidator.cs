@@ -246,7 +246,7 @@ public static class FrameTxSignatureValidator
         {
             if (!TryPrepareP256(signature, sender, p256Precompile, out ReadOnlySpan<byte> raw, out Address? resolvedSigner)) return;
             ValueHash256 message = signature.Msg.IsEmpty ? sigHash : new ValueHash256(signature.Msg.Span);
-            VerifyP256(signature, raw, resolvedSigner, in message, p256Precompile, spec, cacheable: true);
+            VerifyP256(signature, raw, resolvedSigner, in message, p256Precompile, spec, cacheP256: true);
         }
     }
 
@@ -331,24 +331,23 @@ public static class FrameTxSignatureValidator
         return p256Precompile is null ? P256NotSupported : null;
     }
 
-    private static bool ValidateP256(TxFrameSignature signature, Address? resolvedSigner, in ValueHash256 message, IPrecompile? p256Precompile, IReleaseSpec spec, bool skipVerification, bool cacheable, out string? error)
+    private static bool ValidateP256(TxFrameSignature signature, Address? resolvedSigner, in ValueHash256 message, IPrecompile? p256Precompile, IReleaseSpec spec, bool skipVerification, bool cacheP256, out string? error)
     {
         ReadOnlySpan<byte> raw = signature.Signature.Span;
         error = P256ShapeError(raw, resolvedSigner, p256Precompile, skipVerification);
         if (error is not null) return false;
         if (skipVerification) return true;
 
-        return VerifyP256(signature, raw, resolvedSigner!, in message, p256Precompile!, spec, cacheable) // the shape check required both
+        return VerifyP256(signature, raw, resolvedSigner!, in message, p256Precompile!, spec, cacheP256) // the shape check required both
             || Fail(InvalidSignature, out error);
     }
 
-    /// <param name="cacheable">Whether the caller permits a positive result to be read from and recorded in
-    /// <see cref="TxFrameSignature.Recovered"/> and the process-wide cache. Both processor calls pass
-    /// <see langword="false"/> for an overridable repository, even when it resolves the protocol implementation.</param>
-    private static bool VerifyP256(TxFrameSignature signature, ReadOnlySpan<byte> raw, Address resolvedSigner, in ValueHash256 message, IPrecompile p256Precompile, IReleaseSpec spec, bool cacheable)
+    /// <param name="cacheP256">Whether the caller permits a positive result to be read from and recorded in
+    /// <see cref="TxFrameSignature.Recovered"/> and the process-wide cache.</param>
+    private static bool VerifyP256(TxFrameSignature signature, ReadOnlySpan<byte> raw, Address resolvedSigner, in ValueHash256 message, IPrecompile p256Precompile, IReleaseSpec spec, bool cacheP256)
     {
         // Neither record names the verifier that produced it, so without the caller's permission the result stays local.
-        if (!cacheable) return RunP256(raw, in message, p256Precompile, spec);
+        if (!cacheP256) return RunP256(raw, in message, p256Precompile, spec);
 
         if (signature.Recovered is { } cached && cached.Message == message && cached.Signer == resolvedSigner)
         {
