@@ -21,7 +21,8 @@ public sealed partial class GuestWorldState : IGuestSlotStore, IGuestBlockReadTr
 
     bool IGuestBlockReadTracker.MarkBlockRead(in StorageCell storageCell)
     {
-        ref SlotEntry slot = ref _slots[SlotOf(in storageCell)];
+        int index = SlotOf(in storageCell);
+        ref SlotEntry slot = ref _slots[index];
         if (slot.BlockReadLogged) return false;
         slot.BlockReadLogged = true;
         return true;
@@ -30,9 +31,8 @@ public sealed partial class GuestWorldState : IGuestSlotStore, IGuestBlockReadTr
     bool IGuestBlockReadTracker.ReadMarkingBlockRead(in StorageCell storageCell, out UInt256 value)
     {
         int index = SlotOf(in storageCell);
+        value = ReadSlotInRound(index);
         ref SlotEntry slot = ref _slots[index];
-        slot.RoundTick = ++_accessTick;
-        value = ReadSlot(index);
         if (slot.BlockReadLogged) return false;
         slot.BlockReadLogged = true;
         return true;

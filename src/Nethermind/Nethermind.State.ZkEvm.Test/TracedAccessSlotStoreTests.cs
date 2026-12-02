@@ -157,6 +157,50 @@ public class TracedAccessSlotStoreTests
         }
     }
 
+    /// <summary>An SSTORE that first touches the cell growing the guest's slot table reads the cell's value.</summary>
+    [Test]
+    public void Store_read_of_cell_that_grows_slot_table_reads_value()
+    {
+        (TracedAccessWorldState state, _, IDisposable scope) = CreateState(parallel: false, generating: true);
+        using (scope)
+        {
+            for (ulong i = 0; i < 8_192; i++) state.Get(new StorageCell(Contract, 1_000 + i), out _);
+            StorageCell next = new(Contract, 1_000_000);
+            ((IGuestSlotStore)state).ReadForStore(in next, out UInt256 current, out _);
+            Assert.That(current, Is.EqualTo(TrieValue));
+        }
+    }
+
+    /// <summary>An SSTORE of the same value to a slot an earlier transaction read records no read.</summary>
+    [Test]
+    public void Later_transaction_store_read_skips_block_read()
+    {
+        (TracedAccessWorldState state, _, IDisposable scope) = CreateState(parallel: false, generating: true);
+        using (scope)
+        {
+            state.Get(in Cell, out _);
+            state.Clear();
+            state.IncrementIndex();
+            // An SSTORE of the same value: no write follows that could hide a second read.
+            ((IGuestSlotStore)state).ReadForStore(in Cell, out _, out _);
+            Assert.That(state.GetGeneratingBlockAccessList()!.GetAccountChanges(Contract)?.StorageReads ?? [], Is.Empty);
+        }
+    }
+
+    /// <summary>A slot read through the traced state keeps its trie value as its original across a storage clear.</summary>
+    [Test]
+    public void Read_slot_keeps_original_across_clear()
+    {
+        (TracedAccessWorldState state, _, IDisposable scope) = CreateState(parallel: false, generating: true);
+        using (scope)
+        {
+            state.Get(in Cell, out _);
+            state.ClearStorage(Contract);
+            state.GetOriginal(in Cell, out UInt256 original);
+            Assert.That(original, Is.EqualTo(TrieValue));
+        }
+    }
+
     private static void Prepare(TracedAccessWorldState state, Scenario scenario)
     {
         if (scenario is not (Scenario.AfterClear or Scenario.OtherReadThenSameValue or Scenario.OtherReadThenNewValue)) return;
