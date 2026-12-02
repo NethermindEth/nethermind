@@ -42,7 +42,18 @@ public class GethGenesisParityTests
         // Names the EIP set frames-devnet-1 runs; geth genesis generators only emit the per-prototype labels.
         // Its parent's eip8141PrototypeTime schedules frame transactions, these labels the EIPs on top.
         [nameof(FramesDevnet1)] = [nameof(Eip8250Prototype), nameof(Eip8272Prototype), nameof(Eip7906Prototype)],
-        [nameof(Eip8369Prototype)] = [nameof(Eip8141Prototype), nameof(Eip8250Prototype), nameof(Eip8272Prototype)],
+    };
+
+    /// <summary>Named forks no geth label schedules on their own, with the reason.</summary>
+    private static readonly Dictionary<string, string> ForksWithoutGethLabel = new()
+    {
+        [nameof(Eip8369Prototype)] = "bogotaTime already schedules every EIP it adds on top of Bogota",
+    };
+
+    /// <summary>Devnet forks a fork's geth label schedules along with it, keyed by fork class name.</summary>
+    private static readonly Dictionary<string, NamedReleaseSpec> DevnetForksScheduledByLabel = new()
+    {
+        [nameof(Bogota)] = BogotaDevnet2.Instance,
     };
 
     /// <summary>
@@ -121,7 +132,7 @@ public class GethGenesisParityTests
     internal static readonly Lazy<Dictionary<string, string>> GethTimeKeysByFork = new(DiscoverGethTimeKeys);
 
     public static IEnumerable<TestCaseData> TimestampForkCases() =>
-        MainnetForks.Value.Where(IsTimestampFork).Select(f => new TestCaseData(f).SetArgDisplayNames(f.GetType().Name));
+        MainnetForks.Value.Where(static f => IsTimestampFork(f) && !ForksWithoutGethLabel.ContainsKey(f.GetType().Name)).Select(f => new TestCaseData(f).SetArgDisplayNames(f.GetType().Name));
 
     /// <summary>
     /// A geth genesis that schedules <paramref name="fork"/> at <see cref="ForkTime"/>, its ancestors at genesis, gives at
@@ -137,7 +148,7 @@ public class GethGenesisParityTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(DiffAgainstFork(atFork, fork), Is.Empty, $"geth genesis at {fork.Name} differs from the {fork.GetType().Name} class");
+            Assert.That(DiffAgainstForkWithDevnet(atFork, fork), Is.Empty, $"geth genesis at {fork.Name} differs from the {fork.GetType().Name} class");
             // Paris is the last fork before Shanghai, but a chain merged at genesis is not the Paris class.
             if (IsTimestampFork(fork.Parent!))
             {
@@ -291,7 +302,8 @@ public class GethGenesisParityTests
             // Read the routed key back instead of trusting the property name: a property may label a differently named fork.
             GethGenesisConfigJson probe = new();
             property.SetValue(probe, (ulong?)1);
-            string fork = ((IHasNamedForks)probe).NamedForkTimestamps!.Keys.Single();
+            IReadOnlyCollection<string> routed = [.. ((IHasNamedForks)probe).NamedForkTimestamps!.Keys];
+            string fork = routed.Count == 1 ? routed.Single() : routed.Single(k => string.Equals(k + "Time", property.Name, StringComparison.OrdinalIgnoreCase));
             keys.Add(fork, ToCamelCase(property.Name));
         }
 
@@ -387,7 +399,10 @@ public class GethGenesisParityTests
         fields.AddRange(HardforkLabels.All.Where(static l => l.Kind == HardforkLabelKind.Block).Select(static l => $"\"{ToCamelCase(l.LabelName)}\": \"0x0\""));
 
         List<string> blobEntries = [];
-        foreach ((NamedReleaseSpec f, ulong time) in Schedule(fork))
+        IEnumerable<(NamedReleaseSpec Fork, ulong Time)> devnet = DevnetForksScheduledByLabel.TryGetValue(fork.GetType().Name, out NamedReleaseSpec? d)
+            ? Ancestry(d).TakeWhile(f => f != fork.Parent).Select(f => (f, ForkTime))
+            : [];
+        foreach ((NamedReleaseSpec f, ulong time) in Schedule(fork).Concat(devnet))
         {
             foreach (int eip in NewlyEnabledEips(f))
             {
@@ -442,6 +457,20 @@ public class GethGenesisParityTests
 
     /// <summary>Differences between a chainspec-built spec and a fork class, skipping members the class fixes to mainnet.</summary>
     internal static List<string> DiffAgainstFork(IReleaseSpec actual, NamedReleaseSpec fork) => Diff(fork, actual, MainnetOnlySpecMembers);
+
+    private static List<string> DiffAgainstForkWithDevnet(IReleaseSpec actual, NamedReleaseSpec fork)
+    {
+        if (!DevnetForksScheduledByLabel.TryGetValue(fork.GetType().Name, out NamedReleaseSpec? devnet)) return DiffAgainstFork(actual, fork);
+
+        HashSet<string> devnetMembers = [.. DiffAgainstFork(devnet, fork.Parent!).Select(Member)];
+        return
+        [
+            .. DiffAgainstFork(actual, fork).Where(x => !devnetMembers.Contains(Member(x))),
+            .. DiffAgainstFork(actual, devnet).Where(x => devnetMembers.Contains(Member(x))),
+        ];
+
+        static string Member(string difference) => difference[..difference.IndexOf(':')];
+    }
 
     /// <summary>Compares every <see cref="IReleaseSpec"/> member, inherited interfaces included.</summary>
     private static List<string> Diff(IReleaseSpec expected, IReleaseSpec actual, IReadOnlyCollection<string> skip)

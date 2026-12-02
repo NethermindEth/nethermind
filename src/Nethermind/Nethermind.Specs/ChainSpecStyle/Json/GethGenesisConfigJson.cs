@@ -62,9 +62,18 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Bpo1Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo2Time { get => GetTime(); set => SetTime(value); }
     public ulong? AmsterdamTime { get => GetTime(); set => SetTime(value); }
-    // Devnet fork on top of Amsterdam. The genesis generator emits this as bogotaTime; the fork
-    // class is Bogota.
-    public ulong? BogotaTime { get => GetTime(); set => SetTime(value); }
+    /// <summary>Schedules <see cref="Bogota"/> together with the <see cref="BogotaDevnet2"/> EIP set and its ancestors above Amsterdam.</summary>
+    public ulong? BogotaTime
+    {
+        get => GetTime();
+        set
+        {
+            SetTime(value);
+            SetTime(value, nameof(Eip8141Prototype));
+            SetTime(value, nameof(FramesDevnet1));
+            SetTime(value, nameof(BogotaDevnet2));
+        }
+    }
     public ulong? Bpo3Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo4Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo5Time { get => GetTime(); set => SetTime(value); }

@@ -599,13 +599,9 @@ public class GethGenesisLoaderTests
         }
     }
 
-    // Two devnet fixture lines both call their fork Bogota while meaning different things by it, so a
-    // genesis says which it means by the label it carries: bogotaTime is inclusion lists, and frame
-    // transactions have their own. Neither may drag the other's EIP in — they sit on different
-    // engine_newPayload versions, and the frame-transaction predeploy shifts every EIP-7928 access list.
-    [TestCase("bogotaTime", true, false)]
+    [TestCase("bogotaTime", true, true)]
     [TestCase("eip8141PrototypeTime", false, true)]
-    public void Genesis_fork_label_picks_one_of_the_two_amsterdam_successors(string label, bool eip7805, bool eip8141)
+    public void Genesis_fork_label_schedules_inclusion_lists_only_with_bogota(string label, bool eip7805, bool eip8141)
     {
         ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"{label}\": 15");
 
@@ -624,6 +620,33 @@ public class GethGenesisLoaderTests
             Assert.That(before.IsEip8141Enabled, Is.False);
             Assert.That(after.IsEip7805Enabled, Is.EqualTo(eip7805));
             Assert.That(after.IsEip8141Enabled, Is.EqualTo(eip8141));
+        }
+    }
+
+    [Test]
+    public void BogotaTime_alone_schedules_the_whole_devnet_eip_set()
+    {
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"amsterdamTime\": 0, \"bogotaTime\": 15");
+
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+        IReleaseSpec before = provider.GetSpec(ForkActivation.TimestampOnly(14));
+        IReleaseSpec after = provider.GetSpec(ForkActivation.TimestampOnly(15));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(before.IsEip7928Enabled, Is.True);
+            foreach (IReleaseSpec spec in new[] { before, after })
+            {
+                bool active = spec == after;
+                Assert.That(spec.IsEip7805Enabled, Is.EqualTo(active));
+                Assert.That(spec.IsEip8141Enabled, Is.EqualTo(active));
+                Assert.That(spec.IsEip8250Enabled, Is.EqualTo(active));
+                Assert.That(spec.IsEip8272Enabled, Is.EqualTo(active));
+                Assert.That(spec.IsEip7906Enabled, Is.EqualTo(active));
+                Assert.That(spec.IsEip8253Enabled, Is.EqualTo(active));
+                Assert.That(spec.IsEip4758Enabled, Is.EqualTo(active));
+                Assert.That(spec.IsEip8298Enabled, Is.EqualTo(active));
+                Assert.That(spec.IsEip8151Enabled, Is.EqualTo(active));
+            }
         }
     }
 
@@ -1108,7 +1131,9 @@ public class GethGenesisLoaderTests
         prop.SetValue(probe, (ulong?)1);
         IHasNamedForks named = probe;
         IReadOnlyDictionary<string, ulong>? written = isTime ? named.NamedForkTimestamps : named.NamedForkBlocks;
-        return written?.Keys.SingleOrDefault();
+        return written is { Count: > 1 }
+            ? written.Keys.Single(k => string.Equals(k + (isTime ? "Time" : "Block"), prop.Name, StringComparison.OrdinalIgnoreCase))
+            : written?.Keys.SingleOrDefault();
     }
 
     /// <summary>
@@ -1200,7 +1225,7 @@ public class GethGenesisLoaderTests
     [Test]
     public void LoadParameters_maps_all_fork_eips()
     {
-        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not BogotaDevnet2;
+        static bool SharesNoEipWithAnotherLabel(ForkActivationInfo fork) => fork.Fork is not (BogotaDevnet2 or Bogota);
         List<ForkActivationInfo> forks = [.. DiscoverGethForks().Where(SharesNoEipWithAnotherLabel)];
         Assert.That(forks, Is.Not.Empty);
 
