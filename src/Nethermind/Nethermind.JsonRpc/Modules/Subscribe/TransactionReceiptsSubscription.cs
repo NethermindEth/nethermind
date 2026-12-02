@@ -19,12 +19,10 @@ namespace Nethermind.JsonRpc.Modules.Subscribe;
 
 public class TransactionReceiptsSubscription : Subscription
 {
-    private readonly IReceiptMonitor _receiptMonitor;
-    private readonly IBlockTree _blockTree;
-    private readonly ISpecProvider _specProvider;
+    private readonly Hub _hub;
     private readonly HashSet<ValueHash256>? _filterHashes;
     private readonly ReceiptsEventPayloadCache<HashSet<ValueHash256>>.Membership _payloads;
-    private readonly Func<ReceiptsEventArgs, Task> _send;
+    private readonly Func<Batch, Task> _send;
 
     public TransactionReceiptsSubscription(
         IJsonRpcDuplexClient jsonRpcDuplexClient,
@@ -44,7 +42,8 @@ public class TransactionReceiptsSubscription : Subscription
         ISpecProvider specProvider,
         ILogManager logManager,
         ReceiptsEventPayloadCache<HashSet<ValueHash256>> payloads,
-        TransactionHashesFilter? filter)
+        TransactionHashesFilter? filter,
+        Hub? hub = null)
         : base(jsonRpcDuplexClient, MaxQueuedBlocks)
     {
         ArgumentNullException.ThrowIfNull(receiptCanonicalityMonitor);
@@ -52,9 +51,7 @@ public class TransactionReceiptsSubscription : Subscription
         ArgumentNullException.ThrowIfNull(specProvider);
         ArgumentNullException.ThrowIfNull(logManager);
 
-        _receiptMonitor = receiptCanonicalityMonitor;
-        _blockTree = blockTree;
-        _specProvider = specProvider;
+        _hub = hub ?? new(receiptCanonicalityMonitor, specProvider);
         _logger = logManager.GetClassLogger<TransactionReceiptsSubscription>();
 
         // Validate max 200 hashes
@@ -63,11 +60,11 @@ public class TransactionReceiptsSubscription : Subscription
             throw new ArgumentException("Cannot subscribe to more than 200 transaction hashes at once.");
         }
 
-        _filterHashes = filter?.TransactionHashes;
+        _filterHashes = filter?.TransactionHashes is { } hashes ? [.. hashes] : null;
 
         _payloads = payloads.Join(_filterHashes);
-        _send = TryPublishReceipts;
-        _receiptMonitor.ReceiptsInserted += OnReceiptsInserted;
+        _send = PublishReceipts;
+        if (_filterHashes?.Count != 0) _hub.Add(this);
         if (_logger.IsTrace) _logger.Trace($"TransactionReceipts subscription {Id} will track ReceiptsInserted.");
     }
 
@@ -75,66 +72,108 @@ public class TransactionReceiptsSubscription : Subscription
     internal static ReceiptsEventPayloadCache<HashSet<ValueHash256>> CreatePayloadCache() =>
         new(static e => e.TxReceipts.Length, HashSet<ValueHash256>.CreateSetComparer());
 
-    private void OnReceiptsInserted(object? sender, ReceiptsEventArgs e) => ScheduleAction(_send, e);
+    private sealed record Batch(ReceiptsEventArgs Event, IReleaseSpec Spec, List<(int Receipt, int FirstLog)>? Matches = null);
 
-    private async Task TryPublishReceipts(ReceiptsEventArgs e)
+    internal sealed class Hub(IReceiptMonitor monitor, ISpecProvider specProvider) : SubscriptionHub<TransactionReceiptsSubscription, Hub.Index>
     {
-        // Skip if this is a reorg (receipts being removed)
-        if (e.WasRemoved)
+        internal sealed class Group
         {
-            if (_logger.IsTrace) _logger.Trace($"TransactionReceipts subscription {Id}: Skipping removed receipts (reorg).");
-            return;
+            public readonly List<TransactionReceiptsSubscription> Members = [];
         }
 
-        // Skip if no receipts
-        if (e.TxReceipts is null || e.TxReceipts.Length == 0)
+        internal sealed class Index
         {
-            if (_logger.IsTrace) _logger.Trace($"TransactionReceipts subscription {Id}: No receipts to process.");
-            return;
+            public readonly List<TransactionReceiptsSubscription> AllReceipts = [];
+            public readonly Dictionary<ValueHash256, List<Group>> ByHash = [];
         }
 
-        BlockHeader header = e.BlockHeader;
-        IReleaseSpec spec = _specProvider.GetSpec(header);
-        // Holds each receipt as a ReceiptForRpc, or as its SerializedJson when it is shared with other subscriptions.
-        using ArrayPoolList<object> receipts = new(_filterHashes is null ? e.TxReceipts.Length : Math.Min(_filterHashes.Count, e.TxReceipts.Length));
-        int cumulativeLogIndex = 0;
-        EventPayloads payloads = default;
-        bool payloadsResolved = false;
+        protected override void Attach() => monitor.ReceiptsInserted += OnReceipts;
+        protected override void Detach() => monitor.ReceiptsInserted -= OnReceipts;
 
-        for (int i = 0; i < e.TxReceipts.Length; i++)
+        protected override Index BuildSnapshot(HashSet<TransactionReceiptsSubscription> members)
         {
-            TxReceipt receipt = e.TxReceipts[i];
-            if (e.LogIndexPerReceipt) cumulativeLogIndex = 0;
-
-            // Apply filter if set
-            if (_filterHashes?.Contains((ValueHash256)receipt.TxHash!) == false)
+            Index index = new();
+            Dictionary<HashSet<ValueHash256>, Group> groups = [with(HashSet<ValueHash256>.CreateSetComparer())];
+            foreach (TransactionReceiptsSubscription sub in members)
             {
-                // Not in filter, skip but still count logs
-                cumulativeLogIndex += receipt.Logs?.Length ?? 0;
-                continue;
+                if (sub._filterHashes is not { } hashes)
+                {
+                    index.AllReceipts.Add(sub);
+                    continue;
+                }
+                if (!groups.TryGetValue(hashes, out Group? group))
+                {
+                    groups.Add(hashes, group = new());
+                    foreach (ValueHash256 hash in hashes)
+                    {
+                        if (!index.ByHash.TryGetValue(hash, out List<Group>? watchers)) index.ByHash.Add(hash, watchers = []);
+                        watchers.Add(group);
+                    }
+                }
+                group.Members.Add(sub);
+            }
+            return index;
+        }
+
+        private void OnReceipts(object? sender, ReceiptsEventArgs e)
+        {
+            if (e.WasRemoved || e.TxReceipts is not { Length: > 0 }) return;
+            Index index = Snapshot();
+            IReleaseSpec? spec = null;
+            if (index.AllReceipts.Count > 0)
+            {
+                Batch all = new(e, spec = specProvider.GetSpec(e.BlockHeader));
+                foreach (TransactionReceiptsSubscription sub in index.AllReceipts) sub.ScheduleAction(sub._send, all);
             }
 
-            if (!payloadsResolved)
+            if (index.ByHash.Count == 0) return;
+            Dictionary<Group, Batch>? matched = null;
+            int firstLog = 0;
+            for (int i = 0; i < e.TxReceipts.Length; i++)
             {
-                payloads = _payloads.ForEvent(e);
-                payloadsResolved = true;
+                TxReceipt receipt = e.TxReceipts[i];
+                if (receipt.TxHash is { } hash && index.ByHash.TryGetValue(hash.ValueHash256, out List<Group>? groups))
+                {
+                    foreach (Group group in groups)
+                    {
+                        matched ??= [];
+                        if (!matched.TryGetValue(group, out Batch? batch))
+                            matched.Add(group, batch = new(e, spec ??= specProvider.GetSpec(e.BlockHeader), []));
+                        batch.Matches!.Add((i, e.LogIndexPerReceipt ? 0 : firstLog));
+                    }
+                }
+                firstLog += receipt.Logs?.Length ?? 0;
             }
-
-            receipts.Add(CreateReceiptPayload(payloads, i, e, spec, cumulativeLogIndex));
-
-            // Update cumulative log index
-            cumulativeLogIndex += receipt.Logs?.Length ?? 0;
+            if (matched is null) return;
+            foreach ((Group group, Batch batch) in matched)
+                foreach (TransactionReceiptsSubscription sub in group.Members) sub.ScheduleAction(sub._send, batch);
         }
+    }
 
-        if (receipts.Count == 0)
+    private async Task PublishReceipts(Batch batch)
+    {
+        ReceiptsEventArgs e = batch.Event;
+        EventPayloads payloads = _payloads.ForEvent(e);
+        using ArrayPoolList<object> receipts = new(batch.Matches?.Count ?? e.TxReceipts.Length);
+        if (batch.Matches is { } matches)
         {
-            return;
+            foreach ((int receipt, int firstLog) in matches)
+                receipts.Add(CreateReceiptPayload(payloads, receipt, e, batch.Spec, firstLog));
+        }
+        else
+        {
+            int firstLog = 0;
+            for (int i = 0; i < e.TxReceipts.Length; i++)
+            {
+                receipts.Add(CreateReceiptPayload(payloads, i, e, batch.Spec, e.LogIndexPerReceipt ? 0 : firstLog));
+                firstLog += e.TxReceipts[i].Logs?.Length ?? 0;
+            }
         }
 
         using JsonRpcResult result = CreateSubscriptionMessage(receipts);
         await JsonRpcDuplexClient.SendJsonRpcResult(result);
 
-        if (_logger.IsTrace) _logger.Trace($"TransactionReceipts subscription {Id} sent {receipts.Count} receipts of block {header.Number}.");
+        if (_logger.IsTrace) _logger.Trace($"TransactionReceipts subscription {Id} sent {receipts.Count} receipts of block {e.BlockHeader.Number}.");
     }
 
     private static object CreateReceiptPayload(EventPayloads payloads, int position, ReceiptsEventArgs e, IReleaseSpec spec, int cumulativeLogIndex)
@@ -157,7 +196,7 @@ public class TransactionReceiptsSubscription : Subscription
 
     public override void Dispose()
     {
-        _receiptMonitor.ReceiptsInserted -= OnReceiptsInserted;
+        _hub.Remove(this);
         _payloads.Dispose();
         base.Dispose();
         if (_logger.IsTrace) _logger.Trace($"TransactionReceipts subscription {Id} will no longer track ReceiptsInserted.");

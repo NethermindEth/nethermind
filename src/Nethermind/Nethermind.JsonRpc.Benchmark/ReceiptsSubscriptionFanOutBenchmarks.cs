@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -41,10 +42,14 @@ public class ReceiptsSubscriptionFanOutBenchmarks
     [Params(SubscriptionType.EthSubscription.Logs, SubscriptionType.EthSubscription.TransactionReceipts)]
     public string Kind { get; set; } = SubscriptionType.EthSubscription.Logs;
 
-    [Params(1, 10, 100, 500)]
+    public virtual IEnumerable<int> SubscriberCounts => [1, 10, 100, 500];
+
+    [ParamsSource(nameof(SubscriberCounts))]
     public int Subscribers { get; set; }
 
-    [Params(FilterMode.Same, FilterMode.Own, FilterMode.Mixed)]
+    public virtual IEnumerable<FilterMode> FilterModes => [FilterMode.Same, FilterMode.Own, FilterMode.Mixed];
+
+    [ParamsSource(nameof(FilterModes))]
     public FilterMode Filters { get; set; }
 
     public enum FilterMode { Same, Own, Mixed }
@@ -169,4 +174,10 @@ public class ReceiptsSubscriptionFanOutBenchmarks
 
         public void Dispose() { }
     }
+}
+
+public class SparseReceiptsSubscriptionFanOutBenchmarks : ReceiptsSubscriptionFanOutBenchmarks
+{
+    public override IEnumerable<int> SubscriberCounts => [5_000, 10_000];
+    public override IEnumerable<FilterMode> FilterModes => [FilterMode.Own];
 }

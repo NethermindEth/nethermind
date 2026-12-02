@@ -305,6 +305,79 @@ public class ReceiptsEventPayloadCacheTests
         }
     }
 
+    [Test]
+    public void Log_index_checks_topic_arity_and_other_constraints_after_selecting_candidates([Values(0, 1, 65)] int addressCount)
+    {
+        using Fixture fixture = new();
+        fixture.SubscribeToLogs(TestItem.AddressC, 0);
+        Address[] addresses = [.. Enumerable.Range(0, addressCount).Select(i => i == 0 ? TestItem.AddressA : Address.FromNumber((uint)i))];
+        Hash256[] alternatives = addressCount == 65
+            ? [TestItem.KeccakA, .. Enumerable.Range(0, 65).Select(i => Keccak.Compute(BitConverter.GetBytes(i)))]
+            : [TestItem.KeccakA, TestItem.KeccakA];
+        (CollectingClient client, Subscription subscription) = fixture.SubscribeToLogs(addresses, 2, [alternatives, null]);
+        BlockHeader header = Build.A.BlockHeader.TestObject;
+        LogEntry shortLog = new(TestItem.AddressA, [], [TestItem.KeccakA]);
+        LogEntry wrongTopic = new(TestItem.AddressA, [], [TestItem.KeccakB, TestItem.KeccakA]);
+        LogEntry match = new(TestItem.AddressA, [], [TestItem.KeccakA, TestItem.KeccakB]);
+        TxReceipt receipt = Build.A.Receipt.WithLogs(shortLog, wrongTopic, match).TestObject;
+        header.Bloom = receipt.Bloom;
+        ReceiptsEventArgs removed = new(header, [receipt], true);
+        ReceiptsEventArgs added = new(header, [receipt]);
+        fixture.Monitor.Raise(removed);
+        fixture.Monitor.Raise(added);
+
+#pragma warning disable NUnit2045 // Wait before reading the client's messages.
+        Assert.That(client.Received.Wait(DeliveryTimeout), Is.True);
+#pragma warning restore NUnit2045
+        Assert.That(client.Messages, Is.EqualTo(new[] { removed, added }.Select(e =>
+            Message(new FilterLog(2, receipt, match, header.Timestamp, e.WasRemoved), subscription.Id))));
+    }
+
+    [Test]
+    public void Subscribers_sharing_a_log_predicate_keep_their_own_block_bounds()
+    {
+        using Fixture fixture = new();
+        ReceiptsEventArgs inRange = CreateEvent(removed: false, logIndexPerReceipt: false);
+        ReceiptsEventArgs later = CreateScanEvent(removed: false, logIndexPerReceipt: false);
+        int firstCount = ExpectedLogs(inRange, TestItem.AddressA).Count;
+        (CollectingClient bounded, Subscription limited) = fixture.SubscribeToLogs([TestItem.AddressA], firstCount, toBlock: new BlockParameter(inRange.BlockHeader.Number));
+        (CollectingClient open, Subscription all) = fixture.SubscribeToLogs(TestItem.AddressA, firstCount + ExpectedLogs(later, TestItem.AddressA).Count);
+        fixture.Monitor.Raise(later);
+        fixture.Monitor.Raise(inRange);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bounded.Received.Wait(DeliveryTimeout), Is.True);
+            Assert.That(open.Received.Wait(DeliveryTimeout), Is.True);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(bounded.Messages, Is.EqualTo(ExpectedLogMessages(inRange, limited.Id, TestItem.AddressA)));
+            Assert.That(open.Messages, Is.EqualTo(new[] { later, inRange }.SelectMany(e => ExpectedLogMessages(e, all.Id, TestItem.AddressA))));
+        }
+    }
+
+    [Test]
+    public void Dense_log_filter_streams_from_its_first_match_when_the_block_exceeds_the_location_budget()
+    {
+        const int matches = 5_000;
+        using Fixture fixture = new();
+        fixture.SubscribeToLogs(TestItem.AddressC, 0);
+        (CollectingClient client, Subscription sub) = fixture.SubscribeToLogs(TestItem.AddressA, matches);
+        LogEntry miss = new(TestItem.AddressB, [], []);
+        LogEntry hit = new(TestItem.AddressA, [], []);
+        TxReceipt prefix = Build.A.Receipt.WithLogs(miss, miss).TestObject;
+        TxReceipt dense = Build.A.Receipt.WithLogs([miss, .. Enumerable.Repeat(hit, matches)]).TestObject;
+        BlockHeader header = Build.A.BlockHeader.WithBloom(new Bloom(new[] { miss, hit })).TestObject;
+        ReceiptsEventArgs e = new(header, [prefix, dense]);
+        fixture.Monitor.Raise(e);
+
+#pragma warning disable NUnit2045 // Wait before reading the client's messages.
+        Assert.That(client.Received.Wait(DeliveryTimeout), Is.True);
+#pragma warning restore NUnit2045
+        Assert.That(client.Messages, Is.EqualTo(ExpectedLogMessages(e, sub.Id, TestItem.AddressA)));
+    }
+
     private static bool IsStoredForLateReader<TKey>(ReceiptsEventPayloadCache<TKey> cache, ReceiptsEventArgs e) where TKey : class
     {
         using ReceiptsEventPayloadCache<TKey>.Membership probe = cache.Join(null);
@@ -405,29 +478,39 @@ public class ReceiptsEventPayloadCacheTests
         private readonly IBlockTree _blockTree = Substitute.For<IBlockTree>();
         private readonly List<Subscription> _subscriptions = [];
 
+        private readonly LogsSubscription.Hub _logs;
+        private readonly TransactionReceiptsSubscription.Hub _receipts;
         public ReceiptMonitor Monitor { get; } = new();
+
+        public Fixture()
+        {
+            _logs = new(Monitor);
+            _receipts = new(Monitor, MainnetSpecProvider.Instance);
+        }
+
         public ReceiptsEventPayloadCache<LogsFilter> LogPayloads { get; } = LogsSubscription.CreatePayloadCache();
         public ReceiptsEventPayloadCache<HashSet<ValueHash256>> ReceiptPayloads { get; } = TransactionReceiptsSubscription.CreatePayloadCache();
 
         public (CollectingClient, Subscription) SubscribeToLogs(Address? address, int expectedMessages) =>
             SubscribeToLogs(address is null ? null : [address], expectedMessages);
 
-        public (CollectingClient, Subscription) SubscribeToLogs(Address[]? addresses, int expectedMessages, Hash256[]?[]? topics = null)
+        public (CollectingClient, Subscription) SubscribeToLogs(Address[]? addresses, int expectedMessages, Hash256[]?[]? topics = null, BlockParameter? toBlock = null)
         {
             CollectingClient client = new(expectedMessages);
-            LogsFilter? filter = addresses is null && topics is null ? null : new()
+            LogsFilter? filter = addresses is null && topics is null && toBlock is null ? null : new()
             {
+                ToBlock = toBlock ?? BlockParameter.Latest,
                 Address = addresses is null ? null : [.. addresses.Select(static a => new AddressAsKey(a))],
                 Topics = topics
             };
-            return Track(client, new LogsSubscription(client, Monitor, _filterStore, _blockTree, NullLogManager.Instance, LogPayloads, filter));
+            return Track(client, new LogsSubscription(client, Monitor, _filterStore, _blockTree, NullLogManager.Instance, LogPayloads, filter, _logs));
         }
 
         public (CollectingClient, Subscription) SubscribeToReceipts(Hash256[]? hashes, int expectedMessages)
         {
             CollectingClient client = new(expectedMessages);
             TransactionHashesFilter? filter = hashes is null ? null : new() { TransactionHashes = [.. hashes.Select(static h => h.ValueHash256)] };
-            return Track(client, new TransactionReceiptsSubscription(client, Monitor, _blockTree, MainnetSpecProvider.Instance, NullLogManager.Instance, ReceiptPayloads, filter));
+            return Track(client, new TransactionReceiptsSubscription(client, Monitor, _blockTree, MainnetSpecProvider.Instance, NullLogManager.Instance, ReceiptPayloads, filter, _receipts));
         }
 
         private (CollectingClient, Subscription) Track(CollectingClient client, Subscription subscription)

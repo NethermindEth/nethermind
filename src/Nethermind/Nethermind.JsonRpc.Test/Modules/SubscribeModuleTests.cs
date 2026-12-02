@@ -122,6 +122,49 @@ namespace Nethermind.JsonRpc.Test.Modules
             _filterStore.Dispose();
         }
 
+        [TestCase("logs", "ReceiptsInserted")]
+        [TestCase("transactionReceipts", "ReceiptsInserted")]
+        [TestCase("newHeads", "BlockAddedToMain")]
+        [TestCase("newPendingTransactions", "NewPending")]
+        [TestCase("droppedPendingTransactions", "EvictedPending")]
+        [TestCase("syncing", "NewBestSuggestedBlock")]
+        [TestCase("syncing", "NewHeadBlock")]
+        public void Factory_attaches_one_handler_until_the_last_subscriber_leaves(string kind, string eventName)
+        {
+            IReceiptMonitor monitor = Substitute.For<IReceiptMonitor>();
+            SubscriptionFactory factory = new();
+            factory.RegisterStandardEthSubscriptions(_blockTree, _logManager, _specProvider, monitor, _filterStore,
+                _txPool, _ethSyncingInfo, new BlockForRpcFactory(), new BlocksConfig().SecondsPerSlot);
+            object source = kind switch
+            {
+                "logs" or "transactionReceipts" => monitor,
+                "newPendingTransactions" or "droppedPendingTransactions" => _txPool,
+                _ => _blockTree
+            };
+
+            CheckHandlers(0, 0);
+            using Subscription first = factory.CreateSubscription(_jsonRpcDuplexClient, kind, null);
+            using Subscription second = factory.CreateSubscription(_jsonRpcDuplexClient, kind, null);
+            CheckHandlers(1, 0);
+            first.Dispose();
+            first.Dispose();
+            CheckHandlers(1, 0);
+            second.Dispose();
+            CheckHandlers(1, 1);
+            using Subscription next = factory.CreateSubscription(_jsonRpcDuplexClient, kind, null);
+            CheckHandlers(2, 1);
+
+            void CheckHandlers(int added, int removed)
+            {
+                string[] calls = [.. source.ReceivedCalls().Select(c => c.GetMethodInfo().Name)];
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(calls.Count(n => n == "add_" + eventName), Is.EqualTo(added));
+                    Assert.That(calls.Count(n => n == "remove_" + eventName), Is.EqualTo(removed));
+                }
+            }
+        }
+
         private static void AssertDelivery(WaitHandle received, bool shouldReceiveResult) =>
             Assert.That(received.WaitOne(shouldReceiveResult ? DeliveryTimeout : NoDeliveryWait), Is.EqualTo(shouldReceiveResult));
 
