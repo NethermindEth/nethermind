@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Int256;
@@ -79,6 +80,27 @@ public static class FrameTxTestFrames
         digest[31] = fill;
         byte[] raw = Secp256k1SignatureBytes(new Ecdsa().Sign(key, new ValueHash256(digest)));
         return new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, key.Address, digest, raw);
+    }
+
+    /// <summary>A low-s P256 entry signed by a new key over a new explicit digest.</summary>
+    /// <remarks>Its <c>(msg, r, s, qx, qy)</c> tuple is new to the process, so no result for it can be in the
+    /// process-wide verification cache, and tests running in parallel cannot share one through it.</remarks>
+    public static TxFrameSignature FreshP256DigestSignature()
+    {
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        ECParameters publicKey = key.ExportParameters(includePrivateParameters: false);
+        byte[] digest = RandomNumberGenerator.GetBytes(Hash256.Size);
+        byte[] raw = new byte[TxFrameSignature.P256SignatureLength];
+        key.SignHash(digest).CopyTo(raw.AsSpan()); // IEEE P1363: r || s
+        publicKey.Q.X!.CopyTo(raw.AsSpan(96 - publicKey.Q.X!.Length));
+        publicKey.Q.Y!.CopyTo(raw.AsSpan(128 - publicKey.Q.Y!.Length));
+
+        // EIP-8141 accepts only the low-s encoding, which .NET does not guarantee.
+        UInt256 s = new(raw.AsSpan(32, 32), isBigEndian: true);
+        if (s > SecP256r1Curve.HalfN) (SecP256r1Curve.N - s).ToBigEndian(raw.AsSpan(32, 32));
+
+        Address signer = new(Keccak.Compute(raw.AsSpan(64)).Bytes[12..]);
+        return new TxFrameSignature(TxFrameSignature.SchemeP256, signer, digest, raw);
     }
 
     /// <summary>New entries with the same content, as a node holds after decoding a gossiped transaction.</summary>

@@ -37,7 +37,7 @@ public class AccountChangesAtIndex(Address address)
     // resolves both with a single lookup. The records sit in a list, found through the index, so walking the changes
     // reads them in place.
     private readonly List<StorageSlot> _storageSlots = [];
-    private readonly Dictionary<UInt256, int> _storageSlotIndex = [with(UInt256Comparer.GetOptimized())];
+    private readonly OptimizedDictionary<StorageSlotKey, int> _storageSlotIndex = [];
     // The record GetOrAddSlot last resolved: a contract writing one slot again and again skips the index. A hit needs the
     // full key to match. An index left over from before a reset meets the emptied list and fails the bounds check, and
     // that first miss overwrites it. The key's low limb sits beside it, so a different slot, which almost always differs
@@ -72,10 +72,26 @@ public class AccountChangesAtIndex(Address address)
 
     private ref StorageSlot FindSlot(in UInt256 key)
     {
-        ref int index = ref CollectionsMarshal.GetValueRefOrNullRef(_storageSlotIndex, key);
+        ref int index = ref _storageSlotIndex.GetValueRefOrNullRef(StorageSlotKey.Of(in key));
         if (Unsafe.IsNullRef(ref index)) return ref Unsafe.NullRef<StorageSlot>();
 
         return ref CollectionsMarshal.AsSpan(_storageSlots)[index];
+    }
+
+    /// <summary>Resolves <paramref name="key"/> through <paramref name="hint"/> first, then as <see cref="GetOrAddSlot(in UInt256)"/>.</summary>
+    /// <remarks>
+    /// A record holds one key, so a hint whose record holds this key is the slot's, however old the hint. Any other
+    /// hint misses and is replaced.
+    /// </remarks>
+    private ref StorageSlot GetOrAddSlot(in UInt256 key, ref int hint)
+    {
+        Span<StorageSlot> slots = CollectionsMarshal.AsSpan(_storageSlots);
+        int at = hint;
+        if ((uint)at < (uint)slots.Length && slots[at].Key == key) return ref slots[at];
+
+        ref StorageSlot slot = ref GetOrAddSlot(in key);
+        hint = _lastSlot;
+        return ref slot;
     }
 
     private ref StorageSlot GetOrAddSlot(in UInt256 key)
@@ -87,7 +103,7 @@ public class AccountChangesAtIndex(Address address)
             if ((uint)last < (uint)slots.Length && slots[last].Key == key) return ref slots[last];
         }
 
-        ref int index = ref CollectionsMarshal.GetValueRefOrAddDefault(_storageSlotIndex, key, out bool exists);
+        ref int index = ref _storageSlotIndex.GetValueRefOrAddDefault(StorageSlotKey.Of(in key), out bool exists);
         if (!exists)
         {
             index = _storageSlots.Count;
@@ -171,10 +187,11 @@ public class AccountChangesAtIndex(Address address)
     /// A write back to the transaction prestate drops the slot's change and lists it as a read, as EIP-7928 does.
     /// One undo per slot between snapshot boundaries also covers interleaved writes to other slots.
     /// </remarks>
+    /// <param name="slotHint">The slot's record index a caller kept from an earlier write, updated to its current one.</param>
     internal bool RecordStorageWrite(in UInt256 key, in UInt256 before, in UInt256 after, uint index, ulong journalEpoch,
-        out StorageChange previous, out bool hadChange)
+        out StorageChange previous, out bool hadChange, ref int slotHint)
     {
-        ref StorageSlot slot = ref GetOrAddSlot(in key);
+        ref StorageSlot slot = ref GetOrAddSlot(in key, ref slotHint);
         hadChange = slot.HasChange;
         previous = slot.Change;
         bool needsUndo = !slot.HasPreTx || slot.JournalEpoch != journalEpoch;

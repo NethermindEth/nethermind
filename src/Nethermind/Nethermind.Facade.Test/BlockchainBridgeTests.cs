@@ -61,7 +61,7 @@ public class BlockchainBridgeTests
     private IStateReader _stateReader;
     private IContainer _container;
 
-    private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees;
+    private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps;
 
     [SetUp]
     public Task SetUp()

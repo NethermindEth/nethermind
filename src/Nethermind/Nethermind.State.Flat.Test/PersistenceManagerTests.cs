@@ -856,6 +856,88 @@ public class PersistenceManagerTests
         toConvert?.Base?.Dispose();
     }
 
+    [TestCase(5UL, 80, false, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_FinalityStalled_Converts")]
+    [TestCase(16UL, 80, false, false, TestName = "DetermineSnapshotAction_OverSnapshotCount_BoundaryFinalizedBelowDepthGate_WaitsForPersist")]
+    [TestCase(16UL, 32, false, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_DepthExceedsCountLimit_Converts")]
+    [TestCase(16UL, 80, true, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_HeldPersist_Converts")]
+    public void DetermineSnapshotAction_OverSnapshotCount_ConversionRespectsFinalizedPersist(
+        ulong finalizedBlock, int maxInMemoryBaseSnapshotCount, bool held, bool expectConversion)
+    {
+        RecordingCaptureHook hook = new();
+        using PersistenceManager pm = CreateByteBudgetManager(byteBudget: 0, enableLongFinality: true, maxInMemoryBaseSnapshotCount, hook);
+
+        using Snapshot expected = CreateSnapshot(Block0, CreateStateId(16), compacted: false);
+        for (ulong block = 17; block <= 96; block++)
+        {
+            using Snapshot backlog = CreateSnapshot(CreateStateId(block - 1), CreateStateId(block));
+        }
+        _snapshotRepository.SetLastCommittedStateId(CreateStateId(96));
+        _finalizedStateProvider.SetFinalizedBlockNumber(finalizedBlock);
+        if (held) hook.Hold();
+
+        (PersistedSnapshot? persistedToPersist, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) =
+            pm.DetermineSnapshotAction(CreateStateId(16 + ByteBudgetMinReorgDepth - 1));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_snapshotRepository.SnapshotCount, Is.GreaterThan(maxInMemoryBaseSnapshotCount));
+            Assert.That(persistedToPersist, Is.Null);
+            Assert.That(toPersist, Is.Null);
+            Assert.That(toConvert is not null, Is.EqualTo(expectConversion));
+        }
+        toConvert?.Compacted?.Dispose();
+        toConvert?.Base?.Dispose();
+    }
+
+    [TestCase(null, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_WithoutCommittedHead_Converts")]
+    [TestCase(79UL, true, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_BelowDepthGate_Converts")]
+    [TestCase(80UL, false, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_AtDepthGate_WaitsForPersist")]
+    [TestCase(81UL, false, TestName = "DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_AboveDepthGate_WaitsForPersist")]
+    public void DetermineSnapshotAction_OverSnapshotCount_SameHeightSiblings_RequiresCommittedDepthGate(ulong? committedBlock, bool expectConversion)
+    {
+        using PersistenceManager pm = CreateByteBudgetManager(byteBudget: 0, enableLongFinality: true, maxInMemoryBaseSnapshotCount: 80);
+
+        StateId previous = Block0;
+        for (ulong block = 1; block <= 79; block++)
+        {
+            StateId next = CreateStateId(block);
+            using Snapshot canonical = CreateSnapshot(previous, next);
+            previous = next;
+        }
+        using Snapshot sibling1 = CreateSnapshot(CreateStateId(78), CreateStateId(79, rootByte: 1));
+        using Snapshot sibling2 = CreateSnapshot(CreateStateId(78), CreateStateId(79, rootByte: 2));
+
+        if (committedBlock is 79)
+        {
+            _snapshotRepository.SetLastCommittedStateId(CreateStateId(79));
+        }
+        else if (committedBlock is 80 or 81)
+        {
+            StateId committed = CreateStateId(80);
+            using Snapshot toCommitted = CreateSnapshot(CreateStateId(79), committed);
+            if (committedBlock is 81)
+            {
+                committed = CreateStateId(81);
+                using Snapshot pastCommitted = CreateSnapshot(CreateStateId(80), committed);
+            }
+            _snapshotRepository.SetLastCommittedStateId(committed);
+        }
+        _finalizedStateProvider.SetFinalizedBlockNumber(16);
+
+        (PersistedSnapshot? persistedToPersist, Snapshot? toPersist, PersistenceManager.ConversionCandidate? toConvert) =
+            pm.DetermineSnapshotAction(CreateStateId(79));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_snapshotRepository.SnapshotCount, Is.GreaterThan(80));
+            Assert.That(persistedToPersist, Is.Null);
+            Assert.That(toPersist, Is.Null);
+            Assert.That(toConvert is not null, Is.EqualTo(expectConversion));
+        }
+        toConvert?.Compacted?.Dispose();
+        toConvert?.Base?.Dispose();
+    }
+
     [TestCase(0UL, 100UL, false, TestName = "DetermineSnapshotAction_FinalityStalled_NoByteBudget_ReturnsNull")]
     [TestCase(1UL, 100UL, true, TestName = "DetermineSnapshotAction_FinalityStalled_OverByteBudget_ForcesPersistAboveFloor")]
     [TestCase(1UL, 50UL, false, TestName = "DetermineSnapshotAction_FinalityStalled_OverByteBudget_FloorHoldsBelowMinReorgDepth")]

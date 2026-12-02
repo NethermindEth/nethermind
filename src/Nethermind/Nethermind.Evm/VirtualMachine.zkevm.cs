@@ -29,6 +29,16 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     private IWorldState? _guestSlotsSource;
     private IGuestSlotStore? _guestSlots;
 
+    /// <summary>The block's blob base fee and RANDAO mix in limb layout, which BLOBBASEFEE and PREVRANDAO push.</summary>
+    /// <remarks>The block context holds them big-endian, which takes four byte reverses to push.</remarks>
+    internal UInt256 BlobBaseFeeLimbs, PrevRandaoLimbs;
+
+    partial void OnBlockExecutionContextSet()
+    {
+        BlobBaseFeeLimbs = new UInt256(_blockExecutionContext.BlobBaseFee.Bytes, isBigEndian: true);
+        PrevRandaoLimbs = new UInt256(_blockExecutionContext.PrevRandao.Bytes, isBigEndian: true);
+    }
+
     /// <summary>The world state as a <see cref="IGuestSlotStore"/>, or null when it is not one.</summary>
     /// <remarks>Resolved once per world state: a type test against an interface walks the type's interfaces.</remarks>
     internal IGuestSlotStore? GuestSlots
