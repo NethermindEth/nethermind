@@ -21,6 +21,7 @@ internal sealed class InMemoryRlpxSocket : IRlpxSocket
     private Exception? _receiveError;
     private volatile bool _closed;
     private long _received;
+    private int _zeroByteReceives;
 
     private InMemoryRlpxSocket(Pipe incoming, Pipe outgoing)
     {
@@ -54,6 +55,9 @@ internal sealed class InMemoryRlpxSocket : IRlpxSocket
     /// <summary>Gets the number of bytes received so far.</summary>
     public long Received => Interlocked.Read(ref _received);
 
+    /// <summary>Gets the number of zero-byte receives that have returned.</summary>
+    public int ZeroByteReceives => Volatile.Read(ref _zeroByteReceives);
+
     public bool IsClosed => _closed;
 
     /// <summary>Makes the pending and later receives throw, after the bytes already received.</summary>
@@ -86,6 +90,11 @@ internal sealed class InMemoryRlpxSocket : IRlpxSocket
             {
                 // A zero-byte receive waits for data without taking it; an empty completed stream is its end.
                 _incoming.Reader.AdvanceTo(data.Start);
+                if (buffer.IsEmpty)
+                {
+                    Interlocked.Increment(ref _zeroByteReceives);
+                }
+
                 return 0;
             }
 
