@@ -58,7 +58,8 @@ public class BeaconNodeValidatorApiTests
     public enum Flaw { None, NonZeroIndex, FutureSlot, TargetEpoch, UnknownBlock, CommitteeIndex, NotInCommittee, Signature, TargetNotAncestor, NotFinalizedDescendant, InvalidExecutionBlock, GloasSlot }
 
     [TestCase(0UL, true, false, false)]
-    [TestCase(2UL, true, false, false)]
+    [TestCase(2UL, true, false, false)] // missed slots
+    [TestCase(33UL, true, true, false)] // more than an epoch behind
     [TestCase(1UL, false, false, true)]
     public async Task Syncing_status_and_head_root_follow_the_published_head(ulong headLag, bool executionInSync, bool syncing, bool optimistic)
     {
