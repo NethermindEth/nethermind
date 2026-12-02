@@ -20,6 +20,8 @@ using System.Threading.Tasks;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Modules;
+using Nethermind.Evm.Precompiles;
+using Nethermind.Specs.Forks;
 using Nethermind.Serialization.Rlp;
 using Autofac;
 
@@ -144,6 +146,28 @@ public class RecoverSignaturesTest
 
         Assert.That(tx.Frames![0].TryGetSecp256k1Recovery(in message, out Address recoveredSigner), Is.EqualTo(recovered));
         if (recovered) Assert.That(recoveredSigner, Is.EqualTo(signer.Address));
+    }
+
+    /// <summary>A proof the pool's verifier precompile accepted is recovered from the sender cache, not by the ECDSA.</summary>
+    [Test]
+    public void RecoverData_Secp256k1ProofVerifiedOnAdmission_IsNotRecoveredAgain()
+    {
+        Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 0x5c),
+            FrameTxTestFrames.DefaultSelfVerify());
+        Assert.That(FrameTxProofVerifier.VerifyPrecompileClaims(tx, Eip8141Prototype.Instance, preempt: null, out _, out string error), Is.True, error);
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(ReleaseSpecSubstitute.Create());
+        RecoverSignatures sut = new(Substitute.For<IEthereumEcdsa>(), specProvider, Substitute.For<ILogManager>());
+
+        sut.RecoverData(Build.A.Block.WithTransactions([tx]).TestObject);
+
+        bool recovered = tx.Frames![0].TryGetSecp256k1Recovery(new ValueHash256(tx.Frames[0].GetProofMsg()), out Address signer);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(recovered, Is.True);
+            Assert.That(signer, Is.EqualTo(TestItem.AddressB));
+        }
     }
 
     [Test]
