@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections;
-using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 
 namespace Nethermind.Db.LogIndex;
@@ -15,7 +16,7 @@ public partial class LogIndexStorage
     /// Enumerates block numbers from <see cref="LogIndexStorage"/> for the given <c>key</c>,
     /// within the specified <c>from</c>/<c>to</c> range.
     /// </summary>
-    public sealed class LogIndexEnumerator : IEnumerator<int>
+    public sealed class LogIndexEnumerator : ISeekableIntEnumerator
     {
         private const int CompletedIndex = int.MinValue;
 
@@ -49,36 +50,117 @@ public partial class LogIndexStorage
             return current >= _from && current <= _to;
         }
 
-        public bool MoveNext() => _index != CompletedIndex && (_value is null ? TryStart() : TryMove());
-
-        private bool TryStart()
+        private bool Complete()
         {
-            if (TryStartView())
+            _index = CompletedIndex;
+            return false;
+        }
+
+        public bool MoveNext() => _index != CompletedIndex && (_value is null ? TryStart(_from) : TryMove());
+
+        /// <inheritdoc/>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool SkipTo(int target)
+        {
+            int[]? value = _value;
+            int index = _index;
+            if (value is not null && (uint)index < (uint)_count && (uint)index < (uint)value.Length)
             {
-                SetValue();
-                _index = FindFromIndex();
-            }
-            else // End immediately
-            {
-                _index = CompletedIndex;
-                return false;
+                if (value[index] >= target)
+                    return true;
+
+                int nextIndex = index + 1;
+                if ((uint)nextIndex < (uint)_count && (uint)nextIndex < (uint)value.Length && value[nextIndex] >= target)
+                {
+                    if (value[nextIndex] > _to)
+                        return Complete();
+
+                    _index = nextIndex;
+                    return true;
+                }
             }
 
-            // Shift the view until we can start at `from`
-            while (Current < _from && _view.MoveNext())
+            return SkipToSlow(target);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool SkipToSlow(int target)
+        {
+            if (_index == CompletedIndex) return false;
+            if (target > _to) return Complete();
+
+            if (_value is null)
+                return TryStart(Math.Max(target, _from));
+
+            if (target <= _value[_count - 1])
             {
-                SetValue();
-                _index = FindFromIndex();
+                _index += 2 + BinarySearch(_value.AsSpan(_index + 2, _count - _index - 2), target);
+                return _value[_index] <= _to || Complete();
             }
 
-            // Check if the end of the range is reached
-            if (!IsWithinRange())
+            // Try one sequential step before seeking: avoids an LSM seek when target is in the next chunk,
+            // and detects exhaustion when already on the last chunk (including ForwardMerge).
+            if (!_view.MoveNext())
+                return Complete();
+
+            if (TryFindInCurrentChunk(target, out bool found))
+                return found;
+
+            // ForwardMerge sorts last; if target is past it, nothing remains.
+            if (_view.CurrentKey.EndsWith(Postfix.ForwardMerge))
+                return Complete();
+
+            if (_view is IBackwardSeekableSortedView seekable)
             {
-                _index = CompletedIndex;
-                return false;
+                uint skippedPostfix = ReadKeyPostfix(_view.CurrentKey);
+                ReadOnlySpan<byte> targetKey = CreateDbKey(_key, target, stackalloc byte[MaxDbKeyLength]);
+
+                if (!seekable.SeekBefore(targetKey))
+                {
+                    if (!seekable.SeekTo(targetKey))
+                        return Complete();
+                }
+                else if (ReadKeyPostfix(_view.CurrentKey) <= skippedPostfix)
+                {
+                    // SeekBefore landed back on the chunk just exhausted; advance past it without re-decoding.
+                    if (!_view.MoveNext())
+                        return Complete();
+                }
+
+                if (TryFindInCurrentChunk(target, out found))
+                    return found;
             }
 
-            return true;
+            while (_view.MoveNext())
+            {
+                if (TryFindInCurrentChunk(target, out found))
+                    return found;
+            }
+
+            return Complete();
+        }
+
+        private bool TryStart(int startFrom)
+        {
+            ReadOnlySpan<byte> startKey = CreateDbKey(_key, startFrom, stackalloc byte[MaxDbKeyLength]);
+
+            // Start at or before startKey so a chunk beginning earlier can still contain startFrom,
+            // or at the first key after it otherwise.
+            bool positioned = _view is IBackwardSeekableSortedView seekable
+                ? seekable.SeekBefore(startKey) || seekable.SeekTo(startKey)
+                : _view.StartBefore(startKey) || _view.MoveNext();
+
+            if (!positioned)
+                return Complete();
+
+            do
+            {
+                if (TryFindInCurrentChunk(startFrom, out bool found))
+                    return found;
+            }
+            while (_view.MoveNext());
+
+            return Complete();
         }
 
         private bool TryMove()
@@ -94,30 +176,31 @@ public partial class LogIndexStorage
 
             // Check if the end of the range is reached
             if (!IsWithinRange())
-            {
-                _index = CompletedIndex;
-                return false;
-            }
+                return Complete();
 
             return true;
         }
 
-        private bool TryStartView()
+        private bool TryFindInCurrentChunk(int target, out bool found)
         {
-            ReadOnlySpan<byte> startKey = CreateDbKey(_key, _from, stackalloc byte[MaxDbKeyLength]);
+            SetValue();
+            if (_count == 0 || _value![_count - 1] < target)
+            {
+                found = false;
+                return false;
+            }
 
-            // need to start either just before the startKey
-            // or at the beginning of a view otherwise
-            return _view.StartBefore(startKey) || _view.MoveNext();
+            _index = _value[0] >= target
+                ? 0
+                : 1 + BinarySearch(_value.AsSpan(1, _count - 1), target);
+            found = _value[_index] <= _to || Complete();
+            return true;
         }
 
         private void SetValue() => _count = ReadDbValue(_compressionAlgorithm, _view.CurrentValue, ref _value);
 
-        private int FindFromIndex()
-        {
-            int index = BinarySearch(_value.AsSpan(0, _count), _from);
-            return index >= 0 ? index : ~index;
-        }
+        private static uint ReadKeyPostfix(ReadOnlySpan<byte> dbKey) =>
+            BinaryPrimitives.ReadUInt32BigEndian(dbKey[^BlockNumberSize..]);
 
         public void Reset() => throw new NotSupportedException($"{nameof(LogIndexEnumerator)} can not be reset.");
 
