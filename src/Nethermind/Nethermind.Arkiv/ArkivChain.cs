@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Arkiv.Execution;
@@ -395,8 +396,8 @@ public sealed class ArkivChain : IDisposable
     /// <summary>An <c>arkiv_*</c> method answered natively at the store's head; the JSON holds <c>result</c> or <c>error</c>.</summary>
     /// <remarks>
     /// Reads and calls take the execution lock: a commit invalidates every view over the head it replaces, so a read
-    /// racing one fails with <c>HandleInvalid</c> (and a call's speculative branch with it), and the head's block
-    /// number must be the one the read ran at.
+    /// racing one fails with <c>HandleInvalid</c> (and a call's speculative branch with it). A call at the exact
+    /// canonical child held over the head carries that child's hash and still reads the preserved committed state.
     /// </remarks>
     public JsonElement Rpc(string method, string parametersJson)
     {
@@ -405,34 +406,79 @@ public sealed class ArkivChain : IDisposable
         return JsonDocument.Parse(response).RootElement.Clone();
     }
 
-    /// <summary>A non-committing call at the native store's current head.</summary>
+    /// <summary>A non-committing call at the native store's current head or its live held child.</summary>
     public JsonElement Call(BlockHeader header, object request)
     {
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(request);
+        Hash256? heldBlockHash;
+        lock (_lock) heldBlockHash = ValidateCallHead(header);
+        byte[] payload = SerializeCallRequest(request, heldBlockHash);
+
         byte[] response;
         lock (_lock)
         {
-            (ulong number, Hash256 hash) = Head;
-            if (header.Hash is not { } requestedHash || header.Number != number || requestedHash != hash)
+            if (!Equals(heldBlockHash, ValidateCallHead(header)))
             {
-                throw CallHeadError(header, number, hash);
+                throw CallHeadError(header, Head.Number, Head.Hash);
             }
+            Hash256 expectedNativeHead = heldBlockHash is null ? header.Hash! : header.ParentHash!;
             byte[] nativeHead = ArkivNative.Head(_handle);
             if (nativeHead.Length < sizeof(ulong) + Hash256.Size ||
-                !nativeHead.AsSpan(sizeof(ulong), Hash256.Size).SequenceEqual(requestedHash.Bytes))
+                !nativeHead.AsSpan(sizeof(ulong), Hash256.Size).SequenceEqual(expectedNativeHead.Bytes))
             {
-                throw NativeHeadError();
+                throw NativeHeadError(expectedNativeHead);
             }
             response = ArkivNative.Call(_handle, payload);
         }
         return JsonDocument.Parse(response).RootElement.Clone();
     }
 
+    private Hash256? ValidateCallHead(BlockHeader header)
+    {
+        (ulong committedNumber, Hash256 committedHash) = Head;
+        BlockHeader? canonical = _blockTree.Value.Head?.Header;
+        if (canonical is null)
+        {
+            if (header.Hash is not { } requestedHash || header.Number != committedNumber || requestedHash != committedHash)
+            {
+                throw CallHeadError(header, committedNumber, committedHash);
+            }
+            return null;
+        }
+
+        if (canonical.Hash is not { } canonicalHash)
+        {
+            throw new ArkivNativeException(ArkivStatus.Internal, $"{CallHeadOnly}. The canonical head has no recorded hash.");
+        }
+        if (header.Hash is not { } requestedCanonicalHash ||
+            header.Number != canonical.Number ||
+            requestedCanonicalHash != canonicalHash ||
+            header.ParentHash != canonical.ParentHash)
+        {
+            throw CallHeadError(header, canonical.Number, canonicalHash);
+        }
+
+        if (canonical.Number == committedNumber && canonicalHash == committedHash) return null;
+        if (_config.HoldHeadBlock && canonical.Number == committedNumber + 1 && canonical.ParentHash == committedHash)
+        {
+            return canonicalHash;
+        }
+        throw CallHeadError(header, committedNumber, committedHash);
+    }
+
+    private static byte[] SerializeCallRequest(object request, Hash256? heldBlockHash)
+    {
+        if (heldBlockHash is null) return JsonSerializer.SerializeToUtf8Bytes(request);
+        JsonObject requestJson = JsonSerializer.SerializeToNode(request)?.AsObject()
+            ?? throw new InvalidOperationException("Arkiv call request must be a JSON object");
+        requestJson["heldBlockHash"] = heldBlockHash.ToString();
+        return JsonSerializer.SerializeToUtf8Bytes(requestJson);
+    }
+
     private static ArkivNativeException CallHeadError(BlockHeader header, ulong number, Hash256 hash) =>
         new(ArkivStatus.BadInput, $"{CallHeadOnly}: requested {header.ToString(BlockHeader.Format.FullHashAndNumber)}, head {number} ({hash})");
 
-    private static ArkivNativeException NativeHeadError() =>
-        new(ArkivStatus.Internal, $"{CallHeadOnly}. The native store head does not match the recorded head.");
+    private static ArkivNativeException NativeHeadError(Hash256 expected) =>
+        new(ArkivStatus.Internal, $"{CallHeadOnly}. The native store head does not match the expected state head {expected}.");
 
     /// <summary>An account at the store's head, as GolemDB holds it.</summary>
     public (bool Exists, UInt256 Balance, ulong Nonce) Account(Address address)

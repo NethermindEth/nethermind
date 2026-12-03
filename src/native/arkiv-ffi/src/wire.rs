@@ -138,6 +138,10 @@ pub struct CallRequest {
     pub block_gas_limit: u64,
     #[serde(default)]
     pub beneficiary: Address,
+    /// The canonical child held over the native head, when the host is calling at a live held tip.
+    /// Absent for calls at the committed head for compatibility with older hosts.
+    #[serde(default)]
+    pub held_block_hash: Option<B256>,
 }
 
 /// What a non-committing call came to.

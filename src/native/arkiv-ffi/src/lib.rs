@@ -360,10 +360,25 @@ impl Node {
         Ok(account.map(|a| (a.balance, a.nonce)))
     }
 
-    /// A call that commits nothing (`eth_call`, `eth_estimateGas`), executed by the Arkiv executor at the head.
+    /// A call that commits nothing (`eth_call`, `eth_estimateGas`), executed by the Arkiv executor at the committed
+    /// head. A request carrying a held hash is accepted only for that live held child over this head.
     pub fn call(&self, request: &wire::CallRequest) -> Result<wire::CallResult, (Status, String)> {
         use reth_ethereum::evm::primitives::Evm as _;
         use reth_ethereum::evm::revm::context::TxEnv;
+
+        if let Some(held_hash) = request.held_block_hash {
+            let (_, head_tag, _) = self.head().map_err(internal)?;
+            let held = self.held.lock().expect("held blocks poisoned");
+            let Some(block) = held.iter().find(|block| block.hash == held_hash) else {
+                return Err((Status::NotOnHead, format!("block {held_hash} is not held")));
+            };
+            if block.height != request.block_number || block.parent != head_tag {
+                return Err((
+                    Status::NotOnHead,
+                    format!("block {held_hash} is held at {} over {}, not block {} over {head_tag}", block.height, block.parent, request.block_number),
+                ));
+            }
+        }
 
         let mut header = self.spec.genesis_header().clone();
         header.number = request.block_number;

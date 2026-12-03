@@ -43,8 +43,10 @@ Stack product (last changed July 2026) and play no part in Rabdi.
    deletes up to 10 expired entities.
 6. **Storage of blocks.** Headers, transactions and receipts go to GolemDB's immutable-data segments, outside the
    state root; reth's own database is never written after genesis.
-7. **No rewind.** GolemDB commits are final; the store reads at its head only (v1.0.0), so the node serves state at
-   the head only ("arkiv serves state at the chain head only … (see #145)").
+7. **No rewind.** GolemDB commits are final; the store reads at its committed head only (v1.0.0). While
+   `HoldHeadBlock` is enabled, the node also accepts a call for the exact canonical child held over that head, but
+   evaluates it over the preserved committed-parent state without adopting the child. Other historical, sibling and
+   descendant calls are refused ("arkiv serves state at the chain head only … (see #145)").
 8. **RPC.** `arkiv_query`, `arkiv_getEntity`, `arkiv_getEntityCount`, `arkiv_debugEntityExists`,
    `arkiv_getBlockTiming`.
 

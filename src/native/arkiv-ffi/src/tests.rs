@@ -355,3 +355,33 @@ fn a_held_empty_block_loses_to_its_sibling() {
     assert_eq!(node.head().unwrap().1, second.header.hash_slow());
     assert_eq!(node.adopt(first.header.hash_slow()).unwrap_err().0, Status::NotOnHead);
 }
+
+#[test]
+fn a_call_accepts_only_the_live_held_block() {
+    let node = Node::open(RABDI_GENESIS, None).unwrap();
+    let (target, senders) = rabdi_blocks().into_iter().next().unwrap();
+    let parent = node.head().unwrap();
+    node.execute_block(target.clone(), senders, Apply::Hold).unwrap();
+
+    let request = wire::CallRequest {
+        from: Address::ZERO,
+        to: Some(Address::repeat_byte(0x11)),
+        data: vec![],
+        value: U256::ZERO,
+        gas: target.header.gas_limit,
+        gas_price: 0,
+        nonce: 0,
+        block_number: target.header.number,
+        timestamp: target.header.timestamp,
+        base_fee: target.header.base_fee_per_gas.unwrap_or_default(),
+        block_gas_limit: target.header.gas_limit,
+        beneficiary: target.header.beneficiary,
+        held_block_hash: Some(target.header.hash_slow()),
+    };
+
+    assert!(node.call(&request).is_ok(), "a live held child is a valid call target");
+    assert_eq!(node.head().unwrap(), parent, "the call does not move the native head");
+
+    node.adopt(target.header.hash_slow()).unwrap();
+    assert_eq!(node.call(&request).unwrap_err().0, Status::NotOnHead, "an adopted result is no longer a held proof");
+}

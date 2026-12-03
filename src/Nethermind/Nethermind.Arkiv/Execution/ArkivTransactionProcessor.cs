@@ -15,8 +15,8 @@ namespace Nethermind.Arkiv.Execution;
 /// <summary>
 /// Arkiv runs no EVM: a user transaction is a transfer, a call to the entity engine at <c>0x44…44</c>, or refused.
 /// Inside a block each transaction takes the outcome Arkiv's executor gave it (<see cref="ArkivBlockContext"/>); outside
-/// one — <c>eth_call</c>, <c>eth_estimateGas</c> — it is run by the same executor at the store's head when the requested
-/// header is that head, without committing.
+/// one — <c>eth_call</c>, <c>eth_estimateGas</c> — it is run by the same executor at the store's committed head when
+/// the requested header is that head, or at the exact canonical child held over it without committing.
 /// System calls (EIP-4788, EIP-2935, EIP-7002/7251) still go to the EVM, as they do on <c>arkiv-reth</c>.
 /// </summary>
 public sealed class ArkivTransactionProcessor(ITransactionProcessor evm, ArkivBlockContext context, ArkivChain chain) : ITransactionProcessor
