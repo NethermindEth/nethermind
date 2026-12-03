@@ -20,11 +20,41 @@ namespace Nethermind.State
     /// </summary>
     internal abstract class PartialStorageProviderBase(ILogManager logManager)
     {
-        protected readonly OptimizedDictionary<StorageCell, HeadChange> _intraBlockCache = [];
+        protected readonly OptimizedDictionary<StorageCell, int> _intraBlockCache = [];
         protected readonly ILogger _logger = logManager.GetClassLogger<PartialStorageProviderBase>();
         protected readonly List<Change> _changes = [with(Resettable.StartCapacity)];
         private int _protectedPosition = Resettable.EmptyPosition;
         private int _intraBlockCacheHighWater;
+
+        private const int CachedPositions = 16;
+
+        [InlineArray(CachedPositions)]
+        private struct JournalPositions
+        {
+            private int _first;
+        }
+
+        private JournalPositions _positions;
+
+        // Only journal positions below CachedPositions can survive a restore to a journal this short.
+        // Validate the cell at that position because restore can reuse it for another account or slot.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private ref Change FindRememberedChange(in StorageCell cell, int after)
+        {
+            if (_changes.Count <= CachedPositions)
+            {
+                int position = _positions[(int)cell.Index.u0 & (CachedPositions - 1)];
+                Span<Change> changes = CollectionsMarshal.AsSpan(_changes);
+                if (position > after && (uint)position < (uint)changes.Length)
+                {
+                    ref Change change = ref changes[position];
+                    ref readonly StorageCell candidate = ref change.StorageCell;
+                    if (ReferenceEquals(candidate.Address, cell.Address) && candidate.Index.Equals(in cell.Index)) return ref change;
+                }
+            }
+
+            return ref Unsafe.NullRef<Change>();
+        }
 
         // stack of snapshot indexes on changes for start of each transaction
         // this is needed for OriginalValues for new transactions
@@ -105,17 +135,16 @@ namespace Nethermind.State
 
                 if (change.PrevIdx == -1)
                 {
-                    if (!_intraBlockCache.Remove(change.StorageCell, out HeadChange removed) || removed.CurrentIdx != position)
+                    if (!_intraBlockCache.Remove(change.StorageCell, out int removed) || removed != position)
                         ThrowInvalidHead(in change.StorageCell, position);
                 }
                 else
                 {
-                    ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(change.StorageCell);
-                    if (Unsafe.IsNullRef(ref head) || head.CurrentIdx != position)
+                    ref int head = ref _intraBlockCache.GetValueRefOrNullRef(change.StorageCell);
+                    if (Unsafe.IsNullRef(ref head) || head != position)
                         ThrowInvalidHead(in change.StorageCell, position);
 
-                    ref readonly Change previous = ref changes[change.PrevIdx];
-                    head.Set(in previous.Value, change.PrevIdx, previous.OriginalIdx);
+                    head = change.PrevIdx;
                 }
             }
 
@@ -125,7 +154,6 @@ namespace Nethermind.State
             {
                 _transactionChangesSnapshots.Pop();
             }
-
         }
 
         private static void ThrowInvalidHead(in StorageCell cell, int position) =>
@@ -213,12 +241,20 @@ namespace Nethermind.State
         {
             // If the cache is completely empty (no writes or reads yet this transaction),
             // skip hashing the 52-byte cell.
-            if (_intraBlockCache.Count != 0)
+            if (_changes.Count != 0)
             {
-                ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
+                ref Change remembered = ref FindRememberedChange(in storageCell, -1);
+                if (!Unsafe.IsNullRef(ref remembered))
+                {
+                    value = remembered.Value;
+                    return true;
+                }
+
+                ref int head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
                 if (!Unsafe.IsNullRef(ref head))
                 {
-                    value = head.Value;
+                    if (_changes.Count <= CachedPositions) _positions[(int)storageCell.Index.u0 & (CachedPositions - 1)] = head;
+                    value = CollectionsMarshal.AsSpan(_changes)[head].Value;
                     return true;
                 }
             }
@@ -243,30 +279,38 @@ namespace Nethermind.State
         {
             // Overwrites the head in place, never removes+re-adds — ClearStorage relies on this
             // to legally clear slots while enumerating _intraBlockCache.
-            ref HeadChange head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
+            ref Change remembered = ref FindRememberedChange(in cell, _protectedPosition);
+            if (!Unsafe.IsNullRef(ref remembered))
+            {
+                remembered.Value = value;
+                return;
+            }
+
+            ref int head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
             PushUpdate(in cell, value, ref head, exists);
         }
 
-        protected void PushUpdate(in StorageCell cell, in UInt256 value, ref HeadChange head, bool exists)
+        protected void PushUpdate(in StorageCell cell, in UInt256 value, ref int head, bool exists)
         {
-            int prevIdx = exists ? head.CurrentIdx : -1;
+            int prevIdx = exists ? head : -1;
 
             if (prevIdx > _protectedPosition)
             {
                 // No snapshot can observe the intermediate value of this entry.
+                if (_changes.Count <= CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = prevIdx;
                 CollectionsMarshal.AsSpan(_changes)[prevIdx].Value = value;
-                head.Value = value;
                 return;
             }
 
             // The first write to a cell in a tx (head at or before the tx boundary) captures the
             // overwritten value as the tx original; later writes carry it forward.
             int currentSnapshot = _transactionChangesSnapshots.TryPeek(out int s) ? s : Resettable.EmptyPosition;
-            bool firstWriteThisTx = !exists || head.CurrentIdx <= currentSnapshot;
-            int originalIdx = firstWriteThisTx ? prevIdx : head.OriginalIdx;
+            bool firstWriteThisTx = !exists || head <= currentSnapshot;
+            int originalIdx = firstWriteThisTx ? prevIdx : CollectionsMarshal.AsSpan(_changes)[head].OriginalIdx;
 
             int index = _changes.Count;
-            head.Set(value, index, originalIdx);
+            head = index;
+            if (index < CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = index;
             CollectionsMarshal.SetCount(_changes, index + 1);
             CollectionsMarshal.AsSpan(_changes)[index].SetUpdate(in cell, in value, prevIdx, originalIdx);
         }
@@ -296,13 +340,13 @@ namespace Nethermind.State
             {
                 if (cell.Address == address)
                 {
-                    ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
+                    ref int head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
                     ClearSlot(in cell, ref head, exists: true);
                 }
             }
         }
 
-        protected virtual void ClearSlot(in StorageCell cell, ref HeadChange head, bool exists) =>
+        protected virtual void ClearSlot(in StorageCell cell, ref int head, bool exists) =>
             PushUpdate(in cell, UInt256.Zero, ref head, exists);
 
         /// <summary>
@@ -330,7 +374,6 @@ namespace Nethermind.State
             public readonly bool IsNull => ChangeType == StorageChangeType.Null;
 
             /// <summary>Overwrites this entry in place with an update of <paramref name="storageCell"/> to <paramref name="value"/>.</summary>
-            /// <remarks><inheritdoc cref="HeadChange.Set" path="/remarks"/></remarks>
             public void SetUpdate(in StorageCell storageCell, in UInt256 value, int prevIdx, int originalIdx)
             {
                 StorageCell = storageCell;
@@ -346,29 +389,6 @@ namespace Nethermind.State
             Null,
             Update,
             StorageClear,
-        }
-
-        /// <summary>
-        /// Head of a cell's change chain, with the newest value and original-index inlined so reads
-        /// and <see cref="PersistentStorageProvider.GetOriginal"/> resolve with a single lookup.
-        /// </summary>
-        protected struct HeadChange(in UInt256 value, int currentIdx, int originalIdx)
-        {
-            public UInt256 Value = value;
-            public int CurrentIdx { readonly get; private set; } = currentIdx;
-            public int OriginalIdx { readonly get; private set; } = originalIdx;
-
-            /// <summary>Overwrites the head in place.</summary>
-            /// <remarks>
-            /// Assigning a new head through a ref builds it in a temporary and block-copies it, which the guest
-            /// does through corelib's out-of-line <c>Memmove</c>; field stores move the words directly.
-            /// </remarks>
-            public void Set(in UInt256 value, int currentIdx, int originalIdx)
-            {
-                Value = value;
-                CurrentIdx = currentIdx;
-                OriginalIdx = originalIdx;
-            }
         }
     }
 }

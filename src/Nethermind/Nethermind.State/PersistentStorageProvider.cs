@@ -126,7 +126,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         HintStorageWrite(in storageCell, currentScope, state);
     }
 
-    protected override void ClearSlot(in StorageCell storageCell, ref HeadChange head, bool exists)
+    protected override void ClearSlot(in StorageCell storageCell, ref int head, bool exists)
     {
         IWorldStateScopeProvider.IScope currentScope = CurrentScope;
         _metrics.IncrementStorageWrites();
@@ -212,18 +212,19 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryGetJournalledTransactionStartValue(in StorageCell storageCell, int currentSnapshot, out UInt256 value)
     {
-        ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
+        ref int head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
         if (!Unsafe.IsNullRef(ref head))
         {
-            if (head.CurrentIdx <= currentSnapshot)
+            if (head <= currentSnapshot)
             {
-                value = head.Value;
+                value = CollectionsMarshal.AsSpan(_changes)[head].Value;
                 return true;
             }
 
-            if (head.OriginalIdx != -1)
+            int originalIdx = CollectionsMarshal.AsSpan(_changes)[head].OriginalIdx;
+            if (originalIdx != -1)
             {
-                value = CollectionsMarshal.AsSpan(_changes)[head.OriginalIdx].Value;
+                value = CollectionsMarshal.AsSpan(_changes)[originalIdx].Value;
                 return true;
             }
         }
@@ -395,12 +396,12 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         // Heads come mostly grouped by contract, so the root set is probed once per run of one.
         Address? lastRootUpdate = null;
         // SaveChange and backend hints must not re-enter the journal while its heads are enumerated.
-        foreach (HeadChange head in _intraBlockCache.Values)
+        foreach (int head in _intraBlockCache.Values)
         {
-            Debug.Assert((uint)head.CurrentIdx < (uint)changes.Length);
-            ref readonly Change change = ref changes[head.CurrentIdx];
+            Debug.Assert((uint)head < (uint)changes.Length);
+            ref readonly Change change = ref changes[head];
             Debug.Assert(change.ChangeType == StorageChangeType.Update);
-            Debug.Assert(_intraBlockCache[change.StorageCell].CurrentIdx == head.CurrentIdx);
+            Debug.Assert(_intraBlockCache[change.StorageCell] == head);
 
             // A SaveChange would resurrect the dead value over the Clear() marker;
             // tracers still see the cell zeroed, as the journaled path reported it.
@@ -863,7 +864,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         {
             foreach (KeyValuePair<StorageCell, UInt256> readCell in originalValues)
             {
-                ref HeadChange head = ref _intraBlockCache.GetValueRefOrAddDefault(readCell.Key, out bool exists);
+                ref int head = ref _intraBlockCache.GetValueRefOrAddDefault(readCell.Key, out bool exists);
                 if (!exists)
                 {
                     ClearSlot(readCell.Key, ref head, exists: false);
