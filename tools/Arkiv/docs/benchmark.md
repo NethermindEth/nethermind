@@ -74,6 +74,13 @@ Nethermind master dad2028c with this plugin; arkiv-reth v1.0.0.
 | Peak RSS | **5.2 GB** | 39.2 GB (Server GC retention under the feed, see above) |
 | Datadir at end | **10.4 GB** | 21.0 GB |
 
+The 47 min and 2.03 ms rows above describe the prior build on the 24-core host before adoption WAL sync. A current NUC
+A/B/B/A replay used e1400cf against b92f850 with the same native binary and SDK. Each arm used a fresh archive
+datadir and replayed Rabdi blocks 1–700 with 721 transactions. Safe and finalized lag were 31 and 63 blocks. All
+payloads were VALID and every arm reached actual head 700. The mean per-run p50 moved from 5.08 ms to 5.52 ms
+(+8.7%), while mean throughput moved from 153.35 to 141.67 blocks/s (−7.6%). These timings describe early-block
+import. Full-chain and checkpoint-restore timings require separate runs.
+
 Nethermind's datadir: GolemDB 4.2 GB, **two full GolemDB copies for reorg recovery 8.2 GB**, account-trie archive
 4.4 GB, block results and entity history 2.5 GB, blocks/headers/receipts 1.5 GB. arkiv-reth's: GolemDB 5.9 GB (with
 1.3 GB of headers, transactions and receipts), reth's MDBX 4.1 GB (the same size at block 103 000: preallocated).
