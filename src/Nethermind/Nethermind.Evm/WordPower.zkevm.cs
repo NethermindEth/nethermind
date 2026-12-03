@@ -20,7 +20,7 @@ internal unsafe interface IWordProduct
     static abstract void MultiplyAdd(Accelerators.Arith256Parameters* block);
 }
 
-/// <summary>EXP as a short run of 256-bit products, for a guest whose zkVM takes one product as one precompile.</summary>
+/// <summary>EXP as a short run of 256-bit products, for a guest whose zkVM computes a product in a few precompile calls.</summary>
 internal static unsafe class WordPower
 {
     /// <summary>Computes <c>power ^ exponent mod 2^256</c> into <paramref name="result"/>, which aliases neither operand.</summary>

@@ -236,7 +236,7 @@ public static unsafe partial class EvmInstructions
     /// <summary>Whether <see cref="UInt256.Exp"/> takes <paramref name="a"/> to <paramref name="exponent"/> without wide products.</summary>
     /// <remarks>
     /// A power that fits 64 bits is a few native multiplications, a power of ten a table entry and a power of two
-    /// a shift, each below the cost of one <c>arith256</c>.
+    /// a shift, each below the cost of one 256-bit product on the zkVM.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsSmallPower(in UInt256 a, in UInt256 exponent)

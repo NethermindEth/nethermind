@@ -11,8 +11,8 @@ using NUnit.Framework;
 namespace Nethermind.Evm.ZkEvm.Test;
 
 /// <summary>
-/// <see cref="WordPower"/> against a <see cref="BigInteger"/> oracle, with its product step in software: the ZisK guest
-/// runs the same steps on its <c>arith256</c> precompile, which the host does not have.
+/// <see cref="WordPower"/> against a <see cref="BigInteger"/> oracle, with its product step in software: a zkVM guest
+/// runs the same steps on its own product step, which calls precompiles the host does not have.
 /// </summary>
 public unsafe class WordPowerTests
 {
@@ -122,9 +122,13 @@ public unsafe class WordPowerTests
     private static UInt256 Exp(UInt256 power, UInt256 exponent)
     {
         _products = 0;
-        UInt256 result;
-        WordPower.Exp<SoftwareProduct>((ulong*)&power, (ulong*)&exponent, (ulong*)&result);
-        return result;
+        // The caller's words on a 32-byte boundary, so every word that reaches a product must be one.
+        byte* buffer = stackalloc byte[3 * 32 + 31];
+        UInt256* words = (UInt256*)(((nuint)buffer + 31) & ~(nuint)31);
+        words[0] = power;
+        words[1] = exponent;
+        WordPower.Exp<SoftwareProduct>((ulong*)words, (ulong*)(words + 1), (ulong*)(words + 2));
+        return words[2];
     }
 
     private static UInt256 Expected(UInt256 power, UInt256 exponent) =>
@@ -135,6 +139,15 @@ public unsafe class WordPowerTests
         public static void MultiplyAdd(Accelerators.Arith256Parameters* block)
         {
             _products++;
+            // Airbender's delegation takes 32-byte aligned operands from RAM: the stack, not the read-only data.
+            byte local;
+            nint stack = (nint)(&local);
+            foreach (nint word in (ReadOnlySpan<nint>)[(nint)block->A, (nint)block->B, (nint)block->C, (nint)block->Low])
+            {
+                if ((word & 31) != 0 || Math.Abs((long)word - stack) >= 1 << 20)
+                    Assert.Fail("a word is not 32-byte aligned on the stack");
+            }
+
             Assert.That(new[] { (nint)block->Low, (nint)block->High }, Has.None.AnyOf((nint)block->A, (nint)block->B, (nint)block->C),
                 "a result word overlaps an operand");
             BigInteger value = (BigInteger)(*(UInt256*)block->A) * (BigInteger)(*(UInt256*)block->B) + (BigInteger)(*(UInt256*)block->C);
