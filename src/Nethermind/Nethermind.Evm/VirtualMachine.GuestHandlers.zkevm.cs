@@ -3947,7 +3947,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         }
 
         /// <summary>The bits of the index of an entry of <see cref="s_wordKeccakMemo"/>.</summary>
-        private const int WordKeccakMemoBits = 12;
+        /// <remarks>
+        /// On ZisK one permutation costs about what 670 steps do, and a loop that hashes more distinct words than the memo
+        /// holds runs one for each, so the memo there is 64 MiB. The other zkVMs keep the small one: they charge for the
+        /// memory a memo touches, or have less of it.
+        /// </remarks>
+        private static int WordKeccakMemoBits
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => ZiskFlag.IsActive ? 19 : 12;
+        }
 
         /// <summary>The longs of an entry of <see cref="s_wordKeccakMemo"/>: the input, at most 64 bytes, its digest in limb layout, and its length.</summary>
         private const int WordKeccakMemoEntryLongs = 16;
