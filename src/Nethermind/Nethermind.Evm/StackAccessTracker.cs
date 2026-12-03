@@ -56,10 +56,10 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     {
         _trackingState.AccessedAddresses.Clear();
         _trackingState.AccessedStorageCells.Clear();
-        _trackingState.ForgetWarm();
         _trackingState.PrecompilesCleared = true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool WarmUp(Address address)
         => _trackingState.AccessedAddresses.Add(address);
 
@@ -70,6 +70,7 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     /// storage account is otherwise warmed before the frame runs. The top-level account of a cleared call then turns warm
     /// with its first storage access, and a later access to it is charged as warm.
     /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool WarmUp(in StorageCell storageCell)
     {
         if (!_trackingState.WarmUp(in storageCell)) return false;
@@ -156,7 +157,6 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         {
             _trackingState.AccessedAddresses.Restore((int)_addressesSnapshots);
             _trackingState.AccessedStorageCells.Restore((int)_storageKeysSnapshots);
-            _trackingState.ForgetWarm();
         }
         _trackingState.DestroyList.Restore((int)_destroyListSnapshots);
         _trackingState.Logs.Restore((int)_logsSnapshots);
@@ -192,56 +192,96 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public Dictionary<AddressAsKey, UInt256>? TransientCreates;
         public bool PrecompilesCleared;
 
-        private StorageCell _lastWarmCell;
-        private bool _hasLastWarmCell;
+        private const int SlotCacheSize = 128;
 
-        /// <remarks>
-        /// A loop reading one slot asks this of the same cell every iteration, and the set probe costs about as
-        /// much as the storage read that follows it. Remembering the last cell found warm answers the repeat
-        /// from an inlined compare. Only <see cref="StackAccessTracker.Restore"/> and the pooled reset can take a cell back out of
-        /// the set, and both forget it; adding never invalidates, so a remembered cell cannot go stale warm.
-        /// </remarks>
-        public bool IsCold(in StorageCell storageCell)
+        [InlineArray(SlotCacheSize)]
+        private struct SlotPositions
         {
-            if (IsKnownWarm(in storageCell)) return false;
+            private int _first;
+        }
 
-            if (AccessedStorageCells.Contains(storageCell))
+        // Positions refer to the live journal. A reused position must match the full cell after restore.
+        private SlotPositions _positions;
+        private StorageCell _lastDuplicate;
+        private Address? _cachedAddress;
+        // The bitmap and duplicate slot lack a journal position, so removals invalidate both.
+        private ulong _removalVersion;
+        private ulong _lowSlots;
+
+        public bool IsCold(in StorageCell cell)
+        {
+            if (IsKnownWarm(in cell)) return false;
+            if (!AccessedStorageCells.Contains(cell)) return true;
+            RememberWarm(in cell, added: false);
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool WarmUp(in StorageCell cell)
+        {
+            if (IsKnownWarm(in cell)) return false;
+            bool added = AccessedStorageCells.Add(cell);
+            RememberWarm(in cell, added);
+            return added;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool IsKnownWarm(in StorageCell cell)
+        {
+            if (cell.Index.IsUint64 && cell.Index.u0 < 64)
+                return ReferenceEquals(_cachedAddress, cell.Address) && (_lowSlots & (1UL << (int)cell.Index.u0)) != 0
+                    && _removalVersion == AccessedStorageCells.RemovalVersion;
+
+            int position = _positions[(int)cell.Index.u0 & (SlotCacheSize - 1)];
+            ReadOnlySpan<StorageCell> cells = AccessedStorageCells.Items;
+            if ((uint)position < (uint)cells.Length && cells[position].Equals(in cell)) return true;
+            return ReferenceEquals(_lastDuplicate.Address, cell.Address) && _lastDuplicate.Index.Equals(in cell.Index)
+                && _removalVersion == AccessedStorageCells.RemovalVersion;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void RememberWarm(in StorageCell cell, bool added)
+        {
+            if (added && !(cell.Index.IsUint64 && cell.Index.u0 < 64))
             {
-                RememberWarm(in storageCell);
-                return false;
+                _positions[(int)cell.Index.u0 & (SlotCacheSize - 1)] = AccessedStorageCells.TakeSnapshot();
+                return;
             }
 
-            return true;
+            ulong version = AccessedStorageCells.RemovalVersion;
+            if (_removalVersion != version)
+            {
+                _lowSlots = 0;
+                _lastDuplicate = default;
+                _removalVersion = version;
+            }
+
+            if (cell.Index.IsUint64 && cell.Index.u0 < 64)
+            {
+                if (!ReferenceEquals(_cachedAddress, cell.Address))
+                {
+                    _lowSlots = 0;
+                    _cachedAddress = cell.Address;
+                }
+
+                _lowSlots |= 1UL << (int)cell.Index.u0;
+            }
+            else
+            {
+                _lastDuplicate = cell;
+            }
         }
-
-        public bool WarmUp(in StorageCell storageCell)
-        {
-            if (IsKnownWarm(in storageCell)) return false;
-
-            bool wasCold = AccessedStorageCells.Add(storageCell);
-            RememberWarm(in storageCell);
-            return wasCold;
-        }
-
-        private bool IsKnownWarm(in StorageCell storageCell) => _hasLastWarmCell && _lastWarmCell.Equals(in storageCell);
-
-        private void RememberWarm(in StorageCell storageCell)
-        {
-            _lastWarmCell = storageCell;
-            _hasLastWarmCell = true;
-        }
-
-        public void ForgetWarm() => _hasLastWarmCell = false;
 
         private void Clear()
         {
-            ForgetWarm();
             AccessedAddresses.Clear();
             AccessedStorageCells.Clear();
             Logs.Clear();
             DestroyList.Clear();
             CreateList.Clear();
             TransientCreates = null;
+            _cachedAddress = null;
+            _lastDuplicate = default;
             PrecompilesCleared = false;
         }
     }
