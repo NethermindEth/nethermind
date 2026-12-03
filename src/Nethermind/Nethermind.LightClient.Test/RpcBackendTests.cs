@@ -1424,6 +1424,7 @@ public class RpcBackendTests
     [TestCase("0x191", "latest", -32602, "requested block range is in the future")]
     [TestCase("0x190", "0x191", -32602, "requested block range is in the future")]
     [TestCase("0x191", "0x191", -32602, "requested block range is in the future")]
+    [TestCase("0x191", "0x190", -32602, "requested block range is in the future")]
     [TestCase("0x186", "0x185", -32602, "Invalid verified RPC parameters.")]
     [TestCase("0x10000000000000000", "latest", -32602)]
     [TestCase("safe", "latest", -32001)]

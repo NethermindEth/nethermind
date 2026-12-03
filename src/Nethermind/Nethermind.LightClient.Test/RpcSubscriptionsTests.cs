@@ -321,6 +321,7 @@ public class RpcSubscriptionsTests
         {
             Assert.That(results[..3].Select(result => result.GetProperty("error").GetProperty("code").GetInt32()),
                 Is.All.EqualTo(Nethermind.JsonRpc.ErrorCodes.InvalidParams));
+            Assert.That(results[0].GetProperty("error").GetProperty("message").GetString(), Is.EqualTo("Invalid verified RPC parameters."));
             Assert.That(results[3].GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(Nethermind.JsonRpc.ErrorCodes.InvalidInput));
             Assert.That(results[4].GetProperty("result").GetBoolean(), Is.False);
         }

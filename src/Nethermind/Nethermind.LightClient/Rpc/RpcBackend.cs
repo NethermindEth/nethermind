@@ -447,7 +447,6 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
         }
         ulong? first = ParseLogBlockNumber(from);
         ulong? last = ParseLogBlockNumber(to);
-        if (first > last) throw InvalidParameters();
         return new(null, first, last, IsFinalizedTag(from), IsFinalizedTag(to), addresses, topics);
     }
 
@@ -786,7 +785,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
 
     internal static string Quantity(ulong value) => $"0x{value:x}";
     internal static string Quantity(UInt256 value) => value.ToHexString(skipLeadingZeros: true);
-    private static RpcException InvalidParameters() => new(-32602, "Invalid verified RPC parameters.");
+    internal static RpcException InvalidParameters() => new(-32602, "Invalid verified RPC parameters.");
 
     public void Dispose()
     {
