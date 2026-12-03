@@ -488,7 +488,9 @@ namespace Nethermind.Core.Test.Crypto
         /// </summary>
         /// <remarks>
         /// The cache is process-wide, so other tests can evict the entry during the hit loop. The loop allows one ECDSA
-        /// recovery for each miss it counts.
+        /// recovery for each miss it counts. The hits are measured in several identical windows and the cheapest is
+        /// asserted: an allocation per hit shows in every window, while a one-off chunk the runtime charges to this
+        /// thread lands in one window only.
         /// </remarks>
         [Test]
         public void RecoverAddress_allocates_no_more_than_the_ecdsa_recovery([Values] bool fromEncoding)
@@ -512,21 +514,28 @@ namespace Nethermind.Core.Test.Crypto
             long miss = GC.GetAllocatedBytesForCurrentThread() - start;
 
             const int lookups = 1000;
+            const int windows = 5;
             ecdsa.Recoveries = 0;
-            start = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < lookups; i++)
+            long hits = long.MaxValue;
+            for (int window = 0; window < windows; window++)
             {
-                Recover(tx, encoded);
+                int recoveries = ecdsa.Recoveries;
+                start = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < lookups; i++)
+                {
+                    Recover(tx, encoded);
+                }
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+                hits = Math.Min(hits, allocated - (ecdsa.Recoveries - recoveries) * ecdsaRecovery);
             }
-            long hits = GC.GetAllocatedBytesForCurrentThread() - start;
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(recoveredDirectly, Is.EqualTo(TestItem.PrivateKeyA.Address), "the signing hash under test");
                 Assert.That(missed, Is.EqualTo(TestItem.PrivateKeyA.Address));
                 Assert.That(miss, Is.EqualTo(ecdsaRecovery), "a miss");
-                Assert.That(ecdsa.Recoveries, Is.LessThan(lookups / 2), "lookups served from the cache");
-                Assert.That(hits, Is.EqualTo(ecdsa.Recoveries * ecdsaRecovery), "cache hits");
+                Assert.That(ecdsa.Recoveries, Is.LessThan(windows * lookups / 2), "lookups served from the cache");
+                Assert.That(hits, Is.Zero, "cache hits beyond the ECDSA recovery of each miss");
             }
 
             Address? Recover(Transaction transaction, byte[] transactionEncoding) =>
