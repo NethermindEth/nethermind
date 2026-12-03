@@ -276,4 +276,25 @@ public class AccountChangesAtIndexTests
             Assert.That(reused.StorageChanges[UInt256.Zero].Value, Is.EqualTo((UInt256)99));
         }
     }
+
+    [Test]
+    public void Clear_trims_a_grown_read_set_that_removals_emptied()
+    {
+        const int EntryCount = CoreCollectionExtensions.DefaultTrimAboveCapacity + 1;
+
+        BlockAccessListAtIndex blockAccessList = new();
+        AccountChangesAtIndex accountChanges = blockAccessList.RecordReadAndGet(TestItem.AddressA);
+        for (int i = 0; i < EntryCount; i++) accountChanges.AddStorageRead((UInt256)i);
+        for (int i = 0; i < EntryCount; i++) accountChanges.RemoveStorageRead((UInt256)i);
+
+        int readsCapacityBeforeClear = accountChanges.StorageReads.Capacity;
+
+        blockAccessList.Clear();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accountChanges.StorageReads, Is.Empty);
+            Assert.That(accountChanges.StorageReads.Capacity, Is.LessThan(readsCapacityBeforeClear));
+        }
+    }
 }

@@ -387,12 +387,17 @@ public class AccountChangesAtIndex(Address address)
         PreTxBalance = null;
         PreTxNonce = null;
         PreTxCode = default;
-        _storageSlotIndex.ClearAndTrim();
-        _storageSlots.Clear();
-        if (_storageSlots.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity)
-            _storageSlots.Capacity = Collections.CollectionExtensions.DefaultTrimToCapacity;
+        // Most accounts a transaction touches hold no slots; skip the clear and trim calls for them.
+        if (_storageSlots.Count != 0)
+        {
+            _storageSlotIndex.ClearAndTrim();
+            _storageSlots.Clear();
+            if (_storageSlots.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity)
+                _storageSlots.Capacity = Collections.CollectionExtensions.DefaultTrimToCapacity;
+        }
+
         _storageChangeCount = 0;
-        _storageReads.ClearAndTrim();
+        if (_storageReads.Count != 0 || _storageReads.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity) _storageReads.ClearAndTrim();
         _storageReadsMayHoldChangedSlots = false;
         _hasPendingRead = false;
         _storageReadsExposed = false;
