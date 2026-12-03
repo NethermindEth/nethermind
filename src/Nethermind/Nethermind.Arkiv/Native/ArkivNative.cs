@@ -47,15 +47,29 @@ public sealed class ArkivNativeException(ArkivStatus status, string message) : E
 internal static unsafe partial class ArkivNative
 {
     private const string Library = "arkiv_ffi";
+    private const string LibraryFileName = "libarkiv_ffi.so";
     private static string? _libraryPath;
     private static int _resolverSet;
 
-    /// <summary>Points the loader at <paramref name="path"/>, or at the library beside the plugin when null.</summary>
+    /// <summary>Points the loader at <paramref name="path"/>, or at the packaged native library when null.</summary>
     /// <remarks>The library loads once per process, so only the first path counts.</remarks>
     public static void Configure(string? path)
     {
-        _libraryPath ??= path ?? Path.Combine(Path.GetDirectoryName(typeof(ArkivNative).Assembly.Location)!, "libarkiv_ffi.so");
+        _libraryPath ??= ResolveLibraryPath(path, typeof(ArkivNative).Assembly.Location, AppContext.BaseDirectory);
         if (Interlocked.Exchange(ref _resolverSet, 1) == 0) NativeLibrary.SetDllImportResolver(typeof(ArkivNative).Assembly, Resolve);
+    }
+
+    internal static string ResolveLibraryPath(string? path, string? assemblyLocation, string applicationBaseDirectory)
+    {
+        if (path is not null) return path;
+
+        if (!string.IsNullOrEmpty(assemblyLocation) && Path.GetDirectoryName(assemblyLocation) is { Length: > 0 } pluginDirectory)
+        {
+            string pluginPath = Path.Combine(pluginDirectory, LibraryFileName);
+            if (File.Exists(pluginPath)) return pluginPath;
+        }
+
+        return Path.Combine(applicationBaseDirectory, LibraryFileName);
     }
 
     private static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath) =>

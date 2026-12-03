@@ -16,7 +16,7 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "Directory of the GolemDB store holding Arkiv's state. Defaults to `arkiv_golemdb` under the database path.", DefaultValue = "null")]
     string? StoreDirectory { get; set; }
 
-    [ConfigItem(Description = "Path of the native Arkiv library (libarkiv_ffi). Defaults to the one beside the plugin.", DefaultValue = "null")]
+    [ConfigItem(Description = "Path of the native Arkiv library (libarkiv_ffi). Defaults to the one beside the plugin, or beside the application when the plugin copy is absent.", DefaultValue = "null")]
     string? NativeLibrary { get; set; }
 
     [ConfigItem(Description = "Keep every entity's state after every block, so `arkiv_getEntity` and `arkiv_debugEntityExists` answer at past blocks. When disabled, the first disabled committed height and its suffix are marked unknown: past entity lookups there return -32006 while head reads remain available. A missing cached replay result or a peer snapshot with no entity baseline leaves its historical range unavailable.", DefaultValue = "true")]

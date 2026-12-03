@@ -84,7 +84,7 @@ peers, and syncs from genesis: every block is executed, nothing is restored from
 | `Enabled` | `false` | Turns the plugin on. |
 | `GenesisFile` | `Init.ChainSpecPath` | The network's execution genesis (with `config.arkiv.golemdb`). Block 0 is built from it. Nethermind reads the same file as its chain spec; the plugin adds Arkiv's base-fee floor (the genesis base fee) to it. |
 | `StoreDirectory` | `<db>/arkiv_golemdb` | The GolemDB store (its copies go to `<store>.checkpoints`). |
-| `NativeLibrary` | beside the plugin | Path of `libarkiv_ffi.so`. |
+| `NativeLibrary` | beside the plugin, or beside the application when absent | Path of `libarkiv_ffi.so`. |
 | `EntityHistory` | `true` | Keep every entity after every block for past entity reads. If disabled, past entity lookups return `-32006` and head reads remain available. |
 | `CheckpointInterval` | `0` | Copy the GolemDB store every N blocks so a reorg below its head can replay from a copy on the new branch. Both Rabdi configs set 50 000. |
 | `HoldHeadBlock` | `true` | Commit a block once a block builds on it, or this node builds on it. Imported competing blocks at the tip execute over the same parent and avoid a store restore ([arkiv#287](https://github.com/Arkiv-Network/arkiv/issues/287) stalls arkiv-reth there). `arkiv_*` reads stay at the committed head. An `eth_call` or estimate at the exact live held tip is accepted but runs over that committed parent until the next block arrives. |
