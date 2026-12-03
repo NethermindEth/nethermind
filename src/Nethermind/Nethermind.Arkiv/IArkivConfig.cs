@@ -19,7 +19,7 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "Path of the native Arkiv library (libarkiv_ffi). Defaults to the one beside the plugin.", DefaultValue = "null")]
     string? NativeLibrary { get; set; }
 
-    [ConfigItem(Description = "Keep every entity's state after every block, so `arkiv_getEntity` and `arkiv_debugEntityExists` answer at past blocks. When disabled, past entity lookups return -32006 and head reads remain available. A missing cached replay result or a peer snapshot with no entity baseline leaves its historical range unavailable.", DefaultValue = "true")]
+    [ConfigItem(Description = "Keep every entity's state after every block, so `arkiv_getEntity` and `arkiv_debugEntityExists` answer at past blocks. When disabled, the first disabled committed height and its suffix are marked unknown: past entity lookups there return -32006 while head reads remain available. A missing cached replay result or a peer snapshot with no entity baseline leaves its historical range unavailable.", DefaultValue = "true")]
     bool EntityHistory { get; set; }
 
     [ConfigItem(Description = "Copy the GolemDB store every this many committed blocks, so a reorg below the store's head can be replayed from a copy. A restore stages a full store beside the live store and briefly keeps the old store as a backup. Reserve temporary disk in addition to the checkpoint copy. 0 disables copies.", DefaultValue = "0")]

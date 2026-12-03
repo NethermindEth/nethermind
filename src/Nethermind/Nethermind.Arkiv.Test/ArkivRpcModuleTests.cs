@@ -4,7 +4,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
+using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -44,6 +46,7 @@ public class ArkivRpcModuleTests
 [NonParallelizable]
 public class ArkivCanonicalRpcTests
 {
+    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
     private string _directory = null!;
     private MemDb _db = null!;
     private Dictionary<Hash256, Block> _tree = null!;
@@ -144,6 +147,82 @@ public class ArkivCanonicalRpcTests
         AssertUnavailable(rpc.arkiv_debugEntityExists(key, "1"), 1, canonical.Number);
         AssertSuccess(rpc.arkiv_getEntity(key));
         AssertSuccess(rpc.arkiv_debugEntityExists(key));
+    }
+
+    [Test]
+    public void Entity_history_gap_survives_an_off_and_on_restart_with_the_same_store()
+    {
+        int knownHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
+        int disabledEnd = knownHeight + 9;
+        Block canonical = RabdiFixture.Blocks[knownHeight + 10];
+        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
+        blockTree.Head.Returns(canonical);
+        Hash256 key = null!;
+
+        using (ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree))
+        {
+            for (int number = 1; number <= knownHeight; number++)
+            {
+                ArkivBlockResult result = chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
+                if (number == knownHeight) key = result.Entities[0].Key;
+            }
+        }
+
+        using (ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree, entityHistory: false))
+        {
+            for (int number = knownHeight + 1; number <= disabledEnd; number++)
+                chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
+        }
+
+        using (ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree))
+        {
+            for (int number = disabledEnd + 1; number <= (int)canonical.Number; number++)
+                chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
+        }
+
+        using ArkivChain reopened = RabdiFixture.OpenChain(_directory, _db, blockTree);
+        ArkivRpcModule rpc = new(reopened, blockTree);
+        ulong gapHeight = (ulong)knownHeight + 1;
+        ulong laterHeight = canonical.Number - 1;
+
+        using (Assert.EnterMultipleScope())
+        {
+            AssertSuccess(rpc.arkiv_getEntity(key, knownHeight.ToString()));
+            AssertUnavailable(rpc.arkiv_getEntity(key, gapHeight.ToString()), gapHeight, canonical.Number);
+            AssertUnavailable(rpc.arkiv_debugEntityExists(key, gapHeight.ToString()), gapHeight, canonical.Number);
+            AssertUnavailable(rpc.arkiv_getEntity(key, laterHeight.ToString()), laterHeight, canonical.Number);
+            AssertUnavailable(rpc.arkiv_debugEntityExists(key, laterHeight.ToString()), laterHeight, canonical.Number);
+            AssertSuccess(rpc.arkiv_getEntity(key));
+            AssertSuccess(rpc.arkiv_debugEntityExists(key));
+            AssertSuccess(rpc.arkiv_getEntityCount());
+        }
+    }
+
+    [Test]
+    public void Legacy_non_genesis_store_without_history_tracking_fails_closed_from_genesis()
+    {
+        int knownHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
+        Block canonical = RabdiFixture.Blocks[knownHeight + 9];
+        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
+        blockTree.Head.Returns(canonical);
+        Hash256 key = null!;
+
+        using (ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree))
+        {
+            for (int number = 1; number <= (int)canonical.Number; number++)
+            {
+                ArkivBlockResult result = chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
+                if (number == knownHeight) key = result.Entities[0].Key;
+            }
+        }
+
+        _db[HistoryTrackingKey] = null;
+
+        using ArkivChain reopened = RabdiFixture.OpenChain(_directory, _db, blockTree);
+        ArkivRpcModule rpc = new(reopened, blockTree);
+
+        AssertUnavailable(rpc.arkiv_getEntity(key, "1"), 1, canonical.Number);
+        AssertSuccess(rpc.arkiv_getEntity(key));
     }
 
     private static void AssertSuccess(ResultWrapper<JsonElement?> response) =>

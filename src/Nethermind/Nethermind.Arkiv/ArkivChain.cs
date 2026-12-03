@@ -58,9 +58,11 @@ public sealed class ArkivChain : IDisposable
     private const string RestoreStagingSuffix = ".restore-staging";
     private const byte RestoreJournalPending = 1;
     private const byte RestoreJournalPublished = 2;
+    private const byte HistoryTrackingVersion = 1;
     private static readonly byte[] HeadKey = [0x05, (byte)'H'];
     private static readonly byte[] PendingKey = [0x05, (byte)'P'];
     private static readonly byte[] RestoreKey = [0x05, (byte)'R'];
+    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
     private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
     private static readonly byte[] Tombstone = [0x00];
 
@@ -155,7 +157,8 @@ public sealed class ArkivChain : IDisposable
             if (_logger.IsInfo) _logger.Info($"Arkiv store at {_storeDirectory}: genesis {GenesisHash} (root {GenesisRoot}), head commit {BinaryPrimitives.ReadUInt64LittleEndian(head)} block {tag}");
             if (recoverStartup && _publishedRestorePending) CompletePublishedRestore(tag);
             if (recoverStartup) RecoverPending(tag);
-            if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash);
+            if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash, clearUnknownHistory: false);
+            if (recoverStartup) EnsureHistoryTracking(tag);
         }
         catch
         {
@@ -436,6 +439,11 @@ public sealed class ArkivChain : IDisposable
         using IWriteBatch batch = _db.StartWriteBatch();
         // The native side reports each touched entity once per block, so no key repeats within a batch.
         if (_config.EntityHistory) RecordEntities(batch, number, result.Entities);
+        else
+        {
+            ulong? unknown = UnknownEntityHistoryFrom();
+            if (unknown is null || number < unknown.Value) batch.Set(UnknownEntityHistoryKey, HeightValue(number));
+        }
         batch.Set(HeadKey, HeadValue(number, hash));
         batch.Set(PendingKey, null);
     }
@@ -647,10 +655,24 @@ public sealed class ArkivChain : IDisposable
 
     // ---- entity history -------------------------------------------------------------------------------------------
 
-    private EntityHistoryRepair? BuildEntityHistoryRepair(Hash256 previousManagedHash, BlockHeader actualHead, IBlockTree tree)
+    private void EnsureHistoryTracking(Hash256 nativeTag)
     {
-        if (!_config.EntityHistory) return null;
+        bool hasStamp = _db.Get(HistoryTrackingKey) is { Length: 1 } stamp && stamp[0] == HistoryTrackingVersion;
+        // A native head can lag managed metadata after restart over no-op blocks; a stamped non-genesis managed head
+        // proves continuity without requiring the two heads to have the same tag.
+        bool missingNonGenesisCoverage = nativeTag != GenesisHash && !RecordedHeadBeyondGenesis();
+        bool shouldMarkFromGenesis = nativeTag != GenesisHash && (!hasStamp || missingNonGenesisCoverage);
+        if (hasStamp && !missingNonGenesisCoverage) return;
 
+        using IWriteBatch batch = _db.StartWriteBatch();
+        if (!hasStamp) batch.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
+        ulong? unknown = UnknownEntityHistoryFrom();
+        if (shouldMarkFromGenesis && (unknown is null || unknown.Value > 1))
+            batch.Set(UnknownEntityHistoryKey, HeightValue(1));
+    }
+
+    private EntityHistoryRepair BuildEntityHistoryRepair(Hash256 previousManagedHash, BlockHeader actualHead, IBlockTree tree)
+    {
         ulong? previousUnknown = UnknownEntityHistoryFrom();
         BlockHeader? previousManaged = tree.FindHeader(previousManagedHash, BlockTreeLookupOptions.None);
         BlockHeader? common = previousManaged is null ? null : FindCommonAncestor(tree, previousManaged, actualHead);
@@ -662,6 +684,14 @@ public sealed class ArkivChain : IDisposable
         ulong? preservedUnknown = previousUnknown is { } previousNumber && previousNumber <= common.Number
             ? previousNumber
             : null;
+        if (!_config.EntityHistory)
+        {
+            ulong? disabledUnknown = actualHead.Number > common.Number
+                ? EarliestUnknown(preservedUnknown, NextHeight(common.Number))
+                : preservedUnknown;
+            return new EntityHistoryRepair(common.Number, [], disabledUnknown);
+        }
+
         List<BlockHeader>? path = RestorePath(tree, common, actualHead);
         if (path is null)
         {
@@ -1115,7 +1145,7 @@ public sealed class ArkivChain : IDisposable
         try
         {
             BlockHeader actualHead = ValidateCheckpointStore(staging, header, tree);
-            EntityHistoryRepair? historyRepair = BuildEntityHistoryRepair(previousManagedHash, actualHead, tree);
+            EntityHistoryRepair historyRepair = BuildEntityHistoryRepair(previousManagedHash, actualHead, tree);
             // A leftover backup from a previously published restore is never safe to reinterpret as this restore's
             // predecessor. Reject it before the journal or the live handle changes.
             if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
@@ -1480,18 +1510,18 @@ public sealed class ArkivChain : IDisposable
 
     // ---- keys -----------------------------------------------------------------------------------------------------
 
-    private void WriteHead(ulong number, Hash256 hash)
+    private void WriteHead(ulong number, Hash256 hash, bool clearUnknownHistory = true)
     {
         using IWriteBatch batch = _db.StartWriteBatch();
-        WriteHead(batch, number, hash);
+        WriteHead(batch, number, hash, clearUnknownHistory: clearUnknownHistory);
     }
 
-    private void PublishRestoredHead(ulong number, Hash256 hash, EntityHistoryRepair? historyRepair)
+    private void PublishRestoredHead(ulong number, Hash256 hash, EntityHistoryRepair historyRepair)
     {
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
-            if (historyRepair is not null) ApplyEntityHistoryRepair(batch, historyRepair);
-            WriteHead(batch, number, hash, truncateEntityHistory: historyRepair is null);
+            ApplyEntityHistoryRepair(batch, historyRepair);
+            WriteHead(batch, number, hash, truncateEntityHistory: false);
             batch.Set(RestoreKey, [RestoreJournalPublished]);
         }
         _db.SyncWal();
@@ -1512,9 +1542,15 @@ public sealed class ArkivChain : IDisposable
         _publishedRestorePending = true;
     }
 
-    private void WriteHead(IWriteBatch batch, ulong number, Hash256 hash, bool truncateEntityHistory = true)
+    private void WriteHead(
+        IWriteBatch batch,
+        ulong number,
+        Hash256 hash,
+        bool truncateEntityHistory = true,
+        bool clearUnknownHistory = true)
     {
-        if (truncateEntityHistory && number < Head.Number)
+        bool rewound = truncateEntityHistory && number < Head.Number;
+        if (rewound)
         {
             foreach (KeyValuePair<byte[], byte[]> entry in _db.GetAll())
             {
@@ -1527,6 +1563,8 @@ public sealed class ArkivChain : IDisposable
                 batch.Set(entry.Key, keep == 0 ? null : entry.Value.AsSpan(0, keep * sizeof(ulong)).ToArray());
             }
         }
+        if (rewound && clearUnknownHistory && UnknownEntityHistoryFrom() is { } unknown && unknown > number)
+            batch.Set(UnknownEntityHistoryKey, null);
         batch.Set(HeadKey, HeadValue(number, hash));
     }
 
