@@ -3948,12 +3948,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         /// <summary>The bits of the index of an entry of <see cref="s_wordKeccakMemo"/>.</summary>
         /// <remarks>
-        /// On ZisK one permutation costs about what 670 steps do, and a loop that hashes more distinct words than the memo
-        /// holds runs one for each, so the memo there is 64 MiB. On SP1, which charges for each word of memory that is
-        /// touched, the same size takes a third off the gas of such a loop and adds at most 0.02% to a real block. On
-        /// Airbender a touched word is 4 trace cells and a permutation 80,105. On OpenVM, with the memory AIRs counted,
-        /// such a loop takes 29% fewer trace cells and a real block at most 0.03% more. A build for no zkVM, as the
-        /// tests on the host are, keeps the small memo.
+        /// A loop that hashes more distinct words than the memo holds runs a permutation for each, which in a zkVM guest
+        /// costs far more than the memory a memo entry touches, so there the memo has 2^19 entries (64 MiB, touched only
+        /// as entries are written); where touched memory is charged, a real block pays a little for it. A build for no
+        /// zkVM, as the tests on the host are, keeps 2^12.
         /// </remarks>
         private static int WordKeccakMemoBits
         {
