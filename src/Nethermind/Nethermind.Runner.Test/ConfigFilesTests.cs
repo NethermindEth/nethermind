@@ -610,6 +610,8 @@ public class ConfigFilesTests : ConfigFileTestsBase
     [TestCase("mainnet", 60_000_000UL)]
     [TestCase("sepolia", 60_000_000UL)]
     [TestCase("hoodi", 60_000_000UL)]
+    [TestCase("rabdi.json", 200_000_000UL, 2UL)]
+    [TestCase("rabdi_archive.json", 200_000_000UL, 2UL)]
     [TestCase("^chiado ^gnosis ^mainnet ^sepolia ^hoodi")]
     public void Blocks_defaults_are_correct(string configWildcard, ulong? targetBlockGasLimit = null, ulong secondsPerSlot = 12, int blockProductionTimeout = 4000)
     {
