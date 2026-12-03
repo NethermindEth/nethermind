@@ -672,6 +672,59 @@ public class GethGenesisLoaderTests
     }
 
     [Test]
+    public void Explicit_prototype_time_wins_over_bogotaTime_in_either_key_order(
+        [Values("eip8250PrototypeTime", "eip8272PrototypeTime", "eip7906PrototypeTime", "eip4758PrototypeTime")] string label,
+        [Values("30", "null")] string value,
+        [Values] bool labelFirst)
+    {
+        string bogota = "\"bogotaTime\": 15";
+        string explicitLabel = $"\"{label}\": {value}";
+        string keys = labelFirst ? $"{explicitLabel}, {bogota}" : $"{bogota}, {explicitLabel}";
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"amsterdamTime\": 0, {keys}");
+
+        ChainSpecBasedSpecProvider provider = new(chainSpec);
+        IReleaseSpec atBogota = provider.GetSpec(ForkActivation.TimestampOnly(15));
+        IReleaseSpec atLabel = provider.GetSpec(ForkActivation.TimestampOnly(30));
+        Func<IReleaseSpec, bool> isEnabled = label switch
+        {
+            "eip8250PrototypeTime" => static spec => spec.IsEip8250Enabled,
+            "eip8272PrototypeTime" => static spec => spec.IsEip8272Enabled,
+            "eip7906PrototypeTime" => static spec => spec.IsEip7906Enabled,
+            _ => static spec => spec.IsEip4758Enabled
+        };
+        bool frameExtension = label != "eip4758PrototypeTime";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isEnabled(atBogota), Is.False);
+            Assert.That(isEnabled(atLabel), Is.EqualTo(value != "null"));
+            Assert.That(atBogota.IsEip7805Enabled, Is.True);
+            Assert.That(atBogota.IsEip8141Enabled, Is.True);
+            Assert.That(new[] { atBogota.IsEip8250Enabled, atBogota.IsEip8272Enabled, atBogota.IsEip7906Enabled }.Count(static enabled => enabled),
+                Is.EqualTo(frameExtension ? 2 : 3));
+            Assert.That(atBogota.IsEip8253Enabled, Is.EqualTo(frameExtension));
+            Assert.That(atLabel.IsEip8253Enabled, Is.EqualTo(frameExtension));
+        }
+    }
+
+    [Test]
+    public void Eip4758PrototypeTime_equal_to_bogotaTime_keeps_the_whole_devnet_eip_set([Values] bool labelFirst)
+    {
+        string keys = labelFirst
+            ? "\"eip4758PrototypeTime\": 15, \"bogotaTime\": 15"
+            : "\"bogotaTime\": 15, \"eip4758PrototypeTime\": 15";
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"amsterdamTime\": 0, {keys}");
+
+        IReleaseSpec atBogota = new ChainSpecBasedSpecProvider(chainSpec).GetSpec(ForkActivation.TimestampOnly(15));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(atBogota.IsEip4758Enabled, Is.True);
+            Assert.That(atBogota.IsEip8253Enabled, Is.True);
+            Assert.That(atBogota.IsEip8298Enabled, Is.True);
+            Assert.That(atBogota.IsEip8151Enabled, Is.True);
+        }
+    }
+
+    [Test]
     public void BogotaTime_alone_schedules_the_whole_devnet_eip_set()
     {
         ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"amsterdamTime\": 0, \"bogotaTime\": 15");

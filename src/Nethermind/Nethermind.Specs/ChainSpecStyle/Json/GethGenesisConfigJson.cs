@@ -31,6 +31,7 @@ public class GethGenesisConfigJson : IHasNamedForks
     private readonly Dictionary<string, ulong> _blocks = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly Dictionary<string, ulong> _timestamps = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly HashSet<string> _unscheduledTimestamps = [with(StringComparer.OrdinalIgnoreCase)];
+    private readonly HashSet<string> _bogotaDefaultedTimestamps = [with(StringComparer.OrdinalIgnoreCase)];
 
     public ulong ChainId { get; set; }
 
@@ -64,19 +65,12 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Bpo2Time { get => GetTime(); set => SetTime(value); }
     public ulong? AmsterdamTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Schedules <see cref="Bogota"/> together with the <see cref="BogotaDevnet2"/> EIP set and its ancestors above Amsterdam.</summary>
-    /// <remarks>An explicit <see cref="Eip8141PrototypeTime"/> or <see cref="BogotaDevnet2Time"/>, <c>null</c> included, wins whatever the key order.</remarks>
-    public ulong? BogotaTime
-    {
-        get => GetTime();
-        set
-        {
-            SetTime(value);
-            if (value is not { } time) return;
-            DefaultTime(nameof(Eip8141Prototype), time);
-            DefaultTime(nameof(FramesDevnet1), time);
-            DefaultTime(nameof(BogotaDevnet2), time);
-        }
-    }
+    /// <remarks>
+    /// An explicit per-EIP prototype time or <see cref="BogotaDevnet2Time"/>, <c>null</c> included, wins whatever the key order.
+    /// An explicit <see cref="Eip4758PrototypeTime"/> other than this time leaves the rest of the
+    /// <see cref="BogotaDevnet2"/> set to <see cref="BogotaDevnet2Time"/>.
+    /// </remarks>
+    public ulong? BogotaTime { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo3Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo4Time { get => GetTime(); set => SetTime(value); }
     public ulong? Bpo5Time { get => GetTime(); set => SetTime(value); }
@@ -144,11 +138,29 @@ public class GethGenesisConfigJson : IHasNamedForks
             _timestamps[forkName] = value.Value;
             _unscheduledTimestamps.Remove(forkName);
         }
+
+        _bogotaDefaultedTimestamps.Remove(forkName);
+        DefaultBogotaTimes();
+    }
+
+    private void DefaultBogotaTimes()
+    {
+        foreach (string forkName in _bogotaDefaultedTimestamps) _timestamps.Remove(forkName);
+        _bogotaDefaultedTimestamps.Clear();
+        if (!_timestamps.TryGetValue(nameof(Bogota), out ulong time)) return;
+
+        DefaultTime(nameof(Eip8141Prototype), time);
+        DefaultTime(nameof(Eip8250Prototype), time);
+        DefaultTime(nameof(Eip8272Prototype), time);
+        DefaultTime(nameof(Eip7906Prototype), time);
+        bool eip4758Differs = _unscheduledTimestamps.Contains(nameof(Eip4758Prototype))
+            || (_timestamps.TryGetValue(nameof(Eip4758Prototype), out ulong eip4758Time) && eip4758Time != time);
+        if (!eip4758Differs) DefaultTime(nameof(BogotaDevnet2), time);
     }
 
     private void DefaultTime(string forkName, ulong time)
     {
-        if (!_unscheduledTimestamps.Contains(forkName)) _timestamps.TryAdd(forkName, time);
+        if (!_unscheduledTimestamps.Contains(forkName) && _timestamps.TryAdd(forkName, time)) _bogotaDefaultedTimestamps.Add(forkName);
     }
 
     private static string StripSuffix(string s, string suffix) =>
