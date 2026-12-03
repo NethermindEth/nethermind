@@ -192,7 +192,7 @@ public sealed class ArkivChain : IDisposable
         {
             throw new InvalidBlockException(block, $"Arkiv state root mismatch: executed to {e.NativeMessage}, the header has {block.StateRoot}");
         }
-        catch (ArkivNativeException e) when (e.Status is ArkivStatus.InvalidBlock or ArkivStatus.BadInput)
+        catch (ArkivNativeException e) when (e.Status == ArkivStatus.InvalidBlock)
         {
             throw new InvalidBlockException(block, $"Arkiv refused the block: {e.NativeMessage}");
         }

@@ -37,7 +37,7 @@ use reth_ethereum::evm::revm::state::{AccountInfo, Bytecode};
 use reth_ethereum::primitives::{Recovered, SealedBlock};
 use reth_ethereum::{Block, TransactionSigned};
 use reth_evm::ConfigureEvm;
-use reth_evm::execute::BlockExecutor;
+use reth_evm::execute::{BlockExecutionError, BlockExecutor};
 
 pub mod build;
 mod sealed;
@@ -205,7 +205,10 @@ impl Node {
         sealed::clear_last_sealed();
         let mut state = State::builder().with_database(self.genesis_db.clone()).with_bundle_update().build();
         let execution = {
-            let mut executor = evm_config.executor_for_block(&mut state, &sealed).map_err(|e| (Status::InvalidBlock, format!("{e}")))?;
+            let mut executor = match evm_config.executor_for_block(&mut state, &sealed) {
+                Ok(executor) => executor,
+                Err(error) => match error {},
+            };
             let run = (|| {
                 executor.apply_pre_execution_changes()?;
                 for tx in &recovered {
@@ -219,7 +222,7 @@ impl Node {
                     let _ = reth_ethereum::evm::primitives::Evm::finish(evm);
                     result
                 }
-                Err(e) => return Err((Status::InvalidBlock, format!("{e}"))),
+                Err(error) => return Err(block_execution_error(error)),
             }
         };
 
@@ -396,6 +399,14 @@ impl Node {
 
 pub(crate) fn internal(e: eyre::Report) -> (Status, String) {
     (Status::Internal, format!("{e:#}"))
+}
+
+fn block_execution_error(error: BlockExecutionError) -> (Status, String) {
+    let status = match &error {
+        BlockExecutionError::Validation(_) => Status::InvalidBlock,
+        BlockExecutionError::Internal(_) => Status::Internal,
+    };
+    (status, error.to_string())
 }
 
 /// The entity keys a block touched: the subject of every entity event the Arkiv address logged, and every key a

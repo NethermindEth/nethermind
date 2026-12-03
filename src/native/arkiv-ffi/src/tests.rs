@@ -1,6 +1,7 @@
 //! The shim against the live chain's published facts: Rabdi's genesis block, as its public RPC reports it.
 
 use super::*;
+use reth_evm::execute::{BlockExecutionError, BlockValidationError};
 
 const RABDI_GENESIS: &str = include_str!("../../../Nethermind/Chains/rabdi.json");
 
@@ -39,6 +40,17 @@ fn a_block_off_the_head_is_refused() {
     block.header.parent_hash = B256::repeat_byte(7);
     let (status, _) = node.execute_block(block, vec![], Apply::Commit).unwrap_err();
     assert_eq!(status, Status::NotOnHead);
+}
+
+#[test]
+fn execution_errors_keep_validation_and_internal_statuses() {
+    let (status, message) = super::block_execution_error(BlockExecutionError::Validation(BlockValidationError::msg("validation")));
+    assert_eq!(status, Status::InvalidBlock);
+    assert_eq!(message, "validation");
+
+    let (status, message) = super::block_execution_error(BlockExecutionError::msg("internal"));
+    assert_eq!(status, Status::Internal);
+    assert_eq!(message, "internal");
 }
 
 #[test]
