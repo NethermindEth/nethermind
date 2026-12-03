@@ -3176,6 +3176,68 @@ public class EthSimulateTestsBlocksAndTransactions
         }
     }
 
+    /// <summary>
+    /// Regression test: without validation the blob base fee is zero, so a blob call with a zero
+    /// <c>maxFeePerBlobGas</c> is accepted and pays no blob fee.
+    /// </summary>
+    [Test]
+    public async Task eth_simulateV1_charges_no_blob_fee_without_validation()
+    {
+        UInt256 initialBalance = 1.Ether;
+        Address balanceProbe = new("0xc200000000000000000000000000000000000000");
+
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(Cancun.Instance);
+
+        byte[] validHash = new byte[32];
+        validHash[0] = 0x01;
+        // PUSH20 <AddressA> BALANCE PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
+        byte[] probeBytecode = Bytes.Concat(Bytes.FromHexString("0x73"), TestItem.AddressA.Bytes, Bytes.FromHexString("0x315f5260205ff3"));
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = initialBalance } },
+                        { TestItem.AddressB, new AccountOverride { Balance = initialBalance } },
+                        { balanceProbe, new AccountOverride { Code = probeBytecode } }
+                    },
+                    Calls =
+                    [
+                        new BlobTransactionForRpc
+                        {
+                            From = TestItem.AddressA,
+                            To = TestItem.AddressC,
+                            MaxFeePerGas = 0,
+                            MaxPriorityFeePerGas = 0,
+                            MaxFeePerBlobGas = 0,
+                            BlobVersionedHashes = [validHash],
+                            GasPrice = null
+                        },
+                        new EIP1559TransactionForRpc
+                        {
+                            From = TestItem.AddressB,
+                            To = balanceProbe,
+                            MaxFeePerGas = 0,
+                            MaxPriorityFeePerGas = 0,
+                            GasPrice = null
+                        }
+                    ]
+                }
+            ],
+            Validation = false
+        };
+
+        SimulateCallResult[] calls = SimulateSingleBlock(chain, payload);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls.Select(static c => c.Error), Is.All.Null);
+            Assert.That(new UInt256(calls[1].ReturnData, isBigEndian: true), Is.EqualTo(initialBalance));
+        }
+    }
+
     private static readonly Address Return42Contract = new("0xc300000000000000000000000000000000000000");
     // PUSH1 0x2a PUSH0 MSTORE PUSH1 0x20 PUSH0 RETURN
     private static readonly byte[] Return42Code = Bytes.FromHexString("0x602a5f5260205ff3");
