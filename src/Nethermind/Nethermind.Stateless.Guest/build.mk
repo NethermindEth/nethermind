@@ -62,6 +62,9 @@ TRIM_FLAGS ?= --no-stacktrace-data --ldflags=--strip-all
 # assembled from the .S of the same name in the guest's directory.
 GUEST_OBJECTS ?=
 
+# A command that finishes the linked image, bin/$(GUEST_NAME).
+GUEST_POST_LINK ?=
+
 # What a guest whose toolchain is not the default image overrides: the target
 # architecture, its bindings and the docker arguments that bring
 # its bindings into the image (the Airbender guest, which has no runtime package
@@ -183,6 +186,7 @@ build: dotnet-build $(addprefix $(GUEST_DIR)/,$(GUEST_OBJECTS))
 	echo "Resource verification: OK - no manifest resources in the guest image"
 	mkdir -p $(GUEST_DIR)/bin && \
 		mv -f $(GUEST_DIR)/Program $(GUEST_DIR)/bin/$(GUEST_NAME)
+	$(GUEST_POST_LINK)
 	@# The flat ROM image and instruction section bflat writes beside an Airbender ELF.
 	@for ext in bin text; do \
 		if [ -f $(GUEST_DIR)/Program.$$ext ]; then mv -f $(GUEST_DIR)/Program.$$ext $(GUEST_DIR)/bin/$(GUEST_NAME).$$ext; fi; \

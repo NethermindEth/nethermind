@@ -17,6 +17,11 @@ GUEST_PACKAGE := Nethermind.OpenVM.Runtime
 # MUL on the bigint extension without the frame a call from managed code takes.
 GUEST_OBJECTS := mul.o
 
+# ere-server runs the guest through rvr, which traps on an indirect jump to code it
+# did not find statically; the script lists the code addresses NativeAOT can form.
+GUEST_POST_LINK = cd "$(MAKEFILE_DIR)/../../.." && \
+	dotnet run --file scripts/ci/add-openvm-jump-targets.cs -- "$(GUEST_DIR)/bin/$(GUEST_NAME)"
+
 # BIN_DIR must be set before the include - BFLAT_REFS expands it.
 include $(MAKEFILE_DIR)/../Nethermind.Stateless.Guest/build.mk
 
