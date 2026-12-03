@@ -952,6 +952,27 @@ public class EvmExecutorTests
     }
 
     [Test]
+    [CancelAfter(10_000)]
+    public async Task Failed_fill_does_not_wait_for_a_sibling_held_by_its_prefetch(CancellationToken token)
+    {
+        FakeSource source = new([0x00]);
+        TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.ContractAccountGate = held.Task;
+        TaskCompletionSource<Account> sender = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.SenderAccountResponse = _ => sender.Task;
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        try
+        {
+            Task<string> request = call.ExecuteAsync(source.Head, StorageHintRequest(0), false, CancellationToken.None);
+            sender.SetException(new ExecutionDataUnavailableException("The sender proof is unavailable."));
+            Assert.That(await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(5), token)), Is.SameAs(request),
+                "The sender's failed proof must end the call without waiting for the contract proof.");
+            Assert.That(async () => await request, Throws.TypeOf<ExecutionDataUnavailableException>());
+        }
+        finally { held.TrySetResult(); }
+    }
+
+    [Test]
     public async Task First_account_miss_uses_its_single_proof_attempt()
     {
         FakeSource source = new([0x00]);
@@ -1055,11 +1076,15 @@ public class EvmExecutorTests
         using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
         await call.ExecuteAsync(source.Head, SlotRequest(0), false, CancellationToken.None);
         source.Head = new(source.Head.Slot + 1, source.Head.Number + 1, Keccak.Compute("new block"), Keccak.Compute("new state"));
-        source.ContractAccountGate = Task.Delay(100);
+        TaskCompletionSource proof = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.ContractAccountGate = proof.Task;
+        int storageFetches = source.StorageFetches;
 
-        string result = await call.ExecuteAsync(source.Head, SlotRequest(1), false, CancellationToken.None);
+        Task<string> request = call.ExecuteAsync(source.Head, SlotRequest(1), false, CancellationToken.None);
+        Assert.That(source.StorageFetches, Is.EqualTo(storageFetches), "No slot may be filled before its account is authenticated.");
+        proof.SetResult();
 
-        Assert.That(result, Is.EqualTo("0x" + new string('0', 62) + "2a"));
+        Assert.That(await request, Is.EqualTo("0x" + new string('0', 62) + "2a"));
 
         static JsonElement SlotRequest(int slot) =>
             JsonSerializer.SerializeToElement(new { to = Contract.ToString(), data = $"0x{slot:x64}" });
@@ -2071,11 +2096,11 @@ public class EvmExecutorTests
             if (address != Contract) return Task.FromResult(Account.TotallyEmpty);
             ContractAccountFetches++;
             Account contract = ContractAccountResponse?.Invoke(head) ?? ContractAccount;
-            return ContractAccountGate is { } gate ? GatedAsync(gate, contract) : Task.FromResult(contract);
+            return ContractAccountGate is { } gate ? GatedAsync(gate, contract, cancellationToken) : Task.FromResult(contract);
 
-            static async Task<Account> GatedAsync(Task gate, Account account)
+            static async Task<Account> GatedAsync(Task gate, Account account, CancellationToken token)
             {
-                await gate;
+                await gate.WaitAsync(token);
                 return account;
             }
         }

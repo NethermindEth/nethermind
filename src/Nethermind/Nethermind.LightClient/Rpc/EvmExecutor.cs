@@ -452,16 +452,20 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         StatePrefetch? prefetch, bool retryPrefetchFailure)
     {
         if (misses.Count == 0) return;
-        MissingCallState[] demands =
-        [
-            .. misses.Accounts.Select(static address => new MissingCallState(MissingKind.Account) { Address = address }),
-            .. misses.Slots.Where(slot => !misses.Accounts.Contains(slot.Address))
-                .Select(static slot => new MissingCallState(MissingKind.Storage) { Address = slot.Address, Slot = slot.Slot }),
-            .. misses.Codes.Select(static code => new MissingCallState(MissingKind.Code) { CodeHash = code.Key, KnownAccounts = [code.Value] }),
-        ];
         using SemaphoreSlim fills = new(MaxParallelFills);
         using CancellationTokenSource failure = CancellationTokenSource.CreateLinkedTokenSource(token);
-        await Task.WhenAll(demands.Select(FillOneAsync));
+        Task[] work = new Task[misses.FillableCount];
+        int started = 0;
+        foreach (Address address in misses.Accounts)
+            work[started++] = FillOneAsync(new MissingCallState(MissingKind.Account) { Address = address });
+        foreach ((Address address, UInt256 slot) in misses.Slots)
+        {
+            if (!misses.Accounts.Contains(address))
+                work[started++] = FillOneAsync(new MissingCallState(MissingKind.Storage) { Address = address, Slot = slot });
+        }
+        foreach ((ValueHash256 codeHash, Address owner) in misses.Codes)
+            work[started++] = FillOneAsync(new MissingCallState(MissingKind.Code) { CodeHash = codeHash, KnownAccounts = [owner] });
+        await Task.WhenAll(work);
 
         async Task FillOneAsync(MissingCallState missing)
         {
@@ -486,8 +490,8 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
             if (prefetch?.GetPending(missing) is { } pending)
             {
                 // The first miss starts a real demand. Later misses can have encountered an earlier speculative failure.
-                if (retryPrefetchFailure) await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                else await pending;
+                if (retryPrefetchFailure) await pending.WaitAsync(token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                else await pending.WaitAsync(token);
             }
             token.ThrowIfCancellationRequested();
             switch (missing.Kind)
@@ -601,7 +605,18 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         public MissingKind? FirstKind { get; private set; }
         public int Count => Accounts.Count + Slots.Count + Codes.Count;
         /// <summary>The items <see cref="FillMissesAsync"/> fills: all but the slots of accounts that were missed too.</summary>
-        public int FillableCount => Accounts.Count + Codes.Count + Slots.Count(slot => !Accounts.Contains(slot.Address));
+        public int FillableCount
+        {
+            get
+            {
+                int count = Accounts.Count + Codes.Count;
+                foreach ((Address address, UInt256 _) in Slots)
+                {
+                    if (!Accounts.Contains(address)) count++;
+                }
+                return count;
+            }
+        }
 
         public void AddAccount(Address address) => Record(Accounts.Add(address), MissingKind.Account);
         public void AddSlot(Address address, in UInt256 slot) => Record(Slots.Add((address, slot)), MissingKind.Storage);
