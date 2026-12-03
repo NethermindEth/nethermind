@@ -279,15 +279,19 @@ namespace Nethermind.State
         {
             // Overwrites the head in place, never removes+re-adds — ClearStorage relies on this
             // to legally clear slots while enumerating _intraBlockCache.
-            ref Change remembered = ref FindRememberedChange(in cell, _protectedPosition);
-            if (!Unsafe.IsNullRef(ref remembered))
-            {
-                remembered.Value = value;
-                return;
-            }
+            if (TryCoalesceUpdate(in cell, in value)) return;
 
             ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
             PushUpdate(in cell, value, ref head, exists);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        protected bool TryCoalesceUpdate(in StorageCell cell, in UInt256 value)
+        {
+            ref Change remembered = ref FindRememberedChange(in cell, _protectedPosition);
+            if (Unsafe.IsNullRef(ref remembered)) return false;
+            remembered.Value = value;
+            return true;
         }
 
         protected void PushUpdate(in StorageCell cell, in UInt256 value, ref nint head, bool exists)

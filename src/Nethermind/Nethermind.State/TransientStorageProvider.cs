@@ -20,6 +20,7 @@ namespace Nethermind.State
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public override void Set(in StorageCell cell, in UInt256 value)
         {
+            if (TryCoalesceUpdate(in cell, in value)) return;
             if (value.IsZero)
             {
                 SetZero(in cell);
