@@ -1,9 +1,16 @@
 # Compatibility with arkiv-reth (the Rabdi reference client)
 
-Reference: `arkiv-reth` v1.0.0 as Rabdi deploys it (`ghcr.io/arkiv-network/arkiv-reth:v1.0.0`, the public RPC
+Reference: `arkiv-reth` v1.0.0 as Rabdi deployed it when these checks ran (`ghcr.io/arkiv-network/arkiv-reth:v1.0.0`, the public RPC
 `rpc.rabdi.db-chain.testnet.arkiv.network`, `web3_clientVersion` `reth/v2.7.0-a91d851`). Every row below was checked
-against that RPC or the reference binary built from the same tag; the checks are in `tools/differential.py` and
-the [sync report](sync-report.md) (27 474 comparisons, 0 mismatches).
+against that RPC or the reference binary built from the same tag, except the admission verdicts marked as read from
+the source; the checks are in `tools/differential.py`, the [sync report](sync-report.md) (27 474 comparisons,
+0 mismatches) and the tests named in [Block admission](#block-admission).
+
+**Pinned stack.** The native shim builds against the crates of that release: Arkiv `v1.0.0` (`827a83b`), GolemDB
+`v1.0.0` (`aa20dbe`) and Arkiv's reth fork `custom-golemdb-v2.7.0-v1.0.0` (`a91d851`), pinned by tag in
+`src/native/arkiv-ffi/Cargo.toml` and by commit in its `Cargo.lock`. The tests and the admission table were measured
+against arkiv-reth v1.0.0, and they cover admission fixture by fixture, not as a whole: their verdicts hold for that
+release only.
 
 ## Consensus: identical by construction, verified on the whole chain
 
@@ -42,8 +49,7 @@ Nethermind builds Arkiv blocks as `arkiv-reth`'s payload builder does. First com
 signs it, `nonce` is the block number, and it names the entities expired by the block (oldest expiry first, then by
 key), at most `MAX_PURGE_KEYS` within `PURGE_GAS_LIMIT`. Then the pool's transactions follow, each taken or refused by
 Arkiv's executor (a refused one, e.g. a contract creation or one over the block's remaining gas, is skipped; any other
-failure ends the build). The root is that of the sealed but uncommitted
-GolemDB branch. Checked three ways:
+failure ends the build). The root is that of the sealed but uncommitted GolemDB branch. Checked three ways:
 
 | Check | Result |
 | --- | --- |
@@ -56,6 +62,49 @@ The devnet is Arkiv's `genesis/dev.json` plus Rabdi's genesis predeploys and wit
 EIP-4788/2935/7002/7251 contracts, so Nethermind refuses its blocks ("Contract is not deployed", as EIP-7002 requires
 for a Prague block). Rabdi has them. A transaction Arkiv refuses stays in Nethermind's pool and is tried again at
 each build. reth's pool validation would keep a contract creation out of the block too.
+
+### Block admission
+
+Which blocks a node accepts has to match arkiv-reth as well as how it executes them. Each case below is one
+transaction in block 1, after the protocol purge, sent with `engine_newPayloadV4` to a node composed as the Runner
+composes it, on the genesis of the devnet the verdicts were measured on (chain 1337). An accepted block must import
+with a successful receipt (unless shown otherwise) and the state root of Arkiv's executor (the library arkiv-reth
+runs); a refused one must be `INVALID` with Nethermind's reason and the head unchanged. The arkiv-reth column is
+arkiv-reth v1.0.0's verdict: *measured* means the same transaction was sent to it on a devnet with that genesis;
+*source* means it was read from the v1.0.0 stack's source. arkiv-reth reports a refused transaction as "EVM reported
+invalid transaction" without the reason, so the verdict, not the text, is compared. The tests are in
+`src/Nethermind/Nethermind.Arkiv.Test/ArkivHostTests.cs` unless named otherwise.
+
+| Transaction | Nethermind | arkiv-reth v1.0.0 | Known from | Test |
+| --- | --- | --- | --- | --- |
+| Type-1 or type-2 transfer with an access list of 1 address and 1 key at 21 000 gas; type 2 with that list at the stock price, 25 300 | `VALID` | `VALID` | measured | `Imports_what_arkiv_reth_accepts` |
+| Type-4 transfer at 21 000 gas with one authorization or an empty list; with an empty list at 100 000 | `VALID` | `VALID` | measured | `Imports_what_arkiv_reth_accepts` |
+| Type-0, 2 and 4 transfers at the EIP-7623 calldata floor and one gas above it: no calldata (21 000), 100 non-zero bytes (25 000), 40 non-zero then 60 zero bytes (23 200) | `VALID` | `VALID` | measured | `Imports_what_arkiv_reth_accepts` |
+| The same transfers one gas below the floor, and with calldata priced as before EIP-7623 (22 600, 21 880) | `INVALID`, intrinsic gas too low | `INVALID` | measured | `Refuses_what_arkiv_reth_refuses` |
+| Contract creation, types 0, 1 and 2; type 2 with 64 bytes of init code at the calldata floor and at the floor plus 32 004 | `INVALID`, creation refused | `INVALID` | measured | `Refuses_what_arkiv_reth_refuses` |
+| The protocol purge naming 800 keys, whose calldata floor is above its 1 000 000 gas limit | `VALID`, the purge's receipt failed with no gas used | `VALID`, the same receipt | measured | `Imports_the_protocol_purge_naming_800_keys_with_its_failed_receipt` |
+| The same purge call sent by a user | `INVALID`, intrinsic gas too low: it is not the protocol purge, so its calldata floor applies | `INVALID` (its executor: purgeExpired is protocol-only) | source | `Refuses_an_impostor_purge_and_an_ordinary_call_below_its_floor` |
+| Another call to the Arkiv address below its calldata floor | `INVALID`, intrinsic gas too low | `INVALID` | measured, on an entity operation one gas below its floor | `Refuses_an_impostor_purge_and_an_ordinary_call_below_its_floor` |
+| Type-3 transfer with an empty blob hash list | `VALID`, no blob gas used; the pool still refuses it | `VALID` | measured | `Imports_a_blob_transaction_without_blobs` |
+| Type-3 transfer with one blob hash | `VALID` | `VALID` | measured | `Imports_a_blob_transaction_with_one_blob_hash` |
+| Type-3 transfer with a version-2 blob hash | `INVALID` | `INVALID` | source (reth's blob hash version rule) | `Refuses_a_blob_hash_of_another_version` |
+| Type-2 transfer whose fee cap is 2^128, which does not decode | `INVALID`, the block does not decode | `INVALID` | source | `A_fee_cap_wider_than_128_bits_is_an_invalid_block`; `ArkivChainExecuteStatusTests.A_block_Arkiv_cannot_decode_is_an_invalid_block_and_the_parent_stays_usable` |
+| The same with a fee cap of 2^128 − 1, which decodes | `INVALID`, the sender cannot pay | `INVALID` | not measured | `A_fee_cap_wider_than_128_bits_is_an_invalid_block` |
+
+The accepted blocks are not blocks arkiv-reth built, so their roots are compared with Arkiv's executor; on the devnet
+both clients reached the same head after these transactions. Type-3 and type-4 transactions without a destination are
+not replayed: both clients refused them on the devnet, and Nethermind's encoder cannot produce them.
+
+Not covered:
+
+- Open: how many authorizations a type-4 transaction may carry before arkiv-reth v1.0.0 refuses it. Nethermind's
+  decoder bounds the list; the tests cover zero and one.
+- Open: a type-3 transaction whose maximum fee per blob gas is below the block's blob base fee. Nethermind refuses the
+  block; arkiv-reth v1.0.0's verdict is not established.
+- A transaction with another chain ID, or over the EIP-7825 gas cap. arkiv-reth v1.0.1 added both checks at block
+  import. Nethermind checks the transaction chain ID. Both clients apply the EIP-7825 cap from Osaka, which Rabdi's
+  chain spec does not schedule, so neither applies it on Rabdi. The tests cover neither case and pin no arkiv-reth
+  verdict for them.
 
 ## State sync (`arkiv/1`)
 
