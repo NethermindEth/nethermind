@@ -29,9 +29,9 @@ the [sync report](sync-report.md) (27 474 comparisons, 0 mismatches).
 | `eth_sendRawTransaction` | ✓ | a replayed user transaction is refused (`already known`; the reference says `nonce too low`), the protocol purge too (zero balance; the reference: fee cap). New transactions (entity creates, transfers, a contract creation) accepted into the pool on the devnet below |
 | `debug_trace*` | method not available | refused with "Arkiv transactions run no EVM and cannot be traced": a tracer re-runs transactions one at a time, off their block, which an Arkiv transaction is not |
 | `arkiv_getEntity` at the head | ✓ | identical (Arkiv's own read code) |
-| `arkiv_getEntity` at a past block | `-32006 state for this block is not retained` | answered from the node's entity archive (`Arkiv.EntityHistory`) |
+| `arkiv_getEntity` at a past block | `-32006 state for this block is not retained` | answered from the node's entity archive (`Arkiv.EntityHistory`) where it is complete from genesis up to that block (`rabdi_archive` run from genesis); `-32006` elsewhere ([README](../README.md#prototype-limits)) |
 | `arkiv_query`, `arkiv_getEntityCount`, `arkiv_debugEntityExists` at the head | ✓ | identical (Arkiv's own query engine, cursors and errors) |
-| … at a past block | `-32006` | `-32006` (same) — except `arkiv_debugEntityExists`, which answers from the archive |
+| … at a past block | `-32006` | `-32006` (same) — except `arkiv_debugEntityExists`, which answers from the archive as `arkiv_getEntity` does |
 | `arkiv_getBlockTiming` | ✓ | identical (checked at block 771 922) |
 | `eth_getBlockByNumber("safe" / "finalized")` | ✓ | identical number and hash (checked at 0xbc72e / 0xbc70e) |
 | revert messages (`eth_call`) | `execution reverted: <reason>` + `Error(string)` data | identical message and data |
@@ -93,7 +93,7 @@ Notes:
 | Joining | published snapshot (or `FROM_GENESIS=1`) | from genesis, every block executed; or, opt-in, state sync from the store of a peer the operator trusts (`arkiv/1`): only the copy's head commit is checked against the header, so that peer is trusted for the records and for files safe to parse ([Joining by state sync](../README.md#joining-by-state-sync)) |
 | Reorg below the committed head | cannot rewind: the node stops ("the arkiv store cannot rewind") | restores a periodic GolemDB copy on the new branch and replays forward |
 | Restart after a crash | store is the only record | store and Nethermind reconciled: blocks the store already holds are replayed from their recorded results |
-| History | head only | archive: blocks, receipts, logs, accounts at every block, entities at every block |
+| History | head only | `rabdi_archive`: blocks, receipts, logs, accounts at every block, entities at every block |
 
 ## Not Rabdi: arkiv-op-geth / arkiv-op-reth
 

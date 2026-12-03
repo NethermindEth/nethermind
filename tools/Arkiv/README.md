@@ -85,7 +85,7 @@ peers, and syncs from genesis: every block is executed, nothing is restored from
 | `GenesisFile` | `Init.ChainSpecPath` | The network's execution genesis (with `config.arkiv.golemdb`). Block 0 is built from it. Nethermind reads the same file as its chain spec; the plugin adds Arkiv's base-fee floor (the genesis base fee) to it. |
 | `StoreDirectory` | `<db>/arkiv_golemdb` | The GolemDB store (its copies go to `<store>.checkpoints`). |
 | `NativeLibrary` | beside the plugin, or beside the application when absent | Path of `libarkiv_ffi.so`. |
-| `EntityHistory` | `true` | Keep every entity after every block for past entity reads. If disabled, past entity lookups return `-32006` and head reads remain available. |
+| `EntityHistory` | `true` | Keep every entity after every block for past entity reads. If disabled, past entity lookups return `-32006` and head reads remain available. The first block imported while it is off, and every later block, stay unknown after it is turned back on (see [Prototype limits](#prototype-limits)). |
 | `CheckpointInterval` | `0` | Copy the GolemDB store every N blocks so a reorg below its head can replay from a copy on the new branch. Both Rabdi configs set 50 000. |
 | `HoldHeadBlock` | `true` | Commit a block once a block builds on it, or this node builds on it. Imported competing blocks at the tip execute over the same parent and avoid a store restore ([arkiv#287](https://github.com/Arkiv-Network/arkiv/issues/287) stalls arkiv-reth there). `arkiv_*` reads stay at the committed head. An `eth_call` or estimate at the exact live held tip is accepted but runs over that committed parent until the next block arrives. |
 | `ServeState` | `false` | Serve a copy of the GolemDB store to peers that state-sync (`arkiv/1`). |
@@ -96,8 +96,12 @@ static peers:
 
 | `--config` | Sync | History |
 | --- | --- | --- |
-| `rabdi` | sync from genesis, then follows the head; Nethermind's default pruning | from genesis on |
+| `rabdi` | sync from genesis, then follows the head; Nethermind's default pruning | entities at the head only (`EntityHistory=false`); accounts as far back as pruning keeps them |
 | `rabdi_archive` | every block from genesis | everything: accounts at every block (`Pruning.Mode=None`), every entity after every block (`EntityHistory`), the full transaction index |
+
+`arkiv_getEntity` and `arkiv_debugEntityExists` always answer at the head. At a past block they answer from the entity
+archive, and only where it is complete from genesis up to that block: on `rabdi_archive` run from genesis. On `rabdi`,
+and on any node from the first block its archive lacks, they return `-32006` (see [Prototype limits](#prototype-limits)).
 
 ### Prototype limits
 
@@ -109,7 +113,19 @@ Validating a side-branch payload whose parent is below the committed GolemDB hea
 
 With `HoldHeadBlock=true`, local payload construction commits the held parent before building, even if the payload is discarded. A later competing tip at that same height can require checkpoint restore and replay. Without a checkpoint on that ancestry, GolemDB cannot rewind. Resync the Arkiv store from a known-good copy or start again from genesis.
 
-Historical entity gaps are deliberate. `EntityHistory=false`, a missing cached result during checkpoint replay, and the unknown portion after installing a peer snapshot return `-32006` for past `arkiv_getEntity` and `arkiv_debugEntityExists` calls. The latest state remains readable. Importing later blocks does not reconstruct that unknown past. A canonical checkpoint restore followed by replay from a fully known prefix can clear the gap when all replay results are available. For complete history, use a fresh genesis archive or a matching backup of both the native store and managed archive. A raw native store copy cannot seed managed entity history. Any unstamped non-genesis database, including one created by peer sync or an older local run, is treated as legacy and fails closed from block 1; rebuild from genesis or restore a verified matching native store and managed archive to recover complete history.
+Historical entity gaps are deliberate. With each committed head the node records the first block from which its entity
+history is unknown: the first block imported with `EntityHistory=false`, the first block a state-sync install skipped
+(block 1 on a new node), or the first block a checkpoint replay found no cached result for. Past `arkiv_getEntity` and
+`arkiv_debugEntityExists` calls at that block or later return `-32006`; the latest state remains readable. Turning
+`EntityHistory` back on and importing later blocks do not reconstruct that unknown past. A canonical checkpoint restore
+followed by replay from a fully known prefix can clear the gap when all replay results are available. For complete
+history, use a fresh genesis archive or a matching backup of both the native store and managed archive. A raw native
+store copy cannot seed managed entity history. The node logs the block once, when it first becomes unknown or moves
+earlier, with these ways to regain complete history.
+
+Any unstamped non-genesis database, including one created by peer sync or an older local run, is treated as legacy and
+fails closed from block 1: its past entity reads return `-32006` even where its history was complete. Rebuild from
+genesis or restore a verified matching native store and managed archive to recover complete history.
 
 Local account-trie roots are now indexed by block hash rather than by GolemDB root. Existing experimental plugin databases need replay or resync to rebuild historical local-root mappings.
 
