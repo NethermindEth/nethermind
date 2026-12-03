@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using System.Linq;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Test.Builders;
@@ -101,6 +102,72 @@ public class AccountChangesAtIndexTests
             Assert.That(account.TryGetPreTxStorage((UInt256)1, out UInt256 cleared), Is.True);
             Assert.That(cleared, Is.EqualTo(UInt256.Zero));
         }
+    }
+
+    /// <remarks>
+    /// Each slot is read as an SSTORE reads it before its write: a changing write leaves it out of the reads, also when
+    /// another read comes between them or an earlier read is already in the set; a write back to the prestate, no write
+    /// or a reverted write leave it in.
+    /// </remarks>
+    [Test]
+    public void Unchecked_reads_list_only_slots_their_writes_do_not_change()
+    {
+        BlockAccessListAtIndex slice = new();
+        AccountChangesAtIndex account = slice.RecordReadAndGet(TestItem.AddressA);
+        account.AddStorageReadUnchecked((UInt256)1);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)1, before: UInt256.Zero, after: (UInt256)5);
+        account.AddStorageReadUnchecked((UInt256)2);
+        account.AddStorageReadUnchecked((UInt256)3);
+        account.AddStorageReadUnchecked((UInt256)4);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)3, before: UInt256.Zero, after: (UInt256)5);
+        account.AddStorageRead((UInt256)5);
+        account.AddStorageReadUnchecked((UInt256)5);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)5, before: UInt256.Zero, after: (UInt256)5);
+        account.AddStorageReadUnchecked((UInt256)6);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)6, before: UInt256.Zero, after: (UInt256)5);
+        account.AddStorageReadUnchecked((UInt256)9);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)6, before: (UInt256)5, after: UInt256.Zero);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)8, before: UInt256.Zero, after: (UInt256)5);
+        account.AddStorageReadUnchecked((UInt256)8);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)8, before: (UInt256)5, after: UInt256.Zero);
+        int snapshot = slice.TakeSnapshot();
+        account.AddStorageReadUnchecked((UInt256)7);
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)7, before: UInt256.Zero, after: (UInt256)5);
+        slice.Restore(snapshot);
+        account.AddStorageReadUnchecked((UInt256)10);
+        // On an account with no change yet, nothing else takes the earlier read out of the set.
+        AccountChangesAtIndex other = slice.RecordReadAndGet(TestItem.AddressB);
+        other.AddStorageRead((UInt256)1);
+        other.AddStorageReadUnchecked((UInt256)1);
+        slice.AddStorageChange(TestItem.AddressB, (UInt256)1, before: UInt256.Zero, after: (UInt256)5);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(account.StorageReads, Is.EquivalentTo(new UInt256[] { 2, 4, 6, 7, 8, 9, 10 }));
+            Assert.That(account.StorageChanges.Select(static change => change.Key), Is.EquivalentTo(new UInt256[] { 1, 3, 5 }));
+            Assert.That(other.StorageReads, Is.Empty);
+        }
+
+        AccountChangesAtIndex held = slice.RecordReadAndGet(TestItem.AddressC);
+        held.AddStorageReadUnchecked((UInt256)11);
+        slice.Clear();
+        AccountChangesAtIndex reused = slice.RecordReadAndGet(TestItem.AddressD);
+        Assert.That(reused, Is.SameAs(held));
+        Assert.That(reused.StorageReads, Is.Empty);
+    }
+
+    /// <remarks>A caller may keep the set <see cref="AccountChangesAtIndex.StorageReads"/> returns, so later reads must reach it.</remarks>
+    [Test]
+    public void Unchecked_reads_reach_a_read_set_already_handed_out()
+    {
+        BlockAccessListAtIndex slice = new();
+        AccountChangesAtIndex account = slice.RecordReadAndGet(TestItem.AddressA);
+        HashSet<UInt256> reads = account.StorageReads;
+        account.AddStorageReadUnchecked((UInt256)1);
+        Assert.That(reads, Is.EquivalentTo(new UInt256[] { 1 }));
+
+        slice.AddStorageChange(TestItem.AddressA, (UInt256)1, before: UInt256.Zero, after: (UInt256)5);
+        Assert.That(reads, Is.Empty);
     }
 
     /// <remarks>Each write passes a hint that misses, points at another slot's record, or is the one the last write left.</remarks>
