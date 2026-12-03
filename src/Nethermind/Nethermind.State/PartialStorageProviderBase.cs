@@ -103,25 +103,19 @@ namespace Nethermind.State
                     continue;
                 }
 
-                ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(change.StorageCell);
-                if (Unsafe.IsNullRef(ref head))
+                if (change.PrevIdx == -1)
                 {
-                    throw new InvalidOperationException($"Missing head entry for {change.StorageCell} at position {position}");
-                }
-
-                if (head.CurrentIdx != position)
-                {
-                    throw new InvalidOperationException($"Expected checked value {head.CurrentIdx} to be equal to {currentPosition} - {i}");
-                }
-
-                if (change.PrevIdx != -1)
-                {
-                    ref readonly Change previous = ref changes[change.PrevIdx];
-                    head = new HeadChange(previous.Value, change.PrevIdx, previous.OriginalIdx);
+                    if (!_intraBlockCache.Remove(change.StorageCell, out HeadChange removed) || removed.CurrentIdx != position)
+                        ThrowInvalidHead(in change.StorageCell, position);
                 }
                 else
                 {
-                    _intraBlockCache.Remove(change.StorageCell);
+                    ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(change.StorageCell);
+                    if (Unsafe.IsNullRef(ref head) || head.CurrentIdx != position)
+                        ThrowInvalidHead(in change.StorageCell, position);
+
+                    ref readonly Change previous = ref changes[change.PrevIdx];
+                    head.Set(in previous.Value, change.PrevIdx, previous.OriginalIdx);
                 }
             }
 
@@ -133,6 +127,9 @@ namespace Nethermind.State
             }
 
         }
+
+        private static void ThrowInvalidHead(in StorageCell cell, int position) =>
+            throw new InvalidOperationException($"Expected the journal head for {cell} at position {position}.");
 
         /// <summary>
         /// Commit persistent storage
