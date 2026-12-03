@@ -30,6 +30,12 @@ namespace Nethermind.Core.Collections
         [SkipLocalsInit]
         public void Restore(int snapshot)
         {
+            if (snapshot == -1)
+            {
+                Clear();
+                return;
+            }
+
             if (snapshot >= Count)
             {
                 ThrowInvalidRestore(snapshot);
