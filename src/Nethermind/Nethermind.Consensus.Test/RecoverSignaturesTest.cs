@@ -11,6 +11,8 @@ using Nethermind.Core.Threading;
 using Nethermind.Core;
 using NUnit.Framework;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Validators;
+using Nethermind.Core.Collections;
 using NSubstitute;
 using Nethermind.Crypto;
 using Nethermind.Core.Specs;
@@ -24,6 +26,8 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
 using Autofac;
 
 namespace Nethermind.Consensus.Test;
@@ -101,6 +105,28 @@ public class RecoverSignaturesTest
         {
             Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.Null);
             Assert.That(included.SenderAddress, Is.EqualTo(TestItem.AddressB));
+        }
+    }
+
+    [Test]
+    public void Inclusion_list_recovers_only_omitted_senders([Values(1, 4)] int omittedCount)
+    {
+        Transaction included = Signed(TestItem.PrivateKeyA, 0);
+        Transaction[] omitted = Enumerable.Range(0, omittedCount).Select(i => Signed(TestItem.PrivateKeyB, (ulong)i)).ToArray();
+        Transaction[] entries = [included, .. omitted];
+        Block block = Build.A.Block.WithGasLimit(30_000_000).WithTransactions([Signed(TestItem.PrivateKeyA, 0)])
+            .WithInclusionListTransactions(entries).TestObject;
+
+        RecoverSignatures sut = new(new EthereumEcdsa(TestBlockchainIds.ChainId), new TestSpecProvider(Bogota.Instance), LimboLogs.Instance);
+        sut.RecoverData(block);
+        using ArrayPoolList<int> remaining = InclusionListValidator.SelectCandidates(block, entries, Bogota.Instance, missingSendersOnly: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(included.SenderAddress, Is.Null);
+            Assert.That(block.Transactions[0].SenderAddress, Is.EqualTo(TestItem.AddressA));
+            Assert.That(omitted.Select(tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressB));
+            Assert.That(remaining, Is.Empty);
         }
     }
 
@@ -461,8 +487,9 @@ public class RecoverSignaturesTest
 
     /// <summary>
     /// Tracing and one-time processing read transaction fields before execution, so their entry point must
-    /// recover every sender even when the in-flight check matches - which it does on any array of the same
-    /// length starting with the same transaction, as a payload-improvement build produces.
+    /// recover every sender while another recovery is in flight. An array of the same length starting with the same
+    /// transaction, as a payload-improvement build produces, is not that recovery: the processing thread would help
+    /// it, recovering another block's senders.
     /// </summary>
     [Test]
     public void RecoverData_WhileAnotherRecoveryIsInFlight_StillRecoversEverySender()
@@ -480,7 +507,7 @@ public class RecoverSignaturesTest
         {
             sut.StartRecovery(TestItem.KeccakA, inFlight, ReleaseSpecSubstitute.Create());
 
-            Assert.That(sut.IsRecoveryInFlight(block.Transactions), Is.True, "the collision this guards against");
+            Assert.That(sut.IsRecoveryInFlight(block.Transactions), Is.False, "only the same transactions identify the recovery");
 
             sut.RecoverData(block);
 
@@ -489,6 +516,38 @@ public class RecoverSignaturesTest
         finally
         {
             ReleaseAndDrain(gate, sut, inFlight);
+        }
+    }
+
+    /// <summary>
+    /// Tracing and one-time processing must not defer to the recovery in flight, even when it is recovering the very
+    /// same transactions: they read the senders as soon as the call returns.
+    /// </summary>
+    [Test]
+    public void RecoverData_WhileTheSameTransactionsAreRecovering_RecoversEverySenderWithoutWaiting()
+    {
+        using ManualResetEventSlim gate = new();
+        Transaction[] txs = SignedTransactions(2);
+        Block block = new(Build.A.BlockHeader.TestObject, txs, []);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [txs[0].Signature!], Environment.CurrentManagedThreadId);
+        IReleaseSpec spec = ReleaseSpecSubstitute.Create();
+        ISpecProvider specProvider = Substitute.For<ISpecProvider>();
+        specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
+        RecoverSignatures sut = new(ecdsa, specProvider, Substitute.For<ILogManager>());
+
+        sut.StartRecovery(block.Hash!, txs, spec);
+        try
+        {
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(1).After(DrainTimeoutMs, PollMs), "the worker holds the first transaction");
+            Assert.That(sut.IsRecoveryInFlight(txs), Is.True);
+
+            sut.RecoverData(block);
+
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
         }
     }
 
@@ -592,6 +651,183 @@ public class RecoverSignaturesTest
         }
     }
 
+    /// <summary>
+    /// A consumer that needs a sender a worker holds recovers the transactions no worker has claimed on its own thread
+    /// instead of recovering that one again, and leaves the held one to its worker once nothing is left to claim.
+    /// </summary>
+    [Test]
+    public void HelpUntilRecovered_ClaimsTheUnclaimedSenders_AndLeavesTheHeldOneToItsWorker()
+    {
+        int workers = Math.Max(1, Environment.ProcessorCount / 2);
+        using ManualResetEventSlim gate = new();
+        Transaction[] txs = SignedTransactions(workers + 8);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [.. txs.Select(static tx => tx.Signature!)], Environment.CurrentManagedThreadId);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        try
+        {
+            // Each worker parks on its first claim; the first one claimed holds the first transaction.
+            Assert.That(() => ecdsa.Parked, Is.GreaterThan(0).After(DrainTimeoutMs, PollMs), "a worker parks on its first claim");
+
+            progress.HelpUntilRecovered(txs[0]);
+
+            // The helper's count is final once it returns; a worker that started late may still be on its way to the
+            // gate with what it claimed, so the parked count is waited for.
+            int helped = ecdsa.RecoveredOnUnparkedThread;
+            Assert.That(helped, Is.Positive, "the unclaimed senders are recovered here");
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(txs.Length - helped).After(DrainTimeoutMs, PollMs), "whatever no worker holds is recovered here");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(txs[0].SenderAddress, Is.Null, "a held sender is left to its worker");
+                Assert.That(progress.IsCompleted, Is.False, "the parked workers still hold their claims");
+            }
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+            Assert.That(progress.Recovered, Is.EqualTo(txs.Length));
+        }
+    }
+
+    /// <summary>A helper stops claiming as soon as its own sender lands, leaving later transactions to the workers.</summary>
+    [Test]
+    public void HelpUntilRecovered_StopsOnceItsOwnSenderLands()
+    {
+        using ManualResetEventSlim gate = new();
+        // Few enough to be recovered one at a time on the work item's own thread, which parks on the first.
+        Transaction[] txs = SignedTransactions(3);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [txs[0].Signature!], Environment.CurrentManagedThreadId);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        try
+        {
+            Assert.That(() => ecdsa.Parked, Is.EqualTo(1).After(DrainTimeoutMs, PollMs), "the worker holds the first transaction");
+
+            progress.HelpUntilRecovered(txs[1]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(txs[1].SenderAddress, Is.EqualTo(TestItem.AddressA));
+                Assert.That(txs[2].SenderAddress, Is.Null, "a later transaction is left to the worker");
+                Assert.That(ecdsa.RecoveredOnUnparkedThread, Is.EqualTo(1));
+            }
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
+        }
+
+        Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+    }
+
+    /// <summary>
+    /// A helper recovers other transactions on the caller's thread, so an unexpected failure on one of them must not
+    /// reach the caller: its own sender is left to its own attempt, as without help.
+    /// </summary>
+    [Test]
+    public void HelpUntilRecovered_KeepsAnotherTransactionsFailureFromTheCaller()
+    {
+        using ManualResetEventSlim gate = new();
+        Transaction[] txs = SignedTransactions(Math.Max(1, Environment.ProcessorCount / 2) + 4);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [.. txs.Select(static tx => tx.Signature!)], Environment.CurrentManagedThreadId, unparkedThrows: true);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        try
+        {
+            Assert.That(() => ecdsa.Parked, Is.GreaterThan(0).After(DrainTimeoutMs, PollMs), "a worker holds the first transaction");
+
+            Assert.That(() => progress.HelpUntilRecovered(txs[0]), Throws.Nothing);
+            Assert.That(ecdsa.RecoveredOnUnparkedThread, Is.EqualTo(1), "the helper stops at the failure");
+        }
+        finally
+        {
+            ReleaseAndDrain(gate, sut, txs);
+        }
+    }
+
+    /// <summary>
+    /// A worker that fails unexpectedly ends the recovery with transactions unclaimed. A helper that took the recovery
+    /// before then claims nothing, so a completed recovery's count is final and the senders are left to their own
+    /// attempts, as without help.
+    /// </summary>
+    [Test]
+    public void HelpUntilRecovered_ClaimsNothing_AfterAWorkerFailureEndedTheRecovery()
+    {
+        using ManualResetEventSlim gate = new();
+        // Few enough to be recovered one at a time on the work item's own thread, which the failure ends.
+        Transaction[] txs = SignedTransactions(3);
+        GatedEcdsa ecdsa = new(_ecdsa, gate, [txs[0].Signature!], parkedThrows: true);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        ISenderRecoveryProgress progress = sut.GetInFlight(txs)!;
+        gate.Set();
+        Assert.That(progress.WaitForCompletion(DrainTimeoutMs), Is.True, "the failure ends the recovery");
+
+        progress.HelpUntilRecovered(txs[2]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.Null);
+            Assert.That(progress.Recovered, Is.Zero);
+        }
+    }
+
+    /// <summary>
+    /// The workers can finish while a helper still recovers a transaction it claimed; the recovery completes only once
+    /// that helper leaves, so a consumer never reads a completed recovery with a sender still missing.
+    /// </summary>
+    [Test]
+    public void Recovery_CompletesOnlyAfterAHelperStillRecovering_WhenItsWorkersFinishFirst()
+    {
+        int workers = Math.Max(1, Environment.ProcessorCount / 2);
+        using ManualResetEventSlim workerGate = new();
+        using ManualResetEventSlim helperGate = new();
+        Transaction[] txs = SignedTransactions(workers + 1);
+        ISenderRecoveryProgress? progress = null;
+        Thread helper = new(() => progress!.HelpUntilRecovered(txs[0]));
+        GatedEcdsa ecdsa = new(_ecdsa, workerGate, [.. txs.Select(static tx => tx.Signature!)], helper.ManagedThreadId, helperGate);
+        RecoverSignatures sut = new(ecdsa, Substitute.For<ISpecProvider>(), Substitute.For<ILogManager>());
+
+        sut.StartRecovery(TestItem.KeccakA, txs, ReleaseSpecSubstitute.Create());
+        progress = sut.GetInFlight(txs)!;
+        try
+        {
+            Assert.That(() => ecdsa.Parked, Is.GreaterThan(0).After(DrainTimeoutMs, PollMs), "a worker holds the first transaction");
+            helper.Start();
+            Assert.That(() => ecdsa.RecoveredOnUnparkedThread, Is.EqualTo(1).After(DrainTimeoutMs, PollMs), "the helper holds an unclaimed transaction");
+
+            workerGate.Set();
+            Assert.That(() => txs.Count(static tx => tx.SenderAddress is null), Is.EqualTo(1).After(DrainTimeoutMs, PollMs), "the workers recover everything else");
+
+            Assert.That(progress.WaitForCompletion(200), Is.False, "the helper's sender has not landed");
+        }
+        finally
+        {
+            workerGate.Set();
+            helperGate.Set();
+            Assert.That(helper.ThreadState == ThreadState.Unstarted || helper.Join(DrainTimeoutMs), Is.True, "the helper must leave once released");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(progress.WaitForCompletion(DrainTimeoutMs), Is.True);
+            Assert.That(txs.Select(static tx => tx.SenderAddress), Is.All.EqualTo(TestItem.AddressA));
+            Assert.That(progress.Recovered, Is.EqualTo(txs.Length));
+        }
+    }
+
     private static byte[] Encode(Transaction tx) => TxDecoder.Instance.Encode(tx, RlpBehaviors.SkipTypedWrapping);
 
     private static byte[] EncodeTampered(Transaction tx) =>
@@ -628,18 +864,38 @@ public class RecoverSignaturesTest
         Assert.That(() => sut.IsRecoveryInFlight(txs), Is.False.After(DrainTimeoutMs, PollMs));
     }
 
-    /// <summary>Delegates to a real ecdsa, parking the recoveries of the given signatures on a gate.</summary>
-    private sealed class GatedEcdsa(IEthereumEcdsa inner, ManualResetEventSlim gate, Signature[] parked) : IEthereumEcdsa
+    /// <summary>
+    /// Delegates to a real ecdsa, parking the recoveries of the given signatures on a gate, except on
+    /// <paramref name="unparkedThread"/>, and counting the recoveries made on that thread; those wait on
+    /// <paramref name="unparkedGate"/> instead when one is given, and fail with an unexpected exception when
+    /// <paramref name="unparkedThrows"/> is set. Parked recoveries fail the same way once released when
+    /// <paramref name="parkedThrows"/> is set.
+    /// </summary>
+    private sealed class GatedEcdsa(IEthereumEcdsa inner, ManualResetEventSlim gate, Signature[] parked, int unparkedThread = -1, ManualResetEventSlim? unparkedGate = null, bool unparkedThrows = false, bool parkedThrows = false) : IEthereumEcdsa
     {
+        private int _parked;
+        private int _onUnparkedThread;
+
         public ulong ChainId => inner.ChainId;
+        public int Parked => Volatile.Read(ref _parked);
+        public int RecoveredOnUnparkedThread => Volatile.Read(ref _onUnparkedThread);
 
         public Address? RecoverAddress(Signature signature, in ValueHash256 message)
         {
+            if (Environment.CurrentManagedThreadId == unparkedThread)
+            {
+                Interlocked.Increment(ref _onUnparkedThread);
+                unparkedGate?.Wait();
+                return unparkedThrows ? throw new InvalidOperationException("unexpected recovery failure") : inner.RecoverAddress(signature, in message);
+            }
+
             foreach (Signature candidate in parked)
             {
                 if (ReferenceEquals(candidate, signature))
                 {
+                    Interlocked.Increment(ref _parked);
                     gate.Wait();
+                    if (parkedThrows) throw new InvalidOperationException("unexpected recovery failure");
                     break;
                 }
             }

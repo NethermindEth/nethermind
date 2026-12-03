@@ -313,10 +313,14 @@ public partial class VirtualMachine<TGasPolicy>(
             ResetSpecCaches();
         }
         _blockExecutionContext = blockExecutionContext;
+        OnBlockExecutionContextSet();
     }
 
     /// <summary>Drops state cached for the previous block's spec.</summary>
     partial void ResetSpecCaches();
+
+    /// <summary>Derives what the build keeps from the block context just set.</summary>
+    partial void OnBlockExecutionContextSet();
     public ref readonly BlockExecutionContext BlockExecutionContext => ref _blockExecutionContext;
 
     /// <summary>The block context fields opcodes read since the caller last reset it.</summary>
@@ -1287,9 +1291,11 @@ public partial class VirtualMachine<TGasPolicy>(
     }
 
     /// <summary>
-    /// Whether a STATICCALL into the precompile at <paramref name="codeSource"/> may be executed inline
+    /// Whether a call to <paramref name="precompile"/> may be executed inline
     /// instead of building a full child call frame.
     /// </summary>
+    /// <param name="codeSource">The account the call touches: the precompile's address, or the executing account
+    /// for a DELEGATECALL or CALLCODE that the zkEVM guest runs in the caller.</param>
     /// <remarks>
     /// The Parity touch-bug account (RIPEMD-160) is excluded because <see cref="RunPrecompile"/> records its
     /// EIP-161 empty-account deletion, which the inline path does not replay. EIP-8151 ecRecover is excluded

@@ -22,7 +22,7 @@ using Nethermind.Specs.Forks;
 using Nethermind.Evm.State;
 using Nethermind.State;
 using Nethermind.Trie.Pruning;
-using Nethermind.Trie.Test.Pruning;
+using Nethermind.Trie.PruningTrieStore;
 using NUnit.Framework;
 using NSubstitute;
 

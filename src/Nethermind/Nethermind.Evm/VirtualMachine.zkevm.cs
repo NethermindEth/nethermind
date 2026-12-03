@@ -29,6 +29,19 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     private IWorldState? _guestSlotsSource;
     private IGuestSlotStore? _guestSlots;
 
+    /// <summary>The limbs of the beneficiary that COINBASE last pushed.</summary>
+    internal AddressWordCache CoinbaseWordCache;
+
+    /// <summary>The block's blob base fee and RANDAO mix in limb layout, which BLOBBASEFEE and PREVRANDAO push.</summary>
+    /// <remarks>The block context holds them big-endian, which takes four byte reverses to push.</remarks>
+    internal UInt256 BlobBaseFeeLimbs, PrevRandaoLimbs;
+
+    partial void OnBlockExecutionContextSet()
+    {
+        BlobBaseFeeLimbs = new UInt256(_blockExecutionContext.BlobBaseFee.Bytes, isBigEndian: true);
+        PrevRandaoLimbs = new UInt256(_blockExecutionContext.PrevRandao.Bytes, isBigEndian: true);
+    }
+
     /// <summary>The world state as a <see cref="IGuestSlotStore"/>, or null when it is not one.</summary>
     /// <remarks>Resolved once per world state: a type test against an interface walks the type's interfaces.</remarks>
     internal IGuestSlotStore? GuestSlots
@@ -100,7 +113,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     internal static bool PushesContextWordThroughGuestHandlerForTests(IReleaseSpec spec, Instruction opcode) =>
         (nint)GenerateOpcodeHandlers<OffFlag, OffFlag>(spec)[(int)opcode] == opcode switch
         {
-            Instruction.COINBASE => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.CoinbaseWord>),
+            Instruction.COINBASE => (nint)AsTableEntry(&RawCalliHelper.ExecutePushAddressWord<RawCalliHelper.CoinbaseWord>),
             Instruction.TIMESTAMP => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.TimestampWord>),
             Instruction.NUMBER => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.NumberWord>),
             Instruction.PREVRANDAO => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.PrevRandaoWord>),
@@ -109,9 +122,9 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
             Instruction.BASEFEE => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.BaseFeeWord>),
             Instruction.BLOBBASEFEE => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.BlobBaseFeeWord>),
             Instruction.SLOTNUM => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.SlotNumWord>),
-            Instruction.ADDRESS => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.AddressWord>),
+            Instruction.ADDRESS => (nint)AsTableEntry(&RawCalliHelper.ExecutePushAddressWord<RawCalliHelper.AddressWord>),
             Instruction.ORIGIN => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.OriginWord>),
-            Instruction.CALLER => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.CallerWord>),
+            Instruction.CALLER => (nint)AsTableEntry(&RawCalliHelper.ExecutePushAddressWord<RawCalliHelper.CallerWord>),
             Instruction.CALLVALUE => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.CallValueWord>),
             Instruction.GASPRICE => (nint)AsTableEntry(&RawCalliHelper.ExecutePushContextWord<RawCalliHelper.GasPriceWord>),
             _ => throw new ArgumentOutOfRangeException(nameof(opcode))
@@ -122,7 +135,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     internal static bool HashesBlockThroughGuestHandlerForTests(IReleaseSpec spec) =>
         (nint)GenerateOpcodeHandlers<OffFlag, OffFlag>(spec)[(int)Instruction.BLOCKHASH] == (nint)AsTableEntry(&RawCalliHelper.ExecuteBlockHash);
 
-    /// <summary>Whether a fresh untraced table for <paramref name="spec"/> runs CALL, STATICCALL and DELEGATECALL on the guest handler.</summary>
+    /// <summary>Whether a fresh untraced table for <paramref name="spec"/> runs CALL, CALLCODE, STATICCALL and DELEGATECALL on the guest handler.</summary>
     /// <remarks>Built apart from the shared table, which keeps the handlers of the first fork it prepares.</remarks>
     internal static bool CallsThroughGuestHandlerForTests(IReleaseSpec spec)
     {
@@ -133,7 +146,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         else
             SetCallHandlers<OffFlag, Eip8038Off>(guest);
 
-        foreach (Instruction opcode in (ReadOnlySpan<Instruction>)[Instruction.CALL, Instruction.STATICCALL, Instruction.DELEGATECALL])
+        foreach (Instruction opcode in (ReadOnlySpan<Instruction>)[Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL])
         {
             if ((nint)handlers[(int)opcode] != (nint)guest[(int)opcode]) return false;
         }
@@ -267,9 +280,11 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     }
 
     /// <summary>
-    /// Runs a STATICCALL or a value-less CALL to <paramref name="precompile"/> in the calling frame, with no child frame,
+    /// Runs a STATICCALL, a DELEGATECALL or a value-less CALL or CALLCODE to <paramref name="precompile"/> in the calling frame, with no child frame,
     /// environment or snapshot, as the host's inline STATICCALL does.
     /// </summary>
+    /// <typeparam name="TTargetIsExecuting">Whether <paramref name="target"/> is the executing account, which is never dead: it has code, or a nonce while its code is created (EIP-161).</typeparam>
+    /// <param name="target">The account the call runs as: the precompile itself, or the calling account for DELEGATECALL and CALLCODE.</param>
     /// <param name="succeeded">Whether the precompile succeeded, which the call's status reports.</param>
     /// <returns>Whether the call ran here; if not, nothing was charged or changed and it takes the frame path.</returns>
     /// <remarks>
@@ -280,7 +295,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal bool TryRunPrecompileInCaller(
+    internal bool TryRunPrecompileInCaller<TTargetIsExecuting>(
         IPrecompile precompile,
         Address target,
         ref TGasPolicy gas,
@@ -290,6 +305,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         in UInt256 outputOffset,
         in UInt256 outputLength,
         out bool succeeded)
+        where TTargetIsExecuting : struct, IFlag
     {
         if (EvmPooledMemory.IsSwizzled || IsTracingActions || !CanExecutePrecompileCallDirectly(precompile, target))
         {
@@ -302,7 +318,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, childGasLimit);
         IReleaseSpec spec = Spec;
         // Read before the precompile runs, as the frame path reads it.
-        bool touches = !spec.IsEip158Enabled || (_worldState.AccountExists(target) && _worldState.IsDeadAccount(target));
+        bool touches = !spec.IsEip158Enabled || (!TTargetIsExecuting.IsActive && _worldState.AccountExists(target) && _worldState.IsDeadAccount(target));
         ReadOnlyMemory<byte> outputData;
         if (!TGasPolicy.TryConsumePrecompileGas(ref childGas, precompile, callData, spec))
         {

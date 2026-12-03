@@ -41,6 +41,12 @@ public static class BasePersistence
     /// disk is decided disk with over 96% probability.</summary>
     public const int PrefetchSamples = 8;
 
+    [InlineArray(PrefetchSamples)]
+    internal struct AccountSamples
+    {
+        private Address _element;
+    }
+
     /// <summary>How many of those samples are probed while the previous block of the column was fully cached.</summary>
     private const int CachedRunSamples = 2;
 
