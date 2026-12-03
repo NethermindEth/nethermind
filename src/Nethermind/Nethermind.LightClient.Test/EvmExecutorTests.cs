@@ -512,8 +512,8 @@ public class EvmExecutorTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(source.ContractAccountFetches, Is.EqualTo(3),
-                "The new root must fail both the speculative proof and the demand retry.");
+            Assert.That(source.ContractAccountFetches, Is.EqualTo(2),
+                "The new root must authenticate the account again, and its failed proof fails the call.");
             Assert.That(source.StorageFetches, Is.EqualTo(1));
             Assert.That(source.CodeFetches, Is.EqualTo(1));
         }
@@ -600,7 +600,7 @@ public class EvmExecutorTests
         FakeSource source = new([]);
         using BoundedMemoryCache cache = new();
         Type callStateType = typeof(EvmExecutor).GetNestedType("CallState", BindingFlags.NonPublic)!;
-        IWorldStateScopeProvider state = (IWorldStateScopeProvider)Activator.CreateInstance(callStateType, source.Head, cache)!;
+        IWorldStateScopeProvider state = (IWorldStateScopeProvider)Activator.CreateInstance(callStateType, source.Head, cache, null)!;
         BlockHeader header = await source.GetHeaderAsync(source.Head, CancellationToken.None);
         Assert.That(state.TryBeginScope(header, new LocalMetrics(), out IWorldStateScopeProvider.IScope? opened), Is.True);
         using IWorldStateScopeProvider.IScope scope = opened!;
@@ -835,12 +835,15 @@ public class EvmExecutorTests
         source.ExtraContracts.Add(second, [0x60, 0x2a, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
         using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
 
-        string result = await call.ExecuteAsync(source.Head,
-            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None);
+        JsonElement transaction = JsonSerializer.SerializeToElement(new { to = Contract.ToString() });
+        string result = await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None);
+        // A speculative pass reads the second contract's code as an empty placeholder; the shared code cache must not keep it.
+        string cached = await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo("0x" + new string('0', 62) + "2a"));
+            Assert.That(cached, Is.EqualTo(result));
             Assert.That(source.CodeFetches, Is.EqualTo(2));
         }
     }
@@ -983,27 +986,150 @@ public class EvmExecutorTests
     }
 
     [Test]
-    public async Task Execution_bounds_distinct_state_fill_rounds([Values(123, 130)] int accounts)
+    public async Task Independent_state_reads_are_filled_together([Values(130, 1000)] int accounts)
     {
-        byte[] code = new byte[accounts * 5 + 1];
-        for (int i = 0; i < accounts; i++)
+        FakeSource source = new(ReadEach(0x31, accounts));
+        ConcurrentQueue<string> entries = new();
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, DiagnosticLogs(true, entries));
+
+        string result = await call.ExecuteAsync(source.Head,
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo("0x"));
+            Assert.That(entries.Count(entry => entry.Contains("phase=execution attempt=")), Is.LessThanOrEqualTo(3));
+        }
+    }
+
+    [Test]
+    public async Task Code_size_guarded_calls_to_unauthenticated_contracts_are_discovered_together()
+    {
+        const int contracts = 20;
+        Address[] targets = [.. Enumerable.Range(1, contracts).Select(static i => new Address($"0x{i + 0x1000:x40}"))];
+        FakeSource source = new(SumGuardedCalls(targets));
+        for (int i = 0; i < contracts; i++)
+            source.ExtraContracts.Add(targets[i], [0x60, (byte)(i + 1), 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+        ConcurrentQueue<string> entries = new();
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, DiagnosticLogs(true, entries));
+
+        string result = await call.ExecuteAsync(source.Head,
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(UInt256.Parse(result), Is.EqualTo((UInt256)(contracts * (contracts + 1) / 2)));
+            Assert.That(entries.Count(entry => entry.Contains("phase=execution attempt=")), Is.LessThanOrEqualTo(4));
+        }
+    }
+
+    [Test]
+    public async Task Call_at_a_new_head_follows_the_last_authenticated_state()
+    {
+        Address[] targets = [.. Enumerable.Range(1, 20).Select(static i => new Address($"0x{i + 0x1000:x40}"))];
+        FakeSource source = new(SumGuardedCalls(targets, requireNonZero: true));
+        for (int i = 0; i < targets.Length; i++)
+            source.ExtraContracts.Add(targets[i], [0x60, (byte)(i + 1), 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+        ConcurrentQueue<string> entries = new();
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, DiagnosticLogs(true, entries));
+        JsonElement transaction = JsonSerializer.SerializeToElement(new { to = Contract.ToString() });
+        string cold = await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None);
+
+        source.Head = new(source.Head.Slot + 1, source.Head.Number + 1, Keccak.Compute("new block"), Keccak.Compute("new state"));
+        entries.Clear();
+        string warm = await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(UInt256.Parse(warm), Is.EqualTo((UInt256)210));
+            Assert.That(warm, Is.EqualTo(cold));
+            Assert.That(entries.Count(entry => entry.Contains("phase=execution attempt=")), Is.LessThanOrEqualTo(3));
+            Assert.That(source.ContractAccountFetches, Is.EqualTo(2), "The new head must authenticate the state again.");
+        }
+    }
+
+    [Test]
+    public async Task Slot_first_read_under_a_last_seen_account_is_filled_once_the_account_is_authenticated()
+    {
+        FakeSource source = new([0x60, 0x00, 0x35, 0x54, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        await call.ExecuteAsync(source.Head, SlotRequest(0), false, CancellationToken.None);
+        source.Head = new(source.Head.Slot + 1, source.Head.Number + 1, Keccak.Compute("new block"), Keccak.Compute("new state"));
+        source.ContractAccountGate = Task.Delay(100);
+
+        string result = await call.ExecuteAsync(source.Head, SlotRequest(1), false, CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo("0x" + new string('0', 62) + "2a"));
+
+        static JsonElement SlotRequest(int slot) =>
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString(), data = $"0x{slot:x64}" });
+    }
+
+    /// <summary>
+    /// Code that sums the word each target returns, reverting first if a target has no code, as a Solidity external call does,
+    /// and, with <paramref name="requireNonZero"/>, if a target returns zero.
+    /// </summary>
+    private static byte[] SumGuardedCalls(Address[] targets, bool requireNonZero = false)
+    {
+        int perTarget = requireNonZero ? 69 : 63;
+        int revert = 2 + targets.Length * perTarget + 8;
+        List<byte> code = [0x60, 0x00];
+        foreach (Address target in targets)
+        {
+            code.AddRange([0x73, .. target.Bytes, 0x3b, 0x15, 0x61, (byte)(revert >> 8), (byte)revert, 0x57]);
+            code.AddRange([0x60, 0x20, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x73, .. target.Bytes, 0x5a, 0xfa, 0x50]);
+            code.AddRange([0x60, 0x00, 0x51]);
+            if (requireNonZero) code.AddRange([0x80, 0x15, 0x61, (byte)(revert >> 8), (byte)revert, 0x57]);
+            code.Add(0x01);
+        }
+        code.AddRange([0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+        code.AddRange([0x5b, 0x60, 0x00, 0x80, 0xfd]);
+        return [.. code];
+    }
+
+    [Test]
+    public async Task Execution_bounds_distinct_state_items_before_fetching_them()
+    {
+        FakeSource source = new(ReadEach(0x54, 4100));
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+
+        RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await call.ExecuteAsync(source.Head,
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error!.Message, Does.Contain("too many distinct state items"));
+            Assert.That(source.StorageFetches, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Failure_caused_by_unauthenticated_placeholder_state_is_not_returned()
+    {
+        // Reverts when slot 0 is zero, which the placeholder reads; the authenticated slot holds 42.
+        FakeSource source = new([0x60, 0x00, 0x54, 0x80, 0x60, 0x0c, 0x57, 0x60, 0x00, 0x80, 0xfd, 0x00,
+            0x5b, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+
+        string result = await call.ExecuteAsync(source.Head,
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo("0x" + new string('0', 62) + "2a"));
+    }
+
+    /// <summary>Code that applies <paramref name="opcode"/> to each of the keys 1..<paramref name="count"/> and discards the result.</summary>
+    private static byte[] ReadEach(byte opcode, int count)
+    {
+        byte[] code = new byte[count * 5 + 1];
+        for (int i = 0; i < count; i++)
         {
             code[i * 5] = 0x61;
+            code[i * 5 + 1] = (byte)((i + 1) >> 8);
             code[i * 5 + 2] = (byte)(i + 1);
-            code[i * 5 + 3] = 0x31;
+            code[i * 5 + 3] = opcode;
             code[i * 5 + 4] = 0x50;
         }
-        FakeSource source = new(code);
-        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
-        JsonElement transaction = JsonSerializer.SerializeToElement(new { to = Contract.ToString() });
-        if (accounts == 123)
-            Assert.That(await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None), Is.EqualTo("0x"));
-        else
-        {
-            RpcException? error = await Assert.ThrowsAsync<RpcException>(async () =>
-                await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None));
-            Assert.That(error!.Message, Does.Contain("too many distinct state items"));
-        }
+        return code;
     }
 
     [Test]
@@ -1858,6 +1984,8 @@ public class EvmExecutorTests
         public VerifiedHead? CanonicalHistoricalHead { get; set; }
         public Func<VerifiedHead, CancellationToken, Task<UInt256>>? StorageResponse { get; set; }
         public Func<VerifiedHead, Account>? ContractAccountResponse { get; set; }
+        /// <summary>Holds the contract account proof until the task completes, as a slow peer does.</summary>
+        public Task? ContractAccountGate { get; set; }
         public Func<CancellationToken, Task<Account>>? SenderAccountResponse { get; set; }
         public int Broadcasts { get; private set; }
         public BoundedTransactionRelay? TransactionRelay { get; init; }
@@ -1907,7 +2035,14 @@ public class EvmExecutorTests
                 return Task.FromResult(new Account(1, 0, Keccak.Compute("history root"), Keccak.OfAnEmptyString));
             if (address != Contract) return Task.FromResult(Account.TotallyEmpty);
             ContractAccountFetches++;
-            return Task.FromResult(ContractAccountResponse?.Invoke(head) ?? ContractAccount);
+            Account contract = ContractAccountResponse?.Invoke(head) ?? ContractAccount;
+            return ContractAccountGate is { } gate ? GatedAsync(gate, contract) : Task.FromResult(contract);
+
+            static async Task<Account> GatedAsync(Task gate, Account account)
+            {
+                await gate;
+                return account;
+            }
         }
 
         public Task<UInt256> GetStorageAsync(VerifiedHead head, Address address, Account account, UInt256 key, CancellationToken cancellationToken)
