@@ -195,8 +195,8 @@ public sealed class ArkivChain : IDisposable
         {
             // A staging directory is never a live store. It is safe to remove one left by a crash before the journal
             // was persisted; a recorded non-genesis head is rejected by EnsureStoreCanBeOpened below.
-            string? staging = RestoreStagingPathIfSafe(_storeDirectory);
-            if (staging is not null && Directory.Exists(staging) && Directory.Exists(_storeDirectory)) Directory.Delete(staging, recursive: true);
+            string? abandonedStaging = RestoreStagingPathIfSafe(_storeDirectory);
+            if (abandonedStaging is not null && Directory.Exists(abandonedStaging) && Directory.Exists(_storeDirectory)) Directory.Delete(abandonedStaging, recursive: true);
             return;
         }
 
@@ -286,7 +286,7 @@ public sealed class ArkivChain : IDisposable
             }
             catch (Exception e)
             {
-                if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove old store backup {backup}", e);
+                if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove old store backup {backup}: {e}");
                 throw;
             }
         }
