@@ -46,16 +46,20 @@ try
     container = run.Output.Trim();
 
     using var http = new HttpClient { Timeout = TimeSpan.FromHours(2) };
-    var startup = Stopwatch.StartNew();
-    while (!await Healthy(http))
+    using var startup = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+    try
     {
-        if (startup.Elapsed > TimeSpan.FromMinutes(15))
-            return Fail("ere-server was not healthy after 15 minutes");
-
-        var inspect = await ScriptProcess.Run("docker", ["inspect", "-f", "{{.State.Running}}", container], CancellationToken.None);
-        if (inspect.Output.Trim() != "true")
-            return Fail("ere-server stopped before it was healthy");
-        await Task.Delay(TimeSpan.FromSeconds(5));
+        while (!await Healthy(http, startup.Token))
+        {
+            var inspect = await ScriptProcess.Run("docker", ["inspect", "-f", "{{.State.Running}}", container], startup.Token);
+            if (inspect.Output.Trim() != "true")
+                return Fail("ere-server stopped before it was healthy");
+            await Task.Delay(TimeSpan.FromSeconds(5), startup.Token);
+        }
+    }
+    catch (OperationCanceledException) when (startup.IsCancellationRequested)
+    {
+        return Fail("ere-server was not healthy after 15 minutes");
     }
 
     status = 0;
@@ -97,11 +101,11 @@ finally
     }
 }
 
-static async Task<bool> Healthy(HttpClient http)
+static async Task<bool> Healthy(HttpClient http, CancellationToken cancellationToken)
 {
     try
     {
-        using var response = await http.GetAsync($"{Server}/health");
+        using var response = await http.GetAsync($"{Server}/health", cancellationToken);
         return response.IsSuccessStatusCode;
     }
     catch (HttpRequestException)
