@@ -39,8 +39,9 @@ internal static class FrameTxPayerResolver
         if (FrameTxValidation.IsSelfVerifyFrame(verifyFrame, sender))
         {
             // A deployed or EIP-7702-delegated sender runs its own account code and must be simulated, as does
-            // a prefix ahead of this frame that cannot be priced from the frame list alone.
-            if (senderHasCode || !LeadingFramesProvablyRun(frames, sender, index))
+            // a prefix ahead of this frame that cannot be priced from the frame list alone. A protocol verifier runs no
+            // default code: a frame targeting one halts.
+            if (senderHasCode || Eip8141Constants.IsProtocolVerifier(sender) || !LeadingFramesProvablyRun(frames, sender, index))
             {
                 return Unresolved(FrameTxPayerOutcome.RequiresSimulation);
             }
@@ -93,7 +94,7 @@ internal static class FrameTxPayerResolver
     /// <summary>Whether every frame the prologue skipped ahead of <paramref name="index"/> provably runs to
     /// completion, its failure being what would invalidate the transaction the approving frame is named payer of.</summary>
     /// <remarks>
-    /// A precompile-verifier proof frame provably holds once <see cref="Filters.FrameTxProofFilter"/> has evaluated it; a
+    /// A protocol-verifier proof frame provably holds once <see cref="Filters.FrameTxProofFilter"/> has evaluated it; a
     /// contract verifier has to run. Behind the proof frames only an expiry frame is priceable, at
     /// <see cref="Eip8141Constants.ExpiryFrameExecutionGas"/>; its deadline is <see cref="Filters.ExpiredFrameTxFilter"/>'s
     /// question. A leading deploy frame defers whatever it budgets, as it installs code at tx.sender before the VERIFY
@@ -104,7 +105,7 @@ internal static class FrameTxPayerResolver
         int proofCount = FrameTxValidation.ProofFrameCount(frames);
         for (int i = 0; i < proofCount; i++)
         {
-            if (!Eip8141Constants.IsVerifierPrecompile(frames[i].Target ?? sender)) return false;
+            if (!Eip8141Constants.IsProtocolVerifier(frames[i].Target ?? sender)) return false;
         }
 
         return (index - proofCount) switch
@@ -143,28 +144,31 @@ internal static class FrameTxPayerResolver
         return worstCase <= verifyFrame.StateGasLimit;
     }
 
-    /// <summary>Structural check that the default code's one-byte <c>proof_index</c> names a proof frame proving the
-    /// sender's secp256k1 signature over the canonical signature hash.</summary>
-    /// <remarks>Cryptographic verification is a separate upstream gate.</remarks>
+    /// <summary>Structural check that the default code's data is empty and a proof frame claims the sender's secp256k1
+    /// signature over the canonical signature hash.</summary>
+    /// <remarks>Cryptographic verification is a separate upstream gate. A claim whose explicit <c>msg</c> happens to equal the
+    /// signature hash is not recognized, as finding one is a hash fixpoint, so that case only defers to simulation.</remarks>
     private static bool DefaultCodeApproves(TxFrame verifyFrame, TxFrame[] frames, Address sender)
     {
-        if (verifyFrame.Data.Length != 1)
+        if (!verifyFrame.Data.IsEmpty)
         {
             return false;
         }
 
-        int proofIndex = verifyFrame.Data.Span[0];
-        if (proofIndex >= FrameTxValidation.ProofFrameCount(frames))
+        for (int i = 0; i < frames.Length && frames[i].IsProof; i++)
         {
-            return false;
+            TxFrame proof = frames[i];
+            ReadOnlySpan<byte> key = proof.GetProofKey();
+            if ((proof.Target ?? sender) == Eip8141Constants.Secp256k1VerifierAddress
+                && key[..(32 - Address.Size)].IndexOfAnyExcept((byte)0) < 0
+                && key[(32 - Address.Size)..].SequenceEqual(sender.Bytes)
+                && proof.ProvesSigHash)
+            {
+                return true;
+            }
         }
 
-        TxFrame proof = frames[proofIndex];
-        ReadOnlySpan<byte> key = proof.GetProofKey();
-        return (proof.Target ?? sender) == Eip8141Constants.Secp256k1VerifierAddress
-               && key[..(32 - Address.Size)].IndexOfAnyExcept((byte)0) < 0
-               && key[(32 - Address.Size)..].SequenceEqual(sender.Bytes)
-               && proof.ProvesSigHash;
+        return false;
     }
 
     private static bool HasFollowingPaymentFrame(TxFrame[] frames, int verifyIndex)

@@ -76,7 +76,7 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
     {
         Address sender = TestItem.PrivateKeyB.Address;
         Nethermind.Core.Transaction tx = FrameTxTestFrames.FrameTx(sender,
-            FrameTxTestFrames.Secp256k1Proof(signer ?? sender, proofGasLimit), FrameTxTestFrames.DefaultSelfVerify(0, 100_000));
+            FrameTxTestFrames.Secp256k1Proof(signer ?? sender, proofGasLimit), FrameTxTestFrames.SelfVerify(100_000));
         tx.ChainId = MainnetSpecProvider.Instance.ChainId;
         tx.Nonce = 0;
         tx.GasPrice = 1;

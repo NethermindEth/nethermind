@@ -231,6 +231,10 @@ public static partial class EvmInstructions
 
             codeInfo = vm.CodeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
         }
+        else if (ProtocolVerifiers.IsActive(codeSource, spec))
+        {
+            codeInfo = ProtocolVerifiers.HaltingCode;
+        }
 
         // EIP-150: forward the requested gas to the child frame, capped at 63/64 of remaining.
         if (!TSpec.TryReserveChildGas<TGasPolicy>(ref gas, in gasLimit, spec, out ulong gasLimitUl)) goto OutOfGasTraced;

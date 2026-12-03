@@ -3132,6 +3132,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     vm.WorldState.AddAccountRead(delegated);
                     codeInfo = codeInfoRepository.GetDelegatedCodeInfo(delegated, spec);
                 }
+                else if (ProtocolVerifiers.IsActive(codeSource, spec))
+                {
+                    codeInfo = ProtocolVerifiers.HaltingCode;
+                }
 
                 if (!TSpec.TryReserveChildGas(ref policy, in gasLimit, spec, out ulong childGas))
                     goto OutOfGas;

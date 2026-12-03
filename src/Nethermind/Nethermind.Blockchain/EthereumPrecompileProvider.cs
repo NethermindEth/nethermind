@@ -40,9 +40,10 @@ public class EthereumPrecompileProvider() : IPrecompileProvider
 
             [SecP256r1Precompile.Address] = new(SecP256r1Precompile.Instance),
 
-            [Secp256k1VerifierPrecompile.Address] = new(Secp256k1VerifierPrecompile.Instance),
-            [P256VerifierPrecompile.Address] = new(P256VerifierPrecompile.Instance),
-            [LeanSphincsVerifierPrecompile.Address] = new(LeanSphincsVerifierPrecompile.Instance),
+            // EIP-8141 protocol verifiers: not precompiles, as no spec lists them, but evaluated natively by proof frames.
+            [Eip8141Constants.Secp256k1VerifierAddress] = new(Secp256k1ProtocolVerifier.Instance),
+            [Eip8141Constants.P256VerifierAddress] = new(P256ProtocolVerifier.Instance),
+            [Eip8141Constants.LeanSphincsVerifierAddress] = new(LeanSphincsProtocolVerifier.Instance),
         }.ToFrozenDictionary();
     }
 

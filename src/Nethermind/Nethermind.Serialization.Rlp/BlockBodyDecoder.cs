@@ -328,6 +328,13 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
         try
         {
             KeccakBatch.Hash(block, rangesSpan, hashes);
+            // A frame transaction's hash is not that of its encoding.
+            for (int i = 0; i < count; i++)
+            {
+                ReadOnlySpan<byte> encoded = block.Slice(rangesSpan[i].Start, rangesSpan[i].Length);
+                if (encoded[0] == (byte)TxType.FrameTx) hashes[i] = FrameTxHash.ComputeValue(encoded);
+            }
+
             return hashes;
         }
         catch
@@ -425,6 +432,8 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
 
                     transaction.Type = (TxType)envelope[0];
                     transaction.SetPreHashMemoryNoLock(itemsSource.Slice(items.BytesRead - envelope.Length, envelope.Length));
+                    // A frame transaction's hash is not that of its encoding, which the transaction root still reads.
+                    if (transaction.Type == TxType.FrameTx) transaction.SetHashKeepingPreHashNoLock(new Hash256(FrameTxHash.ComputeValue(envelope)));
                 }
             }
 
