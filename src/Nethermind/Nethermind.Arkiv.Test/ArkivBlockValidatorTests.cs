@@ -197,6 +197,55 @@ public sealed class ArkivBlockValidatorTests
         }
     }
 
+    /// <summary>
+    /// XT2: a type-3 transaction with an empty list of blob versioned hashes, its destination and blob fee cap set.
+    /// arkiv-reth v1.0.0 accepts a block carrying one (T3); Nethermind's stock rule, which the pool keeps, refuses it.
+    /// </summary>
+    [Test]
+    public void Accepts_blob_transaction_without_blobs()
+    {
+        Transaction transaction = BuildBlobTransaction([]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
+            Assert.That(new TxValidator(ChainId).IsWellFormed(transaction, Spec).Error, Is.EqualTo(TxErrorMessages.BlobTxMissingBlobs));
+        }
+    }
+
+    /// <summary>XT2's controls: every other blob field check is the stock one.</summary>
+    [TestCase("no destination", TxErrorMessages.TxMissingTo)]
+    [TestCase("no blob fee cap", null)]
+    [TestCase("no blob list", null)]
+    [TestCase("a hash of another version", TxErrorMessages.InvalidBlobVersionedHashVersion)]
+    [TestCase("a hash of 31 bytes", null)]
+    [TestCase("more blobs than a transaction may carry", null)]
+    public void Refuses_blob_transactions_the_stock_rules_refuse(string shape, string? expected)
+    {
+        byte[] wrongVersion = new byte[32];
+        wrongVersion[0] = 2;
+        byte[] kzgVersion = new byte[32];
+        kzgVersion[0] = 1;
+        Transaction transaction = shape switch
+        {
+            "no destination" => BuildBlobTransaction([], static tx => tx.To = null),
+            "no blob fee cap" => BuildBlobTransaction([], static tx => tx.MaxFeePerBlobGas = null),
+            "no blob list" => BuildBlobTransaction([], static tx => tx.BlobVersionedHashes = null),
+            "a hash of another version" => BuildBlobTransaction([wrongVersion]),
+            "a hash of 31 bytes" => BuildBlobTransaction([new byte[31]]),
+            _ => BuildBlobTransaction([.. Enumerable.Repeat(kzgVersion, (int)Spec.MaxBlobsPerTx + 1)]),
+        };
+
+        ValidationResult stock = new TxValidator(ChainId).IsWellFormed(transaction, Spec);
+        ValidationResult arkiv = new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stock.AsBool(), Is.False);
+            Assert.That(arkiv.Error, Is.EqualTo(stock.Error));
+            if (expected is not null) Assert.That(arkiv.Error, Is.EqualTo(expected));
+        }
+    }
+
     private static Hash256[] ManyKeys(int count) => [.. Enumerable.Repeat(new Hash256(Enumerable.Repeat((byte)1, 32).ToArray()), count)];
 
     /// <summary>EIP-7623's floor for <paramref name="data"/>: what a call carrying it must pay at least.</summary>
@@ -218,6 +267,27 @@ public sealed class ArkivBlockValidatorTests
         .WithMaxPriorityFeePerGas(0)
         .SignedAndResolved()
         .TestObject;
+
+    /// <summary>
+    /// A signed blob transfer carrying <paramref name="blobVersionedHashes"/>, then changed by <paramref name="change"/>:
+    /// a blob transaction without a blob fee cap or a hash list has no encoding to sign.
+    /// </summary>
+    private static Transaction BuildBlobTransaction(byte[][] blobVersionedHashes, Action<Transaction>? change = null)
+    {
+        Transaction transaction = Build.A.Transaction
+            .WithType(TxType.Blob)
+            .WithChainId(ChainId)
+            .WithTo(TestItem.AddressB)
+            .WithGasLimit(GasCostOf.Transaction)
+            .WithMaxFeePerGas(1)
+            .WithMaxPriorityFeePerGas(1)
+            .WithMaxFeePerBlobGas(Unit.GWei)
+            .WithBlobVersionedHashes(blobVersionedHashes)
+            .SignedAndResolved()
+            .TestObject;
+        change?.Invoke(transaction);
+        return transaction;
+    }
 
     private static Transaction BuildTypedTransfer(TxType type)
     {

@@ -302,6 +302,86 @@ public sealed class ArkivHostTests
         }
     }
 
+    // XT2 --------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// T3 (3 Dec, newPayloadV4): a type-3 transaction with an empty list of blob versioned hashes, its destination and
+    /// blob fee cap set. arkiv-reth v1.0.0 accepts the block; before the fix the node refused it ("blob transaction must
+    /// have at least 1 blob"). The pool's rule stays the stock one.
+    /// </summary>
+    [Test]
+    public async Task Imports_a_blob_transaction_without_blobs()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Transaction tx = BlobTx([]);
+        Block block = await host.Produce(tx);
+        Assert.That(block.Transactions, Does.Contain(tx), "the producer took it");
+
+        await host.Import(block);
+        TxReceipt receipt = host.Receipts(block).Single(r => r.TxHash == tx.Hash);
+        Assert.That(host.Chain.TryGetResult(block.Hash!, out ArkivBlockResult result), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.BlobGasUsed, Is.Zero);
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(result.StateRoot, Is.EqualTo(block.StateRoot));
+            Assert.That(host.TrieAccount(block.Header, Sender.Address), Is.EqualTo((true, result.Accounts.Single(a => a.Address == Sender.Address).Balance, 1UL)));
+            Assert.That(host.Container.Resolve<ITxValidator>().IsWellFormed(tx, host.Spec(block)).Error, Is.EqualTo(TxErrorMessages.BlobTxMissingBlobs), "the pool's rule");
+        }
+    }
+
+    /// <summary>XT2's control: a type-3 transfer carrying one blob hash imports as before (T3: VALID on both clients).</summary>
+    [Test]
+    public async Task Imports_a_blob_transaction_with_one_blob_hash()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        byte[] hash = new byte[32];
+        hash[0] = 1;
+        Transaction tx = BlobTx([hash]);
+        Block block = await host.Produce(tx);
+        Assert.That(block.Transactions, Does.Contain(tx), "the producer took it");
+
+        await host.Import(block);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.BlobGasUsed, Is.EqualTo(Eip4844Constants.GasPerBlob));
+            Assert.That(host.Receipts(block).Single(r => r.TxHash == tx.Hash).StatusCode, Is.EqualTo(StatusCode.Success));
+        }
+    }
+
+    /// <summary>XT2's control: a blob hash of another version is refused as before.</summary>
+    [Test]
+    public async Task Refuses_a_blob_hash_of_another_version()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Block template = await host.Produce();
+        byte[] hash = new byte[32];
+        hash[0] = 2;
+        Block block = ArkivHost.Craft(template, [template.Transactions[0], BlobTx([hash])]);
+
+        PayloadStatusV1 status = await host.NewPayload(block);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(status.ValidationError, Does.Contain(TxErrorMessages.InvalidBlobVersionedHashVersion));
+        }
+    }
+
+    /// <summary>A type-3 transfer from <see cref="Sender"/>'s first nonce carrying <paramref name="blobVersionedHashes"/>, priced as T3 priced it.</summary>
+    private static Transaction BlobTx(byte[][] blobVersionedHashes) => Build.A.Transaction
+        .WithType(TxType.Blob)
+        .WithChainId(ArkivHost.ChainId)
+        .WithNonce(0)
+        .WithTo(Recipient)
+        .WithValue(1)
+        .WithGasLimit(21_000)
+        .WithMaxFeePerGas(10 * Unit.GWei)
+        .WithMaxPriorityFeePerGas(Unit.GWei)
+        .WithMaxFeePerBlobGas(Unit.GWei)
+        .WithBlobVersionedHashes(blobVersionedHashes)
+        .SignedAndResolved(ArkivHost.Ecdsa, Sender)
+        .TestObject;
+
     // M11 --------------------------------------------------------------------------------------------------------------
 
     /// <summary>

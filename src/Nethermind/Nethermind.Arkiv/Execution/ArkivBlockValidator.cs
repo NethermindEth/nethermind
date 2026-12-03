@@ -101,7 +101,7 @@ internal sealed class ArkivTransactionValidator : ITxValidator
             expectedChainId,
             GasFieldsTxValidator.Instance,
             ContractSizeTxValidator.Instance,
-            BlobFieldsTxValidator.Instance,
+            ArkivBlobFieldsTxValidator.Instance,
             NonSetCodeFieldsTxValidator.Instance,
             GasLimitCapTxValidator.Instance,
             ArkivIntrinsicGasTxValidator.Instance
@@ -216,6 +216,31 @@ internal sealed class ArkivIntrinsicGasTxValidator : ITxValidator
 
         return (execution, floor);
     }
+}
+
+/// <summary>
+/// The blob transaction checks, except that a present, empty list of blob versioned hashes is allowed: Arkiv's executor
+/// imports such a transaction (with its destination and blob fee cap) as it imports any other, so a block carrying one
+/// is valid. Every other field, count and version check is the stock one.
+/// </summary>
+internal sealed class ArkivBlobFieldsTxValidator : ITxValidator
+{
+    public static readonly ArkivBlobFieldsTxValidator Instance = new();
+
+    private ArkivBlobFieldsTxValidator() { }
+
+    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec, ulong blockGasLimit, TxValidationOptions options) =>
+        IsWellFormed(transaction, releaseSpec);
+
+    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
+        transaction switch
+        {
+            { To: null } => TxErrorMessages.TxMissingTo,
+            { MaxFeePerBlobGas: null } => TxErrorMessages.BlobTxMissingMaxFeePerBlobGas,
+            { BlobVersionedHashes: null } => TxErrorMessages.BlobTxMissingBlobVersionedHashes,
+            { BlobVersionedHashes.Length: 0 } => ValidationResult.Success,
+            _ => BlobFieldsTxValidator.Instance.IsWellFormed(transaction, releaseSpec)
+        };
 }
 
 /// <summary>Preserves the SetCode shape check while allowing Arkiv's empty authorization list.</summary>
