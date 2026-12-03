@@ -20,7 +20,6 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Eth.RpcTransaction;
-using Nethermind.Init;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -34,6 +33,7 @@ using Nethermind.JsonRpc.Test.Data;
 using NSubstitute;
 using NUnit.Framework;
 using Nethermind.Core.Messages;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 

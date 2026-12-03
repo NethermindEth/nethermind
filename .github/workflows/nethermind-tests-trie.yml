@@ -72,6 +72,7 @@ jobs:
               Nethermind.Specs.Test
               Nethermind.State.Test.Runner.Test
               Nethermind.Trie.Test
+              Nethermind.Trie.PruningTrieStore.Test
           - name: Nethermind tests 3
             list: >-
               Nethermind.BalRecorder.Test
