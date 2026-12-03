@@ -437,7 +437,8 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     public void Untraced_full_width_call_forwards_gas_and_resumes_with_full_width_balance()
     {
         TestState.CreateAccountIfNotExists(TestItem.AddressC, 0);
-        TestState.InsertCode(TestItem.AddressC, [(byte)Instruction.JUMPDEST, (byte)Instruction.STOP],
+        byte[] childCode = [(byte)Instruction.JUMPDEST, (byte)Instruction.STOP];
+        TestState.InsertCode(TestItem.AddressC, childCode,
             SpecProvider.GetSpec(MainnetSpecProvider.CancunActivation));
         byte[] code = Prepare.EvmCode
             .Call(TestItem.AddressC, long.MaxValue)
