@@ -181,6 +181,40 @@ public class JwtTest
         Assert.That(logger.LogList, Has.Count.EqualTo(1), "A cache hit must skip library validation and its trace log");
     }
 
+    [Test]
+    public async Task Expired_exp_claim_is_rejected(
+        [Values] bool useLibraryFallback,
+        [Values("0", "-1", "1644994970")] string exp)
+    {
+        // RFC 7519 §4.1.4: exp is a NumericDate; a token whose exp is in the past MUST NOT be accepted.
+        // 0 (1970-01-01) and -1 (1969-12-31) are as expired as TestIat - 1.
+        string token = CreateJwt(CreateHeader(useLibraryFallback), $"{{\"iat\":{TestIat},\"exp\":{exp}}}");
+        Assert.That(await CreateAuth().Authenticate(token), Is.False);
+    }
+
+    // TestIat = 1644994971; 18446744075354546587 = 2^64 + TestIat.
+    [TestCase("{\"iat\":1644994971,\"exp\":0}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":-1}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":1644994970}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":1644994972}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":null}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":\"1644994970\"}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":\"1644994972\"}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":1e10}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":1644994972.5}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":99999999999999999999}")]
+    [TestCase("{\"iat\":1644994971,\"sub\":\"exp\"}")]
+    [TestCase("{\"iat\":1644994971,\"ctx\":{\"exp\":1}}")]
+    [TestCase("{\"iat\":1.644994971e9}")]
+    [TestCase("{\"iat\":1644994971.9}")]
+    [TestCase("{\"iat\":18446744075354546587}")]
+    public async Task Fast_path_agrees_with_library_path(string payload)
+    {
+        bool library = await CreateAuth().Authenticate(CreateJwt(CreateHeader(useLibraryFallback: true), payload));
+        bool fast = await CreateAuth().Authenticate(CreateJwt(CreateHeader(useLibraryFallback: false), payload));
+        Assert.That(fast, Is.EqualTo(library), $"library: {library}, fast: {fast}");
+    }
+
     // --- Helpers ---
 
     private static string CreateHeader(bool useLibraryFallback) => useLibraryFallback
