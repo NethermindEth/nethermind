@@ -69,6 +69,19 @@ internal sealed class ArkivTransactionValidator : ITxValidator
             ArkivIntrinsicGasTxValidator.Instance
         ]));
 
+        _validator.RegisterValidator(TxType.Blob, new CompositeTxValidator([
+            new ReleaseSpecTxValidator(static spec => spec.IsEip4844Enabled),
+            NonceCapTxValidator.Instance,
+            SignatureTxValidator.Instance,
+            expectedChainId,
+            GasFieldsTxValidator.Instance,
+            ContractSizeTxValidator.Instance,
+            BlobFieldsTxValidator.Instance,
+            NonSetCodeFieldsTxValidator.Instance,
+            GasLimitCapTxValidator.Instance,
+            ArkivIntrinsicGasTxValidator.Instance
+        ]));
+
         _validator.RegisterValidator(TxType.SetCode, new CompositeTxValidator([
             new ReleaseSpecTxValidator(static spec => spec.IsEip7702Enabled),
             NonceCapTxValidator.Instance,

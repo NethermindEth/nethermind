@@ -36,6 +36,18 @@ public sealed class ArkivBlockValidatorTests
     }
 
     [Test]
+    public void Accepts_blob_transfer_with_access_list_at_transfer_gas()
+    {
+        Transaction transaction = BuildBlobTransfer();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
+            Assert.That(new TxValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.False);
+        }
+    }
+
+    [Test]
     public void Accepts_set_code_transfer_with_authorization_at_transfer_gas()
     {
         Transaction transaction = BuildSetCodeTransfer([new AuthorizationTuple(0, TestItem.AddressA, 0, 0, 0, 0)]);
@@ -137,6 +149,19 @@ public sealed class ArkivBlockValidatorTests
 
         return builder.SignedAndResolved().TestObject;
     }
+
+    private static Transaction BuildBlobTransfer() => Build.A.Transaction
+        .WithType(TxType.Blob)
+        .WithChainId(ChainId)
+        .WithTo(TestItem.AddressB)
+        .WithGasLimit(GasCostOf.Transaction)
+        .WithMaxFeePerGas(1)
+        .WithMaxPriorityFeePerGas(1)
+        .WithMaxFeePerBlobGas(1)
+        .WithBlobVersionedHashes(1)
+        .WithAccessList(new AccessList.Builder().AddAddress(TestItem.AddressC).Build())
+        .SignedAndResolved()
+        .TestObject;
 
     private static Transaction BuildContractCreation(TxType type)
     {
