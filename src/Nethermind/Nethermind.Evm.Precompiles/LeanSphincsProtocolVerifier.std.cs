@@ -5,7 +5,7 @@ using Nethermind.Crypto;
 
 namespace Nethermind.Evm.Precompiles;
 
-public sealed partial class LeanSphincsVerifierPrecompile
+public sealed partial class LeanSphincsProtocolVerifier
 {
     private static ILeanSphincsVerifier DefaultVerifier => NativeLeanSphincsVerifier.Instance;
 }

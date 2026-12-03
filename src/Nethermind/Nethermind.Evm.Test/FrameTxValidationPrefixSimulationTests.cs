@@ -204,7 +204,7 @@ public class FrameTxValidationPrefixSimulationTests
         Transaction tx = FrameTx(nonce: 0,
             FrameTxTestFrames.Secp256k1Proof(Sender),
             new TxFrame(FrameMode.Verify, FrameFlags.None, Eip8141Constants.ExpiryVerifierAddress, expiryGasLimit, UInt256.Zero, deadline),
-            FrameTxTestFrames.DefaultSelfVerify(0, Eip8038Constants.WarmAccess));
+            FrameTxTestFrames.SelfVerify(Eip8038Constants.WarmAccess));
         FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyA);
 
         AssertPrefixVerdictParity(tx, expectedValid);
@@ -1596,7 +1596,7 @@ public class FrameTxValidationPrefixSimulationTests
         }
     }
 
-    /// <summary>The pool evaluates only verifier precompile claims directly, so a contract verifier's proof frame still runs
+    /// <summary>The pool evaluates only protocol verifier claims directly, so a contract verifier's proof frame still runs
     /// under <see cref="ExecutionOptions.FrameProofsPreVerified"/>.</summary>
     [Test]
     public void Simulate_ContractVerifierProof_RunsWhetherOrNotProofsArePreVerified([Values] bool preVerified, [Values] bool holds)

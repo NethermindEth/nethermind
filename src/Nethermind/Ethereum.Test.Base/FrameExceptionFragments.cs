@@ -24,9 +24,9 @@ namespace Ethereum.Test.Base;
 /// themselves.
 /// </para>
 /// <para>
-/// <c>TransactionTestBase</c> runs <c>TxValidator.IsWellFormed</c> and then <c>FrameTxProofVerifier</c>, the
-/// pair a transaction must clear to be accepted off the wire, but never the transaction processor, so the only
-/// <see cref="Execution"/> message that reaches it is a claim that does not hold.
+/// <c>TransactionTestBase</c> maps only <see cref="Format"/>: like EELS's <c>transaction_test</c>, it decodes and
+/// runs <c>TxValidator.IsWellFormed</c>, never a verifier or the transaction processor, so no
+/// <see cref="Execution"/> message can reach it.
 /// </para>
 /// </remarks>
 public static class FrameExceptionFragments

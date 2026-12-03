@@ -262,8 +262,8 @@ namespace Nethermind.Consensus.Processing
         }
 
         /// <summary>Recovers the signer of every <c>SECP256K1_VERIFIER</c> proof frame whose proof is a canonical
-        /// signature, so the proof frame settles without running the verifier precompile.</summary>
-        /// <remarks>Never decides validity: a proof that does not recover is left to the precompile.</remarks>
+        /// signature, so the proof frame settles without running the protocol verifier.</summary>
+        /// <remarks>Never decides validity: a proof that does not recover is left to the verifier.</remarks>
         private void RecoverSecp256k1Proofs(Transaction tx)
         {
             ValueHash256? sigHash = null;

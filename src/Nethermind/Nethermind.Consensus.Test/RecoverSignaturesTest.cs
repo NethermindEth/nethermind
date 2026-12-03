@@ -122,7 +122,7 @@ public class RecoverSignaturesTest
         PrivateKey signer = TestItem.PrivateKeyB;
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA,
             explicitMsg ? FrameTxTestFrames.DigestProof(signer, 7) : FrameTxTestFrames.Secp256k1Proof(signer.Address),
-            FrameTxTestFrames.DefaultSelfVerify());
+            FrameTxTestFrames.SelfVerify());
         tx.ChainId = BlockchainIds.GenericNonRealNetwork;
         tx.DecodedMaxFeePerGas = 100;
         if (!explicitMsg) FrameTxTestFrames.SignSecp256k1(tx, signer);
@@ -148,13 +148,13 @@ public class RecoverSignaturesTest
         if (recovered) Assert.That(recoveredSigner, Is.EqualTo(signer.Address));
     }
 
-    /// <summary>A proof the pool's verifier precompile accepted is recovered from the sender cache, not by the ECDSA.</summary>
+    /// <summary>A proof the pool's protocol verifier accepted is recovered from the sender cache, not by the ECDSA.</summary>
     [Test]
     public void RecoverData_Secp256k1ProofVerifiedOnAdmission_IsNotRecoveredAgain()
     {
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 0x5c),
-            FrameTxTestFrames.DefaultSelfVerify());
-        Assert.That(FrameTxProofVerifier.VerifyPrecompileClaims(tx, Eip8141Prototype.Instance, preempt: null, out _, out string error), Is.True, error);
+            FrameTxTestFrames.SelfVerify());
+        Assert.That(FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx, Eip8141Prototype.Instance, preempt: null, out _, out string error), Is.True, error);
         IReleaseSpec releaseSpec = ReleaseSpecSubstitute.Create();
         ISpecProvider specProvider = Substitute.For<ISpecProvider>();
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(releaseSpec);
@@ -308,7 +308,7 @@ public class RecoverSignaturesTest
         // Digests unique to each case, as the sender cache would otherwise serve the second case from the first.
         for (int i = 0; i < 6; i++)
             frames[i] = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyA, (byte)(i + (background ? 0xa1 : 0xb1)));
-        frames[6] = FrameTxTestFrames.DefaultSelfVerify();
+        frames[6] = FrameTxTestFrames.SelfVerify();
         Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, frames);
         tx.ChainId = BlockchainIds.GenericNonRealNetwork;
         tx.DecodedMaxFeePerGas = 100;

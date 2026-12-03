@@ -21,7 +21,7 @@ public class FrameTxPayerFilterTests
     {
         TestReadOnlyStateProvider state = new();
         state.CreateAccount(TestItem.AddressA, 1 * Unit.Ether);
-        MempoolTransaction tx = FrameTx(TestItem.AddressA, Secp256k1Proof(TestItem.AddressA), DefaultSelfVerify(0, PrefixFrameGas));
+        MempoolTransaction tx = FrameTx(TestItem.AddressA, Secp256k1Proof(TestItem.AddressA), SelfVerify(PrefixFrameGas));
 
         AcceptTxResult result = Accept(state, tx);
 
