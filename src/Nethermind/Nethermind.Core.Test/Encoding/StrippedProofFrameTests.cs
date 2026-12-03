@@ -89,14 +89,14 @@ public class StrippedProofFrameTests
 
     private static Block RoundTrip(Block block) => Rlp.Decode<Block>(Rlp.Encode(block))!;
 
-    public enum Defect { ReadFlag, CommitFlag, OtherVerifier, ShortProof, GasBelowVerifierCost }
+    public enum Defect { ReservedFlag, CommitFlag, OtherVerifier, ShortProof, GasBelowVerifierCost }
 
     [Test]
     public void Decode_refuses_a_stripped_frame_that_cannot_be_aggregated([Values] Defect defect)
     {
         TxFrame lean = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, default);
         TxFrame frame = TxFrame.CreateStripped(FrameMode.Proof,
-            defect switch { Defect.ReadFlag => FrameFlags.ProofRead, Defect.CommitFlag => FrameFlags.ProofCommit, _ => FrameFlags.None },
+            defect switch { Defect.ReservedFlag => (FrameFlags)0x10, Defect.CommitFlag => FrameFlags.ProofCommit, _ => FrameFlags.None },
             defect == Defect.OtherVerifier ? Eip8141Constants.P256VerifierAddress : lean.Target,
             defect == Defect.GasBelowVerifierCost ? Eip8288Dependencies.StrippedFrameMinGas - 1 : lean.ExecutionGasLimit,
             0, UInt256.Zero, lean.Data[..TxFrame.ClaimLength], defect == Defect.ShortProof ? lean.Proof.Length - 1 : lean.Proof.Length);

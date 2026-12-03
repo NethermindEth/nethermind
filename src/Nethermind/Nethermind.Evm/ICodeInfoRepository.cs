@@ -30,12 +30,13 @@ public interface ICodeInfoRepository
     CodeInfo GetCachedCodeInfo(Address codeSource, bool followDelegation, IReleaseSpec vmSpec, out Address? delegationAddress);
 
     /// <summary>Resolves the precompile at <paramref name="codeSource"/>, or null when <paramref name="vmSpec"/> enables none there.</summary>
-    /// <remarks>Records no account access, so unlike <see cref="GetCachedCodeInfo"/> it creates no EIP-7928 entry.</remarks>
+    /// <remarks>Records no account access, so unlike <see cref="GetCachedCodeInfo"/> it creates no EIP-7928 entry. It also resolves an
+    /// EIP-8141 protocol verifier, which is no precompile but which only a proof frame evaluates, natively, through this.</remarks>
     IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec);
 
     /// <summary>Resolves the code an EIP-7702 delegation to <paramref name="target"/> executes.</summary>
     /// <remarks>
-    /// Empty for a precompile, which must not execute via delegation. Callers ask this rather than
+    /// Empty for a precompile or an EIP-8141 protocol verifier, which must not execute via delegation. Callers ask this rather than
     /// <see cref="GetCachedCodeInfo"/>, which cannot tell the lookup from a direct call, so a repository that
     /// places precompiles at other addresses (a state override moving one) can keep them from running here.
     /// </remarks>
