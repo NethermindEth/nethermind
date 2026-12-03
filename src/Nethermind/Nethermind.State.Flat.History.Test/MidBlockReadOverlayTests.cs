@@ -5,7 +5,9 @@ using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Evm.State;
 using Nethermind.Int256;
+using NSubstitute;
 using Nethermind.State.Flat.History.Changesets;
 using NUnit.Framework;
 
@@ -135,6 +137,35 @@ public class MidBlockReadOverlayTests
 
         Assert.That(account!.StorageRoot, Is.Not.EqualTo(Keccak.EmptyTreeHash),
             "the basis is the empty account, but the prefix has written storage onto it since");
+    }
+
+    [Test]
+    public void Storage_range_applies_only_surviving_writes_after_a_wipe([Values] bool recreate)
+    {
+        StorageCell removed = new(TestItem.AddressA, 2);
+        StorageCell zeroed = new(TestItem.AddressA, 3);
+        Fold(0, c => c.Storage(removed, [0x22]));
+        Fold(1, c =>
+        {
+            if (recreate) c.Deleted(TestItem.AddressA);
+            else c.StorageCleared(TestItem.AddressA);
+        });
+        Fold(2, c =>
+        {
+            c.Nonce(TestItem.AddressA, 1);
+            c.Storage(SlotOne, [0x77]);
+            c.Storage(zeroed, []);
+            c.Storage(new StorageCell(TestItem.AddressB, 1), [0x33]);
+        });
+        IWorldState state = Substitute.For<IWorldState>();
+        _read.ApplyStorage(state, TestItem.AddressA);
+        Received.InOrder(() =>
+        {
+            state.ClearStorage(TestItem.AddressA);
+            state.Set(SlotOne, (UInt256)0x77);
+            state.Set(zeroed, UInt256.Zero);
+        });
+        state.ReceivedWithAnyArgs(2).Set(default, default);
     }
 
     [Test]

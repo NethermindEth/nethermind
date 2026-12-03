@@ -146,6 +146,9 @@ public interface IWorldState : IJournal<Snapshot>, IReadOnlyStateProvider
     /// </remarks>
     bool IsTrieBacked => true;
 
+    /// <summary>Whether this account may have slot writes or clears that its account storage root does not reflect.</summary>
+    bool MayHavePendingStorage(Address address) => true;
+
     /// <summary>Applies prefix account changes to block-start caches. False leaves state unchanged and requires ordinary replay.</summary>
     bool TryApplyAccountOverlay(IStateReadOverlay overlay) => false;
 
