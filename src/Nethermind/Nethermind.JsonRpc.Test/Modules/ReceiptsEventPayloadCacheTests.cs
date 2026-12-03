@@ -428,17 +428,19 @@ public class ReceiptsEventPayloadCacheTests
     }
 
     [Test]
-    public void Logs_indexed_by_a_later_topic_slot_reach_the_matching_subscriber(
-        [Range(1, 3)] int slot, [Values] bool withAddress, [Values] bool logIndexPerReceipt)
+    public void Rejoining_a_later_topic_slot_delivers_only_matching_logs(
+        [Range(1, 4)] int slot, [Values] bool withAddress, [Values] bool logIndexPerReceipt)
     {
         using Fixture fixture = new();
-        fixture.SubscribeToLogs(TestItem.AddressC, 0);
+        fixture.SubscribeToLogs(null, 0, [[TestItem.KeccakD]]);
         Hash256[]?[] filter = new Hash256[]?[slot + 1];
         filter[0] = [TestItem.KeccakA];
         filter[slot] = [TestItem.KeccakB];
+        (_, Subscription leaving) = fixture.SubscribeToLogs(null, 0, filter);
+        leaving.Dispose();
         (CollectingClient client, Subscription sub) = fixture.SubscribeToLogs(withAddress ? [TestItem.AddressA] : null, withAddress ? 1 : 2, filter);
 
-        Hash256[] topics = [TestItem.KeccakA, TestItem.KeccakC, TestItem.KeccakC, TestItem.KeccakC];
+        Hash256[] topics = [TestItem.KeccakA, .. Enumerable.Repeat(TestItem.KeccakC, Math.Max(3, slot))];
         topics[slot] = TestItem.KeccakB;
         Hash256[] misplaced = [.. topics];
         int otherSlot = slot % 3 + 1;

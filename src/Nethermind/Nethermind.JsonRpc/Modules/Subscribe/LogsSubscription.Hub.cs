@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Numerics;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -37,13 +38,14 @@ public partial class LogsSubscription
         private readonly ImmutableDictionary<(int Slot, ValueHash256 Topic), SubscriptionBucket<Filter>>.Builder _byTopic = ImmutableDictionary.CreateBuilder<(int, ValueHash256), SubscriptionBucket<Filter>>();
         private readonly ImmutableHashSet<Filter>.Builder _scan = ImmutableHashSet.CreateBuilder<Filter>();
         private Filter? _all;
-        private int _topicSlots;
+        private readonly int[] _topicGroupCounts = new int[Filter.MaxTopicSlots];
+        private int _topicSlotMask;
 
         internal sealed record Index(
             ImmutableDictionary<Filter, SubscriptionBucket<LogsSubscription>> Members,
             ImmutableDictionary<AddressAsKey, SubscriptionBucket<Filter>> ByAddress,
             ImmutableDictionary<(int Slot, ValueHash256 Topic), SubscriptionBucket<Filter>> ByTopic,
-            ImmutableHashSet<Filter> Scan, Filter? All, int TopicSlots)
+            ImmutableHashSet<Filter> Scan, Filter? All, int TopicSlotMask)
         {
             public readonly SubscriptionBucket<LogsSubscription>? Single = Members.Count == 1 ? Members.Values.First() : null;
         }
@@ -52,7 +54,7 @@ public partial class LogsSubscription
         protected override void Detach() => monitor.ReceiptsInserted -= OnReceipts;
 
         protected override Index BuildSnapshot(HashSet<LogsSubscription> members) =>
-            new(_groups.Snapshot(), _byAddress.ToImmutable(), _byTopic.ToImmutable(), _scan.ToImmutable(), _all, _topicSlots);
+            new(_groups.Snapshot(), _byAddress.ToImmutable(), _byTopic.ToImmutable(), _scan.ToImmutable(), _all, _topicSlotMask);
 
         protected override void MembershipChanged(LogsSubscription member, bool added)
         {
@@ -64,7 +66,7 @@ public partial class LogsSubscription
             foreach (Hash256[]? values in predicate.Topics!)
             {
                 // Prefer an address or indexed argument over an equally broad event signature.
-                if (values is { Length: > 0 } && (values.Length < keys || (slot > 0 && values.Length == keys)))
+                if (slot < _topicGroupCounts.Length && values is { Length: > 0 } && (values.Length < keys || (slot > 0 && values.Length == keys)))
                 {
                     keys = values.Length;
                     selected = slot;
@@ -80,7 +82,9 @@ public partial class LogsSubscription
                 else
                 {
                     foreach (Hash256 topic in selectedTopics!) SubscriptionBucket<Filter>.Update(_byTopic, (selected, topic.ValueHash256), predicate, added);
-                    _topicSlots = _byTopic.Count == 0 ? 0 : Math.Max(_topicSlots, selected + 1);
+                    _topicGroupCounts[selected] += added ? 1 : -1;
+                    if (added) _topicSlotMask |= 1 << selected;
+                    else if (_topicGroupCounts[selected] == 0) _topicSlotMask &= ~(1 << selected);
                 }
             }
             else if (slot == 0 && predicate.Address is null) _all = added ? predicate : null;
@@ -135,9 +139,13 @@ public partial class LogsSubscription
                             Location location = new(r, l, position + l);
                             if (index.ByAddress.Count != 0 && index.ByAddress.TryGetValue(log.Address, out SubscriptionBucket<Filter> addresses))
                                 Match(addresses, log, location);
-                            for (int slot = 0; slot < Math.Min(index.TopicSlots, log.Topics.Length); slot++)
+                            for (int slots = index.TopicSlotMask; slots != 0; slots &= slots - 1)
+                            {
+                                int slot = BitOperations.TrailingZeroCount((uint)slots);
+                                if (slot >= log.Topics.Length) break;
                                 if (index.ByTopic.TryGetValue((slot, log.Topics[slot].ValueHash256), out SubscriptionBucket<Filter> groups))
                                     Match(groups, log, location);
+                            }
                         }
                     }
                     position += logs.Length;
