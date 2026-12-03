@@ -162,7 +162,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     /// <param name="opcodeHooks">Whether the CALL, creation and SELFDESTRUCT handlers consult the machine's opcode hooks.</param>
-    private sealed unsafe class OpcodeTable(bool opcodeHooks)
+    private sealed unsafe partial class OpcodeTable(bool opcodeHooks)
     {
         public OpcodeTable() : this(opcodeHooks: false) { }
 

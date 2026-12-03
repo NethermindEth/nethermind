@@ -73,6 +73,29 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         new TestCaseData("60003b15", 21706UL, 3).SetName("ExtCodeSize_IsZero_at_end"),
     ];
 
+    private const ulong FullWidthGasLimit = (ulong)long.MaxValue + GasCostOf.Transaction + 1;
+
+    private static IEnumerable<TestCaseData> FullWidthFailureCases()
+    {
+        yield return new TestCaseData(FullWidthGasLimit, Bytes.FromHexString("5f57"), nameof(EvmExceptionType.StackUnderflow))
+            .SetName("Later_checked_JUMPI_stack_underflow");
+        yield return new TestCaseData(FullWidthGasLimit, Bytes.FromHexString("57"), nameof(EvmExceptionType.StackUnderflow))
+            .SetName("Checked_JUMPI_stack_underflow");
+        yield return new TestCaseData(GasCostOf.Transaction + 1, Bytes.FromHexString("57"), nameof(EvmExceptionType.OutOfGas))
+            .SetName("Checked_JUMPI_insufficient_gas_before_stack_check");
+        yield return new TestCaseData(FullWidthGasLimit, Bytes.FromHexString("6001600657005bfe"), nameof(EvmExceptionType.BadInstruction))
+            .SetName("JUMPI_to_invalid_opcode");
+    }
+
+    private static IEnumerable<TestCaseData> DeferredOverdrawCases()
+    {
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "600160015a").SetName("GAS_after_deferred_overdraw");
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "6001600057").SetName("JUMPI_after_deferred_overdraw");
+        yield return new TestCaseData(GasCostOf.Transaction + 5, "60016001").SetName("Padding_after_deferred_overdraw");
+        yield return new TestCaseData(GasCostOf.Transaction + 2, "600101").SetName("Checked_ADD_after_deferred_overdraw");
+        yield return new TestCaseData(GasCostOf.Transaction, "01").SetName("Checked_ADD_without_execution_gas");
+    }
+
     // Each case runs under both untraced drivers, which adjust a halt in the padding separately.
     private static IEnumerable<TestCaseData> UntracedCompletionCases()
     {
@@ -385,6 +408,111 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         {
             Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success), "status");
             Assert.That(Machine.OpCodeCount, Is.EqualTo(7 * loopIterations + 2), "opcode count");
+        }
+    }
+
+    [TestCase((ulong)long.MaxValue)]
+    [TestCase(FullWidthGasLimit)]
+    [TestCase(ulong.MaxValue)]
+    public void Untraced_dispatch_preserves_full_width_gas_for_gas_opcode(ulong gasLimit)
+    {
+        byte[] code = Prepare.EvmCode
+            .Op(Instruction.GAS)
+            .PushData(0)
+            .Op(Instruction.MSTORE)
+            .Return(32, 0)
+            .Done;
+
+        TestAllTracerWithOutput receipt = ExecuteUntraced(MainnetSpecProvider.CancunActivation, gasLimit, code, blockGasLimit: gasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success), "status");
+            Assert.That(new UInt256(receipt.ReturnValue, true), Is.EqualTo((UInt256)(gasLimit - GasCostOf.Transaction - GasCostOf.Base)), "GAS result");
+            Assert.That(receipt.GasSpent, Is.EqualTo(GasCostOf.Transaction + GasCostOf.Base + 4 * GasCostOf.VeryLow + GasCostOf.Memory), "gas");
+        }
+    }
+
+    [Test]
+    public void Untraced_full_width_call_forwards_gas_and_resumes_with_full_width_balance()
+    {
+        TestState.CreateAccountIfNotExists(TestItem.AddressC, 0);
+        TestState.InsertCode(TestItem.AddressC, [(byte)Instruction.JUMPDEST, (byte)Instruction.STOP],
+            SpecProvider.GetSpec(MainnetSpecProvider.CancunActivation));
+        byte[] code = Prepare.EvmCode
+            .Call(TestItem.AddressC, long.MaxValue)
+            .Op(Instruction.POP)
+            .Op(Instruction.GAS)
+            .PushData(0)
+            .Op(Instruction.MSTORE)
+            .Return(32, 0)
+            .Done;
+
+        TestAllTracerWithOutput receipt = ExecuteUntraced(
+            MainnetSpecProvider.CancunActivation, ulong.MaxValue, code, blockGasLimit: ulong.MaxValue);
+        TestAllTracerWithOutput.ActionTrace action = receipt.Actions.Single(static a => a.To == TestItem.AddressC);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success), "status");
+            Assert.That(action.Gas, Is.EqualTo((ulong)long.MaxValue), "child gas");
+            Assert.That(new UInt256(receipt.ReturnValue, true), Is.EqualTo((UInt256)(ulong.MaxValue - receipt.GasSpent + 4 * GasCostOf.VeryLow + GasCostOf.Memory)), "GAS result");
+        }
+    }
+
+    [Test]
+    public void Untraced_full_width_dispatch_preserves_padding_stop_and_push2_count()
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(
+            MainnetSpecProvider.CancunActivation, FullWidthGasLimit, Bytes.FromHexString("61ff"), blockGasLimit: FullWidthGasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success), "status");
+            Assert.That(receipt.GasSpent, Is.EqualTo(GasCostOf.Transaction + GasCostOf.VeryLow), "gas");
+            Assert.That(Machine.OpCodeCount, Is.EqualTo(1), "the padding STOP is not counted");
+        }
+    }
+
+    [TestCaseSource(nameof(FullWidthFailureCases))]
+    public void Untraced_checked_failures_consume_the_entire_gas_budget(ulong gasLimit, byte[] code, string expectedError)
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(
+            MainnetSpecProvider.CancunActivation, gasLimit, code, blockGasLimit: Math.Max(gasLimit, DefaultBlockGasLimit));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(receipt.Error, Is.EqualTo(expectedError), "failure");
+            Assert.That(receipt.GasSpent, Is.EqualTo(gasLimit), "exceptional halts consume all gas");
+        }
+    }
+
+    [Test]
+    public void Untraced_full_width_revert_preserves_partial_gas_usage()
+    {
+        byte[] code = Prepare.EvmCode.Revert(0, 0).Done;
+        TestAllTracerWithOutput receipt = ExecuteUntraced(
+            MainnetSpecProvider.CancunActivation, FullWidthGasLimit, code, blockGasLimit: FullWidthGasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(receipt.GasSpent, Is.EqualTo(GasCostOf.Transaction + 2 * GasCostOf.VeryLow), "revert only consumes its execution gas");
+        }
+    }
+
+    [TestCaseSource(nameof(DeferredOverdrawCases))]
+    public void Untraced_deferred_overdraw_keeps_checked_failure_ordering(ulong gasLimit, string bytecode)
+    {
+        TestAllTracerWithOutput receipt = ExecuteUntraced(
+            gasLimit, Bytes.FromHexString(bytecode), blockGasLimit: DefaultBlockGasLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure), "status");
+            Assert.That(receipt.Error, Is.EqualTo(nameof(EvmExceptionType.OutOfGas)), "failure");
+            Assert.That(receipt.GasSpent, Is.EqualTo(gasLimit), "exceptional halts consume all gas");
         }
     }
 
@@ -888,9 +1016,12 @@ public class VirtualMachineTests : VirtualMachineTestsBase
         }
     }
 
-    private TestAllTracerWithOutput ExecuteUntraced(ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false)
+    private TestAllTracerWithOutput ExecuteUntraced(ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false) =>
+        ExecuteUntraced(Activation, gasLimit, code, blockGasLimit, cancelable);
+
+    private TestAllTracerWithOutput ExecuteUntraced(ForkActivation activation, ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false)
     {
-        (Block block, Transaction transaction) = PrepareTx(Activation, gasLimit, code, blockGasLimit: blockGasLimit);
+        (Block block, Transaction transaction) = PrepareTx(activation, gasLimit, code, blockGasLimit: blockGasLimit);
         TestAllTracerWithOutput tracer = cancelable ? new CountingCancellationTracer() : new NoInstructionTracer();
         _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
         return tracer;

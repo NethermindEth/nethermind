@@ -71,6 +71,7 @@ public sealed class HaltGasObservationTests(bool traced)
     /// <param name="childCode">What the child runs on <see cref="ChildGas"/> gas.</param>
     /// <param name="unspent">The gas the child had left when it halted.</param>
     [TestCase("6001600160016001", EvmExceptionType.OutOfGas, 1UL, TestName = "Fixed cost out of gas")]
+    [TestCase("60016001011500", EvmExceptionType.OutOfGas, 1UL, TestName = "Deferred charges preserve the pre-charge gas")]
     [TestCase("600162010000" + "52", EvmExceptionType.OutOfGas, 1UL, TestName = "Memory expansion out of gas after the static cost")]
     [TestCase("56", EvmExceptionType.StackUnderflow, 2UL, TestName = "Fixed-cost opcode failing its stack check after its charge")]
     [TestCase("6001" + "0c", EvmExceptionType.BadInstruction, 7UL, TestName = "Undefined opcode, a halt that clears no gas")]
