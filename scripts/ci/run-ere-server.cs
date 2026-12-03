@@ -62,7 +62,7 @@ try
         return Fail("ere-server was not healthy after 15 minutes");
     }
 
-    status = 0;
+    var failures = 0;
     foreach (var (name, data, digest) in new[] { ("block", input, args[3]), ("first half", input[..(input.Length / 2)], ZeroSentinelDigest) })
     {
         var watch = Stopwatch.StartNew();
@@ -73,11 +73,11 @@ try
         var values = response.IsSuccessStatusCode ? EreServer.PublicValues(body) : null;
         if (values is null)
         {
-            status = Fail($"{name}: Execute failed with HTTP {(int)response.StatusCode}: {System.Text.Encoding.UTF8.GetString(body.AsSpan(0, Math.Min(body.Length, 2000)))}");
+            failures += Fail($"{name}: Execute failed with HTTP {(int)response.StatusCode}: {System.Text.Encoding.UTF8.GetString(body.AsSpan(0, Math.Min(body.Length, 2000)))}");
         }
         else if (!values.AsSpan().SequenceEqual(EreServer.OpenVMPublicValues(Convert.FromHexString(digest))))
         {
-            status = Fail($"{name}: public values {Convert.ToHexStringLower(values)}, expected {digest} and zeros");
+            failures += Fail($"{name}: public values {Convert.ToHexStringLower(values)}, expected {digest} and zeros");
         }
         else
         {
@@ -85,7 +85,7 @@ try
         }
     }
 
-    return status;
+    return status = failures > 0 ? 1 : 0;
 }
 catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
 {
