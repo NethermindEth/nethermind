@@ -292,11 +292,14 @@ public class ArkivStateSyncTests
     [Test]
     public void Installed_snapshot_marks_unknown_history_and_keeps_the_proven_prefix_after_restart()
     {
-        using ArkivChain server = Open("server");
-        for (int n = 1; n <= 409; n++) server.Execute(B(n), commit: true);
-        ArkivStoreCopy copy = WaitForCopy(server, 409);
-
         int prefixHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
+        int snapshotHeight = Enumerable.Range(prefixHeight + 1, RabdiFixture.Blocks.Count - prefixHeight)
+            .First(number => B(number).StateRoot != B(number - 1).StateRoot);
+
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= snapshotHeight; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, (ulong)snapshotHeight);
+
         MemDb db = new();
         ArkivEntitySnapshot prefixSnapshot;
         string? expected;
@@ -309,7 +312,7 @@ public class ArkivStateSyncTests
             expected = prefixSnapshot.Json is null ? null : System.Text.Encoding.UTF8.GetString(prefixSnapshot.Json);
 
             _ = Fetch(server, copy, node.IncomingStoreDirectory);
-            node.InstallStore(B(409).Header, static _ => Keccak.Zero);
+            node.InstallStore(B(snapshotHeight).Header, static _ => Keccak.Zero);
 
             (bool found, JsonElement? entity) = node.EntityAt(prefixSnapshot.Key, (ulong)prefixHeight);
             using (Assert.EnterMultipleScope())
@@ -318,17 +321,17 @@ public class ArkivStateSyncTests
                 Assert.That(entity?.GetRawText(), Is.EqualTo(expected));
                 Assert.That(node.IsEntityHistoryUnavailable((ulong)prefixHeight), Is.False);
                 Assert.That(node.IsEntityHistoryUnavailable((ulong)prefixHeight + 1), Is.True);
-                Assert.That(node.IsEntityHistoryUnavailable(409), Is.True);
+                Assert.That(node.IsEntityHistoryUnavailable((ulong)snapshotHeight), Is.True);
             }
         }
 
         using ArkivChain reopened = Open("node", db);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(reopened.Head, Is.EqualTo((409UL, B(409).Hash)));
+            Assert.That(reopened.Head, Is.EqualTo(((ulong)snapshotHeight, B(snapshotHeight).Hash)));
             Assert.That(reopened.IsEntityHistoryUnavailable((ulong)prefixHeight), Is.False);
             Assert.That(reopened.IsEntityHistoryUnavailable((ulong)prefixHeight + 1), Is.True);
-            Assert.That(reopened.IsEntityHistoryUnavailable(409), Is.True);
+            Assert.That(reopened.IsEntityHistoryUnavailable((ulong)snapshotHeight), Is.True);
         }
         (bool reopenedFound, JsonElement? reopenedEntity) = reopened.EntityAt(prefixSnapshot.Key, (ulong)prefixHeight);
         using (Assert.EnterMultipleScope())
