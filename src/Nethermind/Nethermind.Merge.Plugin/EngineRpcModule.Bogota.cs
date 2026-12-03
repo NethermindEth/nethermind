@@ -115,18 +115,21 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     /// <summary>The inclusion verdict for a <c>VALID</c> forkchoice head, from the verdict its
     /// <c>engine_newPayloadV6</c> returned or by checking the inclusion lists and omission claims retained when it
     /// answered <c>ACCEPTED</c> or <c>SYNCING</c> (bogota.md engine_forkchoiceUpdatedV5 point 2).</summary>
-    /// <returns><c>null</c> when the head was not seen by <c>engine_newPayloadV6</c> or its check is undecidable.</returns>
-    private async Task<bool?> HeadInclusionVerdict(Hash256 headBlockHash)
+    /// <returns>A <c>null</c> verdict when the head was not seen by <c>engine_newPayloadV6</c>, and
+    /// <c>Undecidable</c> when the check of its retained inputs cannot be decided yet.</returns>
+    private async Task<(bool? Verdict, bool Undecidable)> HeadInclusionVerdict(Hash256 headBlockHash)
     {
         (bool? cached, InclusionInputRetention.Inputs? retained) = RetainedInclusionInputs.Lookup(headBlockHash);
-        if (cached.HasValue || retained is null) return cached;
+        if (cached.HasValue || retained is null) return (cached, false);
 
         bool? verdict = await _inclusionChecks.CheckAsync(retained.ExecutionPayload, retained.InclusionLists, retained.OmissionClaims, CancellationToken.None);
         if (verdict is { } satisfied) RetainedInclusionInputs.Decide(retained, satisfied);
 
-        return verdict;
+        return (verdict, verdict is null);
     }
 
+    /// <remarks>A head whose retained inputs cannot be checked yet answers <c>SYNCING</c> and keeps them for the
+    /// next call, since <c>VALID</c> must carry a completed verdict.</remarks>
     private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> WithHeadInclusionVerdict(Task<ResultWrapper<ForkchoiceUpdatedV1Result>> forkchoiceUpdated, Hash256 headBlockHash, Hash256 finalizedBlockHash)
     {
         ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoiceUpdated;
@@ -134,6 +137,10 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         if (result.Data.PayloadStatus.Status == PayloadStatus.Valid) RetainedInclusionInputs.ReleaseFinalized(finalizedBlockHash);
 
         PayloadStatusV1 status = result.Data.PayloadStatus;
+        (bool? verdict, bool undecidable) = status.Status == PayloadStatus.Valid ? await HeadInclusionVerdict(headBlockHash) : default;
+        if (undecidable)
+            return ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result { PayloadStatus = new PayloadStatusV2 { Status = PayloadStatus.Syncing } });
+
         return ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result
         {
             PayloadId = result.Data.PayloadId,
@@ -142,7 +149,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
                 Status = status.Status,
                 LatestValidHash = status.LatestValidHash,
                 ValidationError = status.ValidationError,
-                InclusionListSatisfied = status.Status == PayloadStatus.Valid ? await HeadInclusionVerdict(headBlockHash) : null
+                InclusionListSatisfied = verdict
             }
         });
     }
