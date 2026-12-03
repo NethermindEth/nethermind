@@ -179,6 +179,8 @@ namespace Nethermind.State
             _persistentStorageProvider.Reset(resetBlockChanges);
             _transientStorageProvider.Reset(resetBlockChanges);
         }
+        public bool MayHavePendingStorage(Address address) => !IsTrieBacked || _persistentStorageProvider.HasCachedStorage(address);
+
         /// <summary>Refuses an overlay before changing accounts if locally cached storage would hide its values.</summary>
         public bool TryApplyAccountOverlay(IStateReadOverlay overlay)
         {

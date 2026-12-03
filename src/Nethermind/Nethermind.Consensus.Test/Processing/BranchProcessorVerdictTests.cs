@@ -14,6 +14,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Container;
@@ -25,6 +26,7 @@ using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.TxPool;
@@ -146,6 +148,24 @@ public class BranchProcessorVerdictTests
         context.BranchProcessor.Process(null, [block], ProcessingOptions.None, NullBlockTracer.Instance);
 
         Assert.That(((CountingWorldState)context.WorldState).AccountReads, Is.Zero);
+    }
+
+    [Test]
+    public void Inclusion_list_uses_generated_bal_when_no_decoded_list_is_supplied([Values] bool hasSuggestedList)
+    {
+        BlockHeader parent = Build.A.BlockHeader.WithNumber(0).TestObject;
+        Block block = Build.A.Block.WithParent(parent).WithInclusionListTransactions([Build.A.Transaction.TestObject]).TestObject;
+        GeneratedBlockAccessList generated = new();
+        block.GeneratedBlockAccessList = generated;
+        block.EncodedBlockAccessList = BlockAccessListDecoder.EncodeToBytes(generated);
+        if (hasSuggestedList) block.BlockAccessList = BlockAccessListDecoder.Instance.Decode(block.EncodedBlockAccessList);
+        IInclusionListSatisfactionChecker checker = Substitute.For<IInclusionListSatisfactionChecker>();
+
+        CreateBranchProcessor(new TestSpecProvider(Bogota.Instance), checker: checker)
+            .Process(parent, [block], ProcessingOptions.None, NullBlockTracer.Instance);
+
+        checker.Received(1).IsSatisfied(block, block, Arg.Is<InclusionListCommittedState>(
+            state => state.Generated == (hasSuggestedList ? null : generated)));
     }
 
     [Test]
@@ -397,7 +417,8 @@ public class BranchProcessorVerdictTests
         blockhashProvider.Received(2 - expectedSkipped).Prefetch(Arg.Any<BlockHeader>(), Arg.Any<CancellationToken>());
     }
 
-    private static BranchProcessor CreateBranchProcessor(ISpecProvider specProvider = null, IBlockhashProvider blockhashProvider = null)
+    private static BranchProcessor CreateBranchProcessor(ISpecProvider specProvider = null, IBlockhashProvider blockhashProvider = null,
+        IInclusionListSatisfactionChecker checker = null)
     {
         IBlockProcessor blockProcessor = Substitute.For<IBlockProcessor>();
         blockProcessor.ProcessOne(Arg.Any<Block>(), Arg.Any<ProcessingOptions>(), Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>())
@@ -407,6 +428,6 @@ public class BranchProcessorVerdictTests
             .Returns(call => call.Succeed(1, Substitute.For<IDisposable>()));
 
         return new BranchProcessor(blockProcessor, specProvider ?? Substitute.For<ISpecProvider>(), worldState, blockhashProvider ?? Substitute.For<IBlockhashProvider>(),
-            Substitute.For<IInclusionListSatisfactionChecker>(), LimboLogs.Instance, Substitute.For<IWorldStateManager>());
+            checker ?? Substitute.For<IInclusionListSatisfactionChecker>(), LimboLogs.Instance, Substitute.For<IWorldStateManager>());
     }
 }

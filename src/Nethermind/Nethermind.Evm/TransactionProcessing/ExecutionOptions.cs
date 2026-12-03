@@ -58,6 +58,16 @@ public enum ExecutionOptions
     StrictWarmup = 256,
 
     /// <summary>
+    /// Skip the transaction gas caps, as <c>eth_call</c> and <c>debug_traceCall</c> do: all gas after the intrinsic cost
+    /// is execution gas.
+    /// </summary>
+    /// <remarks>
+    /// Neither EIP-8037's <c>TX_MAX_TOTAL_GAS_LIMIT</c> rejects the gas limit, nor EIP-7825's cap moves gas into the
+    /// EIP-8037 state-gas reservoir or limits the intrinsic and floor costs.
+    /// </remarks>
+    SkipTxGasCaps = 512,
+
+    /// <summary>
     /// Charge no rollup fees: on OP Stack chains neither the L1 data fee nor the operator fee is bought, refunded or paid out.
     /// Set only by RPC routes that run a call built from call arguments; op-geth likewise reserves neither fee when it
     /// buys gas for such a message.
