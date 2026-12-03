@@ -57,11 +57,18 @@ public partial class BlockAccessListManager
 
         byte[] encoded = BlockAccessListDecoder.EncodeToBytes(GeneratedBlockAccessList);
         block.EncodedBlockAccessList = encoded;
-        // In the guest the header hash comes from these bytes (ExecutionPayloadV4.TryGetBlock), so equal bytes keep it there.
-        // Elsewhere PostValidation copies the generated encoding to the suggested block, so a re-processed block could match its own bytes.
-        block.Header.BlockAccessListHash = ZkEvmFlag.IsActive && _suggestedEncodedBlockAccessList is { } suggestedEncoded && _suggestedBlockAccessListHash is { } suggestedHash
-            && suggestedEncoded.AsSpan().SequenceEqual(encoded)
+        block.Header.BlockAccessListHash = GetBlockAccessListHash<ZkEvmFlag>(_suggestedEncodedBlockAccessList, _suggestedBlockAccessListHash, encoded);
+    }
+
+    /// <summary>Returns the header hash of the generated block access list encoded as <paramref name="encoded"/>.</summary>
+    /// <remarks>
+    /// In the guest the header hash comes from the suggested bytes (ExecutionPayloadV4.TryGetBlock), so equal bytes keep it there.
+    /// Elsewhere PostValidation copies the generated encoding to the suggested block, so a re-processed block could match its own bytes.
+    /// </remarks>
+    /// <typeparam name="TGuest">Whether the code runs in the guest.</typeparam>
+    internal static Hash256 GetBlockAccessListHash<TGuest>(byte[]? suggestedEncoded, Hash256? suggestedHash, byte[] encoded)
+        where TGuest : struct, IFlag =>
+        TGuest.IsActive && suggestedEncoded is not null && suggestedHash is not null && suggestedEncoded.AsSpan().SequenceEqual(encoded)
             ? suggestedHash
             : new(ValueKeccak.Compute(encoded).Bytes);
-    }
 }

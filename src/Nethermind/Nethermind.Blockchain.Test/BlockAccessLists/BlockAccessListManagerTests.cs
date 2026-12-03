@@ -249,6 +249,27 @@ public class BlockAccessListManagerTests
         Assert.That(drain.Wait(DrainTimeout), Is.True, "a stale hint from the previous block must not be awaited");
     }
 
+    // A host process cannot run the guest build (its keccak is a zkVM call), so this pins the guest branch through the flag.
+    [Test]
+    public void Guest_keeps_the_suggested_hash_only_for_bytes_equal_to_the_generated_encoding([Values] bool guest, [Values] bool equalBytes)
+    {
+        BlockAccessListAtIndex generatedAtIndex = new();
+        generatedAtIndex.AddAccountRead(TestItem.AddressA);
+        GeneratedBlockAccessList generatedList = new();
+        generatedList.Merge(generatedAtIndex);
+        byte[] generated = BlockAccessListDecoder.EncodeToBytes(generatedList);
+        // A well-formed list that execution did not generate, with a header hash of those bytes.
+        byte[] suggested = equalBytes ? generated : BlockAccessListDecoder.EncodeToBytes(new GeneratedBlockAccessList());
+        Hash256 suggestedHash = equalBytes ? Keccak.Zero : Keccak.Compute(suggested);
+
+        Hash256 hash = guest
+            ? BlockAccessListManager.GetBlockAccessListHash<OnFlag>(suggested, suggestedHash, generated)
+            : BlockAccessListManager.GetBlockAccessListHash<OffFlag>(suggested, suggestedHash, generated);
+
+        // A hash other than the suggested header's makes ValidateProcessedBlock reject the block.
+        Assert.That(hash, Is.EqualTo(guest && equalBytes ? suggestedHash : Keccak.Compute(generated)));
+    }
+
     // Parallel BAL execution keeps one parent-state reader per tx processor for the whole block, so later transactions
     // on a processor read through a scope earlier ones already used. This block makes the transactions share accounts and
     // slots, and checks that parallel execution still matches sequential execution.
