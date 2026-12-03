@@ -55,13 +55,16 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag =>
         typeof(TTracingInst) == typeof(OffFlag) && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
 
+    /// <summary>Whether an externally derived Ethereum machine needs exact gas at the first failing opcode.</summary>
+    /// <remarks>Derived machines may override <see cref="VirtualMachine{TGasPolicy}.OnChildFrameCompleted"/> without opcode hooks.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool UsesFullGasDispatch<TTracingInst>()
-        where TTracingInst : struct, IFlag =>
-        !TTracingInst.IsActive
-        && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy)
-        && GetType() != typeof(EthereumVirtualMachine)
-        && GetType() != typeof(VirtualMachine<GasPolicy.EthereumGasPolicy>);
+    private bool UsesFullGasDispatch()
+    {
+        Type machineType = GetType();
+        return machineType != typeof(EthereumVirtualMachine)
+            && machineType != typeof(global::Nethermind.Evm.VirtualMachine)
+            && machineType != typeof(VirtualMachine<GasPolicy.EthereumGasPolicy>);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SetExecutionGas(ref TGasPolicy gas, ulong value) =>
@@ -148,10 +151,10 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
-        // Deferred gas charges detect an overdraw by the sign of the carried gas. Only uncapped RPC calls can exceed
-        // the signed range; those frames use the cold full-width table below.
+        // Deferred gas charges detect an overdraw by the sign of the carried gas. Frames above the signed range and
+        // externally derived Ethereum VMs use the cold full-width table below.
         if (CarriesExecutionGas<TTracingInst>()
-            && (GetExecutionGas(ref gas) > long.MaxValue || UsesFullGasDispatch<TTracingInst>()))
+            && (GetExecutionGas(ref gas) > long.MaxValue || UsesFullGasDispatch()))
             return RunDispatchLoopWithFullGas<TCancelable>(ref stack, ref gas, ref programCounter, opCodesSincePoll);
 
         return RunDispatchLoopCore<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter, opCodesSincePoll);
