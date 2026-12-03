@@ -18,6 +18,7 @@ using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Int256;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -49,14 +50,98 @@ public class ArkivTransactionProcessorTests
     [Test]
     public void System_calls_go_to_the_evm()
     {
+        // Inside a block being processed and one being built: EIP-4788 and friends, as a system transaction or, before
+        // EIP-8037, as a plain transaction from SystemUser.
+        ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
+        ArkivBlockContext context = new();
+        ArkivTransactionProcessor processor = new(evm, context, _chain);
+        Transaction system = new SystemTransaction { SenderAddress = Address.SystemUser, To = TestItem.AddressA };
+        Transaction plain = Build.A.Transaction.WithSenderAddress(Address.SystemUser).To(TestItem.AddressA).TestObject;
+
+        context.Begin(new ArkivBlockResult { StateRoot = Keccak.Zero, GasUsed = 0, RequestsEmpty = true, Receipts = [], Accounts = [], Entities = [] });
+        processor.Process(system, NullTxTracer.Instance, ExecutionOptions.Commit);
+        processor.Process(plain, NullTxTracer.Instance, ExecutionOptions.Commit);
+        context.End();
+        context.BeginBuild(_chain.BeginBuild(RabdiFixture.Blocks[0].Header));
+        processor.Process(system, NullTxTracer.Instance, ExecutionOptions.Commit);
+        context.End();
+
+        using (Assert.EnterMultipleScope())
+        {
+            evm.Received(2).Process(system, NullTxTracer.Instance, ExecutionOptions.Commit);
+            evm.Received(1).Process(plain, NullTxTracer.Instance, ExecutionOptions.Commit);
+        }
+    }
+
+    [Test]
+    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
+    [TestCase(ExecutionOptions.CommitAndRestore)]
+    public void A_call_from_the_system_sender_outside_a_block_is_held_to_the_head(ExecutionOptions options)
+    {
+        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
+        _chain.Execute(RabdiFixture.Blocks[1], commit: true);
         ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
         ArkivTransactionProcessor processor = new(evm, new ArkivBlockContext(), _chain);
-        Transaction system = new SystemTransaction { SenderAddress = Address.SystemUser, To = TestItem.AddressA };
+        Transaction call = Build.A.Transaction.WithSenderAddress(Address.SystemUser).To(RabdiFixture.ArkivAddress).WithGasLimit(1_000_000).TestObject;
 
-        processor.Process(system, NullTxTracer.Instance, ExecutionOptions.Commit);
+        processor.SetBlockExecutionContext(RabdiFixture.Blocks[0].Header);
+        TransactionResult past = processor.Process(call, NullTxTracer.Instance, options);
+        processor.SetBlockExecutionContext(RabdiFixture.Sibling(RabdiFixture.Blocks[1]).Header);
+        TransactionResult sibling = processor.Process(call, NullTxTracer.Instance, options);
 
-        evm.Received().Process(system, NullTxTracer.Instance, ExecutionOptions.Commit);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(past.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
+            Assert.That(sibling.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
+            evm.DidNotReceiveWithAnyArgs().Process(default!, default!, default);
+        }
     }
+
+    [Test]
+    [TestCase(false, ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
+    [TestCase(false, ExecutionOptions.CommitAndRestore)]
+    [TestCase(true, ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
+    [TestCase(true, ExecutionOptions.CommitAndRestore)]
+    public void A_call_at_the_head_runs_under_an_overridden_block_number(bool held, ExecutionOptions options)
+    {
+        // An entity create resolves its expiry from the block number, max(expiresAt, number + minLifetime), and buys
+        // storage from that number on: under the highest number the expiry overflows or has passed, and the create
+        // fails. The fixture's first create, re-sent by a fresh caller, under the number it was mined at and under the
+        // highest, both far above the head the call reads.
+        Block live = RabdiFixture.Blocks[0];
+        if (held) UseHoldingChain(live);
+        _chain.Execute(live, commit: true);
+        Block mined = RabdiFixture.Blocks[RabdiFixture.EntityBlockIndexes.First()];
+        Transaction create = mined.Transactions.First(IsEntityExecute);
+
+        (TransactionResult Result, CallOutputTracer Tracer) CallUnder(ulong number)
+        {
+            BlockHeader overridden = new BlockOverride { Number = number }.ApplyTo(live.Header);
+            Assert.That(overridden.Hash, Is.EqualTo(live.Hash), "an override keeps the block's identity");
+            ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
+            processor.SetBlockExecutionContext(overridden);
+            CallOutputTracer tracer = new();
+            Transaction call = Build.A.Transaction.WithSenderAddress(TestItem.AddressA).To(RabdiFixture.ArkivAddress).WithValue(0)
+                .WithGasLimit(live.GasLimit).WithData(create.Data.ToArray()).TestObject;
+            return (processor.Process(call, tracer, options), tracer);
+        }
+
+        (TransactionResult atMined, CallOutputTracer minedTracer) = CallUnder(mined.Number);
+        (TransactionResult atHighest, CallOutputTracer highestTracer) = CallUnder(ulong.MaxValue);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(atMined.TransactionExecuted, Is.True, atMined.ErrorDescription);
+            Assert.That(minedTracer.StatusCode, Is.EqualTo(StatusCode.Success), minedTracer.Error);
+            Assert.That(atHighest.TransactionExecuted, Is.True, atHighest.ErrorDescription);
+            Assert.That(highestTracer.StatusCode, Is.EqualTo(StatusCode.Failure));
+            Assert.That(highestTracer.Error, Does.StartWith($"expiry overflow ({ulong.MaxValue} + "), "the call ran under the number it carried");
+            Assert.That(_chain.Head.Number, Is.EqualTo(held ? 0UL : 1UL), "no call moved the store");
+        }
+    }
+
+    private static bool IsEntityExecute(Transaction tx) =>
+        tx.To == RabdiFixture.ArkivAddress && tx.Data.Span.StartsWith((ReadOnlySpan<byte>)[0x49, 0x65, 0x00, 0x44]);
 
     [Test]
     public void Inside_a_block_each_transaction_takes_its_native_receipt()
@@ -103,6 +188,28 @@ public class ArkivTransactionProcessorTests
         {
             Assert.That(result.TransactionExecuted, Is.False);
             Assert.That(result.ErrorDescription, Is.EqualTo(ArkivTransactionProcessor.NotTraceable));
+        }
+    }
+
+    [Test]
+    public void A_traced_call_from_the_system_sender_outside_a_block_never_reaches_the_evm()
+    {
+        // debug_traceCall runs Commit | SkipValidation, not a call's Restore or BuildUp: a SystemUser sender written by
+        // the caller is no protocol system call there, and the EVM would answer from a state Arkiv does not keep.
+        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
+        ITransactionProcessor evm = Substitute.For<ITransactionProcessor>();
+        ArkivTransactionProcessor processor = new(evm, new ArkivBlockContext(), _chain);
+        processor.SetBlockExecutionContext(RabdiFixture.Blocks[0].Header);
+        Transaction call = Build.A.Transaction.WithSenderAddress(Address.SystemUser).To(RabdiFixture.ArkivAddress).WithGasLimit(1_000_000).TestObject;
+
+        TransactionResult result = processor.Process(call, NullTxTracer.Instance,
+            ExecutionOptions.SkipValidationAndCommit | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.False);
+            Assert.That(result.ErrorDescription, Is.EqualTo(ArkivTransactionProcessor.NotTraceable));
+            evm.DidNotReceiveWithAnyArgs().Process(default!, default!, default);
         }
     }
 

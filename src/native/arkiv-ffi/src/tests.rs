@@ -423,3 +423,47 @@ fn a_call_accepts_only_the_live_held_block() {
     node.adopt(target.header.hash_slow()).unwrap();
     assert_eq!(node.call(&request).unwrap_err().0, Status::NotOnHead, "an adopted result is no longer a held proof");
 }
+
+/// A call at a live held block runs under the block fields it carries: a simulated number (a block override) reads
+/// the same state under its own number. An entity create resolves its expiry from the number,
+/// `max(expiresAt, number + minLifetime)`, and buys storage from it: under the highest number it fails.
+#[test]
+fn a_held_call_runs_under_its_own_block_number() {
+    use alloy_consensus::Transaction as _;
+    let node = Node::open(RABDI_GENESIS, None).unwrap();
+    let blocks = rabdi_blocks();
+    let (target, senders) = blocks[0].clone();
+    node.execute_block(target.clone(), senders, Apply::Hold).unwrap();
+    // The fixture's first entity create, re-sent by a fresh caller, under the number it was mined at and the highest.
+    let (mined, create) = blocks
+        .iter()
+        .find_map(|(block, _)| {
+            let create = block.body.transactions.iter().find(|&tx| tx.to() == Some(ARKIV_ADDRESS) && tx.input().starts_with(&[0x49, 0x65, 0x00, 0x44]))?;
+            Some((block.header.number, create.clone()))
+        })
+        .unwrap();
+    let call_under = |number: u64| {
+        node.call(&wire::CallRequest {
+            from: Address::repeat_byte(0x11),
+            to: Some(ARKIV_ADDRESS),
+            data: create.input().to_vec(),
+            value: U256::ZERO,
+            gas: target.header.gas_limit,
+            gas_price: 0,
+            nonce: 0,
+            block_number: number,
+            timestamp: target.header.timestamp,
+            base_fee: target.header.base_fee_per_gas.unwrap_or_default(),
+            block_gas_limit: target.header.gas_limit,
+            beneficiary: target.header.beneficiary,
+            held_block_hash: Some(target.header.hash_slow()),
+        })
+    };
+
+    let at_mined = call_under(mined).unwrap();
+    assert_eq!(at_mined.status, "success", "{:?}", at_mined.error);
+    let at_highest = call_under(u64::MAX).unwrap();
+    assert_eq!(at_highest.status, "revert");
+    let reason = String::from_utf8_lossy(&at_highest.output);
+    assert!(reason.contains(&format!("expiry overflow ({} + ", u64::MAX)), "the call ran under the number it carried: {reason}");
+}

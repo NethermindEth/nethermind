@@ -42,7 +42,9 @@ public sealed class ArkivTransactionProcessor(ITransactionProcessor evm, ArkivBl
             && context.Current is null
             && !opts.HasFlag(ExecutionOptions.Warmup);
         if (isRpcCall) return Call(transaction, txTracer);
-        if (transaction.IsSystem()) return evm.Process(transaction, txTracer, opts);
+        // Protocol system calls run inside a block being processed or built. Outside one, a SystemUser sender is only
+        // what an RPC caller wrote (a traced call, say): it takes the path any other transaction takes there.
+        if (transaction.IsSystem() && (context.Current is not null || context.Build is not null)) return evm.Process(transaction, txTracer, opts);
         if (context.Build is { } build) return Build(build, transaction, txTracer);
         if (context.Current is not null) return Replay(transaction, txTracer, opts);
         // The prewarmer runs a block's transactions ahead to load trie nodes; Arkiv's state is native, nothing to warm.

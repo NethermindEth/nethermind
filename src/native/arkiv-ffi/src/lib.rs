@@ -365,7 +365,8 @@ impl Node {
     }
 
     /// A call that commits nothing (`eth_call`, `eth_estimateGas`), executed by the Arkiv executor at the committed
-    /// head. A request carrying a held hash is accepted only for that live held child over this head.
+    /// head. A request carrying a held hash is accepted only for that live held child over this head; the block fields
+    /// the call runs under, its number included, are the request's own, which may simulate others (a block override).
     pub fn call(&self, request: &wire::CallRequest) -> Result<wire::CallResult, (Status, String)> {
         use reth_ethereum::evm::primitives::Evm as _;
         use reth_ethereum::evm::revm::context::TxEnv;
