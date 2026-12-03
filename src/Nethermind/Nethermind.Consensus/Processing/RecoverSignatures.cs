@@ -5,7 +5,9 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Threading;
@@ -47,9 +49,9 @@ namespace Nethermind.Consensus.Processing
         /// <inheritdoc/>
         public void RecoverDataForTransactionTrace(Block block)
         {
-            if (block.InclusionListTransactions is not null)
+            if (block.InclusionListTransactions is { } il)
             {
-                RecoverData(block.InclusionListTransactions, _specProvider.GetSpec(block.Header), skipErrors: true);
+                RecoverData(il, block.EncodedInclusionListTransactions, _specProvider.GetSpec(block.Header), skipErrors: true, 0, il.Length);
             }
         }
 
@@ -74,9 +76,32 @@ namespace Nethermind.Consensus.Processing
                 RecoverData(txs, AlignedEncodings(txs, block.EncodedTransactions), releaseSpec, skipErrors: false, 0, txs.Length);
             }
 
-            if (block.InclusionListTransactions is not null)
+            RecoverInclusionList(block, releaseSpec);
+        }
+
+        /// <summary>Recovers senders of omitted inclusion list transactions eligible for the state check.</summary>
+        public void RecoverInclusionList(Block block, IReleaseSpec spec)
+        {
+            Transaction[]? il = block.InclusionListTransactions;
+            if (!InclusionListValidator.HasRoom(block, il, spec)) return;
+            using ArrayPoolList<int> candidates = InclusionListValidator.SelectCandidates(block, il, spec, missingSendersOnly: true);
+            if (candidates.Count == 0) return;
+            byte[][]? wire = block.EncodedInclusionListTransactions;
+            if (candidates.Count <= 3)
             {
-                RecoverData(block.InclusionListTransactions, releaseSpec, skipErrors: true);
+                foreach (int i in candidates.AsSpan()) RecoverCandidate(i);
+            }
+            else
+            {
+                using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
+                ParallelUnbalancedWork.For(0, candidates.Count, i => RecoverCandidate(candidates[i]));
+            }
+
+            void RecoverCandidate(int i)
+            {
+                Transaction tx = il[i];
+                if (tx.SenderAddress is null)
+                    TryRecover(tx, EncodingAt(wire, i), spec, p256Precompile: null);
             }
         }
 

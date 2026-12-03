@@ -135,7 +135,27 @@ public class Block
     public byte[][]? ExecutionRequests { get; set; }
 
     [JsonIgnore]
-    public Transaction[]? InclusionListTransactions { get; set; }
+    public Transaction[]? InclusionListTransactions
+    {
+        get;
+        set
+        {
+            field = value;
+            EncodedInclusionListTransactions = null;
+        }
+    }
+
+    /// <summary>Original wire encodings aligned with the decoded inclusion list after malformed entries are dropped.</summary>
+    internal byte[][]? EncodedInclusionListTransactions { get; set; }
+
+    /// <summary>Counts inclusion-list entries that match the start of the block in order.</summary>
+    internal int MatchingInclusionListPrefix(ReadOnlySpan<Transaction> entries)
+    {
+        int count = Math.Min(entries.Length, Transactions.Length);
+        int i = 0;
+        while (i < count && entries[i].Hash is { } hash && hash == Transactions[i].Hash) i++;
+        return i;
+    }
 
     // Set after the post-execution check: false means the block is valid and executable but did not
     // honour its inclusion list (EIP-7805).

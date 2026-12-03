@@ -249,6 +249,10 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     public override bool AdoptCode(Address address, in ValueHash256 codeHash, ReadOnlyMemory<byte> code, IReleaseSpec spec)
         => true;
 
+    /// <inheritdoc/>
+    /// <remarks>Reads can come from the current BAL slice even when the parent trie has no pending writes.</remarks>
+    public override bool MayHavePendingStorage(Address address) => true;
+
     public override void Set(in StorageCell storageCell, in UInt256 newValue) { }
 
     public override void Set(in StorageCell storageCell, in UInt256 newValue, in UInt256 currentValue) { }
