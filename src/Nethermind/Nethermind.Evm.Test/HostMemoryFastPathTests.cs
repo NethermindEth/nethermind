@@ -337,11 +337,12 @@ public class HostMemoryFastPathTests
         {
             Assert.That(fast, Is.EqualTo(plain));
             Assert.That(fast.Exception, Is.EqualTo(value <= 1 ? EvmExceptionType.OutOfGas : EvmExceptionType.Stop));
-            // An out-of-gas halt keeps the unspent gas it observed, as the traced handlers do.
+            // Direct deferred dispatch leaves the halt-only observation untouched; precise first-halt gas is covered
+            // through traced and derived checked VM paths in HaltGasObservationTests.
             Assert.That(fast.Policy, Is.EqualTo(initial with
             {
-                Value = value <= 1 ? 0UL : ulong.MaxValue - BoundaryGasCost,
-                UnspentGasBeforeHalt = value <= 1 ? value : 0UL,
+                Value = value <= 1 ? 0UL : value - BoundaryGasCost,
+                UnspentGasBeforeHalt = 0UL,
             }));
         }
     }
@@ -648,6 +649,15 @@ public class HostMemoryFastPathTests
                     outcome = outcome with { OpCodeCount = plain.OpCodeCount };
                     if (outcome.Pc >= code.Length || IsFault(outcome.Exception))
                         outcome = outcome with { Pc = IsFault(outcome.Exception) || plain.Pc >= code.Length ? plain.Pc : outcome.Pc, Head = plain.Head, Stack = plain.Stack };
+
+                    if (outcome.Exception == EvmExceptionType.OutOfGas && plain.Exception == EvmExceptionType.OutOfGas &&
+                        plain.Policy.UnspentGasBeforeHalt == 0)
+                    {
+                        // Direct dispatch bypasses RunDispatchLoop, so deferred scalar handlers may not record the
+                        // first failing charge. Precise first-halt gas is covered through traced and derived checked
+                        // VM paths in HaltGasObservationTests; preserve every other policy field here.
+                        outcome = outcome with { Policy = outcome.Policy with { UnspentGasBeforeHalt = plain.Policy.UnspentGasBeforeHalt } };
+                    }
                 }
 
                 if (outcome != plain)
