@@ -77,7 +77,7 @@ neither has, reported apart.
 | No pruned historical state | `Pruning.Mode=None`; account state at any block, entity state after any block |
 | Reach the current head and keep following | yes (above) |
 | State roots and receipts against the reference | every header's state root and receipts root checked on execution; 1 000 blocks and 784 receipts compared field by field |
-| Historical balances, storage, logs, receipts, calls, Arkiv queries | as tabled; historical `eth_call` runs at the head on both clients |
+| Historical balances, storage, logs, receipts, calls, Arkiv queries | As tabled. The archived run exercised head calls on both clients. The current plugin refuses historical or same-height different-hash calls. A missing local trie state may return "No state available" first. |
 | Consistency across restarts | crash (sync 1), two clean restarts (sync 1), stop + move + resume and a restart at the tip (sync 2) |
 | Recovery from interrupted sync | `kill -9` mid-sync replayed 364 committed blocks from their recorded results and resumed |
 | Reorganisations | none occurred on Rabdi during either sync. Covered by tests on real blocks: a sibling of block 101 restores the GolemDB copy at 100 and replays, then the original branch is restored the same way; without a copy the node refuses rather than diverges |

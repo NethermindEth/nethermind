@@ -104,17 +104,17 @@ public class ArkivTransactionProcessorTests
     }
 
     [Test]
-    public void A_call_runs_natively_at_the_head()
+    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
+    [TestCase(ExecutionOptions.CommitAndRestore)]
+    public void A_call_runs_natively_at_the_head(ExecutionOptions options)
     {
-        // eth_call and eth_estimateGas run with CommitAndRestore, which includes SkipValidation.
+        // eth_call uses BuildUp. eth_estimateGas uses CommitAndRestore.
+        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
         ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
-        processor.SetBlockExecutionContext(Build.A.BlockHeader.WithNumber(1).WithBaseFee(1_000_000_000).WithGasLimit(30_000_000).TestObject);
-        Address owner = TestItem.AddressA;
-        Transaction entityNonce = Build.A.Transaction.To(RabdiFixture.ArkivAddress).WithSenderAddress(owner).WithValue(0).WithGasLimit(1_000_000)
-            .WithData(Bytes.FromHexString("0x36917bfd000000000000000000000000" + owner.ToString(false, false))).TestObject;
+        processor.SetBlockExecutionContext(RabdiFixture.Blocks[0].Header);
         CallOutputTracer tracer = new();
 
-        TransactionResult result = processor.Process(entityNonce, tracer, ExecutionOptions.CommitAndRestore);
+        TransactionResult result = processor.Process(EntityNonceCall(), tracer, options);
 
         using (Assert.EnterMultipleScope())
         {
@@ -122,6 +122,54 @@ public class ArkivTransactionProcessorTests
             Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success));
             Assert.That(tracer.ReturnValue, Is.EqualTo(new byte[32]), "a fresh owner has minted no entity");
         }
+    }
+
+    [Test]
+    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
+    [TestCase(ExecutionOptions.CommitAndRestore)]
+    public void A_call_at_a_past_block_is_refused(ExecutionOptions options)
+    {
+        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
+        _chain.Execute(RabdiFixture.Blocks[1], commit: true);
+
+        TransactionResult result = CallAt(RabdiFixture.Blocks[0].Header, options);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.False);
+            Assert.That(result.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
+        }
+    }
+
+    [Test]
+    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
+    [TestCase(ExecutionOptions.CommitAndRestore)]
+    public void A_call_at_a_different_hash_at_the_head_height_is_refused(ExecutionOptions options)
+    {
+        _chain.Execute(RabdiFixture.Blocks[0], commit: true);
+        Block sibling = RabdiFixture.Sibling(RabdiFixture.Blocks[0]);
+
+        TransactionResult result = CallAt(sibling.Header, options);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.TransactionExecuted, Is.False);
+            Assert.That(result.ErrorDescription, Does.Contain("Arkiv serves state at the chain head only"));
+        }
+    }
+
+    private TransactionResult CallAt(BlockHeader header, ExecutionOptions options)
+    {
+        ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
+        processor.SetBlockExecutionContext(header);
+        return processor.Process(EntityNonceCall(), NullTxTracer.Instance, options);
+    }
+
+    private static Transaction EntityNonceCall()
+    {
+        Address owner = TestItem.AddressA;
+        return Build.A.Transaction.To(RabdiFixture.ArkivAddress).WithSenderAddress(owner).WithValue(0).WithGasLimit(1_000_000)
+            .WithData(Bytes.FromHexString("0x36917bfd000000000000000000000000" + owner.ToString(false, false))).TestObject;
     }
 
     [Test]

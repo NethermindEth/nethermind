@@ -48,6 +48,7 @@ namespace Nethermind.Arkiv;
 /// </remarks>
 public sealed class ArkivChain : IDisposable
 {
+    private const string CallHeadOnly = "Arkiv serves state at the chain head only";
     private const byte ResultPrefix = 0x01;
     private const byte RootPrefix = 0x02;
     private const byte EntityIndexPrefix = 0x03;
@@ -404,14 +405,34 @@ public sealed class ArkivChain : IDisposable
         return JsonDocument.Parse(response).RootElement.Clone();
     }
 
-    /// <summary>A non-committing call at the store's head.</summary>
-    public JsonElement Call(object request)
+    /// <summary>A non-committing call at the native store's current head.</summary>
+    public JsonElement Call(BlockHeader header, object request)
     {
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(request);
         byte[] response;
-        lock (_lock) response = ArkivNative.Call(_handle, payload);
+        lock (_lock)
+        {
+            (ulong number, Hash256 hash) = Head;
+            if (header.Hash is not { } requestedHash || header.Number != number || requestedHash != hash)
+            {
+                throw CallHeadError(header, number, hash);
+            }
+            byte[] nativeHead = ArkivNative.Head(_handle);
+            if (nativeHead.Length < sizeof(ulong) + Hash256.Size ||
+                !nativeHead.AsSpan(sizeof(ulong), Hash256.Size).SequenceEqual(requestedHash.Bytes))
+            {
+                throw NativeHeadError();
+            }
+            response = ArkivNative.Call(_handle, payload);
+        }
         return JsonDocument.Parse(response).RootElement.Clone();
     }
+
+    private static ArkivNativeException CallHeadError(BlockHeader header, ulong number, Hash256 hash) =>
+        new(ArkivStatus.BadInput, $"{CallHeadOnly}: requested {header.ToString(BlockHeader.Format.FullHashAndNumber)}, head {number} ({hash})");
+
+    private static ArkivNativeException NativeHeadError() =>
+        new(ArkivStatus.Internal, $"{CallHeadOnly}. The native store head does not match the recorded head.");
 
     /// <summary>An account at the store's head, as GolemDB holds it.</summary>
     public (bool Exists, UInt256 Balance, ulong Nonce) Account(Address address)

@@ -15,7 +15,8 @@ namespace Nethermind.Arkiv.Execution;
 /// <summary>
 /// Arkiv runs no EVM: a user transaction is a transfer, a call to the entity engine at <c>0x44…44</c>, or refused.
 /// Inside a block each transaction takes the outcome Arkiv's executor gave it (<see cref="ArkivBlockContext"/>); outside
-/// one — <c>eth_call</c>, <c>eth_estimateGas</c> — it is run by the same executor at the store's head, without committing.
+/// one — <c>eth_call</c>, <c>eth_estimateGas</c> — it is run by the same executor at the store's head when the requested
+/// header is that head, without committing.
 /// System calls (EIP-4788, EIP-2935, EIP-7002/7251) still go to the EVM, as they do on <c>arkiv-reth</c>.
 /// </summary>
 public sealed class ArkivTransactionProcessor(ITransactionProcessor evm, ArkivBlockContext context, ArkivChain chain) : ITransactionProcessor
@@ -41,7 +42,7 @@ public sealed class ArkivTransactionProcessor(ITransactionProcessor evm, ArkivBl
         if (context.Current is not null) return Replay(transaction, txTracer, opts);
         // The prewarmer runs a block's transactions ahead to load trie nodes; Arkiv's state is native, nothing to warm.
         if (opts.HasFlag(ExecutionOptions.Warmup)) return TransactionResult.Ok;
-        // eth_call and eth_estimateGas restore (CommitAndRestore), simulation builds up: both ask a question at the head.
+        // RPC calls use BuildUp or Restore (CommitAndRestore). Both ask a question at the head.
         if (opts.HasFlag(ExecutionOptions.Restore) || opts.HasFlag(ExecutionOptions.BuildUp)) return Call(transaction, txTracer);
         // What is left re-runs a past transaction off its block to trace it (Commit | SkipValidation). An Arkiv
         // transaction is no EVM execution, so that would answer with outcomes it never had; arkiv-reth has no tracing.
@@ -96,7 +97,7 @@ public sealed class ArkivTransactionProcessor(ITransactionProcessor evm, ArkivBl
         JsonElement response;
         try
         {
-            response = chain.Call(new
+            response = chain.Call(header, new
             {
                 from = (transaction.SenderAddress ?? Address.Zero).ToString(),
                 to = transaction.To?.ToString(),
