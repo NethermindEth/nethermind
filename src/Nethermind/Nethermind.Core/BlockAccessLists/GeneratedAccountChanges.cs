@@ -66,6 +66,8 @@ public class GeneratedAccountChanges(Address address) : IComparable<GeneratedAcc
         return result;
     }
 
+    internal int StorageItemCount => _storageChanges.Count + _storageReads.Count;
+
     /// <remarks>Structs, so the sorts call them directly rather than through a comparer object.</remarks>
     private readonly struct SlotKeyOrder : IComparer<GeneratedSlotChanges>
     {
