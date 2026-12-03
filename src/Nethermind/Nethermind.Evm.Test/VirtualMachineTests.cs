@@ -4383,6 +4383,40 @@ public sealed class VirtualMachineExtensionHooksTests
     }
 
     [Test]
+    public void Value_transfer_create_precheck_rejects_creator_nonce_change()
+    {
+        byte[] initCode = [(byte)Instruction.STOP];
+        Address creator = SenderRecipientAndMiner.Default.Recipient;
+        Address originalAddress = ContractAddress.From(creator, UInt256.Zero);
+        Address changedAddress = ContractAddress.From(creator, UInt256.One);
+        _hookedMachine.IncrementCreatorNonceOnCreatePrecheck = true;
+
+        byte[] code = Prepare.EvmCode
+            .Create(initCode, 7)
+            .MSTORE(0)
+            .RETURNDATASIZE().MSTORE(32)
+            .RETURN(0, 64)
+            .Done;
+        (Block block, Transaction transaction) prepared = PrepareTx(code, value: 0);
+        UInt256 creatorBalance = _worldState.GetBalance(creator);
+        TestAllTracerWithOutput result = ExecutePrepared(prepared);
+        byte[] output = result.ReturnValue!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Error, Is.Null);
+            Assert.That(ReadWord(output, 0), Is.EqualTo(UInt256.Zero), "changed target is rejected");
+            Assert.That(ReadWord(output, 1), Is.EqualTo(UInt256.Zero), "RETURNDATASIZE");
+            Assert.That(_worldState.GetBalance(changedAddress), Is.EqualTo(UInt256.Zero), "changed target remains untouched");
+            Assert.That(_worldState.GetBalance(originalAddress), Is.EqualTo(UInt256.Zero), "original target remains untouched");
+            Assert.That(_worldState.GetBalance(creator), Is.EqualTo(creatorBalance), "creator balance remains untouched");
+            Assert.That(_worldState.GetNonce(creator), Is.EqualTo(1UL), "the precheck hook increment persists");
+            Assert.That(_hookedMachine.ValueTransferCreatePrechecks, Is.EqualTo([(creator, originalAddress, (UInt256)7)]));
+            Assert.That(result.ActionRevertOutputs, Is.EqualTo([Array.Empty<byte>()]), "mismatched target has empty revert data");
+        }
+    }
+
+    [Test]
     public void Creation_rejected_at_the_nonce_limit_has_the_same_outcome_with_and_without_value([Values] bool salted, [Values(0, 7)] int value)
     {
         byte[] initCode = [(byte)Instruction.STOP];
@@ -4804,6 +4838,7 @@ public sealed class VirtualMachineExtensionHooksTests
         public ulong ValueTransferRevertGas { get; set; }
         public List<(Address Creator, Address ContractAddress, UInt256 Value)> ValueTransferCreatePrechecks { get; } = [];
         public (UInt256 Location, byte Value)? CreateInitCodeMutation { get; set; }
+        public bool IncrementCreatorNonceOnCreatePrecheck { get; set; }
         public bool ClearTopLevelAccessList { get; set; }
 
         /// <summary>Whether the machine opts in to its opcode hooks; set before the first transaction, which resolves its dispatch table.</summary>
@@ -4879,6 +4914,9 @@ public sealed class VirtualMachineExtensionHooksTests
         protected internal override byte[]? OnValueTransferCreatePrecheck(Address creator, Address contractAddress, in UInt256 value)
         {
             ValueTransferCreatePrechecks.Add((creator, contractAddress, value));
+            if (IncrementCreatorNonceOnCreatePrecheck)
+                WorldState.IncrementNonce(creator);
+
             if (CreateInitCodeMutation is { } mutation)
             {
                 UInt256 location = mutation.Location;
