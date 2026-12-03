@@ -4,6 +4,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,6 +33,8 @@ namespace Nethermind.JsonRpc.Benchmark;
 /// With <see cref="FilterMode.Same"/> every logs subscriber watches the same contract and every receipts subscriber is
 /// unfiltered; with <see cref="FilterMode.Own"/> each watches its own contract or transaction, so nothing can be shared;
 /// <see cref="FilterMode.Mixed"/> adds one unfiltered subscriber to those.
+/// <see cref="FilterMode.OwnWithChurn"/> replaces one subscription before each block. In the sparse
+/// <see cref="FilterMode.SharedKey"/> case, pairs of distinct predicates match the same address or transaction hash.
 /// </remarks>
 public class ReceiptsSubscriptionFanOutBenchmarks
 {
@@ -52,10 +55,13 @@ public class ReceiptsSubscriptionFanOutBenchmarks
     [ParamsSource(nameof(FilterModes))]
     public FilterMode Filters { get; set; }
 
-    public enum FilterMode { Same, Own, Mixed }
+    public enum FilterMode { Same, Own, Mixed, OwnWithChurn, SharedKey }
 
     private readonly FakeReceiptMonitor _monitor = new();
     private FilterStore _filterStore = null!;
+    private SubscriptionFactory _factory = null!;
+    private string?[] _filters = null!;
+    private int _replace;
     private Subscription[] _subscriptions = null!;
     private BlockHeader _header = null!;
     private TxReceipt[] _receipts = null!;
@@ -91,10 +97,10 @@ public class ReceiptsSubscriptionFanOutBenchmarks
         _header.Bloom = new Bloom(allLogs);
 
         _filterStore = new FilterStore(new TimerFactory());
-        SubscriptionFactory factory = new();
+        _factory = new();
         IBlockTree blockTree = Substitute.For<IBlockTree>();
-        factory.RegisterLogsSubscription(_monitor, _filterStore, blockTree, NullLogManager.Instance);
-        factory.RegisterTransactionReceiptsSubscription(_monitor, blockTree, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        _factory.RegisterLogsSubscription(_monitor, _filterStore, blockTree, NullLogManager.Instance);
+        _factory.RegisterTransactionReceiptsSubscription(_monitor, blockTree, MainnetSpecProvider.Instance, NullLogManager.Instance);
 
         bool isLogs = Kind == SubscriptionType.EthSubscription.Logs;
         bool same = Filters == FilterMode.Same;
@@ -106,13 +112,17 @@ public class ReceiptsSubscriptionFanOutBenchmarks
             (false, true) => Subscribers,
             (false, false) => Math.Min(Receipts, Subscribers) + unfiltered,
         };
-        _subscriptions = [.. Enumerable.Range(0, Subscribers + unfiltered).Select(i => factory.CreateSubscription(new SerializingClient(this), Kind, (isLogs, same) switch
+        if (Filters == FilterMode.SharedKey) _expectedMessages *= 2;
+        _filters = [.. Enumerable.Range(0, Subscribers + unfiltered).Select(i => (isLogs, same) switch
         {
             _ when i == Subscribers => null,
+            (true, _) when Filters == FilterMode.SharedKey => $"{{\"address\":\"{contracts[i / 2]}\",\"topics\":[[\"{TestItem.KeccakA}\",\"{TransactionHash(i + Subscribers)}\"]]}}",
+            (false, _) when Filters == FilterMode.SharedKey => $"{{\"transactionHashes\":[\"{TransactionHash(i / 2)}\",\"{TransactionHash(i + Subscribers)}\"]}}",
             (true, _) => $"{{\"address\":\"{contracts[i % addresses]}\"}}",
             (false, true) => null,
             (false, false) => $"{{\"transactionHashes\":[\"{TransactionHash(i)}\"]}}",
-        }))];
+        })];
+        _subscriptions = [.. _filters.Select(filter => _factory.CreateSubscription(new SerializingClient(this), Kind, filter))];
     }
 
     private static Hash256 TransactionHash(int index) => Keccak.Compute(BitConverter.GetBytes(index));
@@ -126,19 +136,33 @@ public class ReceiptsSubscriptionFanOutBenchmarks
     {
         const int blocks = 200;
         long before = GC.GetTotalAllocatedBytes(precise: true);
-        for (int i = 0; i < blocks; i++) DeliverBlock();
-        Console.WriteLine($"// AllocatedPerBlock {Kind} {Subscribers} {Filters}: {(GC.GetTotalAllocatedBytes(precise: true) - before) / blocks} B");
+        long handlerTicks = 0;
+        for (int i = 0; i < blocks; i++) handlerTicks += DeliverAndTimeHandler();
+        long bytes = (GC.GetTotalAllocatedBytes(precise: true) - before) / blocks;
+        Console.WriteLine($"// {Kind} {Subscribers} {Filters}: {bytes} B/block, {Stopwatch.GetElapsedTime(0, handlerTicks).TotalMicroseconds / blocks:F2} us/block in ReceiptsInserted");
 
         foreach (Subscription subscription in _subscriptions) subscription.Dispose();
         _filterStore.Dispose();
     }
 
     [Benchmark]
-    public void DeliverBlock()
+    public void DeliverBlock() => DeliverAndTimeHandler();
+
+    private long DeliverAndTimeHandler()
     {
+        if (Filters == FilterMode.OwnWithChurn)
+        {
+            Subscription previous = _subscriptions[_replace];
+            previous.Dispose();
+            _subscriptions[_replace] = _factory.CreateSubscription(previous.JsonRpcDuplexClient, Kind, _filters[_replace]);
+            _replace = (_replace + 1) % Subscribers;
+        }
         Volatile.Write(ref _pending, _expectedMessages);
+        long start = Stopwatch.GetTimestamp();
         _monitor.Raise(new ReceiptsEventArgs(_header, _receipts));
+        long elapsed = Stopwatch.GetTimestamp() - start;
         _delivered.Wait();
+        return elapsed;
     }
 
     private void OnSent()
@@ -179,5 +203,5 @@ public class ReceiptsSubscriptionFanOutBenchmarks
 public class SparseReceiptsSubscriptionFanOutBenchmarks : ReceiptsSubscriptionFanOutBenchmarks
 {
     public override IEnumerable<int> SubscriberCounts => [5_000, 10_000];
-    public override IEnumerable<FilterMode> FilterModes => [FilterMode.Own];
+    public override IEnumerable<FilterMode> FilterModes => [FilterMode.Own, FilterMode.OwnWithChurn, FilterMode.SharedKey];
 }

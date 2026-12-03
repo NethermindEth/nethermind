@@ -335,7 +335,16 @@ public class ReceiptsEventPayloadCacheTests
         Hash256[] alternatives = addressCount == 65
             ? [TestItem.KeccakA, .. Enumerable.Range(0, 65).Select(i => Keccak.Compute(BitConverter.GetBytes(i)))]
             : [TestItem.KeccakA, TestItem.KeccakA];
-        (CollectingClient client, Subscription subscription) = fixture.SubscribeToLogs(addresses, 2, [alternatives, null]);
+        Hash256[]?[] topics = [alternatives, []];
+        Hash256[] original = [.. alternatives];
+        (CollectingClient client, Subscription subscription) = fixture.SubscribeToLogs(addresses, 2, topics);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(alternatives, Is.EqualTo(original));
+            Assert.That(topics[1], Is.Empty);
+        }
+        Array.Fill(alternatives, TestItem.KeccakC);
+        topics[1] = [TestItem.KeccakC];
         BlockHeader header = Build.A.BlockHeader.TestObject;
         LogEntry shortLog = new(TestItem.AddressA, [], [TestItem.KeccakA]);
         LogEntry wrongTopic = new(TestItem.AddressA, [], [TestItem.KeccakB, TestItem.KeccakA]);
@@ -434,12 +443,13 @@ public class ReceiptsEventPayloadCacheTests
     }
 
     [Test]
-    public void Dense_log_filter_streams_from_its_first_match_when_the_block_exceeds_the_location_budget()
+    public void Dense_log_filter_streams_from_its_first_match_when_the_block_exceeds_the_location_budget([Values(1, 65)] int addressCount)
     {
         const int matches = 5_000;
         using Fixture fixture = new();
         fixture.SubscribeToLogs(TestItem.AddressC, 0);
-        (CollectingClient client, Subscription sub) = fixture.SubscribeToLogs(TestItem.AddressA, matches);
+        Address[] addresses = [TestItem.AddressA, .. Enumerable.Range(1, addressCount - 1).Select(i => Address.FromNumber((uint)i))];
+        (CollectingClient client, Subscription sub) = fixture.SubscribeToLogs(addresses, matches);
         LogEntry miss = new(TestItem.AddressB, [], []);
         LogEntry hit = new(TestItem.AddressA, [], []);
         TxReceipt prefix = Build.A.Receipt.WithLogs(miss, miss).TestObject;

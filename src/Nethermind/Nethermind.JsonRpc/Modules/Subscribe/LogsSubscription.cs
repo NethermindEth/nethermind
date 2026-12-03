@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Facade.Filters;
@@ -70,20 +71,26 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
         private static Hash256[]?[] NormalizeTopics(IEnumerable<Hash256[]?>? topics)
         {
-            if (topics is null) return [];
-            List<Hash256[]?> slots = [];
-            foreach (Hash256[]? slot in topics)
+            Hash256[]?[] slots = topics?.ToArray() ?? [];
+            for (int i = 0; i < slots.Length; i++)
             {
-                if (slot is not { Length: > 0 }) slots.Add(null);
-                else if (slot.Length == 1) slots.Add([slot[0]]);
-                else
+                if (slots[i] is not { Length: > 0 } slot)
                 {
-                    Hash256[] sorted = [.. new HashSet<Hash256>(slot)];
-                    Array.Sort(sorted);
-                    slots.Add(sorted);
+                    slots[i] = null;
+                    continue;
                 }
+                Hash256[] sorted = (Hash256[])slot.Clone();
+                if (sorted.Length > 1)
+                {
+                    Array.Sort(sorted);
+                    int count = 1;
+                    for (int j = 1; j < sorted.Length; j++)
+                        if (sorted[j] != sorted[count - 1]) sorted[count++] = sorted[j];
+                    if (count != sorted.Length) Array.Resize(ref sorted, count);
+                }
+                slots[i] = sorted;
             }
-            return [.. slots];
+            return slots;
         }
 
         /// <summary>Creates the cache the logs subscriptions of one factory share their serialized logs through.</summary>

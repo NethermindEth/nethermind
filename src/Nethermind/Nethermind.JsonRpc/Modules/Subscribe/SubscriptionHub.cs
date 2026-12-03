@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace Nethermind.JsonRpc.Modules.Subscribe;
@@ -61,4 +62,23 @@ internal sealed class BroadcastHub<T, TEvent>(
     protected override void Attach() => attach(OnEvent);
     protected override void Detach() => detach(OnEvent);
     private void OnEvent(object? sender, TEvent e) => dispatch(Snapshot(), e);
+}
+
+/// <summary>Stores the first member of a dispatch bucket inline. Shared keys allocate overflow storage on their second member.</summary>
+internal struct SubscriptionBucket<T>(T first) where T : class
+{
+    public readonly T First = first;
+    private List<T>? _additional;
+
+    public readonly int Count => 1 + (_additional?.Count ?? 0);
+    public readonly T this[int index] => index == 0 ? First : _additional![index - 1];
+
+    public void Add(T member) => (_additional ??= []).Add(member);
+
+    public static void AddTo<TKey>(Dictionary<TKey, SubscriptionBucket<T>> index, TKey key, T member) where TKey : notnull
+    {
+        ref SubscriptionBucket<T> bucket = ref CollectionsMarshal.GetValueRefOrAddDefault(index, key, out bool exists);
+        if (exists) bucket.Add(member);
+        else bucket = new(member);
+    }
 }

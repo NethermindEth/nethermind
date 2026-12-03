@@ -76,15 +76,15 @@ public class TransactionReceiptsSubscription : Subscription
 
     internal sealed class Hub(IReceiptMonitor monitor, ISpecProvider specProvider) : SubscriptionHub<TransactionReceiptsSubscription, Hub.Index>
     {
-        internal sealed class Group
+        internal sealed class Group(TransactionReceiptsSubscription first)
         {
-            public readonly List<TransactionReceiptsSubscription> Members = [];
+            public SubscriptionBucket<TransactionReceiptsSubscription> Members = new(first);
         }
 
         internal sealed class Index
         {
             public readonly List<TransactionReceiptsSubscription> AllReceipts = [];
-            public readonly Dictionary<ValueHash256, List<Group>> ByHash = [];
+            public readonly Dictionary<ValueHash256, SubscriptionBucket<Group>> ByHash = [];
         }
 
         protected override void Attach() => monitor.ReceiptsInserted += OnReceipts;
@@ -103,14 +103,11 @@ public class TransactionReceiptsSubscription : Subscription
                 }
                 if (!groups.TryGetValue(hashes, out Group? group))
                 {
-                    groups.Add(hashes, group = new());
+                    groups.Add(hashes, group = new(sub));
                     foreach (ValueHash256 hash in hashes)
-                    {
-                        if (!index.ByHash.TryGetValue(hash, out List<Group>? watchers)) index.ByHash.Add(hash, watchers = []);
-                        watchers.Add(group);
-                    }
+                        SubscriptionBucket<Group>.AddTo(index.ByHash, hash, group);
                 }
-                group.Members.Add(sub);
+                else group.Members.Add(sub);
             }
             return index;
         }
@@ -132,10 +129,11 @@ public class TransactionReceiptsSubscription : Subscription
             for (int i = 0; i < e.TxReceipts.Length; i++)
             {
                 TxReceipt receipt = e.TxReceipts[i];
-                if (receipt.TxHash is { } hash && index.ByHash.TryGetValue(hash.ValueHash256, out List<Group>? groups))
+                if (receipt.TxHash is { } hash && index.ByHash.TryGetValue(hash.ValueHash256, out SubscriptionBucket<Group> groups))
                 {
-                    foreach (Group group in groups)
+                    for (int g = 0; g < groups.Count; g++)
                     {
+                        Group group = groups[g];
                         matched ??= [];
                         if (!matched.TryGetValue(group, out Batch? batch))
                             matched.Add(group, batch = new(e, spec ??= specProvider.GetSpec(e.BlockHeader), []));
@@ -146,7 +144,11 @@ public class TransactionReceiptsSubscription : Subscription
             }
             if (matched is null) return;
             foreach ((Group group, Batch batch) in matched)
-                foreach (TransactionReceiptsSubscription sub in group.Members) sub.ScheduleAction(sub._send, batch);
+                for (int i = 0; i < group.Members.Count; i++)
+                {
+                    TransactionReceiptsSubscription sub = group.Members[i];
+                    sub.ScheduleAction(sub._send, batch);
+                }
         }
     }
 
