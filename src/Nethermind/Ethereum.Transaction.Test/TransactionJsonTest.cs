@@ -324,8 +324,8 @@ public class TransactionJsonTest : GeneralStateTestBase
     public void Frame_transaction_txbytes_decode_from_the_pooled_wrapper_or_the_payload([Values] bool pooled)
     {
         Nethermind.Core.Transaction frameTx = pooled
-            ? FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.DefaultSelfVerify())
-            : FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DefaultSelfVerify());
+            ? FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.SelfVerify())
+            : FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify());
         frameTx.ChainId = BlockchainIds.Mainnet;
         frameTx.DecodedMaxFeePerGas = 7;
         if (!pooled) frameTx.BlobVersionedHashes = [TestItem.KeccakA.BytesToArray()];

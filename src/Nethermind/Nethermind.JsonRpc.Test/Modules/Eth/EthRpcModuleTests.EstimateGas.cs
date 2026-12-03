@@ -42,7 +42,7 @@ public partial class EthRpcModuleTests
         Frames =
         [
             PlaceholderProofFrame(),
-            new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, Data = new byte[] { 0 } },
+            new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment },
             new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = new Address("0x000000000000000000000000000000000000dead"), Value = 1 },
         ],
     };
@@ -56,7 +56,7 @@ public partial class EthRpcModuleTests
         Frames =
         [
             PlaceholderProofFrame(FrameTxTestFrames.Secp256k1ProofGas),
-            new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000, Data = new byte[] { 0 } },
+            new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000 },
             new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000 },
         ],
     };

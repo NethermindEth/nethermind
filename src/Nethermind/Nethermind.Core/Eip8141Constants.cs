@@ -40,14 +40,16 @@ public static class Eip8141Constants
     public const int MaxPendingTxsUsingNonCanonicalPaymaster = 1;
 
     public static readonly Address EntryPointAddress = new("0x00000000000000000000000000000000000000aa");
-    // EIP8141-ISSUE: the spec leaves the three verifier precompile addresses TBD. These placeholders sit in the
+    // EIP8141-ISSUE: the spec leaves the three protocol verifier addresses TBD. These placeholders sit in the
     // EIP-1352 precompile range, outside the active precompiles and the 0x0100-0x01ff range EIP-7587 reserves for RIPs.
     public static readonly Address Secp256k1VerifierAddress = new("0x00000000000000000000000000000000000081a1");
     public static readonly Address P256VerifierAddress = new("0x00000000000000000000000000000000000081a2");
     public static readonly Address LeanSphincsVerifierAddress = new("0x00000000000000000000000000000000000081a3");
 
-    /// <summary>Whether <paramref name="address"/> is one of the EIP-8141 verifier precompiles.</summary>
-    public static bool IsVerifierPrecompile(Address address) =>
+    /// <summary>Whether <paramref name="address"/> is one of the EIP-8141 protocol verifiers.</summary>
+    /// <remarks>A protocol verifier is claim-only, not a precompile: only a proof frame evaluates it, and any other
+    /// message call to it halts.</remarks>
+    public static bool IsProtocolVerifier(Address address) =>
         address == Secp256k1VerifierAddress || address == P256VerifierAddress || address == LeanSphincsVerifierAddress;
 
     public static readonly Address ExpiryVerifierAddress = new("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf");

@@ -30,7 +30,7 @@ public class TransactionsMessageSerializerTests
         TransactionsMessageSerializer serializer = new();
         // A frame transaction with a segregated proof travels in the pooled wrapper, which is longer than its canonical form.
         Transaction transaction = type == TxType.FrameTx
-            ? FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.DefaultSelfVerify())
+            ? FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.SelfVerify())
             : Build.A.Transaction.WithType(type).WithAuthorizationCodeIfAuthorizationListTx().SignedAndResolved().TestObject;
         using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2) { transaction, transaction });
 

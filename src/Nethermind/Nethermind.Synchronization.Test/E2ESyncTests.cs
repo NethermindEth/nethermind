@@ -905,7 +905,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
                     ChainId = specProvider.ChainId,
                     Nonce = nonce,
                     SenderAddress = serverKey.Address,
-                    Frames = [FrameTxTestFrames.Secp256k1Proof(serverKey.Address), FrameTxTestFrames.DefaultSelfVerify(proofIndex: 0, gasLimit: 60_000)],
+                    Frames = [FrameTxTestFrames.Secp256k1Proof(serverKey.Address), FrameTxTestFrames.SelfVerify(gasLimit: 60_000)],
                     GasPrice = 10.GWei,
                     DecodedMaxFeePerGas = 10.GWei,
                     MaxFee = 1.Ether,

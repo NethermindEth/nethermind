@@ -77,7 +77,7 @@ internal class FrameTxProofFilterTests
         yield return Case("AFrameEditedAfterSigningIsRejected", static () =>
         {
             Transaction tx = Signed(TestItem.PrivateKeyA);
-            tx.Frames![^1] = DefaultSelfVerify(0, PrefixFrameGas + 1);
+            tx.Frames![^1] = SelfVerify(PrefixFrameGas + 1);
             return tx;
         }, FrameTxValidation.ProofClaimDoesNotHold);
 
@@ -252,8 +252,8 @@ internal class FrameTxProofFilterTests
     [Test]
     public void Accept_HeldClaimResubmittedBesideAlteredClaim_VerifiesOnlyTheAlteredClaim()
     {
-        CountingPrecompile secp256k1 = new(Secp256k1VerifierPrecompile.Instance);
-        FrameTxProofFilter filter = CreateFilter(verifierPrecompiles: _ => secp256k1);
+        CountingPrecompile secp256k1 = new(Secp256k1ProtocolVerifier.Instance);
+        FrameTxProofFilter filter = CreateFilter(protocolVerifiers: _ => secp256k1);
         TxFrame held = DigestProof(TestItem.PrivateKeyB, 1);
         TxFrame other = DigestProof(TestItem.PrivateKeyC, 2);
         Assert.That(Accept(filter, FrameTx(TestItem.AddressA, held, other, SelfVerify(PrefixFrameGas))), Is.EqualTo(AcceptTxResult.Accepted));
@@ -328,9 +328,9 @@ internal class FrameTxProofFilterTests
     {
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
-        LeanSphincsVerifierPrecompile faulting = new(new FaultingLeanSphincsVerifier());
+        LeanSphincsProtocolVerifier faulting = new(new FaultingLeanSphincsVerifier());
         FrameTxProofFilter filter = new(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(),
-            verifierPrecompiles: address => address == Eip8141Constants.LeanSphincsVerifierAddress ? faulting : FrameTxProofVerifier.GetVerifierPrecompile(address));
+            protocolVerifiers: address => address == Eip8141Constants.LeanSphincsVerifierAddress ? faulting : FrameTxProofVerifier.GetProtocolVerifier(address));
         Transaction tx = SignedWithProof(TestItem.PrivateKeyA, Secp256k1Proof(TestItem.AddressA),
             Proof(Eip8141Constants.LeanSphincsVerifierAddress, TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes,
                 new byte[Eip8141Constants.LeanSphincsSignatureSize], Eip8038Constants.WarmAccess + Eip8141Constants.LeanSphincsVerifierGasCost));
@@ -395,11 +395,11 @@ internal class FrameTxProofFilterTests
         return filter.Accept(tx, ref state, TxHandlingOptions.None);
     }
 
-    private static FrameTxProofFilter CreateFilter(IChainHeadInfoProvider? headInfo = null, Func<Address, IPrecompile?>? verifierPrecompiles = null)
+    private static FrameTxProofFilter CreateFilter(IChainHeadInfoProvider? headInfo = null, Func<Address, IPrecompile?>? protocolVerifiers = null)
     {
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetCurrentHeadSpec().Returns(Eip8141Prototype.Instance);
-        return new FrameTxProofFilter(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(), headInfo, verifierPrecompiles);
+        return new FrameTxProofFilter(specProvider, LimboLogs.Instance.GetClassLogger<FrameTxProofFilterTests>(), headInfo, protocolVerifiers);
     }
 
     /// <summary>A default-code self relay by <see cref="TestItem.AddressA"/> on its secp256k1 proof frame, led by
@@ -409,7 +409,7 @@ internal class FrameTxProofFilterTests
 
     private static Transaction SignedWithProof(PrivateKey key, TxFrame senderProof, params TxFrame[] otherProofs)
     {
-        Transaction tx = FrameTx(TestItem.AddressA, [senderProof, .. otherProofs, DefaultSelfVerify(0, PrefixFrameGas)]);
+        Transaction tx = FrameTx(TestItem.AddressA, [senderProof, .. otherProofs, SelfVerify(PrefixFrameGas)]);
         SignSecp256k1(tx, key);
         return tx;
     }

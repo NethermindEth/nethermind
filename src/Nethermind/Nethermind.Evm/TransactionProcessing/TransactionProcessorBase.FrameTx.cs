@@ -12,7 +12,6 @@ using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.CodeAnalysis;
 using Nethermind.Evm.GasPolicy;
-using Nethermind.Evm.Precompiles;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Int256;
@@ -696,8 +695,8 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
                 frameContext.CurrentFrameIndex = i;
 
-                // The pool evaluated a verifier precompile's claim directly, gas included, so only its charge is left.
-                if (frame.IsProof && opts.HasFlag(ExecutionOptions.FrameProofsPreVerified) && IsActiveVerifierPrecompile(frame, sender, spec))
+                // The pool evaluated a protocol verifier's claim directly, gas included, so only its charge is left.
+                if (frame.IsProof && opts.HasFlag(ExecutionOptions.FrameProofsPreVerified) && Eip8141Constants.IsProtocolVerifier(frame.Target ?? sender))
                 {
                     if (frame.ExecutionGasLimit > maxVerifyGas - verifyGasUsed)
                     {
@@ -816,13 +815,6 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return TransactionResult.Ok;
     }
 
-    /// <summary>Whether <paramref name="frame"/>, a proof frame, targets a verifier precompile active at <paramref name="spec"/>.</summary>
-    private static bool IsActiveVerifierPrecompile(TxFrame frame, Address sender, IReleaseSpec spec)
-    {
-        Address verifier = frame.Target ?? sender;
-        return Eip8141Constants.IsVerifierPrecompile(verifier) && spec.IsPrecompile(verifier);
-    }
-
     /// <summary>Whether frame <paramref name="i"/> is a <c>deploy</c> frame opening the validation prefix.</summary>
     /// <remarks>Positional, as RecognizedPrefixLength reaches a deploy frame only past the optional protocol verifier frames.
     /// Spells the same prologue rule as <see cref="FrameTxValidation.ApprovalSearchStart"/>; a grammar change touches both.</remarks>
@@ -873,9 +865,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.Revert, isTracingInstructions);
         }
 
-        // EIP-8141: a precompile dispatches in every mode, leaving default code to a VERIFY frame's codeless
-        // non-precompile target. The repository decides what is a precompile, being what dispatches the frame.
+        // EIP-8141: a precompile dispatches in every mode and a protocol verifier halts in every mode, leaving default
+        // code to a VERIFY frame's other codeless targets. The repository decides what is a precompile, being what dispatches the frame.
         if (frame.Mode == FrameMode.Verify
+            && !Eip8141Constants.IsProtocolVerifier(resolvedTarget)
             && _codeInfoRepository.GetPrecompile(resolvedTarget, spec) is null
             && WorldState.GetCodeHash(resolvedTarget) == Keccak.OfAnEmptyString)
         {
@@ -920,6 +913,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             // Read only once the access is paid for.
             WorldState.AddAccountRead(delegation);
             codeInfo = _codeInfoRepository.GetDelegatedCodeInfo(delegation, spec);
+        }
+        else if (ProtocolVerifiers.IsActive(resolvedTarget, spec))
+        {
+            codeInfo = ProtocolVerifiers.HaltingCode;
         }
 
         if (delegation is null && codeInfo.IsEmpty && TTracing.IsActive)
@@ -996,10 +993,11 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         return substate;
     }
 
-    /// <summary>EIP-8141 proof frame: calls <paramref name="verifier"/> in the pure context with calldata
-    /// <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
-    /// <remarks>The claim holds iff the call succeeds. The frame runs under its own EIP-2929 access sets holding only the
-    /// precompiles, so a contract verifier is charged cold and warms nothing for later frames.</remarks>
+    /// <summary>EIP-8141 proof frame: evaluates a protocol verifier natively, or calls a contract verifier in the pure
+    /// context, on the input <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
+    /// <remarks>The claim holds iff the evaluation or the call succeeds. The frame runs under its own EIP-2929 access sets holding
+    /// only the precompiles and the protocol verifiers, so a contract verifier is charged cold and warms nothing for later frames.
+    /// A precompile is no verifier: it does not take <c>key || msg || proof</c>, and some succeed on any input.</remarks>
     /// <param name="gasUsed">Always the frame's full <see cref="TxFrame.ExecutionGasLimit"/>.</param>
     private TransactionSubstate ExecuteProofFrame<TTracing>(TxFrame frame, Address verifier, FrameTxContext frameContext, IReleaseSpec spec, ITxTracer tracer, out ulong gasUsed)
         where TTracing : struct, IFlag
@@ -1007,11 +1005,10 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         gasUsed = frame.ExecutionGasLimit;
         bool isTracingInstructions = TTracing.IsActive && _tracerFlags.IsTracingInstructions;
 
-        using StackAccessTracker accessTracker = new(TTracing.IsActive && _tracerFlags.IsTracingAccess);
-        IPrecompile? precompile = _codeInfoRepository.GetPrecompile(verifier, spec);
-        bool isPrecompile = precompile is not null;
+        bool isProtocolVerifier = Eip8141Constants.IsProtocolVerifier(verifier);
+        bool isPrecompile = !isProtocolVerifier && spec.IsPrecompile(verifier);
         ulong entryExecution = spec.UseHotAndColdStorage
-            ? isPrecompile ? Eip8038Constants.WarmAccess : TGasPolicy.GetColdAccountAccessCost(spec)
+            ? isProtocolVerifier || isPrecompile ? Eip8038Constants.WarmAccess : TGasPolicy.GetColdAccountAccessCost(spec)
             : 0;
         TGasPolicy gas = TGasPolicy.FromFrameLimits(frame.ExecutionGasLimit, 0);
         if (!TGasPolicy.TryConsume(ref gas, entryExecution))
@@ -1019,8 +1016,18 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
         }
 
+        if (isProtocolVerifier)
+        {
+            return EvaluateProtocolVerifier(frame, verifier, frameContext, spec, entryExecution, isTracingInstructions, TTracing.IsActive);
+        }
+
+        if (isPrecompile)
+        {
+            return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+        }
+
         WorldState.AddAccountRead(verifier);
-        if (!isPrecompile && WorldState.GetCodeHash(verifier) == Keccak.OfAnEmptyString)
+        if (WorldState.GetCodeHash(verifier) == Keccak.OfAnEmptyString)
         {
             return new TransactionSubstate(EvmExceptionType.Revert, isTracingInstructions);
         }
@@ -1033,33 +1040,9 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
 
         // The guest's dispatch does not enforce the pure context, so it refuses a contract verifier rather than
         // prove a claim a node would reject.
-        if (ZkEvmFlag.IsActive && !isPrecompile) ThrowContractVerifierUnsupportedInGuest();
+        if (ZkEvmFlag.IsActive) ThrowContractVerifierUnsupportedInGuest();
 
-        // A signer recovered ahead of execution, never in the guest, settles the secp256k1 verifier without running it.
-        // Its data gas does not depend on msg, so the unresolved data prices it.
-        if (!ZkEvmFlag.IsActive && !TTracing.IsActive && precompile is not null && verifier == Eip8141Constants.Secp256k1VerifierAddress && frame.HasSecp256k1Recovery()
-            && entryExecution + precompile.BaseGasCost(spec) + precompile.DataGasCost(frame.Data, spec) <= frame.ExecutionGasLimit
-            && frame.TryGetSecp256k1Recovery(frame.ProvesSigHash ? frameContext.SigHash : new ValueHash256(frame.GetProofMsg()), out Address? signer))
-        {
-            return frame.GetProofKey()[(Hash256.Size - Address.Size)..].SequenceEqual(signer.Bytes)
-                   && frame.GetProofKey()[..(Hash256.Size - Address.Size)].IndexOfAnyExcept((byte)0) < 0
-                ? new TransactionSubstate(ReadOnlyMemory<byte>.Empty, refund: 0, destroyList: null, logs: null, shouldRevert: false)
-                : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
-        }
-
-        ReadOnlyMemory<byte> inputData = frame.Data;
-        if (frame.ProvesSigHash)
-        {
-            byte[] input = frame.Data.ToArray();
-            frameContext.SigHash.Bytes.CopyTo(input.AsSpan(Hash256.Size));
-            inputData = input;
-        }
-
-        // A precompile that rejects its input fails as if out of gas, which a simulation must tell apart from a frame
-        // that cannot afford its verifier.
-        bool affordsPrecompile = precompile is not null
-            && entryExecution + precompile.BaseGasCost(spec) + precompile.DataGasCost(inputData, spec) <= frame.ExecutionGasLimit;
-
+        ReadOnlyMemory<byte> inputData = ResolveClaimInput(frame, frameContext);
         if (EvmPooledMemory.IsSwizzled) inputData = SwizzledMemory.FromNatural(inputData.Span);
 
         using ExecutionEnvironment env = ExecutionEnvironment.Rent(
@@ -1071,6 +1054,7 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             value: in UInt256.Zero,
             inputData: in inputData);
 
+        using StackAccessTracker accessTracker = new(TTracing.IsActive && _tracerFlags.IsTracingAccess);
         Snapshot snapshot = WorldState.TakeSnapshot();
         if (spec.UseHotAndColdStorage) accessTracker.WarmUp(verifier);
 
@@ -1090,13 +1074,53 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         {
             WorldState.Restore(snapshot);
             VirtualMachineStatics.RestoreRipemdTouch(WorldState, spec, substate.ShouldRestoreRipemdTouch);
-            if (affordsPrecompile && substate.EvmExceptionType == EvmExceptionType.OutOfGas)
-            {
-                return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
-            }
         }
 
         return substate;
+    }
+
+    /// <summary>Evaluates a protocol verifier natively: its claim holds iff the frame's gas covers the verifier's cost after
+    /// <paramref name="entryExecution"/> and the verifier accepts the proof.</summary>
+    /// <remarks>Reads no state, so the verifier enters no EIP-7928 block access list. One that rejects its input fails apart from
+    /// running out of gas, which a simulation must tell from a frame that cannot afford its verifier.</remarks>
+    private TransactionSubstate EvaluateProtocolVerifier(TxFrame frame, Address verifier, FrameTxContext frameContext, IReleaseSpec spec,
+        ulong entryExecution, bool isTracingInstructions, bool isTracing)
+    {
+        // Resolved through the repository, which registers the verifiers' native evaluation.
+        if (_codeInfoRepository.GetPrecompile(verifier, spec) is not { } protocolVerifier)
+        {
+            return new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+        }
+
+        // Its gas does not depend on msg, so the unresolved data prices it.
+        if (entryExecution + protocolVerifier.BaseGasCost(spec) + protocolVerifier.DataGasCost(frame.Data, spec) > frame.ExecutionGasLimit)
+        {
+            return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
+        }
+
+        // A signer recovered ahead of execution, never in the guest, settles the secp256k1 verifier without running it.
+        if (!ZkEvmFlag.IsActive && !isTracing && verifier == Eip8141Constants.Secp256k1VerifierAddress && frame.HasSecp256k1Recovery()
+            && frame.TryGetSecp256k1Recovery(frame.ProvesSigHash ? frameContext.SigHash : new ValueHash256(frame.GetProofMsg()), out Address? signer))
+        {
+            return frame.GetProofKey()[(Hash256.Size - Address.Size)..].SequenceEqual(signer.Bytes)
+                   && frame.GetProofKey()[..(Hash256.Size - Address.Size)].IndexOfAnyExcept((byte)0) < 0
+                ? EmptySuccess()
+                : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+        }
+
+        return protocolVerifier.Run(ResolveClaimInput(frame, frameContext), spec)
+            ? EmptySuccess()
+            : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+    }
+
+    /// <summary>A proof frame's <c>key || msg || proof</c>, the canonical signature hash standing in for a zero <c>msg</c>.</summary>
+    private static ReadOnlyMemory<byte> ResolveClaimInput(TxFrame frame, FrameTxContext frameContext)
+    {
+        if (!frame.ProvesSigHash) return frame.Data;
+
+        byte[] input = frame.Data.ToArray();
+        frameContext.SigHash.Bytes.CopyTo(input.AsSpan(Hash256.Size));
+        return input;
     }
 
     [DoesNotReturn, StackTraceHidden]
@@ -1104,11 +1128,11 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         throw new NotSupportedException("EIP-8141 proof frames with a contract verifier are not supported in the zkEVM guest.");
 
     /// <summary>
-    /// EIP-8141 default code of a <c>VERIFY</c> frame whose target has no code: require a one-byte <c>proof_index</c> naming
-    /// a proof frame that proves the target's secp256k1 signature over the canonical signature hash, then APPROVE.
+    /// EIP-8141 default code of a <c>VERIFY</c> frame whose target has no code: require empty data and the claim of the target's
+    /// secp256k1 signature over the canonical signature hash, then APPROVE.
     /// </summary>
-    /// <remarks>Every claim holds by the time a non-proof frame runs, so only the claim's shape is checked. The approval
-    /// runs the same guards as the <c>APPROVE</c> opcode.</remarks>
+    /// <remarks>Every claim holds by the time a non-proof frame runs, so the claim is only looked up, as <c>HASCLAIM</c> does.
+    /// The approval runs the same guards as the <c>APPROVE</c> opcode.</remarks>
     /// <param name="entryExecution">
     /// Execution gas the frame already owes for its target's access, charged before dispatch and known to
     /// fit within <see cref="TxFrame.ExecutionGasLimit"/>.
@@ -1154,27 +1178,15 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
         gasUsed += (ulong)nonceStateGas;
 
         frameContext.ApplyApproval(in plan, resolvedTarget, WorldState, spec, in accessTracker);
-        return DefaultCodeSuccess();
+        return EmptySuccess();
     }
 
-    /// <summary>Whether <paramref name="frame"/>'s data is one byte naming a proof frame whose verifier is
-    /// <c>SECP256K1_VERIFIER</c>, whose key is <paramref name="resolvedTarget"/> and whose <c>msg</c> is zero.</summary>
-    private static bool ProvesDefaultCodeSignature(TxFrame frame, Address resolvedTarget, FrameTxContext frameContext)
-    {
-        if (frame.Data.Length != 1) return false;
+    /// <summary>Whether <paramref name="frame"/>'s data is empty and the transaction proves the claim
+    /// <c>(SECP256K1_VERIFIER, resolvedTarget, sig_hash)</c>.</summary>
+    private static bool ProvesDefaultCodeSignature(TxFrame frame, Address resolvedTarget, FrameTxContext frameContext) =>
+        frame.Data.IsEmpty && frameContext.HasClaim(Eip8141Constants.Secp256k1VerifierAddress, resolvedTarget, frameContext.SigHash);
 
-        int proofIndex = frame.Data.Span[0];
-        if (proofIndex >= frameContext.ProofCount) return false;
-
-        TxFrame proof = frameContext.Frames[proofIndex];
-        ReadOnlySpan<byte> key = proof.GetProofKey();
-        return frameContext.ResolvedTarget(proofIndex) == Eip8141Constants.Secp256k1VerifierAddress
-               && key[..(Hash256.Size - Address.Size)].IndexOfAnyExcept((byte)0) < 0
-               && key[(Hash256.Size - Address.Size)..].SequenceEqual(resolvedTarget.Bytes)
-               && proof.ProvesSigHash;
-    }
-
-    private static TransactionSubstate DefaultCodeSuccess() =>
+    private static TransactionSubstate EmptySuccess() =>
         new(ReadOnlyMemory<byte>.Empty, refund: 0, destroyList: null, logs: null, shouldRevert: false);
 }
 

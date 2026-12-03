@@ -7,7 +7,7 @@ using Nethermind.Crypto;
 
 namespace Nethermind.Evm.Precompiles;
 
-public sealed partial class LeanSphincsVerifierPrecompile
+public sealed partial class LeanSphincsProtocolVerifier
 {
     /// <remarks>The zkEVM guest links no native backend, so there every leanSPHINCS claim is a node fault.</remarks>
     private static ILeanSphincsVerifier DefaultVerifier => GuestLeanSphincsVerifier.Instance;

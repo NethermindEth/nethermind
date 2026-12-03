@@ -413,6 +413,44 @@ public class BlockDecoderTests
         }
     }
 
+    /// <summary>EIP-8141 § Transaction Hash: every path that hashes an encoded block gives a frame transaction its
+    /// identifying hash, not the hash of its encoding.</summary>
+    [Test]
+    public void Frame_transaction_hash_is_the_identifying_hash_on_every_encoded_block_path()
+    {
+        // The "mixed" vector of the EIP's test cases.
+        Transaction frameTx = TxDecoder.Instance.Decode(Bytes.FromHexString(
+            "0x06f901420107941111111111111111111111111111111111111111f8f8f8610480942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000001f8610408942222222222222222222222222222222222222222c4821f408080b842000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000030002cf010380c58301388080808412345678e10280943333333333333333333333333333333333333333c48275308080830080ffce880de0b6b3a7640000843b9aca00e1a0010657f37554c781402a22917dee2f75def7ab966d7b770905398eba3c444014"),
+            RlpBehaviors.SkipTypedWrapping)!;
+        Hash256 expected = new("0xf9ef856570f47b17fa78c4016d5f3121c9f8ee402a280643752ff8ccfa8fe66a");
+        Transaction legacy = Build.A.Transaction.WithNonce(1).WithType(TxType.Legacy).Signed().TestObject;
+        Block block = Build.A.Block.WithNumber(1).WithBaseFeePerGas(1).WithTransactions(legacy, frameTx).TestObject;
+        BlockDecoder decoder = new();
+        byte[] encoded = decoder.Encode(block);
+
+        using ArrayPoolSpan<ValueHash256> batch = BlockBodyDecoder.HashTransactionsOfBlock(encoded);
+        Transaction[] lazy = BlockBodyDecoder.DecodeEncodedTransactionsOfBlock(encoded);
+        ReceiptRecoveryBlock recovery = decoder.DecodeToReceiptRecoveryBlock(null, encoded, RlpBehaviors.None)
+            ?? throw new AssertionException("encoded block should decode for receipt recovery");
+        try
+        {
+            recovery.SkipNextTransaction();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(frameTx.Hash, Is.EqualTo(expected));
+                Assert.That(batch[0], Is.EqualTo(legacy.Hash!.ValueHash256));
+                Assert.That(batch[1], Is.EqualTo(expected.ValueHash256));
+                Assert.That(lazy[1].Hash, Is.EqualTo(expected));
+                Assert.That(recovery.GetNextTransactionValueHash(), Is.EqualTo(expected.ValueHash256));
+            }
+        }
+        finally
+        {
+            recovery.Dispose();
+            foreach (Transaction transaction in lazy) TxDecoder.TxObjectPool.Return(transaction);
+        }
+    }
+
     [Test]
     public void Receipt_recovery_transaction_at_an_index_does_not_reference_the_block_memory()
     {

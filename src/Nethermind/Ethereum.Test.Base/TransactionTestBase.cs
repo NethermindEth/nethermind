@@ -8,6 +8,7 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.Precompiles;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 
 namespace Ethereum.Test.Base;
@@ -42,7 +43,7 @@ public abstract class TransactionTestBase
         }
 
         bool decoded = TryDecode(test.TxBytes, out Transaction? tx, out string? decodeError);
-        string? observedError = decoded ? ValidateRawTransaction(tx!, spec) : decodeError;
+        string? observedError = decoded ? s_mainnetTxValidator.IsWellFormed(tx!, spec).Error : decodeError;
 
         bool expectFailure = !string.IsNullOrEmpty(test.ExpectedException);
         if (expectFailure)
@@ -62,29 +63,6 @@ public abstract class TransactionTestBase
         }
 
         return Result.Success;
-    }
-
-    /// <summary>
-    /// The stateless checks a raw transaction must clear before pool admission, as one error.
-    /// </summary>
-    /// <remarks>
-    /// <see cref="TxValidator.IsWellFormed"/> alone is not that set for EIP-8141: a frame transaction names
-    /// its sender explicitly, so it never goes through the sender recovery that rejects a bad signature on
-    /// every other type, and its verifier-precompile claims are evaluated by the pool's own ingress filter and
-    /// in the processor instead. Running the same static validator those two call keeps this harness's
-    /// notion of raw-transaction validity aligned with the client's, without a spec or processor context.
-    /// </remarks>
-    private static string? ValidateRawTransaction(Transaction tx, IReleaseSpec spec)
-    {
-        string? error = s_mainnetTxValidator.IsWellFormed(tx, spec).Error;
-        if (error is not null || !tx.SupportsFrames)
-        {
-            return error;
-        }
-
-        return FrameTxProofVerifier.VerifyPrecompileClaims(tx, spec, preempt: null, out _, out string? proofError)
-            ? null
-            : proofError;
     }
 
     private static bool TryDecode(string txBytesHex, out Transaction? tx, out string? error)
@@ -207,7 +185,6 @@ public abstract class TransactionTestBase
         // Not s_rlpDecodeFragments: its generic fragments, such as "Invalid signature", would widen
         // the frame format label to unrelated rejections.
         ["TransactionException.TYPE_6_INVALID_FRAME_FORMAT"] = [.. FrameExceptionFragments.Format, .. FrameExceptionFragments.Decode],
-        ["TransactionException.TYPE_6_INVALID_FRAME_EXECUTION"] = [.. FrameExceptionFragments.Execution],
         ["TransactionException.TYPE_3_TX_BLOB_COUNT_EXCEEDED"] = ["BlobTxGasLimitExceeded"],
         ["TransactionException.PRIORITY_GREATER_THAN_MAX_FEE_PER_GAS"] = [TxErrorMessages.InvalidMaxPriorityFeePerGas],
         // A fee field wider than its type: the decoder's length guard names neither field nor type.

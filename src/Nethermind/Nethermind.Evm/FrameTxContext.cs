@@ -67,9 +67,6 @@ public sealed class FrameTxContext(
     /// <summary>The envelope's frames, in execution order.</summary>
     public TxFrame[] Frames { get; } = frames;
 
-    /// <summary>The number of leading proof frames, <c>TXPARAM_PROOF_COUNT</c>.</summary>
-    public int ProofCount { get; } = FrameTxValidation.ProofFrameCount(frames);
-
     /// <summary>The canonical signature hash, which a proof frame with a zero <c>msg</c> proves.</summary>
     /// <remarks>Computed on first read unless validation supplied it: only such a proof frame and <c>TXPARAM(0x08)</c>
     /// need it.</remarks>
@@ -129,6 +126,43 @@ public sealed class FrameTxContext(
 
     /// <summary>A frame's target with the omitted-target encoding resolved to the sender.</summary>
     public Address ResolvedTarget(int frameIndex) => Frames[frameIndex].Target ?? Sender;
+
+    private HashSet<FrameClaim>? _claims;
+
+    /// <summary><c>HASCLAIM</c>: whether some proof frame proves the claim <c>(verifier, key, msg)</c>, compared as whole words
+    /// with its resolved target, left-padded, and the <c>key</c> and <c>msg</c> that <c>resolve_claim</c> returns for it.</summary>
+    /// <remarks>The claims are fixed once the proof frames have run, so the set is built on first use and each test is a lookup,
+    /// which the instruction's cost of 3 assumes. A zero <paramref name="msg"/> is the digest zero, not the signature hash.</remarks>
+    public bool HasClaim(in ValueHash256 verifier, in ValueHash256 key, in ValueHash256 msg) =>
+        (_claims ??= ResolveClaims()).Contains(new FrameClaim(verifier, key, msg));
+
+    /// <inheritdoc cref="HasClaim(in ValueHash256, in ValueHash256, in ValueHash256)"/>
+    public bool HasClaim(Address verifier, Address key, in ValueHash256 msg) =>
+        HasClaim(AddressWord(verifier), AddressWord(key), in msg);
+
+    private HashSet<FrameClaim> ResolveClaims()
+    {
+        HashSet<FrameClaim> claims = [];
+        for (int i = 0; i < Frames.Length && Frames[i].IsProof; i++)
+        {
+            TxFrame frame = Frames[i];
+            claims.Add(new FrameClaim(
+                AddressWord(ResolvedTarget(i)),
+                new ValueHash256(frame.GetProofKey()),
+                frame.ProvesSigHash ? SigHash : new ValueHash256(frame.GetProofMsg())));
+        }
+
+        return claims;
+    }
+
+    private static ValueHash256 AddressWord(Address address)
+    {
+        ValueHash256 word = default;
+        address.Bytes.CopyTo(word.BytesAsSpan[(ValueHash256.MemorySize - Address.Size)..]);
+        return word;
+    }
+
+    private readonly record struct FrameClaim(ValueHash256 Verifier, ValueHash256 Key, ValueHash256 Msg);
 
     private const int NoOwner = -1;
 

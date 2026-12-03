@@ -124,7 +124,7 @@ public class FrameTxDependencyProofProcessingTests
             Type = TxType.FrameTx,
             ChainId = chain.SpecProvider.ChainId,
             SenderAddress = Signer.Address,
-            Frames = [FrameTxTestFrames.Secp256k1Proof(Signer.Address), FrameTxTestFrames.DefaultSelfVerify(proofIndex: 0, gasLimit: 60_000)],
+            Frames = [FrameTxTestFrames.Secp256k1Proof(Signer.Address), FrameTxTestFrames.SelfVerify(gasLimit: 60_000)],
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 10.GWei,
             MaxFee = 1.Ether,

@@ -192,17 +192,14 @@ public class FrameTransactionForRpcTests
         }
     }
 
-    /// <summary>A proof frame (mode 4) and its proof flags (0x8, 0x10) survive the RPC form both ways.</summary>
-    [TestCase(FrameFlags.None)]
-    [TestCase(FrameFlags.ProofCommit)]
-    [TestCase(FrameFlags.ProofRead)]
-    [TestCase(FrameFlags.ProofCommit | FrameFlags.ProofRead)]
-    public void FrameTransactionForRpc_RoundTripsProofFrames(FrameFlags flags)
+    /// <summary>A proof frame (mode 4) and its proof flag (0x8) survive the RPC form both ways.</summary>
+    [Test]
+    public void FrameTransactionForRpc_RoundTripsProofFrames([Values(FrameFlags.None, FrameFlags.ProofCommit)] FrameFlags flags)
     {
         Transaction tx = BuildMinimalFrameTx();
         TxFrame proof = FrameTxTestFrames.Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.AddressA.Bytes, TestItem.KeccakB.Bytes,
             new byte[Eip8141Constants.Secp256k1ProofLength], Secp256k1ProofGas, flags);
-        tx.Frames = [proof, DefaultSelfVerify(0, PrefixFrameGas)];
+        tx.Frames = [proof, SelfVerify(PrefixFrameGas)];
 
         using JsonDocument doc = SerializeToJson(TransactionForRpc.FromTransaction(tx));
         JsonElement frames = doc.RootElement.GetProperty("frames");
@@ -217,7 +214,7 @@ public class FrameTransactionForRpcTests
             Assert.That(roundTripped.Frames[0].Flags, Is.EqualTo(flags));
             Assert.That(roundTripped.Frames[0].Target, Is.EqualTo(Eip8141Constants.Secp256k1VerifierAddress));
             Assert.That(roundTripped.Frames[0].Data.ToArray(), Is.EqualTo(proof.Data.ToArray()));
-            Assert.That(roundTripped.Frames[1].Data.ToArray(), Is.EqualTo(new byte[] { 0 }));
+            Assert.That(roundTripped.Frames[1].Data.IsEmpty, Is.True);
         }
     }
 

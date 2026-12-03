@@ -63,20 +63,19 @@ public class FrameTxDependencyProofTests
     public void TryDecode_Malformed_IsRefused(byte[] dependencyProof) =>
         Assert.That(FrameTxDependencyProof.TryDecode(dependencyProof, out _), Is.False);
 
-    /// <summary>The proof lists the segregated proofs in block order, readable proofs staying in their transactions,
-    /// with no deduplication.</summary>
+    /// <summary>The proof lists the segregated proofs in block order, with no deduplication.</summary>
     [Test]
     public void Build_CarriesEverySegregatedProofInBlockOrderAndCommitsTheHeaderToIt()
     {
         TxFrame digestProof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1);
-        Transaction first = FrameTxWith(TestItem.AddressA, digestProof, Readable(), FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 2));
+        Transaction first = FrameTxWith(TestItem.AddressA, digestProof, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 2));
         Transaction second = FrameTxWith(TestItem.AddressB, digestProof);
         Transaction proofless = FrameTxWith(TestItem.AddressC);
         Block block = Build.A.Block.WithTransactions(first, second, proofless).TestObject;
 
         BuildProof(block);
 
-        byte[][] expected = [digestProof.Proof.ToArray(), first.Frames![2].Proof.ToArray(), digestProof.Proof.ToArray()];
+        byte[][] expected = [digestProof.Proof.ToArray(), first.Frames![1].Proof.ToArray(), digestProof.Proof.ToArray()];
         using (Assert.EnterMultipleScope())
         {
             Assert.That(FrameTxDependencyProof.TryDecode(block.DependencyProof!, out byte[][] proofs), Is.True);
@@ -88,7 +87,7 @@ public class FrameTxDependencyProofTests
     [Test]
     public void Build_BlockWithoutSegregatedProofs_CommitsToTheEmptyProof()
     {
-        Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
+        Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA)).TestObject;
 
         BuildProof(block);
 
@@ -184,7 +183,7 @@ public class FrameTxDependencyProofTests
 
         if (defect == ProofDefect.NonEmptyWithoutSegregatedProofs)
         {
-            received = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
+            received = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA)).TestObject;
             dependencyProof = Encode([[1]]);
         }
 
@@ -271,7 +270,7 @@ public class FrameTxDependencyProofTests
     [Test]
     public void Attach_BlockWithoutSegregatedProofsNeedsNoProofToBeCarried()
     {
-        Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
+        Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA)).TestObject;
         block.Header.DependencyProofHash = Keccak.OfAnEmptyString;
 
         Assert.That(() => Attach(block), Throws.Nothing);
@@ -282,7 +281,7 @@ public class FrameTxDependencyProofTests
     [Test]
     public void Attach_BlockWithoutSegregatedProofsCommittingToAnotherProof_IsInvalidOnceItArrives()
     {
-        Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA, Readable())).TestObject;
+        Block block = Build.A.Block.WithTransactions(FrameTxWith(TestItem.AddressA)).TestObject;
         byte[] proof = Encode([[1]]);
         block.Header.DependencyProofHash = Keccak.Compute(proof);
 
@@ -317,10 +316,10 @@ public class FrameTxDependencyProofTests
     }
 
     [Test]
-    public void Budget_ChargesEverySegregatedProofAndSkipsReadableOnes()
+    public void Budget_ChargesEverySegregatedProof()
     {
         TxFrame digestProof = FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1);
-        Transaction tx = FrameTxWith(TestItem.AddressA, digestProof, Readable(), digestProof);
+        Transaction tx = FrameTxWith(TestItem.AddressA, digestProof, digestProof);
 
         bool fits = new FrameTxDependencyProof.Budget().TryFit(tx, out int addedLength, out _);
 
@@ -442,7 +441,7 @@ public class FrameTxDependencyProofTests
 
     private static Block ProducedBlock()
     {
-        Transaction first = FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), Committed(), Readable());
+        Transaction first = FrameTxWith(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), Committed());
         Transaction second = FrameTxWith(TestItem.AddressB, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyC, 2));
         Block produced = Build.A.Block.WithTransactions(first, second, FrameTxWith(TestItem.AddressC)).WithGasLimit(30_000_000).TestObject;
         BuildProof(produced);
@@ -455,9 +454,6 @@ public class FrameTxDependencyProofTests
         msg[^1] = 0xab;
         return FrameTxTestFrames.Proof(TestItem.AddressF, TestItem.AddressA.Bytes, msg, [7, 7, 7], gasLimit: 10_000, FrameFlags.ProofCommit);
     }
-
-    private static TxFrame Readable() =>
-        FrameTxTestFrames.Proof(TestItem.AddressF, TestItem.AddressA.Bytes, default, [9, 9], gasLimit: 10_000, FrameFlags.ProofRead);
 
     private static Transaction FrameTxWith(Address sender, params TxFrame[] proofs)
     {

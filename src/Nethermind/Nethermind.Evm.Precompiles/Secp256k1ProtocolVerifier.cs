@@ -10,19 +10,19 @@ using Nethermind.Int256;
 
 namespace Nethermind.Evm.Precompiles;
 
-/// <summary>EIP-8141 <c>SECP256K1_VERIFIER</c>: succeeds with the word 1 when <c>proof</c> is a canonical secp256k1
+/// <summary>EIP-8141 <c>SECP256K1_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a canonical secp256k1
 /// signature of <c>msg</c> by the address <c>key</c>.</summary>
 /// <remarks>Input <c>key (32) || msg (32) || v (1) || r (32) || s (32)</c>, <c>v</c> the 0/1 recovery id and <c>s</c> low
-/// per EIP-2; any other input fails.</remarks>
-public sealed class Secp256k1VerifierPrecompile : IPrecompile<Secp256k1VerifierPrecompile>
+/// per EIP-2; any other input fails. <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
+public sealed class Secp256k1ProtocolVerifier : IPrecompile<Secp256k1ProtocolVerifier>
 {
     private const int InputLength = 2 * 32 + Eip8141Constants.Secp256k1ProofLength;
     private const int KeyPadding = 32 - Address.Size;
     private const int EcRecoverInputLength = 128;
 
-    private Secp256k1VerifierPrecompile() { }
+    private Secp256k1ProtocolVerifier() { }
 
-    public static Secp256k1VerifierPrecompile Instance { get; } = new();
+    public static Secp256k1ProtocolVerifier Instance { get; } = new();
 
     public static Address Address => Eip8141Constants.Secp256k1VerifierAddress;
 
@@ -38,7 +38,7 @@ public sealed class Secp256k1VerifierPrecompile : IPrecompile<Secp256k1VerifierP
         inputData.Length == InputLength ? inputData : ReadOnlyMemory<byte>.Empty;
 
     public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) =>
-        Verify(inputData.Span, releaseSpec) ? FrameTxVerifierResult.Success : Errors.Failed;
+        Verify(inputData.Span, releaseSpec) ? Array.Empty<byte>() : Errors.Failed;
 
     private static bool Verify(ReadOnlySpan<byte> input, IReleaseSpec releaseSpec)
     {

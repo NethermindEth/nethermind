@@ -68,10 +68,6 @@ public enum FrameFlags : byte
     /// <summary><c>PROOF_COMMIT_FLAG</c>: the canonical signature hash commits to a proof frame's proof through its
     /// keccak256 digest.</summary>
     ProofCommit = 0x8,
-
-    /// <summary><c>PROOF_READ_FLAG</c>: a <c>VERIFY</c> frame may read a proof frame's data through
-    /// <c>FRAMEDATALOAD</c> and <c>FRAMEDATACOPY</c>.</summary>
-    ProofRead = 0x10,
 }
 
 /// <summary>
@@ -93,7 +89,7 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     public const FrameFlags ApproveScopeMask = FrameFlags.ApproveExecutionAndPayment;
 
     /// <summary>The flags a <see cref="FrameMode.Proof"/> frame may carry.</summary>
-    public const FrameFlags ProofFlagsMask = FrameFlags.ProofCommit | FrameFlags.ProofRead;
+    public const FrameFlags ProofFlagsMask = FrameFlags.ProofCommit;
 
     /// <summary>The length of a proof frame's claim, <c>key || msg</c>, at the head of its data.</summary>
     public const int ClaimLength = 64;
@@ -178,9 +174,9 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
         };
     }
 
-    /// <summary>Whether a block carries this frame's proof apart from the transaction: a proof frame without
-    /// <see cref="FrameFlags.ProofRead"/>, whose proof no frame of the transaction can read.</summary>
-    public bool IsProofSegregated => IsProof && (Flags & FrameFlags.ProofRead) == 0;
+    /// <summary>Whether a block carries this frame's proof apart from the transaction: any proof frame, as no frame of
+    /// the transaction can read a proof.</summary>
+    public bool IsProofSegregated => IsProof;
 
     /// <summary>This proof frame with its proof stripped, keeping what the stripped form commits to.</summary>
     public TxFrame Strip()
