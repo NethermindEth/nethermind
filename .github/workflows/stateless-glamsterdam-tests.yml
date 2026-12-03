@@ -112,9 +112,10 @@ jobs:
           # guest packs its batches into at most its share of chunks and each job
           # processes a chunk.
           #
-          # minutes_per_block is a guest's time per block on a hosted runner, with some
-          # headroom. Each job gets at most the batches that fit in JOB_MINUTES, so it
-          # finishes within GitHub's 360-minute hosted-runner limit. When a guest's
+          # minutes_per_block is the slowest time per block a guest's jobs have taken on
+          # hosted runners; it varies about twofold between jobs. Each job gets at most
+          # the batches that fit in JOB_MINUTES at that rate, so it finishes within
+          # GitHub's 360-minute hosted-runner limit. When a guest's
           # batches do not all fit in its jobs, it takes every stride-th batch, rotated
           # by the run number so consecutive runs cover different batches. SP1 is the
           # slowest: each execution spends about a minute setting up before the guest
@@ -122,9 +123,9 @@ jobs:
           #
           # Jobs start in matrix order, so the guests with the longest jobs come first.
           GUESTS = [
-              {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 8, "minutes_per_block": 1.5, "block_timeout": "15m"},
-              {"vm": "openvm", "project": "Nethermind.Stateless.OpenVMGuest", "max_jobs": 8, "minutes_per_block": 0.12, "block_timeout": "5m"},
-              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 16, "minutes_per_block": 0.12, "block_timeout": "5m"},
+              {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 8, "minutes_per_block": 1.7, "block_timeout": "15m"},
+              {"vm": "openvm", "project": "Nethermind.Stateless.OpenVMGuest", "max_jobs": 8, "minutes_per_block": 0.1, "block_timeout": "5m"},
+              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 16, "minutes_per_block": 0.15, "block_timeout": "5m"},
           ]
           JOB_MINUTES = 300
           MAX_TIMEOUT_MINUTES = 360
