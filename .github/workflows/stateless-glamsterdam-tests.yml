@@ -70,7 +70,8 @@ jobs:
           name: nethermind-${{ matrix.vm }}
           path: src/Nethermind/${{ matrix.project }}/bin/nethermind
           if-no-files-found: error
-          retention-days: 1
+          # A run takes longer than a day, and its last test jobs still need this
+          retention-days: 3
 
   select-batches:
     name: Select block batches
@@ -111,21 +112,21 @@ jobs:
           # the guests, pack each guest's batches into at most its share of chunks and
           # let each job process a chunk.
           #
-          # Running every block on every guest does not fit the 12-hour schedule, so
-          # SP1 and OpenVM take every batch_stride-th batch, rotated by the run number
-          # so consecutive runs cover different batches. SP1 is the slowest: each
-          # execution spends about a minute setting up before the guest starts.
-          #
-          # minutes_per_block is the per-block time budget; the job timeout scales with
-          # the chunk's block count but is capped at GitHub's 360-minute hosted-runner
-          # limit. block_timeout bounds a single guest execution.
+          # minutes_per_block is a guest's time per block on a hosted runner, with some
+          # headroom. Each job gets at most the batches that fit in JOB_MINUTES, so it
+          # finishes within GitHub's 360-minute hosted-runner limit. When a guest's
+          # batches do not all fit in its jobs, it takes every stride-th batch, rotated
+          # by the run number so consecutive runs cover different batches. SP1 is the
+          # slowest: each execution spends about a minute setting up before the guest
+          # starts. block_timeout bounds a single guest execution.
           #
           # Jobs start in matrix order, so the guests with the longest jobs come first.
           GUESTS = [
-              {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 48, "batch_stride": 50, "minutes_per_block": 3, "block_timeout": "15m"},
-              {"vm": "openvm", "project": "Nethermind.Stateless.OpenVMGuest", "max_jobs": 48, "batch_stride": 2, "minutes_per_block": 3, "block_timeout": "5m"},
-              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 160, "batch_stride": 1, "minutes_per_block": 3, "block_timeout": "5m"},
+              {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 48, "minutes_per_block": 1.5, "block_timeout": "15m"},
+              {"vm": "openvm", "project": "Nethermind.Stateless.OpenVMGuest", "max_jobs": 48, "minutes_per_block": 0.12, "block_timeout": "5m"},
+              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 160, "minutes_per_block": 0.12, "block_timeout": "5m"},
           ]
+          JOB_MINUTES = 300
           MAX_TIMEOUT_MINUTES = 360
 
           batches_path, chunks_path, output_path, constants_path = sys.argv[1:]
@@ -158,8 +159,10 @@ jobs:
           include = []
           # The batch lists travel as an artifact: in the matrix they outgrew GitHub's 1 MiB job-output limit.
           chunks = []
+          batch_blocks = max(batch["artifactCount"] for batch in batches)
           for guest in GUESTS:
-              stride = guest["batch_stride"]
+              batches_per_job = max(1, int(JOB_MINUTES / (batch_blocks * guest["minutes_per_block"])))
+              stride = math.ceil(len(batches) / (guest["max_jobs"] * batches_per_job))
               selected = batches[run_number % stride::stride]
               chunk_size = math.ceil(len(selected) / guest["max_jobs"])
               for i in range(0, len(selected), chunk_size):
@@ -170,7 +173,7 @@ jobs:
                       "block_timeout": guest["block_timeout"],
                       "selection": "all available batches" if stride == 1 else f"1 in {stride} batches, offset {run_number % stride}",
                       "range": f"{chunk[0]['batchStartBlock']}-{chunk[-1]['batchEndBlock']}",
-                      "timeout": min(MAX_TIMEOUT_MINUTES, sum(batch["artifactCount"] for batch in chunk) * guest["minutes_per_block"]),
+                      "timeout": MAX_TIMEOUT_MINUTES,
                       "chunk": len(chunks),
                   })
                   chunks.append([
@@ -196,7 +199,8 @@ jobs:
           name: stateless-glamsterdam-batches
           path: ${{ env.SUMMARY_DIR }}/chunks.json
           if-no-files-found: error
-          retention-days: 1
+          # A run takes longer than a day, and its last test jobs still need this
+          retention-days: 3
 
   test:
     name: Run ${{ matrix.vm }} blocks ${{ matrix.range }}
