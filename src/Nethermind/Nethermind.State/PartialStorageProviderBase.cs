@@ -26,7 +26,7 @@ namespace Nethermind.State
         private int _protectedPosition = Resettable.EmptyPosition;
         private int _intraBlockCacheHighWater;
 
-        private const int CachedPositions = 16;
+        private const int CachedPositions = 128;
 
         [InlineArray(CachedPositions)]
         private struct JournalPositions
