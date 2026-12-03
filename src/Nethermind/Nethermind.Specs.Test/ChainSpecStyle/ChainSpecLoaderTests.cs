@@ -318,7 +318,7 @@ public class ChainSpecLoaderTests
         ChainSpecLoader loader = new(new EthereumJsonSerializer(), LimboLogs.Instance);
 
         Assert.That(() => loader.Load(stream),
-            Throws.TypeOf<InvalidDataException>().With.Message.Contains("unrecognized engine(s): clique"));
+            Throws.TypeOf<InvalidDataException>().With.Message.Contains("No loaded plugin handles the chain spec engine sections clique; the plugin for this chain is probably missing."));
     }
 
     [Test]

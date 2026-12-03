@@ -66,35 +66,7 @@ public class ChainSpecParametersProvider : IChainSpecParametersProvider
             }
         }
 
-        return result ?? throw new InvalidOperationException(NoSealEngineMessage());
-    }
-
-    // Names the engine sections no loaded plugin claims (e.g. "clique"), which would otherwise surface only as a
-    // missing seal engine.
-    private string NoSealEngineMessage()
-    {
-        List<string> unrecognized = [];
-        foreach (string name in _chainSpecParameters.Keys)
-        {
-            bool recognized = false;
-            foreach (IChainSpecEngineParameters instance in _instances.Values)
-            {
-                if (string.Equals(instance.EngineName, name, StringComparison.InvariantCultureIgnoreCase))
-                {
-                    recognized = true;
-                    break;
-                }
-            }
-
-            if (!recognized)
-            {
-                unrecognized.Add(name);
-            }
-        }
-
-        return unrecognized.Count == 0
-            ? "No seal engine in chain spec"
-            : $"No seal engine in chain spec; unrecognized engine(s): {string.Join(", ", unrecognized)}";
+        return result ?? throw new InvalidOperationException("No seal engine in chain spec");
     }
 
     private void InitializeInstances()
