@@ -11,6 +11,8 @@ using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
 using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.BeaconChain.ValidatorClient;
+using Nethermind.BeaconChain.ValidatorClient.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorClient.AttesterDuties;
 using Nethermind.Core;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Crypto;
@@ -316,7 +318,8 @@ public class AttesterDutyRunnerTests
         };
 
         public AttesterDutyRunner Runner(Func<TimeSpan, CancellationToken, Task> delay) =>
-            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString(), Key(3).ToString()] }, Node, Node, Node, Signer, _spec, Clock, LimboLogs.Instance)
+            new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString(), Key(3).ToString()] }, Node, Node,
+                new Attester(Node, Node, Signer, Clock, LimboLogs.Instance), new Aggregator(Node, Node, Signer, Clock, LimboLogs.Instance), _spec, Clock, LimboLogs.Instance)
             {
                 Delay = delay,
             };

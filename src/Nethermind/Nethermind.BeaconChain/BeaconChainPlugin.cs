@@ -24,6 +24,8 @@ using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
 using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.BeaconChain.ValidatorClient;
+using Nethermind.BeaconChain.ValidatorClient.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorClient.AttesterDuties;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -110,6 +112,8 @@ public class BeaconChainModule : Module
             .AddSingleton<IProposerApi, ProposerApi>()
             .AddSingleton<ISyncCommitteeApi, SyncCommitteeApi>()
             .AddSingleton<IValidatorSigner, Web3SignerClient>()
+            .AddSingleton<Attester>()
+            .AddSingleton<Aggregator>()
             .AddSingleton<AttesterDutyRunner>()
             .AddStep(typeof(StartValidatorClient))
             .AddSingleton<FailedBlockRoots>()
