@@ -234,6 +234,41 @@ public class ArkivChainTests
         }
     }
 
+    [Test]
+    public void A_mismatching_newest_checkpoint_falls_back_to_an_older_copy_and_replays()
+    {
+        using ArkivChain chain = Open(checkpointInterval: 50);
+        for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+
+        string checkpointRoot = Path.Combine(_directory, "store.checkpoints");
+        string newest = Directory.GetDirectories(checkpointRoot)
+            .Single(directory => Path.GetFileName(directory).StartsWith("000000000100-", StringComparison.Ordinal));
+        string older = Directory.GetDirectories(checkpointRoot)
+            .Single(directory => Path.GetFileName(directory).StartsWith("000000000050-", StringComparison.Ordinal));
+        Directory.Delete(newest, recursive: true);
+        CopyDirectoryForRestoreTest(older, newest);
+        Hash256 transplantedTag = CheckpointNativeTag(newest);
+        Assert.That(transplantedTag, Is.EqualTo(CheckpointNativeTag(older)));
+        BlockHeader transplantedHeader = _tree.Values.Select(block => block.Header).Single(header => header.Hash == transplantedTag);
+        Assert.That(transplantedHeader.StateRoot, Is.Not.EqualTo(B(100).StateRoot!));
+
+        Block fork101 = RabdiFixture.Sibling(B(101));
+        _tree[fork101.Hash!] = fork101;
+        ArkivBlockResult restored = chain.Execute(fork101, commit: true);
+
+        Block fork102 = RabdiFixture.OnParent(B(102), fork101);
+        _tree[fork102.Hash!] = fork102;
+        ArkivBlockResult replayed = chain.Execute(fork102, commit: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Directory.Exists(older), Is.True);
+            Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
+            Assert.That(replayed.StateRoot, Is.EqualTo(B(102).StateRoot!));
+            Assert.That(chain.Head, Is.EqualTo((102UL, fork102.Hash!)));
+        }
+    }
+
     [TestCase(false, TestName = "An_interrupted_checkpoint_restore_before_new_directory_rename_rolls_back_before_native_open")]
     [TestCase(true, TestName = "An_interrupted_checkpoint_restore_after_new_directory_rename_rolls_back_before_native_open")]
     public void An_interrupted_checkpoint_restore_rolls_back_before_native_open(bool candidateInstalled)

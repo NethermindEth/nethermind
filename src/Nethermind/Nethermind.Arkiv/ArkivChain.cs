@@ -44,7 +44,7 @@ namespace Nethermind.Arkiv;
 /// a competing block at the tip executes over the same parent, and whichever one the chain goes on from commits.</item>
 /// <item>A store behind Nethermind's chain is brought forward by committing the held block and executing any other
 /// missing blocks from Nethermind's own block tree.</item>
-/// <item>A reorg below the store's head restores the newest store copy (<see cref="IArkivConfig.CheckpointInterval"/>)
+/// <item>A reorg below the store's head restores the newest usable store copy (<see cref="IArkivConfig.CheckpointInterval"/>)
 /// on the new branch's ancestry and replays forward from it.</item>
 /// </list>
 /// Alongside, it keeps what GolemDB cannot: the map from each GolemDB state root to the local account trie's root, and
@@ -88,6 +88,9 @@ public sealed class ArkivChain : IDisposable
         ulong PreserveThrough,
         List<(ulong Number, ArkivEntitySnapshot[] Entities)> Suffix,
         ulong? UnknownFrom);
+
+    private sealed class CheckpointCandidateException(string path, Exception innerException)
+        : Exception($"Arkiv: checkpoint store at {path} could not be prepared or validated", innerException);
 
     public ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager)
         : this(config, initConfig, arkivDb, blockTree, ecdsa, logManager, AvailableFreeSpace)
@@ -1186,6 +1189,7 @@ public sealed class ArkivChain : IDisposable
     private BlockHeader RestoreCheckpointOnAncestry(BlockHeader forkCursor, List<BlockHeader> ancestry)
     {
         IBlockTree tree = _blockTree.Value;
+        CheckpointCandidateException? lastCandidateFailure = null;
         if (Directory.Exists(CheckpointRoot))
         {
             foreach (string copy in Directory.GetDirectories(CheckpointRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal)).OrderByDescending(d => d))
@@ -1204,9 +1208,20 @@ public sealed class ArkivChain : IDisposable
                 BlockHeader? onAncestry = number <= forkCursor.Number ? FindAncestor(tree, forkCursor, number) : ancestry.Find(h => h.Number == number);
                 if (onAncestry?.Hash != hash) continue;
 
-                return RestoreCheckpoint(copy, onAncestry, tree);
+                try
+                {
+                    return RestoreCheckpoint(copy, onAncestry, tree);
+                }
+                catch (CheckpointCandidateException e)
+                {
+                    lastCandidateFailure = e;
+                    if (_logger.IsWarn) _logger.Warn($"Arkiv: checkpoint store at {copy} was not usable; trying an older store copy: {e}");
+                }
             }
         }
+
+        if (lastCandidateFailure is not null) throw lastCandidateFailure;
+
         throw new InvalidOperationException(
             "Arkiv: a reorg reaches below the GolemDB store's head and no store copy lies on the new branch. GolemDB cannot rewind; " +
             $"resync the Arkiv store or set {nameof(IArkivConfig)}.{nameof(IArkivConfig.CheckpointInterval)}.");
@@ -1224,12 +1239,10 @@ public sealed class ArkivChain : IDisposable
         string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
         Hash256 previousManagedHash = Head.Hash;
         if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
-        // The candidate is copied beside the live directory, so each subsequent Directory.Move is a same-filesystem
-        // rename. The old live directory remains open and untouched while this copy is completed and checked.
-        CopyDirectory(copy, staging);
+
+        BlockHeader actualHead = PrepareCheckpointCandidate(copy, header, tree, staging);
         try
         {
-            BlockHeader actualHead = ValidateCheckpointStore(staging, header, tree);
             EntityHistoryRepair historyRepair = BuildEntityHistoryRepair(previousManagedHash, actualHead, tree);
             // A leftover backup from a previously published restore is never safe to reinterpret as this restore's
             // predecessor. Reject it before the journal or the live handle changes.
@@ -1265,10 +1278,32 @@ public sealed class ArkivChain : IDisposable
         }
         catch
         {
-            // A copy/validation failure happens while the live handle is still usable. Swap failures are recovered
-            // above; a process stop after a rename leaves the journal for the next process start.
+            // Failures before publication leave the live handle usable. Swap failures are recovered above; a process
+            // stop after a rename leaves the journal for the next process start.
             if (Directory.Exists(staging) && _handle != 0) Directory.Delete(staging, recursive: true);
             throw;
+        }
+    }
+
+    private BlockHeader PrepareCheckpointCandidate(string copy, BlockHeader expected, IBlockTree tree, string staging)
+    {
+        bool prepared = false;
+        try
+        {
+            // The candidate is copied beside the live directory, so each subsequent Directory.Move is a same-filesystem
+            // rename. The old live directory remains open and untouched while this copy is completed and checked.
+            CopyDirectory(copy, staging);
+            BlockHeader actualHead = ValidateCheckpointStore(staging, expected, tree);
+            prepared = true;
+            return actualHead;
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or ArkivNativeException or ArgumentException or FormatException)
+        {
+            throw new CheckpointCandidateException(copy, e);
+        }
+        finally
+        {
+            if (!prepared && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         }
     }
 
