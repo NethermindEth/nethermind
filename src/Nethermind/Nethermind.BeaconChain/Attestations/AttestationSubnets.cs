@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections;
+using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
+using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.Logging;
 
-namespace Nethermind.BeaconChain.P2P.Gossip;
+namespace Nethermind.BeaconChain.Attestations;
 
 /// <summary>Joins the <c>beacon_attestation_{subnet_id}</c> topics local aggregators collect from, for the slots they aggregate in, and advertises them.</summary>
 /// <remarks>

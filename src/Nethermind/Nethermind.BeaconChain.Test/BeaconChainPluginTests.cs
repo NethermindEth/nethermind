@@ -5,6 +5,7 @@ using System.Net;
 using Autofac;
 using Autofac.Core;
 using Nethermind.BeaconChain.Api;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;

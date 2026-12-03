@@ -8,7 +8,7 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 
-namespace Nethermind.BeaconChain.P2P;
+namespace Nethermind.BeaconChain.Attestations;
 
 /// <summary>The unaggregated attestations this node validated, one aggregate for each vote, for local aggregators to publish.</summary>
 /// <remarks>

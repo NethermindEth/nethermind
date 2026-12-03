@@ -4,6 +4,7 @@
 using System.Collections;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
+using Nethermind.BeaconChain.P2P.Gossip;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
@@ -14,7 +15,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using G1Affine = Nethermind.Crypto.Bls.P1Affine;
 
-namespace Nethermind.BeaconChain.P2P.Gossip;
+namespace Nethermind.BeaconChain.Attestations;
 
 /// <summary>
 /// The electra/p2p-interface.md <c>beacon_attestation_{subnet_id}</c> rules for a <see cref="SingleAttestation"/>, checked against the

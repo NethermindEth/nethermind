@@ -4,6 +4,7 @@
 using System.Collections;
 using System.Net;
 using Autofac;
+using Nethermind.BeaconChain.Attestations;
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P;
