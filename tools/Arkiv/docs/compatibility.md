@@ -2,15 +2,14 @@
 
 Reference: `arkiv-reth` v1.0.0 as Rabdi deployed it when these checks ran (`ghcr.io/arkiv-network/arkiv-reth:v1.0.0`, the public RPC
 `rpc.rabdi.db-chain.testnet.arkiv.network`, `web3_clientVersion` `reth/v2.7.0-a91d851`). Every row below was checked
-against that RPC or the reference binary built from the same tag, except the admission verdicts marked as read from
-the source; the checks are in `tools/differential.py`, the [sync report](sync-report.md) (27 474 comparisons,
+against that RPC or the reference binary built from the same tag, except the admission verdicts marked as not
+measured; the checks are in `tools/differential.py`, the [sync report](sync-report.md) (27 474 comparisons,
 0 mismatches) and the tests named in [Block admission](#block-admission).
 
 **Pinned stack.** The native shim builds against the crates of that release: Arkiv `v1.0.0` (`827a83b`), GolemDB
 `v1.0.0` (`aa20dbe`) and Arkiv's reth fork `custom-golemdb-v2.7.0-v1.0.0` (`a91d851`), pinned by tag in
-`src/native/arkiv-ffi/Cargo.toml` and by commit in its `Cargo.lock`. The tests and the admission table were measured
-against arkiv-reth v1.0.0, and they cover admission fixture by fixture, not as a whole: their verdicts hold for that
-release only.
+`src/native/arkiv-ffi/Cargo.toml` and by commit in its `Cargo.lock`. The arkiv-reth verdicts the tests pin are
+v1.0.0's, and they cover admission fixture by fixture, not as a whole: they hold for that release only.
 
 ## Consensus: identical by construction, verified on the whole chain
 
@@ -71,7 +70,7 @@ composes it, on the genesis of the devnet the verdicts were measured on (chain 1
 with a successful receipt (unless shown otherwise) and the state root of Arkiv's executor (the library arkiv-reth
 runs); a refused one must be `INVALID` with Nethermind's reason and the head unchanged. The arkiv-reth column is
 arkiv-reth v1.0.0's verdict: *measured* means the same transaction was sent to it on a devnet with that genesis;
-*source* means it was read from the v1.0.0 stack's source. arkiv-reth reports a refused transaction as "EVM reported
+*source* means it was read from the v1.0.0 stack's source, not measured. arkiv-reth reports a refused transaction as "EVM reported
 invalid transaction" without the reason, so the verdict, not the text, is compared. The tests are in
 `src/Nethermind/Nethermind.Arkiv.Test/ArkivHostTests.cs` unless named otherwise.
 
