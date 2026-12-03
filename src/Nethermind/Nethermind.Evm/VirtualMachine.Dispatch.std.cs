@@ -106,6 +106,40 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
+        // Deferred gas charges detect an overdraw by the sign of the carried gas, so the chain runs with at most
+        // long.MaxValue and gets the rest back when it leaves. Only uncapped RPC calls hold more; no frame can spend it.
+        if (CarriesExecutionGas<TTracingInst>() && GetExecutionGas(ref gas) > long.MaxValue)
+            return RunDispatchLoopWithExcessGas<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter, opCodesSincePoll);
+
+        return RunDispatchLoopCore<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter, opCodesSincePoll);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private EvmExceptionType RunDispatchLoopWithExcessGas<TTracingInst, TCancelable>(
+        scoped ref EvmStack stack,
+        scoped ref TGasPolicy gas,
+        ref nint programCounter,
+        nint opCodesSincePoll)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
+    {
+        ulong excess = GetExecutionGas(ref gas) - long.MaxValue;
+        SetExecutionGas(ref gas, long.MaxValue);
+        EvmExceptionType result = RunDispatchLoopCore<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter, opCodesSincePoll);
+        if (result is EvmExceptionType.None or EvmExceptionType.Stop or EvmExceptionType.Revert or EvmExceptionType.Suspend)
+            SetExecutionGas(ref gas, GetExecutionGas(ref gas) + excess);
+        return result;
+    }
+
+    [SkipLocalsInit]
+    private EvmExceptionType RunDispatchLoopCore<TTracingInst, TCancelable>(
+        scoped ref EvmStack stack,
+        scoped ref TGasPolicy gas,
+        ref nint programCounter,
+        nint opCodesSincePoll)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
+    {
         if ((nuint)programCounter >= (nuint)stack.CodeLength)
             return EvmExceptionType.None;
 
