@@ -17,8 +17,8 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// <summary>Performs the attester duties of the configured validators, talking to the node only through <see cref="IBeaconNodeValidatorApi"/>.</summary>
 /// <remarks>
 /// <para>
-/// Each slot it first looks up keys not yet in the registry (once an epoch) and polls the duties of the slot's epoch and the
-/// next, replacing them whenever the node answers, which is how a re-org that changes their dependent root is picked up.
+/// Each slot it first looks up keys not yet in the registry (once an epoch) and fetches the slot's duties afresh, which is how
+/// a re-org that changes their dependent root is picked up.
 /// At the attestation deadline, a third into the slot, it checks the node is synced, asks for the slot's attestation data
 /// once, has every validator with a duty in the slot sign it concurrently and submits the signed attestations in one call.
 /// </para>
@@ -39,7 +39,6 @@ public sealed class AttesterDutyRunner(
     private readonly ILogger _logger = logManager.GetClassLogger<AttesterDutyRunner>();
     private readonly long _attestationDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
     private readonly CancellationTokenSource _stopping = new();
-    private readonly Dictionary<ulong, DutiesResult<AttesterDuty>> _dutiesByEpoch = [];
     private readonly Dictionary<ulong, ulong> _lastSignedTargetEpochs = [];
     private BlsPublicKey[] _unresolvedKeys = ParsePublicKeys(config.PublicKeys);
     private ulong[] _validatorIndices = [];
@@ -83,13 +82,13 @@ public sealed class AttesterDutyRunner(
         {
             for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
             {
-                await PrepareAsync(slot, cancellationToken);
+                List<AttesterDuty> duties = await PrepareAsync(slot, cancellationToken);
                 long attestationDue = slotClock.SlotStartMilliseconds(slot) + _attestationDueMilliseconds;
                 // Timers can fire marginally early, and attesting before the deadline is not allowed.
                 for (long remaining = attestationDue - slotClock.UnixMilliseconds; remaining > 0; remaining = attestationDue - slotClock.UnixMilliseconds)
                     await Delay(TimeSpan.FromMilliseconds(remaining), cancellationToken);
 
-                await AttestAsync(slot, cancellationToken);
+                await AttestAsync(slot, duties, cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -99,14 +98,9 @@ public sealed class AttesterDutyRunner(
         if (_logger.IsInfo) _logger.Info("Attester duties stopped");
     }
 
-    private async Task PrepareAsync(ulong slot, CancellationToken cancellationToken)
+    private async Task<List<AttesterDuty>> PrepareAsync(ulong slot, CancellationToken cancellationToken)
     {
         ulong epoch = spec.GetEpoch(slot);
-        foreach (ulong knownEpoch in _dutiesByEpoch.Keys)
-        {
-            if (knownEpoch < epoch) _dutiesByEpoch.Remove(knownEpoch);
-        }
-
         if (_unresolvedKeys.Length > 0 && _keysLookedUpInEpoch != epoch)
         {
             try
@@ -120,25 +114,23 @@ public sealed class AttesterDutyRunner(
             }
         }
 
-        if (_validatorIndices.Length == 0) return;
-        // An epoch's first slot is prepared during the previous epoch, when the node still refuses the duties of the epoch after it.
-        ulong lastDutyEpoch = Math.Min(epoch + 1, slotClock.CurrentEpoch + 1);
-        for (ulong dutyEpoch = epoch; dutyEpoch <= lastDutyEpoch; dutyEpoch++)
+        List<AttesterDuty> duties = [];
+        // The node refuses Gloas duties; this client performs duties up to Fulu.
+        if (_validatorIndices.Length == 0 || epoch >= spec.GloasForkEpoch) return duties;
+        try
         {
-            // The node refuses Gloas duties; this client performs duties up to Fulu.
-            if (dutyEpoch >= spec.GloasForkEpoch) break;
-            try
+            DutiesResult<AttesterDuty> epochDuties = await node.GetAttesterDuties(epoch, _validatorIndices, cancellationToken);
+            foreach (AttesterDuty duty in epochDuties.Duties)
             {
-                DutiesResult<AttesterDuty> duties = await node.GetAttesterDuties(dutyEpoch, _validatorIndices, cancellationToken);
-                if (_dutiesByEpoch.TryGetValue(dutyEpoch, out DutiesResult<AttesterDuty>? known) && known.DependentRoot != duties.DependentRoot && _logger.IsInfo)
-                    _logger.Info($"Attester duties of epoch {dutyEpoch} changed with their dependent root, from {known.DependentRoot} to {duties.DependentRoot}");
-                _dutiesByEpoch[dutyEpoch] = duties;
-            }
-            catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                LogFailure($"Fetching the attester duties of epoch {dutyEpoch}", e);
+                if (duty.Slot == slot) duties.Add(duty);
             }
         }
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            LogFailure($"Fetching the attester duties of epoch {epoch}", e);
+        }
+
+        return duties;
     }
 
     private async Task LookUpKeysAsync(CancellationToken cancellationToken)
@@ -155,17 +147,8 @@ public sealed class AttesterDutyRunner(
         if (_unresolvedKeys.Length > 0 && _logger.IsInfo) _logger.Info($"{_unresolvedKeys.Length} validator keys are not in the registry yet; looking them up again next epoch");
     }
 
-    private async Task AttestAsync(ulong slot, CancellationToken cancellationToken)
+    private async Task AttestAsync(ulong slot, List<AttesterDuty> duties, CancellationToken cancellationToken)
     {
-        List<AttesterDuty> duties = [];
-        if (_dutiesByEpoch.TryGetValue(spec.GetEpoch(slot), out DutiesResult<AttesterDuty>? epochDuties))
-        {
-            foreach (AttesterDuty duty in epochDuties.Duties)
-            {
-                if (duty.Slot == slot) duties.Add(duty);
-            }
-        }
-
         if (duties.Count == 0) return;
         try
         {
