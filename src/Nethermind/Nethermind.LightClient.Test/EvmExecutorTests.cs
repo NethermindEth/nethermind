@@ -953,23 +953,30 @@ public class EvmExecutorTests
 
     [Test]
     [CancelAfter(10_000)]
-    public async Task Failed_fill_does_not_wait_for_a_sibling_held_by_its_prefetch(CancellationToken token)
+    public async Task Failed_fill_does_not_wait_for_a_sibling_held_by_its_prefetch([Values] bool senderFails, CancellationToken token)
     {
         FakeSource source = new([0x00]);
         TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        source.ContractAccountGate = held.Task;
         TaskCompletionSource<Account> sender = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        source.SenderAccountResponse = _ => sender.Task;
+        source.SenderAccountResponse = cancellation => sender.Task.WaitAsync(cancellation);
+        if (senderFails) source.ContractAccountGate = held.Task;
+        else source.ContractAccountResponse = _ => throw new InvalidDataException("The contract proof is unavailable.");
         using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
         try
         {
             Task<string> request = call.ExecuteAsync(source.Head, StorageHintRequest(0), false, CancellationToken.None);
-            sender.SetException(new ExecutionDataUnavailableException("The sender proof is unavailable."));
+            if (senderFails) sender.SetException(new ExecutionDataUnavailableException("The sender proof is unavailable."));
             Assert.That(await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(5), token)), Is.SameAs(request),
-                "The sender's failed proof must end the call without waiting for the contract proof.");
-            Assert.That(async () => await request, Throws.TypeOf<ExecutionDataUnavailableException>());
+                "A failed proof must end the call without waiting for its sibling's proof.");
+            // Whichever fill fails, its failure surfaces rather than the cancellation of the sibling.
+            Assert.That(async () => await request,
+                senderFails ? Throws.TypeOf<ExecutionDataUnavailableException>() : Throws.TypeOf<InvalidDataException>());
         }
-        finally { held.TrySetResult(); }
+        finally
+        {
+            held.TrySetResult();
+            sender.TrySetResult(Account.TotallyEmpty);
+        }
     }
 
     [Test]
