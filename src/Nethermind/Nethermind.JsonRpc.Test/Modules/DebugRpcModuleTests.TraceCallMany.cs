@@ -13,24 +13,28 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Config;
+using Nethermind.Consensus.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Evm;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules.DebugModule;
 using Nethermind.JsonRpc.Test.Modules.Eth;
+using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.State;
 using Newtonsoft.Json.Linq;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.JsonRpc.Test.Modules;
@@ -166,6 +170,33 @@ public partial class DebugRpcModuleTests
         JArray expected = await RunTraceCallManyAsJson(ctx, bundles);
         JArray actual = await RunTraceCallManyAsJson(ctx, bundles, new GethTraceOptions { TxIndex = index });
         Assert.That(JToken.DeepEquals(actual, expected), Is.True, actual.ToString());
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_streams_through_the_bridge_and_tracer_batch_contracts()
+    {
+        BlockHeader header = Build.A.BlockHeader.TestObject;
+        GethTraceOptions options = GethTraceOptions.Default;
+        IGethTraceCallBatch batch = Substitute.For<IGethTraceCallBatch>();
+        IGethStyleTracer tracer = Substitute.For<IGethStyleTracer>();
+        tracer.OpenCallBatch(header, options).Returns(batch);
+        await using IContainer container = new ContainerBuilder()
+            .AddModule(new TestNethermindModule())
+            .AddSingleton<IGethStyleTracer>(tracer)
+            .Build();
+        IDebugBridge inner = container.Resolve<IDebugBridge>();
+        IDebugBridge bridge = Substitute.For<IDebugBridge>();
+        bridge.OpenCallBatch(header, options).Returns(_ => inner.OpenCallBatch(header, options));
+        using GethLikeTxTraceStreamingBundleResult result = new(bridge, [CreateBundle(CreateTransaction(), CreateTransaction())],
+            BlockParameter.Latest, null, options, new CancellationTokenSource(), NullLogger.Instance)
+        { Header = header, Spec = Prague.Instance };
+
+        _ = JsonSerializer.Serialize(result);
+
+        bridge.Received(1).OpenCallBatch(header, options);
+        tracer.Received(1).OpenCallBatch(header, options);
+        batch.Received(2).Trace(Arg.Any<Transaction>(), Arg.Any<CancellationToken>(), Arg.Any<Utf8JsonWriter>(), null);
+        batch.Received(1).Dispose();
     }
 
     [Test]

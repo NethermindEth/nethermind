@@ -77,8 +77,8 @@ public sealed class GethLikeTxTraceStreamingBundleResult : JsonStreamingResultBa
 
     protected override void EmitContent(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken)
     {
-        using GethStyleTracer.CallBatch? batch = Header is not null && TransactionBundle.HasMultipleCalls(_bundles)
-            ? (_bridge as DebugBridge)?.OpenCallBatch(Header, _options) : null;
+        using IGethTraceCallBatch? batch = Header is not null && TransactionBundle.HasMultipleCalls(_bundles)
+            ? _bridge.OpenCallBatch(Header, _options) : null;
         writer.WriteStartArray();
         try
         {
@@ -93,7 +93,7 @@ public sealed class GethLikeTxTraceStreamingBundleResult : JsonStreamingResultBa
         }
     }
 
-    private void EmitBundle(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken, TransactionBundle bundle, GethStyleTracer.CallBatch? batch)
+    private void EmitBundle(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken, TransactionBundle bundle, IGethTraceCallBatch? batch)
     {
         writer.WriteStartArray();
         try
@@ -111,7 +111,7 @@ public sealed class GethLikeTxTraceStreamingBundleResult : JsonStreamingResultBa
         FlushBetweenBundles(writer, pipeWriter, cancellationToken);
     }
 
-    private void EmitTraceForTx(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken, TransactionForRpc txForRpc, GethStyleTracer.CallBatch? batch)
+    private void EmitTraceForTx(Utf8JsonWriter writer, PipeWriter? pipeWriter, CancellationToken cancellationToken, TransactionForRpc txForRpc, IGethTraceCallBatch? batch)
     {
         Result<Transaction> txResult = txForRpc.ToCallTransaction(Spec, _gasCap);
         if (!txResult.Success(out Transaction? tx, out string? validationError))

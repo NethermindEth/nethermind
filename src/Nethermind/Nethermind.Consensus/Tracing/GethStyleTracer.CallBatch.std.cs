@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Text.Json;
@@ -19,9 +18,10 @@ namespace Nethermind.Consensus.Tracing;
 
 public partial class GethStyleTracer
 {
-    internal CallBatch OpenCallBatch(BlockHeader header, GethTraceOptions options) => new(this, header, options, blockProcessingEnv);
+    public IGethTraceCallBatch? OpenCallBatch(BlockHeader header, GethTraceOptions options) =>
+        options.TxIndex is null ? new CallBatch(this, header, options, blockProcessingEnv) : null;
 
-    internal sealed class CallBatch(GethStyleTracer owner, BlockHeader header, GethTraceOptions options, IOverridableEnv<BlockProcessingComponents> env) : IDisposable
+    private sealed class CallBatch(GethStyleTracer owner, BlockHeader header, GethTraceOptions options, IOverridableEnv<BlockProcessingComponents> env) : IGethTraceCallBatch
     {
         private readonly GethTraceOptions _batchOptions = options with { JavaScriptBatch = new TracerRuntime.Batch() };
         private Scope<BlockProcessingComponents>? _scope;
@@ -29,7 +29,7 @@ public partial class GethStyleTracer
         private bool _disposed;
         internal CallBatchPreparation Preparation { get; } = new();
 
-        internal GethLikeTxTrace? Trace(Transaction tx, CancellationToken token, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null)
+        public GethLikeTxTrace? Trace(Transaction tx, CancellationToken token, Utf8JsonWriter? writer = null, PipeWriter? pipeWriter = null)
         {
             token.ThrowIfCancellationRequested();
             tx.Hash ??= tx.CalculateHash();
