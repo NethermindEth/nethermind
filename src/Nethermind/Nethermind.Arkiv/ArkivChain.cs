@@ -1013,7 +1013,7 @@ public sealed class ArkivChain : IDisposable
         BlockHeader? canonical = _blockTree.Value.Head?.Header;
         if (canonical is null)
         {
-            if (header.Hash is not { } requestedHash || header.Number != committedNumber || requestedHash != committedHash)
+            if (header.Hash is not { } requestedHash || requestedHash != committedHash)
             {
                 throw CallHeadError(header, committedNumber, committedHash);
             }
@@ -1024,8 +1024,8 @@ public sealed class ArkivChain : IDisposable
         {
             throw new ArkivNativeException(ArkivStatus.Internal, $"{CallHeadOnly}. The canonical head has no recorded hash.");
         }
+        // Number is the call's execution-environment override; hash and parent identify the managed block state.
         if (header.Hash is not { } requestedCanonicalHash ||
-            header.Number != canonical.Number ||
             requestedCanonicalHash != canonicalHash ||
             header.ParentHash != canonical.ParentHash)
         {

@@ -407,7 +407,8 @@ fn a_call_accepts_only_the_live_held_block() {
         gas: target.header.gas_limit,
         gas_price: 0,
         nonce: 0,
-        block_number: target.header.number,
+        // The block identity comes from the held hash; this is only the call's execution-environment number.
+        block_number: target.header.number + 123_456,
         timestamp: target.header.timestamp,
         base_fee: target.header.base_fee_per_gas.unwrap_or_default(),
         block_gas_limit: target.header.gas_limit,

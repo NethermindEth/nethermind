@@ -372,10 +372,10 @@ impl Node {
             let Some(block) = held.iter().find(|block| block.hash == held_hash) else {
                 return Err((Status::NotOnHead, format!("block {held_hash} is not held")));
             };
-            if block.height != request.block_number || block.parent != head_tag {
+            if block.parent != head_tag {
                 return Err((
                     Status::NotOnHead,
-                    format!("block {held_hash} is held at {} over {}, not block {} over {head_tag}", block.height, block.parent, request.block_number),
+                    format!("block {held_hash} is held over {}, not over {head_tag}", block.parent),
                 ));
             }
         }

@@ -16,8 +16,8 @@ namespace Nethermind.Arkiv.Execution;
 /// Arkiv runs no EVM: a user transaction is a transfer, a call to the entity engine at <c>0x44…44</c>, or refused.
 /// Inside a block each transaction takes the outcome Arkiv's executor gave it (<see cref="ArkivBlockContext"/>); outside
 /// one — <c>eth_call</c>, <c>eth_estimateGas</c> — it is run by the same executor at the store's committed head when
-/// the requested header is that head, or at the exact canonical child held over it without committing.
-/// System calls (EIP-4788, EIP-2935, EIP-7002/7251) still go to the EVM, as they do on <c>arkiv-reth</c>.
+/// the requested header identifies that head, or at the exact canonical child held over it without committing. System
+/// calls in consensus processing (EIP-4788, EIP-2935, EIP-7002/7251) still go to the EVM, as they do on <c>arkiv-reth</c>.
 /// </summary>
 public sealed class ArkivTransactionProcessor(ITransactionProcessor evm, ArkivBlockContext context, ArkivChain chain) : ITransactionProcessor
 {
@@ -37,13 +37,16 @@ public sealed class ArkivTransactionProcessor(ITransactionProcessor evm, ArkivBl
 
     public TransactionResult Process(Transaction transaction, ITxTracer txTracer, ExecutionOptions opts)
     {
+        bool isRpcCall = (opts.HasFlag(ExecutionOptions.Restore) || opts.HasFlag(ExecutionOptions.BuildUp))
+            && context.Build is null
+            && context.Current is null
+            && !opts.HasFlag(ExecutionOptions.Warmup);
+        if (isRpcCall) return Call(transaction, txTracer);
         if (transaction.IsSystem()) return evm.Process(transaction, txTracer, opts);
         if (context.Build is { } build) return Build(build, transaction, txTracer);
         if (context.Current is not null) return Replay(transaction, txTracer, opts);
         // The prewarmer runs a block's transactions ahead to load trie nodes; Arkiv's state is native, nothing to warm.
         if (opts.HasFlag(ExecutionOptions.Warmup)) return TransactionResult.Ok;
-        // RPC calls use BuildUp or Restore (CommitAndRestore). Both ask a question at the head.
-        if (opts.HasFlag(ExecutionOptions.Restore) || opts.HasFlag(ExecutionOptions.BuildUp)) return Call(transaction, txTracer);
         // What is left re-runs a past transaction off its block to trace it (Commit | SkipValidation). An Arkiv
         // transaction is no EVM execution, so that would answer with outcomes it never had; arkiv-reth has no tracing.
         if (opts.HasFlag(ExecutionOptions.SkipValidation)) return TransactionResult.WithDetail(TransactionResult.ErrorType.MalformedTransaction, NotTraceable);
