@@ -462,12 +462,23 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         Assert.That(batch.SelfDestructRangeCalls, selfDestructsTheRange ? Is.Not.Empty : Is.Empty);
     }
 
-    [TestCase("a0a0a0a0", false, false, new[] { 2 })]
-    [TestCase("a0a0a0a0", false, true, new[] { 2, 5 })]
-    [TestCase("a0a0a0a0", true, true, new[] { 2, 5 })]
-    [TestCase("a0a0a0a", false, false, new[] { 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 })]
+    public enum SavedUnderRemovedBranch
+    {
+        Nothing,
+        AccountLeafBelow,
+        StorageWithoutAccountLeaf,
+        AccountLeafAbove,
+    }
+
+    [TestCase("a0a0a0a0", false, SavedUnderRemovedBranch.Nothing, new[] { 2 })]
+    [TestCase("a0a0a0a0", false, SavedUnderRemovedBranch.AccountLeafBelow, new[] { 2, 5 })]
+    [TestCase("a0a0a0a0", false, SavedUnderRemovedBranch.StorageWithoutAccountLeaf, new[] { 2, 5 })]
+    [TestCase("a0a0a0a0", false, SavedUnderRemovedBranch.AccountLeafAbove, new[] { 2, 5 })]
+    [TestCase("a0a0a0a0", true, SavedUnderRemovedBranch.AccountLeafBelow, new[] { 2, 5 })]
+    [TestCase("a0a0a0a", false, SavedUnderRemovedBranch.Nothing, new[] { 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 })]
+    [TestCase("a0a0a0a0a", false, SavedUnderRemovedBranch.AccountLeafBelow, new[] { 2, 5 })]
     public void SaveNode_deletes_the_children_a_node_RemoveMismatchedNode_took_out_had_or_got_since_that_the_new_branch_lacks(
-        string branchPath, bool removedIsExtension, bool savedUnderAnotherChild, int[] deletedChildren)
+        string branchPath, bool removedIsExtension, SavedUnderRemovedBranch savedUnderRemovedBranch, int[] deletedChildren)
     {
         TreePath path = TreePath.FromHexString(branchPath);
         byte[] removedBranch = removedIsExtension ? Extension(path, 2) : Branch(path, 0b0110);
@@ -487,9 +498,18 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
             dbBatch.SetStateTrieNode(path, default);
         }
 
-        if (savedUnderAnotherChild)
+        Hash256 account = new(("0x" + branchPath + "5").PadRight(66, '0'));
+        switch (savedUnderRemovedBranch)
         {
-            SaveAccountLeaf(store, new Hash256(("0x" + branchPath + "5").PadRight(66, '0')), depth: path.Length + 1);
+            case SavedUnderRemovedBranch.AccountLeafBelow:
+                SaveAccountLeaf(store, account, depth: path.Length + 1);
+                break;
+            case SavedUnderRemovedBranch.StorageWithoutAccountLeaf:
+                SaveSlotLeaf(store, account);
+                break;
+            case SavedUnderRemovedBranch.AccountLeafAbove:
+                SaveAccountLeaf(store, account, depth: path.Length - 1);
+                break;
         }
 
         batch.SelfDestructRangeCalls.Clear();

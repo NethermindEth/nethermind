@@ -151,9 +151,11 @@ public class FlatTreeSyncStore(
 
             if (Volatile.Read(ref _removedBranchCount) >= MaxRemovedBranchCount) return;
 
-            _removedBranches[path] = children;
-            Interlocked.Increment(ref _removedBranchCount);
             if (path.Length > _deepestRemovedBranch) Volatile.Write(ref _deepestRemovedBranch, path.Length);
+            // Publish the hints before the mask: readers that observe the mask must not be able to observe an
+            // undercount or too-shallow bound and skip tracking it.
+            Interlocked.Increment(ref _removedBranchCount);
+            _removedBranches[path] = children;
         }
     }
 
@@ -171,7 +173,7 @@ public class FlatTreeSyncStore(
     /// </summary>
     private void AddToRemovedBranchesAbove(in TreePath written)
     {
-        if (_removedBranches.IsEmpty) return;
+        if (Volatile.Read(ref _removedBranchCount) == 0) return;
         int deepest = Math.Min(Volatile.Read(ref _deepestRemovedBranch), written.Length - 1);
         for (int length = RemovedBranchMinLength; length <= deepest; length++)
         {
