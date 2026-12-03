@@ -37,9 +37,7 @@ public sealed class ArkivBlockValidator : BlockValidator
         ILogManager logManager,
         ArkivTransactionValidator transactionValidator)
         : base(transactionValidator, headerValidator, unclesValidator, specProvider, logManager)
-    {
-        _transactionValidator = transactionValidator;
-    }
+        => _transactionValidator = transactionValidator;
 
     protected override ValidationResult ValidateTransaction(
         Transaction transaction,
