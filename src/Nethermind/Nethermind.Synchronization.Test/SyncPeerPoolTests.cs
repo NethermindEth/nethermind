@@ -236,6 +236,13 @@ public class SyncPeerPoolTests
             Assert.That(peer.HeadHash, Is.EqualTo(head.Hash));
             Assert.That(peer.HeadNumber, Is.EqualTo(head.Number));
         }
+
+        if (headIsGenesis)
+        {
+            peer.HeadHash = sibling.Hash!;
+            ctx.Pool.UpdateSyncPeerHeadIfHeaderIsBetter(peer, sibling);
+            Assert.That(peer.TotalDifficulty, Is.EqualTo((UInt256)1000), "a foreign genesis advertised as the peer's head must not set its total difficulty");
+        }
     }
 
     [Test]
