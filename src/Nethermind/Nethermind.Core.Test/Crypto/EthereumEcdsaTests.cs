@@ -514,7 +514,8 @@ namespace Nethermind.Core.Test.Crypto
             const int lookups = 1000;
             long hits = 0;
             // On .NET 11 a background GC can count the unused part of this thread's allocation context as allocated
-            // (dotnet/runtime#134724), so the hit loop runs again; an allocation on the hit path shows in every run.
+            // (dotnet/runtime#134724), so the hit loop runs again. An allocation on each hit shows in every run, but one
+            // only on the first hit of an entry does not; the warm-up above takes the first-use allocations of the hit path.
             for (int run = 0; run < 3; run++)
             {
                 ecdsa.Recoveries = 0;
