@@ -74,6 +74,39 @@ public class ReadOnlyTxProcessingScopeTests
     }
 
     [Test]
+    public void Failed_cleanup_of_a_cancelled_round_is_reported_once_and_the_next_build_succeeds()
+    {
+        IWorldStateScopeProvider.IScope retained = Substitute.For<IWorldStateScopeProvider.IScope>();
+        IWorldStateScopeProvider.IScope active = Substitute.For<IWorldStateScopeProvider.IScope>();
+        retained.StorageRootsAreAuthoritative.Returns(true);
+        active.StorageRootsAreAuthoritative.Returns(true);
+        retained.RootHash.Returns(Keccak.EmptyTreeHash);
+        active.RootHash.Returns(Keccak.EmptyTreeHash);
+        InvalidOperationException failure = new();
+        retained.When(s => s.Dispose()).Do(_ => throw failure);
+        int opened = 0;
+        using PayloadFinalizationScopeProvider provider = new(() => CreateBackend(opened++ == 0 ? retained : active));
+        using CancellationTokenSource firstRound = new();
+        using CancellationTokenSource nextRound = new();
+        BlockToProduce first = new(Build.A.BlockHeader.TestObject) { PayloadRound = new(firstRound) };
+        BlockToProduce next = new(first.Header) { PayloadRound = new(nextRound) };
+
+        BuildCandidate(first);
+        firstRound.Cancel();
+        Assert.That(Assert.Throws<InvalidOperationException>(() => BuildCandidate(next)), Is.SameAs(failure));
+        BuildCandidate(next);
+        retained.Received(1).Dispose();
+        active.Received(1).UpdateRootHash();
+
+        void BuildCandidate(BlockToProduce block)
+        {
+            using IWorldStateScopeProvider.IScope candidate = provider.BeginScopeAtTarget(block.Header, new LocalMetrics());
+            provider.BeginFinalization(block);
+            candidate.UpdateRootHash();
+        }
+    }
+
+    [Test]
     public void Fresh_trie_retention_depends_on_previous_storage([Values] bool clear, [Values] bool hadStorage)
     {
         IWorldStateScopeProvider.IScope parent = Substitute.For<IWorldStateScopeProvider.IScope>();

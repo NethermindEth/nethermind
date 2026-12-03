@@ -64,7 +64,9 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
 
         if (_round is null || !ReferenceEquals(_round.Identity, identity))
         {
-            _round?.Dispose();
+            Round? previous = _round;
+            _round = null;
+            previous?.Dispose();
             _round = new Round(identity, identity.Token);
         }
         candidate.BeginFinalization(_round, prefetchEnabled && !hasBlockAccessList ? block.CommittedTransactions : null, executionState);
