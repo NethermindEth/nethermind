@@ -710,9 +710,10 @@ public sealed class KademliaAdapter(
             return;
         }
 
-        // A node that is not admitted sits in the replacement cache of its full bucket, and the K nearest
-        // neighbours of its id are exactly that bucket. Evict only from it: each removal promotes a replacement,
-        // which may be another unvalidated node, so repeat until the endpoint-validated node is admitted.
+        // A node that is not admitted belongs to a full bucket, and the K nearest neighbours of its id are exactly
+        // that bucket. Evict only from it: each removal promotes a replacement, which may be another unvalidated node.
+        // The node is not in the replacement cache when that cache was full, so add it again after each removal, and
+        // repeat until the endpoint-validated node is admitted.
         while (true)
         {
             Node[] bucket = table.GetKNeighbour(node.Id);

@@ -501,10 +501,10 @@ public class WireTests
         Hash256 currentNodeHash = TestItem.PrivateKeyA.PublicKey.Hash;
         // With K = 2 and Beta = 1, the farthest distance splits into two leaf buckets on the second bit.
         // GetAllAtDistance lists the bucket of the second bit 0 first, so the sibling bucket sits at the end.
-        PrivateKey[] ownBucketKeys = FindFarthestKeys(currentNodeHash, secondBit: false, count: 4);
+        PrivateKey[] ownBucketKeys = FindFarthestKeys(currentNodeHash, secondBit: false, count: 5);
         PrivateKey[] siblingBucketKeys = FindFarthestKeys(currentNodeHash, secondBit: true, count: 2);
         PrivateKey competingKey = ownBucketKeys[2];
-        PrivateKey liveKey = ownBucketKeys[3];
+        PrivateKey liveKey = ownBucketKeys[4];
         Node currentNode = new(TestItem.PrivateKeyA.PublicKey, endpointA, true);
         BucketTreeKademlia table = new(DiscoveryKademliaConfigFactory.Create(
             currentNode,
@@ -516,8 +516,9 @@ public class WireTests
             CreateSignedNode(ownBucketKeys[1], IPEndPoint.Parse("127.0.0.1:11001")),
             CreateSignedNode(siblingBucketKeys[0], IPEndPoint.Parse("127.0.0.1:11002")),
             CreateSignedNode(siblingBucketKeys[1], IPEndPoint.Parse("127.0.0.1:11003")),
-            // The own bucket is full, so this node waits in its replacement cache.
-            CreateSignedNode(competingKey, IPEndPoint.Parse("127.0.0.1:11004"))
+            // The own bucket is full, so these nodes fill its replacement cache and the live node finds no room there.
+            CreateSignedNode(competingKey, IPEndPoint.Parse("127.0.0.1:11004")),
+            CreateSignedNode(ownBucketKeys[3], IPEndPoint.Parse("127.0.0.1:11005"))
         ];
         foreach (Node honestNode in honestNodes)
         {
@@ -547,7 +548,8 @@ public class WireTests
         {
             Assert.That(table.IsInBucket(siblingBucketKeys[0].PublicKey), Is.True);
             Assert.That(table.IsInBucket(siblingBucketKeys[1].PublicKey), Is.True);
-            Assert.That(table.IsInBucket(ownBucketKeys[0].PublicKey) ^ table.IsInBucket(ownBucketKeys[1].PublicKey), Is.True);
+            Assert.That(table.IsInBucket(ownBucketKeys[0].PublicKey), Is.False);
+            Assert.That(table.IsInBucket(ownBucketKeys[1].PublicKey), Is.False);
             Assert.That(table.IsInBucket(competingKey.PublicKey), Is.False);
         }
     }
