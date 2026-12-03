@@ -72,7 +72,7 @@ namespace Nethermind.State
         /// </summary>
         /// <param name="storageCell">Storage location</param>
         /// <param name="newValue">Value to store</param>
-        public virtual void Set(in StorageCell storageCell, in UInt256 newValue) => PushUpdate(in storageCell, newValue);
+        public abstract void Set(in StorageCell storageCell, in UInt256 newValue);
 
         /// <summary>
         /// Creates a restartable snapshot.
@@ -269,21 +269,6 @@ namespace Nethermind.State
         /// <param name="storageCell">Storage location</param>
         /// <param name="value">Value at location</param>
         protected abstract void GetCurrentValue(in StorageCell storageCell, out UInt256 value);
-
-        /// <summary>
-        /// Update the storage cell with provided value
-        /// </summary>
-        /// <param name="cell">Storage location</param>
-        /// <param name="value">Value to set</param>
-        private void PushUpdate(in StorageCell cell, in UInt256 value)
-        {
-            // Overwrites the head in place, never removes+re-adds — ClearStorage relies on this
-            // to legally clear slots while enumerating _intraBlockCache.
-            if (TryCoalesceUpdate(in cell, in value)) return;
-
-            ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
-            PushUpdate(in cell, value, ref head, exists);
-        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected bool TryCoalesceUpdate(in StorageCell cell, in UInt256 value)

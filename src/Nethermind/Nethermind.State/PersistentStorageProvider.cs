@@ -121,8 +121,12 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         // The mark precedes the journal add so no order of operations can observe a journalled cell
         // behind a false flag, which would read the pre-write value.
         PerContractState state = GetOrCreateStorage(storageCell.Address);
-        state.MarkJournalled(in storageCell.Index);
-        base.Set(in storageCell, newValue);
+        if (!TryCoalesceUpdate(in storageCell, in newValue))
+        {
+            state.MarkJournalled(in storageCell.Index);
+            ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(storageCell, out bool exists);
+            PushUpdate(in storageCell, in newValue, ref head, exists);
+        }
         HintStorageWrite(in storageCell, currentScope, state);
     }
 

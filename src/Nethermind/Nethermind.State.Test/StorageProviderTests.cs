@@ -3157,10 +3157,13 @@ public partial class StorageProviderTests(bool useFlat)
 
         using Context ctx = new(useFlat, preBlockCaches: populator ? caches : null);
         caches.MainScope = null;
-        ctx.StateProvider.Set(new StorageCell(ctx.Address1, 42), new UInt256(_values[1], isBigEndian: true));
+        StorageCell first = new(ctx.Address1, 42);
+        ctx.StateProvider.Set(first, UInt256.One);
+        ctx.StateProvider.Set(new StorageCell(ctx.Address1, 43), UInt256.One);
+        ctx.StateProvider.Set(first, (UInt256)2);
 
         if (populator)
-            mainScope.Received(1).HintWarmSlot(ctx.Address1, (UInt256)42);
+            mainScope.Received(2).HintWarmSlot(ctx.Address1, (UInt256)42);
         else
             mainScope.DidNotReceiveWithAnyArgs().HintWarmSlot(null!, default);
     }
