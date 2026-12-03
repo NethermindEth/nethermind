@@ -23,9 +23,8 @@ jobs:
       contents: read
       id-token: write
 
-  # Keygen does not run a guest, and ere-server's OpenVM compiles it with rvr, which the tests' runner does not use. So
-  # each OpenVM ELF to be signed first runs on that ere-server: a valid block, and a truncated input, which the guest
-  # throws and catches on. Compiling the guest takes most of an hour of the first execution.
+  # Keygen does not run a guest, and ere-server's OpenVM compiles it with rvr, which the tests' runner does not use,
+  # so each OpenVM ELF to be signed first runs on that ere-server (scripts/ci/run-ere-server.cs).
   ere-execute:
     name: Execute ${{ matrix.guest }} on ere-server
     runs-on: ubuntu-latest
@@ -33,13 +32,16 @@ jobs:
     timeout-minutes: 150
     strategy:
       matrix:
-        guest: [nethermind-openvm, nethermind-openvm-trusted]
+        include:
+          - guest: nethermind-openvm
+            format: Ssz
+          - guest: nethermind-openvm-trusted
+            format: Trusted
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
 
       - name: Set up .NET
-        if: endsWith(matrix.guest, '-trusted')
         uses: ./.github/actions/setup-dotnet
 
       - name: Download the guest
@@ -48,102 +50,13 @@ jobs:
           name: ${{ matrix.guest }}
           path: ${{ runner.temp }}/guest
 
-      - name: Prepare the inputs
-        run: |
-          set -euo pipefail
-          read -r input hash digest < <(jq -r '.[] | select(.input == "25526356.ssz") | "\(.input) \(.hash) \(.digest)"' \
-            src/Nethermind/Nethermind.Stateless.ZiskGuest/inputs.json)
-          # The bucket the tests download the pinned blocks from
-          url=$(grep -m 1 -o 'https://us-southeast-1.linodeobjects.com/zktests/[0-9]*/' .github/workflows/stateless-tests.yml)
-          curl -fsSL --retry 3 "$url$input" -o "$RUNNER_TEMP/$input"
-          echo "$hash  $RUNNER_TEMP/$input" | sha256sum -c -
-          if [[ "${{ matrix.guest }}" == *-trusted ]]; then
-            dotnet run --project tools/StatelessInputGen/StatelessInputGen.csproj -c release -- \
-              convert --source "$RUNNER_TEMP/$input" --output "$RUNNER_TEMP" | tee "$RUNNER_TEMP/convert.log"
-            read -r input _ digest < <(grep -E '^[^ ]+\.nti [0-9a-f]+ [0-9a-f]{64}$' "$RUNNER_TEMP/convert.log")
-          fi
-          # ExecuteRequest { bytes input_stdin = 1; } around the unframed input, whole and cut in half. Half fails to
-          # decode, so the guest outputs the zero sentinel, published as keccak256 of 43 zero bytes.
-          python3 - "$RUNNER_TEMP/$input" "$RUNNER_TEMP" <<'PY'
-          import struct, sys
-          b = open(sys.argv[1], 'rb').read()
-          data = b[8:8 + struct.unpack_from('<Q', b)[0]]
-          for name, part in (('valid', data), ('truncated', data[:len(data) // 2])):
-              v, header = len(part), bytearray(b'\x0a')
-              while v >= 0x80:
-                  header.append(v & 0x7f | 0x80)
-                  v >>= 7
-              header.append(v)
-              with open(f'{sys.argv[2]}/{name}.bin', 'wb') as request:
-                  request.write(header)
-                  request.write(part)
-          PY
-          echo "$digest" > "$RUNNER_TEMP/valid.digest"
-          echo dafb08ad2e8051263f565108f38cabb76abdca652cbe1b7f859cc22e76f2f85c > "$RUNNER_TEMP/truncated.digest"
-
       - name: Execute
         run: |
           set -euo pipefail
-          elf=$(find "$RUNNER_TEMP/guest" -type f -name 'nethermind*')
-          image="ghcr.io/eth-act/ere/ere-server-openvm:$ERE_VERSION@$ERE_OPENVM_DIGEST"
-          for i in 1 2 3; do docker pull "$image" && break; sleep 10; done
-          docker run -d --name ere -p 3000:3000 -v "$elf:/input/guest.elf:ro" "$image" --elf-path /input/guest.elf cpu
-          until curl -sf http://localhost:3000/health; do
-            [ "$(docker inspect -f '{{.State.Running}}' ere)" = true ] || exit 1
-            sleep 5
-          done
-          status=0
-          for input in valid truncated; do
-            if ! curl -sS --fail-with-body -m 7200 -o "$RUNNER_TEMP/$input.out" -H 'Content-Type: application/protobuf' \
-              --data-binary @"$RUNNER_TEMP/$input.bin" http://localhost:3000/twirp/api.ZkvmService/Execute; then
-              echo "::error::$input: Execute failed"
-              head -c 2000 "$RUNNER_TEMP/$input.out" || true
-              status=1
-              continue
-            fi
-            # ExecuteResponse { ok = 1 { public_values = 1, ... } }: OpenVM's 256 bytes of public values are the digest
-            # and zeros
-            python3 - "$RUNNER_TEMP/$input.out" "$(cat "$RUNNER_TEMP/$input.digest")" "$input" <<'PY' || status=1
-          import sys
-
-          def varint(b, i):
-              value = shift = 0
-              while True:
-                  byte = b[i]
-                  i += 1
-                  value |= (byte & 0x7f) << shift
-                  shift += 7
-                  if byte < 0x80:
-                      return value, i
-
-          def fields(b):
-              found, i = {}, 0
-              while i < len(b):
-                  key, i = varint(b, i)
-                  if key & 7 == 0:
-                      found[key >> 3], i = varint(b, i)
-                  elif key & 7 == 2:
-                      size, i = varint(b, i)
-                      if i + size > len(b):
-                          raise ValueError('truncated field')
-                      found[key >> 3], i = b[i:i + size], i + size
-                  else:
-                      raise ValueError(f'unexpected wire type {key & 7}')
-              return found
-
-          response, digest, name = open(sys.argv[1], 'rb').read(), bytes.fromhex(sys.argv[2]), sys.argv[3]
-          public_values = fields(fields(response).get(1, b'')).get(1)
-          if public_values != digest + bytes(256 - len(digest)):
-              print(f'::error::{name}: public values {public_values.hex() if public_values else None}, expected {digest.hex()} and zeros')
-              sys.exit(1)
-          print(f'{name}: OK')
-          PY
-          done
-          exit $status
-
-      - name: Server logs
-        if: failure()
-        run: docker logs ere 2>&1 | tail -200
+          dotnet run --file .github/zkvm-ab/inputs.cs -- . "$RUNNER_TEMP/inputs" ${{ matrix.format }}
+          read -r _ _ input _ digest < <(awk -F '\t' '$1 == "${{ matrix.format }}" && $2 == "25526356.ssz"' "$RUNNER_TEMP/inputs/expected.tsv")
+          dotnet run --file scripts/ci/run-ere-server.cs -- "ghcr.io/eth-act/ere/ere-server-openvm:$ERE_VERSION@$ERE_OPENVM_DIGEST" \
+            "$(find "$RUNNER_TEMP/guest" -type f -name 'nethermind*')" "$RUNNER_TEMP/inputs/$input" "$digest"
 
   release:
     name: Draft release on GitHub
