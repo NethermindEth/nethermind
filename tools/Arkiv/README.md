@@ -85,9 +85,9 @@ peers, and syncs from genesis: every block is executed, nothing is restored from
 | `GenesisFile` | `Init.ChainSpecPath` | The network's execution genesis (with `config.arkiv.golemdb`). Block 0 is built from it. Nethermind reads the same file as its chain spec; the plugin adds Arkiv's base-fee floor (the genesis base fee) to it. |
 | `StoreDirectory` | `<db>/arkiv_golemdb` | The GolemDB store (its copies go to `<store>.checkpoints`). |
 | `NativeLibrary` | beside the plugin | Path of `libarkiv_ffi.so`. |
-| `EntityHistory` | `true` | Keep every entity after every block, so `arkiv_getEntity` answers at past blocks. |
-| `CheckpointInterval` | `0` | Copy the GolemDB store every N blocks; a reorg below the store's head replays from the newest copy on the new branch. Both Rabdi configs set 50 000. |
-| `HoldHeadBlock` | `true` | Commit a block only once a block builds on it, so a competing block at the tip (a late block replaced, a producer restart) executes over the same parent with no store copy ([arkiv#287](https://github.com/Arkiv-Network/arkiv/issues/287) stalls arkiv-reth there). `arkiv_*` reads stay at the committed head; an `eth_call` or estimate at the exact live held tip is accepted but runs over that committed parent until the next block arrives. |
+| `EntityHistory` | `true` | Keep every entity after every block for past entity reads. If disabled, past entity lookups return `-32006` and head reads remain available. |
+| `CheckpointInterval` | `0` | Copy the GolemDB store every N blocks so a reorg below its head can replay from a copy on the new branch. Both Rabdi configs set 50 000. |
+| `HoldHeadBlock` | `true` | Commit a block once a block builds on it, or this node builds on it. Imported competing blocks at the tip execute over the same parent and avoid a store restore ([arkiv#287](https://github.com/Arkiv-Network/arkiv/issues/287) stalls arkiv-reth there). `arkiv_*` reads stay at the committed head. An `eth_call` or estimate at the exact live held tip is accepted but runs over that committed parent until the next block arrives. |
 | `ServeState` | `false` | Serve a copy of the GolemDB store to peers that state-sync (`arkiv/1`). |
 | `ServedCopyAge` | `64` | The fewest blocks between two served copies; a new one is made, at the head, when a peer needs a newer copy than the last. |
 
@@ -103,7 +103,11 @@ static peers:
 
 Native RPC reads share the execution lock because a commit invalidates their native views. An expensive query can delay block import; use a separate RPC node for public queries. A safe timeout needs native query cancellation or independent snapshots and is still outstanding.
 
-`CheckpointInterval=0` disables recovery below the committed store head; the bundled Rabdi configurations set 50,000. Operators must choose a checkpoint interval appropriate to their reorg and disk-copy budget.
+`CheckpointInterval=0` disables recovery below the committed store head; the bundled Rabdi configurations set 50,000. Operators must choose a checkpoint interval appropriate to their reorg and disk-copy budget. A restore stages a full store beside the live store and keeps the old store as a backup during the swap. Reserve temporary disk in addition to the checkpoint copy.
+
+With `HoldHeadBlock=true`, local payload construction commits the held parent before building, even if the payload is discarded. A later competing tip at that same height can require checkpoint restore and replay. Without a checkpoint on that ancestry, GolemDB cannot rewind. Resync the Arkiv store from a known-good copy or start again from genesis.
+
+Historical entity gaps are deliberate. `EntityHistory=false`, a missing cached result during checkpoint replay, and the unknown portion after installing a peer snapshot return `-32006` for past `arkiv_getEntity` and `arkiv_debugEntityExists` calls. The latest state remains readable. Importing later blocks does not reconstruct that unknown past. A canonical checkpoint restore followed by replay from a fully known prefix can clear the gap when all replay results are available. For complete history, use a fresh genesis archive or a matching backup of both the native store and managed archive. A raw native store copy cannot seed managed entity history. Databases created by peer sync before the unknown-history marker need the same recovery treatment.
 
 Local account-trie roots are now indexed by block hash rather than by GolemDB root. Existing experimental plugin databases need replay or resync to rebuild historical local-root mappings.
 
@@ -114,7 +118,9 @@ Peer-supplied native database files are not verified record by record against th
 With trusted peers, `--config rabdi --Arkiv.AllowUnverifiedStateSync=true --Sync.FastSync=true --Sync.SnapSync=true --Init.TrustedNodesPath=/path/to/trusted-nodes.json` fetches headers, and in place of snap's state phase fetches a
 GolemDB store copy from a peer running this plugin, over the `arkiv/1` devp2p capability. It checks the copy's head against the header of its
 block (block hash and GolemDB root) and builds its local account trie from the store's accounts. Then it executes blocks
-from there on, as after any state sync. History before the sync point is not available on such a node. arkiv-reth
+from there on, as after any state sync. Entity history before the sync point (and the post-sync range for which no
+entity baseline was imported) is unknown, so past entity lookups in that range return `-32006`. Later imports do not
+retroactively fill it. arkiv-reth
 watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only when `Arkiv.ServeState=true`, and the node uses whichever of its trusted peers does.
 
 Finding such a peer: Rabdi's own nodes run with discovery off and are reached through the enodes the network publishes

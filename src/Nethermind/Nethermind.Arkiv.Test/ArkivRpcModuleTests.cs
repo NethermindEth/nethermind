@@ -129,6 +129,23 @@ public class ArkivCanonicalRpcTests
         AssertSuccess(rpc.arkiv_getEntityCount());
     }
 
+    [Test]
+    public void Disabled_entity_history_refuses_past_entity_reads_but_keeps_latest_available()
+    {
+        Block canonical = RabdiFixture.Blocks[9];
+        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
+        blockTree.Head.Returns(canonical);
+        using ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree, entityHistory: false);
+        for (int number = 1; number <= (int)canonical.Number; number++) chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
+        ArkivRpcModule rpc = new(chain, blockTree);
+        Hash256 key = new("0x0000000000000000000000000000000000000000000000000000000000000000");
+
+        AssertUnavailable(rpc.arkiv_getEntity(key, "1"), 1, canonical.Number);
+        AssertUnavailable(rpc.arkiv_debugEntityExists(key, "1"), 1, canonical.Number);
+        AssertSuccess(rpc.arkiv_getEntity(key));
+        AssertSuccess(rpc.arkiv_debugEntityExists(key));
+    }
+
     private static void AssertSuccess(ResultWrapper<JsonElement?> response) =>
         Assert.That(response.Result.ResultType, Is.EqualTo(ResultType.Success));
 

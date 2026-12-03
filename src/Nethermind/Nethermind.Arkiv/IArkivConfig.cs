@@ -19,13 +19,13 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "Path of the native Arkiv library (libarkiv_ffi). Defaults to the one beside the plugin.", DefaultValue = "null")]
     string? NativeLibrary { get; set; }
 
-    [ConfigItem(Description = "Keep every entity's state after every block, so `arkiv_getEntity` answers at any past block.", DefaultValue = "true")]
+    [ConfigItem(Description = "Keep every entity's state after every block, so `arkiv_getEntity` and `arkiv_debugEntityExists` answer at past blocks. When disabled, past entity lookups return -32006 and head reads remain available. A missing cached replay result or a peer snapshot with no entity baseline leaves its historical range unavailable.", DefaultValue = "true")]
     bool EntityHistory { get; set; }
 
-    [ConfigItem(Description = "Copy the GolemDB store every this many committed blocks, so a reorg below the store's head can be replayed from a copy. 0 disables copies.", DefaultValue = "0")]
+    [ConfigItem(Description = "Copy the GolemDB store every this many committed blocks, so a reorg below the store's head can be replayed from a copy. A restore stages a full store beside the live store and briefly keeps the old store as a backup. Reserve temporary disk in addition to the checkpoint copy. 0 disables copies.", DefaultValue = "0")]
     ulong CheckpointInterval { get; set; }
 
-    [ConfigItem(Description = "Commit a block to the GolemDB store only once a block builds on it (or this node builds on it). A competing block at the same height then executes over the same parent, so a one-block reorg at the tip costs nothing; committed first, the block could only be replaced by restoring a store copy, as GolemDB has no rewind. Until then `arkiv_*` reads and `eth_call` see the block before the head.", DefaultValue = "true")]
+    [ConfigItem(Description = "Commit a block to the GolemDB store only once a block builds on it (or this node builds on it). An imported competing block at the same height then executes over the same parent and avoids a store restore. Local payload construction commits the held parent before building, even if the payload is discarded; a later same-height competing tip can then require checkpoint restore and replay. Without a checkpoint on that ancestry, GolemDB cannot rewind. Resync from a known-good store or from genesis. Until then `arkiv_*` reads and `eth_call` see the block before the head.", DefaultValue = "true")]
     bool HoldHeadBlock { get; set; }
 
     [ConfigItem(Description = "Serve a copy of the GolemDB store to peers that state-sync (`arkiv/1`). The copy is made at the head when a peer asks and the last one is stale.", DefaultValue = "false")]

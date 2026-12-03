@@ -53,9 +53,11 @@ public static class RabdiFixture
     /// Opens an <see cref="ArkivChain"/> on Rabdi's genesis over a store in <paramref name="baseDbPath"/>; the test is
     /// skipped when the native library was not built (<c>-p:BuildArkivNative=true</c>), as Nethermind builds without Rust,
     /// and fails instead when <c>ARKIV_REQUIRE_NATIVE</c> is set (the Arkiv CI workflow). Blocks commit as they execute
-    /// unless <paramref name="holdHeadBlock"/> is set, as it is by default on a node.
+    /// unless <paramref name="holdHeadBlock"/> is set, as it is by default on a node. Entity history is enabled unless
+    /// <paramref name="entityHistory"/> is false.
     /// </summary>
-    public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false)
+    /// <param name="entityHistory">Whether to retain entity snapshots for historical RPC reads.</param>
+    public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true)
     {
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so")))
         {
@@ -70,6 +72,7 @@ public static class RabdiFixture
             StoreDirectory = Path.Combine(baseDbPath, "store"),
             CheckpointInterval = checkpointInterval,
             HoldHeadBlock = holdHeadBlock,
+            EntityHistory = entityHistory,
             ServeState = true,
         };
         return new ArkivChain(config, new InitConfig { BaseDbPath = baseDbPath }, db, new Lazy<IBlockTree>(blockTree), new EthereumEcdsa(ChainId), LimboLogs.Instance);
