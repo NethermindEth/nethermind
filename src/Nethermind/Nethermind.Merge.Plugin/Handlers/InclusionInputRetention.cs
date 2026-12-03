@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Blockchain.Find;
@@ -37,8 +38,7 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
     {
         lock (_lock)
         {
-            ref Generation? generation = ref CollectionsMarshal.GetValueRefOrAddDefault(_generations, blockHash.ValueHash256, out _);
-            (generation ??= new Generation()).InFlight++;
+            CollectionsMarshal.GetValueRefOrAddDefault(_generations, blockHash.ValueHash256, out _).InFlight++;
             return ++_submissions;
         }
     }
@@ -47,7 +47,8 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
     {
         lock (_lock)
         {
-            if (_generations.TryGetValue(blockHash, out Generation? generation) && --generation.InFlight == 0)
+            ref Generation generation = ref CollectionsMarshal.GetValueRefOrNullRef(_generations, blockHash.ValueHash256);
+            if (!Unsafe.IsNullRef(ref generation) && --generation.InFlight == 0)
                 _generations.Remove(blockHash);
         }
     }
@@ -173,7 +174,8 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
 
     private bool Supersedes(long submission, Hash256 blockHash)
     {
-        if (!_generations.TryGetValue(blockHash, out Generation? generation)) return true;
+        ref Generation generation = ref CollectionsMarshal.GetValueRefOrNullRef(_generations, blockHash.ValueHash256);
+        if (Unsafe.IsNullRef(ref generation)) return true;
         if (generation.Latest > submission) return false;
 
         generation.Latest = submission;
@@ -182,7 +184,7 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
 
     private readonly record struct Verdict(ulong BlockNumber, bool Satisfied);
 
-    private sealed class Generation
+    private struct Generation
     {
         public long Latest;
         public int InFlight;
