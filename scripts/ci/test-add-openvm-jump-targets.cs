@@ -12,7 +12,7 @@ var script = Path.Combine(root!.FullName, "scripts/ci/add-openvm-jump-targets.cs
 var temporary = Directory.CreateTempSubdirectory("openvm jump targets ");
 var count = 0;
 
-const uint Text = 0x200800, Zero = 0, Ra = 1, T0 = 5, T1 = 6, T2 = 7, A0 = 10, A1 = 11;
+const uint Text = 0x200800, Zero = 0, Ra = 1, T0 = 5, T1 = 6, T2 = 7, A0 = 10, A1 = 11, T3 = 28, T4 = 29;
 const uint Table1 = 0x201000, Table2 = 0x201010, Data = 0x1000000;
 
 // Each code address below is reached only through the rule its comment names
@@ -72,6 +72,24 @@ try
     await Refused(Path.Combine(temporary.FullName, "full"), Elf(243, 64 + 3 * 56, Table1, Data), "no room for a header");
     await Refused(Path.Combine(temporary.FullName, "overlap"), Elf(243, 0x800, Table1, 0x202000), "an overlapping segment");
     await Refused(Path.Combine(temporary.FullName, "high"), Elf(243, 0x800, 0x1fffffe0, Data), "the memory limit");
+
+    // The functions of a linker map must be jump targets, the local labels and mapping symbols at 0x84 aside
+    var map = Path.Combine(temporary.FullName, "link.map");
+    File.WriteAllText(map, Map(0x10, 0x40, 0x48, 0x78));
+    File.WriteAllBytes(elf, Elf(243, 0x800, Table1, Data));
+    result = await Run(elf, map);
+    Assert(result.Code == 0 && result.Output.Contains("cover the 4 functions", StringComparison.Ordinal), $"exit {result.Code}: {result.Output}{result.Error}");
+    Pass("a linker map");
+
+    File.WriteAllText(map, Map(0x10, 0x40, 0x84));
+    await Refused(elf, Elf(243, 0x800, Table1, Data), "a function nothing refers to", map);
+    File.WriteAllText(map, "not a map\n");
+    await Refused(elf, Elf(243, 0x800, Table1, Data), "not a map", map);
+    var unreadSwitch = code.ToArray();
+    unreadSwitch[32] = Add(T3, T3, T4); // registers nothing sets
+    unreadSwitch[33] = Jr(T3);
+    File.WriteAllText(map, Map(0x10));
+    await Refused(elf, Elf(243, 0x800, Table1, Data, unreadSwitch), "a switch whose table is not read", map);
     Console.WriteLine($"Passed {count} tests.");
 }
 finally
@@ -79,17 +97,31 @@ finally
     temporary.Delete(recursive: true);
 }
 
-async Task Refused(string path, byte[] elf, string name)
+async Task Refused(string path, byte[] elf, string name, string? map = null)
 {
     File.WriteAllBytes(path, elf);
-    var result = await Run(path);
+    var result = await Run(path, map);
     Assert(result.Code == 1, $"{name}: exit {result.Code}: {result.Output}{result.Error}");
     Assert(File.ReadAllBytes(path).AsSpan().SequenceEqual(elf), $"{name}: the file changed");
     Pass(name);
 }
 
-Task<(int Code, string Output, string Error)> Run(string elf) =>
-    ScriptProcess.Run("dotnet", ["run", "--file", script, "--", elf], CancellationToken.None);
+Task<(int Code, string Output, string Error)> Run(string elf, string? map = null) =>
+    ScriptProcess.Run("dotnet", ["run", "--file", script, "--", elf, .. map is null ? Array.Empty<string>() : [map]], CancellationToken.None);
+
+// An lld map listing functions at the offsets into the text, with a local label and a mapping symbol
+static string Map(params uint[] offsets)
+{
+    const string Header = "             VMA              LMA     Size Align Out     In      Symbol";
+    var column = Header.IndexOf("Symbol", StringComparison.Ordinal);
+    var lines = new List<string> { Header, $"{Text,16:x} {Text,16:x} {0x88,8:x} {16,5} .text" };
+    foreach (var (offset, name) in offsets.Select(o => (o, $"function_{o:x}")).Append((0x84u, ".L0")).Append((0x84u, "$xrv64i2p1_m2p0")))
+    {
+        var prefix = $"{Text + offset,16:x} {Text + offset,16:x} {0,8:x} {1,5}";
+        lines.Add(prefix + new string(' ', column - prefix.Length) + name);
+    }
+    return string.Join('\n', lines) + '\n';
+}
 
 void Pass(string name)
 {
@@ -98,8 +130,9 @@ void Pass(string name)
 }
 
 // Three PT_LOADs: text (R+X), rodata (R) and data (R+W)
-byte[] Elf(ushort machine, int textOffset, uint rodataAddress, uint dataAddress)
+byte[] Elf(ushort machine, int textOffset, uint rodataAddress, uint dataAddress, uint[]? instructions = null)
 {
+    instructions ??= code;
     var elf = new byte[0x3000];
     BinaryPrimitives.WriteUInt32LittleEndian(elf, 0x464C457F);
     elf[4] = 2;
@@ -113,8 +146,8 @@ byte[] Elf(ushort machine, int textOffset, uint rodataAddress, uint dataAddress)
     BinaryPrimitives.WriteUInt16LittleEndian(elf.AsSpan(0x34), 64);
     BinaryPrimitives.WriteUInt16LittleEndian(elf.AsSpan(0x36), 56);
     BinaryPrimitives.WriteUInt16LittleEndian(elf.AsSpan(0x38), 3);
-    for (var i = 0; i < code.Length; i++)
-        BinaryPrimitives.WriteUInt32LittleEndian(elf.AsSpan(textOffset + i * 4), code[i]);
+    for (var i = 0; i < instructions.Length; i++)
+        BinaryPrimitives.WriteUInt32LittleEndian(elf.AsSpan(textOffset + i * 4), instructions[i]);
     rodata.CopyTo(elf, 0x1000);
     data.CopyTo(elf, 0x2000);
     Header(0, 5, textOffset, Text, code.Length * 4);

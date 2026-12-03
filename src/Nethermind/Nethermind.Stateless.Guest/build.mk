@@ -62,7 +62,9 @@ TRIM_FLAGS ?= --no-stacktrace-data --ldflags=--strip-all
 # assembled from the .S of the same name in the guest's directory.
 GUEST_OBJECTS ?=
 
-# A command that finishes the linked image, bin/$(GUEST_NAME).
+# Flags a guest adds to bflat's, and a command that finishes the linked image,
+# bin/$(GUEST_NAME).
+GUEST_LINK_FLAGS ?=
 GUEST_POST_LINK ?=
 
 # What a guest whose toolchain is not the default image overrides: the target
@@ -176,6 +178,7 @@ build: dotnet-build $(addprefix $(GUEST_DIR)/,$(GUEST_OBJECTS))
 		$(foreach object,$(GUEST_OBJECTS),--ldflags=$(SRC_DIR)/$(object)) \
 		--map $(SRC_DIR)/Program.map.xml \
 		$(ISA_GATES) \
+		$(GUEST_LINK_FLAGS) \
 		$(BFLAT_EXTRA_FLAGS) \
 		$(GUEST_OUT) \
 		$(GUEST_SOURCES)
