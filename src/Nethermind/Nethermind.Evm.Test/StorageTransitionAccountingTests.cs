@@ -55,7 +55,7 @@ public sealed class StorageTransitionAccountingTests
             Allocations = [],
             Genesis = Build.A.Block.WithBlobGasUsed(0).TestObject,
         };
-        IConfigProvider configProvider = TestStateBackend.ApplyDefaultBackend(new ConfigProvider());
+        IConfigProvider configProvider = new ConfigProvider();
 
         _container = new ContainerBuilder()
             .AddModule(new PseudoNethermindModule(chainSpec, configProvider, LimboLogs.Instance))
