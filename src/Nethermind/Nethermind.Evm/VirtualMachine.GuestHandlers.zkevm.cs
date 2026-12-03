@@ -3338,12 +3338,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         /// <summary>
         /// CALLDATACOPY, CODECOPY or RETURNDATACOPY, as <typeparamref name="TSource"/> sources it, into memory already written,
-        /// with no call: bytes the source holds in full, or a copy of a word or more that ends at most a word past a
-        /// zero-extending source; an empty copy charges its base cost alone.
+        /// with no call: bytes the source holds in full; an empty copy charges its base cost alone.
         /// </summary>
         /// <remarks>
-        /// With no call on its path, the handler saves no return address and reloads no dispatch register. Other copies past
-        /// a zero-extending source run <see cref="ExecuteDataCopyPastSource{TSource}"/>. Every other case runs
+        /// With no call on its path, the handler saves no return address and reloads no dispatch register. Every copy past a
+        /// zero-extending source runs <see cref="ExecuteDataCopyPastSource{TSource}"/>. Every other case runs
         /// <see cref="ExecuteDataCopy{TSource}"/>, which also zero-fills, expands memory and falls back to the shared handler.
         /// </remarks>
         [SkipLocalsInit]
@@ -3361,61 +3360,45 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         {
             if (head > 2)
             {
-                ref ulong destination = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 1));
-                ref ulong offset = ref Unsafe.Subtract(ref destination, LimbsPerWord);
-                ref ulong length = ref Unsafe.Subtract(ref destination, 2 * LimbsPerWord);
-                ulong size = length;
-                ulong from = offset;
-                ulong target = destination;
+                // Every limb is read off the one reference: a reference for each word would hold a register each.
+                ref ulong length = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 3));
                 ulong above = Unsafe.Add(ref length, 1) | Unsafe.Add(ref length, 2) | Unsafe.Add(ref length, 3) |
-                    Unsafe.Add(ref offset, 1) | Unsafe.Add(ref offset, 2) | Unsafe.Add(ref offset, 3) |
-                    Unsafe.Add(ref destination, 1) | Unsafe.Add(ref destination, 2) | Unsafe.Add(ref destination, 3);
-                ReadOnlySpan<byte> source = TSource.Read(ref stack, ref state);
-                ulong cost = VeryLowGasCost.GasCost + GasCostOf.Memory * ((size + (EvmStack.WordSize - 1)) >> 5);
-                if ((above | ((size | from | target) >> 32)) == 0 && from + size <= (ulong)source.Length && Covers(gas, cost))
+                    Unsafe.Add(ref length, LimbsPerWord + 1) | Unsafe.Add(ref length, LimbsPerWord + 2) | Unsafe.Add(ref length, LimbsPerWord + 3) |
+                    Unsafe.Add(ref length, 2 * LimbsPerWord + 1) | Unsafe.Add(ref length, 2 * LimbsPerWord + 2) | Unsafe.Add(ref length, 2 * LimbsPerWord + 3);
+                ulong size = length;
+                ulong from = Unsafe.Add(ref length, LimbsPerWord);
+                ulong target = Unsafe.Add(ref length, 2 * LimbsPerWord);
+                if ((above | ((size | from | target) >> 32)) == 0)
                 {
-                    ref byte range = ref size == 0 ? ref Unsafe.NullRef<byte>() : ref AlignedMemory(ref state).TryGetWrittenRange(target, size);
-                    if (size == 0 || !Unsafe.IsNullRef(ref range))
+                    // Each value is read where it is used and not held: the source's length for the test, the range, then
+                    // the cost for the charge and the source's bytes for the copy. Held together they take callee-saved
+                    // registers, which every copy then saves and restores.
+                    if (from + size <= (ulong)TSource.Read(ref stack, ref state).Length)
                     {
-                        gas -= (nuint)cost;
-                        if (size != 0)
-                            CopyFromSource<TSource>(ref range, source, from, (uint)size);
+                        ref byte range = ref size == 0 ? ref Unsafe.NullRef<byte>() : ref AlignedMemory(ref state).TryGetWrittenRange(target, size);
+                        if (size == 0 || !Unsafe.IsNullRef(ref range))
+                        {
+                            ulong cost = VeryLowGasCost.GasCost + GasCostOf.Memory * ((size + (EvmStack.WordSize - 1)) >> 5);
+                            if (Covers(gas, cost))
+                            {
+                                gas -= (nuint)cost;
+                                if (size != 0)
+                                    CopyFromSource<TSource>(ref range, TSource.Read(ref stack, ref state), from, (uint)size);
 
-                        head -= 3;
-                        sp = ref Moved(ref sp, -3);
-                        ip = ref Unsafe.Add(ref ip, 1);
-                        nint next = NextHandler(handlers, ref ip);
-                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+                                head -= 3;
+                                sp = ref Moved(ref sp, -3);
+                                ip = ref Unsafe.Add(ref ip, 1);
+                                nint next = NextHandler(handlers, ref ip);
+                                return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+                            }
+                        }
                     }
-                }
-
-                // A copy of a word or more that ends at most a word past a zero-extending source, as a moving offset reads the
-                // end of the input: its last word is cleared and the bytes the source holds go over it. For a copy the source
-                // holds the difference wraps.
-                if (TSource.ZeroExtends && !EvmPooledMemory.IsSwizzled && (above | ((size | from | target) >> 32)) == 0 &&
-                    size >= EvmStack.WordSize && from + size - (ulong)source.Length - 1 < EvmStack.WordSize && Covers(gas, cost))
-                {
-                    ref byte range = ref AlignedMemory(ref state).TryGetWrittenRange(target, size);
-                    if (!Unsafe.IsNullRef(ref range))
+                    else if (TSource.ZeroExtends && !EvmPooledMemory.IsSwizzled)
                     {
-                        gas -= (nuint)cost;
-                        ClearLastWord(ref range, size);
-                        uint copied = (uint)((ulong)source.Length - from);
-                        if (copied != 0)
-                            CopyFromSource<TSource>(ref range, source, from, copied);
-
-                        head -= 3;
-                        sp = ref Moved(ref sp, -3);
-                        ip = ref Unsafe.Add(ref ip, 1);
-                        nint next = NextHandler(handlers, ref ip);
-                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+                        // Past a zero-extending source: the handler of those copies takes it, with the registers it needs.
+                        nint pastSource = Entry(&ExecuteDataCopyPastSource<TSource>);
+                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, pastSource);
                     }
-                }
-
-                if (TSource.ZeroExtends && !EvmPooledMemory.IsSwizzled && (above | ((size | from | target) >> 32)) == 0 && from + size > (ulong)source.Length)
-                {
-                    nint pastSource = Entry(&ExecuteDataCopyPastSource<TSource>);
-                    return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, pastSource);
                 }
             }
 
@@ -3429,8 +3412,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </summary>
         /// <remarks>
         /// Entered from <see cref="ExecuteDataCopyIntoWritten{TSource}"/> alone, which has checked the stack holds the three
-        /// operands, each below 2^32, and that the copy runs past the source. A one-word copy that starts past the source
-        /// clears that word; the caller takes every other copy of a word or more with at most a word of zeros. Kept apart from
+        /// operands, each below 2^32, and that the copy runs past the source. A copy of a word or more with at most a word of
+        /// zeros clears its last word and copies the bytes the source holds over it. Kept apart from
         /// <see cref="ExecuteDataCopyIntoWritten{TSource}"/>, where its registers would cost every copy the source holds.
         /// Every other case runs <see cref="ExecuteDataCopy{TSource}"/>.
         /// </remarks>
@@ -3465,9 +3448,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 gas -= (nuint)cost;
                 uint copied = from < (ulong)source.Length ? (uint)Math.Min(size, (ulong)source.Length - from) : 0;
                 uint zeros = (uint)size - copied;
-                if (zeros == EvmStack.WordSize && copied == 0)
+                if (size >= EvmStack.WordSize && zeros <= EvmStack.WordSize)
                 {
+                    // A copy of a word or more that ends at most a word past the source, as a moving offset reads the
+                    // end of the input: its last word is cleared and the bytes the source holds go over it.
                     ClearLastWord(ref range, size);
+                    if (copied != 0)
+                        CopyFromSource<TSource>(ref range, source, from, copied);
                 }
                 else
                 {
