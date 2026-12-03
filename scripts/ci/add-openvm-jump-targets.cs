@@ -136,7 +136,8 @@ if (args.Length == 2)
             Console.Error.WriteLine($"  0x{address:x} {name}: not a jump target");
         foreach (var address in unreadSwitches.Take(20))
             Console.Error.WriteLine($"  0x{address:x}: a switch whose table is not read");
-        return Fail($"{missing.Count} of the {functions.Count} functions in {args[1]} are not jump targets, and {unreadSwitches.Count} switches are not read");
+        return Fail($"{missing.Count} of the {functions.Count} functions in {args[1]} are not jump targets, and {unreadSwitches.Count} switches are not read. "
+            + "The OpenVM guest may trap on ere-server: see the top of scripts/ci/add-openvm-jump-targets.cs, and ask the code owners of src/Nethermind/Nethermind.Stateless*");
     }
 
     Console.WriteLine($"Jump targets cover the {functions.Count} functions in {Path.GetFileName(args[1])}"
