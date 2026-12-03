@@ -55,13 +55,14 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
     public readonly void ClearAccessList()
     {
         _trackingState.AccessedAddresses.Clear();
+        _trackingState.ForgetAddressHits();
         _trackingState.AccessedStorageCells.Clear();
         _trackingState.PrecompilesCleared = true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool WarmUp(Address address)
-        => _trackingState.AccessedAddresses.Add(address);
+        => _trackingState.WarmUpAddress(address);
 
     /// <returns><see langword="true"/> when the cell was cold.</returns>
     /// <remarks>
@@ -192,6 +193,41 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         public Dictionary<AddressAsKey, UInt256>? TransientCreates;
         public bool PrecompilesCleared;
 
+        [InlineArray(16)]
+        private struct AddressHints
+        {
+            private Address? _first;
+        }
+
+        // A duplicate enables the address hints. Reverts and direct journal clears invalidate them.
+        private AddressHints _addressHints;
+        private bool _hasAddressHits;
+        private ulong _addressVersion;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool WarmUpAddress(Address address)
+        {
+            if (_hasAddressHits && _addressVersion == AccessedAddresses.RemovalVersion &&
+                ReferenceEquals(_addressHints[address.Bytes[Address.Size - 1] & 15], address)) return false;
+            if (AccessedAddresses.Add(address)) return true;
+            RememberAddress(address);
+            return false;
+        }
+
+        public void ForgetAddressHits() => _hasAddressHits = false;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void RememberAddress(Address address)
+        {
+            if (_addressVersion != AccessedAddresses.RemovalVersion)
+            {
+                _addressHints = default;
+                _addressVersion = AccessedAddresses.RemovalVersion;
+            }
+            _addressHints[address.Bytes[Address.Size - 1] & 15] = address;
+            _hasAddressHits = true;
+        }
+
         private const int SlotCacheSize = 128;
 
         [InlineArray(SlotCacheSize)]
@@ -280,6 +316,8 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
             DestroyList.Clear();
             CreateList.Clear();
             TransientCreates = null;
+            _addressHints = default;
+            _hasAddressHits = false;
             _cachedAddress = null;
             _lastDuplicate = default;
             PrecompilesCleared = false;

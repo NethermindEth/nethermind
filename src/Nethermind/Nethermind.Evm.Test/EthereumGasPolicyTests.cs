@@ -61,6 +61,27 @@ public class EthereumGasPolicyTests
         Assert.That(tracker.WarmUp(in cell), Is.True);
     }
 
+    [Test]
+    public void Address_hints_respect_journal_removals_and_value_equal_addresses()
+    {
+        using StackAccessTracker tracker = new();
+        Address first = Address.FromNumber(1);
+        Address collision = Address.FromNumber(17);
+        using (Assert.EnterMultipleScope())
+        {
+            JournalSet<AddressAsKey> addresses = tracker.AccessedAddresses;
+            tracker.WarmUp(first);
+            int snapshot = addresses.TakeSnapshot();
+            Assert.That(tracker.WarmUp(collision), Is.True);
+            Assert.That(tracker.WarmUp(collision), Is.False);
+            addresses.Restore(snapshot);
+            Assert.That(tracker.WarmUp(collision), Is.True);
+            Assert.That(tracker.WarmUp(Address.FromNumber(1)), Is.False);
+            addresses.Clear();
+            Assert.That(tracker.WarmUp(first), Is.True);
+        }
+    }
+
     /// <summary>Returning a tracker to the pool must drop the remembered warm cell, or the next rental
     /// serves a cold cell as warm across a transaction boundary — a genuinely cold SLOAD charged 100
     /// instead of 2100.</summary>
