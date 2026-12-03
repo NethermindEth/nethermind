@@ -93,7 +93,9 @@ public sealed class ArkivChain : IDisposable
         // The network's published genesis file is the chain spec too, so it is the default.
         string genesisFile = config.GenesisFile ?? initConfig.ChainSpecPath;
         _genesisJson = File.ReadAllText(ResolveGenesisFile(genesisFile));
-        _storeDirectory = config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath);
+        string storeDirectory = config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath);
+        // One absolute form without a trailing separator, so the sibling copy roots never land inside the store.
+        _storeDirectory = NormalizeStoreDirectoryIfSafe(storeDirectory) ?? Path.GetFullPath(storeDirectory);
         ArkivNative.Configure(config.NativeLibrary);
         Open();
     }
@@ -1251,18 +1253,39 @@ public sealed class ArkivChain : IDisposable
         return cursor;
     }
 
-    private static void CopyDirectory(string from, string to)
+    /// <summary>Copies <paramref name="from"/> to <paramref name="to"/>, which must not be the source or lie inside it.</summary>
+    internal static void CopyDirectory(string from, string to)
+    {
+        EnsureOutside(from, to);
+        CopyDirectoryTree(from, to);
+    }
+
+    /// <summary>
+    /// Refuses a copy destination equal to or inside its source before anything is created: the copy would enumerate
+    /// its own output.
+    /// </summary>
+    private static void EnsureOutside(string source, string destination)
+    {
+        string relative = Path.GetRelativePath(Path.GetFullPath(source), Path.GetFullPath(destination));
+        bool outside = Path.IsPathRooted(relative) || relative == ".." ||
+            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        if (!outside) throw new IOException($"Arkiv: refusing to copy {source} to {destination}, which is the source itself or lies inside it");
+    }
+
+    private static void CopyDirectoryTree(string from, string to)
     {
         Directory.CreateDirectory(to);
         foreach (string file in Directory.GetFiles(from))
         {
             // Lock files (MDBX's mdbx.lck, the immutable-data .lock) belong to the running store and hold no data.
             string name = Path.GetFileName(file);
-            if (name is ".lock" or "mdbx.lck") continue;
+            if (IsLockFile(name)) continue;
             File.Copy(file, Path.Combine(to, name));
         }
-        foreach (string dir in Directory.GetDirectories(from)) CopyDirectory(dir, Path.Combine(to, Path.GetFileName(dir)));
+        foreach (string dir in Directory.GetDirectories(from)) CopyDirectoryTree(dir, Path.Combine(to, Path.GetFileName(dir)));
     }
+
+    private static bool IsLockFile(string name) => name is ".lock" or "mdbx.lck";
 
     // ---- state sync -----------------------------------------------------------------------------------------------
 

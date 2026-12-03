@@ -60,25 +60,36 @@ public static class RabdiFixture
     /// <param name="trailingStoreDirectory">Whether to configure the store path with a trailing directory separator.</param>
     public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true, bool trailingStoreDirectory = false)
     {
-        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so")))
-        {
-            const string Missing = "libarkiv_ffi.so was not built: build with -p:BuildArkivNative=true to run the Arkiv tests";
-            if (Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null) Assert.Fail(Missing);
-            Assert.Ignore(Missing);
-        }
-        string storeDirectory = Path.Combine(baseDbPath, "store");
-        if (trailingStoreDirectory) storeDirectory += Path.DirectorySeparatorChar;
-        ArkivConfig config = new()
-        {
-            Enabled = true,
-            GenesisFile = GenesisFile,
-            StoreDirectory = storeDirectory,
-            CheckpointInterval = checkpointInterval,
-            HoldHeadBlock = holdHeadBlock,
-            EntityHistory = entityHistory,
-            ServeState = true,
-        };
-        return new ArkivChain(config, new InitConfig { BaseDbPath = baseDbPath }, db, new Lazy<IBlockTree>(blockTree), new EthereumEcdsa(ChainId), LimboLogs.Instance);
+        ArkivConfig config = Config(baseDbPath, checkpointInterval, holdHeadBlock, entityHistory);
+        if (trailingStoreDirectory) config.StoreDirectory += Path.DirectorySeparatorChar;
+        return OpenChain(config, new InitConfig { BaseDbPath = baseDbPath }, db, blockTree);
+    }
+
+    /// <summary>The configuration <see cref="OpenChain(string, IDb, IBlockTree, ulong, bool, bool, bool)"/> opens with: the store in <c>store</c> under <paramref name="baseDbPath"/>.</summary>
+    public static ArkivConfig Config(string baseDbPath, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true) => new()
+    {
+        Enabled = true,
+        GenesisFile = GenesisFile,
+        StoreDirectory = Path.Combine(baseDbPath, "store"),
+        CheckpointInterval = checkpointInterval,
+        HoldHeadBlock = holdHeadBlock,
+        EntityHistory = entityHistory,
+        ServeState = true,
+    };
+
+    /// <summary>Opens an <see cref="ArkivChain"/> as the node does, with an optional log.</summary>
+    internal static ArkivChain OpenChain(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, ILogManager? logManager = null)
+    {
+        RequireNativeLibrary();
+        return new ArkivChain(config, initConfig, db, new Lazy<IBlockTree>(blockTree), new EthereumEcdsa(ChainId), logManager ?? LimboLogs.Instance);
+    }
+
+    private static void RequireNativeLibrary()
+    {
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so"))) return;
+        const string Missing = "libarkiv_ffi.so was not built: build with -p:BuildArkivNative=true to run the Arkiv tests";
+        if (Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null) Assert.Fail(Missing);
+        Assert.Ignore(Missing);
     }
 
     private static readonly Lazy<Block[]> _blocks = new(LoadBlocks);

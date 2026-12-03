@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using Nethermind.Api;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain;
@@ -804,6 +805,50 @@ public class ArkivChainTests
             Assert.That(B(5).Transactions[0].Nonce, Is.EqualTo(5UL));
             Assert.That(chain.Account(RabdiFixture.PurgeCaller).Exists, Is.False);
         }
+    }
+
+    [Test]
+    public void A_store_directory_with_a_trailing_separator_copies_beside_the_store()
+    {
+        string store = Path.Combine(_directory, "store");
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.StoreDirectory = store + Path.DirectorySeparatorChar;
+        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree));
+        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
+        ArkivStoreCopy? served = null;
+        Assert.That(() => served = chain.ServedCopy(5), Is.Not.Null.After(60_000, 50));
+
+        string copyName = $"{5:D12}-{B(5).Hash}";
+        string checkpoint = Path.Combine(_directory, "store.checkpoints", copyName);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.StoreDirectory, Is.EqualTo(store));
+            Assert.That(Directory.Exists(checkpoint), Is.True, "the checkpoint is a sibling of the store");
+            Assert.That(served!.Directory, Is.EqualTo(Path.Combine(_directory, "store.served", copyName)));
+            Assert.That(Directory.GetFileSystemEntries(store).Select(Path.GetFileName), Has.None.StartsWith("."), "no copy root inside the store");
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(CheckpointNativeTag(checkpoint), Is.EqualTo(B(5).Hash));
+            Assert.That(CheckpointNativeTag(served!.Directory), Is.EqualTo(B(5).Hash));
+        }
+    }
+
+    [TestCase("", TestName = "A_copy_into_its_own_source_is_refused_before_anything_is_created(itself)")]
+    [TestCase("/", TestName = "A_copy_into_its_own_source_is_refused_before_anything_is_created(itself with a separator)")]
+    [TestCase("/nested/copy", TestName = "A_copy_into_its_own_source_is_refused_before_anything_is_created(inside)")]
+    public void A_copy_into_its_own_source_is_refused_before_anything_is_created(string suffix)
+    {
+        string source = Path.Combine(_directory, "source");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "data"), "x");
+        string destination = source + suffix.Replace('/', Path.DirectorySeparatorChar);
+
+        Assert.Throws<IOException>(() => ArkivChain.CopyDirectory(source, destination));
+
+        Assert.That(Directory.GetFileSystemEntries(source).Select(Path.GetFileName), Is.EqualTo(new[] { "data" }));
+        ArkivChain.CopyDirectory(source, source + "-sibling");
+        Assert.That(File.ReadAllText(Path.Combine(source + "-sibling", "data")), Is.EqualTo("x"), "a sibling destination is copied");
     }
 
     private static void CopyDirectoryForRestoreTest(string source, string destination)
