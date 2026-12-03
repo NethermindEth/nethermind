@@ -340,8 +340,8 @@ public class ArkivChainTests
         }
 
         using ArkivChain reopened = Open();
-        bool found = reopened.TryGetResult(B(2).Hash!, out ArkivBlockResult result);
-        Assert.That(found, Is.True);
+        bool replayFound = reopened.TryGetResult(B(2).Hash!, out ArkivBlockResult result);
+        Assert.That(replayFound, Is.True);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.StateRoot, Is.EqualTo(B(2).StateRoot!));
@@ -370,8 +370,8 @@ public class ArkivChainTests
         }
 
         using ArkivChain reopened = Open(holdHeadBlock: true);
-        bool found = reopened.TryGetResult(block.Hash!, out ArkivBlockResult result);
-        Assert.That(found, Is.True);
+        bool resultFound = reopened.TryGetResult(block.Hash!, out ArkivBlockResult result);
+        Assert.That(resultFound, Is.True);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(reopened.Head, Is.EqualTo((block.Number, block.Hash!)));
@@ -380,9 +380,12 @@ public class ArkivChainTests
         Assert.That(result.Entities, Is.Not.Empty);
 
         ArkivEntitySnapshot snapshot = result.Entities[0];
-        (bool found, JsonElement? entity) = reopened.EntityAt(snapshot.Key, block.Number);
-        Assert.That(found, Is.True);
-        Assert.That(entity?.GetRawText(), Is.EqualTo(snapshot.Json is null ? null : System.Text.Encoding.UTF8.GetString(snapshot.Json)));
+        (bool entityFound, JsonElement? entity) = reopened.EntityAt(snapshot.Key, block.Number);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(entityFound, Is.True);
+            Assert.That(entity?.GetRawText(), Is.EqualTo(snapshot.Json is null ? null : System.Text.Encoding.UTF8.GetString(snapshot.Json)));
+        }
     }
 
     [Test]

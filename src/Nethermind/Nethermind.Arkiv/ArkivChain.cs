@@ -242,13 +242,11 @@ public sealed class ArkivChain : IDisposable
 
     private void CommitMetadata(ulong number, Hash256 hash, ArkivBlockResult result)
     {
-        using (IWriteBatch batch = _db.StartWriteBatch())
-        {
-            // The native side reports each touched entity once per block, so no key repeats within a batch.
-            if (_config.EntityHistory) RecordEntities(batch, number, result.Entities);
-            batch.Set(HeadKey, HeadValue(number, hash));
-            batch.Set(PendingKey, null);
-        }
+        using IWriteBatch batch = _db.StartWriteBatch();
+        // The native side reports each touched entity once per block, so no key repeats within a batch.
+        if (_config.EntityHistory) RecordEntities(batch, number, result.Entities);
+        batch.Set(HeadKey, HeadValue(number, hash));
+        batch.Set(PendingKey, null);
     }
 
     /// <summary>Commits <paramref name="header"/>'s block if the store holds it over its head; false when it does not.</summary>
