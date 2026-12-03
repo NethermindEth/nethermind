@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Autofac;
+using Nethermind.Arkiv.Execution;
+using Nethermind.Arkiv.Native;
+using Nethermind.Consensus.Validators;
+using Nethermind.Core;
+using Nethermind.Core.Crypto;
+using Nethermind.Core.Eip2930;
+using Nethermind.Core.Messages;
+using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
+using Nethermind.Evm;
+using Nethermind.Int256;
+using Nethermind.Merge.Plugin.Data;
+using Nethermind.TxPool;
+using NUnit.Framework;
+
+namespace Nethermind.Arkiv.Test;
+
+/// <summary>
+/// The node as the Runner composes it (<see cref="ArkivHost"/>): blocks built by its registered producer and imported
+/// through <c>engine_newPayloadV4</c>, so each verdict below is the one a node gives. The shapes and verdicts are those
+/// arkiv-reth v1.0.0 and Nethermind gave side by side on 3 Dec 2026 (T3, V1), on the same dev genesis.
+/// </summary>
+[TestFixture]
+[NonParallelizable]
+public sealed class ArkivHostTests
+{
+    private static readonly PrivateKey Sender = ArkivHost.Keys[0];
+
+    /// <summary>T3's recipient, hardhat's account #9.</summary>
+    private static readonly Address Recipient = ArkivHost.Keys[8].Address;
+
+    private static readonly Address CodeAddress = new("0xabababababababababababababababababababab");
+
+    /// <summary>Block 1 carrying only the protocol purge, with no key to purge: its root and gas, as arkiv-reth built it (V1).</summary>
+    private static readonly Hash256 PurgeOnlyRoot = new("0x4f13d193e9953e36cc9168fc6d2723c972ba0889b7aa9f3b4727cedcaad83563");
+
+    private const ulong PurgeOnlyGas = 21_830;
+
+    // L32 --------------------------------------------------------------------------------------------------------------
+
+    [Test]
+    public async Task Starts_on_the_dev_genesis_arkiv_reth_ran()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        BlockHeader genesis = host.BlockTree.Genesis!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(genesis.Hash, Is.EqualTo(ArkivHost.GenesisHash));
+            Assert.That(genesis.StateRoot, Is.EqualTo(ArkivHost.GenesisRoot));
+            foreach (PrivateKey key in ArkivHost.Keys)
+            {
+                Assert.That(host.TrieAccount(genesis, key.Address).Balance.IsZero, Is.False, $"{key.Address} is funded by the dev genesis");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The registered producer builds the block as arkiv-reth does: the protocol purge first, at the genesis base fee kept
+    /// as the floor (London's rule would give 0.875 gwei), to the root arkiv-reth reaches; the node then imports it.
+    /// </summary>
+    [Test]
+    public async Task Builds_and_imports_a_block_as_arkiv_reth_does()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Block block = await host.Produce();
+        Transaction purge = block.Transactions[0];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.Transactions, Has.Length.EqualTo(1));
+            Assert.That(purge.Hash, Is.EqualTo(ArkivPurge.Create(ArkivHost.ChainId, 1, []).Hash));
+            Assert.That(purge.SenderAddress, Is.EqualTo(ArkivPurge.Sender));
+            Assert.That(block.BaseFeePerGas, Is.EqualTo(ArkivHost.GenesisBaseFee));
+            Assert.That(block.StateRoot, Is.EqualTo(PurgeOnlyRoot));
+            Assert.That(block.GasUsed, Is.EqualTo(PurgeOnlyGas));
+        }
+
+        await host.Import(block);
+        Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(block.Hash));
+    }
+
+    /// <summary>
+    /// The account trie the node keeps beside GolemDB (for historical balance and nonce reads) holds, after a block, the
+    /// values Arkiv's executor reports for every account the block wrote.
+    /// </summary>
+    [Test]
+    public async Task Mirrors_the_accounts_a_block_wrote_into_the_account_trie()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Address fresh = new("0x00000000000000000000000000000000000a11ce");
+        BlockHeader genesis = host.BlockTree.Genesis!;
+        Transaction transfer = Tx(TxType.EIP1559, 21_000, to: fresh);
+
+        Block block = await host.ProduceAndImport(transfer);
+
+        Assert.That(host.Chain.TryGetResult(block.Hash!, out ArkivBlockResult result), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Accounts.Select(static a => a.Address), Does.Contain(Sender.Address).And.Contain(fresh));
+            foreach (ArkivAccount account in result.Accounts)
+            {
+                Assert.That(host.TrieAccount(block.Header, account.Address), Is.EqualTo((true, account.Balance, account.Nonce)), $"{account.Address}");
+            }
+            Assert.That(host.TrieAccount(genesis, fresh).Exists, Is.False);
+            Assert.That(host.TrieAccount(block.Header, fresh), Is.EqualTo((true, UInt256.One, 0UL)));
+            Assert.That(host.TrieAccount(block.Header, Sender.Address).Nonce, Is.EqualTo(1));
+        }
+    }
+
+    // L55 --------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The block validator the node resolves (Arkiv's, as decorated) takes a type-1 transfer with an access list at
+    /// transfer gas, which the stock rule refuses (21 000 + 2 400 + 1 900 needed).
+    /// </summary>
+    [Test]
+    public async Task The_registered_block_validator_takes_an_access_list_transfer_at_transfer_gas()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Transaction transfer = Tx(TxType.AccessList, 21_000, accessList: OneSlot);
+        Block block = await host.Produce(transfer);
+        BlockHeader parent = host.BlockTree.Head!.Header;
+
+        IBlockValidator validator = host.Container.Resolve<IBlockValidator>();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.Transactions, Does.Contain(transfer));
+            Assert.That(validator.ValidateSuggestedBlock(block, parent, out string? error), Is.True, error);
+            Assert.That(new TxValidator(ArkivHost.ChainId).IsWellFormed(transfer, host.Spec(block)).Error, Is.EqualTo(TxErrorMessages.IntrinsicGasTooLow));
+        }
+    }
+
+    // DP1 --------------------------------------------------------------------------------------------------------------
+
+    private static readonly AccessList OneSlot = new AccessList.Builder().AddAddress(Recipient).AddStorage(UInt256.Zero).Build();
+
+    private static byte[] NonZero(int count) => Enumerable.Repeat((byte)0xab, count).ToArray();
+
+    /// <summary>T3's "mixed" calldata: 40 non-zero bytes, then 60 zero bytes.</summary>
+    private static readonly byte[] Mixed = [.. NonZero(40), .. new byte[60]];
+
+    /// <summary>EIP-7623's floor for <paramref name="data"/>, which Arkiv's executor charges at least.</summary>
+    private static ulong Floor(byte[] data) => 21_000 + 10 * (ulong)data.Sum(static b => b == 0 ? 1 : 4);
+
+    /// <summary>The shapes arkiv-reth v1.0.0 and Nethermind both took in T3 (run 1), each in a block of its own.</summary>
+    public static IEnumerable<TestCaseData> AcceptedShapes()
+    {
+        yield return Case("H1-type2-access-list-1addr-1key-gas-21000", () => Tx(TxType.EIP1559, 21_000, accessList: OneSlot));
+        yield return Case("H1-type1-access-list-1addr-1key-gas-21000", () => Tx(TxType.AccessList, 21_000, accessList: OneSlot));
+        yield return Case("H1-type4-one-auth-gas-21000", () => Tx(TxType.SetCode, 21_000, authorizations: 1));
+        yield return Case("H1-type4-empty-auth-list-gas-100000", () => Tx(TxType.SetCode, 100_000, authorizations: 0));
+        yield return Case("H1-control-type2-access-list-gas-25300", () => Tx(TxType.EIP1559, 25_300, accessList: OneSlot));
+        yield return Case("7702-empty-list-gas-21000", () => Tx(TxType.SetCode, 21_000, authorizations: 0));
+        foreach ((string label, byte[] data) in Calldata())
+        {
+            foreach (TxType type in (TxType[])[TxType.Legacy, TxType.EIP1559, TxType.SetCode])
+            {
+                ulong floor = Floor(data);
+                yield return Case($"intrinsic-{label}-type{(int)type}-gas-{floor}", () => Tx(type, floor, data, authorizations: 1));
+                yield return Case($"intrinsic-{label}-type{(int)type}-gas-{floor + 1}", () => Tx(type, floor + 1, data, authorizations: 1));
+            }
+        }
+    }
+
+    /// <summary>The shapes both clients refused in T3 (run 1), carried after the purge in a block of their own.</summary>
+    public static IEnumerable<TestCaseData> RefusedShapes()
+    {
+        foreach (TxType type in (TxType[])[TxType.Legacy, TxType.AccessList, TxType.EIP1559])
+        {
+            yield return Case($"create-type{(int)type}", () => Tx(type, 100_000, [0x60, 0x00], create: true), TxErrorMessages.NotAllowedCreateTransaction);
+        }
+        byte[] bigInit = NonZero(64);
+        yield return Case($"create-type2-gas-{Floor(bigInit)}", () => Tx(TxType.EIP1559, Floor(bigInit), bigInit, create: true), TxErrorMessages.NotAllowedCreateTransaction);
+        yield return Case($"create-type2-gas-{Floor(bigInit) + 32_004}", () => Tx(TxType.EIP1559, Floor(bigInit) + 32_004, bigInit, create: true), TxErrorMessages.NotAllowedCreateTransaction);
+        foreach ((string label, byte[] data) in Calldata())
+        {
+            foreach (TxType type in (TxType[])[TxType.Legacy, TxType.EIP1559, TxType.SetCode])
+            {
+                ulong floor = Floor(data);
+                ulong legacy = 21_000 + 4 * (ulong)data.Sum(static b => b == 0 ? 1 : 4);
+                foreach (ulong gas in new SortedSet<ulong> { floor - 1, legacy }.Where(g => g < floor))
+                {
+                    yield return Case($"intrinsic-{label}-type{(int)type}-gas-{gas}", () => Tx(type, gas, data, authorizations: 1), TxErrorMessages.IntrinsicGasTooLow);
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<(string Label, byte[] Data)> Calldata() => [("nodata", []), ("nz100", NonZero(100)), ("mixed", Mixed)];
+
+    private static TestCaseData Case(string shape, Func<Transaction> make, string? error = null) =>
+        (error is null ? new TestCaseData(make) : new TestCaseData(make, error)).SetArgDisplayNames(shape);
+
+    [TestCaseSource(nameof(AcceptedShapes))]
+    public async Task Imports_what_arkiv_reth_accepts(Func<Transaction> make)
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Transaction tx = make();
+        Block block = await host.Produce(tx);
+        Assert.That(block.Transactions, Does.Contain(tx), "the producer took it");
+
+        PayloadStatusV1 status = await host.NewPayload(block);
+        Assert.That(status.Status, Is.EqualTo(PayloadStatus.Valid), status.ValidationError);
+        TxReceipt receipt = host.Receipts(block).Single(r => r.TxHash == tx.Hash);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Success));
+            Assert.That(host.Chain.TryGetResult(block.Hash!, out ArkivBlockResult result), Is.True);
+            Assert.That(result.StateRoot, Is.EqualTo(block.StateRoot));
+            Assert.That(host.TrieAccount(block.Header, Sender.Address).Nonce, Is.EqualTo(1));
+        }
+    }
+
+    [TestCaseSource(nameof(RefusedShapes))]
+    public async Task Refuses_what_arkiv_reth_refuses(Func<Transaction> make, string error)
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Block template = await host.Produce();
+        Block block = ArkivHost.Craft(template, [template.Transactions[0], make()]);
+
+        PayloadStatusV1 status = await host.NewPayload(block);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(status.ValidationError, Does.Contain(error));
+            Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(ArkivHost.GenesisHash));
+        }
+    }
+
+    // L61 --------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// With a byte budget below the protocol purge's size, the producer still puts the purge in (it is exempt), once,
+    /// and a transfer from the pool, which is not, does not fit.
+    /// </summary>
+    [TestCase(0, false)]
+    [TestCase(1024, true)]
+    public async Task The_purge_is_exempt_from_the_byte_budget_and_pool_transactions_are_not(long budgetKilobytes, bool fits)
+    {
+        await using ArkivHost host = await ArkivHost.Start(blocks => blocks.BlockProductionMaxTxKilobytes = budgetKilobytes);
+        Transaction transfer = Tx(TxType.EIP1559, 21_000);
+        Assert.That(host.Container.Resolve<ITxPool>().SubmitTx(transfer, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+
+        Block block = await host.Produce();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.Transactions.Count(static tx => tx.SenderAddress == ArkivPurge.Sender), Is.EqualTo(1));
+            Assert.That(block.Transactions[0].SenderAddress, Is.EqualTo(ArkivPurge.Sender));
+            Assert.That(block.Transactions.Contains(transfer), Is.EqualTo(fits));
+        }
+        await host.Import(block);
+    }
+
+    // Helpers ----------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A transfer (or, with <paramref name="create"/>, a creation) from <see cref="Sender"/>'s first nonce, priced as T3
+    /// priced it. A type-4 one carries <paramref name="authorizations"/> (0 or 1) delegations signed by the sender.
+    /// </summary>
+    private static Transaction Tx(TxType type, ulong gas, byte[]? data = null, AccessList? accessList = null, bool create = false, int authorizations = 1, Address? to = null)
+    {
+        TransactionBuilder<Transaction> builder = Build.A.Transaction
+            .WithType(type)
+            .WithChainId(ArkivHost.ChainId)
+            .WithNonce(0)
+            .WithTo(create ? null : to ?? Recipient)
+            .WithValue(create ? 0 : 1)
+            .WithData(data ?? [])
+            .WithGasLimit(gas);
+        builder = type is TxType.Legacy or TxType.AccessList
+            ? builder.WithGasPrice(3 * Unit.GWei)
+            : builder.WithMaxFeePerGas(10 * Unit.GWei).WithMaxPriorityFeePerGas(Unit.GWei);
+        if (accessList is not null || type == TxType.AccessList) builder = builder.WithAccessList(accessList ?? AccessList.Empty);
+        if (type == TxType.SetCode)
+        {
+            builder = builder.WithAuthorizationCode(authorizations == 0 ? [] : [ArkivHost.Ecdsa.Sign(Sender, ArkivHost.ChainId, CodeAddress, 1)]);
+        }
+        return builder.SignedAndResolved(ArkivHost.Ecdsa, Sender).TestObject;
+    }
+}
