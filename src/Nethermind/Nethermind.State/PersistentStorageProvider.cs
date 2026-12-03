@@ -1212,10 +1212,17 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         private UInt256 _lastReadIndex;
         private UInt256 _lastReadValue;
         private ulong _lastReadRound;
+        private const int SmallSlotCount = 16;
+        private UInt256[]? _smallReads;
+        private uint _smallReadMask;
 
         /// <summary>Drops the memo of the last slot read, for anything that can change what a read returns.</summary>
         /// <remarks>Round 0 is never issued, so it is the "no memo" sentinel.</remarks>
-        private void ForgetLastRead() => _lastReadRound = 0;
+        private void ForgetLastRead()
+        {
+            _lastReadRound = 0;
+            _smallReadMask = 0;
+        }
 
         private PersistentStorageProvider Provider =>
             _provider ?? throw new InvalidOperationException("A returned storage state cannot be used.");
@@ -1452,13 +1459,27 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         public void LoadFromTree(in StorageCell storageCell, out UInt256 value)
         {
             PersistentStorageProvider provider = Provider;
-            if (_lastReadRound == provider._originalsRound && _lastReadIndex.Equals(storageCell.Index))
+            ulong round = provider._originalsRound;
+            int slot = (int)storageCell.Index.u0 & (SmallSlotCount - 1);
+            if (_lastReadRound == round)
             {
-                // Still a served repeat read: keep DbMetrics.StorageTreeCache (and the per-block
-                // processing stats built on it) counting the workload it always counted.
-                provider._metrics.IncrementStorageTreeCache();
-                value = _lastReadValue;
-                return;
+                if (_lastReadIndex.Equals(in storageCell.Index))
+                {
+                    provider._metrics.IncrementStorageTreeCache();
+                    value = _lastReadValue;
+                    return;
+                }
+
+                if ((_smallReadMask & (1u << slot)) != 0 && storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
+                {
+                    provider._metrics.IncrementStorageTreeCache();
+                    value = _smallReads![slot];
+                    return;
+                }
+            }
+            else
+            {
+                _smallReadMask = 0;
             }
 
             ref StorageChangeTrace valueChange = ref BlockChange.GetValueRefOrAddDefault(storageCell.Index, out bool exists);
@@ -1476,12 +1497,17 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
                 value = valueChange.After;
             }
 
-            ulong round = provider._originalsRound;
             if (valueChange.CapturedRound != round)
             {
                 // Capture updates the provider's separate originals map, leaving this dictionary ref valid.
                 provider.CaptureOriginalValue(storageCell, value);
                 valueChange.SetCapturedRound(round);
+            }
+            else if (storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
+            {
+                // Allocate only after a second slot is read again in this round.
+                (_smallReads ??= new UInt256[SmallSlotCount])[slot] = value;
+                _smallReadMask |= 1u << slot;
             }
 
             _lastReadIndex = storageCell.Index;

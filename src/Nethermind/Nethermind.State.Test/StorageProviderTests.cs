@@ -1063,6 +1063,42 @@ public partial class StorageProviderTests(bool useFlat)
         }
     }
 
+    [Test]
+    public void Cached_slots_follow_writes_clears_and_reverts()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 0);
+        StorageCell second = new(ctx.Address1, 15);
+        StorageCell collision = new(ctx.Address1, new UInt256(15, 0, 0, 1));
+        provider.Set(first, 7);
+        provider.Set(second, 11);
+        provider.Set(collision, 13);
+        provider.Commit(Frontier.Instance);
+
+        void AssertSlots(uint firstValue, uint secondValue, uint otherValue)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ReadSlot(provider, first), Is.EqualTo((UInt256)firstValue));
+                Assert.That(ReadSlot(provider, second), Is.EqualTo((UInt256)secondValue));
+                Assert.That(ReadSlot(provider, collision), Is.EqualTo((UInt256)otherValue));
+            }
+        }
+
+        for (int i = 0; i < 3; i++) AssertSlots(7, 11, 13);
+        provider.Set(second, 17);
+        provider.Commit(Frontier.Instance);
+        AssertSlots(7, 17, 13);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        AssertSlots(0, 0, 0);
+        provider.Restore(snapshot);
+        AssertSlots(7, 17, 13);
+        provider.GetOriginal(second, out UInt256 original);
+        Assert.That(original, Is.EqualTo((UInt256)17));
+    }
+
     private static (bool, UInt256) BeforeClear(WorldState provider, in StorageCell cell)
     {
         bool cleared = provider.TryGetStorageBeforeClear(in cell, out UInt256 value);
