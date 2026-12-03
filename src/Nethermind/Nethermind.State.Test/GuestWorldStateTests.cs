@@ -284,7 +284,7 @@ public class GuestWorldStateTests
     /// with a revert between, and the retry then reads the slot's original.
     /// </remarks>
     [Test]
-    public void Clear_after_a_reverted_clear_matches_world_state()
+    public void Clear_after_a_reverted_clear_matches_world_state([Values] bool readBeforeRetry)
     {
         Address address = TestItem.Addresses[100];
         StorageCell cell = new(address, 1);
@@ -298,6 +298,7 @@ public class GuestWorldStateTests
             state.ClearStorage(address);
             state.Set(cell, 5);
             state.Restore(snapshot);
+            if (readBeforeRetry) state.Get(in cell, out _);
             state.ClearStorage(address);
             state.Get(cell, out UInt256 current);
             state.GetOriginal(cell, out UInt256 original);

@@ -13,7 +13,7 @@ public sealed partial class GuestWorldState : IGuestSlotStore, IGuestBlockReadTr
     {
         int index = SlotOf(in storageCell);
         ref SlotEntry slot = ref _slots[index];
-        slot.RoundTick = ++_accessTick;
+        slot.RoundTick = _accessTick;
         current = ReadSlot(index);
         original = slot.TxStamp == _txId ? slot.TxOriginal : current;
         return index;
