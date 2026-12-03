@@ -676,6 +676,50 @@ public class ArkivChainTests
         }
     }
 
+    [TestCase(true, TestName = "A_read_after_an_unrecorded_adoption_never_sees_the_child(canonical child)")]
+    [TestCase(false, TestName = "A_read_after_an_unrecorded_adoption_never_sees_the_child(canonical parent)")]
+    public void A_read_after_an_unrecorded_adoption_never_sees_the_child(bool canonicalIsChild)
+    {
+        FaultingMemDb db = new();
+        _db = db;
+        int firstEntity = RabdiFixture.EntityBlockIndexes.First();
+        Block parent = RabdiFixture.Blocks[firstEntity - 1], child = RabdiFixture.Blocks[firstEntity];
+        BlockHeader next = RabdiFixture.Blocks[firstEntity + 1].Header;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(child);
+        using ArkivChain chain = Open(holdHeadBlock: true, blockTree: tree);
+        for (int i = 0; i < firstEntity; i++) chain.Execute(RabdiFixture.Blocks[i], commit: true);
+        Hash256 key = chain.Execute(child, commit: true).Entities.First(e => e.Json is not null).Key;
+        ArkivRpcModule rpc = new(chain, tree);
+        string atParent = parent.Number.ToString();
+        JsonElement queryAtParent = JsonSerializer.SerializeToElement(new { atBlock = $"0x{parent.Number:x}" });
+        Assert.That(rpc.arkiv_debugEntityExists(key, atParent).Data?.GetBoolean(), Is.False, "the child is held: its parent is still read");
+
+        // The native store adopts the child; the batch recording it fails.
+        db.FailNextHeadBatch = true;
+        Assert.Throws<IOException>(() => chain.PrepareBuild(next));
+        Block view = canonicalIsChild ? child : parent;
+        tree.Head.Returns(view);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rpc.arkiv_debugEntityExists(key, atParent).ErrorCode, Is.EqualTo(-32006));
+            Assert.That(rpc.arkiv_query("*", queryAtParent).ErrorCode, Is.EqualTo(-32006), "the store holds the child, not the parent");
+            Assert.That(() => chain.Call(view.Header, new { }), Throws.TypeOf<ArkivNativeException>().With.Message.Contains("native store head does not match"));
+            Assert.That(db[PendingKey], Is.Not.Null, "reads leave the staged adoption to recovery");
+        }
+
+        // The next block's preparation records the adoption; the parent is then answered from the archive.
+        tree.Head.Returns(child);
+        chain.PrepareBuild(next);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Head, Is.EqualTo((child.Number, child.Hash!)));
+            Assert.That(db[PendingKey], Is.Null);
+            Assert.That(rpc.arkiv_debugEntityExists(key, atParent).Data?.GetBoolean(), Is.False);
+        }
+    }
+
     [Test]
     public void A_failed_checkpoint_restore_preserves_managed_head_and_entity_history()
     {
