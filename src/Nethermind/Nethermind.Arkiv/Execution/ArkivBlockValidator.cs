@@ -34,6 +34,16 @@ internal sealed class ArkivTransactionValidator : ITxValidator
         _validator = new(chainId);
         ExpectedChainIdTxValidator expectedChainId = new(chainId);
 
+        _validator.RegisterValidator(TxType.Legacy, new CompositeTxValidator([
+            NonceCapTxValidator.Instance,
+            new LegacySignatureTxValidator(chainId),
+            ContractSizeTxValidator.Instance,
+            NonBlobFieldsTxValidator.Instance,
+            NonSetCodeFieldsTxValidator.Instance,
+            GasLimitCapTxValidator.Instance,
+            ArkivIntrinsicGasTxValidator.Instance
+        ]));
+
         _validator.RegisterValidator(TxType.AccessList, new CompositeTxValidator([
             new ReleaseSpecTxValidator(static spec => spec.IsEip2930Enabled),
             NonceCapTxValidator.Instance,
@@ -75,17 +85,22 @@ internal sealed class ArkivTransactionValidator : ITxValidator
     }
 
     public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
-        _validator.IsWellFormed(transaction, releaseSpec);
+        IsWellFormed(transaction, releaseSpec, blockGasLimit: 0, options: TxValidationOptions.None);
 
     public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec, ulong blockGasLimit) =>
-        _validator.IsWellFormed(transaction, releaseSpec, blockGasLimit);
+        IsWellFormed(transaction, releaseSpec, blockGasLimit, TxValidationOptions.None);
 
     public ValidationResult IsWellFormed(
         Transaction transaction,
         IReleaseSpec releaseSpec,
         ulong blockGasLimit,
         TxValidationOptions options) =>
-        _validator.IsWellFormed(transaction, releaseSpec, blockGasLimit, options);
+        ValidateArkivAdmission(transaction, _validator.IsWellFormed(transaction, releaseSpec, blockGasLimit, options));
+
+    private static ValidationResult ValidateArkivAdmission(Transaction transaction, ValidationResult result) =>
+        transaction.CreatesTopLevelContract && result.AsBool()
+            ? TxErrorMessages.NotAllowedCreateTransaction
+            : result;
 }
 
 /// <summary>Uses the Arkiv executor's byte-based transfer gas and excludes access/auth-list surcharges.</summary>

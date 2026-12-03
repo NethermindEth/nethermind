@@ -6,6 +6,7 @@ using Nethermind.Arkiv.Execution;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Eip2930;
+using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
@@ -54,6 +55,19 @@ public sealed class ArkivBlockValidatorTests
         Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.True);
     }
 
+    [TestCase(TxType.Legacy)]
+    [TestCase(TxType.AccessList)]
+    [TestCase(TxType.EIP1559)]
+    [TestCase(TxType.SetCode)]
+    public void Rejects_contract_creation_for_supported_transaction_types(TxType type)
+    {
+        Transaction transaction = BuildContractCreation(type);
+
+        Assert.That(
+            new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).Error,
+            Is.EqualTo(TxErrorMessages.NotAllowedCreateTransaction));
+    }
+
     [Test]
     public void Rejects_data_that_exceeds_transfer_gas()
     {
@@ -79,12 +93,10 @@ public sealed class ArkivBlockValidatorTests
     public bool Floor_pricing_uses_Arkiv_data_tokens(byte data, ulong gasLimit)
     {
         Transaction transaction = Build.A.Transaction
-            .WithType(TxType.EIP1559)
+            .WithType(TxType.Legacy)
             .WithChainId(ChainId)
             .WithTo(TestItem.AddressB)
             .WithData([data])
-            .WithMaxFeePerGas(1)
-            .WithMaxPriorityFeePerGas(1)
             .WithGasLimit(gasLimit)
             .SignedAndResolved()
             .TestObject;
@@ -121,6 +133,33 @@ public sealed class ArkivBlockValidatorTests
         if (type == TxType.EIP1559)
         {
             builder.WithMaxFeePerGas(1).WithMaxPriorityFeePerGas(1);
+        }
+
+        return builder.SignedAndResolved().TestObject;
+    }
+
+    private static Transaction BuildContractCreation(TxType type)
+    {
+        TransactionBuilder<Transaction> builder = Build.A.Transaction
+            .WithType(type)
+            .WithChainId(ChainId)
+            .WithTo(null)
+            .WithData(Array.Empty<byte>())
+            .WithGasLimit(100_000);
+
+        if (type is TxType.AccessList)
+        {
+            builder.WithAccessList(AccessList.Empty);
+        }
+
+        if (type is TxType.EIP1559 or TxType.SetCode)
+        {
+            builder.WithMaxFeePerGas(1).WithMaxPriorityFeePerGas(1);
+        }
+
+        if (type is TxType.SetCode)
+        {
+            builder.WithAuthorizationCode(Array.Empty<AuthorizationTuple>());
         }
 
         return builder.SignedAndResolved().TestObject;
