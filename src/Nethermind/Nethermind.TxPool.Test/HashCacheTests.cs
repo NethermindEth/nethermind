@@ -51,4 +51,33 @@ public class HashCacheTests
 
         Assert.That(hashes.Where(hash => cache.Get(hash)), Is.EqualTo(new[] { TestItem.KeccakE }));
     }
+
+    [Test]
+    public void Sidecar_rejections_in_other_current_block_sets_keep_the_marker()
+    {
+        HashCache cache = new(0);
+        Hash256 rejected = TestItem.KeccakA;
+        long rejectedCode = rejected.ValueHash256.GetHashCode64();
+        cache.SetForCurrentBlock(rejected);
+        cache.SetInvalidBlobProofs(rejected);
+
+        // Hashes in the rejected hash's set of a 128-set cache, but in other sets of the 2048-set current block cache.
+        int added = 0;
+        for (int i = 0; added < 32; i++)
+        {
+            Hash256 other = Keccak.Compute(i.ToString());
+            long code = other.ValueHash256.GetHashCode64();
+            if ((code & 127) != (rejectedCode & 127) || (code & 2047) == (rejectedCode & 2047)) continue;
+
+            cache.SetForCurrentBlock(other);
+            cache.SetInvalidBlobProofs(other);
+            added++;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(cache.TryDeleteInvalidBlobProofs(rejected), Is.True);
+            Assert.That(cache.Get(rejected), Is.False);
+        }
+    }
 }
