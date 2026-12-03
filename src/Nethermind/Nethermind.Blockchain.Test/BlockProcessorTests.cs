@@ -3609,6 +3609,29 @@ public partial class BlockProcessorTests
     }
 
     [Test]
+    public void IncrementalValidation_observes_cancellation_before_retrying_a_frame()
+    {
+        GasConsumed[] gas = CanonicalReceiptGasConsumed();
+        Block block = BuildParallelValidationBlock(gas.Length);
+        block.Header.GasLimit = 500_000;
+        block.Transactions[1].Type = TxType.FrameTx;
+        GasValidationResultSlot[] slots = BuildGasResults(gas);
+        slots[1].Reset();
+        slots[1].TrySetResult(new GasValidationResult(0, 0, new BlockAccessListBasedWorldState.InvalidBlockLevelAccessListException(
+            block.Header, "missing account") { UndeclaredAccess = true }));
+
+        using CancellationTokenSource cancellation = new();
+        BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler handler = Substitute.For<BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler>();
+        handler.HasSubscribers.Returns(true);
+        handler.When(h => h.OnTransactionProcessed(Arg.Any<TxProcessedEventArgs>())).Do(_ => cancellation.Cancel());
+        using BlockAccessListManager balManager = CreateAmsterdamBalManager();
+        PrepareSetup(balManager, block, Amsterdam.Instance);
+
+        Assert.Throws<OperationCanceledException>(() => balManager.IncrementalValidation(
+            block, slots, BuildParallelReceiptTracers(block, gas), handler, cancellation.Token));
+    }
+
+    [Test]
     public void Failed_parallel_validation_harvests_canonical_receipt_metadata()
     {
         GasConsumed[] gasConsumed =
@@ -4211,11 +4234,38 @@ public partial class BlockProcessorTests
 
     /// <summary>Runs the canonical prefix, a 21k-gas tx scheduled last to hold the in-order validator, then a
     /// heavy tail, and returns the block rejection.</summary>
-    private static InvalidBlockException ExecuteHeavyTail(int lead, ulong gasUsed, ulong blockGasLimit, ITransactionProcessorAdapter transactionProcessor)
+    [Test]
+    public void Parallel_validation_reports_the_earlier_frame_error_when_the_later_worker_fails_first()
+    {
+        const ulong gasUsed = 1_000_000;
+        int lead = BlockProcessor.ParallelBlockValidationTransactionsExecutor.GetCanonicalExecutionLead(int.MaxValue);
+        using ManualResetEventSlim laterFailurePublished = new();
+        GatedTailTransactionProcessorAdapter processor = new(int.MaxValue, gasUsed, laterFailurePublished, outcome: tx =>
+        {
+            int index = (int)tx.Nonce;
+            if (index < lead) return TransactionResult.Ok;
+            if (index == lead + 1) return TransactionResult.ErrorType.MalformedTransaction.WithDetail("later frame failure");
+            Assert.That(laterFailurePublished.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            return index == lead ? TransactionResult.ErrorType.MalformedTransaction.WithDetail("never set a payer") : TransactionResult.Ok;
+        });
+
+        InvalidBlockException ex = ExecuteHeavyTail(lead, gasUsed, ulong.MaxValue, processor, frames: true, validate: (block, slots) =>
+        {
+            Assert.That(slots[lead + 1].GetResult().Exception?.Message, Does.Contain("later frame failure"));
+            laterFailurePublished.Set();
+            ReplayGasLimitChecks(block, slots);
+        });
+
+        Assert.That(ex.Message, Does.Contain($"at index {lead} failed").And.Contain("never set a payer"));
+    }
+
+    private static InvalidBlockException ExecuteHeavyTail(int lead, ulong gasUsed, ulong blockGasLimit, ITransactionProcessorAdapter transactionProcessor,
+        bool frames = false, Action<Block, GasValidationResultSlot[]>? validate = null)
     {
         const int heavyCount = 4096;
         Transaction[] transactions = CreateParallelValidationTransactions(lead + 1 + heavyCount, gasUsed);
         transactions[lead].GasLimit = 21_000;
+        if (frames) transactions[lead].Type = transactions[lead + 1].Type = TxType.FrameTx;
 
         IWorldState stateProvider = TestWorldStateFactory.CreateForTest();
         using IDisposable scope = stateProvider.BeginScope(IWorldState.PreGenesis);
@@ -4231,7 +4281,7 @@ public partial class BlockProcessorTests
             Substitute.For<IBlockProcessor.IBlockTransactionsExecutor>(),
             stateProvider,
             new TestSingleReleaseSpecProvider(Amsterdam.Instance),
-            new ParallelTestBlockAccessListManager(transactionProcessor) { IncrementalValidationAction = ReplayGasLimitChecks },
+            new ParallelTestBlockAccessListManager(transactionProcessor) { IncrementalValidationAction = validate ?? ReplayGasLimitChecks },
             LimboLogs.Instance);
 
         return Assert.Catch<InvalidBlockException>(() => executor.ProcessTransactions(

@@ -7,7 +7,6 @@ using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
-using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Threading;
 using Nethermind.Serialization.FluentRlp;
@@ -47,24 +46,29 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
     internal static ReadOnlyBlockAccessList DecodePayload(byte[] encoded)
     {
         ArgumentNullException.ThrowIfNull(encoded);
-        if (encoded.Length < MinParallelPayloadBytes || RuntimeInformation.IsSingleProcessor)
+        if (encoded.Length < MinParallelPayloadBytes || ParallelUnbalancedWork.GetCurrentGroup() is not { Concurrency: > 1 } group ||
+            Rlp.GetDecoder<ReadOnlyBlockAccessList>()?.GetType() != typeof(BlockAccessListDecoder))
             return Rlp.Decode<ReadOnlyBlockAccessList>(encoded) ?? throw new RlpReaderException("Block access list decoded as null.");
 
         RlpReader reader = new(encoded);
         RlpReader accounts = reader.EnterSequence(out int itemLength);
-        int count = accounts.CountItems(_accountsLimit);
-        int chunkSize = Math.Max(1, (count + RuntimeInformation.ProcessorCount - 1) / RuntimeInformation.ProcessorCount);
-        int chunks = (count + chunkSize - 1) / chunkSize;
-        int[] offsets = new int[chunks + 1];
-        int contentStart = itemLength - accounts.Remaining;
-        for (int i = 0; i < count; i++)
+        int contentLength = accounts.Remaining;
+        int contentStart = itemLength - contentLength;
+        int chunkBytes = 1 + (contentLength - 1) / group.Concurrency;
+        (int Offset, int FirstAccount)[] boundaries = new (int, int)[Math.Min(group.Concurrency, contentLength) + 1];
+        int chunks = 0, count = 0;
+        while (accounts.HasNext)
         {
-            if (i % chunkSize == 0) offsets[i / chunkSize] = contentStart + accounts.BytesRead;
+            if (count == _accountsLimit.Limit) Rlp.ThrowCountOverLimit((uint)count + 1, contentLength, _accountsLimit);
+            int offset = contentStart + accounts.BytesRead;
+            if (chunks == 0 || offset - boundaries[chunks - 1].Offset >= chunkBytes)
+                boundaries[chunks++] = (offset, count);
             accounts.SkipItem();
+            count++;
         }
         reader.ExitSequence(in accounts, itemLength);
         reader.CheckEnd();
-        offsets[chunks] = encoded.Length;
+        boundaries[chunks] = (encoded.Length, count);
 
         ReadOnlyAccountChanges[] changes = new ReadOnlyAccountChanges[count];
         Hash256? wireHash = null;
@@ -77,9 +81,10 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
             }
 
             int chunk = i - 1;
-            RlpReader items = new(encoded.AsSpan(offsets[chunk], offsets[i] - offsets[chunk]));
-            int end = Math.Min(i * chunkSize, count);
-            for (int j = chunk * chunkSize; j < end; j++)
+            (int offset, int start) = boundaries[chunk];
+            (int endOffset, int end) = boundaries[i];
+            RlpReader items = new(encoded.AsSpan(offset, endOffset - offset));
+            for (int j = start; j < end; j++)
                 changes[j] = AccountChangesDecoder.Decode<OnFlag>(ref items, RlpBehaviors.None);
             items.CheckEnd();
         });

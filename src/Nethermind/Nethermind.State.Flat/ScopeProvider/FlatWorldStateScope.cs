@@ -270,7 +270,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         if (totalAccountCount == 0) return Task.CompletedTask;
 
         bool writesOnly = sink is IBalHintOptions { WritesOnly: true };
-        bool readSlots = sink is not null and not ParallelApplyHint && !writesOnly;
+        bool accountsOnly = bal.MaxDecodedAccessIndex.HasValue && bal.ItemCount == totalAccountCount;
+        bool readSlots = sink is not null and not ParallelApplyHint && !writesOnly && !accountsOnly;
         TaskCompletionSource? accountsReady = (sink as IBalHintOptions)?.AccountsReady;
 
         // Copy the span into a pooled array so the Task.Run body can capture it.
@@ -302,7 +303,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                 // no longer needs it never waits for its key collection and submission in CancelHintBal.
                 if (!token.IsCancellationRequested && _hintSequenceId == snapshot && !_pausePrewarmer && SupportsPrefetch)
                 {
-                    PrefetchBalSafely(accountChanges, bal, writesOnly, token);
+                    PrefetchBalSafely(accountChanges, bal, writesOnly || accountsOnly, token);
                 }
 
                 // Phase 1: trie warmup + GetAccount + sink.OnAccountRead. Sink slot reads are
@@ -343,7 +344,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                         if (!isInCurrentSnapshot && ac.HasStateChanges) _snapshotBundle.PromoteAccount(address, account);
                     }
 
-                    if (account is null) return;
+                    if (account is null || accountsOnly) return;
                     Hash256 storageRoot = account.StorageRoot ?? Keccak.EmptyTreeHash;
                     if (storageRoot == Keccak.EmptyTreeHash) return;
 
@@ -390,13 +391,13 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                     ParallelUnbalancedWork.For(0, accountCount, parallelOptions, WarmAccount);
                 }
 
+                if (accountsReady is not null && (accountsOnly || (readSlots && !_snapshotBundle.HasBufferedStorage)))
+                {
+                    _readingParentSlots = readSlots;
+                    accountsReady.TrySetResult();
+                }
                 if (readSlots)
                 {
-                    if (accountsReady is not null && !_snapshotBundle.HasBufferedStorage)
-                    {
-                        _readingParentSlots = true;
-                        accountsReady.TrySetResult();
-                    }
                     RunSinkSlotReads(accountChanges, accounts!, selfDestructIdxs!, sink!, parallelOptions);
                 }
             }
@@ -414,11 +415,11 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     /// unchanged; on a warm database the prefetch finds the blocks already cached.
     /// </summary>
     // A prefetch only warms caches; a failure must not cost the warmup that follows.
-    private void PrefetchBalSafely(ArrayPoolList<ReadOnlyAccountChanges> accountChanges, ReadOnlyBlockAccessList bal, bool writesOnly, CancellationToken cancellationToken)
+    private void PrefetchBalSafely(ArrayPoolList<ReadOnlyAccountChanges> accountChanges, ReadOnlyBlockAccessList bal, bool accountsOnly, CancellationToken cancellationToken)
     {
         try
         {
-            PrefetchBal(accountChanges, bal, writesOnly, cancellationToken);
+            PrefetchBal(accountChanges, bal, accountsOnly, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -428,9 +429,9 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     }
 
     [SkipLocalsInit]
-    private void PrefetchBal(ArrayPoolList<ReadOnlyAccountChanges> accountChanges, ReadOnlyBlockAccessList bal, bool writesOnly, CancellationToken cancellationToken)
+    private void PrefetchBal(ArrayPoolList<ReadOnlyAccountChanges> accountChanges, ReadOnlyBlockAccessList bal, bool accountsOnly, CancellationToken cancellationToken)
     {
-        if (writesOnly)
+        if (accountsOnly)
         {
             PrefetchBalAccountsOnly(accountChanges, bal, cancellationToken);
             return;

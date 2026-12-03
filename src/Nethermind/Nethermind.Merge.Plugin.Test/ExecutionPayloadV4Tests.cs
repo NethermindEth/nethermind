@@ -11,8 +11,11 @@ using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Threading;
 using Nethermind.Merge.Plugin.Data;
+using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Json;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.Specs.ChainSpecStyle;
 using NUnit.Framework;
@@ -50,7 +53,7 @@ public class ExecutionPayloadV4Tests
     }
 
     [Test]
-    public void TryGetBlock_validates_order_and_hash_across_large_bal_chunks([Values] bool ordered)
+    public void TryGetBlock_validates_order_and_hash_across_large_bal_chunks([Values] bool ordered, [Values] bool grouped)
     {
         ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[96];
         for (int i = 0; i < accounts.Length; i++)
@@ -60,6 +63,7 @@ public class ExecutionPayloadV4Tests
         if (!ordered) (accounts[^2], accounts[^1]) = (accounts[^1], accounts[^2]);
         ReadOnlyBlockAccessList original = new(accounts, accounts.Length);
         byte[] encoded = BlockAccessListDecoder.EncodeToBytes(original);
+        using ParallelUnbalancedWork.WorkerScope? scope = grouped ? new ParallelUnbalancedWork.WorkerGroup(2).Enter() : null;
         bool decoded = ExecutionPayloadV4.TryDecodeBlockAccessList(encoded, out ReadOnlyBlockAccessList? result, out string? error);
         Assert.That(decoded, Is.EqualTo(ordered), error);
         if (ordered)
@@ -69,6 +73,43 @@ public class ExecutionPayloadV4Tests
                 Assert.That(result, Is.EqualTo(original));
                 Assert.That(result!.WireHash, Is.EqualTo(Keccak.Compute(encoded)));
             }
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public void Payload_uses_the_registered_bal_decoder([Values(32, 65536)] int codeLength)
+    {
+        using ParallelUnbalancedWork.WorkerScope workers = new ParallelUnbalancedWork.WorkerGroup(2).Enter();
+        ReadOnlyAccountChanges account = new(TestItem.AddressA, [], [], [], [], [new CodeChange(1, new byte[codeLength])]);
+        byte[] encoded = BlockAccessListDecoder.EncodeToBytes(new ReadOnlyBlockAccessList([account], 1));
+        RlpDecoderKey key = new(typeof(ReadOnlyBlockAccessList));
+        IRlpDecoder<ReadOnlyBlockAccessList> original = Rlp.GetDecoder<ReadOnlyBlockAccessList>()!;
+        RecordingBalDecoder recording = new();
+        try
+        {
+            Rlp.RegisterDecoder(key, recording);
+            bool decoded = ExecutionPayloadV4.TryDecodeBlockAccessList(encoded, out _, out string? error);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(decoded, Is.True, error);
+                Assert.That(recording.Calls, Is.EqualTo(1));
+            }
+        }
+        finally
+        {
+            Rlp.RegisterDecoder(key, original);
+        }
+    }
+
+    private sealed class RecordingBalDecoder : BlockAccessListDecoder
+    {
+        public int Calls { get; private set; }
+
+        protected override ReadOnlyBlockAccessList DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors)
+        {
+            Calls++;
+            return base.DecodeInternal(ref reader, rlpBehaviors);
         }
     }
 

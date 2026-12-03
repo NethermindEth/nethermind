@@ -28,6 +28,7 @@ using Nethermind.Evm.State;
 using Nethermind.Init.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.State.Flat.Migration;
 using Nethermind.State.Flat.NodeBuffer;
 using Nethermind.State.Flat.Persistence;
@@ -2817,16 +2818,20 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public async Task HintBal_WithSink_StillReadsReadOnlyAccounts()
+    public async Task HintBal_WithSink_StillReadsReadOnlyAccounts([Values] bool decoded, [Values] bool buffered, [Values] bool hasSlot)
     {
         using TestContext ctx = CreateContextWithRecordingWarmer(out RecordingTrieWarmer warmer);
         FlatWorldStateScope scope = ctx.Scope;
-        RecordingBalReaderSink sink = new();
+        RecordingBalReaderSink sink = new() { AccountsReady = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        if (buffered) ctx.SnapshotBundle.SetChangedSlot(TestItem.AddressA, 1, 7);
+        ReadOnlyBlockAccessList bal = CreateBal(hasSlot ? ReadOnlyAccount(TestItem.AddressA) : new ReadOnlyAccountChanges(TestItem.AddressA), WrittenAccount(TestItem.AddressB));
+        if (decoded) bal = BlockAccessListDecoder.Instance.DecodeCompleteNotNull(BlockAccessListDecoder.EncodeToBytes(bal));
 
-        await scope.HintBal(CreateBal(ReadOnlyAccount(TestItem.AddressA), WrittenAccount(TestItem.AddressB)), sink);
+        await scope.HintBal(bal, sink);
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(sink.AccountsReady.Task.IsCompletedSuccessfully, Is.EqualTo(!buffered || (decoded && !hasSlot)));
             Assert.That(sink.AccountReads, Is.EquivalentTo(new[] { TestItem.AddressA, TestItem.AddressB }));
             Assert.That(warmer.AddressJobPushes, Is.EquivalentTo(new[] { TestItem.AddressB }));
         }

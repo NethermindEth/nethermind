@@ -361,13 +361,13 @@ public class BlockValidatorTests
     public void ValidateSuggestedBlock_enforces_bal_index_bounds([Range(0, 4)] int index, [Values] ChangeFamily family)
     {
         BlockHeader parent = Build.A.BlockHeader.TestObject;
-        uint accessIndex = (uint)index;
+        uint[] indices = index == 0 ? [0] : [0, (uint)index];
         ReadOnlyAccountChanges accountChanges = new(TestItem.AddressA,
-            family == ChangeFamily.Storage ? [new ReadOnlySlotChanges(1, [new StorageChange(accessIndex, 1)])] : [],
+            family == ChangeFamily.Storage ? [new ReadOnlySlotChanges(1, indices.Select(i => new StorageChange(i, 1)).ToArray())] : [],
             [],
-            family == ChangeFamily.Balance ? [new BalanceChange(accessIndex, 1)] : [],
-            family == ChangeFamily.Nonce ? [new NonceChange(accessIndex, 1)] : [],
-            family == ChangeFamily.Code ? [new CodeChange(accessIndex, [0])] : []);
+            family == ChangeFamily.Balance ? indices.Select(i => new BalanceChange(i, 1)).ToArray() : [],
+            family == ChangeFamily.Nonce ? indices.Select(i => new NonceChange(i, 1)).ToArray() : [],
+            family == ChangeFamily.Code ? indices.Select(i => new CodeChange(i, [0])).ToArray() : []);
         ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
             .WithAccountChanges(accountChanges)
             .TestObject;

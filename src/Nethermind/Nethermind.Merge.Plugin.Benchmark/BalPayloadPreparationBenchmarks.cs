@@ -9,6 +9,7 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Threading;
 using Nethermind.Crypto;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
@@ -102,4 +103,42 @@ public class BalPayloadPreparationBenchmarks
 
         void StartRecovery() => _recovery.StartRecovery(payload.BlockHash, payload.TryGetTransactions().Data!, Amsterdam.Instance, _transactions);
     }
+}
+
+[MemoryDiagnoser]
+public class BalAccountDecodeBenchmarks
+{
+    [Params(false, true)]
+    public bool MixedAccountSizes { get; set; }
+
+    private byte[] _encoded = null!;
+    private ExecutionPayloadPreparation _preparation = null!;
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        ReadOnlyAccountChanges[] accounts = Enumerable.Range(1, 4096).Select(i => new ReadOnlyAccountChanges(
+            new Address(i.ToString("x40")), [], [], [new BalanceChange(1, (uint)i)], [],
+            MixedAccountSizes && i % 64 == 0 ? [new CodeChange(1, new byte[8192])] : [])).ToArray();
+        _encoded = BlockAccessListDecoder.EncodeToBytes(new ReadOnlyBlockAccessList(accounts, accounts.Length));
+        _preparation = new(new ExecutionPayloadV4(), deferRoot: true);
+    }
+
+    [Benchmark(Baseline = true)]
+    public ReadOnlyBlockAccessList StandaloneDecode()
+    {
+        if (!ExecutionPayloadV4.TryDecodeBlockAccessList(_encoded, out ReadOnlyBlockAccessList? list, out string? error))
+            throw new InvalidOperationException(error);
+        return list;
+    }
+
+    [Benchmark]
+    public ReadOnlyBlockAccessList GroupedDecode()
+    {
+        using ParallelUnbalancedWork.WorkerScope workers = _preparation.Enter();
+        return StandaloneDecode();
+    }
+
+    [GlobalCleanup]
+    public void Cleanup() => _preparation.Dispose();
 }

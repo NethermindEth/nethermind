@@ -17,6 +17,7 @@ using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
 
@@ -25,13 +26,13 @@ namespace Nethermind.Benchmarks.State;
 [MemoryDiagnoser]
 public class FlatBalApplyBenchmarks
 {
-    private const int Accounts = 32;
-    private const int Writes = 32;
-    private const int Reads = 256;
+    [Params(false, true)]
+    public bool TransferOnly { get; set; }
     private IContainer _container = null!;
     private IWorldStateScopeProvider _scopes = null!;
     private BlockHeader _parent = null!;
     private ReadOnlyBlockAccessList _bal = null!;
+    private ReadOnlyBlockAccessList _unverifiedBal = null!;
     private readonly LocalMetrics _metrics = new();
 
     [GlobalSetup]
@@ -45,20 +46,23 @@ public class FlatBalApplyBenchmarks
         _scopes = _container.Resolve<IWorldStateScopeProvider>();
         using (state.BeginScope(IWorldState.PreGenesis))
         {
-            ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[Accounts];
-            for (int i = 0; i < Accounts; i++)
+            int writes = TransferOnly ? 0 : 32;
+            int reads = TransferOnly ? 0 : 256;
+            ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[TransferOnly ? 10_000 : 32];
+            for (int i = 0; i < accounts.Length; i++)
             {
                 Address address = new((i + 1).ToString("x40"));
                 state.CreateAccount(address, 100, 1);
-                for (int j = 0; j < Writes + Reads; j++) state.Set(new StorageCell(address, (UInt256)j), UInt256.One);
-                accounts[i] = new(address, Enumerable.Range(0, Writes)
+                for (int j = 0; j < writes + reads; j++) state.Set(new StorageCell(address, (UInt256)j), UInt256.One);
+                accounts[i] = new(address, Enumerable.Range(0, writes)
                     .Select(j => new ReadOnlySlotChanges((UInt256)j, [new StorageChange(1, 2)])).ToArray(),
-                    Enumerable.Range(Writes, Reads).Select(j => (UInt256)j).ToArray(), [], [], []);
+                    Enumerable.Range(writes, reads).Select(j => (UInt256)j).ToArray(), TransferOnly ? [new BalanceChange(1, i % 2 == 0 ? 99u : 101u)] : [], [], []);
             }
             state.Commit(Amsterdam.Instance, isGenesis: true);
             state.CommitTree(0);
             _parent = Build.A.BlockHeader.WithStateRoot(state.StateRoot).WithNumber(0).TestObject;
-            _bal = new(accounts, Accounts * (1 + Writes + Reads));
+            _unverifiedBal = new(accounts, accounts.Length * (1 + writes + reads));
+            _bal = BlockAccessListDecoder.Instance.DecodeCompleteNotNull(BlockAccessListDecoder.EncodeToBytes(_unverifiedBal));
         }
         Hash256 expected = Apply(false);
         if (expected == _parent.StateRoot || Apply(true) != expected) throw new InvalidOperationException("State roots differ.");
@@ -70,20 +74,23 @@ public class FlatBalApplyBenchmarks
     [Benchmark]
     public Hash256 WaitForAccounts() => Apply(true);
 
-    private Hash256 Apply(bool overlap)
+    [Benchmark]
+    public Hash256 WaitForAccountsWithoutDecodedMetadata() => Apply(true, _unverifiedBal);
+
+    private Hash256 Apply(bool overlap, ReadOnlyBlockAccessList? list = null)
     {
         if (!_scopes.TryBeginScope(_parent, _metrics, out IWorldStateScopeProvider.IScope? scope))
             throw new InvalidOperationException("Parent state is unavailable.");
         using (scope)
         {
             Sink sink = new(overlap);
-            Task complete = scope.HintBal(_bal, sink);
+            Task complete = scope.HintBal(list ?? _bal, sink);
             if (sink.AccountsReady is { } ready)
             {
                 Task.WhenAny(ready.Task, complete).GetAwaiter().GetResult().GetAwaiter().GetResult();
             }
             else complete.GetAwaiter().GetResult();
-            scope.ApplyBal(_bal);
+            scope.ApplyBal(list ?? _bal);
             scope.UpdateRootHash();
             Hash256 root = scope.RootHash;
             complete.GetAwaiter().GetResult();

@@ -68,6 +68,7 @@ public partial class BlockAccessListManager
                     // in-order validation, so the frame alone can distinguish its own error from a missing access.
                     if (failure is InvalidBlockLevelAccessListException { UndeclaredAccess: true } && tx.Type == TxType.FrameTx)
                     {
+                        token.ThrowIfCancellationRequested();
                         TransactionResult result = _parallelTxProcessorWithWorldStateManager!.Value.RetryFrame(block, j);
                         if (!result) BlockValidationTransactionsExecutor.ThrowInvalidTransactionException(result, block.Header, tx, j);
                     }

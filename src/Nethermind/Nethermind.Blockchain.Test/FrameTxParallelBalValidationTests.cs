@@ -46,9 +46,12 @@ public class FrameTxParallelBalValidationTests
         .PushData(1).Op(Instruction.SLOAD).Op(Instruction.POP)
         .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
 
+    public enum FrameCase { Approved, MissingSlot, MissingAccount }
+
     [Test]
-    public async Task Frame_with_undeclared_access_reports_transaction_or_bal_error([Values] bool parallelExecution, [Values] bool approves)
+    public async Task Frame_with_undeclared_access_reports_transaction_or_bal_error([Values] bool parallelExecution, [Values] FrameCase frameCase)
     {
+        bool approves = frameCase == FrameCase.Approved;
         ConcurrentQueue<(Hash256? Block, ProcessingOptions Options)> attempts = new();
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
             .AddSingleton<ISpecProvider>(new TestSpecProvider(FramesDevnet1.Instance))
@@ -71,11 +74,9 @@ public class FrameTxParallelBalValidationTests
         Assert.That(produced.Transactions.Length, Is.EqualTo(approves ? 1 : 0));
         ReadOnlyBlockAccessList list = chain.Container.Resolve<IBlockAccessListStore>().Get(produced.Number, produced.Hash!)!;
 
-        ReadOnlyAccountChanges[] accounts = list.AccountChanges.AsSpan().ToArray()
-            .Append(new ReadOnlyAccountChanges(Sender))
-            .OrderBy(static a => a.Address)
-            .ToArray();
-        ReadOnlyBlockAccessList claimed = approves ? list : new(accounts, list.ItemCount + 1);
+        ReadOnlyBlockAccessList claimed = frameCase == FrameCase.MissingSlot
+            ? new([.. list.AccountChanges.AsSpan().ToArray().Append(new ReadOnlyAccountChanges(Sender)).OrderBy(static a => a.Address)], list.ItemCount + 1)
+            : list;
 
         Transaction[] transactions = [.. produced.Transactions, FrameTx(approves)];
         BlockHeader header = produced.Header.Clone();
