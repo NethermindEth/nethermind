@@ -1427,22 +1427,26 @@ public class RpcBackendTests
     }
 
     [Test]
-    public async Task Log_range_width_is_bounded([Values] bool optimistic, [Values(256, 257, 498, 511, 512)] int depth)
+    public async Task Log_range_width_is_bounded([Values] bool optimistic,
+        [Values(512, 4_000, 4_095, 4_096, 4_097)] int width)
     {
-        LogRangeSource source = new(143, 655);
-        using RpcBackend rpc = new(source, () => source.Head(optimistic ? 645UL : 655UL), 1,
-            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(655));
+        const ulong latest = 4_200;
+        ulong first = latest + 1 - (ulong)width;
+        bool IncludeLogs(ulong block) => block == first || block == latest - 10 || block == latest;
+        LogRangeSource source = new(first, latest, includeLogs: IncludeLogs);
+        using RpcBackend rpc = new(source, () => source.Head(optimistic ? latest - 10 : latest), 1,
+            specProvider: MainnetSpecProvider.Instance, getLatestHead: () => source.Head(latest));
         JsonElement parameters = Parameters(new
         {
-            fromBlock = RpcBackend.Quantity(655UL - (ulong)depth),
+            fromBlock = RpcBackend.Quantity(first),
             toBlock = optimistic ? "latest" : "finalized",
             address = AccountAddress.ToString(),
         });
 
-        if (depth <= 511)
+        if (width <= 4_096)
         {
             JsonElement logs = (JsonElement)await rpc.InvokeAsync("eth_getLogs", parameters, CancellationToken.None);
-            AssertRangeLogs(logs, source, 655UL - (ulong)depth, 655);
+            AssertRangeLogs(logs, source, first, latest, IncludeLogs);
         }
         else
         {
