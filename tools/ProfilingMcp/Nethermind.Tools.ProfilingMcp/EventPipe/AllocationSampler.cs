@@ -68,7 +68,8 @@ internal static class AllocationSampler
                 string key = string.Join('\n', [type, .. stack]);
                 if (!byStack.ContainsKey(key) && byStack.Count >= maxDistinct)
                     key = Unkept;
-                (string[] Frames, long Events, long Bytes) seen = byStack.GetValueOrDefault(key, (key == Unkept ? [Unkept] : [$"new {type}", .. stack], 0, 0));
+                if (!byStack.TryGetValue(key, out (string[] Frames, long Events, long Bytes) seen))
+                    seen = (key == Unkept ? [Unkept] : [$"new {type}", .. stack], 0, 0);
                 byStack[key] = (seen.Frames, seen.Events + 1, seen.Bytes + bytes);
             };
             source.Process();
