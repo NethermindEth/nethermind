@@ -132,7 +132,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     internal static bool HashesBlockThroughGuestHandlerForTests(IReleaseSpec spec) =>
         (nint)GenerateOpcodeHandlers<OffFlag, OffFlag>(spec)[(int)Instruction.BLOCKHASH] == (nint)AsTableEntry(&RawCalliHelper.ExecuteBlockHash);
 
-    /// <summary>Whether a fresh untraced table for <paramref name="spec"/> runs CALL, STATICCALL and DELEGATECALL on the guest handler.</summary>
+    /// <summary>Whether a fresh untraced table for <paramref name="spec"/> runs CALL, CALLCODE, STATICCALL and DELEGATECALL on the guest handler.</summary>
     /// <remarks>Built apart from the shared table, which keeps the handlers of the first fork it prepares.</remarks>
     internal static bool CallsThroughGuestHandlerForTests(IReleaseSpec spec)
     {
@@ -143,7 +143,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         else
             SetCallHandlers<OffFlag, Eip8038Off>(guest);
 
-        foreach (Instruction opcode in (ReadOnlySpan<Instruction>)[Instruction.CALL, Instruction.STATICCALL, Instruction.DELEGATECALL])
+        foreach (Instruction opcode in (ReadOnlySpan<Instruction>)[Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL])
         {
             if ((nint)handlers[(int)opcode] != (nint)guest[(int)opcode]) return false;
         }
@@ -277,9 +277,11 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     }
 
     /// <summary>
-    /// Runs a STATICCALL or a value-less CALL to <paramref name="precompile"/> in the calling frame, with no child frame,
+    /// Runs a STATICCALL, a DELEGATECALL or a value-less CALL or CALLCODE to <paramref name="precompile"/> in the calling frame, with no child frame,
     /// environment or snapshot, as the host's inline STATICCALL does.
     /// </summary>
+    /// <typeparam name="TTargetIsExecuting">Whether <paramref name="target"/> is the executing account, which is never dead: it has code, or a nonce while its code is created (EIP-161).</typeparam>
+    /// <param name="target">The account the call runs as: the precompile itself, or the calling account for DELEGATECALL and CALLCODE.</param>
     /// <param name="succeeded">Whether the precompile succeeded, which the call's status reports.</param>
     /// <returns>Whether the call ran here; if not, nothing was charged or changed and it takes the frame path.</returns>
     /// <remarks>
@@ -290,7 +292,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal bool TryRunPrecompileInCaller(
+    internal bool TryRunPrecompileInCaller<TTargetIsExecuting>(
         IPrecompile precompile,
         Address target,
         ref TGasPolicy gas,
@@ -300,6 +302,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         in UInt256 outputOffset,
         in UInt256 outputLength,
         out bool succeeded)
+        where TTargetIsExecuting : struct, IFlag
     {
         if (EvmPooledMemory.IsSwizzled || IsTracingActions || !CanExecutePrecompileCallDirectly(precompile, target))
         {
@@ -312,7 +315,7 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, childGasLimit);
         IReleaseSpec spec = Spec;
         // Read before the precompile runs, as the frame path reads it.
-        bool touches = !spec.IsEip158Enabled || (_worldState.AccountExists(target) && _worldState.IsDeadAccount(target));
+        bool touches = !spec.IsEip158Enabled || (!TTargetIsExecuting.IsActive && _worldState.AccountExists(target) && _worldState.IsDeadAccount(target));
         ReadOnlyMemory<byte> outputData;
         if (!TGasPolicy.TryConsumePrecompileGas(ref childGas, precompile, callData, spec))
         {

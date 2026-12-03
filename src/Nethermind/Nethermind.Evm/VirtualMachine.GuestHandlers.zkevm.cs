@@ -235,7 +235,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.SSTORE] = AsTableEntry(&RawCalliHelper.ExecuteSStore<TEip8038>);
     }
 
-    /// <summary>Sets the guest's CALL, STATICCALL and DELEGATECALL handlers for the fork rules the shared table picks.</summary>
+    /// <summary>Sets the guest's CALL, CALLCODE, STATICCALL and DELEGATECALL handlers for the fork rules the shared table picks.</summary>
     /// <typeparam name="TAmsterdam">EIP-2780, EIP-7708 and EIP-8037, which activate with EIP-8038 in the guest's fork range.</typeparam>
     private static void SetCallHandlers<TAmsterdam, Eip8038>(
         delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] lookup)
@@ -243,6 +243,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where Eip8038 : struct, IEip8038Flag
     {
         lookup[(int)Instruction.CALL] = AsTableEntry(&RawCalliHelper.ExecuteCall<EvmInstructions.OpCall, TAmsterdam, TAmsterdam,
+            EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, TAmsterdam, Eip8038, OffFlag, OffFlag>>);
+        lookup[(int)Instruction.CALLCODE] = AsTableEntry(&RawCalliHelper.ExecuteCall<EvmInstructions.OpCallCode, TAmsterdam, TAmsterdam,
             EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, TAmsterdam, Eip8038, OffFlag, OffFlag>>);
         lookup[(int)Instruction.STATICCALL] = AsTableEntry(&RawCalliHelper.ExecuteCall<EvmInstructions.OpStaticCall, TAmsterdam, TAmsterdam,
             EvmInstructions.CallSpec<OnFlag, OnFlag, OnFlag, TAmsterdam, Eip8038, OffFlag, OffFlag>>);
@@ -3129,14 +3131,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
-        /// <summary>CALL without value, STATICCALL or DELEGATECALL, with the operands read in their stack slots.</summary>
+        /// <summary>CALL or CALLCODE without value, STATICCALL or DELEGATECALL, with the operands read in their stack slots.</summary>
         /// <remarks>
         /// The shared handler copies its six or seven operands off the stack and keeps them in stack slots across
         /// its calls. The charges, the state reads and their order are those of
         /// <see cref="EvmInstructions.InstructionCall{TGasPolicy, TOpCall, TTracingInst, TEip8037, TEip7708, TSpec}"/>
         /// without a value transfer, which charges no value or new-account cost. Running out of gas leaves the chain
-        /// here, since the target is warm by then and the shared handler would charge it as warm. A CALL with value,
-        /// a short stack and traced actions run the shared handler instead.
+        /// here, since the target is warm by then and the shared handler would charge it as warm. A CALL or CALLCODE
+        /// with value, a short stack and traced actions run the shared handler instead.
         /// </remarks>
         [SkipLocalsInit]
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -3154,10 +3156,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TEip7708 : struct, IFlag
             where TSpec : struct, EvmInstructions.ICallSpec
         {
-            nint inputs = TOpCall.ExecutionType == ExecutionType.CALL ? 7 : 6;
+            bool hasValue = TOpCall.ExecutionType == ExecutionType.CALL || TOpCall.ExecutionType == ExecutionType.CALLCODE;
+            nint inputs = hasValue ? 7 : 6;
             VirtualMachine<TGasPolicy> vm = state.Vm;
             if (head >= inputs && (nint)gas >= 0 && !vm.IsTracingActions && !TSpec.IsEip8279Enabled
-                && (TOpCall.ExecutionType != ExecutionType.CALL || Unsafe.As<byte, UInt256>(ref SlotBelow(ref sp, 3)).IsZero))
+                && (!hasValue || Unsafe.As<byte, UInt256>(ref SlotBelow(ref sp, 3)).IsZero))
             {
                 vm.MetricsCounters.IncrementCalls();
                 ref UInt256 gasLimit = ref Unsafe.As<byte, UInt256>(ref SlotBelow(ref sp, 1));
@@ -3193,7 +3196,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 UInt256 callValue = TOpCall.ExecutionType == ExecutionType.DELEGATECALL ? env.Value : default;
                 Address caller = TOpCall.ExecutionType == ExecutionType.DELEGATECALL ? env.Caller : env.ExecutingAccount;
-                Address target = TOpCall.ExecutionType == ExecutionType.DELEGATECALL ? env.ExecutingAccount : codeSource;
+                Address target = TOpCall.ExecutionType == ExecutionType.DELEGATECALL || TOpCall.ExecutionType == ExecutionType.CALLCODE ? env.ExecutingAccount : codeSource;
                 head -= inputs;
                 // The status takes the slot of the deepest operand, the output length.
                 ref ulong status = ref Unsafe.As<UInt256, ulong>(ref outputLength);
@@ -3218,9 +3221,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     goto Dispatch;
                 }
 
-                // CALL reaches here without value.
-                if (TOpCall.ExecutionType is ExecutionType.STATICCALL or ExecutionType.CALL && codeInfo.Precompile is { } precompile &&
-                    vm.TryRunPrecompileInCaller(precompile, target, ref policy, childGas, in dataOffset, in dataLength, in outputOffset, in outputLength, out bool succeeded))
+                // CALL and CALLCODE reach here without value.
+                if (codeInfo.Precompile is { } precompile &&
+                    (TOpCall.ExecutionType == ExecutionType.DELEGATECALL || TOpCall.ExecutionType == ExecutionType.CALLCODE
+                        ? vm.TryRunPrecompileInCaller<OnFlag>(precompile, target, ref policy, childGas, in dataOffset, in dataLength, in outputOffset, in outputLength, out bool succeeded)
+                        : vm.TryRunPrecompileInCaller<OffFlag>(precompile, target, ref policy, childGas, in dataOffset, in dataLength, in outputOffset, in outputLength, out succeeded)))
                 {
                     SetWord(ref status, succeeded ? 1UL : 0UL);
                     head++;
