@@ -30,6 +30,7 @@ public class GethGenesisConfigJson : IHasNamedForks
 {
     private readonly Dictionary<string, ulong> _blocks = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly Dictionary<string, ulong> _timestamps = [with(StringComparer.OrdinalIgnoreCase)];
+    private readonly HashSet<string> _unscheduledTimestamps = [with(StringComparer.OrdinalIgnoreCase)];
 
     public ulong ChainId { get; set; }
 
@@ -63,7 +64,7 @@ public class GethGenesisConfigJson : IHasNamedForks
     public ulong? Bpo2Time { get => GetTime(); set => SetTime(value); }
     public ulong? AmsterdamTime { get => GetTime(); set => SetTime(value); }
     /// <summary>Schedules <see cref="Bogota"/> together with the <see cref="BogotaDevnet2"/> EIP set and its ancestors above Amsterdam.</summary>
-    /// <remarks>An explicit <see cref="Eip8141PrototypeTime"/> or <see cref="BogotaDevnet2Time"/> wins whatever the key order.</remarks>
+    /// <remarks>An explicit <see cref="Eip8141PrototypeTime"/> or <see cref="BogotaDevnet2Time"/>, <c>null</c> included, wins whatever the key order.</remarks>
     public ulong? BogotaTime
     {
         get => GetTime();
@@ -71,9 +72,9 @@ public class GethGenesisConfigJson : IHasNamedForks
         {
             SetTime(value);
             if (value is not { } time) return;
-            _timestamps.TryAdd(nameof(Eip8141Prototype), time);
-            _timestamps.TryAdd(nameof(FramesDevnet1), time);
-            _timestamps.TryAdd(nameof(BogotaDevnet2), time);
+            DefaultTime(nameof(Eip8141Prototype), time);
+            DefaultTime(nameof(FramesDevnet1), time);
+            DefaultTime(nameof(BogotaDevnet2), time);
         }
     }
     public ulong? Bpo3Time { get => GetTime(); set => SetTime(value); }
@@ -133,8 +134,21 @@ public class GethGenesisConfigJson : IHasNamedForks
     private void SetTime(ulong? value, [CallerMemberName] string propertyOrForkName = "")
     {
         string forkName = StripSuffix(propertyOrForkName, "Time");
-        if (value is null) _timestamps.Remove(forkName);
-        else _timestamps[forkName] = value.Value;
+        if (value is null)
+        {
+            _timestamps.Remove(forkName);
+            _unscheduledTimestamps.Add(forkName);
+        }
+        else
+        {
+            _timestamps[forkName] = value.Value;
+            _unscheduledTimestamps.Remove(forkName);
+        }
+    }
+
+    private void DefaultTime(string forkName, ulong time)
+    {
+        if (!_unscheduledTimestamps.Contains(forkName)) _timestamps.TryAdd(forkName, time);
     }
 
     private static string StripSuffix(string s, string suffix) =>

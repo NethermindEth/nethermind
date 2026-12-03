@@ -649,6 +649,28 @@ public class GethGenesisLoaderTests
         }
     }
 
+    [TestCase("eip8141PrototypeTime", true)]
+    [TestCase("eip8141PrototypeTime", false)]
+    [TestCase("bogotaDevnet2Time", true)]
+    [TestCase("bogotaDevnet2Time", false)]
+    public void Explicit_null_devnet_label_stays_unscheduled_with_bogotaTime_in_either_key_order(string label, bool labelFirst)
+    {
+        string bogota = "\"bogotaTime\": 15";
+        string nullLabel = $"\"{label}\": null";
+        string keys = labelFirst ? $"{nullLabel}, {bogota}" : $"{bogota}, {nullLabel}";
+        ChainSpec chainSpec = LoadStandardGethGenesis(configExtra: $"{ForksThroughShanghaiAtGenesis}, \"amsterdamTime\": 0, {keys}");
+
+        IReleaseSpec atBogota = new ChainSpecBasedSpecProvider(chainSpec).GetSpec(ForkActivation.TimestampOnly(15));
+        bool devnet2Unscheduled = label == "bogotaDevnet2Time";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(atBogota.IsEip7805Enabled, Is.True);
+            Assert.That(atBogota.IsEip8250Enabled, Is.True);
+            Assert.That(atBogota.IsEip8141Enabled, Is.EqualTo(devnet2Unscheduled));
+            Assert.That(atBogota.IsEip8253Enabled, Is.EqualTo(!devnet2Unscheduled));
+        }
+    }
+
     [Test]
     public void BogotaTime_alone_schedules_the_whole_devnet_eip_set()
     {
