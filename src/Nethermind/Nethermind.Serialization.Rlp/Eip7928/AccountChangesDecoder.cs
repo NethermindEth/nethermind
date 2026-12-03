@@ -230,9 +230,8 @@ public sealed class AccountChangesDecoder : RlpDecoder<ReadOnlyAccountChanges>
     {
         RlpSequence sequence = writer.StartSequence(lengths.ContentLength);
         writer.Encode(item.Address);
-        if (lengths.ContentLength == OnlyTouchedContentLength)
+        if (item.IsOnlyTouched)
         {
-            // Only an account with five empty lists is this short: no list to sort, size or walk.
             writer.WriteEncoded(FiveEmptyLists);
             writer.EndSequence(sequence);
             return;

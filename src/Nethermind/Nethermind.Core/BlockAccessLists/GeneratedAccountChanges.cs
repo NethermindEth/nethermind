@@ -40,7 +40,6 @@ public class GeneratedAccountChanges(Address address) : IComparable<GeneratedAcc
     public IReadOnlyCollection<GeneratedSlotChanges> StorageChanges => _storageChanges.Values;
 
     /// <summary>Whether the account was only touched: it has no change and no storage read.</summary>
-    [JsonIgnore]
     internal bool IsOnlyTouched => BalanceChanges.Count == 0 && NonceChanges.Count == 0 && CodeChanges.Count == 0 &&
         _storageChanges.Count == 0 && _storageReads.Count == 0;
 
