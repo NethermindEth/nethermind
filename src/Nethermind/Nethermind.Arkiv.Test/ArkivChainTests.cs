@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -28,6 +29,9 @@ namespace Nethermind.Arkiv.Test;
 [NonParallelizable]
 public class ArkivChainTests
 {
+    private static readonly byte[] HeadKey = [0x05, (byte)'H'];
+    private static readonly byte[] RestoreJournalKey = [0x05, (byte)'R'];
+
     private string _directory = null!;
     private MemDb _db = null!;
     private Dictionary<Hash256, Block> _tree = null!;
@@ -197,6 +201,119 @@ public class ArkivChainTests
         {
             Assert.That(chain.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
             Assert.That(chain.Head, Is.EqualTo((121UL, B(121).Hash!)));
+        }
+    }
+
+    [TestCase(false, TestName = "An_interrupted_checkpoint_restore_before_new_directory_rename_rolls_back_before_native_open")]
+    [TestCase(true, TestName = "An_interrupted_checkpoint_restore_after_new_directory_rename_rolls_back_before_native_open")]
+    public void An_interrupted_checkpoint_restore_rolls_back_before_native_open(bool candidateInstalled)
+    {
+        Hash256 originalNativeTag;
+        using (ArkivChain chain = Open(checkpointInterval: 50))
+        {
+            for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+        }
+        using (ArkivChain original = Open(checkpointInterval: 50))
+        {
+            originalNativeTag = new Hash256(ArkivNative.Head(original.Handle).AsSpan(sizeof(ulong), Hash256.Size));
+        }
+
+        string live = Path.Combine(_directory, "store");
+        string backup = live + ".restore-backup";
+        string staging = live + ".restore-staging";
+        string checkpoint = Directory.GetDirectories(Path.Combine(_directory, "store.checkpoints"))
+            .Single(directory => Path.GetFileName(directory).StartsWith("000000000100-", StringComparison.Ordinal));
+        CopyDirectoryForRestoreTest(checkpoint, staging);
+        _db[RestoreJournalKey] = [1];
+        Directory.Move(live, backup);
+        if (candidateInstalled) Directory.Move(staging, live);
+
+        using (ArkivChain reopened = Open(checkpointInterval: 50))
+        {
+            Hash256 restoredNativeTag = new Hash256(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reopened.Head, Is.EqualTo((120UL, B(120).Hash!)));
+                Assert.That(restoredNativeTag, Is.EqualTo(originalNativeTag));
+            }
+        }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Directory.Exists(backup), Is.False);
+            Assert.That(Directory.Exists(staging), Is.False);
+            Assert.That(_db[RestoreJournalKey], Is.Null);
+        }
+        using ArkivChain reopenedAgain = Open(checkpointInterval: 50);
+        Assert.That(reopenedAgain.Head, Is.EqualTo((120UL, B(120).Hash!)));
+    }
+
+    [Test]
+    public void A_leftover_restore_backup_is_rejected_before_the_live_store_changes()
+    {
+        using ArkivChain chain = Open(checkpointInterval: 50);
+        for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+        Directory.CreateDirectory(chain.StoreDirectory + ".restore-backup");
+
+        Block fork101 = RabdiFixture.Sibling(B(101));
+        _tree[fork101.Hash!] = fork101;
+        IOException? refused = Assert.Throws<IOException>(() => chain.Execute(fork101, commit: true));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused!.Message, Does.Contain("restore backup"));
+            Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
+            Assert.That(Directory.Exists(chain.StoreDirectory), Is.True);
+            Assert.That(_db[RestoreJournalKey], Is.Null);
+        }
+    }
+
+    [Test]
+    public void A_published_restore_marker_finishes_backup_cleanup_after_restart()
+    {
+        using (ArkivChain chain = Open(checkpointInterval: 50))
+        {
+            for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+        }
+
+        string live = Path.Combine(_directory, "store");
+        string backup = live + ".restore-backup";
+        string staging = live + ".restore-staging";
+        string checkpoint = Directory.GetDirectories(Path.Combine(_directory, "store.checkpoints"))
+            .Single(directory => Path.GetFileName(directory).StartsWith("000000000100-", StringComparison.Ordinal));
+        CopyDirectoryForRestoreTest(checkpoint, staging);
+
+        Hash256 publishedTag;
+        ulong candidateHandle = 0;
+        try
+        {
+            byte[] opened = ArkivNative.Open(RabdiFixture.GenesisFile, staging);
+            candidateHandle = BinaryPrimitives.ReadUInt64LittleEndian(opened);
+            publishedTag = new Hash256(ArkivNative.Head(candidateHandle).AsSpan(sizeof(ulong), Hash256.Size));
+        }
+        finally
+        {
+            if (candidateHandle != 0) ArkivNative.arkiv_close(candidateHandle);
+        }
+
+        BlockHeader publishedHeader = _tree.Values.Select(block => block.Header).First(header => header.Hash == publishedTag);
+        byte[] managedHead = new byte[sizeof(ulong) + Hash256.Size];
+        BinaryPrimitives.WriteUInt64BigEndian(managedHead, publishedHeader.Number);
+        publishedTag.Bytes.CopyTo(managedHead.AsSpan(sizeof(ulong)));
+        _db[HeadKey] = managedHead;
+        _db[RestoreJournalKey] = [2];
+        Directory.Move(live, backup);
+        Directory.Move(staging, live);
+
+        using (ArkivChain reopened = Open(checkpointInterval: 50))
+        {
+            Hash256 restoredNativeTag = new Hash256(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reopened.Head, Is.EqualTo((publishedHeader.Number, publishedTag)));
+                Assert.That(restoredNativeTag, Is.EqualTo(publishedTag));
+                Assert.That(Directory.Exists(backup), Is.False);
+                Assert.That(_db[RestoreJournalKey], Is.Null);
+            }
         }
     }
 
@@ -483,6 +600,21 @@ public class ArkivChainTests
         {
             Assert.That(B(5).Transactions[0].Nonce, Is.EqualTo(5UL));
             Assert.That(chain.Account(RabdiFixture.PurgeCaller).Exists, Is.False);
+        }
+    }
+
+    private static void CopyDirectoryForRestoreTest(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (string file in Directory.GetFiles(source))
+        {
+            string name = Path.GetFileName(file);
+            if (name is ".lock" or "mdbx.lck") continue;
+            File.Copy(file, Path.Combine(destination, name));
+        }
+        foreach (string directory in Directory.GetDirectories(source))
+        {
+            CopyDirectoryForRestoreTest(directory, Path.Combine(destination, Path.GetFileName(directory)));
         }
     }
 

@@ -119,9 +119,15 @@ GolemDB has no rewind and opens a block only over its head. `ArkivChain` handles
 | Block's parent is the store's head | execute; commit iff the root matches the header |
 | Block already committed (restart that lost Nethermind's last blocks, a retried branch) | replay its cached result. Before each native adoption attempt, the exact result and a pending-block marker are WAL-synced. On restart, a matching native head finalizes the staged metadata. A staged-only result is discarded so the block can be executed again. |
 | Store behind (parent is a descendant of the head) | execute the missing blocks from Nethermind's block tree |
-| Reorg below the head | restore the newest store copy on the new branch's ancestry, replay forward |
+| Reorg below the head | copy the newest store copy on the new branch's ancestry to same-filesystem staging, validate its persisted native tag/root against that checkpoint's ancestry, then journal a live→backup and staging→live swap; publish the managed head/entity history and record the published phase in one batch, remove the backup, clear the journal, and replay forward |
 | Wrong state root | `InvalidBlockException`; nothing committed |
 | Read-only processing (tracing, simulation) | executed on a branch that is discarded |
+
+Checkpoint replacement is process-crash safe after its restore journal is WAL-synced: startup handles every rename phase
+before opening the native store, and rolls back to the preserved live directory while the pending journal remains. After
+managed publication, the journal records a published phase until the old backup is removed; startup validates the new
+native head before retrying that cleanup. A disk failure may retain the verified backup for later cleanup. This guarantee
+covers local checkpoint replacement only; network snapshot installation has its own replacement path.
 
 ## 4. Choices considered
 

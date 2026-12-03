@@ -54,8 +54,13 @@ public sealed class ArkivChain : IDisposable
     private const byte RootPrefix = 0x02;
     private const byte EntityIndexPrefix = 0x03;
     private const byte EntityPrefix = 0x04;
+    private const string RestoreBackupSuffix = ".restore-backup";
+    private const string RestoreStagingSuffix = ".restore-staging";
+    private const byte RestoreJournalPending = 1;
+    private const byte RestoreJournalPublished = 2;
     private static readonly byte[] HeadKey = [0x05, (byte)'H'];
     private static readonly byte[] PendingKey = [0x05, (byte)'P'];
+    private static readonly byte[] RestoreKey = [0x05, (byte)'R'];
     private static readonly byte[] Tombstone = [0x00];
 
     private readonly IArkivConfig _config;
@@ -68,6 +73,7 @@ public sealed class ArkivChain : IDisposable
     private readonly ClockCache<ValueHash256, Hash256> _roots = new(1 << 16);
     private readonly object _lock = new();
     private ulong _handle;
+    private bool _publishedRestorePending;
 
     public ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager)
     {
@@ -116,10 +122,20 @@ public sealed class ArkivChain : IDisposable
     public static string DefaultStoreDirectory(string baseDbPath)
     {
         string legacy = Path.Combine(baseDbPath, ArkivModule.DbName, "golemdb");
-        return Directory.Exists(legacy) ? legacy : Path.Combine(baseDbPath, "arkiv_golemdb");
+        string current = Path.Combine(baseDbPath, "arkiv_golemdb");
+        // A process can stop after renaming the live directory to its restore backup. Keep selecting the path whose
+        // journaled swap was in progress, including the legacy location used by early Arkiv builds.
+        return Directory.Exists(legacy) || Directory.Exists(legacy + RestoreBackupSuffix) ? legacy : current;
     }
 
     private void Open()
+    {
+        RecoverRestore();
+        EnsureStoreCanBeOpened();
+        OpenNative();
+    }
+
+    private void OpenNative(bool recoverStartup = true)
     {
         Directory.CreateDirectory(_storeDirectory);
         byte[] opened = ArkivNative.Open(_genesisJson, _storeDirectory);
@@ -131,8 +147,9 @@ public sealed class ArkivChain : IDisposable
             byte[] head = ArkivNative.Head(_handle);
             Hash256 tag = NativeHeadHash(head);
             if (_logger.IsInfo) _logger.Info($"Arkiv store at {_storeDirectory}: genesis {GenesisHash} (root {GenesisRoot}), head commit {BinaryPrimitives.ReadUInt64LittleEndian(head)} block {tag}");
-            RecoverPending(tag);
-            if (tag == GenesisHash) WriteHead(0, GenesisHash);
+            if (recoverStartup && _publishedRestorePending) CompletePublishedRestore(tag);
+            if (recoverStartup) RecoverPending(tag);
+            if (recoverStartup && tag == GenesisHash) WriteHead(0, GenesisHash);
         }
         catch
         {
@@ -140,6 +157,179 @@ public sealed class ArkivChain : IDisposable
             _handle = 0;
             throw;
         }
+    }
+
+    private void EnsureStoreCanBeOpened()
+    {
+        bool exists = Directory.Exists(_storeDirectory);
+        bool hasEntries = exists && Directory.EnumerateFileSystemEntries(_storeDirectory).Any();
+        if (exists && hasEntries) return;
+
+        bool recordedBeyondGenesis = RecordedHeadBeyondGenesis();
+        string? backup = RestoreBackupPathIfSafe(_storeDirectory);
+        string? staging = RestoreStagingPathIfSafe(_storeDirectory);
+        if (recordedBeyondGenesis || (backup is not null && Directory.Exists(backup)) || (staging is not null && Directory.Exists(staging)))
+        {
+            throw new InvalidDataException(
+                $"Arkiv: the store at {_storeDirectory} is missing, but managed state or a restore artifact remains; " +
+                "refusing to create a new genesis store");
+        }
+    }
+
+    private bool RecordedHeadBeyondGenesis()
+    {
+        byte[]? head = _db.Get(HeadKey);
+        if (head is null) return false;
+        if (head.Length != sizeof(ulong) + Hash256.Size)
+        {
+            throw new InvalidDataException($"Arkiv: managed head has {head.Length} bytes");
+        }
+        return BinaryPrimitives.ReadUInt64BigEndian(head) > 0;
+    }
+
+    private void RecoverRestore()
+    {
+        _publishedRestorePending = false;
+        byte[]? encoded = _db.Get(RestoreKey);
+        if (encoded is null)
+        {
+            // A staging directory is never a live store. It is safe to remove one left by a crash before the journal
+            // was persisted; a recorded non-genesis head is rejected by EnsureStoreCanBeOpened below.
+            string? staging = RestoreStagingPathIfSafe(_storeDirectory);
+            if (staging is not null && Directory.Exists(staging) && Directory.Exists(_storeDirectory)) Directory.Delete(staging, recursive: true);
+            return;
+        }
+
+        if (encoded.Length != 1 || (encoded[0] != RestoreJournalPending && encoded[0] != RestoreJournalPublished))
+        {
+            throw new InvalidDataException("Arkiv: restore journal has an unsupported format");
+        }
+
+        string live = StoreDirectoryPath;
+        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        bool liveExists = Directory.Exists(live);
+        bool backupExists = Directory.Exists(backup);
+        bool stagingExists = Directory.Exists(staging);
+
+        if (encoded[0] == RestoreJournalPublished)
+        {
+            if (!liveExists)
+            {
+                throw new InvalidDataException(
+                    $"Arkiv: published restore has no live store at {live}; retaining its backup at {backup}");
+            }
+            if (stagingExists)
+            {
+                throw new InvalidDataException("Arkiv: published restore still has a staging directory");
+            }
+            _publishedRestorePending = true;
+            return;
+        }
+
+        if (!backupExists)
+        {
+            // No rename has happened yet. Discard only the uncommitted candidate and leave the live store untouched.
+            if (!liveExists)
+            {
+                throw new InvalidDataException(
+                    $"Arkiv: restore journal for {live} has neither the live store nor its backup");
+            }
+            if (stagingExists) Directory.Delete(staging, recursive: true);
+            ClearRestoreJournal();
+            return;
+        }
+
+        // A backup proves that the old store was preserved. If the new directory was already installed, move it back
+        // to staging first; the following steps are idempotent if this recovery itself is interrupted.
+        if (liveExists)
+        {
+            if (stagingExists)
+            {
+                throw new InvalidDataException("Arkiv: restore journal has both an installed candidate and a staging directory");
+            }
+            Directory.Move(live, staging);
+        }
+
+        if (!Directory.Exists(live)) Directory.Move(backup, live);
+        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        ClearRestoreJournal();
+    }
+
+    private void PersistRestoreJournal()
+    {
+        using (IWriteBatch batch = _db.StartWriteBatch()) batch.Set(RestoreKey, [RestoreJournalPending]);
+        _db.SyncWal();
+    }
+
+    private void ClearRestoreJournal()
+    {
+        using IWriteBatch batch = _db.StartWriteBatch();
+        batch.Set(RestoreKey, null);
+    }
+
+    private void CompletePublishedRestore(Hash256 nativeTag)
+    {
+        Hash256 managedHash = Head.Hash;
+        if (nativeTag != managedHash)
+        {
+            throw new InvalidDataException(
+                $"Arkiv: published restore live store has native head {nativeTag}, not managed head {managedHash}");
+        }
+
+        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        if (Directory.Exists(backup))
+        {
+            try
+            {
+                Directory.Delete(backup, recursive: true);
+            }
+            catch (Exception e)
+            {
+                if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove old store backup {backup}", e);
+                throw;
+            }
+        }
+
+        ClearRestoreJournal();
+        _db.SyncWal();
+        _publishedRestorePending = false;
+    }
+
+    private static string RestoreBackupPath(string storeDirectory) => NormalizeStoreDirectory(storeDirectory) + RestoreBackupSuffix;
+
+    private static string RestoreStagingPath(string storeDirectory) => NormalizeStoreDirectory(storeDirectory) + RestoreStagingSuffix;
+
+    private static string? RestoreBackupPathIfSafe(string storeDirectory)
+    {
+        string? live = NormalizeStoreDirectoryIfSafe(storeDirectory);
+        return live is null ? null : live + RestoreBackupSuffix;
+    }
+
+    private static string? RestoreStagingPathIfSafe(string storeDirectory)
+    {
+        string? live = NormalizeStoreDirectoryIfSafe(storeDirectory);
+        return live is null ? null : live + RestoreStagingSuffix;
+    }
+
+    private string StoreDirectoryPath => NormalizeStoreDirectory(_storeDirectory);
+
+    private static string NormalizeStoreDirectory(string storeDirectory)
+    {
+        string? normalized = NormalizeStoreDirectoryIfSafe(storeDirectory);
+        if (normalized is null)
+        {
+            throw new InvalidDataException($"Arkiv: store directory '{storeDirectory}' has no parent for restore staging");
+        }
+        return normalized;
+    }
+
+    private static string? NormalizeStoreDirectoryIfSafe(string storeDirectory)
+    {
+        string full = Path.GetFullPath(storeDirectory);
+        string trimmed = Path.TrimEndingDirectorySeparator(full);
+        string root = Path.TrimEndingDirectorySeparator(Path.GetPathRoot(full)!);
+        return string.Equals(trimmed, root, StringComparison.OrdinalIgnoreCase) ? null : trimmed;
     }
 
     /// <summary>
@@ -401,11 +591,17 @@ public sealed class ArkivChain : IDisposable
 
     private static Hash256 NativeHeadHash(ReadOnlySpan<byte> head)
     {
-        if (head.Length < sizeof(ulong) + Hash256.Size)
+        if (head.Length < sizeof(ulong) + 2 * Hash256.Size)
         {
             throw new InvalidDataException($"Arkiv: native head response has {head.Length} bytes");
         }
         return new Hash256(head.Slice(sizeof(ulong), Hash256.Size));
+    }
+
+    private static Hash256 NativeHeadRoot(ReadOnlySpan<byte> head)
+    {
+        _ = NativeHeadHash(head);
+        return new Hash256(head.Slice(sizeof(ulong) + Hash256.Size, Hash256.Size));
     }
 
     // ---- block building ------------------------------------------------------------------------------------------
@@ -627,23 +823,138 @@ public sealed class ArkivChain : IDisposable
             foreach (string copy in Directory.GetDirectories(CheckpointRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal)).OrderByDescending(d => d))
             {
                 string[] parts = Path.GetFileName(copy).Split('-', 2);
-                ulong number = ulong.Parse(parts[0]);
-                Hash256 hash = new(parts[1]);
+                if (parts.Length != 2 || !ulong.TryParse(parts[0], out ulong number)) continue;
+                Hash256 hash;
+                try
+                {
+                    hash = new Hash256(parts[1]);
+                }
+                catch (Exception e) when (e is FormatException or ArgumentException)
+                {
+                    continue;
+                }
                 BlockHeader? onAncestry = number <= forkCursor.Number ? FindAncestor(tree, forkCursor, number) : ancestry.Find(h => h.Number == number);
                 if (onAncestry?.Hash != hash) continue;
 
-                ArkivNative.arkiv_close(_handle);
-                _handle = 0;
-                Directory.Delete(_storeDirectory, recursive: true);
-                CopyDirectory(copy, _storeDirectory);
-                Open();
-                WriteHead(number, hash);
-                return onAncestry;
+                return RestoreCheckpoint(copy, onAncestry, tree);
             }
         }
         throw new InvalidOperationException(
             "Arkiv: a reorg reaches below the GolemDB store's head and no store copy lies on the new branch. GolemDB cannot rewind; " +
             $"resync the Arkiv store or set {nameof(IArkivConfig)}.{nameof(IArkivConfig.CheckpointInterval)}.");
+    }
+
+    private BlockHeader RestoreCheckpoint(string copy, BlockHeader header, IBlockTree tree)
+    {
+        if (header.Hash is null || header.StateRoot is null)
+        {
+            throw new InvalidDataException("Arkiv: checkpoint ancestry header has no hash or state root");
+        }
+
+        string live = StoreDirectoryPath;
+        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        // The candidate is copied beside the live directory, so each subsequent Directory.Move is a same-filesystem
+        // rename. The old live directory remains open and untouched while this copy is completed and checked.
+        CopyDirectory(copy, staging);
+        try
+        {
+            BlockHeader actualHead = ValidateCheckpointStore(staging, header, tree);
+            // A leftover backup from a previously published restore is never safe to reinterpret as this restore's
+            // predecessor. Reject it before the journal or the live handle changes.
+            if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
+            PersistRestoreJournal();
+
+            if (_handle != 0) ArkivNative.arkiv_close(_handle);
+            _handle = 0;
+
+            try
+            {
+                Directory.Move(live, backup);
+                Directory.Move(staging, live);
+                // The candidate was validated before either rename. Open it without startup recovery so no managed
+                // metadata changes can precede the publication batch below.
+                OpenNative(recoverStartup: false);
+                Hash256 reopenedTag = NativeHeadHash(ArkivNative.Head(_handle));
+                if (reopenedTag != actualHead.Hash)
+                {
+                    throw new InvalidDataException($"Arkiv: restored store head changed from {actualHead.Hash} to {reopenedTag}");
+                }
+                PublishRestoredHead(actualHead.Number, actualHead.Hash!);
+                CompletePublishedRestore(reopenedTag);
+            }
+            catch
+            {
+                ReopenAfterRestoreFailure();
+                throw;
+            }
+
+            return actualHead;
+        }
+        catch
+        {
+            // A copy/validation failure happens while the live handle is still usable. Swap failures are recovered
+            // above; a process stop after a rename leaves the journal for the next process start.
+            if (Directory.Exists(staging) && _handle != 0) Directory.Delete(staging, recursive: true);
+            throw;
+        }
+    }
+
+    private BlockHeader ValidateCheckpointStore(string directory, BlockHeader expected, IBlockTree tree)
+    {
+        ulong candidate = 0;
+        try
+        {
+            byte[] opened = ArkivNative.Open(_genesisJson, directory);
+            candidate = BinaryPrimitives.ReadUInt64LittleEndian(opened);
+            Hash256 genesisRoot = new(opened.AsSpan(8, Hash256.Size));
+            Hash256 genesisHash = new(opened.AsSpan(8 + Hash256.Size, Hash256.Size));
+            byte[] head = ArkivNative.Head(candidate);
+            Hash256 tag = NativeHeadHash(head);
+            Hash256 root = NativeHeadRoot(head);
+            if (expected.Hash is null || expected.StateRoot is not { } expectedRoot || root != expectedRoot)
+            {
+                throw new InvalidDataException(
+                    $"Arkiv: checkpoint store at {directory} has head ({tag}) with root {root}, not " +
+                    $"block {expected.ToString(BlockHeader.Format.Short)} with root {expected.StateRoot}");
+            }
+            if (genesisHash != GenesisHash && GenesisHash != Keccak.Zero || genesisRoot != GenesisRoot && GenesisRoot != Keccak.Zero)
+            {
+                throw new InvalidDataException($"Arkiv: checkpoint store at {directory} belongs to another genesis");
+            }
+            BlockHeader actual = tree.FindHeader(tag, BlockTreeLookupOptions.None)
+                ?? throw new InvalidDataException($"Arkiv: checkpoint store head {tag} is not in the block tree");
+            BlockHeader? expectedAncestor = actual.Number <= expected.Number ? FindAncestor(tree, expected, actual.Number) : null;
+            if (actual.Hash is not { } actualHash || actualHash != tag || expectedAncestor?.Hash != actualHash || actual.StateRoot != root)
+            {
+                throw new InvalidDataException($"Arkiv: checkpoint store head {tag} is not the persisted head of checkpoint {expected.Hash}");
+            }
+            return actual;
+        }
+        finally
+        {
+            if (candidate != 0) ArkivNative.arkiv_close(candidate);
+        }
+    }
+
+    private void ReopenAfterRestoreFailure()
+    {
+        if (_handle != 0)
+        {
+            ArkivNative.arkiv_close(_handle);
+            _handle = 0;
+        }
+
+        try
+        {
+            RecoverRestore();
+            OpenNative();
+        }
+        catch (Exception e)
+        {
+            if (_logger.IsError) _logger.Error("Arkiv: failed to roll back checkpoint restore", e);
+        }
     }
 
     private static BlockHeader? FindAncestor(IBlockTree tree, BlockHeader from, ulong number)
@@ -844,6 +1155,22 @@ public sealed class ArkivChain : IDisposable
     private void WriteHead(ulong number, Hash256 hash)
     {
         using IWriteBatch batch = _db.StartWriteBatch();
+        WriteHead(batch, number, hash);
+    }
+
+    private void PublishRestoredHead(ulong number, Hash256 hash)
+    {
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            WriteHead(batch, number, hash);
+            batch.Set(RestoreKey, [RestoreJournalPublished]);
+        }
+        _db.SyncWal();
+        _publishedRestorePending = true;
+    }
+
+    private void WriteHead(IWriteBatch batch, ulong number, Hash256 hash)
+    {
         if (number < Head.Number)
         {
             foreach (KeyValuePair<byte[], byte[]> entry in _db.GetAll())
