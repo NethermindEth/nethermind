@@ -101,7 +101,6 @@ public class BackgroundTaskSchedulerWrapper(ProtocolHandlerBase handler, IBackgr
     }
 
     /// <param name="request">The request message, which the fulfill function owns once it runs.</param>
-    /// <param name="fulfillFunc">Serves the request.</param>
     /// <param name="retainedBytes">
     /// The bytes that <paramref name="request"/> holds from its packet until it is disposed, which count against
     /// <see cref="MaxRetainedSyncServeBytes"/> until the request finishes.

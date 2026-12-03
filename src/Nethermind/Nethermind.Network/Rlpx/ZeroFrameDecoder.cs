@@ -81,7 +81,7 @@ namespace Nethermind.Network.Rlpx
                                 _state = FrameDecoderState.WaitingForHeader;
                                 break;
                             }
-                            AllocateFrameBuffer(context); // it will be released by the next handler in the pipeline
+                            AllocateFrameBuffer(context, input.ReadableBytes); // it will be released by the next handler in the pipeline
                             _state = FrameDecoderState.WaitingForPayload;
                             break;
                         }
@@ -155,9 +155,10 @@ namespace Nethermind.Network.Rlpx
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void AllocateFrameBuffer(IChannelHandlerContext context)
+        private void AllocateFrameBuffer(IChannelHandlerContext context, int received)
         {
-            _innerBuffer = context.Allocator.Buffer(Math.Min(Frame.HeaderSize + _frameSize, Frame.InitialPartialFrameBufferSize));
+            // Bytes already received can be held at once; the rest of the frame grows the buffer as it arrives.
+            _innerBuffer = context.Allocator.Buffer(Math.Min(Frame.HeaderSize + _frameSize, Math.Max(Frame.InitialPartialFrameBufferSize, Frame.HeaderSize + Math.Min(received, _frameSize))));
             _innerBuffer.WriteBytes(_decryptedBytes, 0, Frame.HeaderSize);
         }
 

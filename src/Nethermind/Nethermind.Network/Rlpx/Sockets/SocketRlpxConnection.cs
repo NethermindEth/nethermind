@@ -612,9 +612,9 @@ internal sealed class SocketRlpxConnection(
                         _frameSize = frameSize;
                         ReadOnlySpan<byte> whole = input.UnreadSpan;
                         bool isWhole = whole.Length >= frameSize + Frame.MacSize;
-                        _frame = _pool.Rent(isWhole
-                            ? Frame.HeaderSize + frameSize
-                            : Math.Min(Frame.HeaderSize + frameSize, Frame.InitialPartialFrameBufferSize));
+                        // Bytes already received can be held at once; the rest of the frame grows the buffer as it arrives.
+                        int received = (int)Math.Min(input.Remaining, frameSize);
+                        _frame = _pool.Rent(Math.Min(Frame.HeaderSize + frameSize, Math.Max(Frame.InitialPartialFrameBufferSize, Frame.HeaderSize + received)));
                         plaintext.CopyTo(_frame);
                         _frameFilled = Frame.HeaderSize;
 

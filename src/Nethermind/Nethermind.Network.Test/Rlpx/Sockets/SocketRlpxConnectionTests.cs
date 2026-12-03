@@ -254,6 +254,46 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    public async Task Sizes_the_buffer_of_a_frame_from_the_bytes_already_received()
+    {
+        TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(maxQueuedReceiveBytes: 1, onReceive: _ => handling.Task.Wait());
+        byte[] first = Content(100, 2);
+        byte[] content = Content(3 * Frame.InitialPartialFrameBufferSize + 1000, 1);
+        // Frames are encoded in the order they are sent, since each one advances the peer's cipher and MAC.
+        byte[] firstFrame = test.Peer.Encode(0x11, first, EncodingMode.Framed);
+        byte[] frame = EncryptSingleFrame(test.Peer, 0x10, content);
+
+        // The first packet holds the processing thread, so the frame loop stops before the large frame while the receive
+        // loop reads all of it, in receive segments smaller than the frame.
+        int rentals;
+        try
+        {
+            await test.Peer.SendAsync(firstFrame);
+            Assert.That(() => test.Connection.QueuedReceiveBytes, Is.GreaterThan(0).After(5000, 10));
+            long received = test.Socket.Received;
+            rentals = test.Pool.Rented.Length;
+            await test.Peer.SendAsync(frame);
+            Assert.That(() => test.Socket.ReceivedBeforeLastReceive, Is.EqualTo(received + frame.Length).After(5000, 10), "the frame is in the pipe");
+        }
+        finally
+        {
+            handling.TrySetResult();
+        }
+
+        await test.WaitForEventsAsync(2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x11, first), (0x10, content) }));
+            Assert.That(test.Pool.Rented[rentals..], Is.EqualTo(new[] { frame.Length - Frame.MacSize - Frame.MacSize }),
+                "a frame already received is held in one buffer of its size");
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
     public async Task Reports_a_merger_error_and_keeps_decoding([Values] bool privileged)
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(privileged: privileged);
@@ -893,13 +933,6 @@ public class SocketRlpxConnectionTests
         byte[] content = new byte[length];
         new Random(seed).NextBytes(content);
         return content;
-    }
-
-    public enum PartialFrameEnd
-    {
-        Complete,
-        CorruptedMac,
-        Truncated,
     }
 
     public enum FrameCorruption
