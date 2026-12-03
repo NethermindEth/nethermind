@@ -9,7 +9,7 @@ permissions:
 env:
   PACKAGE_DIR: guests
   # Provers use ere-server, so the verification keys come from it. Bump together with the
-  # ere_digests
+  # ere_digests, and check the OpenVM moduli order in the OpenVM guest's Makefile again
   ERE_VERSION: 0.20.1
 
 jobs:

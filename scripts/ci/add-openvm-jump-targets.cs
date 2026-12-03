@@ -85,10 +85,14 @@ foreach (var segment in code)
         Add(value);
 
         if (opcode == 0x67) // jalr
-        {
             Add((known[rs1] + immediate) & ~1L);
-            if (rd == 0)
-                AddSwitchCases(instructions, i, segment.Address);
+
+        // A switch adds a case offset to a base and jumps there: `add rd, a, b; jalr zero, 0(rd)`
+        if ((word & 0xfe00707f) == 0x33 && i + 1 < instructions.Length && (instructions[i + 1] & 0xfff07fff) == 0x67
+            && ((instructions[i + 1] >> 15) & 31) == rd)
+        {
+            AddSwitchCases(known[rs1], instructions, i, segment.Address);
+            AddSwitchCases(known[(int)(word >> 20) & 31], instructions, i, segment.Address);
         }
 
         // Stores, branches and fences write no register
@@ -135,39 +139,35 @@ File.Move(temporary, args[0], overwrite: true);
 Console.WriteLine($"Jump targets: {targets.Count} at 0x{tableAddress:x}");
 return 0;
 
-// RyuJIT's switch: the case offsets in a table are relative to a base, both addressed with auipc and addi:
-//   addi rN, zero, cases-1; b.. ; ...; auipc/addi table; ...; lw; auipc/addi base; add; jalr zero
-void AddSwitchCases(uint[] instructions, int jump, ulong start)
+// The case offsets of a switch are relative to the table itself in clang's code, and to the method start in RyuJIT's,
+// which addresses the table separately before the jump:
+//   clang:  auipc/addi table; ...; lw offset; add target, offset, table; jalr zero
+//   RyuJIT: auipc/addi table; ...; lw offset; auipc/addi base; add target, offset, base; jalr zero
+// The entries are read while they are code offsets, as the bound is not always found: a neighbouring table only adds
+// targets, which only split blocks.
+void AddSwitchCases(long? @base, uint[] instructions, int add, ulong start)
 {
-    if (jump < 4 || (instructions[jump - 1] & 0xfe00707f) != 0x33 || !IsAuipcAddi(instructions, jump - 3)
-        || (instructions[jump - 4] & 0x707f) != 0x2003)
+    if (@base is not { } b)
         return;
 
-    var at = (long)start + (jump - 3) * 4L;
-    var @base = at + (int)(instructions[jump - 3] & 0xfffff000) + ((int)instructions[jump - 2] >> 20);
-    long? table = null;
-    int? count = null;
-    for (var i = jump - 5; i > 0 && i >= jump - 24; i--)
+    long? table = IsCode(b) ? null : b;
+    for (var i = add - 1; table is null && i >= 0 && i >= add - 24; i--)
     {
-        if (table is null && IsAuipcAddi(instructions, i))
+        if (IsAuipcAddi(instructions, i))
         {
             var address = (long)start + i * 4L + (int)(instructions[i] & 0xfffff000) + ((int)instructions[i + 1] >> 20);
             if (!IsCode(address))
                 table = address;
         }
-
-        if (count is null && (instructions[i] & 0x7f) == 0x63 && (instructions[i - 1] & 0x000ff07f) == 0x13)
-            count = ((int)instructions[i - 1] >> 20) + 1;
     }
 
-    // Without the bound, read on while the entries are code offsets: a neighbouring table only adds targets
-    for (var k = 0; table is { } t && k < (count ?? 4096); k++)
+    for (var k = 0; table is { } t && k < 4096; k++)
     {
         var segment = loads.FirstOrDefault(s => (ulong)t + (ulong)k * 4 >= s.Address && (ulong)t + (ulong)k * 4 + 4 <= s.Address + s.FileSize);
         if (segment.Type != PtLoad)
             break;
 
-        var target = @base + BinaryPrimitives.ReadInt32LittleEndian(At(segment, (ulong)t + (ulong)k * 4));
+        var target = b + BinaryPrimitives.ReadInt32LittleEndian(At(segment, (ulong)t + (ulong)k * 4));
         if (!IsCode(target))
             break;
 
