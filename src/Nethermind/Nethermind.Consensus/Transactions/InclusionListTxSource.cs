@@ -84,7 +84,7 @@ public class InclusionListTxSource(
     private bool TryGetDecoded(PayloadAttributes? payloadAttributes, [NotNullWhen(true)] out DecodedInclusionLists? decoded)
     {
         decoded = null;
-        if (payloadAttributes?.InclusionLists is not { } inclusionLists || IsEmpty(inclusionLists)) return false;
+        if (payloadAttributes?.InclusionLists is not { } inclusionLists || InclusionLists.IsEmpty(inclusionLists)) return false;
         if (!_decodedByAttributes.TryGetValue(inclusionLists, out Lazy<DecodedInclusionLists>? lazy))
         {
             // A miss means Set was never called for these attributes; debug-level as this runs once per improvement.
@@ -103,13 +103,6 @@ public class InclusionListTxSource(
             if (_logger.IsWarn) _logger.Warn($"Discarding malformed inclusion lists ({ex.GetType().Name}: {ex.Message}); building without them.");
             return false;
         }
-    }
-
-    private static bool IsEmpty(byte[][][] inclusionLists)
-    {
-        foreach (byte[][]? inclusionList in inclusionLists)
-            if (inclusionList is { Length: > 0 }) return false;
-        return true;
     }
 
     /// <inheritdoc/>

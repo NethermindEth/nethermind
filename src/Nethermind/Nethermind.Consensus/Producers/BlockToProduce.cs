@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Threading;
 
 //TODO: Redo clique block producer
 [assembly: InternalsVisibleTo("Nethermind.Consensus.Clique")]
@@ -64,10 +65,15 @@ namespace Nethermind.Consensus.Producers
             : base(blockHeader, Array.Empty<Transaction>(), uncles, withdrawals) => Transactions = transactions;
 
         public long TxByteLength { get; internal set; }
+        internal BlockMarginalWatermark? ArrivalWatermark { get; set; }
         public IReadOnlySet<Transaction>? TransactionsExemptFromByteLimit { get; set; }
         public Transaction[]? RequiredTransactions { get; set; }
         public Transaction[]? InclusionList { get; set; }
         public CancellationToken AbandonToken { get; internal set; }
+        internal SharedCancellationTokenSource? PayloadRound { get; set; }
+        internal PayloadTransactions? CommittedTransactions { get; set; }
+        internal int ReusedReceiptCount { get; set; }
+        internal PayloadAttributes.WithdrawalCommitment? PreparedWithdrawalsRoot { get; init; }
 
         /// <summary>Hashes of the Profile 2 candidates in the build's inclusion lists that some position admits, each of which the
         /// build answers with a claim when it fails to append one; <c>null</c> when there are none.</summary>
@@ -80,6 +86,9 @@ namespace Nethermind.Consensus.Producers
             InclusionList = InclusionList,
             AbandonToken = AbandonToken,
             InclusionListCandidates = InclusionListCandidates,
+            ArrivalWatermark = ArrivalWatermark,
+            PayloadRound = PayloadRound,
+            PreparedWithdrawalsRoot = PreparedWithdrawalsRoot,
         };
     }
 }

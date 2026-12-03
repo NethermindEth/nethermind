@@ -10,6 +10,7 @@ using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Container;
@@ -21,6 +22,7 @@ using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
+using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
@@ -30,6 +32,23 @@ namespace Nethermind.Consensus.Test.Processing;
 
 public class BranchProcessorVerdictTests
 {
+    [Test]
+    public void Only_post_merge_production_skips_the_final_read_only_commit([Values] bool postMerge, [Values] bool producing)
+    {
+        BlockToProduce block = new(Build.A.Block.WithNumber(0).TestObject.Header);
+        block.Header.IsPostMerge = postMerge;
+        IWorldState state = Substitute.For<IWorldState>();
+        state.IsInScope.Returns(true);
+        IBlockProcessor processor = Substitute.For<IBlockProcessor>();
+        processor.ProcessOne(block, Arg.Any<ProcessingOptions>(), Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>())
+            .Returns((block, Array.Empty<TxReceipt>()));
+        BranchProcessor branch = new(processor, new TestSpecProvider(Osaka.Instance), state, Substitute.For<IBlockhashProvider>(),
+            LimboLogs.Instance);
+        ProcessingOptions options = producing ? ProcessingOptions.ProducingBlock : ProcessingOptions.ReadOnlyChain | ProcessingOptions.NoValidation;
+        branch.Process(null, [block], options, NullBlockTracer.Instance);
+        state.Received(postMerge && producing ? 0 : 1).CommitTree(0UL);
+    }
+
     [Test]
     public async Task Concurrent_processing_uses_invocation_worker_groups([Values] bool readOnly, [Values] bool ambient)
     {

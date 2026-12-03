@@ -41,6 +41,14 @@ public static class InclusionLists
         return null;
     }
 
+    /// <summary>Whether no committee position lists a transaction.</summary>
+    public static bool IsEmpty(byte[][][] inclusionLists)
+    {
+        foreach (byte[][]? inclusionList in inclusionLists)
+            if (inclusionList is { Length: > 0 }) return false;
+        return true;
+    }
+
     /// <summary>Each committee position's transactions, once each and in ascending hash order, the order EIP-7805's
     /// per-IL VERIFY budget fill processes them in.</summary>
     /// <remarks>A transaction's hash is the Keccak-256 of its exact envelope, so deduplicating and ordering by it is

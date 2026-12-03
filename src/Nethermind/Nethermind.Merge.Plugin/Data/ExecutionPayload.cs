@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Linq;
 using System.Numerics;
 using System.Text.Json;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -199,7 +199,15 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
             BaseFeePerGas = block.BaseFeePerGas,
             Withdrawals = block.Withdrawals,
         };
-        executionPayload.SetTransactions(block.Transactions);
+        if (!ZkEvmFlag.IsActive && block is BlockToProduce { CommittedTransactions: { } committed })
+        {
+            executionPayload.Transactions = Array.ConvertAll(committed.Encoded, static bytes => (byte[])bytes.Clone());
+            executionPayload._transactions = block.Transactions;
+        }
+        else
+        {
+            executionPayload.SetTransactions(block.Transactions);
+        }
         return executionPayload;
     }
 
@@ -250,7 +258,15 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
         return block;
     }
 
-    protected virtual Hash256? BuildWithdrawalsRoot() => Withdrawals is null ? null : WithdrawalTrie.CalculateRoot(Withdrawals);
+    internal PayloadAttributes.WithdrawalCommitment? PreparedWithdrawals { get; set; }
+
+    protected virtual Hash256? BuildWithdrawalsRoot()
+    {
+        if (Withdrawals is not { } withdrawals) return null;
+        if (withdrawals.Length == 0) return Keccak.EmptyTreeHash;
+        return PreparedWithdrawals is { } commitment && commitment.Matches(withdrawals)
+            ? new Hash256(commitment.Root) : WithdrawalTrie.CalculateRoot(withdrawals);
+    }
 
     protected Transaction[]? _transactions = null;
 

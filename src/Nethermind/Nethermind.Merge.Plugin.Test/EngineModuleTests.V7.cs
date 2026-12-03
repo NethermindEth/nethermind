@@ -1088,6 +1088,32 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public async Task Affordable_blob_follows_an_underpriced_nonce_only_when_the_inclusion_list_consumes_it([Values] bool withInclusionList)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" },
+            configurer: builder => builder.AddSingleton<ITxPoolConfig>(new TxPoolConfig { CurrentBlobBaseFeeRequired = false }));
+        MempoolTransaction Blob(ulong nonce, ulong maxBlobFee) => Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(1, spec: Bogota.Instance)
+            .WithNonce(nonce).WithMaxFeePerGas(10.GWei).WithMaxPriorityFeePerGas(2.GWei).WithMaxFeePerBlobGas(maxBlobFee)
+            .SignedAndResolved(chain.EthereumEcdsa, TestItem.PrivateKeyB).MempoolTestObject;
+
+        MempoolTransaction underpriced = Blob(0, 0);
+        MempoolTransaction affordable = Blob(1, 1000);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.TxPool.SubmitTx(underpriced, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            Assert.That(chain.TxPool.SubmitTx(affordable, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+        }
+        Transaction listed = BuildInclusionListTransfer();
+        PayloadAttributes attributes = BuildBogotaPayloadAttributes(inclusionList: withInclusionList ? [Rlp.Encode(listed)] : []);
+        chain.InclusionListTxSource!.Set(attributes.InclusionLists!, Bogota.Instance);
+
+        Block? block = await chain.BlockProducer!.BuildBlock(chain.BlockTree.Head!.Header, payloadAttributes: attributes);
+
+        Assert.That(block!.Transactions.Select(static tx => tx.Hash), Is.EqualTo(withInclusionList ? new[] { listed.Hash, affordable.Hash } : Array.Empty<Hash256>()));
+    }
+
+    [Test]
     public async Task Should_build_block_including_inclusion_list_transaction_after_pool_fills_nonce_gap()
     {
         using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" });

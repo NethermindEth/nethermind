@@ -398,6 +398,8 @@ public class GuestOpcodeHandlerTests
 
         yield return Succeeds("CALLDATASIZE", Code(CALLDATASIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), Word(input.Length), input);
         yield return Succeeds("RETURNDATASIZE before any call", Code(RETURNDATASIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), new byte[32]);
+        // Short of gas, the POP leaves its shortfall untested and the checked CODESIZE after it charges on top of it.
+        yield return Succeeds("CODESIZE after a POP", Code(PUSH1, 0, POP, (byte)Instruction.CODESIZE, PUSH1, 0, MSTORE, STOP), 3 + 2 + 2 + 3 + (3 + 3), Word(8));
         // Run on exactly its gas, GAS leaves what the opcodes after it charge.
         yield return Succeeds("GAS", Code(GAS, PUSH1, 0, MSTORE, JUMPDEST, STOP), 2 + 3 + (3 + 3) + 1, Word(3 + (3 + 3) + 1));
         yield return Succeeds("CALLDATASIZE of no input", Code(CALLDATASIZE, PUSH1, 0, MSTORE, STOP), 2 + 3 + (3 + 3), new byte[32]);

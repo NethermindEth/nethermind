@@ -72,9 +72,9 @@ public enum ExecutionOptions
     SkipTxGasCaps = 512,
 
     /// <summary>
-    /// Charge no rollup fees: on OP Stack chains neither the L1 data fee nor the operator fee is bought, refunded or paid out.
-    /// Set only by RPC routes that run a call built from call arguments; op-geth likewise reserves neither fee when it
-    /// buys gas for such a message.
+    /// Charge no rollup fees: a processor that charges fees beyond gas, such as an L1 data fee or an operator fee, neither
+    /// buys, refunds nor pays them out.
+    /// Set only by RPC routes that run a call built from call arguments.
     /// Block processing, block production, prewarming and replays of mined transactions must never set it.
     /// A processor without rollup fees ignores it. Runs with <see cref="CommitAndRestore"/> are exempt without it.
     /// </summary>

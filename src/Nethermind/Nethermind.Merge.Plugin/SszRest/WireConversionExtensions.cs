@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Runtime.InteropServices;
+using CkzgLib;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Merge.Plugin.Data;
@@ -133,10 +136,21 @@ internal static class WireConversionExtensions
     public static BlobsBundleV2Wire ToWire(this BlobsBundleV2? b)
     {
         if (b?.Commitments is null) return new BlobsBundleV2Wire();
+        SszKzgCommitment[] proofs;
+        if (b.PackedProofs is { } groups)
+        {
+            proofs = groups.Length == 0 ? [] : new SszKzgCommitment[groups.Length * Ckzg.CellsPerExtBlob];
+            for (int i = 0; i < groups.Length; i++)
+                MemoryMarshal.Cast<byte, SszKzgCommitment>(groups[i]).CopyTo(proofs.AsSpan(i * Ckzg.CellsPerExtBlob));
+        }
+        else
+        {
+            proofs = b.Proofs.ToKzgWire();
+        }
         return new BlobsBundleV2Wire
         {
             Commitments = b.Commitments.ToKzgWire(),
-            Proofs = b.Proofs!.ToKzgWire(),
+            Proofs = proofs,
             Blobs = ToBlobsWire(b.Blobs!)
         };
     }

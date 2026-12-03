@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain.Tracing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -166,6 +167,12 @@ public class BranchProcessor(
                 // Block is processed, ensure background tasks are cancelled (may already be via TransactionsExecuted event)
                 CancellationTokenExtensions.CancelDisposeAndClear(ref backgroundCancellation);
 
+                if (blockTracer is PayloadImprovementTracer { Discarded: true })
+                {
+                    DrainAndClear(ref prewarming);
+                    return [];
+                }
+
                 processedBlocks[i] = processedBlock;
 
                 // Only the processed header carries the EIP-8037 dimensions, and its consensus twin is what a
@@ -199,8 +206,10 @@ public class BranchProcessor(
                 // Hint producers touch the active snapshot bundle, which CommitTree rotates.
                 DrainAndClear(ref prewarming);
 
-                // be cautious here as AuRa depends on processing
-                PreCommitBlock(suggestedBlock.Header);
+                // The last post-merge candidate already has its state root and its read-only scope is discarded.
+                if (notReadOnly || i != blocksCount - 1 || suggestedBlock is not BlockToProduce candidate ||
+                    (candidate.PayloadRound is null && !(candidate.Header.IsPostMerge && options.ContainsFlag(ProcessingOptions.ProducingBlock))))
+                    PreCommitBlock(suggestedBlock.Header);
                 processedBlocksCount = i + 1;
 
                 if (notReadOnly)

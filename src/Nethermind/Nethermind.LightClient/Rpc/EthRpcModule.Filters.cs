@@ -10,6 +10,9 @@ namespace Nethermind.LightClient.Rpc;
 
 internal sealed partial class EthRpcModule
 {
+    private const int LogQueryLimit = 8;
+    private static readonly SemaphoreSlim ActiveLogQueries = new(LogQueryLimit, LogQueryLimit);
+
     public Task<ResultWrapper<UInt256>> eth_newFilter(JsonElement filter) =>
         Execute((rpc, _) => Task.FromResult(rpc.Filters.Install(RpcBackend.ParseLogQuery(filter))));
 
@@ -26,8 +29,27 @@ internal sealed partial class EthRpcModule
     }
 
     public Task<ResultWrapper<SerializedJson>> eth_getFilterLogs(UInt256 filterId) =>
-        Execute((rpc, token) => rpc.GetLogsAsync(rpc.Filters.GetLogQuery(filterId), token));
+        ExecuteLogQuery((rpc, token) => rpc.GetLogsAsync(rpc.Filters.GetLogQuery(filterId), token));
 
     public Task<ResultWrapper<bool>> eth_uninstallFilter(UInt256 filterId) =>
         Execute((rpc, _) => Task.FromResult(rpc.Filters.Uninstall(filterId)));
+
+    private Task<ResultWrapper<SerializedJson>> ExecuteLogQuery(Func<RpcBackend, CancellationToken, Task<SerializedJson>> invoke) =>
+        Execute(async (rpc, token) =>
+        {
+            if (!ActiveLogQueries.Wait(0, token))
+                throw new RpcException(ErrorCodes.LimitExceeded, $"The verified log query limit is {LogQueryLimit}.");
+            try
+            {
+                ResultWrapper<SerializedJson> response = ResultWrapper<SerializedJson>.Success(await invoke(rpc, token));
+                // A completed query can retain a large result until the processor writes or discards it.
+                response.AddDisposable(static () => ActiveLogQueries.Release());
+                return response;
+            }
+            catch
+            {
+                ActiveLogQueries.Release();
+                throw;
+            }
+        }, static response => response);
 }
