@@ -54,6 +54,7 @@ namespace Nethermind.TxPool
         private readonly RetryCache<PooledTransactionRequestMessage, ValueHash256> _retryCache;
 
         private readonly IIncomingTxFilter[] _preHashFilters;
+        private readonly IIncomingTxFilter? _firstPreHashPluginFilter;
         private readonly IIncomingTxFilter[] _hashFilters;
         private readonly IIncomingTxFilter[] _postHashFilters;
         private readonly IIncomingTxFilter[] _samplingHashFilters;
@@ -342,9 +343,22 @@ namespace Nethermind.TxPool
             _headInfo.HeadChanged += OnHeadChange;
             _headInfo.BlockRemovedFromMain += OnBlockRemovedFromMain;
 
+            List<IIncomingTxFilter> preHashPluginFilters = [];
+            List<IIncomingTxFilter> postHashPluginFilters = [];
+            if (incomingTxFilters is not null)
+            {
+                foreach (IIncomingTxFilter filter in incomingTxFilters)
+                {
+                    (filter.RunBeforeHash ? preHashPluginFilters : postHashPluginFilters).Add(filter);
+                }
+            }
+
+            _firstPreHashPluginFilter = preHashPluginFilters.Count > 0 ? preHashPluginFilters[0] : null;
+
             _preHashFilters =
             [
                 new NotSupportedTxFilter(txPoolConfig, _specProvider, _logger),
+                ..preHashPluginFilters,
                 new SizeTxFilter(txPoolConfig, _logger),
                 // before GasLimitTxFilter, the first filter that prices a frame tx: a locally built one skips
                 // the decoder that measures these, and head revalidation would then price a different transaction
@@ -385,10 +399,7 @@ namespace Nethermind.TxPool
                 new FrameTxSignatureFilter(_specProvider, ecdsa, _logger, _headInfo), // last: elliptic-curve work per signature, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
             ];
 
-            if (incomingTxFilters is not null)
-            {
-                postHashFilters.AddRange(incomingTxFilters);
-            }
+            postHashFilters.AddRange(postHashPluginFilters);
 
             postHashFilters.Add(new DeployedCodeFilter(chainHeadInfoProvider.ReadOnlyStateProvider));
             postHashFilters.Add(new BlobProofsTxFilter());
@@ -2015,6 +2026,13 @@ namespace Nethermind.TxPool
             IIncomingTxFilter[] filters = _preHashFilters;
             for (int i = 0; i < filters.Length; i++)
             {
+                if (ReferenceEquals(filters[i], _firstPreHashPluginFilter))
+                {
+                    // Plugin filters can retain the transaction.
+                    canRecycle = false;
+                    PooledBlobBuffers.Disown(state.NetworkWrapper);
+                }
+
                 AcceptTxResult accepted = filters[i].Accept(tx, ref state, handlingOptions);
 
                 if (!accepted)
