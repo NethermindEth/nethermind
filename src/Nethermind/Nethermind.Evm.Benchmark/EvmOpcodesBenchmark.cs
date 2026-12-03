@@ -531,7 +531,9 @@ public unsafe class EvmOpcodesBenchmark
         >= Instruction.PUSH0 and <= Instruction.PUSH32 => (0, 1, (ushort)(instruction - Instruction.PUSH0)),
         >= Instruction.DUP1 and <= Instruction.DUP16 => ((ushort)(instruction - Instruction.DUP1 + 1), (ushort)(instruction - Instruction.DUP1 + 2), 0),
         >= Instruction.SWAP1 and <= Instruction.SWAP16 => ((ushort)(instruction - Instruction.SWAP1 + 2), (ushort)(instruction - Instruction.SWAP1 + 2), 0),
-        Instruction.SWAPN or Instruction.DUPN or Instruction.EXCHANGE => (0, 0, 1),
+        // EIP-8024: the fixed 0x80 immediate decodes to a DUPN depth of 17.
+        Instruction.DUPN => (17, 18, 1),
+        Instruction.SWAPN or Instruction.EXCHANGE => (0, 0, 1),
         _ => Enum.IsDefined(instruction) ? ((ushort)2, (ushort)1, (ushort)0) : throw new NotImplementedException($"opcode {instruction} not implemented yet"),
     };
 
