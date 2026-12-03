@@ -6,22 +6,18 @@ using ZstdSharp;
 
 namespace Nethermind.Specs.ChainSpecStyle;
 
-public class ZstdChainSpecLoader(IChainSpecLoader decompressedLoader, string? dictionaryPath = null)
-    : IChainSpecLoader
+public class ZstdChainSpecLoader(IChainSpecLoader decompressedLoader, string? dictionaryPath = null) : IChainSpecLoader
 {
-    private const string EmbeddedDictionaryPath = "Nethermind.Specs.chainspec.dictionary";
-
     public ChainSpec Load(Stream streamData)
     {
-        using Stream stream = dictionaryPath is null
-            ? typeof(ZstdChainSpecLoader).Assembly.GetManifestResourceStream(EmbeddedDictionaryPath)!
-            : File.OpenRead(dictionaryPath);
-
-        byte[] buffer = new byte[stream.Length];
-        stream.ReadExactly(buffer);
-
         using DecompressionStream decompressedStream = new(streamData);
-        decompressedStream.LoadDictionary(buffer);
+        if (dictionaryPath is not null)
+        {
+            using FileStream dictionary = File.OpenRead(dictionaryPath);
+            byte[] buffer = new byte[dictionary.Length];
+            dictionary.ReadExactly(buffer);
+            decompressedStream.LoadDictionary(buffer);
+        }
 
         return decompressedLoader.Load(decompressedStream);
     }

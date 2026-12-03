@@ -495,36 +495,62 @@ namespace Nethermind.Core.Test.Crypto
         {
             CountingEcdsa ecdsa = new(new EthereumEcdsa(BlockchainIds.Sepolia));
             Transaction warmUp = UniqueTypedTx(ecdsa, fromEncoding ? 0xA110C6UL : 0xA110C0UL);
-            Transaction tx = UniqueTypedTx(ecdsa, fromEncoding ? 0xA110C7UL : 0xA110C1UL);
             byte[] warmUpEncoded = Encode(warmUp);
-            byte[] encoded = Encode(tx);
-            ValueHash256 signingHash = TxDecoder.Instance.ComputeValueHash(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true, isEip155Enabled: true, BlockchainIds.Sepolia);
             Recover(warmUp, warmUpEncoded);
             Recover(warmUp, warmUpEncoded);
-            ecdsa.RecoverAddress(warmUp.Signature!, in signingHash);
 
-            long start = GC.GetAllocatedBytesForCurrentThread();
-            Address? recoveredDirectly = ecdsa.RecoverAddress(tx.Signature!, in signingHash);
-            long ecdsaRecovery = GC.GetAllocatedBytesForCurrentThread() - start;
+            // On .NET 11 a background GC can count the unused part of this thread's allocation context as allocated
+            // (dotnet/runtime#134724), so each measurement runs again until it is clean. The short windows run on a new
+            // transaction each time, so that every attempt has its own miss and first hit of an entry.
+            Transaction tx = null!;
+            byte[] encoded = null!;
+            Address? recoveredDirectly = null;
+            Address? missed = null;
+            long ecdsaRecovery = 0, miss = 0, firstHit = 0, firstHitRecoveries = 0;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                tx = UniqueTypedTx(ecdsa, (fromEncoding ? 0xA110C7UL : 0xA110C1UL) + ((ulong)attempt << 32));
+                encoded = Encode(tx);
+                ValueHash256 signingHash = TxDecoder.Instance.ComputeValueHash(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true, isEip155Enabled: true, BlockchainIds.Sepolia);
+                ecdsa.RecoverAddress(warmUp.Signature!, in signingHash);
 
-            start = GC.GetAllocatedBytesForCurrentThread();
-            Address? missed = Recover(tx, encoded);
-            long miss = GC.GetAllocatedBytesForCurrentThread() - start;
+                long windowStart = GC.GetAllocatedBytesForCurrentThread();
+                recoveredDirectly = ecdsa.RecoverAddress(tx.Signature!, in signingHash);
+                ecdsaRecovery = GC.GetAllocatedBytesForCurrentThread() - windowStart;
+
+                windowStart = GC.GetAllocatedBytesForCurrentThread();
+                missed = Recover(tx, encoded);
+                miss = GC.GetAllocatedBytesForCurrentThread() - windowStart;
+
+                ecdsa.Recoveries = 0;
+                windowStart = GC.GetAllocatedBytesForCurrentThread();
+                Recover(tx, encoded);
+                firstHit = GC.GetAllocatedBytesForCurrentThread() - windowStart;
+                firstHitRecoveries = ecdsa.Recoveries;
+                if (miss == ecdsaRecovery && firstHit == firstHitRecoveries * ecdsaRecovery) break;
+            }
 
             const int lookups = 1000;
-            ecdsa.Recoveries = 0;
-            start = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < lookups; i++)
+            long hits = 0;
+            long start;
+            for (int run = 0; run < 3; run++)
             {
-                Recover(tx, encoded);
+                ecdsa.Recoveries = 0;
+                start = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < lookups; i++)
+                {
+                    Recover(tx, encoded);
+                }
+                hits = GC.GetAllocatedBytesForCurrentThread() - start;
+                if (hits == ecdsa.Recoveries * ecdsaRecovery) break;
             }
-            long hits = GC.GetAllocatedBytesForCurrentThread() - start;
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(recoveredDirectly, Is.EqualTo(TestItem.PrivateKeyA.Address), "the signing hash under test");
                 Assert.That(missed, Is.EqualTo(TestItem.PrivateKeyA.Address));
                 Assert.That(miss, Is.EqualTo(ecdsaRecovery), "a miss");
+                Assert.That(firstHit, Is.EqualTo(firstHitRecoveries * ecdsaRecovery), "the first hit of an entry");
                 Assert.That(ecdsa.Recoveries, Is.LessThan(lookups / 2), "lookups served from the cache");
                 Assert.That(hits, Is.EqualTo(ecdsa.Recoveries * ecdsaRecovery), "cache hits");
             }

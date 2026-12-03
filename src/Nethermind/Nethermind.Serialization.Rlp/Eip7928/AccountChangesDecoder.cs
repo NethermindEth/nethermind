@@ -262,8 +262,8 @@ public sealed class AccountChangesDecoder : RlpDecoder<ReadOnlyAccountChanges>
 
     internal static EncodingLengths PrepareEncodingLengths(GeneratedAccountChanges item, RlpBehaviors rlpBehaviors)
     {
-        int storageChanges = GeneratedSlotChangesContentLength(item, rlpBehaviors);
-        int storageReads = GeneratedStorageReadsContentLength(item, rlpBehaviors);
+        int storageChanges = GeneratedSlotChangesContentLength(item.StorageChanges, rlpBehaviors);
+        int storageReads = UInt256ContentLength(item.StorageReads, rlpBehaviors);
         int balance = IndexedContentLength<BalanceChange>(CollectionsMarshal.AsSpan(item.BalanceChanges), BalanceChangeDecoder.Instance, rlpBehaviors);
         int nonce = IndexedContentLength<NonceChange>(CollectionsMarshal.AsSpan(item.NonceChanges), NonceChangeDecoder.Instance, rlpBehaviors);
         int code = IndexedContentLength<CodeChange>(CollectionsMarshal.AsSpan(item.CodeChanges), CodeChangeDecoder.Instance, rlpBehaviors);
@@ -292,12 +292,18 @@ public sealed class AccountChangesDecoder : RlpDecoder<ReadOnlyAccountChanges>
         return len;
     }
 
-    private static int GeneratedSlotChangesContentLength(GeneratedAccountChanges account, RlpBehaviors rlpBehaviors)
+    private static int GeneratedSlotChangesContentLength(IReadOnlyCollection<GeneratedSlotChanges> items, RlpBehaviors rlpBehaviors)
     {
         SlotChangesDecoder decoder = SlotChangesDecoder.Instance;
         int len = 0;
-        Dictionary<UInt256, GeneratedSlotChanges>.ValueCollection.Enumerator slots = account.GetStorageChangeEnumerator();
-        while (slots.MoveNext()) len += decoder.GetLength(slots.Current, rlpBehaviors);
+        // The concrete collection enumerates without a boxed enumerator or an interface call per item.
+        if (items is List<GeneratedSlotChanges> values)
+        {
+            foreach (GeneratedSlotChanges s in values) len += decoder.GetLength(s, rlpBehaviors);
+            return len;
+        }
+
+        foreach (GeneratedSlotChanges s in items) len += decoder.GetLength(s, rlpBehaviors);
         return len;
     }
 
@@ -312,12 +318,17 @@ public sealed class AccountChangesDecoder : RlpDecoder<ReadOnlyAccountChanges>
         return len;
     }
 
-    private static int GeneratedStorageReadsContentLength(GeneratedAccountChanges account, RlpBehaviors rlpBehaviors)
+    private static int UInt256ContentLength(IReadOnlyCollection<UInt256> items, RlpBehaviors rlpBehaviors)
     {
         UInt256Decoder decoder = UInt256Decoder.Instance;
         int len = 0;
-        HashSet<UInt256>.Enumerator reads = account.GetStorageReadEnumerator();
-        while (reads.MoveNext()) len += decoder.GetLength(reads.Current, rlpBehaviors);
+        if (items is SlotSet set)
+        {
+            foreach (StorageSlotKey slot in set.Slots) len += decoder.GetLength(slot.Index, rlpBehaviors);
+            return len;
+        }
+
+        foreach (UInt256 v in items) len += decoder.GetLength(v, rlpBehaviors);
         return len;
     }
 

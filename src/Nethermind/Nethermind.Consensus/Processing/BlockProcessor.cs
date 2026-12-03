@@ -324,7 +324,7 @@ public partial class BlockProcessor(
             && _balManager is BlockAccessListManager { Enabled: true } manager ? manager : null;
         (byte[] Bytes, Hash256 Hash) encodedBal = default;
         using ParallelUnbalancedWork.BackgroundWork? balWork = producerBal?.PrepareBlockAccessList(block) is { } generated
-            ? ParallelUnbalancedWork.BackgroundFor(0, 1, TwoThreadOptions, _ => encodedBal = BlockAccessListManager.EncodeBlockAccessList(block, generated))
+            ? ParallelUnbalancedWork.BackgroundFor(0, 1, TwoThreadOptions, _ => encodedBal = producerBal.EncodeBlockAccessList(block, generated))
             : null;
 
         if (TComputesCommitments.IsActive)

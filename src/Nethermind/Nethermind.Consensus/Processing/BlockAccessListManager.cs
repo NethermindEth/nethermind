@@ -10,6 +10,7 @@ using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.BlockAccessLists;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
@@ -61,6 +62,8 @@ public partial class BlockAccessListManager(
         new(() => new(stateProvider, logManager, txProcessorFactory));
     private const int GasValidationChunkSize = 8;
     private ulong? _gasRemaining;
+    private byte[]? _suggestedEncodedBlockAccessList;
+    private Hash256? _suggestedBlockAccessListHash;
     private bool _isBuilding;
     private bool _blockAccessListsEnabled;
 
@@ -154,6 +157,9 @@ public partial class BlockAccessListManager(
         if (Enabled)
         {
             Reset();
+            // A list kept undecoded is checked by comparing its bytes with the encoding of the generated one.
+            _suggestedEncodedBlockAccessList = suggestedBlock.BlockAccessList is null ? suggestedBlock.EncodedBlockAccessList : null;
+            _suggestedBlockAccessListHash = suggestedBlock.Header.BlockAccessListHash;
             _currentGeneratedBlockAccessList = (ParallelExecutionEnabled && !ForceConstructGeneratedBlockAccessList) ? null : GeneratedBlockAccessList;
             // A valid block generates the accounts its access list holds.
             if (suggestedBlock.BlockAccessList is { } suggestedAccess)

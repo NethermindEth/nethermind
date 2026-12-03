@@ -170,7 +170,7 @@ internal sealed partial class PersistentStorageProvider
         internal bool CopyPreExecutionChanges(List<(WorldState.SlotWrite, bool)> slots, int maxEntries)
         {
             if (BlockChange.Count > maxEntries - slots.Count) return false;
-            foreach ((SlotKey key, StorageChangeTrace trace) in BlockChange)
+            foreach ((StorageSlotKey key, StorageChangeTrace trace) in BlockChange)
             {
                 if (trace.IsPendingWrite)
                     slots.Add((new(new StorageCell(Address, in key.Index), trace.After, trace.Before), trace.IsInitialValue));
