@@ -38,7 +38,9 @@ namespace Nethermind.Config
             _environmentWrapper.GetEnvironmentVariables().Keys.Cast<string>()
                 .Where(static k => k.StartsWith("NETHERMIND_"))
                 // KeccakCache reads this exact variable during static initialization, so it is not bindable config.
-                .Where(static k => !k.Equals(KeccakCacheBitsVariable, StringComparison.OrdinalIgnoreCase))
+                .Where(static k => !k.Equals(
+                    KeccakCacheBitsVariable,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                 .Select(static v => v.Split('_'))
                 .Where(static a => a.Length > 1)
                 .Select(static a =>

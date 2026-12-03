@@ -83,6 +83,27 @@ public class ConfigProvider_FindIncorrectSettings_Tests
     }
 
     [Test]
+    public void MixedCaseKeccakCacheSetting_IsIgnoredOnlyOnWindows()
+    {
+        _env.GetEnvironmentVariables().Returns(new Dictionary<string, string>() {
+            { "NETHERMIND_Keccak_Cache_Bits", "22" }
+        });
+        ConfigProvider configProvider = new();
+        configProvider.AddSource(new EnvConfigSource(_env));
+
+        (_, IList<(IConfigSource Source, string? Category, string Name)> errors) = configProvider.FindIncorrectSettings();
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.That(errors, Is.Empty);
+        }
+        else
+        {
+            Assert.That(errors, Has.Count.EqualTo(1));
+        }
+    }
+
+    [Test]
     public void Unread_settings_without_a_category_are_reported_as_deprecated()
     {
         _env.GetEnvironmentVariables().Returns(new Dictionary<string, string>() {
