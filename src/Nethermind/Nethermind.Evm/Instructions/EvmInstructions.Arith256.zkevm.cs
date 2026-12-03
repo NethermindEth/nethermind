@@ -237,14 +237,19 @@ public static unsafe partial class EvmInstructions
 
     /// <summary>The multiplication of OpenVM's bigint extension as the product of <see cref="WordPower"/>.</summary>
     /// <remarks>The addend is added in limbs. The high half is not computed: <see cref="WordPower"/> reads none.</remarks>
-    private readonly struct OpenVmProduct : IWordProduct
+    internal readonly struct OpenVmProduct : IWordProduct
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void MultiplyAdd(Accelerators.Arith256Parameters* block)
         {
-            ulong* low = block->Low;
-            Accelerators.UInt256Mul(low, block->A, block->B);
-            ulong* addend = block->C;
+            Accelerators.UInt256Mul(block->Low, block->A, block->B);
+            Add(block->Low, block->C);
+        }
+
+        /// <summary>Adds <paramref name="addend"/> to <paramref name="low"/>, modulo 2^256.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void Add(ulong* low, ulong* addend)
+        {
             ulong sum = low[0] + addend[0];
             ulong carry = sum < addend[0] ? 1UL : 0UL;
             low[0] = sum;
