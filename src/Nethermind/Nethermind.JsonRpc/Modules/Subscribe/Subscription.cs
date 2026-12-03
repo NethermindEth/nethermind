@@ -131,6 +131,10 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             Disconnect($"Client fell {_maxQueuedMessages} sends behind and is disconnected.");
         }
 
+        /// <summary>Queues <paramref name="send"/> with its state and argument in subscription send order.</summary>
+        protected void ScheduleAction<TState>(Func<TState, long, Task> send, TState state, long argument) where TState : class? =>
+            ScheduleAction(() => send(state, argument));
+
         private void Disconnect(string reason)
         {
             _overflowed = true;

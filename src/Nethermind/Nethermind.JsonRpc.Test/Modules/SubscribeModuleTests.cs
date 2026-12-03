@@ -1829,6 +1829,16 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
+        public async Task Subscription_forwards_state_and_argument_to_queued_send()
+        {
+            using QueueingSubscription subscription = new(Substitute.For<IJsonRpcDuplexClient>());
+            TaskCompletionSource<long> sent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            subscription.Queue(sent, long.MaxValue);
+
+            Assert.That(await sent.Task.WaitAsync(TimeSpan.FromSeconds(10)), Is.EqualTo(long.MaxValue));
+        }
+
+        [Test]
         public void Subscriptions_of_one_connection_share_a_queue_limit()
         {
             IJsonRpcDuplexClient client = Substitute.For<IJsonRpcDuplexClient>();
@@ -2279,6 +2289,12 @@ namespace Nethermind.JsonRpc.Test.Modules
             public override string Type => "test";
 
             public void Queue() => ScheduleAction(() => JsonRpcDuplexClient.SendJsonRpcResult(new JsonRpcResult()));
+
+            public void Queue(TaskCompletionSource<long> sent, long argument) => ScheduleAction(static (completion, value) =>
+            {
+                completion.SetResult(value);
+                return Task.CompletedTask;
+            }, sent, argument);
         }
 
         private sealed class TrackingSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient) : Subscription(jsonRpcDuplexClient, MaxQueuedBlocks)
