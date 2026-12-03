@@ -270,8 +270,8 @@ namespace Nethermind.Core
         {
             if (other is null) return 1;
 
-            ref byte left = ref MemoryMarshal.GetReference(Bytes);
-            ref byte right = ref MemoryMarshal.GetReference(other.Bytes);
+            ref byte left = ref Unsafe.AsRef(in FirstByte);
+            ref byte right = ref Unsafe.AsRef(in other.FirstByte);
             ulong a = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref left));
             ulong b = BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<ulong>(ref right));
             if (a != b) return a < b ? -1 : 1;
