@@ -1231,7 +1231,7 @@ public sealed class ArkivChain : IDisposable
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             WriteHead(batch, number, hash);
-            if (trieRoot is not null) batch.Set(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
+            if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
             batch.Set(RestoreKey, [RestoreJournalPublished]);
         }
         _db.SyncWal();
