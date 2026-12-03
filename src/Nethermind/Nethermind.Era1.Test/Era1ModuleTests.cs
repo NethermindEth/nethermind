@@ -5,8 +5,8 @@ using System.Buffers.Binary;
 using Autofac;
 using Microsoft.Win32.SafeHandles;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
@@ -315,14 +315,18 @@ public class Era1ModuleTests
         string tmpDir = outCtx.ResolveTempDirPath();
         IBlockTree outTree = outCtx.Resolve<IBlockTree>();
 
-        BlockTree inTree = Build.A.BlockTree()
+        Block headBlock = outTree.FindBlock(headBlockNumber)!;
+        BlockTreeBuilder inTreeBuilder = Build.A.BlockTree();
+        // The head is stored without its ancestors, as a sync pivot is, so its total difficulty is an anchor.
+        inTreeBuilder.TotalDifficultyStrategy = new FixedTotalDifficultyStrategy(
+            new CumulativeTotalDifficultyStrategy(inTreeBuilder.SyncConfig), headBlockNumber, outTree.GetTotalDifficulty(headBlock.Header)!.Value);
+        BlockTree inTree = inTreeBuilder
             .WithBlocks(outTree.FindBlock(0, BlockTreeLookupOptions.None)!)
             .TestObject;
 
-        Block headBlock = outTree.FindBlock(headBlockNumber)!;
         if (headBlockNumber != 0)
         {
-            inTree.Insert(headBlock.Header, outTree.GetTotalDifficulty(headBlock.Header), BlockTreeInsertHeaderOptions.None);
+            inTree.Insert(headBlock.Header);
             inTree.Insert(headBlock, BlockTreeInsertBlockOptions.None);
             inTree.ForceMainChainForTest(new[] { headBlock });
         }

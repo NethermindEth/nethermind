@@ -313,25 +313,6 @@ public class HashesOnlyBlockReaderTests
     }
 
     [Test]
-    public void Find_CachedBlockWhoseTotalDifficultyChanged_ServesTheNewTotalDifficultyFromTheCache()
-    {
-        (IBlockTree blockTree, HashesOnlyBlockReader reader, CountingChainLevels chainLevels) = BuildCountingChain();
-        Block block = blockTree.FindBlock(2)!;
-        HashesOnlyBlock cached = reader.Find(blockTree, new BlockParameter(2UL))!;
-        UInt256 totalDifficulty = blockTree.GetTotalDifficulty(block.Header)!.Value + 1;
-        SetTotalDifficulty(chainLevels, block, totalDifficulty);
-        BlockForRpcFactory factory = new(blockTree);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(reader.Find(blockTree, new BlockParameter(2UL)), Is.SameAs(cached), "a changed total difficulty does not evict the cached block");
-            Assert.That(reader.Find(blockTree, new BlockParameter(block.Hash!)), Is.SameAs(cached), "a lookup by hash serves the same block");
-            Assert.That(factory.Create(cached.Block, false, new TestSpecProvider(London.Instance)).TotalDifficulty, Is.EqualTo(totalDifficulty),
-                "the new total difficulty is read from the block tree");
-        }
-    }
-
-    [Test]
     public void Find_CachedBlockOfADeletedChainSlice_ReturnsNull()
     {
         BlockTreeBuilder builder = Build.A.BlockTree().WithTransactions(new InMemoryReceiptStorage()).OfChainLength(ChainLength);

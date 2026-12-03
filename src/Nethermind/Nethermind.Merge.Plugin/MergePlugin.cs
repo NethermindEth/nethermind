@@ -10,6 +10,7 @@ using Nethermind.Api.Extensions;
 using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Services;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
@@ -138,6 +139,7 @@ public class BaseMergePluginModule : Module
             }))
 
             .AddSingleton<IPoSSwitcher, PoSSwitcher>()
+            .AddDecorator<ITotalDifficultyStrategy, MergeTotalDifficultyStrategy>()
 
             .AddSingleton<ProcessedTransactionsDbCleaner>()
             .AddSingleton<FrameTxWidthFinalizer>()

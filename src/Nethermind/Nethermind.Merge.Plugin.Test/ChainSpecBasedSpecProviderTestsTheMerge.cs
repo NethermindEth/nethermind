@@ -89,7 +89,7 @@ public class ChainSpecBasedSpecProviderTestsTheMerge
         ChainSpecBasedSpecProvider provider = new(chainSpec);
         Block block = Build.A.Block.WithNumber(1).TestObject;
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
-        blockFinder.GetInfo(block.Number, block.Hash!).Returns((new BlockInfo(block.Hash!, UInt256.One), null));
+        blockFinder.GetTotalDifficulty(block.Header).Returns(UInt256.One);
         BlockForRpc blockForRpc = new BlockForRpcFactory(blockFinder).Create(block, false, provider);
 
         using (Assert.EnterMultipleScope())

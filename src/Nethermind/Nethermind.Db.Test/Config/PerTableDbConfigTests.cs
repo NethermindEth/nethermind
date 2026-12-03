@@ -26,6 +26,7 @@ public class PerTableDbConfigTests
             DbNames.Headers,
             DbNames.Receipts,
             DbNames.BlockInfos,
+            DbNames.TotalDifficulty,
             DbNames.Metadata
         ];
 

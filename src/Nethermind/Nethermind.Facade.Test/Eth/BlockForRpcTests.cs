@@ -75,7 +75,7 @@ public class BlockForRpcTests
 
         Block block = Build.A.Block.WithNumber(1).WithDifficulty(preMergeBlock ? 17UL : 0UL).TestObject;
         IBlockFinder blockFinder = Substitute.For<IBlockFinder>();
-        blockFinder.GetInfo(block.Number, block.Hash!).Returns((new BlockInfo(block.Hash!, 17), null));
+        blockFinder.GetTotalDifficulty(block.Header).Returns((UInt256?)17);
         bool chainNeverMerges = !hasTerminalTotalDifficulty && !hasMergeBlock;
 
         Assert.That(new BlockForRpcFactory(blockFinder).Create(block, false, specProvider).TotalDifficulty, Is.EqualTo(chainNeverMerges ? (UInt256?)17 : null));

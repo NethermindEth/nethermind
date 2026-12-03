@@ -257,7 +257,7 @@ public abstract partial class BaseEngineModuleTests
         public IInclusionListTxSource? InclusionListTxSource { get; set; }
 
         protected override ChainSpec CreateChainSpec() =>
-            new() { Genesis = Core.Test.Builders.Build.A.Block.WithDifficulty(0).TestObject };
+            new() { Genesis = Core.Test.Builders.Build.A.Block.Genesis.TestObject };
 
         protected override IEnumerable<IConfig> CreateConfigs()
         {

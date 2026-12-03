@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Int256;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;

@@ -416,7 +416,7 @@ public class EraImporterTest
         {
             targetCtx.Resolve<IPoSSwitcher>();
             ((IClearableCache)targetTreeBuilder.HeaderStore).ClearCache();
-            Assert.That(targetTree.GetInfo(parent.Number, parent.Hash!).Info?.TotalDifficulty, Is.EqualTo(specProvider.TerminalTotalDifficulty));
+            Assert.That(targetTree.GetTotalDifficulty(parent.Header), Is.EqualTo(specProvider.TerminalTotalDifficulty));
         }
 
         if (importedHeader == ImportedHeader.Valid)
@@ -466,7 +466,7 @@ public class EraImporterTest
             BlockHeader local = sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!.Clone();
             local.ExtraData = [0x4c, 0x4f, 0x43, (byte)i];
             local.Hash = local.CalculateHash();
-            targetTree.Insert(local, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            targetTree.Insert(local);
             localHashes[i] = local.Hash;
         }
 
@@ -497,7 +497,7 @@ public class EraImporterTest
         targetTree.SuggestBlock(sourceTree.FindBlock(0, BlockTreeLookupOptions.None)!);
 
         for (ulong i = 1; i <= bestKnown; i++)
-            targetTree.Insert(sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            targetTree.Insert(sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!);
 
         targetTree.LowestInsertedHeader = sourceTree.FindHeader(1, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
 
@@ -510,7 +510,7 @@ public class EraImporterTest
                 beacon.Hash = beacon.CalculateHash();
             }
 
-            targetTree.Insert(beacon, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded | BlockTreeInsertHeaderOptions.BeaconHeaderMetadata | BlockTreeInsertHeaderOptions.NotOnMainChain);
+            targetTree.Insert(beacon, BlockTreeInsertHeaderOptions.BeaconHeaderMetadata | BlockTreeInsertHeaderOptions.NotOnMainChain);
         }
 
         return (sourceCtx, targetCtx, targetTree, sourceCtx.ResolveTempDirPath());
@@ -643,7 +643,7 @@ public class EraImporterTest
         FindLevelCountingBlockTree blockTree = (FindLevelCountingBlockTree)ctx.Resolve<IBlockTree>();
         blockTree.SuggestBlock(sourceTree.FindBlock(0, BlockTreeLookupOptions.None)!);
         for (ulong i = 1; i < chainLength; i++)
-            blockTree.Insert(sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            blockTree.Insert(sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!);
         blockTree.LowestInsertedHeader = sourceTree.FindHeader(1, BlockTreeLookupOptions.TotalDifficultyNotNeeded);
         blockTree.ResetCalls();
 

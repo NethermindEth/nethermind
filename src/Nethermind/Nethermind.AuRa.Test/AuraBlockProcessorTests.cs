@@ -140,7 +140,7 @@ namespace Nethermind.AuRa.Test
         {
             BlockHeader parent = Build.A.BlockHeader.WithNumber(GnosisSpecProvider.LondonBlockNumber - 1)
                 .WithStateRoot(stateHeaderProvider.Parent!.StateRoot!).TestObject;
-            blockTree.Insert(parent, UInt256.Zero);
+            blockTree.Insert(parent);
             stateHeaderProvider.Parent = parent;
             return (parent, Build.A.BlockHeader.WithAuthor(TestItem.AddressD).WithParent(parent).TestObject);
         }
@@ -179,7 +179,7 @@ namespace Nethermind.AuRa.Test
                     new List<Block> { block },
                     ProcessingOptions.None,
                     NullBlockTracer.Instance)[0].Header;
-                blockTree.Insert(res, UInt256.Zero);
+                blockTree.Insert(res);
                 return res;
             }
 

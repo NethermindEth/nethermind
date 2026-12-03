@@ -458,6 +458,7 @@ public partial class EthRpcModuleTests
         Block block = Build.A.Block.WithUncles(Build.A.BlockHeader.TestObject, Build.A.BlockHeader.TestObject).TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.FindBlock((BlockParameter?)null).ReturnsForAnyArgs(block);
+        blockTree.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Difficulty);
         ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(specProvider);
         string serialized = await ctx.Test!.TestEthRpc("eth_getUncleByBlockNumberAndIndex", ctx.Test.BlockTree.FindHeadBlock()!.Number.ToHexString(true), "1");
         Assert.That(serialized, Is.EqualTo(expectedJson), serialized?.Replace("\"", "\\\""));
@@ -479,6 +480,7 @@ public partial class EthRpcModuleTests
         Block block = Build.A.Block.WithUncles(Build.A.BlockHeader.WithNumber(2).TestObject, Build.A.BlockHeader.TestObject).WithNumber(3).TestObject;
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.FindBlock((BlockParameter?)null).ReturnsForAnyArgs(block);
+        blockTree.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Difficulty);
         ctx.Test = await TestRpcBlockchain.ForTest(SealEngineType.NethDev).WithBlockFinder(blockTree).Build(specProvider);
         string serialized = await ctx.Test.TestEthRpc("eth_getUncleByBlockHashAndIndex", ctx.Test.BlockTree.FindHeadBlock()!.Hash!.ToString(), "1");
         Assert.That(serialized, Is.EqualTo(expectedJson), serialized.Replace("\"", "\\\""));

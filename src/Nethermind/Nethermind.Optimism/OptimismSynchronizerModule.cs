@@ -3,9 +3,10 @@
 
 using System;
 using Autofac;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
+using Nethermind.Int256;
 using Nethermind.Specs.ChainSpecStyle;
-using Nethermind.Synchronization;
 
 namespace Nethermind.Optimism;
 
@@ -26,11 +27,12 @@ public sealed class OptimismSynchronizerModule(ChainSpec chainSpec) : Module
                 .GetChainSpecParameters<OptimismChainSpecEngineParameters>();
             ArgumentNullException.ThrowIfNull(parameters.BedrockBlockNumber);
 
-            builder.AddSingleton<ITotalDifficultyStrategy>(
+            UInt256 terminalTotalDifficulty = chainSpec.TerminalTotalDifficulty ?? throw new ArgumentNullException(nameof(chainSpec.TerminalTotalDifficulty));
+            builder.AddDecorator<ITotalDifficultyStrategy>((_, strategy) =>
                 new FixedTotalDifficultyStrategy(
-                    new CumulativeTotalDifficultyStrategy(),
+                    strategy,
                     fixesBlockNumber: parameters.BedrockBlockNumber.Value - 1,
-                    toTotalDifficulty: chainSpec.TerminalTotalDifficulty ?? throw new ArgumentNullException(nameof(chainSpec.TerminalTotalDifficulty))
+                    toTotalDifficulty: terminalTotalDifficulty
                 )
             );
         }

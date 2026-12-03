@@ -8,7 +8,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Visitors;
@@ -308,14 +307,14 @@ public partial class BlockDownloaderTests
         Assert.That(stateFinder.FindBestFullState(), Is.Zero);
 
         Block genesisRootBlock = Build.A.Block.WithNumber(2).WithStateRoot(blockTree.Genesis!.StateRoot!).TestObject;
-        blockTree.Insert(genesisRootBlock.Header, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        blockTree.Insert(genesisRootBlock.Header);
         Assert.That(stateFinder.FindBestFullState(), Is.EqualTo(2), "genesis registers its state root");
 
         Block matchingRootBlock = Build.A.Block.WithNumber(4).WithStateRoot(TestItem.KeccakA).TestObject;
         Block unknownRootBlock = Build.A.Block.WithNumber(7).WithStateRoot(TestItem.KeccakB).TestObject;
-        blockTree.Insert(Build.A.Block.WithNumber(4).WithStateRoot(TestItem.KeccakB).TestObject.Header, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
-        blockTree.Insert(matchingRootBlock.Header, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded | BlockTreeInsertHeaderOptions.NotOnMainChain);
-        blockTree.Insert(unknownRootBlock.Header, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        blockTree.Insert(Build.A.Block.WithNumber(4).WithStateRoot(TestItem.KeccakB).TestObject.Header);
+        blockTree.Insert(matchingRootBlock.Header, BlockTreeInsertHeaderOptions.NotOnMainChain);
+        blockTree.Insert(unknownRootBlock.Header);
         Assert.That(stateFinder.FindBestFullState(), Is.EqualTo(2), "inserted headers do not register state roots");
 
         Block rejectedBlock = Build.A.Block.WithNumber(1).WithParentHash(TestItem.KeccakC).WithStateRoot(TestItem.KeccakB).TestObject;
@@ -1067,6 +1066,7 @@ public partial class BlockDownloaderTests
             StateMinDistanceFromHead = fastSyncLag,
             PivotNumber = syncPivot.Number,
             PivotHash = syncPivot.Hash!.ToString(),
+            PivotTotalDifficulty = syncPeer.BlockTree.GetTotalDifficulty(syncPivot).ToString()!,
         };
 
         await using IContainer container = isMerge
@@ -1077,7 +1077,7 @@ public partial class BlockDownloaderTests
 
         // Simulate fast header
         BlockHeader syncPivotHeader = syncPeer.BlockTree.FindHeader(syncPivotNumber)!;
-        ctx.BlockTree.Insert(syncPivotHeader, syncPeer.BlockTree.GetTotalDifficulty(syncPivotHeader));
+        ctx.BlockTree.Insert(syncPivotHeader);
 
         if (isMerge)
         {

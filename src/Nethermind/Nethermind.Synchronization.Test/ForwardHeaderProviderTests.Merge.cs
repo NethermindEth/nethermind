@@ -38,7 +38,7 @@ public partial class ForwardHeaderProviderTests
             .WithBlockTrees(notSyncedTreeStartingBlockNumber + 1, headNumber + 1)
             .InsertBeaconPivot(beaconPivot)
             .InsertBeaconHeaders(notSyncedTreeStartingBlockNumber + 1, beaconPivot - 1)
-            .InsertBeaconBlocks(beaconPivot + 1, insertedBeaconBlocks, BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Null);
+            .InsertBeaconBlocks(beaconPivot + 1, insertedBeaconBlocks);
         BlockTree syncedTree = blockTrees.SyncedTree;
 
         await using IContainer container = CreateMergeNode(blockTrees, new MergeConfig()
@@ -61,11 +61,11 @@ public partial class ForwardHeaderProviderTests
         }
     }
 
-    [TestCase(32UL, DownloaderOptions.Insert, 16, false, 16L)]
+    [TestCase(32UL, DownloaderOptions.Insert, 16, false, 15L)]
     [TestCase(32UL, DownloaderOptions.Insert, 16, true, null)] // No beacon header, so it does not sync
     public async Task IfNoBeaconPivot_thenStopAtPoS(ulong headNumber, int options, int ttdBlock, bool withBeaconPivot, long? expectedBestKnownNumber)
     {
-        UInt256 ttd = 10_000_000;
+        UInt256 ttd = 16_000_000;
         int negativeTd = BlockHeaderBuilder.DefaultDifficulty.ToInt32(null);
         BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder blockTrees = BlockTreeTests.BlockTreeTestScenario
             .GoesLikeThis()

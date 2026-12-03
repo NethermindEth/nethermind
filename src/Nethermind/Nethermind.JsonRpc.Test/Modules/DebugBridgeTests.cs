@@ -337,7 +337,7 @@ public class DebugBridgeTests
         {
             // The second read is in-lock revalidation, after its deletion end has been captured.
             if (++syncChecks == 2)
-                tree.Insert(arriving, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+                tree.Insert(arriving);
             return SyncMode.Full;
         });
 
@@ -521,7 +521,7 @@ public class DebugBridgeTests
         Block genesis = Build.A.Block.Genesis.TestObject;
         AddToMainChain(tree, genesis);
         BlockHeader last = Build.A.BlockHeader.WithNumber(50_002).TestObject;
-        tree.Insert(last, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        tree.Insert(last);
         Assert.That(tree.BestKnownNumber, Is.EqualTo(50_002));
 
         ResultWrapper<int> result = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create()

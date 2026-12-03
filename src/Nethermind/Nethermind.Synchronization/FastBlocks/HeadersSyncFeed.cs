@@ -11,15 +11,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using ConcurrentCollections;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
-using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
-using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -39,8 +36,6 @@ namespace Nethermind.Synchronization.FastBlocks
         protected readonly ISyncReport _syncReport;
         protected readonly IBlockTree _blockTree;
         protected readonly ISyncConfig _syncConfig;
-        private readonly IPoSSwitcher _poSSwitcher;
-        private readonly ITotalDifficultyStrategy _totalDifficultyStrategy;
         private readonly IChainLevelInfoRepository _chainLevelInfoRepository;
         private readonly IHeaderStore _headerStore;
         private FastBlocksAllocationStrategy _approximateAllocationStrategy = new(TransferSpeedType.Headers, 0, false);
@@ -51,7 +46,7 @@ namespace Nethermind.Synchronization.FastBlocks
         protected ulong _lowestRequestedHeaderNumber;
         protected ulong _pivotNumber;
 
-        protected record NextHeader(Hash256 Hash256, UInt256? TotalDifficulty);
+        protected record NextHeader(Hash256 Hash256);
         protected NextHeader _expectedNextHeader;
 
         /// <summary>
@@ -165,11 +160,9 @@ namespace Nethermind.Synchronization.FastBlocks
             ISyncPeerPool? syncPeerPool,
             ISyncConfig? syncConfig,
             ISyncReport? syncReport,
-            IPoSSwitcher? poSSwitcher,
             ILogManager? logManager,
             IChainLevelInfoRepository? chainLevelInfoRepository,
             IHeaderStore? headerStore,
-            ITotalDifficultyStrategy? totalDifficultyStrategy = null,
             bool alwaysStartHeaderSync = false)
         {
             _syncPeerPool = syncPeerPool ?? throw new ArgumentNullException(nameof(syncPeerPool));
@@ -177,10 +170,8 @@ namespace Nethermind.Synchronization.FastBlocks
             _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
             _syncConfig = syncConfig ?? throw new ArgumentNullException(nameof(syncConfig));
             _logger = logManager?.GetClassLogger<HeadersSyncFeed>() ?? throw new ArgumentNullException(nameof(logManager));
-            _poSSwitcher = poSSwitcher ?? throw new ArgumentNullException(nameof(poSSwitcher));
             _chainLevelInfoRepository = chainLevelInfoRepository ?? throw new ArgumentNullException(nameof(chainLevelInfoRepository));
             _headerStore = headerStore ?? throw new ArgumentNullException(nameof(headerStore));
-            _totalDifficultyStrategy = totalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy();
             _fastHeadersMemoryBudget = syncConfig.FastHeadersMemoryBudget;
 
             if (!_syncConfig.FastSync && !alwaysStartHeaderSync)
@@ -213,7 +204,7 @@ namespace Nethermind.Synchronization.FastBlocks
             (ulong pivotNumberUlong, Hash256 nextHeaderHash) = _blockTree.SyncPivot;
             _pivotNumber = pivotNumberUlong;
             _lowestRequestedHeaderNumber = _pivotNumber + 1; // Because we want the pivot to be requested
-            _expectedNextHeader = new NextHeader(nextHeaderHash, TryGetPivotTotalDifficulty(nextHeaderHash));
+            _expectedNextHeader = new NextHeader(nextHeaderHash);
 
             // Resume logic
             BlockHeader? lowestInserted = _blockTree.LowestInsertedHeader;
@@ -230,36 +221,20 @@ namespace Nethermind.Synchronization.FastBlocks
             {
                 ulong lowestInsertedNumber = lowestInserted.Number;
                 lowestInserted = _blockTree.FindHeader(lowestInsertedNumber, BlockTreeLookupOptions.RequireCanonical);
-                UInt256? lowestInsertedTotalDifficulty = lowestInserted is null ? null : _blockTree.GetTotalDifficulty(lowestInserted);
 
                 // In case of some strange corruption (including a missing chain level, in which case the header
                 // is not found at all), we will have to reset the whole sync.
-                if (lowestInsertedTotalDifficulty is null)
+                if (lowestInserted is null)
                 {
-                    if (_logger.IsWarn) _logger.Warn($"Missing canonical header or total difficulty on lowest inserted header: {lowestInserted?.ToString(BlockHeader.Format.Short) ?? $"block {lowestInsertedNumber}"}. Resetting header sync.");
+                    if (_logger.IsWarn) _logger.Warn($"Missing canonical header on lowest inserted header: block {lowestInsertedNumber}. Resetting header sync.");
                     _blockTree.LowestInsertedHeader = null;
                 }
                 else
                 {
-                    SetExpectedNextHeaderToParent(lowestInserted!, lowestInsertedTotalDifficulty);
+                    SetExpectedNextHeaderToParent(lowestInserted);
                     _lowestRequestedHeaderNumber = lowestInsertedNumber;
                 }
             }
-        }
-
-        private UInt256 TryGetPivotTotalDifficulty(Hash256 headerHash)
-        {
-            if (_pivotNumber == _syncConfig.PivotNumber)
-                return _syncConfig.PivotTotalDifficultyParsed; // Pivot is the same as in config
-
-            BlockHeader? pivotHeader = _blockTree.FindHeader(headerHash, BlockTreeLookupOptions.RequireCanonical | BlockTreeLookupOptions.DoNotCreateLevelIfMissing);
-            if (pivotHeader is not null && _blockTree.GetTotalDifficulty(pivotHeader) is { } pivotTotalDifficulty) return pivotTotalDifficulty;
-
-            // Probably PoS
-            if (_poSSwitcher.FinalTotalDifficulty is not null) return _poSSwitcher.FinalTotalDifficulty.Value;
-
-            throw new InvalidOperationException(
-                $"Unable to determine final total difficulty of pivot ({_pivotNumber}, {headerHash})");
         }
 
         protected override SyncMode ActivationSyncModes { get; }
@@ -832,12 +807,11 @@ namespace Nethermind.Synchronization.FastBlocks
             }
 
             using ArrayPoolList<BlockHeader> headersToAdd = new(response.Length);
-            (Hash256 nextHeaderHash, UInt256? nextHeaderTotalDifficulty) = _expectedNextHeader;
+            Hash256 nextHeaderHash = _expectedNextHeader.Hash256;
 
             ulong addedLast = batch.StartNumber == 0 ? 0UL : batch.StartNumber - 1UL;
             ulong addedEarliest = batch.EndNumber + 1UL;
             BlockHeader? lowestInsertedHeader = null;
-            UInt256? lowestInsertedTotalDifficulty = null;
             int skippedAtTheEnd = 0;
             for (int i = response.Length - 1; i >= 0; i--)
             {
@@ -892,22 +866,12 @@ namespace Nethermind.Synchronization.FastBlocks
                 if (header.Number > addedLast) addedLast = header.Number;
             }
 
-            using ArrayPoolList<UInt256?> totalDifficulties = new(headersToAdd.Count);
-            UInt256? totalDifficulty = nextHeaderTotalDifficulty;
-            foreach (BlockHeader blockHeader in headersToAdd.AsSpan())
-            {
-                totalDifficulties.Add(totalDifficulty);
-                totalDifficulty = DetermineParentTotalDifficulty(blockHeader, totalDifficulty);
-            }
-
             // Remember, the above loop is in revers order, so this need to be reversed again.
             headersToAdd.AsSpan().Reverse();
-            totalDifficulties.AsSpan().Reverse();
             if (headersToAdd.Count > 0)
             {
-                InsertHeaders(headersToAdd, totalDifficulties.AsSpan());
+                InsertHeaders(headersToAdd);
                 lowestInsertedHeader = headersToAdd[0];
-                lowestInsertedTotalDifficulty = totalDifficulties[0];
             }
 
             int added;
@@ -933,7 +897,7 @@ namespace Nethermind.Synchronization.FastBlocks
             if (lowestInsertedHeader is not null && lowestInsertedHeader.Number < (LowestInsertedBlockHeader?.Number ?? ulong.MaxValue))
             {
                 LowestInsertedBlockHeader = lowestInsertedHeader;
-                SetExpectedNextHeaderToParent(lowestInsertedHeader, lowestInsertedTotalDifficulty);
+                SetExpectedNextHeaderToParent(lowestInsertedHeader);
             }
 
             added = Math.Max(0, added);
@@ -1077,23 +1041,17 @@ namespace Nethermind.Synchronization.FastBlocks
             Volatile.Write(ref _memoryEstimate, ulong.MaxValue);
         }
 
-        protected virtual void InsertHeaders(IReadOnlyList<BlockHeader> headersToAdd, ReadOnlySpan<UInt256?> totalDifficulties)
+        protected virtual void InsertHeaders(IReadOnlyList<BlockHeader> headersToAdd)
         {
             if (headersToAdd.Count == 0) return;
-            if (headersToAdd[0].IsGenesis)
-            {
-                headersToAdd = headersToAdd.Slice(1);
-                totalDifficulties = totalDifficulties[1..];
-            }
+            if (headersToAdd[0].IsGenesis) headersToAdd = headersToAdd.Slice(1);
             // Genesis is already stored, so a batch holding only it must not be deferred while the tree is busy.
             if (headersToAdd.Count == 0) return;
 
-            _blockTree.BulkInsertHeader(headersToAdd, totalDifficulties);
+            _blockTree.BulkInsertHeader(headersToAdd);
         }
 
-        protected void SetExpectedNextHeaderToParent(BlockHeader header, UInt256? totalDifficulty) => _expectedNextHeader = new NextHeader(header.ParentHash, DetermineParentTotalDifficulty(header, totalDifficulty));
-
-        protected virtual UInt256? DetermineParentTotalDifficulty(BlockHeader header, UInt256? totalDifficulty) => _totalDifficultyStrategy.ParentTotalDifficulty(header, totalDifficulty ?? UInt256.Zero);
+        protected void SetExpectedNextHeaderToParent(BlockHeader header) => _expectedNextHeader = new NextHeader(header.ParentHash);
 
         private bool _disposed = false;
 

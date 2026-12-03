@@ -13,6 +13,7 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Blockchain.Test.Blocks;
 using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
@@ -71,7 +72,7 @@ public class BlockTreeTests
             .WithParentHash(aboveProgressBound ? head.Hash! : head.ParentHash!)
             .WithExtraData([1])
             .TestObject;
-        Assert.That(tree.Insert(beacon, BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(tree.Insert(beacon, BlockTreeInsertHeaderOptions.BeaconHeaderInsert), Is.EqualTo(AddBlockResult.Added));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tree.IsKnownBeaconBlock(number, beacon.Hash!), Is.True);
@@ -521,7 +522,9 @@ public class BlockTreeTests
         BlockTreeBuilder overlayBuilder = BuildTree(overlayBlocksDb);
         BlockTree overlayTree = new(overlayBuilder.BlockStore, overlayBuilder.HeaderStore, blocksInfosDb, overlayBuilder.MetadataDb,
             overlayBuilder.BadBlockStore, overlayBuilder.BlockAccessListStore, overlayBuilder.ChainLevelInfoRepository, MainnetSpecProvider.Instance,
-            overlayBuilder.SyncConfig, overlayBuilder.StateBoundary, LimboLogs.Instance, new BlockTreeMutationLock())
+            overlayBuilder.SyncConfig, overlayBuilder.StateBoundary,
+            new TotalDifficultyIndex(new MemDb(), overlayBuilder.HeaderStore, overlayBuilder.ChainLevelInfoRepository, new CumulativeTotalDifficultyStrategy(overlayBuilder.SyncConfig)),
+            LimboLogs.Instance, new BlockTreeMutationLock())
         {
             ClearStaleMarkersOnForcedHeadUpdate = clearStaleMarkers
         };
@@ -917,7 +920,7 @@ public class BlockTreeTests
         BlockTree blockTree = builder.TestObject;
 
         BlockHeader headerWithoutLevel = Build.A.BlockHeader.WithNumber(2).TestObject;
-        Assert.That(blockTree.Insert(headerWithoutLevel, 3_000_000, BlockTreeInsertHeaderOptions.BeaconHeaderMetadata), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(blockTree.Insert(headerWithoutLevel, BlockTreeInsertHeaderOptions.BeaconHeaderMetadata), Is.EqualTo(AddBlockResult.Added));
         builder.ChainLevelInfoRepository.Delete(headerWithoutLevel.Number);
 
         using (Assert.EnterMultipleScope())
@@ -938,7 +941,7 @@ public class BlockTreeTests
         BlockTree blockTree = builder.TestObject;
 
         Block blockWithoutLevel = Build.A.Block.WithNumber(2).TestObject;
-        Assert.That(blockTree.Insert(blockWithoutLevel, BlockTreeInsertBlockOptions.SaveHeader, BlockTreeInsertHeaderOptions.BeaconHeaderMetadata | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(blockTree.Insert(blockWithoutLevel, BlockTreeInsertBlockOptions.SaveHeader, BlockTreeInsertHeaderOptions.BeaconHeaderMetadata), Is.EqualTo(AddBlockResult.Added));
         builder.ChainLevelInfoRepository.Delete(blockWithoutLevel.Number);
 
         using (Assert.EnterMultipleScope())
@@ -1576,24 +1579,6 @@ public class BlockTreeTests
         Block block2 = Build.A.Block.WithNumber(1).WithDifficulty(3).WithParentHash(Keccak.Zero).TestObject;
         blockTree.SuggestBlock(block2);
         Assert.That(blockTree.GetTotalDifficulty(block2.Header), Is.Null);
-    }
-
-    [Test, MaxTime(Timeout.MaxTestTime)]
-    public void Inserted_header_total_difficulty_is_stored_and_derived_for_child_without_one([Values(7ul, 123_456_789ul)] ulong parentTotalDifficulty)
-    {
-        BlockTree blockTree = Build.A.BlockTree().OfChainLength(1).TestObject;
-        BlockHeader parent = Build.A.BlockHeader.WithParent(blockTree.Head!.Header).WithDifficulty(2).TestObject;
-        BlockHeader child = Build.A.BlockHeader.WithParent(parent).WithDifficulty(3).TestObject;
-
-        blockTree.Insert(parent, parentTotalDifficulty, BlockTreeInsertHeaderOptions.None);
-        blockTree.Insert(child, UInt256.Zero, BlockTreeInsertHeaderOptions.None);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(blockTree.GetInfo(parent.Number, parent.Hash!).Info!.TotalDifficulty, Is.EqualTo((UInt256)parentTotalDifficulty));
-            Assert.That(blockTree.GetInfo(child.Number, child.Hash!).Info!.TotalDifficulty, Is.EqualTo(UInt256.Zero));
-            Assert.That(blockTree.GetTotalDifficulty(child), Is.EqualTo((UInt256?)(parentTotalDifficulty + 3)));
-        }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
@@ -2577,7 +2562,7 @@ public class BlockTreeTests
         for (ulong k = 0; k < insertedBlocks; k++)
         {
             ulong i = beginIndex - k;
-            tree.Insert(Build.A.BlockHeader.WithNumber(i).TestObject, i, BlockTreeInsertHeaderOptions.None);
+            tree.Insert(Build.A.BlockHeader.WithNumber(i).TestObject);
         }
 
         builder.MetadataDb.Delete(MetadataDbKeys.LowestInsertedFastHeaderHash);
@@ -2713,7 +2698,7 @@ public class BlockTreeTests
         {
             ulong i = beginIndex - k;
             Block block = Build.A.Block.WithNumber(i).TestObject;
-            tree.Insert(block.Header, i, BlockTreeInsertHeaderOptions.None);
+            tree.Insert(block.Header);
             tree.Insert(block);
         }
 
@@ -2835,7 +2820,7 @@ public class BlockTreeTests
         {
             Block block = Build.A.Block.WithNumber(i).TestObject;
             pivotBlock ??= block;
-            tree.Insert(block.Header, i, BlockTreeInsertHeaderOptions.None);
+            tree.Insert(block.Header);
         }
 
         tree.SuggestHeader(Build.A.BlockHeader.WithNumber(pivotNumber + 1ul).WithParent(pivotBlock!.Header).TestObject);
@@ -2974,7 +2959,7 @@ public class BlockTreeTests
         for (ulong i = 5ul; i > 0; i--)
         {
             Block block = Build.A.Block.WithNumber(i).TestObject;
-            tree.Insert(block.Header, 1, BlockTreeInsertHeaderOptions.None);
+            tree.Insert(block.Header);
             Received.InOrder(() =>
             {
                 chainLevelInfoRepository.PersistLevel(block.Header.Number, Arg.Any<ChainLevelInfo>(), Arg.Any<BatchWrite>());
@@ -3084,7 +3069,7 @@ public class BlockTreeTests
         Block pending = Build.A.Block.WithParent(blockTree.Head!).TestObject;
         blockTree.SuggestBlock(pending);
         if (insertBeaconHeader)
-            blockTree.Insert(Build.A.BlockHeader.WithNumber(1500).TestObject, BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            blockTree.Insert(Build.A.BlockHeader.WithNumber(1500).TestObject, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
         int deleted = blockTree.DeleteChainSlice(1000, 2000);
         using (Assert.EnterMultipleScope())
         {
@@ -3210,7 +3195,7 @@ public class BlockTreeTests
             .Select(level => tree.FindHeader((ulong)level, BlockTreeLookupOptions.RequireCanonical)!.Hash!)
             .ToArray();
         BlockHeader isolatedHeader = Build.A.BlockHeader.WithNumber(gapAboveHead + 1).TestObject;
-        tree.Insert(isolatedHeader, 1, BlockTreeInsertHeaderOptions.None);
+        tree.Insert(isolatedHeader);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tree.FindLevel(gapAboveHead), Is.Null);
@@ -3463,15 +3448,6 @@ public class BlockTreeTests
 
         Block head = blockTree.FindBlock(blockTree.Head!.Hash, BlockTreeLookupOptions.None)!;
         Assert.That(blockTree.GetTotalDifficulty(head.Header), Is.EqualTo((UInt256?)new UInt256(expectedTotalDifficulty)));
-
-        for (ulong i = chainLength; i > 0;)
-        {
-            i--;
-            ChainLevelInfo? level = blockTreeBuilder.ChainLevelInfoRepository.LoadLevel(i);
-
-            Assert.That(level, Is.Not.Null);
-            Assert.That(level!.BlockInfos.Length, Is.EqualTo(1));
-        }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
@@ -5356,7 +5332,7 @@ public class BlockTreeTests
     public void RecalculateTreeLevels_WhenKnownHeadersSitBelowLowestInsertedBeaconHeader_MovesPointerToSuggestedChainBoundary()
     {
         BlockTree tree = Build.A.BlockTree().OfChainLength(5).TestObject;
-        BlockTreeInsertHeaderOptions beaconInsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+        BlockTreeInsertHeaderOptions beaconInsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert;
 
         BlockHeader header5 = Build.A.BlockHeader.WithNumber(5).WithParent(tree.Head!.Header).TestObject;
         BlockHeader header6 = Build.A.BlockHeader.WithNumber(6).WithParent(header5).TestObject;
@@ -5378,7 +5354,7 @@ public class BlockTreeTests
         BlockTree tree = Build.A.BlockTree().OfChainLength(5).TestObject;
 
         BlockHeader detached = Build.A.BlockHeader.WithNumber(7).WithParentHash(TestItem.KeccakA).TestObject;
-        tree.Insert(detached, BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        tree.Insert(detached, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
 
         tree.RecalculateTreeLevels();
 
@@ -5410,7 +5386,7 @@ public class BlockTreeTests
 
         BlockHeader beacon5 = Build.A.BlockHeader.WithParent(previous.Header).WithExtraData(new byte[] { 2 }).TestObject;
         BlockHeader beacon6 = Build.A.BlockHeader.WithParent(beacon5).TestObject;
-        BlockTreeInsertHeaderOptions beaconInsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+        BlockTreeInsertHeaderOptions beaconInsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert;
         tree.Insert(beacon5, beaconInsert);
         tree.Insert(beacon6, beaconInsert);
         tree.LowestInsertedBeaconHeader = beacon6;
@@ -5560,7 +5536,7 @@ public class BlockTreeTests
 
         // beacon fork at the head's level: the canonical lookup would resolve the main-chain sibling
         BlockHeader beaconSibling = Build.A.BlockHeader.WithParent(chain[3].Header).WithExtraData(new byte[] { 2 }).TestObject;
-        tree.Insert(beaconSibling, BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+        tree.Insert(beaconSibling, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
 
         BlockTree reloaded = Build.A.BlockTree(specProvider)
             .WithDatabaseFrom(builder)
@@ -5678,7 +5654,7 @@ public class BlockTreeTests
         tree.Insert(block7, BlockTreeInsertBlockOptions.SaveHeader, BlockTreeInsertHeaderOptions.BeaconBlockInsert);
 
         // a beacon pivot update / beacon-headers backfill re-inserts the same headers without a body flag
-        BlockTreeInsertHeaderOptions headerReinsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+        BlockTreeInsertHeaderOptions headerReinsert = BlockTreeInsertHeaderOptions.BeaconHeaderInsert;
         tree.Insert(block5.Header, headerReinsert);
         tree.Insert(block6.Header, headerReinsert);
         tree.Insert(block7.Header, headerReinsert);

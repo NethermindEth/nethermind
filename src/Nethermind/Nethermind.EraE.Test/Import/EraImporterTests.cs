@@ -21,7 +21,6 @@ using Nethermind.Core.Messages;
 using Nethermind.Core.Caching;
 using Nethermind.Crypto;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Int256;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
 using Nethermind.EraE.Export;
@@ -260,46 +259,6 @@ public class EraImporterTests
     }
 
     [Test]
-    public async Task Import_WhenBlocksPrePopulatedWithoutTotalDifficulty_SetsCorrectTotalDifficulty()
-    {
-        // Simulate the snap sync ancient-bodies phase: block bodies exist in the tree but were
-        // inserted without TotalDifficulty (blockInfo.TD=0). Era import must re-insert the header
-        // with the correct TD — either from the era file or computed via SetTotalDifficulty.
-        const int chainLength = 32;
-        await using IContainer sourceCtx = await EraETestModule.CreateExportedEraEnv(chainLength, from: 0, to: 0);
-        string exportPath = sourceCtx.ResolveTempDirPath();
-
-        IBlockTree sourceTree = sourceCtx.Resolve<IBlockTree>();
-        BlockTree targetTree = Build.A.BlockTree()
-            .WithBlocks(sourceTree.FindBlock(0, BlockTreeLookupOptions.None)!)
-            .TestObject;
-
-        for (ulong i = 1; i < chainLength; i++)
-        {
-            Block block = sourceTree.FindBlock(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!;
-            targetTree.Insert(block,
-                BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks,
-                BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
-        }
-
-        await using IContainer targetCtx = EraETestModule.BuildContainerBuilder()
-            .AddSingleton<IBlockTree>(targetTree)
-            .AddSingleton<ISyncConfig>(new SyncConfig { FastSync = true })
-            .Build();
-
-        await targetCtx.Resolve<IEraImporter>().Import(exportPath, 0, ulong.MaxValue, null);
-
-        for (ulong i = 1; i < chainLength; i++)
-        {
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(targetTree.FindBlock(i, BlockTreeLookupOptions.None), Is.Not.Null, $"block {i} should exist");
-                Assert.That(targetTree.FindLevel(i)?.MainChainBlock?.TotalDifficulty, Is.Not.Null.And.Not.EqualTo(UInt256.Zero), $"block {i} should have TotalDifficulty after import");
-            }
-        }
-    }
-
-    [Test]
     public async Task Import_WhenBlockFailsValidation_ThrowsEraVerificationException()
     {
         await using ImportEnvironment env = await CreateImportEnvironment(
@@ -397,7 +356,7 @@ public class EraImporterTests
         {
             targetCtx.Resolve<IPoSSwitcher>();
             ((IClearableCache)targetTreeBuilder.HeaderStore).ClearCache();
-            Assert.That(targetTree.GetInfo(parent.Number, parent.Hash!).Info?.TotalDifficulty, Is.EqualTo(specProvider.TerminalTotalDifficulty));
+            Assert.That(targetTree.GetTotalDifficulty(parent.Header), Is.EqualTo(specProvider.TerminalTotalDifficulty));
         }
 
         if (importedHeader == ImportedHeader.Valid)
@@ -429,9 +388,9 @@ public class EraImporterTests
         }
     }
 
-    private const BlockTreeInsertHeaderOptions MainChainHeader = BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
-    private const BlockTreeInsertHeaderOptions BeaconHeader = BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
-    private const BlockTreeInsertHeaderOptions SideHeader = BlockTreeInsertHeaderOptions.NotOnMainChain | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+    private const BlockTreeInsertHeaderOptions MainChainHeader = BlockTreeInsertHeaderOptions.None;
+    private const BlockTreeInsertHeaderOptions BeaconHeader = BlockTreeInsertHeaderOptions.BeaconHeaderInsert;
+    private const BlockTreeInsertHeaderOptions SideHeader = BlockTreeInsertHeaderOptions.NotOnMainChain;
 
     [Test]
     public async Task Import_PostMergeEpochForeignToLocalHeaders_KeepsLocalHeaders([Values(MainChainHeader, BeaconHeader)] BlockTreeInsertHeaderOptions localHeaderOptions)
@@ -725,11 +684,8 @@ public class EraImporterTests
 
     private static void InsertArchiveHeaders(IBlockTree targetTree, IBlockTree sourceTree, ulong from, ulong to, BlockTreeInsertHeaderOptions options)
     {
-        BlockTreeLookupOptions lookup = (options & BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded) != 0
-            ? BlockTreeLookupOptions.TotalDifficultyNotNeeded
-            : BlockTreeLookupOptions.None;
         for (ulong i = from; i < to; i++)
-            targetTree.Insert(sourceTree.FindHeader(i, lookup)!.Clone(), options);
+            targetTree.Insert(sourceTree.FindHeader(i, BlockTreeLookupOptions.TotalDifficultyNotNeeded)!.Clone(), options);
     }
 
     private static Hash256?[] InsertForeignHeaders(IBlockTree targetTree, IBlockTree sourceTree, ulong from, ulong to, BlockTreeInsertHeaderOptions options)
@@ -789,10 +745,10 @@ public class EraImporterTests
             return (block is null ? null : rewrite(number, block), receipts);
         }
 
-        public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
+        public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?)> FindEncodedBlockAndReceipts(ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
         {
-            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts, UInt256? totalDifficulty) = await inner.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation);
-            return (block is null ? null : rewrite(number, block), body, receipts, totalDifficulty);
+            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipts) = await inner.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation);
+            return (block is null ? null : rewrite(number, block), body, receipts);
         }
     }
 

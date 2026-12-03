@@ -4849,7 +4849,7 @@ public class TransportTests
             BlockHeader initial = EmptyHeader();
             initial.Bloom = Bloom.Empty;
             initial.Hash = initial.CalculateHash();
-            services.Resolve<IBlockTree>().Insert(initial, null, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            services.Resolve<IBlockTree>().Insert(initial);
             Sessions = [new(this, services, initial, 1001, version), new(this, services, initial, 1002, version)];
             foreach (ReceiptPeer peer in Sessions) Pool.AddPeer(peer.SyncPeer);
             Primary = Sessions.Single(peer => ReferenceEquals(peer.SyncPeer, Pool.InitializedPeers.First().SyncPeer));
@@ -6647,7 +6647,7 @@ public class TransportTests
             initial.Bloom = Bloom.Empty;
             initial.Hash = initial.CalculateHash();
             // Admission must not queue a refresh that can overwrite scripted initialization.
-            Services(owner.Transport).Resolve<IBlockTree>().Insert(initial, null, BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            Services(owner.Transport).Resolve<IBlockTree>().Insert(initial);
             SyncPeer.HeadHash = initial.Hash;
             SyncPeer.GetHeadBlockHeader(Arg.Any<Hash256?>(), Arg.Any<CancellationToken>()).Returns(async call =>
             {

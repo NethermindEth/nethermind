@@ -8,7 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
@@ -17,7 +16,6 @@ using Nethermind.Core.Events;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Facade.Eth;
-using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.Data;
@@ -566,7 +564,7 @@ public partial class EngineModuleTests
             ResultWrapper<PayloadStatusV1> payloadStatus = await rpc.engine_newPayloadV1(r);
             AssertSyncingLevel(payloadStatus, chain.BlockTree.FindLevel(r.BlockNumber),
                 BlockMetadata.BeaconBody | BlockMetadata.BeaconHeader | BlockMetadata.BeaconMainChain);
-            Assert.That(chain.BlockTree.GetInfo(r.BlockNumber, r.BlockHash).Info!.TotalDifficulty, Is.EqualTo((UInt256)(finalTotalDifficulty ?? 0)));
+            Assert.That(chain.BlockTree.GetTotalDifficulty(chain.BlockTree.FindHeader(r.BlockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, r.BlockNumber)!), Is.EqualTo(chain.BlockTree.GetTotalDifficulty(chain.BlockTree.Genesis!)));
         }
 
         AssertBeaconPivotValues(chain.BeaconPivot!, block.Header);
@@ -725,7 +723,7 @@ public partial class EngineModuleTests
         BlockInfo? blockInfo = chain.BlockTree.FindLevel(newBlock2.Number!)?.BlockInfos[0];
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(blockInfo!.TotalDifficulty, Is.Not.EqualTo(UInt256.Zero));
+            Assert.That(chain.BlockTree.GetTotalDifficulty(newBlock2.Header), Is.Not.Null);
             Assert.That(blockInfo?.Metadata, Is.EqualTo(BlockMetadata.None));
         }
     }
@@ -859,8 +857,7 @@ public partial class EngineModuleTests
             await rpc.engine_forkchoiceUpdatedV1(forkchoiceStateV1);
         Assert.That(forkchoiceUpdatedResult.Data.PayloadStatus.Status, Is.EqualTo(nameof(PayloadStatusV1.Syncing).ToUpper()));
         // complete headers sync
-        BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.BeaconHeaderMetadata
-                                                     | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+        BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.BeaconHeaderMetadata;
         for (int i = 0; i < requests.Length - 2; i++)
         {
             Block? block = requests[i].TryGetBlock().Data;
@@ -932,8 +929,7 @@ public partial class EngineModuleTests
         Assert.That(payloadStatus.Data.Status, Is.EqualTo(nameof(PayloadStatusV1.Syncing).ToUpper()));
         // simulate headers sync by inserting 3 headers from pivot backwards
         int filledNum = 3;
-        BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.BeaconHeaderMetadata |
-                                                     BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+        BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.BeaconHeaderMetadata;
         for (int i = missingBlocks.Length; i-- > missingBlocks.Length - filledNum;)
         {
             chain.BlockTree.Insert(missingBlocks[i].Header, headerOptions);
@@ -1121,8 +1117,7 @@ public partial class EngineModuleTests
         payloadStatus = await rpc.engine_newPayloadV1(bestBeaconBlockRequest);
         Assert.That(payloadStatus.Data.Status, Is.EqualTo(nameof(PayloadStatusV1.Syncing).ToUpper()));
         // fill in beacon headers until fast headers pivot
-        BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.BeaconHeaderMetadata |
-                                                     BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
+        BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.BeaconHeaderMetadata;
         for (int i = requests.Length; i-- > 0;)
         {
             Block? block = requests[i].TryGetBlock().Data;

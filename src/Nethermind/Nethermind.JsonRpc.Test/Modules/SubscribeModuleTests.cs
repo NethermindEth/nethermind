@@ -78,6 +78,7 @@ namespace Nethermind.JsonRpc.Test.Modules
         {
             _logManager = Substitute.For<ILogManager>();
             _blockTree = Substitute.For<IBlockTree>();
+            _blockTree.GetTotalDifficulty(Arg.Any<BlockHeader>()).Returns(call => call.Arg<BlockHeader>().Difficulty);
             _txPool = Substitute.For<ITxPool>();
             _receiptStorage = Substitute.For<IReceiptStorage>();
             _specProvider = Substitute.For<ISpecProvider>();

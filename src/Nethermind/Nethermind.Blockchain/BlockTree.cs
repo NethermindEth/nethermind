@@ -16,6 +16,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
@@ -123,6 +124,7 @@ namespace Nethermind.Blockchain
         private TaskCompletionSource? _taskCompletionSource;
 
         private readonly ulong _genesisBlockNumber;
+        private readonly TotalDifficultyIndex _totalDifficultyIndex;
 
         public BlockTree(
             IBlockStore? blockStore,
@@ -135,6 +137,7 @@ namespace Nethermind.Blockchain
             ISpecProvider? specProvider,
             ISyncConfig? syncConfig,
             IStateBoundary? stateBoundary,
+            TotalDifficultyIndex totalDifficultyIndex,
             ILogManager? logManager,
             BlockTreeMutationLock mutationLock,
             ulong genesisBlockNumber = 0)
@@ -152,6 +155,7 @@ namespace Nethermind.Blockchain
                                         throw new ArgumentNullException(nameof(chainLevelInfoRepository));
             _stateBoundary = stateBoundary ?? throw new ArgumentNullException(nameof(stateBoundary));
             _mutationLock = mutationLock;
+            _totalDifficultyIndex = totalDifficultyIndex;
             _oldestBlock = syncConfig.AncientBodiesBarrierCalc;
 
             _genesisBlockNumber = genesisBlockNumber;
@@ -211,7 +215,7 @@ namespace Nethermind.Blockchain
             }
         }
 
-        public AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
+        public AddBlockResult Insert(BlockHeader header, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
         {
             if (!CanAcceptNewBlocks)
             {
@@ -233,13 +237,10 @@ namespace Nethermind.Blockchain
                 throw new InvalidOperationException("Genesis block should not be inserted.");
             }
 
-            bool totalDifficultyNeeded = (headerOptions & BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded) == 0;
-            totalDifficulty ??= totalDifficultyNeeded ? CalculateTotalDifficulty(header) : null;
-
             _headerStore.Insert(header);
 
             bool isOnMainChain = (headerOptions & BlockTreeInsertHeaderOptions.NotOnMainChain) == 0;
-            BlockInfo blockInfo = new(header.Hash, totalDifficulty ?? 0);
+            BlockInfo blockInfo = new(header.Hash, UInt256.Zero);
 
             bool beaconInsert = (headerOptions & BlockTreeInsertHeaderOptions.BeaconHeaderMetadata) != 0;
             if (!beaconInsert)
@@ -300,7 +301,7 @@ namespace Nethermind.Blockchain
             return AddBlockResult.Added;
         }
 
-        public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties,
+        public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers,
             BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
         {
             if (!CanAcceptNewBlocks)
@@ -308,15 +309,15 @@ namespace Nethermind.Blockchain
                 throw new BlockTreeNotReadyException();
             }
             _headerStore.BulkInsert(headers);
+            _totalDifficultyIndex.BuildEntries(headers);
 
             bool isOnMainChain = (headerOptions & BlockTreeInsertHeaderOptions.NotOnMainChain) == 0;
             bool beaconInsert = (headerOptions & BlockTreeInsertHeaderOptions.BeaconHeaderMetadata) != 0;
             using ArrayPoolListRef<(ulong, BlockInfo)> blockInfos = new(headers.Count);
 
-            for (int i = 0; i < headers.Count; i++)
+            foreach (BlockHeader? header in headers)
             {
-                BlockHeader header = headers[i];
-                BlockInfo blockInfo = new(header.Hash, totalDifficulties[i] ?? 0);
+                BlockInfo blockInfo = new(header.Hash, UInt256.Zero);
                 if (!beaconInsert)
                 {
                     if (header.Number > BestKnownNumber)
@@ -429,7 +430,7 @@ namespace Nethermind.Blockchain
         {
             if ((blockOptions & BlockTreeInsertBlockOptions.SaveHeader) != 0)
             {
-                Insert(header, null, headerOptions);
+                Insert(header, headerOptions);
             }
         }
 
@@ -508,7 +509,7 @@ namespace Nethermind.Blockchain
                 return AddBlockResult.UnknownParent;
             }
 
-            UInt256 totalDifficulty = CalculateTotalDifficulty(header);
+            UInt256? totalDifficulty = FindTotalDifficulty(header);
 
             if (block is not null && block.Hash is null)
             {
@@ -538,7 +539,7 @@ namespace Nethermind.Blockchain
 
             if (!isKnown || fillBeaconBlock)
             {
-                BlockInfo blockInfo = new(header.Hash, totalDifficulty);
+                BlockInfo blockInfo = new(header.Hash, UInt256.Zero);
                 UpdateOrCreateLevel(header.Number, blockInfo, setAsMain);
                 NewSuggestedBlock?.Invoke(this, new BlockEventArgs(block!));
             }
@@ -579,7 +580,7 @@ namespace Nethermind.Blockchain
         /// <summary>Tells whether a pre-merge block with <paramref name="totalDifficulty"/> is lighter than <see cref="BestSuggestedHeader"/>.</summary>
         /// <remarks>The improvement check compares against <see cref="BestSuggestedBody"/>, which unprocessed
         /// suggestions never advance, so any lighter pre-merge block would otherwise replace the header.</remarks>
-        private bool IsLighterPreMergeThanBestSuggestedHeader(UInt256 totalDifficulty) =>
+        private bool IsLighterPreMergeThanBestSuggestedHeader(UInt256? totalDifficulty) =>
             !BlockExtensions.IsPostTTD(totalDifficulty, SpecProvider) && totalDifficulty < FindTotalDifficulty(BestSuggestedHeader);
 
         /// <summary>Tells whether <paramref name="header"/> is one <see cref="Suggest"/> answers with
@@ -788,7 +789,8 @@ namespace Nethermind.Blockchain
                     else
                     {
                         if (Logger.IsInfo) Logger.Info($"Missing block info - creating level in {nameof(FindHeader)} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {header.ToString(BlockHeader.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
-                        blockInfo = new BlockInfo(header.Hash, CalculateTotalDifficulty(header));
+                        ThrowIfOrphaned(header);
+                        blockInfo = new BlockInfo(header.Hash, UInt256.Zero);
                         level = UpdateOrCreateLevel(header.Number, blockInfo, keepExistingMetadata: true);
                     }
                 }
@@ -893,9 +895,10 @@ namespace Nethermind.Blockchain
             for (int i = 0; i < level.BlockInfos.Length; i++)
             {
                 BlockInfo current = level.BlockInfos[i];
-                if (current.TotalDifficulty >= bestDifficultySoFar)
+                UInt256 totalDifficulty = FindTotalDifficulty(FindHeader(current.BlockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, blockNumber)) ?? UInt256.Zero;
+                if (totalDifficulty >= bestDifficultySoFar)
                 {
-                    bestDifficultySoFar = current.TotalDifficulty;
+                    bestDifficultySoFar = totalDifficulty;
                     bestHash = current.BlockHash;
                 }
             }
@@ -1945,7 +1948,8 @@ namespace Nethermind.Blockchain
                     else
                     {
                         if (Logger.IsInfo) Logger.Info($"Missing block info - creating level in {nameof(FindBlock)} scope when head is {Head?.ToString(Block.Format.Short)}. BlockHeader {block.ToString(Block.Format.FullHashAndNumber)}, CreateLevelIfMissing: {createLevelIfMissing}. BestKnownBeaconNumber: {BestKnownBeaconNumber}, BestKnownNumber: {BestKnownNumber}");
-                        blockInfo = new BlockInfo(block.Hash, CalculateTotalDifficulty(block.Header));
+                        ThrowIfOrphaned(block.Header);
+                        blockInfo = new BlockInfo(block.Hash, UInt256.Zero);
                         level = UpdateOrCreateLevel(block.Number, blockInfo, keepExistingMetadata: true);
                     }
                 }
@@ -1993,85 +1997,21 @@ namespace Nethermind.Blockchain
             Genesis?.Difficulty == 0 && SpecProvider.TerminalTotalDifficulty == 0;
 
         /// <summary>
-        /// Returns the total difficulty of <paramref name="header"/> as the fork choice sees it: recorded in the tree or
-        /// derived from its parent's; <c>null</c> when neither is known.
+        /// Returns the total difficulty of <paramref name="header"/> as the fork choice sees it, from
+        /// <see cref="TotalDifficultyIndex"/>; <c>null</c> when an ancestor it needs is not stored.
         /// </summary>
         protected UInt256? FindTotalDifficulty(BlockHeader? header) =>
             header is null ? null
             : IsTotalDifficultyAlwaysZero() ? UInt256.Zero
-            : this.GetTotalDifficulty(header);
+            : GetTotalDifficulty(header);
 
-        private UInt256? GetStoredTotalDifficulty(BlockHeader header) =>
-            LoadInfo(header.Number, header.Hash!, true).Info?.TotalDifficulty is { IsZero: false } totalDifficulty ? totalDifficulty : null;
+        /// <inheritdoc/>
+        public UInt256? GetTotalDifficulty(BlockHeader header) => _totalDifficultyIndex.GetTotalDifficulty(header);
 
-        /// <summary>
-        /// Returns the total difficulty of <paramref name="header"/>, computing and recording it for any ancestors
-        /// whose chain level does not have it yet.
-        /// </summary>
-        private UInt256 CalculateTotalDifficulty(BlockHeader header)
+        /// <summary>Refuses to create a chain level for a header that does not connect to a block of known total difficulty.</summary>
+        private void ThrowIfOrphaned(BlockHeader header)
         {
-            if (header.IsGenesis)
-            {
-                return header.Difficulty;
-            }
-
-            if (IsTotalDifficultyAlwaysZero())
-            {
-                if (Logger.IsTrace) Logger.Trace($"Block {header} has zero total difficulty");
-                return UInt256.Zero;
-            }
-
-            if (GetStoredTotalDifficulty(header) is { } storedTotalDifficulty)
-            {
-                return storedTotalDifficulty;
-            }
-
-            if (Logger.IsTrace) Logger.Trace($"Calculating total difficulty for {header.ToString(BlockHeader.Format.Short)}");
-
-            BlockHeader GetParentHeader(BlockHeader current) =>
-                // TotalDifficultyNotNeeded is by design here,
-                // if it was absent this would result in recursion, as if parent doesn't already have total difficulty
-                // then it would call back to CalculateTotalDifficulty for it
-                this.FindParentHeader(current, BlockTreeLookupOptions.TotalDifficultyNotNeeded)
-                ?? throw new InvalidOperationException($"An orphaned block on the chain {current}");
-
-            Stack<BlockHeader> ancestorsWithoutTotalDifficulty = new();
-            BlockHeader ancestor = GetParentHeader(header);
-            UInt256 ancestorTotalDifficulty;
-            while (true)
-            {
-                if (ancestor.IsGenesis)
-                {
-                    ancestorTotalDifficulty = ancestor.Difficulty;
-                    if (LoadInfo(ancestor.Number, ancestor.Hash!, true).Info is null)
-                    {
-                        UpdateOrCreateLevel(ancestor.Number, new BlockInfo(ancestor.Hash, ancestor.Difficulty) { WasProcessed = true }, keepExistingMetadata: true);
-                    }
-
-                    break;
-                }
-
-                if (GetStoredTotalDifficulty(ancestor) is { } ancestorStoredTotalDifficulty)
-                {
-                    ancestorTotalDifficulty = ancestorStoredTotalDifficulty;
-                    break;
-                }
-
-                if (Logger.IsTrace) Logger.Trace($"Calculating total difficulty for {ancestor.ToString(BlockHeader.Format.Short)}");
-                ancestorsWithoutTotalDifficulty.Push(ancestor);
-                ancestor = GetParentHeader(ancestor);
-            }
-
-            while (ancestorsWithoutTotalDifficulty.TryPop(out BlockHeader child))
-            {
-                ancestorTotalDifficulty += child.Difficulty;
-                UpdateOrCreateLevel(child.Number, new BlockInfo(child.Hash, ancestorTotalDifficulty), keepExistingMetadata: true);
-                if (Logger.IsTrace) Logger.Trace($"Calculated total difficulty for {child} is {ancestorTotalDifficulty}");
-            }
-
-            UInt256 totalDifficulty = ancestorTotalDifficulty + header.Difficulty;
-            if (Logger.IsTrace) Logger.Trace($"Calculated total difficulty for {header} is {totalDifficulty}");
-            return totalDifficulty;
+            if (FindTotalDifficulty(header) is null) throw new InvalidOperationException($"An orphaned block on the chain {header}");
         }
 
         public event EventHandler<BlockReplacementEventArgs>? BlockAddedToMain;

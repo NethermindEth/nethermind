@@ -13,7 +13,6 @@ using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.Era1.Exceptions;
-using Nethermind.Int256;
 using Nethermind.Logging;
 
 
@@ -185,7 +184,7 @@ public class EraImporter(
             if (_logger.IsTrace) _logger.Trace($"Importing block {blockNumber}");
             cancellation.ThrowIfCancellationRequested();
 
-            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipt, UInt256? totalDifficulty) = await eraStore.FindEncodedBlockAndReceipts(blockNumber, cancellation: cancellation);
+            (Block? block, ArrayPoolList<byte>? body, TxReceipt[]? receipt) = await eraStore.FindEncodedBlockAndReceipts(blockNumber, cancellation: cancellation);
             using ArrayPoolList<byte>? _ = body;
 
             if (block is null)
@@ -220,19 +219,17 @@ public class EraImporter(
                 blockTree.ForkChoiceUpdated(block.Hash, blockTree.SafeHash);
             }
             else
-                InsertBlockAndReceipts(block, body!.AsSpan(), receipt, totalDifficulty, to);
+                InsertBlockAndReceipts(block, body!.AsSpan(), receipt, to);
 
             progress.Update(Interlocked.Increment(ref blocksProcessed));
         }
     }
 
     /// <param name="body">The encoded body of <paramref name="b"/>, stored as it is.</param>
-    /// <param name="totalDifficulty">The total difficulty the archive records for <paramref name="b"/>, which its verified accumulator covers.</param>
-    private void InsertBlockAndReceipts(Block b, ReadOnlySpan<byte> body, TxReceipt[] r, UInt256? totalDifficulty, ulong lastBlockNumber)
+    private void InsertBlockAndReceipts(Block b, ReadOnlySpan<byte> body, TxReceipt[] r, ulong lastBlockNumber)
     {
-        if (blockTree.FindBlock(b.Number) is null
-            && blockTree.Insert(b.Header, body, BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, bodiesWriteFlags: WriteFlags.DisableWAL) == AddBlockResult.Added)
-            blockTree.Insert(b.Header, totalDifficulty, BlockTreeInsertHeaderOptions.None);
+        if (blockTree.FindBlock(b.Number) is null)
+            blockTree.Insert(b.Header, body, BlockTreeInsertBlockOptions.SaveHeader | BlockTreeInsertBlockOptions.SkipCanAcceptNewBlocks, bodiesWriteFlags: WriteFlags.DisableWAL);
         if (!receiptStorage.HasBlock(b.Number, b.Hash!))
             receiptStorage.Insert(b, r, true, writeFlags: WriteFlags.DisableWAL, lastBlockNumber: lastBlockNumber);
     }

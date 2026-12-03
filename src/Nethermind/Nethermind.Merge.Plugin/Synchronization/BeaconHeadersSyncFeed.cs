@@ -5,15 +5,12 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
-using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
-using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Merge.Plugin.InvalidChainTracker;
 using Nethermind.State.Repositories;
@@ -26,7 +23,6 @@ using Nethermind.Synchronization.Reporting;
 namespace Nethermind.Merge.Plugin.Synchronization;
 
 public sealed class BeaconHeadersSyncFeed(
-    IPoSSwitcher poSSwitcher,
     IBlockTree? blockTree,
     ISyncPeerPool? syncPeerPool,
     ISyncConfig? syncConfig,
@@ -35,9 +31,8 @@ public sealed class BeaconHeadersSyncFeed(
     IInvalidChainTracker invalidChainTracker,
     ILogManager logManager,
     IChainLevelInfoRepository? chainLevelInfoRepository,
-    IHeaderStore? headerStore) : HeadersSyncFeed(blockTree, syncPeerPool, syncConfig, syncReport, poSSwitcher, logManager, chainLevelInfoRepository, headerStore, alwaysStartHeaderSync: true)
+    IHeaderStore? headerStore) : HeadersSyncFeed(blockTree, syncPeerPool, syncConfig, syncReport, logManager, chainLevelInfoRepository, headerStore, alwaysStartHeaderSync: true)
 {
-    private readonly IPoSSwitcher _poSSwitcher = poSSwitcher ?? throw new ArgumentNullException(nameof(poSSwitcher));
     private readonly IInvalidChainTracker _invalidChainTracker = invalidChainTracker;
     private readonly IPivot _pivot = pivot ?? throw new ArgumentNullException(nameof(pivot));
     private readonly Lock _pivotLock = (pivot as IBeaconPivot)?.HeaderSyncLock ?? new();
@@ -84,7 +79,7 @@ public sealed class BeaconHeadersSyncFeed(
         // First, we assume pivot
         _pivotNumber = ExpectedPivotNumber;
         _pivotStartHash = ExpectedPivotHash;
-        _expectedNextHeader = new NextHeader(_pivotStartHash, _poSSwitcher.FinalTotalDifficulty);
+        _expectedNextHeader = new NextHeader(_pivotStartHash);
 
         ulong startNumber = _pivotNumber;
 
@@ -93,7 +88,7 @@ public sealed class BeaconHeadersSyncFeed(
         if (lowestInserted is not null && lowestInserted.Number <= _pivotNumber)
         {
             startNumber = lowestInserted.Number - 1;
-            SetExpectedNextHeaderToParent(lowestInserted, _blockTree.GetTotalDifficulty(lowestInserted));
+            SetExpectedNextHeaderToParent(lowestInserted);
         }
 
         // the base class with starts with _lowestRequestedHeaderNumber - 1, so we offset it here.
@@ -170,7 +165,7 @@ public sealed class BeaconHeadersSyncFeed(
         }
     }
 
-    protected override void InsertHeaders(IReadOnlyList<BlockHeader> headersToAdd, ReadOnlySpan<UInt256?> totalDifficulties)
+    protected override void InsertHeaders(IReadOnlyList<BlockHeader> headersToAdd)
     {
         if (_chainMerged)
         {
@@ -202,14 +197,7 @@ public sealed class BeaconHeadersSyncFeed(
             lowestIndex = i;
         }
 
-        BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.BeaconHeaderInsert;
-        if (_expectedNextHeader.TotalDifficulty is null)
-        {
-            headerOptions |= BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
-        }
-
         headersToAdd = headersToAdd.Slice(lowestIndex);
-        totalDifficulties = totalDifficulties[lowestIndex..];
 
         // Empty when the highest header of the batch is already known: nothing to insert, only the merge to record.
         if (_logger.IsTrace)
@@ -220,7 +208,7 @@ public sealed class BeaconHeadersSyncFeed(
         AddBlockResult insertOutcome = AddBlockResult.Added;
         try
         {
-            _blockTree.BulkInsertHeader(headersToAdd, totalDifficulties, headerOptions);
+            _blockTree.BulkInsertHeader(headersToAdd, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
         }
         finally
         {
@@ -228,7 +216,7 @@ public sealed class BeaconHeadersSyncFeed(
             // is already the lowest header which is the case with beacon header because it is set in blocktree.
             if (LowestInsertedBlockHeader is not null)
             {
-                SetExpectedNextHeaderToParent(LowestInsertedBlockHeader, _blockTree.GetTotalDifficulty(LowestInsertedBlockHeader));
+                SetExpectedNextHeaderToParent(LowestInsertedBlockHeader);
             }
         }
 
@@ -238,10 +226,4 @@ public sealed class BeaconHeadersSyncFeed(
 
         if (mergeWhenInserted) _chainMerged = true;
     }
-
-    protected override UInt256? DetermineParentTotalDifficulty(BlockHeader header, UInt256? totalDifficulty) =>
-        // Beacon header don't seem to care about TD.
-        totalDifficulty is not null && totalDifficulty >= header.Difficulty
-            ? totalDifficulty - header.Difficulty
-            : null;
 }

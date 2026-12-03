@@ -6,7 +6,6 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
@@ -60,7 +59,7 @@ public class ReceiptSyncFeedTests
         for (ulong i = 1; i < 100; i++)
         {
             Block block = _syncingFromBlockTree.FindBlock(i, BlockTreeLookupOptions.None)!;
-            _syncingToBlockTree.Insert(block.Header, _syncingFromBlockTree.GetTotalDifficulty(block.Header));
+            _syncingToBlockTree.Insert(block.Header);
             _syncingToBlockTree.Insert(block);
         }
 

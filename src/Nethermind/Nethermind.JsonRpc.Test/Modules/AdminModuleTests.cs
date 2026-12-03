@@ -11,7 +11,6 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Api;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
@@ -1026,7 +1025,7 @@ public class AdminModuleTests
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         blockTree.Head.Returns(head);
         blockTree.HeadHash.Returns(TestItem.KeccakA);
-        blockTree.GetInfo(head.Number, head.Hash!).Returns((new BlockInfo(head.Hash!, 42), null));
+        blockTree.GetTotalDifficulty(head.Header).Returns((UInt256?)42);
 
         NodeInfo nodeInfo = (await BuildAdminRpcModuleWith(blockTree: blockTree).admin_nodeInfo()).Data;
 

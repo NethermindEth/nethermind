@@ -11,6 +11,7 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
@@ -77,6 +78,7 @@ namespace Nethermind.Core.Test.Builders
                         _specProvider,
                         SyncConfig,
                         StateBoundary,
+                        new TotalDifficultyIndex(TotalDifficultyDb, HeaderStore, ChainLevelInfoRepository, TotalDifficultyStrategy ?? new CumulativeTotalDifficultyStrategy(SyncConfig)),
                         _logManager,
                         new BlockTreeMutationLock());
                 }
@@ -143,6 +145,8 @@ namespace Nethermind.Core.Test.Builders
         }
 
         public IDb BlockInfoDb { get; set; } = new TestMemDb();
+        public IDb TotalDifficultyDb { get; set; } = new TestMemDb();
+        public ITotalDifficultyStrategy? TotalDifficultyStrategy { get; set; }
 
         public IDb MetadataDb { get; set; } = new TestMemDb();
 
@@ -463,6 +467,7 @@ namespace Nethermind.Core.Test.Builders
             BlockStore = otherBuilder.BlockStore;
             HeaderStore = otherBuilder.HeaderStore;
             BlockInfoDb = otherBuilder.BlockInfoDb;
+            TotalDifficultyDb = otherBuilder.TotalDifficultyDb;
             MetadataDb = otherBuilder.MetadataDb;
             StateBoundary = otherBuilder.StateBoundary;
 

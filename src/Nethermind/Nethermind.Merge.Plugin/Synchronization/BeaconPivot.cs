@@ -5,9 +5,7 @@ using System;
 using System.Threading;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
-using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -26,7 +24,6 @@ namespace Nethermind.Merge.Plugin.Synchronization
         private readonly IDb _metadataDb;
         private readonly IBlockTree _blockTree;
         private readonly ILogger _logger;
-        private readonly IPoSSwitcher _poSSwitcher;
         private readonly Lock _headerSyncLock = new();
         private BlockHeader? _currentBeaconPivot;
 
@@ -53,14 +50,12 @@ namespace Nethermind.Merge.Plugin.Synchronization
             ISyncConfig syncConfig,
             [KeyFilter(DbNames.Metadata)] IDb metadataDb,
             IBlockTree blockTree,
-            IPoSSwitcher poSSwitcher,
             ILogManager logManager)
         {
             _syncConfig = syncConfig;
             _metadataDb = metadataDb;
             _blockTree = blockTree;
             _logger = logManager.GetClassLogger<BeaconPivot>();
-            _poSSwitcher = poSSwitcher;
             LoadBeaconPivot();
         }
 
@@ -127,8 +122,7 @@ namespace Nethermind.Merge.Plugin.Synchronization
             }
 
             // BeaconHeaderSync starts from the parent of the pivot, so insert the pivot here.
-            _blockTree.Insert(blockHeader, _blockTree.GetTotalDifficulty(blockHeader) ?? _poSSwitcher.FinalTotalDifficulty,
-                BlockTreeInsertHeaderOptions.BeaconHeaderInsert | BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded);
+            _blockTree.Insert(blockHeader, BlockTreeInsertHeaderOptions.BeaconHeaderInsert);
             if (_blockTree.LowestInsertedBeaconHeader?.Hash != blockHeader.Hash)
             {
                 _blockTree.LowestInsertedBeaconHeader = blockHeader;

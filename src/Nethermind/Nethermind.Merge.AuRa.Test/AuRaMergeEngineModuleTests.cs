@@ -270,7 +270,6 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
         {
             ChainSpec baseChainSpec = base.CreateChainSpec();
             baseChainSpec.Genesis = Builders.Build.A.Block
-                .WithDifficulty(0)
                 .WithAura(0, new byte[65])
                 .TestObject;
             AuRaChainSpecEngineParameters.AuRaValidatorJson validatorsJson = new()

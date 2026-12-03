@@ -7,7 +7,6 @@ using System.ComponentModel;
 using System.Linq;
 using FastEnumUtility;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Int256;
 using Nethermind.Stats;
 

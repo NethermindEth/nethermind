@@ -127,6 +127,7 @@ public class StandardDbInitializerTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(dbProvider.BlockInfosDb, Is.TypeOf(dbType));
+            Assert.That(dbProvider.GetDb<IDb>(DbNames.TotalDifficulty), Is.TypeOf(dbType));
             Assert.That(dbProvider.BlocksDb, Is.TypeOf(dbType));
             Assert.That(dbProvider.HeadersDb, Is.TypeOf(dbType));
             Assert.That(dbProvider.ReceiptsDb, Is.TypeOf(receiptsDb));

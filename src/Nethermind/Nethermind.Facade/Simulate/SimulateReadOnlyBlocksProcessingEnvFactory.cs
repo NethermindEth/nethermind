@@ -10,6 +10,7 @@ using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
+using Nethermind.Blockchain.TotalDifficulty;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -54,8 +55,10 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
 
         IBlockAccessListStore mainBalStore = new BlockAccessListStore(editableDbProvider.BlockAccessListDb);
 
+        TotalDifficultyIndex tmpTotalDifficultyIndex = new(editableDbProvider.GetDb<IDb>(DbNames.TotalDifficulty), tmpHeaderStore,
+            tmpChainLevelInfoRepository, rootLifetimeScope.Resolve<ITotalDifficultyStrategy>());
         BlockTree tempBlockTree = CreateTempBlockTree(specProvider, logManager, editableDbProvider,
-            tmpHeaderStore, tmpBlockStore, tmpChainLevelInfoRepository, mainBalStore);
+            tmpHeaderStore, tmpBlockStore, tmpChainLevelInfoRepository, mainBalStore, tmpTotalDifficultyIndex);
         BlockTreeOverlay overrideBlockTree = new(baseBlockTree, tempBlockTree);
 
         ILifetimeScope envLifetimeScope = rootLifetimeScope.BeginLifetimeScope((builder) => builder
@@ -113,7 +116,8 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
         SimulateDictionaryHeaderStore tmpHeaderStore,
         SimulateDictionaryBlockStore tmpBlockStore,
         ChainLevelInfoRepository tmpChainLevelInfoRepository,
-        IBlockAccessListStore tmpBalStore)
+        IBlockAccessListStore tmpBalStore,
+        TotalDifficultyIndex tmpTotalDifficultyIndex)
     {
         IHeaderDecoder headerDecoder = (IHeaderDecoder)Rlp.GetDecoderOrThrow<BlockHeader>();
         const int badBlocksStored = 1;
@@ -130,6 +134,7 @@ public class SimulateReadOnlyBlocksProcessingEnvFactory(
             specProvider,
             new SyncConfig(),
             NullStateBoundary.Instance,
+            tmpTotalDifficultyIndex,
             new BlockTreeLogHider(logManager),
             new BlockTreeMutationLock())
         {

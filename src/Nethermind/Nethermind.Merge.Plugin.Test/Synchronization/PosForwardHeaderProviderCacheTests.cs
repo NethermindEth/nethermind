@@ -194,7 +194,7 @@ public class PosForwardHeaderProviderCacheTests
         {
             header.Difficulty = header.Number <= 9 ? 1_000UL : 0UL;
             totalDifficulty += header.Difficulty;
-            _blockTree.GetInfo(header.Number, header.Hash!).Returns((new BlockInfo(header.Hash!, totalDifficulty), null));
+            _blockTree.GetTotalDifficulty(header).Returns(totalDifficulty);
         }
 
         await AssertFreshBatchHint(batch, "0-9");

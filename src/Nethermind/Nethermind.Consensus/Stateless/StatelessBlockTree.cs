@@ -104,11 +104,11 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
     public ulong BestKnownNumber => throw new NotSupportedException();
     public ulong BestKnownBeaconNumber => throw new NotSupportedException();
 
-    public AddBlockResult Insert(BlockHeader header, UInt256? totalDifficulty,
+    public AddBlockResult Insert(BlockHeader header,
         BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
         => throw new NotSupportedException();
 
-    public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties,
+    public void BulkInsertHeader(IReadOnlyList<BlockHeader> headers,
         BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None)
         => throw new NotSupportedException();
 
@@ -157,6 +157,8 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
         => throw new NotSupportedException();
     public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash)
         => throw new NotSupportedException();
+
+    public UInt256? GetTotalDifficulty(BlockHeader header) => header.IsGenesis ? header.Difficulty : null;
 
     public ChainLevelInfo? FindLevel(ulong number)
         => throw new NotSupportedException();

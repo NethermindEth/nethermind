@@ -174,12 +174,12 @@ public class EraReader(E2StoreReader e2) : IAsyncEnumerable<(Block, TxReceipt[])
         return (result.Block, result.Receipts);
     }
 
-    /// <summary>Reads a block, its body as stored in the archive, the receipts, and the recorded total difficulty.</summary>
+    /// <summary>Reads a block, its body as stored in the archive, and the receipts.</summary>
     /// <remarks>Dispose the body when done.</remarks>
-    public async Task<(Block Block, ArrayPoolList<byte> Body, TxReceipt[] Receipts, UInt256 TotalDifficulty)> GetEncodedBlockByNumber(ulong number, CancellationToken cancellation = default)
+    public async Task<(Block Block, ArrayPoolList<byte> Body, TxReceipt[] Receipts)> GetEncodedBlockByNumber(ulong number, CancellationToken cancellation = default)
     {
         EntryReadResult result = await ReadBlockAndReceipts(number, false, BodyForm.DecodedAndEncoded, cancellation);
-        return (result.Block, result.EncodedBody!, result.Receipts, result.TotalDifficulty);
+        return (result.Block, result.EncodedBody!, result.Receipts);
     }
 
     private async Task<EntryReadResult> ReadBlockAndReceipts(ulong blockNumber, bool computeHeaderHash, BodyForm bodyForm, CancellationToken cancellationToken)

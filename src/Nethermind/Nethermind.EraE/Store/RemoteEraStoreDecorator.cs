@@ -10,7 +10,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.EraE.Archive;
-using Nethermind.Int256;
 using EraException = Nethermind.Era1.Exceptions.EraException;
 using EraVerificationException = Nethermind.Era1.Exceptions.EraVerificationException;
 
@@ -106,20 +105,20 @@ public sealed class RemoteEraStoreDecorator : IEraStore
     }
 
     /// <inheritdoc/>
-    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?, UInt256?)> FindEncodedBlockAndReceipts(
+    public async Task<(Block?, ArrayPoolList<byte>?, TxReceipt[]?)> FindEncodedBlockAndReceipts(
         ulong number, bool ensureValidated = true, CancellationToken cancellation = default)
     {
         if (_localStore is not null)
         {
-            (Block? b, ArrayPoolList<byte>? body, TxReceipt[]? r, UInt256? td) = await _localStore.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation).ConfigureAwait(false);
-            if (b is not null) return (b, body, r, td);
+            (Block? b, ArrayPoolList<byte>? body, TxReceipt[]? r) = await _localStore.FindEncodedBlockAndReceipts(number, ensureValidated, cancellation).ConfigureAwait(false);
+            if (b is not null) return (b, body, r);
         }
 
         uint epoch = (uint)(number / _maxEraSize);
         string localPath = await EnsureEpochAvailableAsync(epoch, ensureValidated, cancellation).ConfigureAwait(false);
 
         using EraRenter renter = RentReader(epoch, localPath);
-        if (number > renter.Reader.LastBlock) return (null, null, null, null);
+        if (number > renter.Reader.LastBlock) return (null, null, null);
         return await renter.Reader.GetEncodedBlockByNumber(number, cancellation).ConfigureAwait(false);
     }
 

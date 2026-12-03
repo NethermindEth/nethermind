@@ -6,7 +6,6 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
 using Nethermind.Core;
@@ -239,7 +238,7 @@ namespace Nethermind.Merge.Plugin.Test
             if (!nullTdValue)
             {
                 foreach (BlockHeader header in new[] { block3!, block4!, block5! })
-                    blockTreeWithoutTotalDifficulties.Insert(header, UInt256.Zero, BlockTreeInsertHeaderOptions.NotOnMainChain);
+                    blockTreeWithoutTotalDifficulties.Insert(header, BlockTreeInsertHeaderOptions.NotOnMainChain);
             }
             using (Assert.EnterMultipleScope())
             {
@@ -272,8 +271,12 @@ namespace Nethermind.Merge.Plugin.Test
             }
 
             // A competing lower-difficulty branch crosses TTD one height later, so its own parent is still pre-TTD.
-            Block laterBranchParent = Build.A.Block.WithNumber(4).WithDifficulty(1000000L).TestObject;
-            blockTree.Insert(laterBranchParent.Header, 4000000L, BlockTreeInsertHeaderOptions.NotOnMainChain);
+            BlockHeader forkBase = blockTree.FindHeader(2, BlockTreeLookupOptions.None)!;
+            UInt256 forkBlockDifficulty = (4000000 - blockTree.GetTotalDifficulty(forkBase)!.Value) / 2;
+            BlockHeader forkParent = Build.A.BlockHeader.WithParent(forkBase).WithDifficulty(forkBlockDifficulty).TestObject;
+            Block laterBranchParent = Build.A.Block.WithParent(forkParent).WithDifficulty(forkBlockDifficulty).TestObject;
+            blockTree.Insert(forkParent, BlockTreeInsertHeaderOptions.NotOnMainChain);
+            blockTree.Insert(laterBranchParent.Header, BlockTreeInsertHeaderOptions.NotOnMainChain);
             Block laterTerminalBlock = Build.A.Block
                 .WithParent(laterBranchParent.Header)
                 .WithDifficulty(1000000L)
@@ -719,7 +722,7 @@ namespace Nethermind.Merge.Plugin.Test
 
         private static Block CreateBlockWithTotalDifficulty(Block block, UInt256 totalDifficulty, IBlockTree substituteBlockTree)
         {
-            substituteBlockTree.GetInfo(block.Number, block.Hash!).Returns((new BlockInfo(block.Hash!, totalDifficulty), null));
+            substituteBlockTree.GetTotalDifficulty(block.Header).Returns(totalDifficulty);
             return block;
         }
 

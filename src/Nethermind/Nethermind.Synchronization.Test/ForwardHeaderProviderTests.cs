@@ -7,7 +7,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
@@ -129,7 +128,7 @@ public partial class ForwardHeaderProviderTests
 
         // Simulate fast header adding the pivot.
         Context ctx = node.Resolve<Context>();
-        Assert.That(ctx.BlockTree.Insert(syncPivot, syncPeer.BlockTree.GetTotalDifficulty(syncPivot)), Is.EqualTo(AddBlockResult.Added));
+        Assert.That(ctx.BlockTree.Insert(syncPivot), Is.EqualTo(AddBlockResult.Added));
         ctx.ConfigureBestPeer(syncPeer);
         syncPeer.HeadNumber = 700;
 
@@ -338,7 +337,7 @@ public partial class ForwardHeaderProviderTests
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         BlockHeader bestSuggested = Build.A.BlockHeader.WithNumber(1).TestObject;
         blockTree.BestSuggestedHeader.Returns(bestSuggested);
-        blockTree.GetInfo(bestSuggested.Number, bestSuggested.Hash!).Returns((new BlockInfo(bestSuggested.Hash!, 10_000_000), null));
+        blockTree.GetTotalDifficulty(bestSuggested).Returns((UInt256?)10_000_000);
         blockTree.Head.Returns(Build.A.Block.WithDifficulty(100_000).TestObject);
         INodeStatsManager stats = Substitute.For<INodeStatsManager>();
 

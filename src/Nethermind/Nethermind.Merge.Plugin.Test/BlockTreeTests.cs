@@ -5,10 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
-using Nethermind.Consensus;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
@@ -328,7 +326,7 @@ public partial class BlockTreeTests
                     SyncedTree = _syncedTreeBuilder.TestObject;
                 }
 
-                _beaconPivot = new BeaconPivot(new SyncConfig(), new MemDb(), SyncedTree, AlwaysPoS.Instance, LimboLogs.Instance);
+                _beaconPivot = new BeaconPivot(new SyncConfig(), new MemDb(), SyncedTree, LimboLogs.Instance);
 
                 _chainLevelHelper = new ChainLevelHelper(NotSyncedTree, _beaconPivot, new SyncConfig(), LimboLogs.Instance);
                 if (moveBlocksToMainChain)
@@ -342,8 +340,7 @@ public partial class BlockTreeTests
             public ScenarioBuilder InsertBeaconPivot(ulong num)
             {
                 Block? beaconBlock = SyncedTree.FindBlock(num, BlockTreeLookupOptions.None);
-                NotSyncedTree.Insert(beaconBlock!);
-                AddBlockResult insertResult = NotSyncedTree.Insert(beaconBlock!.Header, SyncedTree.GetTotalDifficulty(beaconBlock.Header),
+                AddBlockResult insertResult = NotSyncedTree.Insert(beaconBlock!, BlockTreeInsertBlockOptions.SaveHeader,
                     BlockTreeInsertHeaderOptions.BeaconBlockInsert | BlockTreeInsertHeaderOptions.MoveToBeaconMainChain);
                 Assert.That(insertResult, Is.EqualTo(AddBlockResult.Added));
                 NotSyncedTreeBuilder.MetadataDb.Set(MetadataDbKeys.LowestInsertedBeaconHeaderHash, Rlp.Encode(beaconBlock!.Hash));
@@ -395,22 +392,13 @@ public partial class BlockTreeTests
                 return this;
             }
 
-            public enum TotalDifficultyMode
-            {
-                Null,
-                Zero,
-                TheSameAsSyncedTree
-            }
-
-            public ScenarioBuilder InsertBeaconHeaders(ulong low, ulong high, TotalDifficultyMode tdMode = TotalDifficultyMode.TheSameAsSyncedTree)
+            public ScenarioBuilder InsertBeaconHeaders(ulong low, ulong high)
             {
                 BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.BeaconHeaderInsert;
-                if (tdMode == TotalDifficultyMode.Null)
-                    headerOptions |= BlockTreeInsertHeaderOptions.TotalDifficultyNotNeeded;
                 for (ulong i = high; i >= low; --i)
                 {
                     BlockHeader? beaconHeader = SyncedTree!.FindHeader(i, BlockTreeLookupOptions.None)!;
-                    AddBlockResult insertResult = NotSyncedTree!.Insert(beaconHeader, GetTotalDifficulty(beaconHeader, tdMode), headerOptions);
+                    AddBlockResult insertResult = NotSyncedTree!.Insert(beaconHeader, headerOptions);
                     Assert.That(insertResult, Is.EqualTo(AddBlockResult.Added));
                     if (i == low) break;
                 }
@@ -418,27 +406,19 @@ public partial class BlockTreeTests
                 return this;
             }
 
-            public ScenarioBuilder InsertBeaconBlocks(ulong low, ulong high, TotalDifficultyMode tdMode = TotalDifficultyMode.TheSameAsSyncedTree)
+            public ScenarioBuilder InsertBeaconBlocks(ulong low, ulong high)
             {
                 BlockTreeInsertHeaderOptions insertHeaderOptions = BlockTreeInsertHeaderOptions.BeaconBlockInsert | BlockTreeInsertHeaderOptions.MoveToBeaconMainChain;
                 for (ulong i = high; i >= low; --i)
                 {
                     Block? beaconBlock = SyncedTree!.FindBlock(i, BlockTreeLookupOptions.None);
-                    NotSyncedTree!.Insert(beaconBlock!);
-                    AddBlockResult insertResult = NotSyncedTree.Insert(beaconBlock!.Header, GetTotalDifficulty(beaconBlock.Header, tdMode), insertHeaderOptions);
+                    AddBlockResult insertResult = NotSyncedTree!.Insert(beaconBlock!, BlockTreeInsertBlockOptions.SaveHeader, insertHeaderOptions);
                     Assert.That(insertResult, Is.EqualTo(AddBlockResult.Added));
                     if (i == low) break;
                 }
 
                 return this;
             }
-
-            private UInt256? GetTotalDifficulty(BlockHeader header, TotalDifficultyMode tdMode) => tdMode switch
-            {
-                TotalDifficultyMode.Null => null,
-                TotalDifficultyMode.Zero => UInt256.Zero,
-                _ => SyncedTree.GetTotalDifficulty(header)
-            };
 
             public ScenarioBuilder InsertFork(ulong low, ulong high, bool moveToBeaconMainChain = false, bool moveSyncedTree = true, ulong nonce = 0)
             {
@@ -476,8 +456,7 @@ public partial class BlockTreeTests
                 {
                     parent ??= blockTree.FindBlock(i - 1, BlockTreeLookupOptions.None)!;
                     Block blockToInsert = Build.A.Block.WithNumber(i).WithParent(parent).WithNonce(0).TestObject;
-                    blockTree.Insert(blockToInsert);
-                    blockTree.Insert(blockToInsert.Header, blockTree.GetTotalDifficulty(blockToInsert.Header), BlockTreeInsertHeaderOptions.BeaconBlockInsert);
+                    blockTree.Insert(blockToInsert, BlockTreeInsertBlockOptions.SaveHeader, BlockTreeInsertHeaderOptions.BeaconBlockInsert);
                     newBlocks.Add(blockToInsert);
 
                     BlockInfo newBlockInfo = new(blockToInsert.GetOrCalculateHash(), UInt256.Zero, BlockMetadata.BeaconBody | BlockMetadata.BeaconHeader);
@@ -590,7 +569,8 @@ public partial class BlockTreeTests
                     ChainLevelInfo? level = NotSyncedTree.FindLevel(i)!;
                     BlockInfo? blockInfo = level.MainChainBlock;
                     Assert.That(blockInfo, Is.Not.EqualTo(null), $"Current block number: {i}");
-                    Assert.That(blockInfo!.TotalDifficulty, Is.Not.EqualTo(UInt256.Zero), $"Current block number: {i}");
+                    BlockHeader header = NotSyncedTree.FindHeader(blockInfo!.BlockHash, BlockTreeLookupOptions.TotalDifficultyNotNeeded, i)!;
+                    Assert.That(NotSyncedTree.GetTotalDifficulty(header), Is.Not.Null.And.Not.EqualTo((UInt256?)UInt256.Zero), $"Current block number: {i}");
 
                     ChainLevelInfo? syncedLevel = SyncedTree.FindLevel(i);
                     Assert.That(blockInfo.BlockHash, Is.EqualTo(syncedLevel?.MainChainBlock!.BlockHash!), $"Current block number: {i}");
@@ -852,20 +832,4 @@ public partial class BlockTreeTests
             .InsertFork(7, 9, true, moveSyncedTree: false, nonce: 2)
             .AssertChainLevelHelperLength(4); // From 3 to 7 where the third branch mismatch second branch
 
-    [Test]
-    public void Can_set_total_difficulty_when_suggested_with_0()
-    {
-        BlockTreeTestScenario.ScenarioBuilder scenario = BlockTreeTestScenario.GoesLikeThis()
-            .WithBlockTrees(4, 10)
-            .InsertBeaconPivot(7)
-            .InsertBeaconBlocks(8, 9, BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Zero);
-
-        Block block = scenario.NotSyncedTree.FindBlock(8, BlockTreeLookupOptions.None)!;
-        AddBlockResult result = scenario.NotSyncedTree.SuggestBlock(block);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result, Is.EqualTo(AddBlockResult.Added));
-            Assert.That(scenario.NotSyncedTree.GetInfo(block.Number, block.Hash!).Info!.TotalDifficulty, Is.Not.EqualTo((UInt256)0));
-        }
-    }
 }

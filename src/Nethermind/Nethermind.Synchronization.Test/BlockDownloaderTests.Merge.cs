@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Autofac;
 using Autofac.Features.AttributeFilters;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -120,7 +119,7 @@ public partial class BlockDownloaderTests
             .WithBlockTrees(notSyncedTreeStartingBlockNumber + 1, headNumber + 1, receiptStorage: receiptStorage)
             .InsertBeaconPivot(beaconPivot)
             .InsertBeaconHeaders(notSyncedTreeStartingBlockNumber + 1, beaconPivot - 1)
-            .InsertBeaconBlocks(beaconPivot + 1, insertedBeaconBlocks, BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Null);
+            .InsertBeaconBlocks(beaconPivot + 1, insertedBeaconBlocks);
         BlockTree syncedTree = blockTrees.SyncedTree;
 
         await using IContainer container = CreateMergeNode(blockTrees,
@@ -216,8 +215,8 @@ public partial class BlockDownloaderTests
             .WithBlockTrees(4, headNumber + 1)
             .InsertBeaconPivot(beaconPivot)
             .InsertBeaconHeaders(4, beaconPivot - 1)
-            .InsertBeaconBlocks(beaconPivot + 1, lastBeaconBlock, BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Null)
-            .InsertBeaconHeaders(lastBeaconBlock + 1, headNumber, BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Null);
+            .InsertBeaconBlocks(beaconPivot + 1, lastBeaconBlock)
+            .InsertBeaconHeaders(lastBeaconBlock + 1, headNumber);
 
         if (corruptedBlockNumber is { } number)
         {
@@ -268,7 +267,7 @@ public partial class BlockDownloaderTests
             .WithBlockTrees(4, headNumber + 1, true, ttd)
             .InsertBeaconPivot(16)
             .InsertBeaconHeaders(4, 15)
-            .InsertBeaconBlocks(17, headNumber, BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Null);
+            .InsertBeaconBlocks(17, headNumber);
 
         BlockTree syncedTree = blockTrees.SyncedTree;
         await using IContainer container = CreateMergeNode(blockTrees, new MergeConfig()
@@ -287,11 +286,11 @@ public partial class BlockDownloaderTests
         Assert.That(ctx.PoSSwitcher.HasEverReachedTerminalBlock(), Is.True);
     }
 
-    [TestCase(32UL, 16, false, 16)]
+    [TestCase(32UL, 16, false, 15)]
     [TestCase(32UL, 16, true, 3)] // No beacon header, so it does not sync
     public async Task IfNoBeaconPivot_thenStopAtPoS(ulong headNumber, int ttdBlock, bool withBeaconPivot, int expectedBestKnownNumber)
     {
-        UInt256 ttd = 10_000_000;
+        UInt256 ttd = 16_000_000;
         int negativeTd = BlockHeaderBuilder.DefaultDifficulty.ToInt32(null);
         BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder blockTrees = BlockTreeTests.BlockTreeTestScenario
             .GoesLikeThis()
@@ -425,7 +424,7 @@ public partial class BlockDownloaderTests
 
         blockTrees
             .InsertOtherChainToMain(notSyncedTree, 1, 3) // Need to have the header inserted to LRU which mean we need to move the head forward
-            .InsertBeaconHeaders(1, 3, tdMode: BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Null);
+            .InsertBeaconHeaders(1, 3);
 
         ISealValidator sealValidator = Substitute.For<ISealValidator>();
         sealValidator.ValidateSeal(Arg.Any<BlockHeader>(), Arg.Any<bool>()).Returns((info =>
@@ -526,7 +525,7 @@ public partial class BlockDownloaderTests
              .WithBlockTrees(1, (int)(pivot + 1), false, 0)
              .InsertBeaconPivot(pivot)
              .InsertBeaconHeaders(1, pivot)
-             .InsertBeaconBlocks(pivot, pivot, BlockTreeTests.BlockTreeTestScenario.ScenarioBuilder.TotalDifficultyMode.Null);
+             .InsertBeaconBlocks(pivot, pivot);
 
         using IContainer container = CreateMergeNode(blockTrees, new MergeConfig()
         {
@@ -602,7 +601,7 @@ public partial class BlockDownloaderTests
             {
                 BlockHeader? beaconHeader = syncPeer.BlockTree.FindHeader(i, BlockTreeLookupOptions.None)!;
 
-                AddBlockResult insertResult = BlockTree!.Insert(beaconHeader!, syncPeer.BlockTree.GetTotalDifficulty(beaconHeader!), headerOptions);
+                AddBlockResult insertResult = BlockTree!.Insert(beaconHeader!, headerOptions);
                 Assert.That(insertResult, Is.EqualTo(AddBlockResult.Added));
                 if (i == low) break;
             }
