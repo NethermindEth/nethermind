@@ -21,6 +21,7 @@ using Nethermind.Evm.State;
 using Nethermind.Int256;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Modules.DebugModule;
+using Nethermind.JsonRpc.Modules.Eth;
 using Nethermind.JsonRpc.Test;
 using Nethermind.Logging;
 using Nethermind.Network;
@@ -125,11 +126,27 @@ internal class XdcBlockProcessorTests
     }
 
     [Test]
+    public async Task SimulatedBlock_HasNoBlobGasFields_WhenEip4844Enabled()
+    {
+        using XdcTestBlockchain chain = await CreateRpcChain();
+        chain.ChangeReleaseSpec(spec => spec.IsEip4844Enabled = true);
+
+        IEthRpcModule eth = chain.Container.Resolve<IRpcModuleFactory<IEthRpcModule>>().Create();
+        string response = await RpcTest.TestSerializedRequest(eth, "eth_simulateV1",
+            new { blockStateCalls = new[] { new { } } }, "latest");
+
+        JToken block = JToken.Parse(response)["result"]![0]!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block["blobGasUsed"], Is.Null, response);
+            Assert.That(block["excessBlobGas"], Is.Null, response);
+        }
+    }
+
+    [Test]
     public async Task Trace_UsesXdcBlockExecutionContext([Values] bool indexedCall)
     {
-        // The debug module needs a fork id, which the test chain spec cannot provide.
-        using XdcTestBlockchain chain = await XdcTestBlockchain.Create(1,
-            configurer: builder => builder.AddSingleton(Substitute.For<IForkInfo>()));
+        using XdcTestBlockchain chain = await CreateRpcChain();
         chain.ChangeReleaseSpec(spec => spec.IsEip4844Enabled = true);
         byte[] initCode = Prepare.EvmCode
             .Op(Instruction.PREVRANDAO)
@@ -171,6 +188,10 @@ internal class XdcBlockProcessorTests
                 Is.EqualTo(new UInt256(prevRandao.Bytes, isBigEndian: true)), response);
         }
     }
+
+    // The RPC modules need a fork id, which the test chain spec cannot provide.
+    private static Task<XdcTestBlockchain> CreateRpcChain() =>
+        XdcTestBlockchain.Create(1, configurer: builder => builder.AddSingleton(Substitute.For<IForkInfo>()));
 
     [Test]
     public void PostValidation_CopiesProcessedRewardsToSuggestedHeader()

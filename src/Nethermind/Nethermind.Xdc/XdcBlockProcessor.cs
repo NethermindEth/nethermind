@@ -79,13 +79,16 @@ internal class XdcBlockProcessor(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// XDC enables EIP-4844 for its opcodes only: its headers have no blob gas field, so the
-    /// <see cref="BlockHeader.BlobGasUsed"/> set by the base finalization is cleared again.
+    /// XDC enables EIP-4844 for its opcodes only: its headers have no blob gas fields, so the
+    /// <see cref="BlockHeader.BlobGasUsed"/> set by the base finalization is cleared again, and so is an
+    /// <see cref="BlockHeader.ExcessBlobGas"/> a simulated header carries. Execution reads neither: the
+    /// <see cref="BlockExecutionContext"/> keeps its own header for <c>BLOBBASEFEE</c>.
     /// </remarks>
     protected override TxReceipt[] FinalizeBlock(Block block, IBlockTracer blockTracer, ProcessingOptions options, IReleaseSpec spec, TxReceipt[] receipts)
     {
         TxReceipt[] finalized = base.FinalizeBlock(block, blockTracer, options, spec, receipts);
         block.Header.BlobGasUsed = null;
+        block.Header.ExcessBlobGas = null;
         return finalized;
     }
 }
