@@ -73,10 +73,10 @@ public sealed class ArkivBlockValidatorTests
         Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormed(transaction, Spec).AsBool(), Is.False);
     }
 
-    [TestCase(0, 21_009, ExpectedResult = false)]
-    [TestCase(0, 21_010, ExpectedResult = true)]
-    [TestCase(1, 21_039, ExpectedResult = false)]
-    [TestCase(1, 21_040, ExpectedResult = true)]
+    [TestCase(0, 21_009UL, ExpectedResult = false)]
+    [TestCase(0, 21_010UL, ExpectedResult = true)]
+    [TestCase(1, 21_039UL, ExpectedResult = false)]
+    [TestCase(1, 21_040UL, ExpectedResult = true)]
     public bool Floor_pricing_uses_Arkiv_data_tokens(byte data, ulong gasLimit)
     {
         Transaction transaction = Build.A.Transaction
