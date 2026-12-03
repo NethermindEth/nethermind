@@ -79,6 +79,9 @@ selection and before a cross-check.
 
 `--network` accepts `mainnet` (default), `hoodi`, `sepolia` and `gnosis`. The listener defaults to
 `http://127.0.0.1:8545`; `--urls` overrides it. `--help` prints the options.
+The default `Info` logs show the sync committee verified at startup, next
+committee verification and rotation, and signer participation when a verified
+beacon head advances.
 `--log-level Debug` adds received beacon-update slots, validation outcomes and
 durable consensus progress to the light-client logs; the default is `Info`.
 Debug also records selected peer admission, advertised capabilities, connection
@@ -487,7 +490,7 @@ either head. Block queries return `null` for an unknown or unauthenticated hash 
 the authenticated tip; an older block outside this retained window returns an
 explicit unavailable error. If a peer cannot supply a known authenticated block,
 the request returns `-32001` rather than `null`. `eth_getBlockReceipts` also accepts an EIP-1898
-hash/number object. Log queries accept at most 512 inclusive blocks, including ranges
+hash/number object. Log queries accept at most 4,096 inclusive blocks, including ranges
 crossing finality on one pinned authenticated chain. Omitted bounds select
 authenticated `"latest"`; crossing finality verifies the finalized block hash
 on the selected chain. Optimistic ancestry is transient and bounded to 512
@@ -509,8 +512,9 @@ bloom-positive blocks while preserving canonical result order. Bodies, receipts
 and BAL requests share at most three of the four execution request slots, leaving
 capacity for headers; SNAP state requests use a separate request budget.
 These shared downloads have their own concurrency limits, transport permits and
-deadlines. RPC admission bounds callers; a canceled caller does not free shared
-peer work that another caller may still need.
+deadlines. An unavailable body or receipt gets one more supplier search after a
+one-second pause within its download deadline. RPC admission bounds callers. A
+canceled caller does not free shared peer work that another caller may still need.
 Complete finalized numeric-range log results have a separate 32 MiB weighted
 in-memory cache, including verified empty results. Entries bind the normalized
 filter, exact range and authenticated end-block hash. Every lookup still checks
@@ -636,7 +640,7 @@ JSON-RPC 2.0 batches and notifications are supported. A batch executes at most
 limits retain their IDs and receive `-32005`. The first excess request ends the
 batch with a limit error and its ID when readable.
 No request is forwarded without verification. Receipt/log queries fail when
-any block body or receipt set is unavailable; log ranges are capped at 512
+any block body or receipt set is unavailable. Log ranges are capped at 4,096
 inclusive blocks and 10,000 matches.
 Verified block, transaction, receipt, log, fee-history and proof results have an
 8 MiB UTF-8 JSON limit. At most four execution-data requests may fetch and render

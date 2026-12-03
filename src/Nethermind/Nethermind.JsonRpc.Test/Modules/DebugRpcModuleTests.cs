@@ -1844,6 +1844,10 @@ public partial class DebugRpcModuleTests
         string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall", transaction,
             "latest", new { tracer = "muxTracer", tracerConfig = children, stateOverrides });
         JToken result = JToken.Parse(response)["result"]!;
+        string batch = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany",
+            new[] { new { transactions = new[] { transaction, transaction } } }, "latest",
+            new { tracer = "muxTracer", tracerConfig = children, stateOverrides });
+        Assert.That(JToken.Parse(batch)["result"]?[0], Is.EqualTo(new JArray(result, result)).Using(JToken.EqualityComparer), batch);
 
         foreach ((string tracer, object tracerConfig) in children)
         {

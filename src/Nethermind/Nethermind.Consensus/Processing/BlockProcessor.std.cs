@@ -34,7 +34,7 @@ public partial class BlockProcessor
             return;
         }
 
-        PrepareTransactionState(block, spec);
+        ApplyPreExecutionChanges(block, spec, tracer);
         const int maxSystemEntries = 4096;
         changes = state.CapturePreExecutionChanges(maxSystemEntries);
         if (changes is null) return;

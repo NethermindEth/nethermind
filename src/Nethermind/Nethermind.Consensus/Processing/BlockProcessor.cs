@@ -234,7 +234,7 @@ public partial class BlockProcessor(
 
         bool prepared = false;
         PrepareIncrementalPayloadState(block, blockTracer, spec, ref prepared);
-        if (!prepared) PrepareTransactionState(block, spec);
+        if (!prepared) ApplyPreExecutionChanges(block, spec, blockTracer);
 
         TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
 
@@ -249,7 +249,7 @@ public partial class BlockProcessor(
 
     partial void PrepareIncrementalPayloadState(Block block, IBlockTracer tracer, IReleaseSpec spec, ref bool prepared);
 
-    private void PrepareTransactionState(Block block, IReleaseSpec spec)
+    private protected virtual void ApplyPreExecutionChanges(Block block, IReleaseSpec spec, IBlockTracer blockTracer)
     {
         // EIP-8253: the fork-block nonce bump precedes every pre-execution system call.
         _balManager.ApplyZeroNonceStorageAccountsTransition(block.Header, spec);
