@@ -961,6 +961,8 @@ public sealed class ArkivChain : IDisposable
             bool matchesCanonical = canonical?.Hash is { } canonicalHash &&
                 ((canonical.Number == committedNumber && canonicalHash == committedHash) || IsHeldChild(canonical, committedNumber, committedHash));
             if (!matchesCanonical) return (false, canonicalNumber, default!);
+            // Native adoption can precede managed publication; never read a view marked pending until recovery commits it.
+            if (_db.Get(PendingKey) is not null) return (false, canonicalNumber, default!);
             return (true, canonicalNumber, read(committedNumber));
         }
     }
@@ -1166,7 +1168,7 @@ public sealed class ArkivChain : IDisposable
                 {
                     throw new InvalidDataException($"Arkiv: restored store head changed from {actualHead.Hash} to {reopenedTag}");
                 }
-                PublishRestoredHead(actualHead.Number, actualHead.Hash!, historyRepair);
+                PublishReplacementHead(actualHead.Number, actualHead.Hash!, trieRoot: null, historyRepair: historyRepair);
                 CompletePublishedRestore(reopenedTag);
             }
             catch
@@ -1430,7 +1432,7 @@ public sealed class ArkivChain : IDisposable
                 Directory.Move(staging, live);
                 OpenNative(recoverStartup: false);
                 Hash256 reopenedTag = ValidateInstalledStore(header, expectedRoot, expectedGenesisHash, expectedGenesisRoot);
-                PublishInstalledHead(header.Number, expectedTag, trieRoot, historyCoverage);
+                PublishReplacementHead(header.Number, expectedTag, trieRoot, historyCoverage);
                 CompletePublishedRestore(reopenedTag);
             }
             catch
@@ -1516,26 +1518,22 @@ public sealed class ArkivChain : IDisposable
         WriteHead(batch, number, hash, clearUnknownHistory: clearUnknownHistory);
     }
 
-    private void PublishRestoredHead(ulong number, Hash256 hash, EntityHistoryRepair historyRepair)
+    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair)
     {
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
-            ApplyEntityHistoryRepair(batch, historyRepair);
-            WriteHead(batch, number, hash, truncateEntityHistory: false);
-            batch.Set(RestoreKey, [RestoreJournalPublished]);
-        }
-        _db.SyncWal();
-        _publishedRestorePending = true;
-    }
-
-    private void PublishInstalledHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyCoverage)
-    {
-        using (IWriteBatch batch = _db.StartWriteBatch())
-        {
-            ApplyEntityHistoryRepair(batch, historyCoverage);
-            WriteHead(batch, number, hash, truncateEntityHistory: false);
-            if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
-            batch.Set(RestoreKey, [RestoreJournalPublished]);
+            try
+            {
+                ApplyEntityHistoryRepair(batch, historyRepair);
+                WriteHead(batch, number, hash, truncateEntityHistory: false);
+                if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
+                batch.Set(RestoreKey, [RestoreJournalPublished]);
+            }
+            catch
+            {
+                batch.Clear();
+                throw;
+            }
         }
         _db.SyncWal();
         if (trieRoot is not null) _roots.Set(hash, trieRoot);

@@ -591,8 +591,10 @@ public class ArkivChainTests
         _db = db;
         int firstEntity = RabdiFixture.EntityBlockIndexes.First();
         Block block = RabdiFixture.Blocks[firstEntity];
+        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
+        blockTree.Head.Returns(block);
         Hash256 persistedNativeTag;
-        using (ArkivChain chain = Open(checkpointInterval: block.Number, holdHeadBlock: true))
+        using (ArkivChain chain = Open(checkpointInterval: block.Number, holdHeadBlock: true, blockTree: blockTree))
         {
             for (int i = 0; i < firstEntity; i++) chain.Execute(RabdiFixture.Blocks[i], commit: true);
             ArkivBlockResult held = chain.Execute(block, commit: true);
@@ -602,6 +604,17 @@ public class ArkivChainTests
             {
                 Assert.That(held.Entities, Is.Not.Empty);
                 Assert.That(failure, Is.Not.Null);
+            }
+            int readCalls = 0;
+            (bool available, _, _) = chain.TryReadAtCanonical(_ =>
+            {
+                readCalls++;
+                return true;
+            });
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(available, Is.False);
+                Assert.That(readCalls, Is.Zero);
             }
             persistedNativeTag = new Hash256(ArkivNative.Head(chain.Handle).AsSpan(sizeof(ulong), Hash256.Size));
         }
@@ -625,7 +638,7 @@ public class ArkivChainTests
             }
         }
 
-        using ArkivChain reopened = Open(checkpointInterval: block.Number, holdHeadBlock: true);
+        using ArkivChain reopened = Open(checkpointInterval: block.Number, holdHeadBlock: true, blockTree: blockTree);
         bool resultFound = reopened.TryGetResult(block.Hash!, out ArkivBlockResult result);
         Assert.That(resultFound, Is.True);
         Hash256 reopenedNativeTag = new(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
@@ -642,11 +655,56 @@ public class ArkivChainTests
         Assert.That(result.Entities, Is.Not.Empty);
 
         ArkivEntitySnapshot snapshot = result.Entities[0];
+        int reopenedReadCalls = 0;
+        (bool reopenedAvailable, _, _) = reopened.TryReadAtCanonical(_ =>
+        {
+            reopenedReadCalls++;
+            return true;
+        });
         (bool entityFound, JsonElement? entity) = reopened.EntityAt(snapshot.Key, block.Number);
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(reopenedAvailable, Is.True);
+            Assert.That(reopenedReadCalls, Is.EqualTo(1));
             Assert.That(entityFound, Is.True);
             Assert.That(entity?.GetRawText(), Is.EqualTo(snapshot.Json is null ? null : System.Text.Encoding.UTF8.GetString(snapshot.Json)));
+        }
+    }
+
+    [Test]
+    public void A_failed_checkpoint_restore_preserves_managed_head_and_entity_history()
+    {
+        FaultingMemDb db = new();
+        _db = db;
+        int firstEntityHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
+        int checkpointHeight = firstEntityHeight - 2;
+        int forkHeight = firstEntityHeight - 1;
+        ArkivEntitySnapshot snapshot = null!;
+        (ulong Number, Hash256 Hash) previousHead;
+        byte[] previousEntityRow;
+        using (ArkivChain chain = Open(checkpointInterval: (ulong)checkpointHeight))
+        {
+            for (int number = 1; number <= firstEntityHeight + 1; number++)
+            {
+                ArkivBlockResult result = chain.Execute(B(number), commit: true);
+                if (number == firstEntityHeight) snapshot = result.Entities[0];
+            }
+
+            previousHead = chain.Head;
+            previousEntityRow = _db.Get(EntityValueKey(snapshot.Key, (ulong)firstEntityHeight))!;
+            Assert.That(previousEntityRow, Is.Not.Null);
+
+            Block fork = RabdiFixture.Sibling(B(forkHeight));
+            _tree[fork.Hash!] = fork;
+            db.FailNextGetAllAfterEntityIndex = snapshot.Key;
+            IOException? failure = Assert.Throws<IOException>(() => chain.Execute(fork, commit: true));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(failure, Is.Not.Null);
+                Assert.That(chain.Head, Is.EqualTo(previousHead));
+                Assert.That(_db.Get(EntityValueKey(snapshot.Key, (ulong)firstEntityHeight)), Is.EqualTo(previousEntityRow));
+            }
         }
     }
 
@@ -808,10 +866,26 @@ public class ArkivChainTests
         return ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, Prague.Instance, block.ReceiptsRoot);
     }
 
-    private sealed class FaultingMemDb : MemDb
+    private sealed class FaultingMemDb : MemDb, IDb
     {
         public bool FailNextWal { get; set; }
         public bool FailNextHeadBatch { get; set; }
+        public Hash256? FailNextGetAllAfterEntityIndex { get; set; }
+
+        IEnumerable<KeyValuePair<byte[], byte[]>> IDb.GetAll(bool ordered)
+        {
+            Hash256? failAfterEntityIndex = FailNextGetAllAfterEntityIndex;
+            foreach (KeyValuePair<byte[], byte[]> entry in base.GetAll(ordered))
+            {
+                yield return entry;
+                if (failAfterEntityIndex is { } entity && entry.Key.Length == 1 + Hash256.Size && entry.Key[0] == 0x03 &&
+                    new Hash256(entry.Key.AsSpan(1)) == entity)
+                {
+                    FailNextGetAllAfterEntityIndex = null;
+                    throw new IOException("injected GetAll failure");
+                }
+            }
+        }
 
         public override void Flush(bool onlyWal = false)
         {
