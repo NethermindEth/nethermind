@@ -83,13 +83,23 @@ peers, and syncs from genesis: every block is executed, nothing is restored from
 | --- | --- | --- |
 | `Enabled` | `false` | Turns the plugin on. |
 | `GenesisFile` | `Init.ChainSpecPath` | The network's execution genesis (with `config.arkiv.golemdb`). Block 0 is built from it. Nethermind reads the same file as its chain spec; the plugin adds Arkiv's base-fee floor (the genesis base fee) to it. |
-| `StoreDirectory` | `<db>/arkiv_golemdb` | The GolemDB store (its copies go to `<store>.checkpoints`). |
+| `StoreDirectory` | `<db>/arkiv_golemdb` | The GolemDB store. `<db>` is `Init.BaseDbPath` resolved as Nethermind resolves its databases: a relative path from Nethermind's directory, one starting with `./` or `../` from the working directory. Its copies go beside it, to `<store>.checkpoints` and `<store>.served`. |
 | `NativeLibrary` | beside the plugin, or beside the application when absent | Path of `libarkiv_ffi.so`. |
 | `EntityHistory` | `true` | Keep every entity after every block for past entity reads. If disabled, past entity lookups return `-32006` and head reads remain available. The first block imported while it is off, and every later block, stay unknown after it is turned back on (see [Prototype limits](#prototype-limits)). |
 | `CheckpointInterval` | `0` | Copy the GolemDB store every N blocks so a reorg below its head can replay from a copy on the new branch. Each copy pauses block import; a longer interval makes recovery slower (see [Prototype limits](#prototype-limits)). Both Rabdi configs set 50 000. |
 | `HoldHeadBlock` | `true` | Commit a block once a block builds on it, or this node builds on it. Imported competing blocks at the tip execute over the same parent and avoid a store restore ([arkiv#287](https://github.com/Arkiv-Network/arkiv/issues/287) stalls arkiv-reth there). `arkiv_*` reads stay at the committed head. An `eth_call` or estimate at the exact live held tip is accepted but runs over that committed parent until the next block arrives. |
 | `ServeState` | `false` | Serve a copy of the GolemDB store to peers that state-sync (`arkiv/1`). |
-| `ServedCopyAge` | `64` | The fewest blocks between two served copies; a new one is made, at the head, when a peer needs a newer copy than the last. |
+| `ServedCopyAge` | `64` | The fewest blocks between two attempts to make a copy to serve; a failed attempt counts like a successful one. A new one is made, at the head, when a peer needs a newer copy than the last; none starts while one runs or for a request past the head. |
+
+Before a checkpoint or served copy starts, the node checks that the drive has free space for the store (its size
+without lock files), where the drive reports it, and refuses the copy otherwise; a copy that fails part-way leaves no `.partial` directory behind.
+A failed checkpoint copy is logged, and the block it followed stays committed.
+
+Earlier versions resolved a relative `Init.BaseDbPath` against the working directory for the store alone. This matters
+for a node started without `--data-dir` from another directory than Nethermind's. If a store is found at that former
+location and none at the default, the node refuses to start and names it: set `Arkiv.StoreDirectory` to that path, or
+move the store (with its `.checkpoints` and `.served` siblings) to the default. If both exist, the default is used and
+a warning names the other.
 
 Two Rabdi configurations, both with `FlatDb.Enabled=false` (the plugin needs the patricia backend) and the watchers as
 static peers:

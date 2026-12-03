@@ -13,7 +13,7 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "The network's execution genesis file, the one carrying `config.arkiv.golemdb`. Defaults to `Init.ChainSpecPath`, which is that file for the networks Nethermind ships (`chainspec/rabdi.json`). A relative path resolves against the working directory, then against Nethermind's directory.", DefaultValue = "null")]
     string? GenesisFile { get; set; }
 
-    [ConfigItem(Description = "Directory of the GolemDB store holding Arkiv's state. Defaults to `arkiv_golemdb` under the database path.", DefaultValue = "null")]
+    [ConfigItem(Description = "Directory of the GolemDB store holding Arkiv's state. Defaults to `arkiv_golemdb` under `Init.BaseDbPath`, resolved as Nethermind resolves its databases: a relative path from Nethermind's directory, one starting with `./` or `../` from the working directory. Earlier versions resolved a relative path from the working directory: if a store is found only there, the node refuses to start and names it; set this to that path or move the store.", DefaultValue = "null")]
     string? StoreDirectory { get; set; }
 
     [ConfigItem(Description = "Path of the native Arkiv library (libarkiv_ffi). Defaults to the one beside the plugin, or beside the application when the plugin copy is absent.", DefaultValue = "null")]
@@ -37,7 +37,7 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "Maximum total size in bytes accepted in a peer's state-sync manifest.", DefaultValue = "68719476736")]
     long MaxStateSyncBytes { get; set; }
 
-    [ConfigItem(Description = "The fewest blocks between two store copies served to peers that state-sync (a copy is several GB). A new one is made, at the head, when a peer needs a newer copy than the last.", DefaultValue = "64")]
+    [ConfigItem(Description = "The fewest blocks between two attempts to make a store copy to serve to peers that state-sync (a copy is several GB); a failed attempt counts like a successful one. A new one is made, at the head, when a peer needs a newer copy than the last; none starts while one is running or for a request past the head, and a copy is refused before it starts when the drive lacks free space for the store.", DefaultValue = "64")]
     ulong ServedCopyAge { get; set; }
 }
 
