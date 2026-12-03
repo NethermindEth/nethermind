@@ -8,6 +8,7 @@ using System.Text.Json;
 using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Db;
 using Nethermind.JsonRpc;
 using NSubstitute;
