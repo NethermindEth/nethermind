@@ -570,7 +570,7 @@ public class ArkivChainTests
         _db = db;
         int firstEntity = RabdiFixture.EntityBlockIndexes.First();
         Block block = RabdiFixture.Blocks[firstEntity];
-        using (ArkivChain chain = Open(holdHeadBlock: true))
+        using (ArkivChain chain = Open(checkpointInterval: block.Number, holdHeadBlock: true))
         {
             for (int i = 0; i < firstEntity; i++) chain.Execute(RabdiFixture.Blocks[i], commit: true);
             ArkivBlockResult held = chain.Execute(block, commit: true);
@@ -583,9 +583,14 @@ public class ArkivChainTests
             }
         }
 
-        using ArkivChain reopened = Open(holdHeadBlock: true);
+        string checkpointRoot = Path.Combine(_directory, "store.checkpoints");
+        string checkpoint = Path.Combine(checkpointRoot, $"{block.Number:D12}-{block.Hash}");
+        Assert.That(Directory.Exists(checkpoint), Is.False);
+
+        using ArkivChain reopened = Open(checkpointInterval: block.Number, holdHeadBlock: true);
         bool resultFound = reopened.TryGetResult(block.Hash!, out ArkivBlockResult result);
         Assert.That(resultFound, Is.True);
+        Assert.That(Directory.GetDirectories(checkpointRoot), Is.EqualTo(new[] { checkpoint }));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(reopened.Head, Is.EqualTo((block.Number, block.Hash!)));

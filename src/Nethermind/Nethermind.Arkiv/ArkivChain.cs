@@ -428,7 +428,7 @@ public sealed class ArkivChain : IDisposable
     private void Committed(BlockHeader header, ArkivBlockResult result)
     {
         CommitMetadata(header.Number, header.Hash!, result);
-        MaybeCheckpoint(header);
+        MaybeCheckpoint(header.Number, header.Hash!);
     }
 
     private void CommitMetadata(ulong number, Hash256 hash, ArkivBlockResult result)
@@ -581,6 +581,7 @@ public sealed class ArkivChain : IDisposable
 
         ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
         CommitMetadata(number, hash, result);
+        MaybeCheckpoint(number, hash);
     }
 
     private void ClearPending(Hash256 hash)
@@ -1036,24 +1037,24 @@ public sealed class ArkivChain : IDisposable
 
     private string CheckpointRoot => _storeDirectory + ".checkpoints";
 
-    private void MaybeCheckpoint(BlockHeader header)
+    private void MaybeCheckpoint(ulong number, Hash256 hash)
     {
         ulong interval = _config.CheckpointInterval;
-        if (interval == 0 || header.Number % interval != 0) return;
+        if (interval == 0 || number % interval != 0) return;
         try
         {
-            Checkpoint(header);
+            Checkpoint(number, hash);
         }
         catch (Exception e)
         {
             // A copy is a recovery aid; the block is committed either way, and a failed copy must not fail it.
-            if (_logger.IsError) _logger.Error($"Arkiv: store copy at block {header.ToString(BlockHeader.Format.Short)} failed", e);
+            if (_logger.IsError) _logger.Error($"Arkiv: store copy at block {number} ({hash.ToShortString()}) failed", e);
         }
     }
 
-    private void Checkpoint(BlockHeader header)
+    private void Checkpoint(ulong number, Hash256 hash)
     {
-        string target = Path.Combine(CheckpointRoot, $"{header.Number:D12}-{header.Hash}");
+        string target = Path.Combine(CheckpointRoot, $"{number:D12}-{hash}");
         string staging = target + ".partial";
         if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         // Under the execution lock no commit runs, so the store's files are those of this head commit.
@@ -1064,7 +1065,7 @@ public sealed class ArkivChain : IDisposable
         {
             Directory.Delete(old, recursive: true);
         }
-        if (_logger.IsInfo) _logger.Info($"Arkiv: store copy at block {header.ToString(BlockHeader.Format.Short)}");
+        if (_logger.IsInfo) _logger.Info($"Arkiv: store copy at block {number} ({hash.ToShortString()})");
     }
 
     private BlockHeader RestoreCheckpointOnAncestry(BlockHeader forkCursor, List<BlockHeader> ancestry)
