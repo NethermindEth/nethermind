@@ -3617,8 +3617,8 @@ public partial class BlockProcessorTests
         block.Transactions[1].Type = TxType.FrameTx;
         GasValidationResultSlot[] slots = BuildGasResults(gas);
         slots[1].Reset();
-        slots[1].TrySetResult(new GasValidationResult(0, 0, new BlockAccessListBasedWorldState.InvalidBlockLevelAccessListException(
-            block.Header, "missing account") { UndeclaredAccess = true }));
+        BlockAccessListBasedWorldState.InvalidBlockLevelAccessListException missingAccount = new(block.Header, "missing account") { UndeclaredAccess = true };
+        slots[1].TrySetResult(new GasValidationResult(0, 0, missingAccount));
 
         using CancellationTokenSource cancellation = new();
         BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler handler = Substitute.For<BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler>();

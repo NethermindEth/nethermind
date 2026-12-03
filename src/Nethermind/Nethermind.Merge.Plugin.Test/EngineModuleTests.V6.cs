@@ -426,30 +426,6 @@ public partial class EngineModuleTests
         }
     }
 
-    [Test, NonParallelizable]
-    public async Task NewPayloadV5_preserves_execution_time_on_params_rejection([Values(1, 64 * 1024)] int balLength)
-    {
-        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
-        ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
-        payload.BlockAccessList = new byte[balLength];
-
-        long previous = Metrics.NewPayloadExecutionTime;
-        try
-        {
-            Metrics.NewPayloadExecutionTime = -1;
-            PayloadStatusV1 status = (await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, [])).Data;
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
-                Assert.That(Metrics.NewPayloadExecutionTime, Is.EqualTo(-1));
-            }
-        }
-        finally
-        {
-            Metrics.NewPayloadExecutionTime = previous;
-        }
-    }
-
     [Test]
     public async Task NewPayloadV5_caches_a_block_without_parent_with_only_its_encoded_access_list()
     {
@@ -558,7 +534,7 @@ public partial class EngineModuleTests
         }
     }
 
-    private static async Task<ExecutionPayloadV4> GetPayloadV6OnHead(MergeTestBlockchain chain)
+    internal static async Task<ExecutionPayloadV4> GetPayloadV6OnHead(MergeTestBlockchain chain)
     {
         BlockHeader head = chain.BlockTree.Head!.Header;
         PayloadAttributes payloadAttributes = new()
@@ -2030,5 +2006,40 @@ public partial class EngineModuleTests
         CodeChange[] codeChanges = [.. ac.CodeChanges];
 
         return new ReadOnlyAccountChanges(ac.Address, storageChanges, storageReads, balanceChanges, nonceChanges, codeChanges);
+    }
+}
+
+// This fixture owns the process-wide execution-time metric while its tests are running.
+[NonParallelizable]
+[TestFixture(true)]
+[TestFixture(false)]
+public class NewPayloadExecutionTimeTests(bool parallel) : BaseEngineModuleTests
+{
+    protected override MergeTestBlockchain CreateBaseBlockchain(IMergeConfig? mergeConfig = null) =>
+        new(mergeConfig) { ParallelExecutionOverride = parallel };
+
+    [Test]
+    public async Task NewPayloadV5_preserves_execution_time_on_params_rejection([Values(1, 64 * 1024)] int balLength)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        ExecutionPayloadV4 payload = await EngineModuleTests.GetPayloadV6OnHead(chain);
+        payload.BlockAccessList = new byte[balLength];
+
+        long previous = Metrics.NewPayloadExecutionTime;
+        try
+        {
+            Metrics.NewPayloadExecutionTime = -1;
+            PayloadStatusV1 status = (await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, [])).Data;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
+                Assert.That(status.ValidationError, Does.StartWith("Error decoding block access list"));
+                Assert.That(Metrics.NewPayloadExecutionTime, Is.EqualTo(-1));
+            }
+        }
+        finally
+        {
+            Metrics.NewPayloadExecutionTime = previous;
+        }
     }
 }
