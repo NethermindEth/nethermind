@@ -1642,6 +1642,13 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
                 if (typeof(TOperation) == typeof(AddOperation))
                 {
+                    if (ZiskFlag.IsActive)
+                    {
+                        ulong* result = (ulong*)Unsafe.AsPointer(ref word);
+                        ZiskArithmetic.Add(result, (ulong*)Unsafe.AsPointer(ref copied), result);
+                        return;
+                    }
+
                     ulong left = word;
                     ulong sum = left + copied;
                     ulong carry = sum < left ? 1UL : 0UL;
@@ -1651,13 +1658,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         word = sum;
                         if (carry != 0 && ++Unsafe.Add(ref word, 1) == 0 && ++Unsafe.Add(ref word, 2) == 0)
                             Unsafe.Add(ref word, 3)++;
-                        return;
-                    }
-
-                    if (ZiskFlag.IsActive)
-                    {
-                        ulong* result = (ulong*)Unsafe.AsPointer(ref word);
-                        ZiskArithmetic.Add(result, (ulong*)Unsafe.AsPointer(ref copied), result);
                         return;
                     }
 

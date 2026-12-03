@@ -1027,19 +1027,20 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return;
                 }
 
+                if (ZiskFlag.IsActive)
+                {
+                    // The inline add256 costs less than the test for a narrow operand and the limb addition it saves.
+                    ulong* second = (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -8));
+                    ZiskArithmetic.Add(second, (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -4)), second);
+                    return;
+                }
+
                 ulong left = Unsafe.Add(ref end, -8);
                 ulong sum = left + Unsafe.Add(ref end, -4);
                 if ((Unsafe.Add(ref end, -3) | Unsafe.Add(ref end, -2) | Unsafe.Add(ref end, -1)) == 0)
                 {
                     Unsafe.Add(ref end, -8) = sum;
                     if (sum < left) IncrementUpperLimbs(ref end);
-                    return;
-                }
-
-                if (ZiskFlag.IsActive)
-                {
-                    ulong* second = (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -8));
-                    ZiskArithmetic.Add(second, (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -4)), second);
                     return;
                 }
 
@@ -1096,6 +1097,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return;
                 }
 
+                if (ZiskFlag.IsActive)
+                {
+                    // As for ADD: the inline sub256 costs less than the narrow test and the limb subtraction.
+                    ulong* second = (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -8));
+                    ZiskArithmetic.Subtract((ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -4)), second, second);
+                    return;
+                }
+
                 ulong minuend = Unsafe.Add(ref end, -4);
                 ulong subtrahend = Unsafe.Add(ref end, -8);
                 ulong borrow = minuend < subtrahend ? 1UL : 0UL;
@@ -1115,13 +1124,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     upper = Unsafe.Add(ref end, -2);
                     Unsafe.Add(ref end, -6) = upper - 1;
                     Unsafe.Add(ref end, -5) = Unsafe.Add(ref end, -1) - (upper == 0 ? 1UL : 0UL);
-                    return;
-                }
-
-                if (ZiskFlag.IsActive)
-                {
-                    ulong* second = (ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -8));
-                    ZiskArithmetic.Subtract((ulong*)Unsafe.AsPointer(ref Unsafe.Add(ref end, -4)), second, second);
                     return;
                 }
 
