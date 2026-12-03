@@ -217,7 +217,7 @@ public static unsafe partial class EvmInstructions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void Exp256(in UInt256 a, in UInt256 exponent, out UInt256 result)
     {
-        if (!(ZiskFlag.IsActive || AirbenderFlag.IsActive) || IsSmallPower(in a, in exponent))
+        if (!(ZiskFlag.IsActive || AirbenderFlag.IsActive || OpenVmFlag.IsActive) || IsSmallPower(in a, in exponent))
         {
             UInt256.Exp(in a, in exponent, out result);
             return;
@@ -228,8 +228,37 @@ public static unsafe partial class EvmInstructions
         {
             if (ZiskFlag.IsActive)
                 ZiskArithmetic.Exp((ulong*)pa, (ulong*)pe, (ulong*)pr);
-            else
+            else if (AirbenderFlag.IsActive)
                 WordPower.Exp<AirbenderArithmetic.Product>((ulong*)pa, (ulong*)pe, (ulong*)pr);
+            else
+                WordPower.Exp<OpenVmProduct>((ulong*)pa, (ulong*)pe, (ulong*)pr);
+        }
+    }
+
+    /// <summary>The multiplication of OpenVM's bigint extension as the product of <see cref="WordPower"/>.</summary>
+    /// <remarks>The addend is added in limbs. The high half is not computed: <see cref="WordPower"/> reads none.</remarks>
+    private readonly struct OpenVmProduct : IWordProduct
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void MultiplyAdd(Accelerators.Arith256Parameters* block)
+        {
+            ulong* low = block->Low;
+            Accelerators.UInt256Mul(low, block->A, block->B);
+            ulong* addend = block->C;
+            ulong sum = low[0] + addend[0];
+            ulong carry = sum < addend[0] ? 1UL : 0UL;
+            low[0] = sum;
+            sum = low[1] + carry;
+            carry = sum < carry ? 1UL : 0UL;
+            sum += addend[1];
+            carry += sum < addend[1] ? 1UL : 0UL;
+            low[1] = sum;
+            sum = low[2] + carry;
+            carry = sum < carry ? 1UL : 0UL;
+            sum += addend[2];
+            carry += sum < addend[2] ? 1UL : 0UL;
+            low[2] = sum;
+            low[3] = low[3] + addend[3] + carry;
         }
     }
 
