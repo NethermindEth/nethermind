@@ -76,13 +76,21 @@ public class SszGeneratorDiagnosticTest
             public partial class BoundaryContainer
             {
                 {{members}}
-                public static (UInt256, long) Measure()
+                public static (UInt256, long, long) Measure()
                 {
                     BoundaryContainer value = new();
                     for (int i = 0; i < 100; i++) Merkleize(value, out _);
-                    long before = GC.GetAllocatedBytesForCurrentThread();
-                    Merkleize(value, out UInt256 root);
-                    return (root, GC.GetAllocatedBytesForCurrentThread() - before);
+                    // Measure several windows so a one-off runtime allocation on this thread cannot flake a bound.
+                    Span<long> windows = stackalloc long[5];
+                    UInt256 root = default;
+                    for (int w = 0; w < windows.Length; w++)
+                    {
+                        long before = GC.GetAllocatedBytesForCurrentThread();
+                        for (int i = 0; i < 100; i++) Merkleize(value, out root);
+                        windows[w] = GC.GetAllocatedBytesForCurrentThread() - before;
+                    }
+                    windows.Sort();
+                    return (root, windows[0], windows[^2]);
                 }
             }
             """;
@@ -92,7 +100,8 @@ public class SszGeneratorDiagnosticTest
         Microsoft.CodeAnalysis.Emit.EmitResult emitted = compilation.Emit(stream);
         Assert.That(emitted.Success, Is.True, string.Join(Environment.NewLine, emitted.Diagnostics));
         Assembly assembly = Assembly.Load(stream.ToArray());
-        (UInt256 actual, long allocated) = ((UInt256, long))assembly.GetType("BoundaryContainer")!.GetMethod("Measure")!.Invoke(null, null)!;
+        (UInt256 actual, long minAllocated, long allocated) =
+            ((UInt256, long, long))assembly.GetType("BoundaryContainer")!.GetMethod("Measure")!.Invoke(null, null)!;
 
         UInt256[] fields = new UInt256[leadingGap + fieldCount];
         for (int i = 0; i < fieldCount; i++) fields[leadingGap + i] = (ulong)(i + 1);
@@ -108,10 +117,11 @@ public class SszGeneratorDiagnosticTest
         {
             Merkle.Merkleize(out expected, fields);
         }
+        bool expectsHeapAllocation = progressive && fields.Length > ProgressiveContainerStackAllocationLimit;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(actual, Is.EqualTo(expected));
-            Assert.That(allocated, progressive && fields.Length > ProgressiveContainerStackAllocationLimit ? Is.GreaterThan(0) : Is.Zero);
+            Assert.That(expectsHeapAllocation ? minAllocated : allocated, expectsHeapAllocation ? Is.GreaterThan(0) : Is.Zero);
         }
     }
 

@@ -756,8 +756,16 @@ public sealed partial class GuestWorldState : IWorldState
     public void Get(in StorageCell storageCell, out UInt256 value)
     {
         int index = SlotOf(in storageCell);
+        value = ReadSlotInRound(index);
+    }
+
+    /// <summary>Reads the current value of the slot at <paramref name="index"/> and marks it read in the current round.</summary>
+    /// <remarks>A storage clear keeps the value of a slot read in the round as the slot's original.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref readonly UInt256 ReadSlotInRound(int index)
+    {
         _slots[index].RoundTick = ++_accessTick;
-        value = ReadSlot(index);
+        return ref ReadSlot(index);
     }
 
     /// <inheritdoc/>
@@ -1365,6 +1373,8 @@ public sealed partial class GuestWorldState : IWorldState
         public int BeforeClearStamp;
         // Made under a clear, with no trie value loaded.
         public bool Unloaded;
+        // The block access list already records a read of the slot; cleared with the entry at each block.
+        public bool BlockReadLogged;
     }
 
     private struct TransientEntry

@@ -8,6 +8,7 @@ using Nethermind.Consensus.Scheduler;
 using Nethermind.Core.Extensions;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.ProtocolHandlers;
+using Nethermind.Network.Rlpx;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Stats.Model;
 using Nethermind.Synchronization;
@@ -53,8 +54,18 @@ public class BackgroundTaskSchedulerWrapper(ProtocolHandlerBase handler, IBackgr
     /// </remarks>
     internal const int MaxSyncServeRequestsInFlight = 32;
 
+    /// <summary>The maximum number of bytes that the queued and running sync-serve requests of one protocol handler can hold from their packets.</summary>
+    /// <remarks>
+    /// A request whose message leases its packet holds the packet's buffer until it finishes, and a request with few items can
+    /// arrive in a packet of up to <see cref="SnappyParameters.MaxSnappyLength"/>. Without this budget, one peer could hold
+    /// <see cref="MaxSyncServeRequestsInFlight"/> such buffers. A request is admitted when no other request holds bytes, so a request of any supported
+    /// size can be served. The extra requests are dropped, the same as over the request count.
+    /// </remarks>
+    internal const int MaxRetainedSyncServeBytes = SnappyParameters.MaxSnappyLength;
+
     private int _syncServeRequestsInFlight;
     private int _txServeRequestsInFlight;
+    private long _retainedSyncServeBytes;
 
     internal bool TryScheduleSyncServe<TReq, TRes>(TReq request, Func<TReq, CancellationToken, Task<TRes>> fulfillFunc) where TRes : P2PMessage
     {
@@ -89,14 +100,19 @@ public class BackgroundTaskSchedulerWrapper(ProtocolHandlerBase handler, IBackgr
         return true;
     }
 
-    internal bool TryScheduleSyncServe<TReq, TRes>(TReq request, Func<TReq, CancellationToken, ValueTask<TRes>> fulfillFunc) where TRes : P2PMessage
+    /// <param name="request">The request message, which the fulfill function owns once it runs.</param>
+    /// <param name="retainedBytes">
+    /// The bytes that <paramref name="request"/> holds from its packet until it is disposed, which count against
+    /// <see cref="MaxRetainedSyncServeBytes"/> until the request finishes.
+    /// </param>
+    internal bool TryScheduleSyncServe<TReq, TRes>(TReq request, Func<TReq, CancellationToken, ValueTask<TRes>> fulfillFunc, int retainedBytes = 0) where TRes : P2PMessage
     {
-        if (!TryReserveSyncServe(request)) return false;
+        if (!TryReserveSyncServe(request, retainedBytes)) return false;
 
-        SyncServeValueTaskRequest<TReq, TRes> syncServeRequest = new(this, handler, request, fulfillFunc);
+        SyncServeValueTaskRequest<TReq, TRes> syncServeRequest = new(this, handler, request, fulfillFunc, retainedBytes);
         if (!backgroundTaskScheduler.TryScheduleTask(syncServeRequest, SyncServeValueTaskRequestRunner<TReq, TRes>.Run))
         {
-            ReleaseSyncServe<TReq>();
+            ReleaseSyncServe<TReq>(retainedBytes);
             request.TryDispose();
             return false;
         }
@@ -118,9 +134,18 @@ public class BackgroundTaskSchedulerWrapper(ProtocolHandlerBase handler, IBackgr
         return false;
     }
 
-    private bool TryReserveSyncServe<TReq>(TReq request)
+    private bool TryReserveSyncServe<TReq>(TReq request, int retainedBytes = 0)
     {
-        if (Interlocked.Increment(ref InFlightCounter<TReq>()) <= MaxSyncServeRequestsInFlight)
+        string reason;
+        if (Interlocked.Increment(ref InFlightCounter<TReq>()) > MaxSyncServeRequestsInFlight)
+        {
+            reason = "too many sync-serve requests in flight";
+        }
+        else if (!TryReserveRetainedBytes(retainedBytes))
+        {
+            reason = "sync-serve requests in flight hold too many bytes";
+        }
+        else
         {
             return true;
         }
@@ -128,11 +153,26 @@ public class BackgroundTaskSchedulerWrapper(ProtocolHandlerBase handler, IBackgr
         ReleaseSyncServe<TReq>();
         request.TryDispose();
         Interlocked.Increment(ref Metrics.SyncServeRequestsDroppedOverPeerLimit);
-        if (handler.Logger.IsDebug) handler.Logger.Debug($"Dropping {typeof(TReq).Name} on session {handler.Session}, too many sync-serve requests in flight");
+        if (handler.Logger.IsDebug) handler.Logger.Debug($"Dropping {typeof(TReq).Name} on session {handler.Session}, {reason}");
         return false;
     }
 
-    private void ReleaseSyncServe<TReq>() => Interlocked.Decrement(ref InFlightCounter<TReq>());
+    private bool TryReserveRetainedBytes(int retainedBytes)
+    {
+        if (retainedBytes == 0) return true;
+
+        long retained = Interlocked.Add(ref _retainedSyncServeBytes, retainedBytes);
+        if (retained <= MaxRetainedSyncServeBytes || retained == retainedBytes) return true;
+
+        Interlocked.Add(ref _retainedSyncServeBytes, -retainedBytes);
+        return false;
+    }
+
+    private void ReleaseSyncServe<TReq>(int retainedBytes = 0)
+    {
+        if (retainedBytes != 0) Interlocked.Add(ref _retainedSyncServeBytes, -retainedBytes);
+        Interlocked.Decrement(ref InFlightCounter<TReq>());
+    }
 
     private ref int InFlightCounter<TReq>() =>
         ref typeof(TReq).IsAssignableTo(typeof(ITxServeRequest))
@@ -241,7 +281,8 @@ public class BackgroundTaskSchedulerWrapper(ProtocolHandlerBase handler, IBackgr
         BackgroundTaskSchedulerWrapper owner,
         ProtocolHandlerBase handler,
         TReq request,
-        Func<TReq, CancellationToken, ValueTask<TRes>> fulfillFunc) : IBackgroundTaskRequest<SyncServeValueTaskRequest<TReq, TRes>>
+        Func<TReq, CancellationToken, ValueTask<TRes>> fulfillFunc,
+        int retainedBytes) : IBackgroundTaskRequest<SyncServeValueTaskRequest<TReq, TRes>>
         where TRes : P2PMessage
     {
         public static int TaskId => BackgroundTaskTypeId<TReq>.Id;
@@ -266,7 +307,7 @@ public class BackgroundTaskSchedulerWrapper(ProtocolHandlerBase handler, IBackgr
             }
             finally
             {
-                owner.ReleaseSyncServe<TReq>();
+                owner.ReleaseSyncServe<TReq>(retainedBytes);
             }
         }
     }

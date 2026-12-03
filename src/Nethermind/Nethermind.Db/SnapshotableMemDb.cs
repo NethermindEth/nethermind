@@ -533,7 +533,7 @@ namespace Nethermind.Db
         /// Sorted view iterator for a range of keys.
         /// Uses GetViewBetween for efficient range queries instead of scanning from the beginning.
         /// </summary>
-        private sealed class MemDbSortedView(SnapshotableMemDb db, int version, byte[] firstKey, byte[] lastKey) : ISeekableSortedView
+        private sealed class MemDbSortedView(SnapshotableMemDb db, int version, byte[] firstKey, byte[] lastKey) : IBackwardSeekableSortedView
         {
             private readonly SnapshotableMemDb _db = db;
             private readonly int _version = version;
@@ -559,43 +559,68 @@ namespace Nethermind.Db
                         return true;
                     }
 
-                    SortedSet<(byte[] Key, int Version, byte[]? Value)> view = _db._db.GetViewBetween(lower, upper);
-
-                    byte[]? bestKey = null;
-                    byte[]? bestValue = null;
-                    byte[]? candidateKey = null;
-                    byte[]? candidateValue = null;
-
-                    foreach ((byte[] Key, int Version, byte[]? Value) entry in view)
-                    {
-                        if (candidateKey is not null && candidateKey.AsSpan().SequenceCompareTo(entry.Key) != 0)
-                        {
-                            if (candidateValue is not null)
-                            {
-                                bestKey = candidateKey;
-                                bestValue = candidateValue;
-                            }
-                            candidateKey = null;
-                            candidateValue = null;
-                        }
-
-                        if (entry.Version <= _version)
-                        {
-                            candidateKey = entry.Key;
-                            candidateValue = entry.Value;
-                        }
-                    }
-
-                    if (candidateValue is not null)
-                    {
-                        bestKey = candidateKey;
-                        bestValue = candidateValue;
-                    }
-
-                    _currentKey = bestKey;
-                    _currentValue = bestValue;
-                    return bestKey is not null;
+                    return MoveToLastInRange(lower, upper);
                 }
+            }
+
+            public bool SeekBefore(ReadOnlySpan<byte> key)
+            {
+                lock (_db._versionLock)
+                {
+                    if (key.SequenceCompareTo(_firstKey) < 0 || _firstKey.AsSpan().SequenceCompareTo(_lastKey) >= 0)
+                    {
+                        _currentKey = null;
+                        _currentValue = null;
+                        return false;
+                    }
+
+                    (byte[], int, byte[]?) lower = (_firstKey, 0, null);
+                    (byte[], int, byte[]?) upper = key.SequenceCompareTo(_lastKey) >= 0
+                        ? (_lastKey, 0, null)
+                        : (key.ToArray(), int.MaxValue, null);
+
+                    return MoveToLastInRange(lower, upper);
+                }
+            }
+
+            private bool MoveToLastInRange((byte[], int, byte[]?) lower, (byte[], int, byte[]?) upper)
+            {
+                SortedSet<(byte[] Key, int Version, byte[]? Value)> view = _db._db.GetViewBetween(lower, upper);
+
+                byte[]? bestKey = null;
+                byte[]? bestValue = null;
+                byte[]? candidateKey = null;
+                byte[]? candidateValue = null;
+
+                foreach ((byte[] Key, int Version, byte[]? Value) entry in view)
+                {
+                    if (candidateKey is not null && candidateKey.AsSpan().SequenceCompareTo(entry.Key) != 0)
+                    {
+                        if (candidateValue is not null)
+                        {
+                            bestKey = candidateKey;
+                            bestValue = candidateValue;
+                        }
+                        candidateKey = null;
+                        candidateValue = null;
+                    }
+
+                    if (entry.Version <= _version)
+                    {
+                        candidateKey = entry.Key;
+                        candidateValue = entry.Value;
+                    }
+                }
+
+                if (candidateValue is not null)
+                {
+                    bestKey = candidateKey;
+                    bestValue = candidateValue;
+                }
+
+                _currentKey = bestKey;
+                _currentValue = bestValue;
+                return bestKey is not null;
             }
 
             public bool MoveNext() => MoveToFirstFrom(_currentKey is not null
