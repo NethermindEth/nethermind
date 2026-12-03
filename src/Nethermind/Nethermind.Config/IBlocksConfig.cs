@@ -113,9 +113,10 @@ public interface IBlocksConfig : IConfig
     [ConfigItem(Description = "Builds blocks on main (non-readonly) state", DefaultValue = "false", HiddenFromDocs = true)]
     bool BuildBlocksOnMainState { get; set; }
 
-    /// <summary>Whether eligible local payload rebuilds reuse transaction execution and state finalization work. Defaults to true.</summary>
+    /// <summary>Whether eligible local payload rebuilds reuse transaction execution and state finalization work. The built-in configuration defaults to true.</summary>
+    /// <remarks>Plugins that omit this option keep full execution on every build.</remarks>
     [ConfigItem(Description = "Reuse matching transaction prefixes and state trie updates when rebuilding local payloads. Set to false to execute every transaction and compute the state root from the parent on each build.", DefaultValue = "true")]
-    bool BuildPayloadsIncrementally { get; set; }
+    bool BuildPayloadsIncrementally { get => false; set { } }
 
     [ConfigItem(
         Description = "Parallelize transaction execution when Block Level Access Lists are available. Experimental Amsterdam/BAL path; disabling falls back to sequential execution and the option is ignored for blocks without BAL bodies.",

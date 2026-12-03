@@ -176,7 +176,8 @@ public class TxPoolSourceTests
                 Timestamp = (UInt256)(i % 3),
                 Nonce = (ulong)n,
                 GasLimit = 21_000
-            }, null) { PoolIndex = (ulong)i }).ToArray());
+            }, null)
+            { PoolIndex = (ulong)i }).ToArray());
         }
 
         MempoolTransaction[] actual = [.. TxPoolTxSource.Order(buckets, producer, _ => true, ulong.MaxValue, London.Instance)];
