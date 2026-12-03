@@ -5,6 +5,7 @@ using System.Collections;
 using System.Net;
 using Autofac;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
@@ -156,10 +157,10 @@ public class AggregatorApiTests
     private static (ulong[] Topics, ulong[] Metadata, ulong[] Enr, ulong Sequence) Advertised(ValidatorNode node, Dictionary<string, GossipDigestWindowTests.RecordingTopic> topics, byte[] digest)
     {
         IEnumerable<ulong> subnets = Enumerable.Range(0, (int)GossipTopics.AttestationSubnetCount).Select(static subnet => (ulong)subnet);
-        BitArray? enr = node.Discovery.LocalNodeRecord.GetObj<byte[]>("attnets") is { } bytes ? new BitArray(bytes) : null;
+        Attnets? enr = node.Discovery.LocalNodeRecord.GetObj<Attnets>("attnets");
         return ([.. subnets.Where(subnet => topics.TryGetValue(GossipTopics.Topic(digest, GossipTopics.BeaconAttestationTopicNames[subnet]), out GossipDigestWindowTests.RecordingTopic? topic) && topic.IsSubscribed)],
             [.. subnets.Where(subnet => node.Metadata.Current.Attnets![(int)subnet])],
-            [.. subnets.Where(subnet => enr?[(int)subnet] == true)],
+            [.. subnets.Where(subnet => enr?.Contains(subnet) == true)],
             node.Metadata.Current.SeqNumber);
     }
 }

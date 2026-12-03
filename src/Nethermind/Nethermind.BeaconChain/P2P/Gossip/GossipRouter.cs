@@ -179,8 +179,8 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     // The beacon_attestation_{subnet_id} topics of each subscribed pre-Gloas digest, indexed by subnet; null where not joined.
     private readonly Dictionary<uint, (byte[] Digest, ITopic?[] Topics)> _attestationTopics = [];
 
-    // One bit for each attestation subnet to join; written under _subscriptionLock, read on the network thread.
-    private ulong _attestationSubnets;
+    // The attestation subnets to join; written under _subscriptionLock, read on the network thread.
+    private Attnets _attestationSubnets = Attnets.None;
 
     // Written by the import worker once a block's proposer signature verifies; read on the network thread.
     private readonly LruKeyCache<(ulong Slot, ulong Proposer)> _seenProposals = new(SeenProposalCacheSize, "beacon gossip proposals");
@@ -545,12 +545,11 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     }
 
     /// <summary>Whether <paramref name="subnet"/> is set in the last <see cref="SetAttestationSubnets"/>.</summary>
-    internal bool IsAttestationSubnetJoined(ulong subnet) => subnet < GossipTopics.AttestationSubnetCount && (Volatile.Read(ref _attestationSubnets) >> (int)subnet & 1) != 0;
+    internal bool IsAttestationSubnetJoined(ulong subnet) => Volatile.Read(ref _attestationSubnets).Contains(subnet);
 
-    /// <summary>Joins the <c>beacon_attestation_{subnet_id}</c> topic of each subnet set in <paramref name="subnets"/> on every subscribed pre-Gloas digest, and leaves the others.</summary>
-    /// <param name="subnets">One bit for each subnet, subnet 0 lowest.</param>
+    /// <summary>Joins the <c>beacon_attestation_{subnet_id}</c> topic of each subnet in <paramref name="subnets"/> on every subscribed pre-Gloas digest, and leaves the others.</summary>
     /// <remarks>Digests subscribed later join the same subnets; before <see cref="Start"/> nothing is joined until then.</remarks>
-    internal void SetAttestationSubnets(ulong subnets)
+    internal void SetAttestationSubnets(Attnets subnets)
     {
         lock (_subscriptionLock)
         {
@@ -567,7 +566,7 @@ public sealed class GossipRouter(BeaconChainSpec spec, SlotClock slotClock, ILog
     {
         for (int subnet = 0; subnet < topics.Length; subnet++)
         {
-            bool wanted = (_attestationSubnets >> subnet & 1) != 0;
+            bool wanted = _attestationSubnets.Contains((ulong)subnet);
             if (wanted && topics[subnet] is null)
             {
                 ITopic topic = _getTopic!(GossipTopics.Topic(forkDigest, GossipTopics.BeaconAttestationTopicNames[subnet]));

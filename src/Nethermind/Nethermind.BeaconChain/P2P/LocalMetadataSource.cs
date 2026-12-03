@@ -42,14 +42,14 @@ public class LocalMetadataSource(IBeaconChainConfig? config = null, BeaconChainS
     /// phase0/p2p-interface.md MetaData: a change to any field increments <c>seq_number</c>. The sequence a restart starts from is
     /// persisted first, one past the new one, because a restarted node advertises no subnet under it.
     /// </remarks>
-    internal void SetAttnets(BitArray attnets)
+    internal void SetAttnets(Attnets attnets)
     {
         lock (_updateLock)
         {
             MetaDataV3 current = Current;
             ulong sequence = current.SeqNumber + 1;
             if (store is not null) Persist(store, sequence + 1, current.CustodyGroupCount);
-            Current = new MetaDataV3 { SeqNumber = sequence, Attnets = attnets, Syncnets = current.Syncnets, CustodyGroupCount = current.CustodyGroupCount };
+            Current = new MetaDataV3 { SeqNumber = sequence, Attnets = attnets.ToBitArray(), Syncnets = current.Syncnets, CustodyGroupCount = current.CustodyGroupCount };
         }
     }
 

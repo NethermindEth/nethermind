@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Buffers.Binary;
-using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net;
@@ -310,17 +309,14 @@ public sealed class BeaconDiscovery(
 
     /// <summary>Republishes the ENR with <paramref name="attnets"/> under its <c>attnets</c> entry, with a bumped sequence number when it changed.</summary>
     /// <remarks>phase0/p2p-interface.md: the ENR MUST carry <c>MetaData.attnets</c> while any bit is set. Before <see cref="Start"/> there is no record to update.</remarks>
-    internal void UpdateLocalAttnets(BitArray attnets)
+    internal void UpdateLocalAttnets(Attnets attnets)
     {
         lock (_enrLock)
         {
             if (_localEnr is null) return;
-            byte[] bytes = new byte[(attnets.Length + 7) / 8];
-            attnets.CopyTo(bytes, 0);
-            byte[]? advertised = attnets.HasAnySet() ? bytes : null;
             // EIP-778: persist before publication so a restart cannot reuse a sequence peers may already hold.
             PersistEnrSequence(LocalNodeRecord.EnrSequence + 1);
-            if (_localEnr.UpdateAttnets(advertised) && _logger.IsDebug) _logger.Debug($"Updated beacon chain ENR attnets, sequence {LocalNodeRecord.EnrSequence}");
+            if (_localEnr.UpdateAttnets(attnets) && _logger.IsDebug) _logger.Debug($"Updated beacon chain ENR attnets, sequence {LocalNodeRecord.EnrSequence}");
         }
     }
 

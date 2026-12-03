@@ -4,6 +4,7 @@
 using Nethermind.BeaconChain.Crypto;
 using Nethermind.BeaconChain.ForkChoice;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.StateTransition.Shuffling;
@@ -360,7 +361,7 @@ public class AttesterApiTests
         node.Heads.Current = Head(state, HeadRoot, executionInSync: true);
         int validator = CommitteeCache.Build(state, HeadEpoch).GetBeaconCommittee(HeadSlot, 0)[0];
         ulong subnet = HeadSlot % Presets.SlotsPerEpoch;
-        node.Gossip.SetAttestationSubnets(1UL << (int)subnet);
+        node.Gossip.SetAttestationSubnets(Attnets.None.With(subnet));
         AttestationData data = await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
         AttestationData otherHead = await node.Attester.ProduceAttestationData(HeadSlot, 0, CancellationToken.None);
         otherHead.BeaconBlockRoot = BoundaryRoot;

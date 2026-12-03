@@ -72,13 +72,14 @@ public class BeaconDiscoveryTests
         using MemColumnsDb<BeaconChainDbColumns> db = new();
         LocalMetadataSource running = new(new BeaconChainConfig(), new BeaconChainStore(db));
         ulong startSequence = running.Current.SeqNumber;
-        BitArray attnets = new(Bytes.FromHexString("0x0100000000000080"));
+        Attnets attnets = Attnets.None.With(0).With(63);
 
         running.SetAttnets(attnets);
         LocalMetadataSource restarted = new(new BeaconChainConfig(), new BeaconChainStore(db));
 
         using IDisposable assertions = Assert.EnterMultipleScope();
-        Assert.That((running.Current.SeqNumber, running.Current.Attnets), Is.EqualTo((startSequence + 1, attnets)));
+        Assert.That(running.Current.SeqNumber, Is.EqualTo(startSequence + 1));
+        Assert.That(running.Current.Attnets, Is.EqualTo(new BitArray(Bytes.FromHexString("0x0100000000000080"))));
         Assert.That(running.Current.CustodyGroupCount, Is.EqualTo(restarted.Current.CustodyGroupCount));
         Assert.That(restarted.Current.SeqNumber, Is.GreaterThan(running.Current.SeqNumber), "a restarted node advertises no subnet, so it must not reuse a sequence that did");
         Assert.That(restarted.Current.Attnets, Is.EqualTo(new BitArray(64)));
