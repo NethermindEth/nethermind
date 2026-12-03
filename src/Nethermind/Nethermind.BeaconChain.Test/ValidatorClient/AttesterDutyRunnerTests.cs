@@ -132,6 +132,24 @@ public class AttesterDutyRunnerTests
         Assert.That(Metrics.BeaconChainValidatorAttestationsSubmitted - submittedBefore, Is.EqualTo(1UL));
     }
 
+    [Test]
+    public async Task A_duty_whose_index_now_holds_another_key_is_skipped_and_the_key_looked_up_again()
+    {
+        Harness harness = new(Spec, [(1, FailingSlot), (2, FailingSlot)]) { KeyAt = static index => index == 2 ? FilledPubkey(0xee) : Key(index) };
+        List<BlsPublicKey[]> lookedUp = [];
+        harness.Node.When(static node => node.GetValidators(Arg.Any<IReadOnlyList<BlsPublicKey>>(), Arg.Any<CancellationToken>()))
+            .Do(call => lookedUp.Add([.. call.ArgAt<IReadOnlyList<BlsPublicKey>>(0)]));
+        long reassignedBefore = Skipped("IndexReassigned");
+
+        await harness.RunFrom(FailingSlot, until: FailingSlot + 2);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Attestation(FailingSlot, 1) } }));
+        Assert.That(lookedUp, Is.EqualTo(new[] { new[] { Key(1), Key(2), Key(3) }, [Key(2)] }));
+        Assert.That(Skipped("IndexReassigned") - reassignedBefore, Is.EqualTo(1));
+        Assert.That(harness.Signer.ReceivedCalls().Count(), Is.EqualTo(1));
+    }
+
     private static IEnumerable<TestCaseData> FailedDuties()
     {
         yield return Failure("Syncing", static harness => harness.Node.Configure().GetSyncingStatus(default).ReturnsForAnyArgs(_ => Status(syncing: harness.Clock.CurrentSlot == FailingSlot, optimistic: false)));
@@ -262,6 +280,8 @@ public class AttesterDutyRunnerTests
         public (ulong Validator, ulong Slot)[] Duties { get; set; }
         public Hash256 DependentRoot { get; set; } = FilledHash(0x01);
         public Action? AfterDelay { get; set; }
+        /// <summary>The key the duties name for a validator index, which the registry lookup does not see.</summary>
+        public Func<ulong, BlsPublicKey> KeyAt { get; set; } = Key;
         public int MaxAttestationsPerSubmission { get; init; } = BeaconNodeValidatorApi.MaxAttestationsPerRequest;
         public bool AskedBeyondNextEpoch { get; private set; }
         public List<(ulong Slot, ulong CommitteeIndex, long AtMs)> Produced { get; } = [];
@@ -296,7 +316,7 @@ public class AttesterDutyRunnerTests
             foreach ((ulong validator, ulong slot) in Duties)
             {
                 if (_spec.GetEpoch(slot) == epoch && validatorIndices.Contains(validator))
-                    duties.Add(new AttesterDuty(Key(validator), validator, validator, 128, 64, 0, slot));
+                    duties.Add(new AttesterDuty(KeyAt(validator), validator, validator, 128, 64, 0, slot));
             }
 
             return new DutiesResult<AttesterDuty>(DependentRoot, ExecutionOptimistic: false, duties);

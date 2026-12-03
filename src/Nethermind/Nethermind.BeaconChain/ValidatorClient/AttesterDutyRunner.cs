@@ -45,6 +45,7 @@ public sealed class AttesterDutyRunner(
     private readonly long _aggregateDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.AggregateDueBps / Presets.BasisPoints);
     private readonly CancellationTokenSource _stopping = new();
     private readonly Dictionary<ulong, ulong> _lastSignedTargetEpochs = [];
+    private readonly Dictionary<ulong, BlsPublicKey> _keysByIndex = [];
     private BlsPublicKey[] _unresolvedKeys = ParsePublicKeys(config.PublicKeys);
     private ulong[] _validatorIndices = [];
     private ulong? _keysLookedUpInEpoch;
@@ -140,7 +141,17 @@ public sealed class AttesterDutyRunner(
             DutiesResult<AttesterDuty> epochDuties = await node.GetAttesterDuties(epoch, validatorIndices, cancellationToken);
             foreach (AttesterDuty duty in epochDuties.Duties)
             {
-                if (duty.Slot == slot) duties.Add(duty);
+                if (duty.Slot != slot) continue;
+                BlsPublicKey key = _keysByIndex[duty.ValidatorIndex];
+                if (duty.PublicKey == key)
+                {
+                    duties.Add(duty);
+                    continue;
+                }
+
+                // A re-org can give a pending validator's index to another deposit after the lookup.
+                Skip("IndexReassigned", 1, $"validator {duty.ValidatorIndex} is now {duty.PublicKey}, not {key}; looking {key} up again");
+                ForgetIndex(duty.ValidatorIndex);
             }
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -157,12 +168,22 @@ public sealed class AttesterDutyRunner(
         foreach (ValidatorSummary validator in await node.GetValidators(_unresolvedKeys, cancellationToken))
         {
             if (!found.Add(validator.PublicKey)) continue;
-            _validatorIndices = [.. _validatorIndices, validator.ValidatorIndex];
+            _keysByIndex[validator.ValidatorIndex] = validator.PublicKey;
             if (_logger.IsInfo) _logger.Info($"Validator {validator.PublicKey} is index {validator.ValidatorIndex}");
         }
 
+        _validatorIndices = [.. _keysByIndex.Keys];
         _unresolvedKeys = Array.FindAll(_unresolvedKeys, key => !found.Contains(key));
         if (_unresolvedKeys.Length > 0 && _logger.IsInfo) _logger.Info($"{_unresolvedKeys.Length} validator keys are not in the registry yet; looking them up again next epoch");
+    }
+
+    /// <summary>Drops <paramref name="validatorIndex"/> and looks its key up again at the next slot.</summary>
+    private void ForgetIndex(ulong validatorIndex)
+    {
+        _keysByIndex.Remove(validatorIndex, out BlsPublicKey key);
+        _validatorIndices = [.. _keysByIndex.Keys];
+        _unresolvedKeys = [.. _unresolvedKeys, key];
+        _keysLookedUpInEpoch = null;
     }
 
     private async Task AttestAsync(ulong slot, IReadOnlyList<AttesterDuty> duties, CancellationToken cancellationToken)
