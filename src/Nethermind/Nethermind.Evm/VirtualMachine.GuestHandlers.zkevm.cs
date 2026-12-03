@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Nethermind.Core;
@@ -4356,32 +4357,51 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 // The dividend is the top word; the quotient replaces the divisor below it.
                 ref ulong quotient = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 2));
-                ref ulong dividend = ref Unsafe.Add(ref quotient, LimbsPerWord);
-                ulong divisor = quotient;
-                if ((Unsafe.Add(ref dividend, 1) | Unsafe.Add(ref dividend, 2) | Unsafe.Add(ref dividend, 3) |
-                     Unsafe.Add(ref quotient, 1) | Unsafe.Add(ref quotient, 2) | Unsafe.Add(ref quotient, 3)) == 0)
+                // Every limb is read off the one reference, and the dividend's high limbs first: with the divisor's
+                // three held for the count below, the handler still fits the temporary registers and has no frame.
+                ulong high = Unsafe.Add(ref quotient, LimbsPerWord + 1) | Unsafe.Add(ref quotient, LimbsPerWord + 2) |
+                    Unsafe.Add(ref quotient, LimbsPerWord + 3);
+                ulong divisor1 = Unsafe.Add(ref quotient, 1);
+                ulong divisor2 = Unsafe.Add(ref quotient, 2);
+                ulong divisor3 = Unsafe.Add(ref quotient, 3);
+                if ((high | divisor1 | divisor2 | divisor3) == 0)
                 {
                     // Tested apart, so the JIT sees the divisor is not zero and keeps no exception path, whose call
                     // would make the handler save its return address. A zero divisor leaves the zero its slot holds.
+                    ulong divisor = quotient;
                     if (divisor != 0)
-                        quotient = dividend / divisor;
-                }
-                else if (TryGetLog2(ref quotient, out int shift))
-                {
-                    CopyWord(ref dividend, ref quotient);
-                    ShiftRight(ref quotient, shift);
+                        quotient = Unsafe.Add(ref quotient, LimbsPerWord) / divisor;
                 }
                 else if (ZiskFlag.IsActive)
                 {
-                    // The hinted division makes no call, so it runs here with no second dispatch. A zero divisor
-                    // leaves the zero its slot holds; a hint that fails its check goes to the library's division,
-                    // which halts on one.
-                    ulong* divisorWord = (ulong*)Unsafe.AsPointer(ref quotient);
-                    if (!IsZeroWord(ref quotient) && !ZiskArithmetic.TryDivide(divisorWord + LimbsPerWord, divisorWord, divisorWord))
+                    // The divisor's set bits: none for zero, which leaves the zero its slot holds, and one for a
+                    // power of two. The count holds one register, where the exponent's search holds the limbs.
+                    int bits = BitOperations.PopCount(quotient) + BitOperations.PopCount(divisor1) +
+                        BitOperations.PopCount(divisor2) + BitOperations.PopCount(divisor3);
+                    if ((uint)bits < 2)
                     {
-                        nint wide = Entry(&ExecuteDivOfWideOperands);
-                        return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, wide);
+                        if (bits != 0)
+                        {
+                            nint shifted = Entry(&ExecuteDivByPowerOfTwo);
+                            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shifted);
+                        }
                     }
+                    else
+                    {
+                        // The hinted division makes no call, so it runs here with no second dispatch. A hint that
+                        // fails its check goes to the library's division, which halts on one.
+                        ulong* divisorWord = (ulong*)Unsafe.AsPointer(ref quotient);
+                        if (!ZiskArithmetic.TryDivide(divisorWord + LimbsPerWord, divisorWord, divisorWord))
+                        {
+                            nint wide = Entry(&ExecuteDivOfWideOperands);
+                            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, wide);
+                        }
+                    }
+                }
+                else if (TryGetLog2(ref quotient, out int shift))
+                {
+                    CopyWord(ref Unsafe.Add(ref quotient, LimbsPerWord), ref quotient);
+                    ShiftRight(ref quotient, shift);
                 }
                 else
                 {
@@ -4398,6 +4418,32 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
             nint shared = Entry(&ExecuteOpcode<Math2Opcode<EvmInstructions.OpDiv, OffFlag>, OffFlag, OffFlag, OnFlag>);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
+        }
+
+        /// <summary>The rest of <see cref="ExecuteDiv"/> in the ZisK guest for a divisor that is a power of two, which it shifts out.</summary>
+        /// <remarks>Entered only from there, with the stack checked and the gas charged.</remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static EvmExceptionType ExecuteDivByPowerOfTwo(
+            ref EvmStack stack,
+            nuint gas,
+            ref DispatchState state,
+            ref byte ip,
+            nint head,
+            nint* handlers,
+            ref byte code,
+            ref byte sp)
+        {
+            ref ulong quotient = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 2));
+            TryGetLog2(ref quotient, out int shift);
+            CopyWord(ref Unsafe.Add(ref quotient, LimbsPerWord), ref quotient);
+            ShiftRight(ref quotient, shift);
+
+            head--;
+            sp = ref Moved(ref sp, -1);
+            ip = ref Unsafe.Add(ref ip, 1);
+            nint next = NextHandler(handlers, ref ip);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
         }
 
         /// <summary>The rest of <see cref="ExecuteDiv"/>, for a zero divisor, or wider operands whose divisor is not a power of two.</summary>

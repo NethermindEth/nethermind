@@ -87,13 +87,10 @@ internal static unsafe class ZiskArithmetic
         DivisionBlock* block = (DivisionBlock*)Unsafe.AsPointer(ref s_division);
         ulong* words = (ulong*)block;
         DivisionHint(a, b, words);
-        if (block->Product.A is null)
-            SetUpProduct(block);
-
         block->Product.B = b;
         Accelerators.Arith256(&block->Product);
         // The quotient, the remainder, then the product's low and high halves.
-        if (CompareWords(words + 8, a) != 0 || (words[12] | words[13] | words[14] | words[15]) != 0 ||
+        if (CompareWords(words + 8, a) != 0 || CompareWords(words + 12, (ulong*)&block->Zero) != 0 ||
             !IsRemainderBelow(words, b))
         {
             return false;
@@ -109,6 +106,7 @@ internal static unsafe class ZiskArithmetic
     {
         public Words16 Words;
         public Accelerators.Arith256Parameters Product;
+        public UInt256 Zero;
     }
 
     // Written only through pointers: the hint's copy and the product's fields.
@@ -122,10 +120,10 @@ internal static unsafe class ZiskArithmetic
         private ulong _element;
     }
 
-    // In line: a call, even one never taken, would give the DIV handler a frame.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void SetUpProduct(DivisionBlock* block)
+    /// <summary>Presets the product block of <see cref="TryDivide"/>; call once before the first division.</summary>
+    public static void SetUpDivision()
     {
+        DivisionBlock* block = (DivisionBlock*)Unsafe.AsPointer(ref s_division);
         ulong* words = (ulong*)block;
         block->Product.A = words;
         block->Product.C = words + 4;
@@ -154,5 +152,5 @@ internal static unsafe class ZiskArithmetic
 
     // The JIT emits one 32-byte DMA compare in place, which gives zero for equal words.
     [DllImport("*", EntryPoint = "zisk_compare_words"), SuppressGCTransition]
-    private static extern int CompareWords(ulong* a, ulong* b);
+    private static extern nint CompareWords(ulong* a, ulong* b);
 }

@@ -111,6 +111,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                 paired.AsSpan(FollowerHandlersLength, filled).CopyTo(paired.AsSpan(FollowerHandlersLength + filled));
         }
 
+        if (ZiskFlag.IsActive) ZiskArithmetic.SetUpDivision();
         RawCalliHelper.ConfigurePairs(handlers, paired);
         return paired;
     }
