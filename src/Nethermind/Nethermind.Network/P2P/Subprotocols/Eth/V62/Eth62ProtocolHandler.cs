@@ -518,7 +518,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             Send(statusMessage);
         }
 
-        public override void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode)
+        public override void NotifyOfNewBlock(Block block, SendBlockMode mode)
         {
             if (!CanGossip || !_gossipPolicy.ShouldGossipBlock(block.Header))
             {
@@ -534,9 +534,10 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62
             {
                 switch (mode)
                 {
-                    case SendBlockMode.FullBlock:
+                    case SendBlockMode.FullBlock when SyncServer.GetTotalDifficulty(block.Header) is { } totalDifficulty:
                         SendNewBlock(block, totalDifficulty);
                         break;
+                    case SendBlockMode.FullBlock:
                     case SendBlockMode.HashOnly:
                         HintNewBlock(block.Hash, block.Number);
                         break;

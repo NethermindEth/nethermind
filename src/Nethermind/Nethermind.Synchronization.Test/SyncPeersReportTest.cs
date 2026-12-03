@@ -6,7 +6,6 @@ using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.P2P;
@@ -187,7 +186,7 @@ namespace Nethermind.Synchronization.Test
                 throw new NotImplementedException();
             protected override bool HandleMessageCore(ZeroPacket message) =>
                 throw new NotImplementedException();
-            public override void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode) =>
+            public override void NotifyOfNewBlock(Block block, SendBlockMode mode) =>
                 throw new NotImplementedException();
             protected override void OnDisposed() =>
                 throw new NotImplementedException();

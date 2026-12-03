@@ -56,7 +56,7 @@ public class BaseSyncPeerMock : ISyncPeer, ISnapSyncPeer
     public virtual Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token) =>
         throw new System.NotImplementedException();
 
-    public virtual void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode) =>
+    public virtual void NotifyOfNewBlock(Block block, SendBlockMode mode) =>
         throw new System.NotImplementedException();
 
     public Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> blockHash, CancellationToken token) =>

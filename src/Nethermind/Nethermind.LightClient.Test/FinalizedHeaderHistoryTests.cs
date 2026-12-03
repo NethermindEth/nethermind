@@ -968,7 +968,7 @@ public class FinalizedHeaderHistoryTests
         public Task<IOwnedReadOnlyList<TxReceipt[]?>> GetReceipts(IReadOnlyList<Hash256> hashes, CancellationToken token) => throw new NotSupportedException();
         public Task<IByteArrayList> GetNodeData(IReadOnlyList<Hash256> hashes, CancellationToken token) => throw new NotSupportedException();
         public void Disconnect(DisconnectReason reason, string details) => throw new NotSupportedException();
-        public void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode) => throw new NotSupportedException();
+        public void NotifyOfNewBlock(Block block, SendBlockMode mode) => throw new NotSupportedException();
         public void SendNewTransactions(ReadOnlySpan<Transaction> transactions, bool sendFullTx) => throw new NotSupportedException();
         public void RegisterSatelliteProtocol<T>(string protocol, T handler) where T : class => throw new NotSupportedException();
         public bool TryGetSatelliteProtocol<T>(string protocol, out T handler) where T : class => throw new NotSupportedException();

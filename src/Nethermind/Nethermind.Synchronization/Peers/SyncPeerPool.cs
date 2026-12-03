@@ -483,7 +483,7 @@ namespace Nethermind.Synchronization.Peers
                             if (block is not null) // can be null if fast syncing headers only
                             {
                                 if (_logger.IsDebug) _logger.Debug($"Sending my best block {block} to {syncPeer:hide}");
-                                notifyPeerBlock(this, new PeerBlockNotificationEventArgs(syncPeer, block, syncPeerTD));
+                                notifyPeerBlock(this, new PeerBlockNotificationEventArgs(syncPeer, block));
                             }
                         }
                     }

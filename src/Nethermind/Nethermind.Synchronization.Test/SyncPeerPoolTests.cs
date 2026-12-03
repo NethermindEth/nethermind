@@ -128,7 +128,7 @@ public class SyncPeerPoolTests
             return await Task.FromResult(HeadHeaderUnavailable ? null : HeaderToReturn ?? Build.A.BlockHeader.TestObject);
         }
 
-        public void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode)
+        public void NotifyOfNewBlock(Block block, SendBlockMode mode)
         {
         }
 
