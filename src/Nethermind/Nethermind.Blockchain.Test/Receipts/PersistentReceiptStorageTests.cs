@@ -351,7 +351,7 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
     }
 
     [Test]
-    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values] bool legacyHashKeys)
+    public void Prefetch_reads_the_receipts_and_bodies_of_the_blocks([Values] bool legacyHashKeys, [Values(null, true, false)] bool? prefetchBodies)
     {
         using PrefetchingTestDb receiptsBlocksDb = new();
         if (legacyHashKeys) receiptsBlocksDb.Set(Keccak.Zero, [1]);
@@ -361,14 +361,52 @@ public class PersistentReceiptStorageTests(bool useCompactReceipts)
         PersistentReceiptStorage storage = new(receiptsDb, _specProvider, _receiptsRecovery, _blockTree, new BlockStore(blocksDb), _receiptConfig, _decoder, logManager: _logManager);
         Block block = Build.A.Block.WithNumber(3).TestObject;
         byte[] key = Bytes.Concat(block.Number.ToBigEndianByteArray(), block.Hash!.BytesToArray());
+        (ulong Number, ValueHash256 Hash)[] blocks = [(block.Number, block.Hash!.ValueHash256)];
 
-        storage.Prefetch(new[] { (block.Number, block.Hash!.ValueHash256) });
+        if (prefetchBodies is { } flag)
+        {
+            storage.Prefetch(blocks, flag);
+        }
+        else
+        {
+            storage.Prefetch(blocks);
+        }
 
+        bool expectsBodies = prefetchBodies ?? true;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(receiptsBlocksDb.Prefetches, legacyHashKeys ? Is.Empty : Is.EqualTo(new[] { new[] { key } }));
-            Assert.That(blocksDb.Prefetches, Is.EqualTo(new[] { new[] { key } }));
+            Assert.That(blocksDb.Prefetches, expectsBodies ? Is.EqualTo(new[] { new[] { key } }) : Is.Empty);
         }
+    }
+
+    [Test]
+    public void Prefetch_overload_dispatches_to_single_argument_override([Values] bool prefetchBodies)
+    {
+        LegacyPrefetchReceiptFinder legacyFinder = new();
+        IReceiptFinder finder = legacyFinder;
+        (ulong Number, ValueHash256 Hash)[] blocks = [(3UL, TestItem.KeccakA.ValueHash256)];
+
+        finder.Prefetch(blocks, prefetchBodies);
+
+        Assert.That(legacyFinder.PrefetchedBlocks, Is.EqualTo(blocks));
+    }
+
+    private sealed class LegacyPrefetchReceiptFinder : IReceiptFinder
+    {
+        public (ulong Number, ValueHash256 Hash)[]? PrefetchedBlocks { get; private set; }
+
+        public Hash256? FindBlockHash(Hash256 txHash) => null;
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
+        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
+        {
+            iterator = default;
+            return false;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => PrefetchedBlocks = blocks.ToArray();
     }
 
     [Test]

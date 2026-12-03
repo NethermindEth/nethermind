@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -16,6 +17,7 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Container;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
@@ -180,6 +182,57 @@ public class OptimismModuleTests
             Assert.That(receiptFinder.TryAppendNetworkReceipts(Build.A.BlockHeader.TestObject, withBloom: false, destination), Is.False);
             Assert.That(receiptFinder.Get(TestItem.KeccakA), Is.SameAs(receipts));
             inner.DidNotReceiveWithAnyArgs().TryAppendNetworkReceipts(Arg.Any<BlockHeader>(), Arg.Any<bool>(), Arg.Any<ArrayPoolList<byte>>());
+        }
+    }
+
+    [Test]
+    public void Receipt_finder_forwards_prefetch_to_inner_finder([Values(null, true, false)] bool? prefetchBodies)
+    {
+        PrefetchRecordingReceiptFinder inner = new();
+        OptimismReceiptFinder receiptFinder = new(inner);
+        (ulong Number, ValueHash256 Hash)[] blocks = [(3UL, TestItem.KeccakA.ValueHash256), (5UL, TestItem.KeccakB.ValueHash256)];
+
+        if (prefetchBodies is { } flag)
+        {
+            receiptFinder.Prefetch(blocks, flag);
+        }
+        else
+        {
+            receiptFinder.Prefetch(blocks);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(inner.LastBlocks, Is.EqualTo(blocks));
+            Assert.That(inner.LastPrefetchBodies, Is.EqualTo(prefetchBodies));
+        }
+    }
+
+    private sealed class PrefetchRecordingReceiptFinder : IReceiptFinder
+    {
+        public (ulong Number, ValueHash256 Hash)[]? LastBlocks { get; private set; }
+        public bool? LastPrefetchBodies { get; private set; }
+
+        public Hash256? FindBlockHash(Hash256 txHash) => null;
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
+        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
+        {
+            iterator = default;
+            return false;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks)
+        {
+            LastBlocks = blocks.ToArray();
+            LastPrefetchBodies = null;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies)
+        {
+            LastBlocks = blocks.ToArray();
+            LastPrefetchBodies = prefetchBodies;
         }
     }
 

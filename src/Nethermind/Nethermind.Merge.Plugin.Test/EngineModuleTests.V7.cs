@@ -45,6 +45,7 @@ using Nethermind.Merge.Plugin.Handlers;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Json;
 using Nethermind.Serialization.Rlp;
+using Nethermind.Serialization.Rlp.Eip7928;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
 using Nethermind.State;
@@ -77,24 +78,49 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public void Inclusion_list_committed_state_uses_latest_bal_values([Values(0U, 1U)] uint priorIndex)
+    public void Inclusion_list_committed_state_uses_latest_bal_values([Values(0U, 1U)] uint priorIndex, [Values] bool generated)
     {
         byte[] delegation = [.. Eip7702Constants.DelegationHeader, .. TestItem.AddressA.Bytes];
-        AccountStruct finalAccount = new(8, 2.Ether, Keccak.EmptyTreeHash, ValueKeccak.Compute([0x00]));
+        AccountStruct finalAccount = new(9, 3.Ether, Keccak.EmptyTreeHash, ValueKeccak.Compute([0x00]));
         IReadOnlyStateProvider committed = Substitute.For<IReadOnlyStateProvider>();
         committed.TryGetAccount(TestItem.AddressB, out Arg.Any<AccountStruct>()).Returns(call => { call[1] = finalAccount; return true; });
         ValueHash256 oldCodeHash = ValueKeccak.Compute(delegation);
-        ReadOnlyAccountChanges changes = new(TestItem.AddressB, [], [],
-            [new(priorIndex, 1.Ether), new(2, 2.Ether)], [new(priorIndex, 7), new(2, 8)],
-            [new(priorIndex, delegation), new(2, [0x00])]);
-        InclusionListCommittedState state = new(committed, 2, () => new([changes], 1),
-            () => throw new AssertionException("A complete BAL prefix must not require parent state."));
+        byte[] initialCode = [0x01];
+        GeneratedBlockAccessList list = new();
+        if (priorIndex == 1)
+        {
+            BlockAccessListAtIndex first = new() { Index = 0 };
+            first.AddBalanceChange(TestItem.AddressB, 0, 1.Ether);
+            first.AddNonceChange(TestItem.AddressB, 0, 7);
+            first.AddCodeChange(TestItem.AddressB, default, initialCode);
+            first.AddStorageChange(TestItem.AddressB, UInt256.One, 0, 4);
+            list.Merge(first);
+        }
+        BlockAccessListAtIndex prior = new() { Index = priorIndex };
+        prior.AddBalanceChange(TestItem.AddressB, 1.Ether, 2.Ether);
+        prior.AddNonceChange(TestItem.AddressB, 7, 8);
+        prior.AddCodeChange(TestItem.AddressB, initialCode, delegation);
+        prior.AddStorageChange(TestItem.AddressB, UInt256.One, 4, 6);
+        BlockAccessListAtIndex final = new() { Index = 2 };
+        final.AddBalanceChange(TestItem.AddressB, 2.Ether, 3.Ether);
+        final.AddNonceChange(TestItem.AddressB, 8, 9);
+        final.AddCodeChange(TestItem.AddressB, delegation, new byte[] { 0 });
+        final.AddStorageChange(TestItem.AddressB, UInt256.One, 6, 5);
+        list.Merge(prior);
+        list.Merge(final);
+        InclusionListCommittedState state = new(committed, 2,
+            () => generated ? throw new AssertionException("Generated BAL must be read directly")
+                : BlockAccessListDecoder.Instance.Decode(BlockAccessListDecoder.EncodeToBytes(list)),
+            () => throw new AssertionException("A complete BAL prefix must not require parent state."))
+        { Generated = generated ? list : null };
 
         state.TryGetAccount(TestItem.AddressB, out AccountStruct account);
+        state.Get(new StorageCell(TestItem.AddressB, UInt256.One), out UInt256 storage);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(account.Balance, Is.EqualTo(1.Ether));
-            Assert.That(account.Nonce, Is.EqualTo(7));
+            Assert.That(storage, Is.EqualTo((UInt256)6));
+            Assert.That(account.Balance, Is.EqualTo(2.Ether));
+            Assert.That(account.Nonce, Is.EqualTo(8));
             Assert.That(account.CodeHash, Is.EqualTo(oldCodeHash));
             Assert.That(((IReadOnlyStateProvider)state).IsDelegatedCode(TestItem.AddressB), Is.True);
             Assert.That(state.Available, Is.True);

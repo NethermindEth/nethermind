@@ -730,10 +730,17 @@ namespace Nethermind.Blockchain.Receipts
 
         /// <inheritdoc/>
         /// <remarks>Also prefetches the block bodies, which the compact receipts encoding needs. Receipts stored under hash keys are not prefetched.</remarks>
-        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks)
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks) => Prefetch(blocks, prefetchBodies: true);
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Prefetches block bodies only when <paramref name="prefetchBodies"/> is <see langword="true"/>; when <see langword="false"/>,
+        /// prefetches receipt keys only and leaves body reads lazy. Receipts stored under hash keys are not prefetched.
+        /// </remarks>
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies)
         {
             if (!_legacyHashKey) KeyValueStoreExtensions.PrefetchBlockNumPrefixed(_receiptsDb, blocks);
-            _blockStore.Prefetch(blocks);
+            if (prefetchBodies) _blockStore.Prefetch(blocks);
         }
 
         /// <inheritdoc/>

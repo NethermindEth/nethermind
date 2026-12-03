@@ -12,11 +12,13 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
+using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -42,6 +44,9 @@ public class InclusionListValidatorTests
 
             yield return Case("Full block is satisfied", [_validTx], true, gasUsed: 30_000_000);
             yield return Case("All IL txs included", [_validTx], true, blockTxs: [_validTx]);
+            Transaction second = BuildTx(to: TestItem.AddressB);
+            Transaction third = BuildTx(to: TestItem.AddressC);
+            yield return Case("Reordered entries after an included prefix", [_validTx, third, second], true, [_validTx, second, third]);
             yield return Case("Appendable IL tx excluded", [_validTx], false);
             yield return Case("Empty IL", [], true);
             yield return Case("Sender lacks balance", [BuildTx(value: 100.Ether, to: TestItem.AddressB)], true);

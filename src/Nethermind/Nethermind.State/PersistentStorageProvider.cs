@@ -41,6 +41,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     private OptimizedDictionary<AddressAsKey, PerContractState>? _spareStorages;
     private readonly OptimizedDictionary<AddressAsKey, bool> _toUpdateRoots = [];
 
+    internal bool HasRootsToUpdate => _toUpdateRoots.Count > 0;
+
     /// <summary>
     /// <see href="https://eips.ethereum.org/EIPS/eip-1283"/>
     /// </summary>
@@ -60,6 +62,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
     // The low bit belongs to StorageChangeTrace.IsInitialValue; zero means never captured.
     private ulong _originalsRound = 2;
+
+    internal bool HasCachedStorage(Address address) => _storages.ContainsKey(address);
 
     /// <summary>Detects cached storage that would shadow an overlay, since contract reads consult local changes before the backend.</summary>
     internal bool HasCachedStorage(IStateReadOverlay overlay)
