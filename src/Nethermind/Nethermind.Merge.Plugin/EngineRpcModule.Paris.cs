@@ -141,20 +141,16 @@ public partial class EngineRpcModule : IEngineRpcModule
             try
             {
                 using ExecutionPayloadPreparation? preparation = prepareTogether ? new(executionPayload, deferRoot: true) : null;
-                using CancellationTokenSource? recovery = prepareTogether ? new() : null;
                 if (preparation is not null &&
-                    ValidateParams(preparation, () => handler!.StartSenderRecovery(executionPayload, recovery!.Token)) is { } rejected)
-                {
-                    recovery!.Cancel();
+                    ValidateParams(preparation, () => handler!.StartSenderRecovery(executionPayload, preparation.SenderRecoveryToken)) is { } rejected)
                     return rejected;
-                }
                 startTime = Stopwatch.GetTimestamp();
                 IDisposable? region = _gcKeeper.TryStartNoGCRegion();
                 try
                 {
                     ResultWrapper<PayloadStatusV1> result = preparation is null
                         ? await _newPayloadV1Handler.HandleAsync(executionPayload)
-                        : await handler!.HandleAsync(executionPayload, preparation, recovery!);
+                        : await handler!.HandleAsync(executionPayload, preparation);
                     // The answer is out before the block is committed; the region stays for the commit's allocations
                     // and ends when the block leaves the queue, on the thread that sees it leave.
                     _ = EndNoGCRegionAfterCommitAsync(region, executionPayload.BlockHash);

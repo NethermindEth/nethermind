@@ -180,13 +180,12 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     public async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request)
     {
         using ExecutionPayloadPreparation preparation = new(request);
-        using CancellationTokenSource senderRecoveryCancellation = new();
-        return await HandleAsync(request, preparation, senderRecoveryCancellation);
+        return await HandleAsync(request, preparation);
     }
 
-    internal async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request, ExecutionPayloadPreparation preparation,
-        CancellationTokenSource senderRecoveryCancellation)
+    internal async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request, ExecutionPayloadPreparation preparation)
     {
+        using CancellationTokenSource senderRecoveryCancellation = preparation.TakeSenderRecovery();
         long deadline = _timeProvider.GetTimestamp() + (long)(_timeout.TotalSeconds * _timeProvider.TimestampFrequency);
         Result<Block> decodingResult;
         using (preparation.Enter())
