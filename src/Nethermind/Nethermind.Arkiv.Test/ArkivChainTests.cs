@@ -34,6 +34,7 @@ namespace Nethermind.Arkiv.Test;
 public class ArkivChainTests
 {
     private static readonly byte[] HeadKey = [0x05, (byte)'H'];
+    private static readonly byte[] PendingKey = [0x05, (byte)'P'];
     private static readonly byte[] RestoreJournalKey = [0x05, (byte)'R'];
 
     private string _directory = null!;
@@ -570,6 +571,7 @@ public class ArkivChainTests
         _db = db;
         int firstEntity = RabdiFixture.EntityBlockIndexes.First();
         Block block = RabdiFixture.Blocks[firstEntity];
+        Hash256 persistedNativeTag;
         using (ArkivChain chain = Open(checkpointInterval: block.Number, holdHeadBlock: true))
         {
             for (int i = 0; i < firstEntity; i++) chain.Execute(RabdiFixture.Blocks[i], commit: true);
@@ -581,19 +583,40 @@ public class ArkivChainTests
                 Assert.That(held.Entities, Is.Not.Empty);
                 Assert.That(failure, Is.Not.Null);
             }
+            persistedNativeTag = new Hash256(ArkivNative.Head(chain.Handle).AsSpan(sizeof(ulong), Hash256.Size));
         }
 
         string checkpointRoot = Path.Combine(_directory, "store.checkpoints");
         string checkpoint = Path.Combine(checkpointRoot, $"{block.Number:D12}-{block.Hash}");
         Assert.That(Directory.Exists(checkpoint), Is.False);
+        byte[]? pending = _db.Get(PendingKey);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persistedNativeTag, Is.EqualTo(block.Hash!));
+            Assert.That(pending, Is.Not.Null);
+            if (pending is not null)
+            {
+                Assert.That(pending, Has.Length.EqualTo(sizeof(ulong) + Hash256.Size));
+                if (pending.Length == sizeof(ulong) + Hash256.Size)
+                {
+                    Assert.That(BinaryPrimitives.ReadUInt64BigEndian(pending), Is.EqualTo(block.Number));
+                    Assert.That(new Hash256(pending.AsSpan(sizeof(ulong))), Is.EqualTo(persistedNativeTag));
+                }
+            }
+        }
 
         using ArkivChain reopened = Open(checkpointInterval: block.Number, holdHeadBlock: true);
         bool resultFound = reopened.TryGetResult(block.Hash!, out ArkivBlockResult result);
         Assert.That(resultFound, Is.True);
+        Hash256 reopenedNativeTag = new(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(Directory.GetDirectories(checkpointRoot), Is.EqualTo(new[] { checkpoint }));
             Assert.That(reopened.Head, Is.EqualTo((block.Number, block.Hash!)));
+            Assert.That(reopenedNativeTag, Is.EqualTo(block.Hash!));
+            bool checkpointRootExists = Directory.Exists(checkpointRoot);
+            Assert.That(checkpointRootExists, Is.True);
+            string[] checkpointDirectories = checkpointRootExists ? Directory.GetDirectories(checkpointRoot) : [];
+            Assert.That(checkpointDirectories, Is.EqualTo(new[] { checkpoint }));
             Assert.That(result.StateRoot, Is.EqualTo(block.StateRoot!));
         }
         Assert.That(result.Entities, Is.Not.Empty);
