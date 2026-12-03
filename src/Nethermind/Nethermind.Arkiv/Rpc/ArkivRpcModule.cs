@@ -53,15 +53,11 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
         }, requested);
     }
 
-    public ResultWrapper<JsonElement?> arkiv_query(string query, JsonElement? options = null)
-    {
-        return ReadAtCanonical(_ => Native("arkiv_query", Params(query, options)));
-    }
+    public ResultWrapper<JsonElement?> arkiv_query(string query, JsonElement? options = null) =>
+        ReadAtCanonical(_ => Native("arkiv_query", Params(query, options)));
 
-    public ResultWrapper<JsonElement?> arkiv_getEntityCount(JsonElement? request = null)
-    {
-        return ReadAtCanonical(_ => Native("arkiv_getEntityCount", Params(request)));
-    }
+    public ResultWrapper<JsonElement?> arkiv_getEntityCount(JsonElement? request = null) =>
+        ReadAtCanonical(_ => Native("arkiv_getEntityCount", Params(request)));
 
     public ResultWrapper<JsonElement?> arkiv_getBlockTiming()
     {
