@@ -9,6 +9,7 @@ using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Find;
 using Nethermind.Config;
@@ -233,6 +234,34 @@ public partial class DebugRpcModuleTests
             if (spec.IsEip658Enabled)
                 Assert.That(preparations, Is.InRange(1, 2), "a failed call can reopen the scope");
         }
+    }
+
+    [Test]
+    public async Task Debug_traceCallMany_reapplies_balance_override_after_DAO_transition()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Frontier.Instance)
+        {
+            DaoBlockNumber = 1,
+            ForkOnBlockNumber = 1,
+            NextForkSpec = Byzantium.Instance
+        });
+        Address account = DaoData.DaoAccounts[0];
+        object options = new
+        {
+            streamMode = false,
+            blockOverrides = new { number = "0x1" },
+            stateOverrides = new Dictionary<Address, object>
+            {
+                [account] = new { balance = "0x2a", code = "0x303160005260206000f3" }
+            }
+        };
+        TransactionForRpc call = CreateTransaction(from: TestItem.AddressA, to: account, value: 0, gas: 100_000);
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany",
+            new[] { CreateBundle(call, call) }, "latest", options);
+
+        const string balance = "0x000000000000000000000000000000000000000000000000000000000000002a";
+        JToken? traces = JToken.Parse(response)["result"]?[0];
+        Assert.That(traces?.Select(trace => (string?)trace["returnValue"]), Is.EqualTo(new[] { balance, balance }), response);
     }
 
     [Test]

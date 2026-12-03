@@ -45,10 +45,12 @@ public sealed class TransactionTraceBlockProcessor(
     private protected override void ApplyPreExecutionChanges(Block block, IReleaseSpec spec, IBlockTracer blockTracer)
     {
         if (blockTracer is TransactionTraceBoundary { CallBatch: { } batch }
-            && spec.IsEip658Enabled && !_balManager.Enabled && !_balManager.ForceConstructGeneratedBlockAccessList)
+            && spec.IsEip658Enabled && block.Number != _specProvider.DaoBlockNumber
+            && !_balManager.Enabled && !_balManager.ForceConstructGeneratedBlockAccessList)
         {
             // The baseline includes the system calls and overrides. Earlier forks commit receipt roots,
-            // and an active BAL manager must observe the system calls for each new block.
+            // the DAO transition runs before overrides on every call, and an active BAL manager
+            // must observe the system calls for each new block.
             batch.CanReuse = true;
             if (batch.Prepared) return;
         }
