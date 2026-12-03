@@ -254,38 +254,43 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
-    public async Task Sizes_the_buffer_of_a_frame_from_the_bytes_already_received()
+    public async Task Sizes_the_buffer_of_a_frame_from_the_bytes_already_received([Values] bool separateHeader)
     {
         TaskCompletionSource handling = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(maxQueuedReceiveBytes: 1, onReceive: _ => handling.Task.Wait());
+        TaskCompletionSource decoded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(afterDecoding: () =>
+        {
+            if (decoded.TrySetResult()) handling.Task.Wait(Timeout);
+        });
         byte[] first = Content(100, 2);
         byte[] content = Content(3 * Frame.InitialPartialFrameBufferSize + 1000, 1);
         // Frames are encoded in the order they are sent, since each one advances the peer's cipher and MAC.
-        byte[] firstFrame = test.Peer.Encode(0x11, first, EncodingMode.Framed);
+        byte[] firstFrame = separateHeader ? [] : test.Peer.Encode(0x11, first, EncodingMode.Framed);
         byte[] frame = EncryptSingleFrame(test.Peer, 0x10, content);
 
-        // The first packet holds the processing thread, so the frame loop stops before the large frame while the receive
-        // loop reads all of it, in receive segments smaller than the frame.
+        // Pause after the first packet or the header so the receive loop buffers the rest across multiple segments.
         int rentals;
         try
         {
-            await test.Peer.SendAsync(firstFrame);
-            Assert.That(() => test.Connection.QueuedReceiveBytes, Is.GreaterThan(0).After(5000, 10));
+            int offset = separateHeader ? Frame.HeaderSize + Frame.MacSize : 0;
+            await test.Peer.SendAsync(separateHeader ? frame[..offset] : firstFrame);
+            await decoded.Task.WaitAsync(Timeout);
             long received = test.Socket.Received;
             rentals = test.Pool.Rented.Length;
-            await test.Peer.SendAsync(frame);
-            Assert.That(() => test.Socket.ReceivedBeforeLastReceive, Is.EqualTo(received + frame.Length).After(5000, 10), "the frame is in the pipe");
+            await test.Peer.SendAsync(frame[offset..]);
+            Assert.That(() => test.Socket.ReceivedBeforeLastReceive, Is.EqualTo(received + frame.Length - offset).After(5000, 10), "the frame is in the pipe");
         }
         finally
         {
             handling.TrySetResult();
         }
 
-        await test.WaitForEventsAsync(2);
+        await test.WaitForEventsAsync(separateHeader ? 1 : 2);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x11, first), (0x10, content) }));
+            (byte, byte[])[] expected = separateHeader ? [(0x10, content)] : [(0x11, first), (0x10, content)];
+            Assert.That(test.Packets, Is.EqualTo(expected));
             Assert.That(test.Pool.Rented[rentals..], Is.EqualTo(new[] { frame.Length - Frame.MacSize - Frame.MacSize }),
                 "a frame already received is held in one buffer of its size");
         }

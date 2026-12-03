@@ -333,13 +333,13 @@ public class ZeroNettyFrameDecoderTests
         try
         {
             channel.WriteInbound(detector.Allocator.Buffer(headerLength).WriteBytes(wire, 0, headerLength));
-            Assert.That(allocator.Requested, Is.EqualTo(new[] { Frame.InitialPartialFrameBufferSize }), "an authenticated header alone does not reserve the frame size");
+            Assert.That(allocator.Requested, Is.Empty, "the decoder waits for the first payload block to rent a buffer");
             channel.WriteInbound(detector.Allocator.Buffer(split - headerLength).WriteBytes(wire, headerLength, split - headerLength));
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(channel.ReadInbound<IByteBuffer>(), Is.Null);
-                Assert.That(allocator.Allocated[0].Capacity, Is.EqualTo(2 * Frame.InitialPartialFrameBufferSize),
-                    "the buffer doubles with the payload rather than jumping to the frame size");
+                Assert.That(allocator.Allocated[0].Capacity, Is.EqualTo(Frame.HeaderSize + split - headerLength),
+                    "the first buffer holds the header and the payload received");
             }
             if (end == PartialFrameEnd.Truncated)
             {

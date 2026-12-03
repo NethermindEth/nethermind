@@ -656,7 +656,7 @@ internal sealed class SocketRlpxConnection(
                             ciphertext = block[..length];
                         }
 
-                        EnsureFrameCapacity(_frameFilled + length);
+                        if (_frameFilled + length > _frame!.Length) GrowFrameBuffer(input.Remaining);
                         _decoder!.AbsorbPayload(ciphertext);
                         _decoder.DecryptPayload(ciphertext, _frame.AsSpan(_frameFilled, length));
                         input.Advance(length);
@@ -690,15 +690,12 @@ internal sealed class SocketRlpxConnection(
 
     /// <summary>Replaces the frame buffer with a larger one that keeps the bytes filled so far, when it is too small.</summary>
     /// <remarks>Doubling keeps the bytes copied to less than twice the frame size in total.</remarks>
-    private void EnsureFrameCapacity(int needed)
+    private void GrowFrameBuffer(long bufferedBytes)
     {
         byte[] frame = _frame!;
-        if (needed <= frame.Length)
-        {
-            return;
-        }
-
-        byte[] grown = _pool.Rent(Math.Min(Frame.HeaderSize + _frameSize, Math.Max(needed, frame.Length * 2)));
+        int frameLength = Frame.HeaderSize + _frameSize;
+        int bufferedEnd = _frameFilled + (int)Math.Min(bufferedBytes, frameLength - _frameFilled);
+        byte[] grown = _pool.Rent(Math.Min(frameLength, Math.Max(bufferedEnd, frame.Length * 2)));
         frame.AsSpan(0, _frameFilled).CopyTo(grown);
         _frame = grown;
         _pool.Return(frame);

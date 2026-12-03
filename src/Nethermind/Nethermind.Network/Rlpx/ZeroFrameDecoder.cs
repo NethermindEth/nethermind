@@ -81,12 +81,13 @@ namespace Nethermind.Network.Rlpx
                                 _state = FrameDecoderState.WaitingForHeader;
                                 break;
                             }
-                            AllocateFrameBuffer(context, input.ReadableBytes); // it will be released by the next handler in the pipeline
+
                             _state = FrameDecoderState.WaitingForPayload;
                             break;
                         }
                     case FrameDecoderState.WaitingForPayload:
                         {
+                            if (_innerBuffer is null) AllocateFrameBuffer(context, input.ReadableBytes);
                             ProcessPayloadBlocks(input);
                             if (_remainingPayloadBlocks == 0)
                             {

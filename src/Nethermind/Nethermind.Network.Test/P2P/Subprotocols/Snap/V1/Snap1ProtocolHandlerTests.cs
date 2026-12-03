@@ -309,8 +309,8 @@ public class Snap1ProtocolHandlerTests
             new MessageSerializationService(SerializerInfo.Create(new GetTrieNodesMessageSerializer())),
             scheduler, LimboLogs.Instance, new SyncConfig(), snapServer);
 
-        // A request of the whole budget is admitted when no other request holds bytes.
-        LeasedPacket first = LeasedPacket.DeliverTrieNodesRequest(handler, socketTransport, budget);
+        // A lone request may exceed the byte budget.
+        LeasedPacket first = LeasedPacket.DeliverTrieNodesRequest(handler, socketTransport, budget + 1);
         Assert.That(scheduler.Count, Is.EqualTo(firstOutcome == "rejected" ? 0 : 1));
         if (scheduler.Count > 0)
         {
