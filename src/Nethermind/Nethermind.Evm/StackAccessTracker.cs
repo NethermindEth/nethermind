@@ -233,10 +233,10 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         [InlineArray(SlotCacheSize)]
         private struct SlotPositions
         {
-            private uint _first;
+            private nuint _first;
         }
 
-        // Each bucket holds two 16-bit journal positions. Checking the full cell handles both rollback
+        // Each bucket holds two half-word journal positions. Checking the full cell handles both rollback
         // and positions that wrap in a large access list.
         private SlotPositions _positions;
         private StorageCell _lastDuplicate;
@@ -269,11 +269,11 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
                 return ReferenceEquals(_cachedAddress, cell.Address) && (_lowSlots & (1UL << (int)cell.Index.u0)) != 0
                     && _removalVersion == AccessedStorageCells.RemovalVersion;
 
-            uint positions = _positions[(int)cell.Index.u0 & (SlotCacheSize - 1)];
-            int position = (int)(positions & ushort.MaxValue);
+            nuint positions = _positions[(int)cell.Index.u0 & (SlotCacheSize - 1)];
+            int position = (int)(uint)(positions & (nuint.MaxValue >> (nuint.Size * 4)));
             ReadOnlySpan<StorageCell> cells = AccessedStorageCells.Items;
             if ((uint)position < (uint)cells.Length && cells[position].Equals(in cell)) return true;
-            int previous = (int)(positions >> 16);
+            int previous = (int)(uint)(positions >> (nuint.Size * 4));
             if ((uint)previous < (uint)cells.Length && cells[previous].Equals(in cell)) return true;
             return ReferenceEquals(_lastDuplicate.Address, cell.Address) && _lastDuplicate.Index.Equals(in cell.Index)
                 && _removalVersion == AccessedStorageCells.RemovalVersion;
@@ -284,8 +284,8 @@ public partial struct StackAccessTracker(bool isTracingAccess) : IDisposable
         {
             if (added && !(cell.Index.IsUint64 && cell.Index.u0 < 64))
             {
-                ref uint positions = ref _positions[(int)cell.Index.u0 & (SlotCacheSize - 1)];
-                positions = (positions << 16) | ((uint)AccessedStorageCells.TakeSnapshot() & ushort.MaxValue);
+                ref nuint positions = ref _positions[(int)cell.Index.u0 & (SlotCacheSize - 1)];
+                positions = (positions << (nuint.Size * 4)) | ((uint)AccessedStorageCells.TakeSnapshot() & (nuint.MaxValue >> (nuint.Size * 4)));
                 return;
             }
 

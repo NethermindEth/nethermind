@@ -38,7 +38,7 @@ public sealed class BalDataMeter
     private UInt256 _firstKey;
     private UInt256 _secondKey;
     // The third distinct mapping key moves both inline keys into the set for the rest of the transaction.
-    private int _keyCount;
+    private nuint _keyCount;
     private ulong _smallSlots;
     private ulong _staticFloor;
     private ulong _floorLimit;

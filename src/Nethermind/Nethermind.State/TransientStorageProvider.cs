@@ -26,8 +26,8 @@ namespace Nethermind.State
                 return;
             }
 
-            ref int head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
-            if (exists && value == CollectionsMarshal.AsSpan(_changes)[head].Value) return;
+            ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
+            if (exists && value == CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value) return;
             PushUpdate(in cell, in value, ref head, exists);
         }
 
@@ -35,14 +35,14 @@ namespace Nethermind.State
         private void SetZero(in StorageCell cell)
         {
             if (_intraBlockCache.Count == 0) return;
-            ref int head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
-            if (Unsafe.IsNullRef(ref head) || CollectionsMarshal.AsSpan(_changes)[head].Value.IsZero) return;
+            ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
+            if (Unsafe.IsNullRef(ref head) || CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value.IsZero) return;
             PushUpdate(in cell, in UInt256.Zero, ref head, exists: true);
         }
 
-        protected override void ClearSlot(in StorageCell cell, ref int head, bool exists)
+        protected override void ClearSlot(in StorageCell cell, ref nint head, bool exists)
         {
-            if (!CollectionsMarshal.AsSpan(_changes)[head].Value.IsZero) base.ClearSlot(in cell, ref head, exists);
+            if (!CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value.IsZero) base.ClearSlot(in cell, ref head, exists);
         }
 
         /// <summary>

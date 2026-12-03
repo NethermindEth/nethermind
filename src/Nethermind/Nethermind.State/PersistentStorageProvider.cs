@@ -126,7 +126,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         HintStorageWrite(in storageCell, currentScope, state);
     }
 
-    protected override void ClearSlot(in StorageCell storageCell, ref int head, bool exists)
+    protected override void ClearSlot(in StorageCell storageCell, ref nint head, bool exists)
     {
         IWorldStateScopeProvider.IScope currentScope = CurrentScope;
         _metrics.IncrementStorageWrites();
@@ -212,16 +212,16 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryGetJournalledTransactionStartValue(in StorageCell storageCell, int currentSnapshot, out UInt256 value)
     {
-        ref int head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
+        ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
         if (!Unsafe.IsNullRef(ref head))
         {
             if (head <= currentSnapshot)
             {
-                value = CollectionsMarshal.AsSpan(_changes)[head].Value;
+                value = CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value;
                 return true;
             }
 
-            int originalIdx = CollectionsMarshal.AsSpan(_changes)[head].OriginalIdx;
+            int originalIdx = CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].OriginalIdx;
             if (originalIdx != -1)
             {
                 value = CollectionsMarshal.AsSpan(_changes)[originalIdx].Value;
@@ -396,10 +396,10 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         // Heads come mostly grouped by contract, so the root set is probed once per run of one.
         Address? lastRootUpdate = null;
         // SaveChange and backend hints must not re-enter the journal while its heads are enumerated.
-        foreach (int head in _intraBlockCache.Values)
+        foreach (nint head in _intraBlockCache.Values)
         {
             Debug.Assert((uint)head < (uint)changes.Length);
-            ref readonly Change change = ref changes[head];
+            ref readonly Change change = ref changes[(int)(uint)head];
             Debug.Assert(change.ChangeType == StorageChangeType.Update);
             Debug.Assert(_intraBlockCache[change.StorageCell] == head);
 
@@ -864,7 +864,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         {
             foreach (KeyValuePair<StorageCell, UInt256> readCell in originalValues)
             {
-                ref int head = ref _intraBlockCache.GetValueRefOrAddDefault(readCell.Key, out bool exists);
+                ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(readCell.Key, out bool exists);
                 if (!exists)
                 {
                     ClearSlot(readCell.Key, ref head, exists: false);
@@ -1215,7 +1215,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         private ulong _lastReadRound;
         private const int SmallSlotCount = 16;
         private UInt256[]? _smallReads;
-        private uint _smallReadMask;
+        private nuint _smallReadMask;
 
         /// <summary>Drops the memo of the last slot read, for anything that can change what a read returns.</summary>
         /// <remarks>Round 0 is never issued, so it is the "no memo" sentinel.</remarks>
@@ -1471,7 +1471,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
                     return;
                 }
 
-                if ((_smallReadMask & (1u << slot)) != 0 && storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
+                if ((_smallReadMask & ((nuint)1 << slot)) != 0 && storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
                 {
                     provider._metrics.IncrementStorageTreeCache();
                     value = _smallReads![slot];
@@ -1508,7 +1508,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             {
                 // Allocate only after a second slot is read again in this round.
                 (_smallReads ??= new UInt256[SmallSlotCount])[slot] = value;
-                _smallReadMask |= 1u << slot;
+                _smallReadMask |= (nuint)1 << slot;
             }
 
             _lastReadIndex = storageCell.Index;

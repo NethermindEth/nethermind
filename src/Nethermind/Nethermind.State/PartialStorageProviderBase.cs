@@ -20,7 +20,7 @@ namespace Nethermind.State
     /// </summary>
     internal abstract class PartialStorageProviderBase(ILogManager logManager)
     {
-        protected readonly OptimizedDictionary<StorageCell, int> _intraBlockCache = [];
+        protected readonly OptimizedDictionary<StorageCell, nint> _intraBlockCache = [];
         protected readonly ILogger _logger = logManager.GetClassLogger<PartialStorageProviderBase>();
         protected readonly List<Change> _changes = [with(Resettable.StartCapacity)];
         private int _protectedPosition = Resettable.EmptyPosition;
@@ -31,7 +31,7 @@ namespace Nethermind.State
         [InlineArray(CachedPositions)]
         private struct JournalPositions
         {
-            private int _first;
+            private nint _first;
         }
 
         private JournalPositions _positions;
@@ -43,11 +43,11 @@ namespace Nethermind.State
         {
             if (_changes.Count <= CachedPositions)
             {
-                int position = _positions[(int)cell.Index.u0 & (CachedPositions - 1)];
+                nint position = _positions[(int)cell.Index.u0 & (CachedPositions - 1)];
                 Span<Change> changes = CollectionsMarshal.AsSpan(_changes);
-                if (position > after && (uint)position < (uint)changes.Length)
+                if (position > after && (nuint)position < (uint)changes.Length)
                 {
-                    ref Change change = ref changes[position];
+                    ref Change change = ref Unsafe.Add(ref MemoryMarshal.GetReference(changes), position);
                     ref readonly StorageCell candidate = ref change.StorageCell;
                     if (ReferenceEquals(candidate.Address, cell.Address) && candidate.Index.Equals(in cell.Index)) return ref change;
                 }
@@ -135,16 +135,16 @@ namespace Nethermind.State
 
                 if (change.PrevIdx == -1)
                 {
-                    if (!_intraBlockCache.Remove(change.StorageCell, out int removed) || removed != position)
+                    if (!_intraBlockCache.Remove(change.StorageCell, out nint removed) || removed != position)
                         ThrowInvalidHead(in change.StorageCell, position);
                 }
                 else
                 {
-                    ref int head = ref _intraBlockCache.GetValueRefOrNullRef(change.StorageCell);
+                    ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(change.StorageCell);
                     if (Unsafe.IsNullRef(ref head) || head != position)
                         ThrowInvalidHead(in change.StorageCell, position);
 
-                    head = change.PrevIdx;
+                    head = (nint)(uint)change.PrevIdx;
                 }
             }
 
@@ -250,11 +250,11 @@ namespace Nethermind.State
                     return true;
                 }
 
-                ref int head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
+                ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
                 if (!Unsafe.IsNullRef(ref head))
                 {
                     if (_changes.Count <= CachedPositions) _positions[(int)storageCell.Index.u0 & (CachedPositions - 1)] = head;
-                    value = CollectionsMarshal.AsSpan(_changes)[head].Value;
+                    value = CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value;
                     return true;
                 }
             }
@@ -286,18 +286,18 @@ namespace Nethermind.State
                 return;
             }
 
-            ref int head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
+            ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(cell, out bool exists);
             PushUpdate(in cell, value, ref head, exists);
         }
 
-        protected void PushUpdate(in StorageCell cell, in UInt256 value, ref int head, bool exists)
+        protected void PushUpdate(in StorageCell cell, in UInt256 value, ref nint head, bool exists)
         {
-            int prevIdx = exists ? head : -1;
+            int prevIdx = exists ? (int)(uint)head : -1;
 
             if (prevIdx > _protectedPosition)
             {
                 // No snapshot can observe the intermediate value of this entry.
-                if (_changes.Count <= CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = prevIdx;
+                if (_changes.Count <= CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = (nint)(uint)prevIdx;
                 CollectionsMarshal.AsSpan(_changes)[prevIdx].Value = value;
                 return;
             }
@@ -306,11 +306,11 @@ namespace Nethermind.State
             // overwritten value as the tx original; later writes carry it forward.
             int currentSnapshot = _transactionChangesSnapshots.TryPeek(out int s) ? s : Resettable.EmptyPosition;
             bool firstWriteThisTx = !exists || head <= currentSnapshot;
-            int originalIdx = firstWriteThisTx ? prevIdx : CollectionsMarshal.AsSpan(_changes)[head].OriginalIdx;
+            int originalIdx = firstWriteThisTx ? prevIdx : CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].OriginalIdx;
 
             int index = _changes.Count;
-            head = index;
-            if (index < CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = index;
+            head = (nint)(uint)index;
+            if (index < CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = (nint)(uint)index;
             CollectionsMarshal.SetCount(_changes, index + 1);
             CollectionsMarshal.AsSpan(_changes)[index].SetUpdate(in cell, in value, prevIdx, originalIdx);
         }
@@ -340,13 +340,13 @@ namespace Nethermind.State
             {
                 if (cell.Address == address)
                 {
-                    ref int head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
+                    ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(cell);
                     ClearSlot(in cell, ref head, exists: true);
                 }
             }
         }
 
-        protected virtual void ClearSlot(in StorageCell cell, ref int head, bool exists) =>
+        protected virtual void ClearSlot(in StorageCell cell, ref nint head, bool exists) =>
             PushUpdate(in cell, UInt256.Zero, ref head, exists);
 
         /// <summary>
