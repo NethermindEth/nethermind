@@ -62,6 +62,26 @@ public class EthereumGasPolicyTests
     }
 
     [Test]
+    public void Wrapped_slot_positions_fall_back_to_the_live_journal()
+    {
+        using StackAccessTracker tracker = new();
+        JournalSet<StorageCell> cells = tracker.AccessedStorageCells;
+        for (int i = 0; i <= ushort.MaxValue; i++) cells.Add(new StorageCell(TestItem.AddressA, (UInt256)i));
+        int snapshot = cells.TakeSnapshot();
+        StorageCell first = new(TestItem.AddressA, new UInt256(0, 1, 0, 0));
+        StorageCell second = new(TestItem.AddressA, new UInt256(0, 2, 0, 0));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracker.WarmUp(in first), Is.True);
+            Assert.That(tracker.WarmUp(in second), Is.True);
+            Assert.That(tracker.WarmUp(in first), Is.False);
+            cells.Restore(snapshot);
+            Assert.That(tracker.IsCold(in first), Is.True);
+            Assert.That(tracker.IsCold(in second), Is.True);
+        }
+    }
+
+    [Test]
     public void Address_hints_respect_journal_removals_and_value_equal_addresses()
     {
         using StackAccessTracker tracker = new();
