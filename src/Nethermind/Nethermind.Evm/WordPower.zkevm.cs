@@ -11,8 +11,11 @@ namespace Nethermind.Evm;
 /// <summary>One 256-bit multiply-add, the step <see cref="WordPower"/> builds a power from.</summary>
 internal unsafe interface IWordProduct
 {
-    /// <summary>Computes <c>A * B + C</c> of <paramref name="block"/> into its <c>Low</c> and <c>High</c> words.</summary>
-    /// <remarks>A result word must not be an operand, as the zkVM may assume that they do not overlap.</remarks>
+    /// <summary>Computes <c>A * B + C</c> of <paramref name="block"/> into its <c>Low</c> word, and its <c>High</c> word if it computes one.</summary>
+    /// <remarks>
+    /// A result word must not be an operand, as the zkVM may assume that they do not overlap. <see cref="WordPower"/>
+    /// does not read <c>High</c>.
+    /// </remarks>
     static abstract void MultiplyAdd(Accelerators.Arith256Parameters* block);
 }
 
@@ -42,7 +45,7 @@ internal static unsafe class WordPower
     {
         const int Zero = 0, High = 4, Square = 8, Value = 16, Count = 24, Product = 28, Sum = 36, Factor = 44;
         // On a 32-byte boundary, as Airbender's delegation takes its operands.
-        ulong* unaligned = stackalloc ulong[48 + 3];
+        byte* unaligned = stackalloc byte[48 * sizeof(ulong) + 31];
         ulong* words = (ulong*)(((nuint)unaligned + 31) & ~(nuint)31);
         Accelerators.Arith256Parameters first, second;
         words[Zero] = 0;
