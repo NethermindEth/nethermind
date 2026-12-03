@@ -312,5 +312,42 @@ namespace Nethermind.TxPool
 
         internal static bool IsOverflowInTxCostAndValue(this Transaction tx, out UInt256 txCost)
             => IsOverflowWhenAddingTxCostToCumulative(tx, UInt256.Zero, out txCost);
+
+        /// <summary>Whether <paramref name="tx"/>'s blob availability may be established by EIP-8070 cell sampling: a blob
+        /// transaction, or a blob-carrying frame transaction, whose blob data EIP-8437 elides from proof wrappers and from pooled
+        /// exchange on <c>eth/75</c>.</summary>
+        /// <remarks>A copy that arrives with its blobs whole is admitted directly.</remarks>
+        public static bool SamplesBlobCells(this Transaction tx) => tx.SupportsBlobs || (tx.SupportsFrames && tx.CarriesBlobs);
+
+        /// <summary>The length of <paramref name="tx"/>'s complete pooled encoding with blob data elided, the <c>size</c> EIP-8437
+        /// announces, derived from either its complete or its aggregate form.</summary>
+        /// <remarks>A stripped proof frame keeps its proof's length, so restoring that length restores the enclosing RLP
+        /// lengths; the restored bytes are never served.</remarks>
+        public static int GetCompletePooledLength(this MempoolTransaction tx)
+        {
+            Transaction complete = tx.Transaction;
+            if (FrameTxValidation.HasStrippedProof(complete))
+            {
+                complete = new Transaction();
+                tx.CopyTo(complete);
+                TxFrame[] frames = (TxFrame[])tx.Frames!.Clone();
+                for (int i = 0; i < frames.Length; i++)
+                {
+                    TxFrame frame = frames[i];
+                    if (!frame.IsProofStripped) continue;
+
+                    // A stripped frame holds only its claim; the complete form is measured with the proof's length.
+                    byte[] data = new byte[frame.DataLength];
+                    frame.Data.Span.CopyTo(data);
+                    frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, frame.ExecutionGasLimit, frame.StateGasLimit, frame.Value, data);
+                }
+
+                complete.Frames = frames;
+                complete.ClearLengthCache();
+            }
+
+            MempoolTransaction pooled = new(complete, tx.NetworkWrapper);
+            return (complete.CarriesBlobs ? BlobTransactionPayload.Elide(pooled) : pooled).GetLength();
+        }
     }
 }

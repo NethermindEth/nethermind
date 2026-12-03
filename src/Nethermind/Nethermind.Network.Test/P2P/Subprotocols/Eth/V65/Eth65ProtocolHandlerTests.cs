@@ -178,6 +178,26 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V65
             Assert.That(response.Transactions.Count, Is.EqualTo(numberOfTxsInOneMsg));
         }
 
+        /// <summary>EIP-8437: a transaction known only from a proof wrapper has no complete form.</summary>
+        [TestCase(false, 1)]
+        [TestCase(true, 0)]
+        public async Task should_not_serve_a_transaction_with_stripped_proofs(bool stripped, int served)
+        {
+            Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
+            if (stripped) tx = Eip8288Dependencies.Strip(tx);
+            _transactionPool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>())
+                .Returns(x =>
+                {
+                    x[1] = new MempoolTransaction(tx, null);
+                    return true;
+                });
+
+            using GetPooledTransactionsMessage request = new(new[] { tx.Hash!.ValueHash256 }.ToPooledList());
+            using PooledTransactionsMessage response = await _handler.FulfillPooledTransactionsRequest(request, CancellationToken.None);
+
+            Assert.That(response.Transactions.Count, Is.EqualTo(served));
+        }
+
         [Test]
         public async Task should_serve_at_most_256_unique_pooled_transaction_hashes_per_request()
         {

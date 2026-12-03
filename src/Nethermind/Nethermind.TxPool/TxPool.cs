@@ -203,6 +203,8 @@ namespace Nethermind.TxPool
         /// <param name="thereIsPriorityContract"></param>
         /// <param name="frameTxPrefixSimulator">Optional EIP-8141 opaque-prefix simulator; unwired on chains without frame transactions.</param>
         /// <param name="stateHeaderProvider">Optional source of the finalized block number, used to prune the locations of included blobs; without it they are bounded by reorg depth alone.</param>
+        /// <param name="aggregatedProofCoverage">Whether held, verified proofs cover a transaction's stripped proof frames; such a
+        /// transaction is admitted only while they do.</param>
         public TxPool(IEthereumEcdsa ecdsa,
             IBlobTxStorage blobTxStorage,
             IChainHeadInfoProvider chainHeadInfoProvider,
@@ -216,7 +218,8 @@ namespace Nethermind.TxPool
             IIncomingTxFilter[]? incomingTxFilters = null,
             bool thereIsPriorityContract = false,
             IFrameTxPrefixSimulator? frameTxPrefixSimulator = null,
-            IStateHeaderProvider? stateHeaderProvider = null)
+            IStateHeaderProvider? stateHeaderProvider = null,
+            IAggregatedProofCoverage? aggregatedProofCoverage = null)
         {
             _logger = logManager?.GetClassLogger<TxPool>() ?? throw new ArgumentNullException(nameof(logManager));
             _senderWidth = frameTxWidthLedger.SenderWidth;
@@ -383,7 +386,7 @@ namespace Nethermind.TxPool
                 new RecoverAuthorityFilter(ecdsa),
                 new DelegatedAccountFilter(_transactions, _blobTransactions, chainHeadInfoProvider.ReadOnlyStateProvider, _pendingDelegations),
                 new FrameTxSimulationBudgetFilter(frameTxPrefixSimulator, _logger), // before FrameTxProofFilter: no verifications for a transaction the spent budget will defer anyway
-                new FrameTxProofFilter(_specProvider, _logger, _headInfo), // last: verifier work per claim, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
+                new FrameTxProofFilter(_specProvider, _logger, _headInfo, aggregatedProofCoverage: aggregatedProofCoverage), // last: verifier work per claim, up to what FrameTxVerifyGasFilter allows, so let the cheap filters reject first
             ];
 
             if (incomingTxFilters is not null)
@@ -1914,7 +1917,8 @@ namespace Nethermind.TxPool
                 }
                 else
                 {
-                    if (accepted == AcceptTxResult.IncompleteBlobData && tx.Hash is not null)
+                    // Neither is a verdict on the transaction, so a later copy, or a wrapper covering it, may still be admitted.
+                    if ((accepted == AcceptTxResult.IncompleteBlobData || accepted == AcceptTxResult.AggregateNotCovered) && tx.Hash is not null)
                     {
                         _hashCache.DeleteFromCurrentBlock(tx.Hash);
                     }
@@ -1978,6 +1982,7 @@ namespace Nethermind.TxPool
             // A yielded push stays known, so resends buy no validation, and waits for an announcement to refetch it.
             else if (!(state.FrameValidationYielded && _retryCache.TryAwaitAnnouncement(tx.Hash!))
                 && accepted != AcceptTxResult.Invalid
+                && accepted != AcceptTxResult.FrameTxProofClaimDoesNotHold
                 && accepted != AcceptTxResult.InvalidBlobProofs
                 && !(accepted == AcceptTxResult.AlreadyKnown && _retryCache.IsAwaitingAnnouncement(tx.Hash!)))
             {

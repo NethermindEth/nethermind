@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
@@ -23,11 +24,14 @@ namespace Nethermind.TxPool.Filters;
 /// as <see cref="FrameTxSimulationFilter"/> defers its simulation. Records <see cref="TxFilteringState.FrameProofsVerified"/>.
 /// </remarks>
 /// <param name="protocolVerifiers">Resolves a protocol verifier; the node's own by default.</param>
+/// <param name="aggregatedProofCoverage">Whether held, verified proofs cover a transaction's stripped proof frames, which is
+/// then admitted once EIP-8288 is active.</param>
 internal sealed class FrameTxProofFilter(
     IChainHeadSpecProvider specProvider,
     ILogger logger,
     IChainHeadInfoProvider? headInfo = null,
-    Func<Address, IPrecompile?>? protocolVerifiers = null)
+    Func<Address, IPrecompile?>? protocolVerifiers = null,
+    IAggregatedProofCoverage? aggregatedProofCoverage = null)
     : IIncomingTxFilter
 {
     private const int HeldClaimCacheSize = 4096;
@@ -44,6 +48,24 @@ internal sealed class FrameTxProofFilter(
         }
 
         IReleaseSpec spec = specProvider.GetCurrentHeadSpec();
+        if (spec.IsEip8288Enabled && CountDependencies(tx.Transaction) > Eip8288Constants.MaxSigsPerTx)
+        {
+            if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {TxPoolErrorMessages.TooManyAggregatedDependencies}.");
+            return AcceptTxResult.Invalid.WithMessage(TxPoolErrorMessages.TooManyAggregatedDependencies);
+        }
+
+        if (FrameTxValidation.HasStrippedProof(tx.Transaction))
+        {
+            // Missing coverage is unavailability, not an invalid proof, so it is not counted as one.
+            if (aggregatedProofCoverage is null || !spec.IsEip8288Enabled || !aggregatedProofCoverage.Covers(tx.Transaction))
+            {
+                if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {TxPoolErrorMessages.AggregateNotCovered}.");
+                return AcceptTxResult.AggregateNotCovered;
+            }
+
+            Eip8288Dependencies.MarkAggregated(tx.Transaction);
+        }
+
         bool local = (txHandlingOptions & TxHandlingOptions.PersistentBroadcast) != 0;
         bool valid;
         bool preempted;
@@ -77,10 +99,28 @@ internal sealed class FrameTxProofFilter(
             // including that of a stripped copy a reorg re-adds.
             state.SidecarRejected = FrameTxId.OmitsAProof(tx.Transaction, spec);
             if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, {error}.");
-            return AcceptTxResult.Invalid.WithMessage(error!);
+            return error == FrameTxValidation.ProofClaimDoesNotHold
+                ? AcceptTxResult.FrameTxProofClaimDoesNotHold
+                : AcceptTxResult.Invalid.WithMessage(error!);
         }
 
         state.FrameProofsVerified = true;
         return AcceptTxResult.Accepted;
+    }
+
+    /// <summary>The distinct EIP-8288 dependencies of <paramref name="tx"/>'s aggregatable proof frames, which
+    /// <c>MAX_SIGS_PER_TX</c> bounds per transaction at admission, never per aggregate.</summary>
+    private static int CountDependencies(Transaction tx)
+    {
+        HashSet<AggregatedDependency>? dependencies = null;
+        ValueHash256? sigHash = null;
+        foreach (TxFrame frame in tx.Frames!)
+        {
+            if (!Eip8288Dependencies.IsAggregatable(frame)) continue;
+            ValueHash256 msg = frame.ProvesSigHash ? sigHash ??= FrameTxSigHash.ComputeValue(tx) : new ValueHash256(frame.GetProofMsg());
+            (dependencies ??= []).Add(Eip8288Dependencies.Map(new ValueHash256(frame.GetProofKey()), msg));
+        }
+
+        return dependencies?.Count ?? 0;
     }
 }

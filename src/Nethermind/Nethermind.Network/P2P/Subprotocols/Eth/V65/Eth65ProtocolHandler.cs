@@ -229,7 +229,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V65
         /// Gets the representation of a pooled transaction that this protocol version can serve.
         /// </summary>
         protected virtual bool TryGetPooledTransactionToServe(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? tx)
-            => _txPool.TryGetPendingTransaction(hash, out tx);
+            => _txPool.TryGetPendingTransactionToServe(hash, withoutBlobs: false, out tx);
 
         /// <summary>Gets the network encoding of a pooled transaction that is served without decoding it.</summary>
         /// <remarks>

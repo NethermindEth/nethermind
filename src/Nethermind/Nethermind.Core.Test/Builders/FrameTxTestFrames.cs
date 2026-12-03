@@ -167,4 +167,38 @@ public static class FrameTxTestFrames
         BinaryPrimitives.WriteUInt64BigEndian(data, deadline);
         return new TxFrame(FrameMode.Verify, FrameFlags.None, Eip8141Constants.ExpiryVerifierAddress, gasLimit, UInt256.Zero, data);
     }
+
+    /// <summary>A frame transaction with an aggregatable leanSPHINCS proof frame per key and message, each carrying a
+    /// placeholder signature, and optionally a secp256k1 proof frame after them, which stays inline; hashed with the
+    /// EIP-8288 id.</summary>
+    public static Transaction LeanSphincsTx(ulong nonce, bool withSecp256k1Claim, params (Hash256 Key, Hash256 Message)[] claims)
+    {
+        TxFrame[] frames = new TxFrame[claims.Length + (withSecp256k1Claim ? 2 : 1)];
+        for (int i = 0; i < claims.Length; i++) frames[i] = LeanSphincsProof(claims[i].Key.Bytes, claims[i].Message.Bytes, (byte)(i + 1));
+        if (withSecp256k1Claim) frames[^2] = Secp256k1Proof(TestItem.AddressA);
+        frames[^1] = SelfVerify();
+
+        Transaction tx = FrameTx(TestItem.AddressA, frames);
+        tx.ChainId = TestBlockchainIds.ChainId;
+        tx.Nonce = nonce;
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
+        return tx;
+    }
+
+    /// <summary>A <see cref="LeanSphincsTx"/> carrying one blob, with a placeholder commitment and cell proofs filled with
+    /// <paramref name="proofFill"/>, and its blob data in full.</summary>
+    public static MempoolTransaction LeanSphincsBlobTx(ulong nonce, byte proofFill = 0)
+    {
+        Transaction tx = LeanSphincsTx(nonce, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
+        byte[] commitment = new byte[CkzgLib.Ckzg.BytesPerCommitment];
+        commitment[0] = 0xc0;
+        commitment[1] = (byte)nonce;
+        byte[] versionedHash = new byte[32];
+        KzgPolynomialCommitments.TryComputeCommitmentHashV1(commitment, versionedHash);
+        byte[] proofs = new byte[CkzgLib.Ckzg.CellsPerExtBlob * ShardBlobNetworkWrapper.BytesPerProof];
+        Array.Fill(proofs, proofFill);
+        tx.BlobVersionedHashes = [versionedHash];
+        tx.Hash = FrameTxId.Compute(tx, stable: true);
+        return new MempoolTransaction(tx, new ShardBlobNetworkWrapper([new byte[CkzgLib.Ckzg.BytesPerBlob]], [commitment], proofs, ProofVersion.V1));
+    }
 }

@@ -16,16 +16,20 @@ using Nethermind.Logging;
 
 namespace Nethermind.Consensus.ProofAggregation;
 
-/// <summary>Rebuilds a payload under <see cref="DependencyProofAggregation.BuilderOnly"/> once the EIP-8288 proof its
-/// build scheduled is ready, so the payload can carry the aggregated proof.</summary>
+/// <summary>Rebuilds a payload under <see cref="DependencyProofAggregation.BuilderOnly"/> or
+/// <see cref="DependencyProofAggregation.Mempool"/> once the EIP-8288 proof its build scheduled is ready, so the payload can
+/// carry the aggregated proof.</summary>
 /// <remarks>A build under a deadline keeps the proofs inline and leaves the aggregate to a later build, but the payload service
-/// rebuilds only when transactions arrive, so a payload over a quiet pool would otherwise never use its proof.</remarks>
+/// rebuilds only when transactions arrive, so a payload over a quiet pool would otherwise never use its proof.
+/// <para>Under <see cref="DependencyProofAggregation.Mempool"/> a build that left proof-wrapper transactions out awaits the
+/// statement covering them instead, which <see cref="AggregatedTxProduction.LeftOut"/> records.</para></remarks>
 public sealed class AggregatingBlockImprovementContextFactory(
     IBlockImprovementContextFactory inner,
     DependencyProofCache proofCache,
     IBlocksConfig blocksConfig,
     ISpecProvider specProvider,
-    ILogManager logManager) : IBlockImprovementContextFactory
+    ILogManager logManager,
+    AggregatedTxProduction? production = null) : IBlockImprovementContextFactory
 {
     private readonly ILogger _logger = logManager.GetClassLogger<AggregatingBlockImprovementContextFactory>();
 
@@ -35,14 +39,18 @@ public sealed class AggregatingBlockImprovementContextFactory(
         IBlockImprovementContext Start() =>
             inner.StartBlockImprovementContext(currentBestBlock, parentHeader, payloadAttributes, startDateTime, currentBlockFees, cts);
 
-        if (blocksConfig.DependencyProofAggregation != DependencyProofAggregation.BuilderOnly
+        if (blocksConfig.DependencyProofAggregation is not (DependencyProofAggregation.BuilderOnly or DependencyProofAggregation.Mempool)
             || !specProvider.GetSpec(parentHeader.Number + 1, payloadAttributes.Timestamp).IsEip8288Enabled)
         {
             return Start();
         }
 
         // Built from scratch, so a rebuild of the same transactions is not dismissed as no better than the build it replaces.
-        return new RebuildingContext(Start, () => inner.StartBlockImprovementContext(null, parentHeader, payloadAttributes, startDateTime, UInt256.Zero, cts), proofCache, _logger);
+        ValueHash256? LeftOut() =>
+            production?.LeftOut is { } leftOut && leftOut.Parent == parentHeader.Hash && leftOut.Timestamp == payloadAttributes.Timestamp ? leftOut.DepsHash : null;
+
+        return new RebuildingContext(Start, () => inner.StartBlockImprovementContext(null, parentHeader, payloadAttributes, startDateTime, UInt256.Zero, cts),
+            LeftOut, proofCache, _logger);
     }
 
     private sealed class RebuildingContext : IBlockImprovementContext
@@ -50,16 +58,20 @@ public sealed class AggregatingBlockImprovementContextFactory(
         private readonly Lock _lock = new();
         private readonly IBlockImprovementContext _first;
         private readonly Func<IBlockImprovementContext> _rebuild;
+        private readonly Func<ValueHash256?> _leftOut;
         private readonly DependencyProofCache _proofCache;
         private readonly ILogger _logger;
         private ValueHash256? _awaited;
+        private ValueHash256? _awaitedLeftOut;
         private IBlockImprovementContext? _second;
         private volatile BlockProductionSnapshot? _best;
         private volatile bool _disposed;
 
-        public RebuildingContext(Func<IBlockImprovementContext> start, Func<IBlockImprovementContext> rebuild, DependencyProofCache proofCache, ILogger logger)
+        public RebuildingContext(Func<IBlockImprovementContext> start, Func<IBlockImprovementContext> rebuild, Func<ValueHash256?> leftOut,
+            DependencyProofCache proofCache, ILogger logger)
         {
             _rebuild = rebuild;
+            _leftOut = leftOut;
             _proofCache = proofCache;
             _logger = logger;
             // Subscribed before the build starts, so a proof its build schedules cannot complete unseen.
@@ -99,10 +111,22 @@ public sealed class AggregatingBlockImprovementContextFactory(
             second?.Dispose();
         }
 
-        /// <summary>Awaits the statement of the leanSPHINCS claims the first build left unstripped, with those it stripped, as
-        /// its build scheduled; rebuilds at once if it is proven already.</summary>
+        /// <summary>Awaits the statement covering the transactions the first build left out, and that of the leanSPHINCS
+        /// claims it left unstripped with those it stripped, as its build scheduled, rebuilding at once if one is proven already.</summary>
         private void OnFirstBuilt()
         {
+            // A sibling context of the same payload sees the same record once it is proven, so it rebuilds only when its
+            // own build still lacks the aggregated proof.
+            if (_first.Best.CurrentBestBlock?.DependencyProof is not { Length: > 0 } && _leftOut() is { } leftOut)
+            {
+                lock (_lock) _awaitedLeftOut = leftOut;
+                if (_proofCache.TryGetProof(leftOut, out _))
+                {
+                    Rebuild();
+                    return;
+                }
+            }
+
             if (_first.Best.CurrentBestBlock is not { } block) return;
 
             List<AggregatedDependency> dependencies = AggregatedDependencyProof.Strippable(block.Transactions, out _);
@@ -117,7 +141,7 @@ public sealed class AggregatingBlockImprovementContextFactory(
         private void OnProven(ValueHash256 depsHash)
         {
             bool awaited;
-            lock (_lock) awaited = _awaited == depsHash;
+            lock (_lock) awaited = _awaited == depsHash || _awaitedLeftOut == depsHash;
             // Off the prover's thread, which raised the event and would book a failure here against the proof.
             if (awaited) Task.Run(Rebuild);
         }

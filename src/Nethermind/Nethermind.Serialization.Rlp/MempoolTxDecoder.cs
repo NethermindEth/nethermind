@@ -37,7 +37,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
             Transaction? transaction = txDecoder.Decode(ref reader, rlpBehaviors);
             // EIP-7594: a blob-carrying transaction's mempool form is the sidecar wrapper.
             if (transaction is { Type: TxType.Blob } or { CarriesBlobs: true }) ThrowMissingSidecar(transaction.Type);
-            if (transaction is not null) ThrowIfProofStripped(transaction);
+            if (transaction is not null) ThrowIfProofStripped(transaction, rlpBehaviors);
             return transaction is null ? null : new MempoolTransaction(transaction, null);
         }
 
@@ -49,7 +49,7 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
         Transaction? decoded = null;
         txDecoder.DecodeTransaction(txType, payload, ref wrapperItems, ref decoded, rlpBehaviors | RlpBehaviors.ExcludeHashes, default);
         Transaction decodedTransaction = decoded!;
-        ThrowIfProofStripped(decodedTransaction);
+        ThrowIfProofStripped(decodedTransaction, rlpBehaviors);
 
         ShardBlobNetworkWrapper wrapper = ShardBlobNetworkWrapperRlp.Decode<TCanonicalChecks>(ref wrapperItems, rlpBehaviors);
         bodyReader.ExitSequence(in wrapperItems, wrapperLength, rlpBehaviors);
@@ -171,10 +171,12 @@ public sealed class MempoolTxDecoder(TxDecoder txDecoder) : RlpDecoder<MempoolTr
     };
 
     /// <remarks>Only a block strips EIP-8141 proofs: the mempool form carries every one, which keeps a stripped copy from
-    /// being rejected under the identity of the complete one.</remarks>
-    private static void ThrowIfProofStripped(Transaction transaction)
+    /// being rejected under the identity of the complete one. Trusted input was admitted already, as a transaction an EIP-8437
+    /// proof wrapper covered may be.</remarks>
+    private static void ThrowIfProofStripped(Transaction transaction, RlpBehaviors rlpBehaviors)
     {
-        if (!ZkEvmFlag.IsActive && transaction.SupportsFrames && FrameTxValidation.HasStrippedProof(transaction))
+        if (!ZkEvmFlag.IsActive && (rlpBehaviors & RlpBehaviors.AllowStrippedProofs) == 0 && !rlpBehaviors.IsTrustedInput()
+            && transaction.SupportsFrames && FrameTxValidation.HasStrippedProof(transaction))
         {
             throw new RlpReaderException($"{nameof(TxType.FrameTx)} in mempool form must not strip a proof");
         }

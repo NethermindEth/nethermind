@@ -12,6 +12,9 @@ public static class Eip8288Constants
 {
     public const byte LeanSphincsScheme = 0x10;
 
+    /// <summary>EIP-8288 <c>MAX_SIGS_PER_TX</c>: the most distinct dependencies a transaction may have for public mempool admission.</summary>
+    public const int MaxSigsPerTx = 16;
+
     /// <summary>EIP-8288 <c>LEANVM_AGGREGATION_VERSION</c>: the leanVM protocol version whose aggregates this fork verifies.</summary>
     public const uint LeanVmAggregationVersion = 1;
 

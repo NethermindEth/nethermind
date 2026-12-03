@@ -12,7 +12,9 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Init.Steps;
+using Nethermind.Network.P2P.Subprotocols.Eth.V75;
 using Nethermind.Specs.ChainSpecStyle;
+using Nethermind.TxPool;
 using NUnit.Framework;
 
 namespace Nethermind.Runner.Test.Module;
@@ -37,6 +39,8 @@ public class Eip8288RegistrationTests
         {
             Assert.That(container.IsRegistered<ILeanProofVerifier>(), Is.EqualTo(scheduled));
             Assert.That(container.IsRegistered<DependencyProofCache>(), Is.EqualTo(scheduled));
+            Assert.That(container.IsRegistered<IAggregatedProofCoverage>(), Is.EqualTo(scheduled));
+            Assert.That(container.IsRegistered<ProofWrapperRelay>(), Is.EqualTo(scheduled));
             Assert.That(container.ResolveOptional<IDependencyProofHandler>(), scheduled ? Is.TypeOf<AggregatedDependencyProofHandler>() : Is.Null);
             Assert.That(steps.Any(static step => step.StepType == typeof(InitializeLeanBackend)), Is.EqualTo(scheduled));
         }

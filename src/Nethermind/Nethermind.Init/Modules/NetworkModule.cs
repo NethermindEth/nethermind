@@ -33,6 +33,7 @@ using V70 = Nethermind.Network.P2P.Subprotocols.Eth.V70.Messages;
 using V71 = Nethermind.Network.P2P.Subprotocols.Eth.V71.Messages;
 using V72 = Nethermind.Network.P2P.Subprotocols.Eth.V72.Messages;
 using V74 = Nethermind.Network.P2P.Subprotocols.Eth.V74.Messages;
+using V75 = Nethermind.Network.P2P.Subprotocols.Eth.V75.Messages;
 using SnapV1 = Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages;
 using SnapV2 = Nethermind.Network.P2P.Subprotocols.Snap.V2.Messages;
 using Subprotocols = Nethermind.Network.P2P.Subprotocols;
@@ -170,6 +171,13 @@ public class NetworkModule(IConfigProvider configProvider) : Module
             // V74
             .AddMessageSerializer<V74.GetDependencyProofsMessage, V74.GetDependencyProofsMessageSerializer>()
             .AddMessageSerializer<V74.DependencyProofsMessage, V74.DependencyProofsMessageSerializer>()
+
+            // V75
+            .AddMessageSerializer<V75.NewProofWrapperHashesMessage, V75.NewProofWrapperHashesMessageSerializer>()
+            .AddMessageSerializer<V75.GetProofWrappersMessage, V75.GetProofWrappersMessageSerializer>()
+            .AddMessageSerializer<V75.ProofWrappersMessage, V75.ProofWrappersMessageSerializer>()
+            .AddMessageSerializer<V75.GetProofWrapperManifestsMessage, V75.GetProofWrapperManifestsMessageSerializer>()
+            .AddMessageSerializer<V75.ProofWrapperManifestsMessage, V75.ProofWrapperManifestsMessageSerializer>()
 
             // P2P protocol handler factory (accepts any version; validation happens after Hello)
             .AddProtocolHandler<P2PProtocolHandler>(Protocol.P2P)

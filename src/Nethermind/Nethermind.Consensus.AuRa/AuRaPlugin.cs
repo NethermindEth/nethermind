@@ -172,7 +172,8 @@ namespace Nethermind.Consensus.AuRa
                 [new TxFilterAdapter(blockTree, txPoolFilter, logManager, specProvider)],
                 txPriorityContract is not null || localDataSource is not null,
                 frameTxPrefixSimulator: ctx.ResolveOptional<IFrameTxPrefixSimulator>(),
-                stateHeaderProvider: ctx.Resolve<IStateHeaderProvider>());
+                stateHeaderProvider: ctx.Resolve<IStateHeaderProvider>(),
+                aggregatedProofCoverage: ctx.ResolveOptional<IAggregatedProofCoverage>());
         }
 
         private static IComparer<MempoolTransaction> CreateTxPoolTxComparer(IComponentContext ctx, TxPriorityContract? txPriorityContract, TxPriorityContract.LocalDataSource? localDataSource)

@@ -14,6 +14,7 @@ using Nethermind.Consensus;
 using Nethermind.Consensus.Clique;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
 using Nethermind.HealthChecks;
@@ -194,6 +195,22 @@ public class MergePluginTests
             Assert.That(blockProducer, Is.InstanceOf<MergeBlockProducer>());
             Assert.That(container.Resolve<IBlockProductionPolicy>(), Is.InstanceOf<MergeBlockProductionPolicy>());
         }
+    }
+
+    /// <summary>The block producer the node resolves under mempool aggregation, decorators included, keeps its merge form, which the producer runner
+    /// requires.</summary>
+    [Test]
+    public async Task Resolved_block_producer_initializes_the_merge_runner()
+    {
+        await using IContainer container = BuildContainer(
+            new ConfigProvider(_mergeConfig, _jsonRpcConfig, new BlocksConfig { DependencyProofAggregation = DependencyProofAggregation.Mempool }),
+            static builder => builder.AddModule(new Eip8288Module())
+                .Register(static ctx => ctx.Resolve<IBlockProducerFactory>().InitBlockProducer()).As<IBlockProducer>().SingleInstance());
+        await container.Resolve<InitializeMergePlugin>().Execute(default);
+
+        IBlockProducerRunner runner = container.Resolve<IBlockProducerRunnerFactory>().InitBlockProducerRunner(container.Resolve<IBlockProducer>());
+
+        Assert.That(runner, Is.InstanceOf<MergeBlockProducerRunner>());
     }
 
     [Test]

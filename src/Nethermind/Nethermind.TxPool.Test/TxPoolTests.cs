@@ -3932,6 +3932,23 @@ namespace Nethermind.TxPool.Test
             Assert.That(tx.Hash, Is.EqualTo(FrameTxId.Compute(tx, stable: eip8288)));
         }
 
+        /// <summary>EIP-8437: a transaction known only in stripped form stays pending for the relay but is not served.</summary>
+        [Test]
+        public void TryGetPendingTransactionToServe_LeavesOutAStrippedTransaction([Values] bool stripped, [Values] bool withoutBlobs)
+        {
+            Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
+            if (stripped) tx = Eip8288Dependencies.Strip(tx);
+            ITxPool pool = Substitute.For<ITxPool>();
+            pool.TryGetPendingTransaction(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>()).Returns(call => { call[1] = new MempoolTransaction(tx, null); return true; });
+            pool.TryGetPendingTransactionWithoutBlobs(Arg.Any<ValueHash256>(), out Arg.Any<MempoolTransaction>()).Returns(call => { call[1] = new MempoolTransaction(tx, null); return true; });
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(pool.TryGetPendingTransaction(tx.Hash!.ValueHash256, out _), Is.True);
+                Assert.That(pool.TryGetPendingTransactionToServe(tx.Hash!.ValueHash256, withoutBlobs, out _), Is.EqualTo(!stripped));
+            }
+        }
+
         [Test]
         public void SubmitTx_FrameTransaction_AcceptedWhenEip8141Active()
         {
@@ -5478,7 +5495,7 @@ namespace Nethermind.TxPool.Test
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result, Is.EqualTo(deferred ? AcceptTxResult.FrameSimulationDeferred : AcceptTxResult.Invalid));
+                Assert.That(result, Is.EqualTo(deferred ? AcceptTxResult.FrameSimulationDeferred : AcceptTxResult.FrameTxProofClaimDoesNotHold));
                 Assert.That(Volatile.Read(ref Metrics.FrameTxSimulationsBudgetExhausted) - budgetExhaustedBefore, Is.EqualTo(deferred ? 1 : 0));
                 Assert.That(Volatile.Read(ref Metrics.PendingTransactionsFrameTxSimulationDeferred) - deferredBefore, Is.EqualTo(deferred ? 1 : 0));
             }
