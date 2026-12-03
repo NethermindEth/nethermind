@@ -679,32 +679,32 @@ public class ArkivChainTests
         int firstEntityHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
         int checkpointHeight = firstEntityHeight - 2;
         int forkHeight = firstEntityHeight - 1;
-        ArkivEntitySnapshot snapshot = null!;
+        ArkivEntitySnapshot? snapshot = null;
         (ulong Number, Hash256 Hash) previousHead;
         byte[] previousEntityRow;
-        using (ArkivChain chain = Open(checkpointInterval: (ulong)checkpointHeight))
+        using ArkivChain chain = Open(checkpointInterval: (ulong)checkpointHeight);
+        for (int number = 1; number <= firstEntityHeight + 1; number++)
         {
-            for (int number = 1; number <= firstEntityHeight + 1; number++)
-            {
-                ArkivBlockResult result = chain.Execute(B(number), commit: true);
-                if (number == firstEntityHeight) snapshot = result.Entities[0];
-            }
+            ArkivBlockResult result = chain.Execute(B(number), commit: true);
+            if (number == firstEntityHeight) snapshot = result.Entities[0];
+        }
 
-            previousHead = chain.Head;
-            previousEntityRow = _db.Get(EntityValueKey(snapshot.Key, (ulong)firstEntityHeight))!;
-            Assert.That(previousEntityRow, Is.Not.Null);
+        Assert.That(snapshot, Is.Not.Null);
+        ArkivEntitySnapshot capturedSnapshot = snapshot!.Value;
+        previousHead = chain.Head;
+        previousEntityRow = _db.Get(EntityValueKey(capturedSnapshot.Key, (ulong)firstEntityHeight))!;
+        Assert.That(previousEntityRow, Is.Not.Null);
 
-            Block fork = RabdiFixture.Sibling(B(forkHeight));
-            _tree[fork.Hash!] = fork;
-            db.FailNextGetAllAfterEntityIndex = snapshot.Key;
-            IOException? failure = Assert.Throws<IOException>(() => chain.Execute(fork, commit: true));
+        Block fork = RabdiFixture.Sibling(B(forkHeight));
+        _tree[fork.Hash!] = fork;
+        db.FailNextGetAllAfterEntityIndex = capturedSnapshot.Key;
+        IOException? failure = Assert.Throws<IOException>(() => chain.Execute(fork, commit: true));
 
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(failure, Is.Not.Null);
-                Assert.That(chain.Head, Is.EqualTo(previousHead));
-                Assert.That(_db.Get(EntityValueKey(snapshot.Key, (ulong)firstEntityHeight)), Is.EqualTo(previousEntityRow));
-            }
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failure, Is.Not.Null);
+            Assert.That(chain.Head, Is.EqualTo(previousHead));
+            Assert.That(_db.Get(EntityValueKey(capturedSnapshot.Key, (ulong)firstEntityHeight)), Is.EqualTo(previousEntityRow));
         }
     }
 
