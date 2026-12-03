@@ -257,14 +257,14 @@ namespace Nethermind.Consensus.Processing
             tx.SenderAddress ??= _ecdsa.RecoverAddress(tx, encoded, !releaseSpec.ValidateChainId);
             RecoverAuthorities(tx, releaseSpec);
             // The guest runs single-threaded, so recovering ahead of execution saves it nothing.
-            if (!ZkEvmFlag.IsActive && tx.SupportsFrames) RecoverSecp256k1Proofs(tx);
+            if (!ZkEvmFlag.IsActive && tx.SupportsFrames) RecoverSecp256k1Proofs(_ecdsa, tx);
             if (_logger.IsTrace) _logger.Trace($"Recovered {tx.SenderAddress} sender for {tx.Hash}");
         }
 
         /// <summary>Recovers the signer of every <c>SECP256K1_VERIFIER</c> proof frame whose proof is a canonical
         /// signature, so the proof frame settles without running the protocol verifier.</summary>
         /// <remarks>Never decides validity: a proof that does not recover is left to the verifier.</remarks>
-        private void RecoverSecp256k1Proofs(Transaction tx)
+        internal static void RecoverSecp256k1Proofs(IEthereumEcdsa ecdsa, Transaction tx)
         {
             ValueHash256? sigHash = null;
             foreach (TxFrame frame in tx.Frames ?? [])
@@ -278,7 +278,7 @@ namespace Nethermind.Consensus.Processing
                 if (frame.TryGetSecp256k1Recovery(in message, out _)) continue;
 
                 // Through the sender cache, so a proof the pool verified is not recovered again.
-                Address? signer = _ecdsa.RecoverAddressCached(proof[1..], proof[0], in message);
+                Address? signer = ecdsa.RecoverAddressCached(proof[1..65], proof[0], in message);
                 if (signer is not null) frame.SetSecp256k1Recovery(in message, signer);
             }
         }

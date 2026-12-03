@@ -174,6 +174,36 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
         };
     }
 
+    /// <summary>Whether a block carries this frame's proof apart from the transaction: any proof frame, as no frame of
+    /// the transaction can read a proof.</summary>
+    public bool IsProofSegregated => IsProof;
+
+    /// <summary>This proof frame with its proof stripped, keeping what the stripped form commits to.</summary>
+    public TxFrame Strip()
+    {
+        if (!IsProof) throw new InvalidOperationException("Only a proof frame has a proof to strip.");
+        if (IsProofStripped) return this;
+
+        ReadOnlyMemory<byte> proof = Proof;
+        return CreateStripped(Mode, Flags, Target, ExecutionGasLimit, StateGasLimit, Value, Data[..(Data.Length - proof.Length)], proof.Length,
+            (Flags & FrameFlags.ProofCommit) != 0 ? ValueKeccak.Compute(proof.Span) : (ValueHash256?)null);
+    }
+
+    /// <summary>This stripped frame with <paramref name="proof"/> re-joined to its claim.</summary>
+    /// <returns><see langword="null"/> when <paramref name="proof"/> does not have the stripped length or, for a committed
+    /// proof, does not hash to the stripped digest.</returns>
+    public TxFrame? WithProof(ReadOnlySpan<byte> proof)
+    {
+        if (!IsProofStripped) throw new InvalidOperationException("The frame's proof is not stripped.");
+        if (proof.Length != _strippedProofLength) return null;
+        if (_strippedProofDigest is { } digest && ValueKeccak.Compute(proof) != digest) return null;
+
+        byte[] data = GC.AllocateUninitializedArray<byte>(Data.Length + proof.Length);
+        Data.Span.CopyTo(data);
+        proof.CopyTo(data.AsSpan(Data.Length));
+        return new TxFrame(Mode, Flags, Target, ExecutionGasLimit, StateGasLimit, Value, data);
+    }
+
     /// <summary>A copy of this frame with the given gas limits, its proof stripped as this one's is.</summary>
     public TxFrame WithGasLimits(ulong executionGasLimit, ulong stateGasLimit) =>
         new(Mode, Flags, Target, executionGasLimit, stateGasLimit, Value, Data)

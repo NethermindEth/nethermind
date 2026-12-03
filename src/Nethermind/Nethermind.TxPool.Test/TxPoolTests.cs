@@ -1892,6 +1892,25 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        /// <summary>A frame transaction with a segregated proof travels in the pooled wrapper, so its proof counts towards the
+        /// size cap, which leaves out only a blob sidecar.</summary>
+        [Test]
+        public void should_count_the_segregated_proofs_towards_the_max_size([Values] bool sizeExceeded, [Values] bool carriesBlobs)
+        {
+            Transaction tx = FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.SelfVerify());
+            if (carriesBlobs) tx.BlobVersionedHashes = [[KzgPolynomialCommitments.KzgBlobHashVersionV1, .. new byte[31]]];
+            int pooledLength = MempoolTxDecoder.Instance.GetLength(new MempoolTransaction(tx, null), RlpBehaviors.SkipTypedWrapping);
+            long cap = pooledLength - (sizeExceeded ? 1 : 0);
+            SizeTxFilter filter = new(new TxPoolConfig { MaxTxSize = cap, MaxBlobTxSize = cap }, LimboLogs.Instance.GetClassLogger<TxPoolTests>());
+            TxFilteringState state = new(tx, new TestReadOnlyStateProvider(), Eip8141Prototype.Instance);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(pooledLength, Is.GreaterThan(tx.GetLength()), "precondition: the pooled wrapper carries the proof");
+                Assert.That(filter.Accept(tx, ref state, TxHandlingOptions.None), Is.EqualTo(sizeExceeded ? AcceptTxResult.MaxTxSizeExceeded : AcceptTxResult.Accepted));
+            }
+        }
+
         [Test]
         public void should_reject_tx_if_max_size_is_exceeded([Values(true, false)] bool sizeExceeded)
         {
@@ -4878,6 +4897,80 @@ namespace Nethermind.TxPool.Test
                 if (!valid) Assert.That(result.ToString(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
                 Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(valid ? 1 : 0));
             }
+        }
+
+        /// <summary>The transaction id does not commit to a segregated proof, so a copy rejected for a bad proof is
+        /// remembered by its inline hash and cannot shadow a copy with the valid proof, while a resend of the bad copy
+        /// stays known.</summary>
+        [Test]
+        public void Frame_transaction_rejected_for_its_proof_does_not_shadow_a_copy_with_a_valid_proof()
+        {
+            _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+
+            Transaction valid = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            SignFrameTx(valid);
+            Transaction tampered = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            SignFrameTx(tampered, FrameSignatureDefect.TamperedProof);
+            Transaction tamperedResend = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            SignFrameTx(tamperedResend, FrameSignatureDefect.TamperedProof);
+            Assume.That(tampered.Hash, Is.EqualTo(valid.Hash), "precondition: the copies share a transaction id");
+
+            AcceptTxResult tamperedResult = _txPool.SubmitTx(tampered, TxHandlingOptions.None);
+            AcceptTxResult resendResult = _txPool.SubmitTx(tamperedResend, TxHandlingOptions.None);
+            AcceptTxResult validResult = _txPool.SubmitTx(valid, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tamperedResult.ToString(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold));
+                Assert.That(resendResult, Is.EqualTo(AcceptTxResult.AlreadyKnown));
+                Assert.That(validResult, Is.EqualTo(AcceptTxResult.Accepted), validResult.ToString());
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1));
+            }
+        }
+
+        /// <summary>A frame transaction rejected before its proofs were checked is rejected alike whatever its proofs, so it
+        /// is remembered by its transaction id too and an announcement of it is not fetched again.</summary>
+        [Test]
+        public void Frame_transaction_rejected_before_its_proofs_were_checked_is_known_by_its_id()
+        {
+            _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            _stateProvider.IncrementNonce(TestItem.PrivateKeyA.Address);
+            Transaction stale = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            SignFrameTx(stale);
+
+            AcceptTxResult result = _txPool.SubmitTx(stale, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(AcceptTxResult.OldNonce), result.ToString());
+                Assert.That(_txPool.IsKnown(stale.Hash!), Is.True);
+            }
+        }
+
+        /// <summary>An outcome reached after the proofs were evaluated stays keyed by the inline hash, whatever filter
+        /// reached it, so it cannot shadow a copy of the transaction with other proofs.</summary>
+        [Test]
+        public void Frame_transaction_turned_away_after_its_proofs_were_checked_is_not_known_by_its_id()
+        {
+            _txPool = CreatePool(null, new TestSpecProvider(Eip8141Prototype.Instance), incomingTxFilter: new RejectingTxFilter(AcceptTxResult.NonCanonicalPaymasterLimitReached));
+            EnsureSenderBalance(TestItem.PrivateKeyA.Address, UInt256.MaxValue);
+            Transaction tx = BuildFrameTx(nonce: 0, TestItem.PrivateKeyA.Address, deadline: null);
+            SignFrameTx(tx);
+
+            AcceptTxResult result = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(AcceptTxResult.NonCanonicalPaymasterLimitReached), result.ToString());
+                Assert.That(_txPool.IsKnown(tx.Hash!), Is.False);
+            }
+        }
+
+        private sealed class RejectingTxFilter(AcceptTxResult result) : IIncomingTxFilter
+        {
+            public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions) => result;
         }
 
         public enum FrameSignatureDefect { None, HighS, LegacyRecoveryId, ForeignSigner, TamperedProof, FrameEditedAfterSigning }

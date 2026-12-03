@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 
 namespace Ethereum.Test.Base;
@@ -60,6 +61,20 @@ public static class FrameExceptionFragments
         FrameTxValidation.LegacyNonceNotAllowed,
         FrameTxValidation.MalformedNonceKeySet,
         "frame transaction must not carry a trailing element",
+    ];
+
+    /// <summary>
+    /// Rejections of a block's dependency proof, labelled <c>BlockException.INVALID_DEPENDENCY_PROOF</c>. Outside the
+    /// disjointness invariant, like <see cref="Decode"/>: these are block-level, and a proof the dependency proof
+    /// carries that does not verify surfaces from the transaction whose frame it re-joins.
+    /// </summary>
+    public static readonly string[] DependencyProof =
+    [
+        BlockDependencyProof.TooLarge,
+        FrameTxDependencyProof.Malformed,
+        FrameTxDependencyProof.ProofCountMismatch,
+        FrameTxDependencyProof.ProofMismatch,
+        FrameTxDependencyProof.VerifierGasExceedsBlockGasLimit,
     ];
 
     /// <summary>

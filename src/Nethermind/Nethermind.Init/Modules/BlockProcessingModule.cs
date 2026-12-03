@@ -48,6 +48,8 @@ public class BlockProcessingModule(IInitConfig initConfig, IBlocksConfig blocksC
         builder.AddDecorator<IBlockProcessor, DependencyProofBlockProcessor>();
 
         builder
+            .AddSingleton<IDependencyProofHandler, FrameTxDependencyProof>()
+
             // Validators
             .AddSingleton<TxValidator, ISpecProvider>((spec) => new TxValidator(spec.ChainId))
             .Bind<ITxValidator, TxValidator>()

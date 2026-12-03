@@ -15,6 +15,7 @@ using Autofac.Features.AttributeFilters;
 using Nethermind.Api;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -361,7 +362,7 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
         return container;
     }
 
-    private sealed class PostMergeCapabilitiesResolver : IP2PCapabilityResolver
+    private sealed class PostMergeCapabilitiesResolver(ISpecProvider specProvider) : IP2PCapabilityResolver
     {
         public event Action? Changed { add { } remove { } }
 
@@ -370,7 +371,22 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
             capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth69));
             capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth70));
             capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth71));
+            if (specProvider.GetFinalSpec().IsEip8141Enabled)
+            {
+                capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth72));
+                capabilities.Add(new Capability(Protocol.Eth, EthVersions.Eth74));
+            }
         }
+    }
+
+    private static void EnableFrameTransactionsFromGenesis(ChainSpec spec)
+    {
+        EnableBlockAccessListsFromGenesis(spec);
+        // A header committing to a dependency proof encodes the EIP-7843 slot number ahead of it.
+        spec.Parameters.Eip7843TransitionTimestamp = spec.Genesis!.Header.Timestamp;
+        spec.Genesis.Header.SlotNumber = 0;
+        spec.Parameters.Eip8141TransitionTimestamp = spec.Genesis.Header.Timestamp;
+        spec.Genesis.Header.DependencyProofHash = Keccak.OfAnEmptyString;
     }
 
     private static void EnableBlockAccessListsFromGenesis(ChainSpec spec)
@@ -851,6 +867,67 @@ public class E2ESyncTests(E2ESyncTests.DbMode dbMode, bool isPostMerge)
 
             await client.Resolve<SyncTestContext>().SyncFromServerAndVerifyAccessLists(server, syncPivotNumber, cancellationToken);
             Assert.That(client.Resolve<ISyncPointers>().LowestInsertedBlockAccessListBlockNumber, Is.LessThanOrEqualTo(1));
+        });
+    }
+
+    /// <summary>A node that has a block but not its EIP-8141 dependency proof, as one wiped and syncing has, fetches the
+    /// proof over eth/74 and processes the block.</summary>
+    [Test]
+    [Category("Flaky"), Retry(2)]
+    public async Task FullSync_fetches_dependency_proofs_over_eth74()
+    {
+        if (!isPostMerge || dbMode is not DbMode.Default)
+        {
+            Assert.Ignore("Dependency proof sync is covered on the post-merge default fixture.");
+        }
+
+        await RunWithTimeout(TestTimeout, async cancellationToken =>
+        {
+            PrivateKey serverKey = TestItem.PrivateKeyE;
+            Task Configure(IConfigProvider cfg, ChainSpec spec)
+            {
+                EnableFrameTransactionsFromGenesis(spec);
+                ConfigureLocalNetwork(cfg, AllocatePort());
+                return Task.CompletedTask;
+            }
+
+            await using IContainer server = await CreateNode(serverKey, Configure, serverKey);
+            SyncTestContext serverCtx = server.Resolve<SyncTestContext>();
+            await serverCtx.StartBlockProcessing(cancellationToken);
+            ISpecProvider specProvider = server.Resolve<ISpecProvider>();
+            IBlockTree serverTree = server.Resolve<IBlockTree>();
+            List<BlockHeader> headers = [];
+            for (ulong nonce = 0; nonce < 3; nonce++)
+            {
+                Transaction tx = new()
+                {
+                    Type = TxType.FrameTx,
+                    ChainId = specProvider.ChainId,
+                    Nonce = nonce,
+                    SenderAddress = serverKey.Address,
+                    Frames = [FrameTxTestFrames.Secp256k1Proof(serverKey.Address), FrameTxTestFrames.SelfVerify(gasLimit: 60_000)],
+                    GasPrice = 10.GWei,
+                    DecodedMaxFeePerGas = 10.GWei,
+                    MaxFee = 1.Ether,
+                };
+                // Only the decoder derives this, and block building prices the candidate through it.
+                tx.GasLimit = FrameTxValidation.TotalGasLimit(tx.Frames);
+                FrameTxTestFrames.SignSecp256k1(tx, serverKey);
+                tx.Hash = tx.CalculateHash();
+                await server.Resolve<ITestEnv>().BuildBlockWithTxs([tx], cancellationToken);
+                Assert.That(serverTree.Head!.Transactions, Has.Length.EqualTo(1), "precondition: the proof frame is built into a block");
+                headers.Add(serverTree.Head.Header);
+            }
+
+            await serverCtx.StartNetwork(cancellationToken);
+            IDependencyProofStore serverProofs = server.Resolve<IDependencyProofStore>();
+            Assume.That(headers.Select(h => serverProofs.Get(h.Number, h.Hash!)), Has.All.Not.Empty, "precondition: the server holds every block's proof");
+
+            await using IContainer client = await CreateNode(TestItem.PrivateKeyF, Configure, serverKey);
+            await client.Resolve<SyncTestContext>().SyncFromServer(server, cancellationToken);
+
+            IDependencyProofStore clientProofs = client.Resolve<IDependencyProofStore>();
+            Assert.That(headers.Select(h => clientProofs.Get(h.Number, h.Hash!)), Is.EqualTo(headers.Select(h => serverProofs.Get(h.Number, h.Hash!))));
         });
     }
 

@@ -1077,7 +1077,8 @@ public abstract partial class BlockchainTestBase
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_EXECUTION", fragment);
         foreach (string fragment in FrameExceptionFragments.Decode)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_FORMAT", fragment);
-        yield return ("BlockException.INVALID_DEPENDENCY_PROOF", BlockDependencyProof.TooLarge);
+        foreach (string fragment in FrameExceptionFragments.DependencyProof)
+            yield return ("BlockException.INVALID_DEPENDENCY_PROOF", fragment);
         yield return ("BlockException.INVALID_DEPENDENCY_PROOF_HASH", BlockDependencyProof.HashMismatch);
         foreach (string fragment in FrameExceptionFragments.FeeOverflow)
         {

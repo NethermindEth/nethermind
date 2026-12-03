@@ -84,7 +84,7 @@ namespace Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages
             {
                 MempoolTransaction tx = message.Transactions[i];
                 int txLength = tx.NetworkWrapper is null
-                    ? TransactionDecoder.GetWrappedTxLength(tx.Transaction.Type, tx.Transaction.GetLength())
+                    ? TransactionDecoder.GetWrappedTxLength(tx.Transaction.Type, tx.Transaction.GetNetworkLength())
                     : TxDecoder.GetLength(tx);
                 Debug.Assert(txLength == TxDecoder.GetLength(tx), "cached transaction length is stale");
                 contentLength += txLength;

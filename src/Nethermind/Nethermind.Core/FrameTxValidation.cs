@@ -49,6 +49,8 @@ public static class FrameTxValidation
     /// <summary>The claim of a proof frame does not hold, which invalidates the transaction.</summary>
     /// <remarks>Raised where the claim is checked, by execution and by the pool, not by <see cref="IsWellFormed"/>.</remarks>
     public const string ProofClaimDoesNotHold = "PROOF frame claim does not hold";
+    /// <summary>A proof frame's proof is elided and was never re-joined from the block's dependency proof.</summary>
+    public const string ProofNotAvailable = "PROOF frame proof is not available";
     public const string KeyedNoncesNotEnabled = "keyed nonces are not enabled";
     public const string LegacyNonceNotAllowed = "legacy nonce is not allowed";
     public const string MalformedNonceKeySet = "malformed nonce key set";
@@ -247,6 +249,18 @@ public static class FrameTxValidation
         foreach (TxFrame frame in transaction.Frames ?? [])
         {
             if (frame.IsProofStripped) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="transaction"/> has a proof frame whose proof a block carries apart from it,
+    /// see <see cref="TxFrame.IsProofSegregated"/>.</summary>
+    public static bool HasSegregatedProof(Transaction transaction)
+    {
+        foreach (TxFrame frame in transaction.Frames ?? [])
+        {
+            if (frame.IsProofSegregated) return true;
         }
 
         return false;

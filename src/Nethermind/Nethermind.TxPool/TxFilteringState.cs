@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
@@ -41,6 +42,11 @@ public ref struct TxFilteringState(Transaction tx, IAccountStateProvider account
 
     /// <summary>Set when the transaction was rejected only for its blob sidecar, which its hash does not commit to.</summary>
     internal bool SidecarRejected { get; set; }
+
+    /// <summary>The key the pool remembers this transaction by until the next block, whatever its verdict: its hash, or
+    /// for an EIP-8141 transaction carrying segregated proofs, which its hash does not commit to, the hash of its
+    /// encoding with every proof inline.</summary>
+    internal ValueHash256 SeenKey { get; set; }
 
     /// <summary>Whether a filter has taken this transaction's EIP-8141 paymaster slot and still owes its release.</summary>
     /// <remarks>The slot is counted before the filters that follow can reject, so the pool unwinds it once the

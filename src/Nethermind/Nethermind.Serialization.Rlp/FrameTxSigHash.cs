@@ -31,24 +31,32 @@ public static class FrameTxSigHash
     /// so a proof can be filled in after this is computed. Only a committed proof must be final by then
     /// (EIP-8141 § Signature Hash).
     /// </remarks>
+    public static ValueHash256 ComputeValue(Transaction transaction) => ComputeValue(transaction, FrameProofForm.Elided);
+
+    /// <summary>The hash of <paramref name="transaction"/> with every proof inline, <c>keccak(FRAME_TX_TYPE || rlp(tx))</c>.</summary>
+    /// <remarks>Unlike the transaction id, which elides the segregated proofs, it tells apart copies of one transaction
+    /// that carry different proofs, so a rejection keyed by it cannot shadow a copy with a valid proof.</remarks>
+    /// <exception cref="InvalidOperationException">A proof of <paramref name="transaction"/> is elided.</exception>
+    public static ValueHash256 ComputeInlineHash(Transaction transaction) => ComputeValue(transaction, FrameProofForm.Inline);
+
     [SkipLocalsInit]
-    public static ValueHash256 ComputeValue(Transaction transaction)
+    private static ValueHash256 ComputeValue(Transaction transaction, FrameProofForm form)
     {
-        int length = FrameTxDecoder.GetTransactionLength(transaction, Behaviors, forSigning: true);
+        int length = FrameTxDecoder.GetTransactionLength(transaction, Behaviors, form);
         if (length <= MaxStackLength)
         {
             Span<byte> buffer = stackalloc byte[MaxStackLength];
-            return EncodeAndHash(transaction, buffer[..length]);
+            return EncodeAndHash(transaction, buffer[..length], form);
         }
 
         using ArrayPoolSpan<byte> pooled = new(length);
-        return EncodeAndHash(transaction, pooled);
+        return EncodeAndHash(transaction, pooled, form);
     }
 
-    private static ValueHash256 EncodeAndHash(Transaction transaction, Span<byte> buffer)
+    private static ValueHash256 EncodeAndHash(Transaction transaction, Span<byte> buffer, FrameProofForm form)
     {
         RlpWriter writer = RlpWriter.ContentWriter(buffer);
-        FrameTxDecoder.EncodeTransaction(transaction, ref writer, Behaviors, forSigning: true);
+        FrameTxDecoder.EncodeTransaction(transaction, ref writer, Behaviors, form);
         Rlp.CheckLength(in writer, buffer.Length);
         return ValueKeccak.Compute(buffer);
     }

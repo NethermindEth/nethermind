@@ -88,13 +88,14 @@ namespace Nethermind.Consensus.Processing
                 HashSet<Transaction> consideredTx = [with(ByHashTxComparer.Instance)];
                 HashSet<Transaction>? executedAndSkippedTx = null;
                 BlockAccessListItemBudget itemBudget = CreateItemBudget(block);
+                FrameTxDependencyProof.Budget? proofBudget = _spec?.IsEip8141Enabled == true ? new() : null;
                 foreach (MempoolTransaction mempoolTx in transactions)
                 {
                     // Check if we have gone over time or the payload has been requested
                     if (token.IsCancellationRequested) break;
 
                     Transaction currentTx = mempoolTx.Transaction;
-                    TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, out bool executed);
+                    TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, proofBudget, out bool executed);
                     if (action == TxAction.Stop) break;
 
                     consideredTx.Add(currentTx);
@@ -164,7 +165,7 @@ namespace Nethermind.Consensus.Processing
                                             continue;
                                         }
 
-                                        TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, out bool executed);
+                                        TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, proofBudget, out bool executed);
                                         if (action == TxAction.Stop)
                                         {
                                             added = false;
@@ -250,6 +251,7 @@ namespace Nethermind.Consensus.Processing
                 ProcessingOptions processingOptions,
                 HashSet<Transaction> transactionsInBlock,
                 ref BlockAccessListItemBudget itemBudget,
+                FrameTxDependencyProof.Budget? proofBudget,
                 out bool executed)
             {
                 executed = false;
@@ -260,6 +262,13 @@ namespace Nethermind.Consensus.Processing
                     stateProvider,
                     receiptsTracer.CumulativeExecutionGasUsed,
                     receiptsTracer.BlockStateGasUsed);
+
+                int addedProofLength = 0;
+                if (args.Action == TxAction.Add && proofBudget is not null && currentTx.SupportsFrames
+                    && !proofBudget.TryFit(currentTx, out addedProofLength, out string? proofError))
+                {
+                    args.Set(TxAction.Skip, proofError!);
+                }
 
                 if (args.Action != TxAction.Add)
                 {
@@ -284,6 +293,7 @@ namespace Nethermind.Consensus.Processing
                     }
                     else if (result)
                     {
+                        proofBudget?.Include(addedProofLength);
                         _transactionProcessed?.Invoke(this,
                             new TxProcessedEventArgs(index, currentTx, block.Header, receiptsTracer.TxReceipts[index]));
                         balManager.NextTransaction();

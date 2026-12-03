@@ -122,6 +122,11 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return TransactionResult.ErrorType.MalformedTransaction.WithDetail(malformed!);
         }
 
+        if (!ZkEvmFlag.IsActive && FrameTxValidation.HasStrippedProof(tx))
+        {
+            return TransactionResult.ErrorType.MalformedTransaction.WithDetail(FrameTxValidation.ProofNotAvailable);
+        }
+
         if (tx.NonceKeys is { } nonceKeys)
         {
             if (!spec.IsEip8250Enabled)

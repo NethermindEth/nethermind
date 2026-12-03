@@ -317,6 +317,37 @@ public class TransactionJsonTest : GeneralStateTestBase
     }
 
     /// <summary>
+    /// A frame transaction's segregated proofs travel only in its pooled wrapper, which state-test txbytes may carry as
+    /// transaction tests do, while a blob-carrying one without proofs to segregate stays in the payload form.
+    /// </summary>
+    [Test]
+    public void Frame_transaction_txbytes_decode_from_the_pooled_wrapper_or_the_payload([Values] bool pooled)
+    {
+        Nethermind.Core.Transaction frameTx = pooled
+            ? FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.DigestProof(TestItem.PrivateKeyB, 1), FrameTxTestFrames.SelfVerify())
+            : FrameTxTestFrames.FrameTx(TestItem.AddressA, FrameTxTestFrames.SelfVerify());
+        frameTx.ChainId = BlockchainIds.Mainnet;
+        frameTx.DecodedMaxFeePerGas = 7;
+        if (!pooled) frameTx.BlobVersionedHashes = [TestItem.KeccakA.BytesToArray()];
+        PostStateJson postStateJson = new()
+        {
+            Indexes = new IndexesJson(),
+            Txbytes = pooled
+                ? MempoolTxDecoder.Instance.Encode(new MempoolTransaction(frameTx, null), RlpBehaviors.SkipTypedWrapping)
+                : TxDecoder.Instance.Encode(frameTx, RlpBehaviors.SkipTypedWrapping),
+        };
+
+        Nethermind.Core.Transaction converted = JsonToEthereumTest.Convert(postStateJson, new TransactionJson { Sender = TestItem.AddressA });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(converted.SenderAddress, Is.EqualTo(TestItem.AddressA));
+            Assert.That(converted.Frames![0].Data.ToArray(), Is.EqualTo(frameTx.Frames![0].Data.ToArray()));
+            Assert.That(converted.CarriesBlobs, Is.EqualTo(!pooled));
+        }
+    }
+
+    /// <summary>
     /// EIP-8141 and EIP-8250 static-validity fixtures put a field past its width in the template of a frame
     /// transaction they expect to be rejected. The file must still load, and the case must still be rejected:
     /// its txbytes carry the same over-wide field and do not decode. The txbytes are the fixtures' own; the secret
