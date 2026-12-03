@@ -219,12 +219,12 @@ public partial class BlockProcessor
                                 Transaction tx = state.Txs[txIndex];
                                 // These stops apply before a tx starts, so a worker already executing one finishes it:
                                 // up to one tx per worker, each at most 2^24 execution gas (EIP-7825), still runs.
-                                if (state.ExecutedGas.Failure is { } failure)
+                                if (state.ExecutedGas.Failure is { } failure && txIndex >= failure.Index)
                                 {
                                     // The validator throws at or before the failed slot, so the rest cannot change the
                                     // outcome. Reusing the failure makes the rejection name the failing tx even when this
                                     // slot comes before it.
-                                    state.GasResults[txIndex].TrySetResult(new GasValidationResult(0, 0, failure));
+                                    state.GasResults[txIndex].TrySetResult(new GasValidationResult(0, 0, failure.Error));
                                     return state;
                                 }
 
@@ -266,7 +266,7 @@ public partial class BlockProcessor
                                     // rethrows on `ex is not null` before doing any accounting, so the
                                     // tuple values here are observed only as cross-mode telemetry; we
                                     // still report (0, 0) so any future consumer agrees with sequential.
-                                    state.ExecutedGas.Fail(ex);
+                                    state.ExecutedGas.Fail(ex, state.Block, txIndex);
                                     state.GasResults[txIndex].TrySetResult(new GasValidationResult(0, 0, ex));
                                 }
                                 catch
@@ -586,12 +586,15 @@ public partial class BlockProcessor
             private ulong _executionGas;
             private ulong _stateGas;
             private volatile bool _exceedsLimit;
-            private InvalidBlockException? _failure;
+            private FailedTransaction? _failure;
+            private bool? _hasFrames;
             private CancellationTokenSource? _rejection;
 
             public bool ExceedsLimit => _exceedsLimit;
 
-            public InvalidBlockException? Failure => Volatile.Read(ref _failure);
+            public sealed record FailedTransaction(int Index, InvalidBlockException Error);
+
+            public FailedTransaction? Failure => Volatile.Read(ref _failure);
 
             public void Reset(CancellationTokenSource rejection)
             {
@@ -600,11 +603,18 @@ public partial class BlockProcessor
                 _stateGas = 0;
                 _exceedsLimit = false;
                 _failure = null;
+                _hasFrames = null;
             }
 
-            public void Fail(InvalidBlockException exception)
+            public void Fail(InvalidBlockException exception, Block block, int txIndex)
             {
-                Interlocked.CompareExchange(ref _failure, exception, null);
+                lock (this)
+                {
+                    // A preceding frame may still have an execution-time rejection of its own.
+                    int stopAt = (_hasFrames ??= HasFrameTransaction(block)) ? txIndex : 0;
+                    if (_failure is null || stopAt < _failure.Index)
+                        Volatile.Write(ref _failure, new FailedTransaction(stopAt, exception));
+                }
                 _rejection!.Cancel();
             }
 

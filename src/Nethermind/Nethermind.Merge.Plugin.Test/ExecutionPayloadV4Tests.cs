@@ -45,6 +45,29 @@ public class ExecutionPayloadV4Tests
         Assert.That(result.Error, Does.Not.Contain(Environment.NewLine));
     }
 
+    [Test]
+    public void TryGetBlock_validates_order_and_hash_across_large_bal_chunks([Values] bool ordered)
+    {
+        ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[96];
+        for (int i = 0; i < accounts.Length; i++)
+        {
+            accounts[i] = new(new Address(i.ToString("x40")), [], [], [], [], [new CodeChange(1, new byte[1024])]);
+        }
+        if (!ordered) (accounts[^2], accounts[^1]) = (accounts[^1], accounts[^2]);
+        ReadOnlyBlockAccessList original = new(accounts, accounts.Length);
+        byte[] encoded = BlockAccessListDecoder.EncodeToBytes(original);
+        bool decoded = ExecutionPayloadV4.TryDecodeBlockAccessList(encoded, out ReadOnlyBlockAccessList? result, out string? error);
+        Assert.That(decoded, Is.EqualTo(ordered), error);
+        if (ordered)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result, Is.EqualTo(original));
+                Assert.That(result!.WireHash, Is.EqualTo(Keccak.Compute(encoded)));
+            }
+        }
+    }
+
     [TestCase(5UL, false)]
     [TestCase(6UL, true)]
     public void TryGetBlock_checks_the_block_access_list_item_limit_before_decoding(ulong itemLimit, bool decoded)
@@ -255,5 +278,7 @@ public class ExecutionPayloadV4Tests
             .SetName("Empty_bytes");
         yield return new TestCaseData(new byte[] { 0xc1, 0xc0 })
             .SetName("Wrapped_empty_list");
+        yield return new TestCaseData(new byte[] { 0xc0, 0xc0 })
+            .SetName("Trailing_list");
     }
 }

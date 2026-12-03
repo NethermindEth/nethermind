@@ -197,7 +197,7 @@ public partial class BlockAccessListManager(
 
         try
         {
-            return stateProvider.HintBal(suggestedBlock.BlockAccessList);
+            return Nethermind.State.WorldState.HintBalForParallelApply(stateProvider, suggestedBlock.BlockAccessList);
         }
         catch (Exception ex)
         {

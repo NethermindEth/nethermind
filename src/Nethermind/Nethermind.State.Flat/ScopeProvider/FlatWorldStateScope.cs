@@ -60,6 +60,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     private CancellationTokenSource? _hintBalCts;
     private Task? _hintBalTask;
+    private volatile bool _readingParentSlots;
 
     private volatile ReadOnlyBlockAccessList? _warmupWriteSet;
     private volatile ReadOnlyBlockAccessList? _prefetchedBal;
@@ -171,6 +172,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         _hintBalCts?.Dispose();
         _hintBalCts = null;
         _hintBalTask = null;
+        _readingParentSlots = false;
     }
 
     private bool NeedsStateTrieWarmup(Address address)
@@ -268,7 +270,8 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
         if (totalAccountCount == 0) return Task.CompletedTask;
 
         bool writesOnly = sink is IBalHintOptions { WritesOnly: true };
-        bool readSlots = sink is not null && !writesOnly;
+        bool readSlots = sink is not null and not ParallelApplyHint && !writesOnly;
+        TaskCompletionSource? accountsReady = (sink as IBalHintOptions)?.AccountsReady;
 
         // Copy the span into a pooled array so the Task.Run body can capture it.
         ArrayPoolList<ReadOnlyAccountChanges> accountChanges = IBalHintOptions.CopyAccounts(bal.AccountChanges.AsSpan(), writesOnly);
@@ -387,7 +390,15 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
                     ParallelUnbalancedWork.For(0, accountCount, parallelOptions, WarmAccount);
                 }
 
-                if (readSlots) RunSinkSlotReads(accountChanges, accounts!, selfDestructIdxs!, sink!, parallelOptions);
+                if (readSlots)
+                {
+                    if (accountsReady is not null && !_snapshotBundle.HasBufferedStorage)
+                    {
+                        _readingParentSlots = true;
+                        accountsReady.TrySetResult();
+                    }
+                    RunSinkSlotReads(accountChanges, accounts!, selfDestructIdxs!, sink!, parallelOptions);
+                }
             }
             catch (OperationCanceledException) { }
             finally
@@ -622,7 +633,9 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
     {
         StorageCell cell = new(address, in slot);
         if (!sink.StillNeeded(in cell)) return;
-        _snapshotBundle.GetSlot(address, in slot, selfDestructIdx, out UInt256? value);
+        UInt256? value;
+        if (_readingParentSlots) _snapshotBundle.GetSnapshotSlot(new((address, slot)), selfDestructIdx, out value);
+        else _snapshotBundle.GetSlot(address, in slot, selfDestructIdx, out value);
         sink.OnStorageRead(in cell, value.GetValueOrDefault());
     }
 
@@ -749,7 +762,7 @@ public sealed class FlatWorldStateScope : IWorldStateScopeProvider.IScope, ITrie
 
     public IWorldStateScopeProvider.IWorldStateWriteBatch StartWriteBatch(int estimatedAccountNum)
     {
-        CancelHintBal();
+        if (!_readingParentSlots) CancelHintBal();
         _earlyApplyClosed = true;
         return new WriteBatch(this, estimatedAccountNum, _logManager.GetClassLogger<WriteBatch>());
     }

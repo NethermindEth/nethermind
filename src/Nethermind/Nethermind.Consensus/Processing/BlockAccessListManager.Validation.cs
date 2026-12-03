@@ -14,6 +14,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Evm.GasPolicy;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
 using static Nethermind.Consensus.Processing.BlockProcessor;
 using static Nethermind.State.BlockAccessListBasedWorldState;
@@ -61,8 +62,17 @@ public partial class BlockAccessListManager
                 // Surface the worker's original tx-rejection reason before running any
                 // downstream gas accounting. Otherwise CheckGasUsed can mask the true cause,
                 // unlike the sequential path, which never reaches accounting on a rejected tx.
-                if (gasResult.Exception is not null)
-                    throw new ParallelExecutionException(gasResult.Exception);
+                if (gasResult.Exception is { } failure)
+                {
+                    // EIP-8141: an invalid frame's accesses need not be declared. Earlier changes have passed
+                    // in-order validation, so the frame alone can distinguish its own error from a missing access.
+                    if (failure is InvalidBlockLevelAccessListException { UndeclaredAccess: true } && tx.Type == TxType.FrameTx)
+                    {
+                        TransactionResult result = _parallelTxProcessorWithWorldStateManager!.Value.RetryFrame(block, j);
+                        if (!result) BlockValidationTransactionsExecutor.ThrowInvalidTransactionException(result, block.Header, tx, j);
+                    }
+                    throw new ParallelExecutionException(failure);
+                }
 
                 totalExecutionGas += gasResult.BlockGasUsed;
                 totalStateGas += gasResult.BlockStateGasUsed;

@@ -355,21 +355,23 @@ public class BlockValidatorTests
         AssertValidation(expectedValid, isValid, error, "BlockAccessListGasLimitExceeded");
     }
 
-    [TestCase(0u, true)]
-    [TestCase(1u, true)]
-    [TestCase(2u, true)]
-    [TestCase(3u, true)]
-    [TestCase(4u, false)]
-    public void ValidateSuggestedBlock_enforces_bal_index_bounds(uint index, bool expectedValid)
+    public enum ChangeFamily { Balance, Nonce, Code, Storage }
+
+    [Test]
+    public void ValidateSuggestedBlock_enforces_bal_index_bounds([Range(0, 4)] int index, [Values] ChangeFamily family)
     {
         BlockHeader parent = Build.A.BlockHeader.TestObject;
-        ReadOnlyAccountChanges accountChanges = Build.An.AccountChanges
-            .WithAddress(TestItem.AddressA)
-            .WithBalanceChanges(new BalanceChange(index, 1))
-            .TestObject;
+        uint accessIndex = (uint)index;
+        ReadOnlyAccountChanges accountChanges = new(TestItem.AddressA,
+            family == ChangeFamily.Storage ? [new ReadOnlySlotChanges(1, [new StorageChange(accessIndex, 1)])] : [],
+            [],
+            family == ChangeFamily.Balance ? [new BalanceChange(accessIndex, 1)] : [],
+            family == ChangeFamily.Nonce ? [new NonceChange(accessIndex, 1)] : [],
+            family == ChangeFamily.Code ? [new CodeChange(accessIndex, [0])] : []);
         ReadOnlyBlockAccessList bal = Build.A.BlockAccessList
             .WithAccountChanges(accountChanges)
             .TestObject;
+        bal = Rlp.Decode<ReadOnlyBlockAccessList>(Rlp.Encode(bal))!;
         Block suggestedBlock = Build.A.Block
             .WithParent(parent)
             .WithGasLimit(1_000_000ul)
@@ -382,7 +384,7 @@ public class BlockValidatorTests
 
         bool isValid = sut.ValidateSuggestedBlock(suggestedBlock, parent, out string? error);
 
-        AssertValidation(expectedValid, isValid, error, "InvalidBlockLevelAccessList");
+        AssertValidation(index <= 3, isValid, error, "InvalidBlockLevelAccessList");
     }
 
     [Test]

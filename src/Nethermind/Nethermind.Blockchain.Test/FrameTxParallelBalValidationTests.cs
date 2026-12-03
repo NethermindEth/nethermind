@@ -28,6 +28,7 @@ using Nethermind.Int256;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
+using Nethermind.State.Proofs;
 using NUnit.Framework;
 
 namespace Nethermind.Blockchain.Test;
@@ -41,8 +42,12 @@ public class FrameTxParallelBalValidationTests
         .PushData(1).PushData(1).Op(Instruction.SSTORE)
         .PushData(0).PushData(0).Op(Instruction.REVERT).Done;
 
+    private static readonly byte[] Approve = Prepare.EvmCode
+        .PushData(1).Op(Instruction.SLOAD).Op(Instruction.POP)
+        .PushData((byte)FrameFlags.ApproveExecutionAndPayment).PushData(0).PushData(0).Op(Instruction.APPROVE).Done;
+
     [Test]
-    public async Task Frame_transaction_invalidity_outranks_its_own_accesses_missing_from_the_list([Values] bool parallelExecution)
+    public async Task Frame_with_undeclared_access_reports_transaction_or_bal_error([Values] bool parallelExecution, [Values] bool approves)
     {
         ConcurrentQueue<(Hash256? Block, ProcessingOptions Options)> attempts = new();
         using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
@@ -51,29 +56,40 @@ public class FrameTxParallelBalValidationTests
             .Intercept<IBlocksConfig>(blocksConfig => blocksConfig.ParallelExecution = parallelExecution)
             .WithGenesisPostProcessor((_, state, specProvider) =>
             {
-                state.CreateAccount(Sender, 1.Ether);
-                state.InsertCode(Sender, WriteThenRevert, specProvider.GenesisSpec);
+                state.CreateAccount(Sender, approves ? UInt256.Zero : 1.Ether);
+                if (approves)
+                {
+                    state.CreateAccount(TestItem.AddressE, 1.Ether);
+                    state.InsertCode(TestItem.AddressE, Prepare.EvmCode.PushData(Sender).Op(Instruction.SELFDESTRUCT).Done, specProvider.GenesisSpec);
+                }
+                state.InsertCode(Sender, approves ? Approve : WriteThenRevert, specProvider.GenesisSpec);
             }));
-        Block produced = await chain.AddBlock();
+        // The approving frame's payer is funded by the preceding transaction, only in the validated prefix.
+        Block produced = approves
+            ? await chain.AddBlock(Build.A.Transaction.WithTo(TestItem.AddressE).WithGasLimit(100_000).SignedAndResolved(TestItem.PrivateKeyB).TestObject)
+            : await chain.AddBlock();
+        Assert.That(produced.Transactions.Length, Is.EqualTo(approves ? 1 : 0));
         ReadOnlyBlockAccessList list = chain.Container.Resolve<IBlockAccessListStore>().Get(produced.Number, produced.Hash!)!;
 
         ReadOnlyAccountChanges[] accounts = list.AccountChanges.AsSpan().ToArray()
             .Append(new ReadOnlyAccountChanges(Sender))
             .OrderBy(static a => a.Address)
             .ToArray();
-        ReadOnlyBlockAccessList claimed = new(accounts, list.ItemCount + 1);
+        ReadOnlyBlockAccessList claimed = approves ? list : new(accounts, list.ItemCount + 1);
 
+        Transaction[] transactions = [.. produced.Transactions, FrameTx(approves)];
         BlockHeader header = produced.Header.Clone();
+        header.TxRoot = TxTrie.CalculateRoot(transactions);
         header.BlockAccessListHash = Keccak.Compute(Rlp.Encode(claimed));
         header.Hash = header.CalculateHash();
-        Block suggested = new(header, [FrameTx()], [], produced.Withdrawals) { BlockAccessList = claimed };
+        Block suggested = new(header, transactions, [], produced.Withdrawals) { BlockAccessList = claimed };
         BlockHeader parent = chain.BlockTree.FindHeader(produced.ParentHash!, BlockTreeLookupOptions.None)!;
 
         Action process = () => chain.BranchProcessor.Process(parent, [suggested], ProcessingOptions.ReadOnlyChain, NullBlockTracer.Instance);
 
-        Assert.That(process, Throws.InstanceOf<InvalidBlockException>().With.Message.Contains("never set a payer"));
+        Assert.That(process, Throws.InstanceOf<InvalidBlockException>().With.Message.Contains(approves ? "InvalidBlockLevelAccessList" : "never set a payer"));
         bool[] forcedSequential = [.. attempts.Where(a => a.Block == suggested.Hash).Select(static a => a.Options.ContainsFlag(ProcessingOptions.ForceSequentialBlockAccessList))];
-        Assert.That(forcedSequential, Is.EqualTo(parallelExecution ? new[] { false, true } : new[] { false }));
+        Assert.That(forcedSequential, Is.EqualTo(new[] { false }));
     }
 
     private sealed class AttemptRecordingBlockProcessor(IBlockProcessor inner, ConcurrentQueue<(Hash256? Block, ProcessingOptions Options)> attempts) : IBlockProcessor
@@ -91,7 +107,7 @@ public class FrameTxParallelBalValidationTests
         }
     }
 
-    private static Transaction FrameTx()
+    private static Transaction FrameTx(bool approves)
     {
         Transaction tx = new()
         {
@@ -99,7 +115,8 @@ public class FrameTxParallelBalValidationTests
             ChainId = TestBlockchainIds.ChainId,
             Nonce = 0,
             SenderAddress = Sender,
-            Frames = [new TxFrame(FrameMode.Default, FrameFlags.None, Sender, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default)],
+            Frames = [new TxFrame(approves ? FrameMode.Verify : FrameMode.Default, approves ? FrameFlags.ApproveExecutionAndPayment : FrameFlags.None,
+                approves ? null : Sender, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default)],
             FrameSignatures = [],
             GasPrice = 1.GWei,
             DecodedMaxFeePerGas = 1.GWei,

@@ -97,11 +97,9 @@ public partial class BlockProcessor(
         {
             if (_balManager.ParallelExecutionEnabled)
             {
-                // Some checks run only on the parallel path, so a false positive on a valid block must stand out from
-                // ordinary invalid blocks, even when a sequential retry later accepts it.
+                // Some checks run only on the parallel path, so record these rejections separately.
                 Interlocked.Increment(ref Blockchain.Metrics.ParallelBlockAccessListRejections);
                 if (_logger.IsWarn) _logger.Warn($"Parallel validation rejected block {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} for its block access list: {ex.Message}");
-                if (HasFrameTransaction(suggestedBlock)) throw new BlockAccessListSequentialRetryException(suggestedBlock.Header, ex.Message, ex);
             }
 
             KeepGeneratedBlockAccessList(suggestedBlock, block.GeneratedBlockAccessList);

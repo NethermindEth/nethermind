@@ -566,7 +566,10 @@ public class BlockValidator(
         if (bal is null) return true;
 
         uint maxAllowed = (uint)block.Transactions.Length + 1;
+        if (bal.MaxDecodedAccessIndex is { } maxIndex)
+            return maxIndex <= maxAllowed || ReportAccessIndexOutOfRange(block, maxIndex, maxAllowed, ref error);
 
+        // In-process lists can bypass decoder ordering checks.
         foreach (ReadOnlyAccountChanges accountChanges in bal.AccountChanges)
         {
             if (!ValidateBlockLevelAccessListIndexBounds(block, accountChanges.BalanceChanges, maxAllowed, ref error)) return false;
@@ -587,14 +590,17 @@ public class BlockValidator(
         for (int i = 0; i < changes.Length; i++)
         {
             uint index = changes[i].Index;
-            if (index <= maxAllowed) continue;
-
-            error = BlockErrorMessages.BlockLevelAccessListIndexOutOfRange(index, maxAllowed);
-            if (_logger.IsWarn) _logger.Warn($"{Invalid(block)} {error}");
-            return false;
+            if (index > maxAllowed) return ReportAccessIndexOutOfRange(block, index, maxAllowed, ref error);
         }
 
         return true;
+    }
+
+    private bool ReportAccessIndexOutOfRange(Block block, uint index, uint maxAllowed, ref string? error)
+    {
+        error = BlockErrorMessages.BlockLevelAccessListIndexOutOfRange(index, maxAllowed);
+        if (_logger.IsWarn) _logger.Warn($"{Invalid(block)} {error}");
+        return false;
     }
 
     private bool ValidateTxRootMatchesTxs(Block block, bool validateHashes, [NotNullWhen(false)] ref string? errorMessage)
