@@ -199,7 +199,7 @@ static partial class RuleBot
     [GeneratedRegex(@"\{\{(\w+)\}\}")]
     private static partial Regex TemplateKey();
 
-    [GeneratedRegex(@"^\s*🤖\s*AI agent\b.*\bon behalf of @", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^\s*🤖\s*AI agents?\b.*\bon behalf of @", RegexOptions.Multiline)]
     private static partial Regex AgentFooter();
 
     [GeneratedRegex(@"\A\+(?!\+\+ ).*(#\s*pragma\s+warning\s+disable|SuppressMessage)")]

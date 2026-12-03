@@ -75,14 +75,14 @@
   "why": "LINQ is allowed outside hot paths; needs a project-scoped NETH analyzer or BannedApi"
  },
  "sleep": {
-  "route": "B",
+  "route": "C",
   "ids": [],
-  "why": "no CA/IDE rule for Thread.Sleep/Task.Delay in tests"
+  "why": "no CA/IDE rule for Thread.Sleep/Task.Delay in tests; test-only, and route B needs production hits"
  },
  "testcase": {
-  "route": "B",
+  "route": "C",
   "ids": [],
-  "why": "duplicate test bodies need a new analyzer"
+  "why": "duplicate test bodies need a new analyzer; test-only, and route B needs production hits"
  },
  "arraypool": {
   "route": "B",

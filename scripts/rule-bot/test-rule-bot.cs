@@ -360,7 +360,7 @@ var tests = new (string Name, Func<Task> Body)[]
         using var directory = new TempDirectory();
         var b = RouteKeys("B").Take(5).ToList();
         SeedPlan(directory.Path, b.Select((key, n) => (key, 50L - n, n != 1)));
-        var today = Enumerable.Range(0, 21).Select(day.AddDays).First(candidate => Rotate(["1", "2", "3"], candidate)[0] == "1");
+        var today = Enumerable.Range(0, 21).Select(day.AddDays).First(candidate => Rotate([.. b.Skip(2)], candidate)[0] == b[2]);
         var stamp = today.ToString("yyyy-MM-dd");
         var bot = BotPrJson(5, "CLOSED", $"rule-bot/{b[2]}-neth011-1", $"{stamp}T00:00:00Z", $"{stamp}T00:00:00Z");
         Exec = (argv, _, _) => Task.FromResult((0, argv.Contains("graphql") ? bot : "[]", ""));
@@ -637,8 +637,10 @@ var tests = new (string Name, Func<Task> Body)[]
     ("test_signed_agent_comments_count_as_bot", Sync(() =>
     {
         True(Slim(ApiRow(1, 7, body: "unused field\n\n🤖 AI agent (Claude Code / Opus 5.5) acting on behalf of @someone.")).Bot);
+        True(Slim(ApiRow(3, 7, body: "unused field\n\n🤖 AI agents (Claude Code / Opus 5.5, Codex / GPT-6) acting on behalf of @someone.")).Bot);
         True(!Slim(ApiRow(2, 7, body: "unused field, an AI agent said so on behalf of @someone")).Bot);
     })),
+    ("test_route_b_leaves_test_only_clusters_out", Sync(() => Equal("", string.Join(',', RouteKeys("B").Intersect(["sleep", "testcase"]))))),
     ("test_merged_route_b_cluster_stays_out", Sync(() =>
     {
         List<BotPr> prs = [new(1, "MERGED", "rule-bot/sleep-neth012-1", "2026-10-05T00:00:00Z", "2026-10-07T00:00:00Z"), new(2, "CLOSED", "rule-bot/linq-neth013-2", "2026-09-01T00:00:00Z", null)];
@@ -721,7 +723,8 @@ var tests = new (string Name, Func<Task> Body)[]
         Exec = (argv, _, _) => Task.FromResult((0, argv switch
         {
             [_, "pr", "list", ..] when argv.Contains("--label") => Json(history.Take(int.Parse(argv[Array.IndexOf(argv, "--limit") + 1], CultureInfo.InvariantCulture))),
-            [_, "api", "graphql", ..] => string.Join('\n', history.Chunk(100).Select(Json)) + "\n",
+            [_, "api", "graphql", ..] when argv.Contains("--paginate") => string.Join('\n', history.Chunk(100).Select(Json)) + "\n",
+            [_, "api", "graphql", ..] => Json(history.Take(100)),
             _ => "[]"
         }, ""));
         await Quiet(() => Plan(directory.Path, directory.Path, "2026-11-30", false, null, default));
