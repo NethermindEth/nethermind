@@ -10,6 +10,7 @@ using System.Text;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Spec;
@@ -279,9 +280,9 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public void Plugin_filter_rejection_cannot_recycle_retained_transaction()
+        public void Plugin_filter_rejection_cannot_recycle_retained_transaction([Values] bool runBeforeHash)
         {
-            RetainingRejectingFilter filter = new();
+            RetainingRejectingFilter filter = new(runBeforeHash);
             _txPool = CreatePool(incomingTxFilter: filter);
             Transaction tx = GetTransaction(TestItem.PrivateKeyA, Address.Zero);
 
@@ -295,9 +296,11 @@ namespace Nethermind.TxPool.Test
             }
         }
 
-        private sealed class RetainingRejectingFilter : IIncomingTxFilter
+        private sealed class RetainingRejectingFilter(bool runBeforeHash) : IIncomingTxFilter
         {
             public Transaction Retained;
+
+            public bool RunBeforeHash => runBeforeHash;
 
             public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions)
             {
@@ -1781,6 +1784,55 @@ namespace Nethermind.TxPool.Test
             Assert.That(result, Is.EqualTo(AcceptTxResult.Accepted));
             latestNonce = _txPool.GetLatestPendingNonce(TestItem.AddressA);
             Assert.That((UInt256)5, Is.EqualTo(latestNonce));
+        }
+
+        // A nonce read before a head update evicted the sender must not be cached after it: the next bucket update
+        // would judge the sender's next transaction against it and drop it as a nonce gap.
+        [Test]
+        public async Task Nonce_read_that_overlaps_a_head_update_does_not_drop_the_next_tx()
+        {
+            Address sender = TestItem.AddressA;
+            ISpecProvider specProvider = GetCancunSpecProvider();
+            using PausingReadOnlyStateProvider state = new(_stateProvider);
+            _txPool = CreatePool(
+                specProvider: specProvider,
+                chainHeadInfoProvider: new ChainHeadInfoProvider(new ChainHeadSpecProvider(specProvider, _blockTree), _blockTree, state, _blockProcessing));
+            EnsureSenderBalance(sender, UInt256.MaxValue);
+            Block first = Build.A.Block.WithNumber(1).TestObject;
+            await RaiseCanonicalHeadAndWait(first);
+
+            // The lookup reads nonce 0 and waits while the next head moves the sender to nonce 1 and evicts it.
+            Task<ulong> racing = state.StartPausedRead(sender, () => _txPool.GetLatestPendingNonce(sender));
+            _stateProvider.IncrementNonce(sender);
+            Block second = Build.A.Block.WithParent(first).TestObject;
+            second.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { sender };
+            await RaiseCanonicalHeadAndWait(second);
+            ulong racedNonce = state.ResumeAndJoin(racing);
+            ulong nextNonce = _txPool.GetLatestPendingNonce(sender);
+
+            Transaction tx = Build.A.Transaction
+                .WithNonce(1)
+                .WithType(TxType.EIP1559)
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            List<Transaction> evicted = [];
+            _txPool.EvictedPending += (_, e) => evicted.Add(e.Transaction);
+            AcceptTxResult submitted = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+
+            Block third = Build.A.Block.WithParent(second).TestObject;
+            third.AccountChanges = new ArrayPoolList<AddressAsKey>(0);
+            await RaiseCanonicalHeadAndWait(third);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(racedNonce, Is.Zero, "racing lookup");
+                Assert.That(nextNonce, Is.EqualTo(1), "lookup after the head update");
+                Assert.That(submitted, Is.EqualTo(AcceptTxResult.Accepted), "submission");
+                Assert.That(_txPool.TryGetPendingTransaction(tx.Hash!, out _), Is.True, "tx pending after the next head");
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1), "pending count");
+                Assert.That(evicted, Is.Empty, "evicted");
+            }
         }
 
         [TestCase(false, TestName = "should_ignore_overflow_transactions")]
@@ -3819,9 +3871,6 @@ namespace Nethermind.TxPool.Test
             // Should only add non-blob transactions to local pool when underpaid
             bool expectedResult = txType != TxType.Blob;
 
-            // No need to check for deposit tx
-            if (txType == TxType.DepositTx) return;
-
             // Frame txs are rejected at ingress under Prague; EIP-8141 activates at Bogota
             if (txType == TxType.FrameTx) return;
 
@@ -3892,27 +3941,46 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public void SubmitTx_DepositTransaction_RejectedAsNotSupported()
+        public async Task SubmitTx_PluginTxType_RejectedByRegisteredIncomingFilter()
         {
-            TxValidator txValidator = new(_specProvider.ChainId);
-            txValidator.RegisterValidator(TxType.DepositTx, Always.Valid);
-            _txPool = CreatePool(txValidator: txValidator);
-            Transaction depositTx = Build.A.Transaction
-                .WithType(TxType.DepositTx)
-                .WithNonce(0)
-                .WithGasLimit(100_000)
-                .WithTo(TestItem.AddressB)
-                .WithSenderAddress(TestItem.AddressA)
-                .TestObject;
-            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
-
-            AcceptTxResult result = _txPool.SubmitTx(depositTx, TxHandlingOptions.PersistentBroadcast);
-
-            using (Assert.EnterMultipleScope())
+            // Like a deposit: unsigned, its sender a field, and valid for block validation, so only the plugin's pre-hash filter keeps it out.
+            const TxType pluginTxType = (TxType)0x7D;
+            using BasicTestBlockchain chain = await BasicTestBlockchain.Create(builder => builder
+                .AddSingleton<IIncomingTxFilter>(new RejectTxTypeFilter(pluginTxType)));
+            chain.Container.Resolve<TxValidator>().RegisterValidator(pluginTxType, Always.Valid);
+            TxDecoder.Instance.RegisterDecoder(pluginTxType, new EIP1559TxDecoder());
+            try
             {
-                Assert.That(result, Is.EqualTo(AcceptTxResult.NotSupportedTxType));
-                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(0));
+                Transaction tx = Build.A.Transaction
+                    .WithType(pluginTxType)
+                    .WithNonce(0)
+                    .WithGasLimit(100_000)
+                    .WithTo(TestItem.AddressB)
+                    .WithSenderAddress(TestItem.AddressB)
+                    .TestObject;
+
+                AcceptTxResult first = chain.TxPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
+                AcceptTxResult second = chain.TxPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast);
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(first, Is.EqualTo(AcceptTxResult.NotSupportedTxType));
+                    Assert.That(second, Is.EqualTo(AcceptTxResult.NotSupportedTxType));
+                    Assert.That(chain.TxPool.GetPendingTransactionsCount(), Is.Zero);
+                }
             }
+            finally
+            {
+                TxDecoder.Instance.RegisterDecoder(pluginTxType, null!);
+            }
+        }
+
+        private sealed class RejectTxTypeFilter(TxType txType) : IIncomingTxFilter
+        {
+            public bool RunBeforeHash => true;
+
+            public AcceptTxResult Accept(MempoolTransaction tx, ref TxFilteringState state, TxHandlingOptions txHandlingOptions) =>
+                tx.Transaction.Type == txType ? AcceptTxResult.NotSupportedTxType : AcceptTxResult.Accepted;
         }
 
         [Test]
@@ -8621,8 +8689,6 @@ namespace Nethermind.TxPool.Test
                         break;
                     case TxType.FrameTx:
                         //Frame txs are rejected at ingress under Prague; EIP-8141 activates at Bogota
-                        continue;
-                    case TxType.DepositTx:
                         continue;
                 }
                 builder.SignedAndResolved(_ethereumEcdsa, signer);
