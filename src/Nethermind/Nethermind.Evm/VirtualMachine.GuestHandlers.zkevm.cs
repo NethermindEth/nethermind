@@ -4144,6 +4144,19 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                     return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, following);
                 }
 
+                if (ZiskFlag.IsActive)
+                {
+                    // One zkvmcall takes every width, written over the second word, at about the cost of the
+                    // test for narrow factors alone.
+                    ulong* second = (ulong*)Unsafe.AsPointer(ref product);
+                    ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref top), second, second);
+                    head--;
+                    sp = ref Moved(ref sp, -1);
+                    ip = ref Unsafe.Add(ref ip, 1);
+                    nint afterCall = NextHandler(handlers, ref ip);
+                    return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, afterCall);
+                }
+
                 ulong upperHalves = Unsafe.Add(ref top, 2) | Unsafe.Add(ref top, 3) | Unsafe.Add(ref product, 2) | Unsafe.Add(ref product, 3);
                 if ((Unsafe.Add(ref top, 1) | Unsafe.Add(ref product, 1) | upperHalves) != 0)
                 {

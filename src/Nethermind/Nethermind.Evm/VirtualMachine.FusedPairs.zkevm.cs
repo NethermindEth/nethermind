@@ -1580,6 +1580,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             private static void Multiply(ref ulong factor, ref ulong product)
             {
+                if (ZiskFlag.IsActive)
+                {
+                    // The inline zkvmcall costs about what the test for narrow factors does alone.
+                    ulong* low = (ulong*)Unsafe.AsPointer(ref product);
+                    ZiskArithmetic.MultiplyLow((ulong*)Unsafe.AsPointer(ref factor), low, low);
+                    return;
+                }
+
                 if ((Unsafe.Add(ref factor, 1) | Unsafe.Add(ref factor, 2) | Unsafe.Add(ref factor, 3) |
                      Unsafe.Add(ref product, 1) | Unsafe.Add(ref product, 2) | Unsafe.Add(ref product, 3)) == 0)
                 {
