@@ -128,6 +128,31 @@ public class FinalizedHeaderHistoryTests
     }
 
     [Test]
+    [CancelAfter(10_000)]
+    public async Task Canceling_a_cached_range_read_releases_the_next_reader(CancellationToken token)
+    {
+        Chain chain = new(700);
+        ReadCallbackDb db = new();
+        await using FinalizedHeaderHistory history = Create(chain, db);
+        VerifiedHead head = chain.Head(600);
+        await history.GetHeadersAsync(head, 100, 598, token);
+        long before = db.ReadsCount;
+        using CancellationTokenSource canceled = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<BlockHeader[]>? next = null;
+        db.OnNextRead = () =>
+        {
+            next = history.GetHeadersAsync(head, 598, 598, token);
+            canceled.Cancel();
+        };
+
+        await Assert.ThatAsync(async () => await history.GetHeadersAsync(head, 100, 598, canceled.Token),
+            Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(next, Is.Not.Null);
+        AssertHeaders(await next!.WaitAsync(token), chain, 598, 598);
+        Assert.That(db.ReadsCount - before, Is.EqualTo(2));
+    }
+
+    [Test]
     public async Task Request_cancellation_leaves_one_shared_worker_and_another_waiter_running(
         [Values(50UL, 101UL)] ulong secondFirst)
     {
@@ -912,6 +937,17 @@ public class FinalizedHeaderHistoryTests
         public Task<Account> GetAccountAsync(VerifiedHead head, Address address, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<UInt256> GetStorageAsync(VerifiedHead head, Address address, Account account, UInt256 key, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<byte[]> GetCodeAsync(Account account, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    private sealed class ReadCallbackDb : MemDb
+    {
+        internal Action? OnNextRead;
+
+        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            Interlocked.Exchange(ref OnNextRead, null)?.Invoke();
+            return base.Get(key, flags);
+        }
     }
 
     private sealed class FailCommitDb : MemDb

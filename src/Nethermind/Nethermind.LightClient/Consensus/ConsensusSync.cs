@@ -63,7 +63,7 @@ internal static class ConsensusSync
                     {
                         LogCommitteeChanges(previousPeriod, previouslyKnewNext);
                         if (finalizedAdvanced || optimisticAdvanced)
-                            logger.LogInformation("Verified sync committee update ({Participants}/{CommitteeSize} participants, optimistic beacon slot {OptimisticSlot}, finalized beacon slot {FinalizedSlot})",
+                            logger.LogInformation("Verified beacon head ({Participants}/{CommitteeSize} sync committee participants, optimistic slot {OptimisticSlot}, finalized slot {FinalizedSlot})",
                                 participants, Presets.SyncCommitteeSize, optimistic, finalized);
                     }
                     return trackOptimisticHead ? optimisticAdvanced : finalizedAdvanced;

@@ -188,7 +188,7 @@ public class ConsensusJournalTests
             new(current, currentJournal, spec, clock, gate, () => published++, () => stopped++, _logger, CancellationToken.None);
 
         LightClientUpdate strong = ConsensusTests.Update(1, 3, 4, 1, participants: 300);
-        await Processor(store, journal).ProcessAsync(AsOptimistic(strong), CancellationToken.None);
+        Assert.That(await Processor(store, journal).ProcessAsync(AsOptimistic(strong), CancellationToken.None), Is.True);
         if (!keepCandidate) File.Delete(Directory.GetFiles(_directory, "*.best").Single());
         journal = Journal(spec, checkpoint);
         store = (await journal.LoadAsync(6, CancellationToken.None))!;
@@ -769,7 +769,7 @@ public class ConsensusJournalTests
             Assert.That(store.OptimisticHeader.Beacon!.Slot, Is.EqualTo(7));
             Assert.That(resumed.HasSameAuthenticatedState(store), Is.True);
             Assert.That(_logger.Entries.Where(static entry => entry.Level == LogLevel.Information).Select(static entry => entry.Message),
-                Is.EqualTo(new[] { $"Verified sync committee update (342/512 participants, optimistic beacon slot 7, finalized beacon slot {(advances ? 5 : 4)})" }));
+                Is.EqualTo(new[] { $"Verified beacon head (342/512 sync committee participants, optimistic slot 7, finalized slot {(advances ? 5 : 4)})" }));
         }
     }
 
