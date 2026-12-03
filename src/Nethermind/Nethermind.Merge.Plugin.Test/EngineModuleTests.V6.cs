@@ -2015,8 +2015,10 @@ public partial class EngineModuleTests
 [TestFixture(false)]
 public class NewPayloadExecutionTimeTests(bool parallel) : BaseEngineModuleTests
 {
+    protected bool Parallel { get; } = parallel;
+
     protected override MergeTestBlockchain CreateBaseBlockchain(IMergeConfig? mergeConfig = null) =>
-        new(mergeConfig) { ParallelExecutionOverride = parallel };
+        new(mergeConfig) { ParallelExecutionOverride = Parallel };
 
     [Test]
     public async Task NewPayloadV5_preserves_execution_time_on_params_rejection([Values(1, 64 * 1024)] int balLength)
