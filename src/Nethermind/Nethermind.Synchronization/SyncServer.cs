@@ -188,6 +188,13 @@ namespace Nethermind.Synchronization
 
         private readonly Guid _sealValidatorUserGuid = Guid.NewGuid();
 
+        /// <summary>Handles a block gossiped in a NewBlock message.</summary>
+        /// <remarks>
+        /// <paramref name="totalDifficulty"/> is the value the peer announced and is not verified, yet it updates the peer's
+        /// head information and the block is relayed with it as received. This is retained from when total difficulty was
+        /// carried on the block header. The block tree never stores it: it calculates the block's total difficulty from
+        /// the parent when the block is suggested.
+        /// </remarks>
         public void AddNewBlock(Block block, UInt256 totalDifficulty, ISyncPeer nodeWhoSentTheBlock)
         {
             if (!_gossipPolicy.CanGossipBlocks) return;

@@ -78,6 +78,11 @@ namespace Nethermind.Blockchain
         /// <param name="headerOptions"></param>
         /// <returns>Result of the operation, eg. Added, AlreadyKnown, etc.</returns>
         /// <exception cref="BlockTreeNotReadyException">The tree temporarily cannot accept headers; retry after it becomes available.</exception>
+        /// <remarks>
+        /// Headers sync inserts headers from the pivot downwards, before their parents are known, so the tree cannot
+        /// calculate their total difficulty. The caller derives each one from the pivot's total difficulty with its
+        /// <c>ITotalDifficultyStrategy</c>, which the block tree does not have.
+        /// </remarks>
         void BulkInsertHeader(IReadOnlyList<BlockHeader> headers, ReadOnlySpan<UInt256?> totalDifficulties, BlockTreeInsertHeaderOptions headerOptions = BlockTreeInsertHeaderOptions.None);
 
         /// <summary>
