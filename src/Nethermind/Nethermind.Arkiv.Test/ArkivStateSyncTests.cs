@@ -22,6 +22,10 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Stats.Model;
+using Nethermind.Synchronization.FastSync;
+using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Synchronization.Peers;
+using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -116,6 +120,99 @@ public class ArkivStateSyncTests
             Assert.That(ArkivStateSyncRunner.IsTrustedPeer(trustedNodes, sameIdentity), Is.True);
             Assert.That(ArkivStateSyncRunner.IsTrustedPeer(trustedNodes, sameEndpoint), Is.False);
         }
+    }
+
+    /// <summary>
+    /// L56: the runner's own peer loop. Two arkiv/1 peers on the same endpoint serve the same valid copy and differ only
+    /// in their authenticated key; the untrusted one comes first. Only the trusted one is asked for a manifest or a
+    /// chunk, and its copy is installed.
+    /// </summary>
+    [Test]
+    [Platform(Exclude = "MacOsX")] // GetDriveInfos lists no drives on macOS
+    public async Task State_sync_asks_only_the_trusted_peer_and_installs_its_copy()
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 20; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 20);
+
+        using ArkivChain node = Open("node");
+        // A node records its genesis account trie as its genesis loads; this one has no trie, so an empty one.
+        if (node.TrieRootOf(node.GenesisHash) is null) node.MapRoot(node.GenesisHash, Keccak.EmptyTreeHash);
+        TrustedNodesManager trustedNodes = new(Path.Combine(_directory, "trusted-nodes.json"), LimboLogs.Instance);
+        await trustedNodes.AddAsync(new Enode(TestItem.PublicKeyA, IPAddress.Loopback, 30303), updateFile: false);
+        IArkivSyncPeer untrusted = Serving(server, copy);
+        IArkivSyncPeer trusted = Serving(server, copy);
+        PeerInfo[] connected = [new(SyncPeer(TestItem.PublicKeyB, untrusted)), new(SyncPeer(TestItem.PublicKeyA, trusted))];
+        ISyncPeerPool peers = Substitute.For<ISyncPeerPool>();
+        peers.InitializedPeers.Returns(connected);
+        ArkivStateSyncRunner runner = new(
+            node,
+            new ArkivConfig { Enabled = true, AllowUnverifiedStateSync = true },
+            new StaticSelector(SyncMode.StateNodes),
+            Substitute.For<ISyncProgressResolver>(),
+            peers,
+            trustedNodes,
+            RabdiFixture.BlockTreeOver(_tree),
+            new NodeStorage(new MemDb()),
+            Substitute.For<ITreeSyncStore>(),
+            Roomy(),
+            LimboLogs.Instance);
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromMinutes(2));
+        await runner.Run(timeout.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(timeout.IsCancellationRequested, Is.False, "the runner finished");
+            Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)), "the trusted peer's copy is installed");
+            Assert.That(untrusted.ReceivedCalls(), Is.Empty, "the untrusted peer is never asked");
+            Assert.That(trusted.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IArkivSyncPeer.GetStoreManifest)), Is.EqualTo(1));
+            Assert.That(trusted.ReceivedCalls().Count(static c => c.GetMethodInfo().Name == nameof(IArkivSyncPeer.GetStoreChunk)), Is.Positive);
+        }
+    }
+
+    /// <summary>An arkiv/1 peer serving <paramref name="copy"/> straight from <paramref name="server"/>.</summary>
+    private static IArkivSyncPeer Serving(ArkivChain server, ArkivStoreCopy copy)
+    {
+        IArkivSyncPeer peer = Substitute.For<IArkivSyncPeer>();
+        peer.GetStoreManifest(Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new StoreManifestMessage { Number = copy.Number, Hash = copy.Hash, Files = copy.Files });
+        peer.GetStoreChunk(Arg.Any<Hash256>(), Arg.Any<int>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(c => server.ReadServedChunk(c.ArgAt<Hash256>(0), c.ArgAt<int>(1), c.ArgAt<long>(2), c.ArgAt<int>(3)) ?? []);
+        return peer;
+    }
+
+    /// <summary>A file system whose every directory is a plain one on a single drive with room to spare.</summary>
+    private static IFileSystem Roomy()
+    {
+        IFileSystem fileSystem = Substitute.For<IFileSystem>();
+        fileSystem.DirectoryInfo.New(Arg.Any<string>()).Returns(static c =>
+        {
+            IDirectoryInfo directory = Substitute.For<IDirectoryInfo>();
+            directory.FullName.Returns(c.Arg<string>());
+            directory.Exists.Returns(true);
+            directory.LinkTarget.Returns((string?)null);
+            directory.EnumerateDirectories().Returns(Array.Empty<IDirectoryInfo>());
+            directory.ResolveLinkTarget(returnFinalTarget: true).Returns((IFileSystemInfo?)null);
+            return directory;
+        });
+        IDriveInfo drive = Drive(Path.GetPathRoot(Path.GetTempPath())!, long.MaxValue);
+        fileSystem.DriveInfo.GetDrives().Returns([drive]);
+        return fileSystem;
+    }
+
+    /// <summary>A connected peer whose authenticated key is <paramref name="key"/>, speaking arkiv/1 as <paramref name="arkiv"/>.</summary>
+    private static ISyncPeer SyncPeer(PublicKey key, IArkivSyncPeer arkiv)
+    {
+        ISyncPeer peer = Substitute.For<ISyncPeer>();
+        peer.Node.Returns(new Node(key, "127.0.0.1", 30303));
+        peer.TryGetSatelliteProtocol(ArkivSyncProtocol.Code, out Arg.Any<IArkivSyncPeer>()!)
+            .Returns(c =>
+            {
+                c[1] = arkiv;
+                return true;
+            });
+        return peer;
     }
 
     [Test]
