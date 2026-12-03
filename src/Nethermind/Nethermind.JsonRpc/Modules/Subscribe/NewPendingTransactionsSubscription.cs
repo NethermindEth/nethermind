@@ -20,7 +20,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         private readonly ITxPool _txPool;
         private readonly PendingTransactionPayloadCache _payloads;
         private readonly bool _includeTransactions;
-        private readonly Func<Transaction, Task> _sendTransaction;
+        private readonly Func<MempoolTransaction, Task> _sendTransaction;
         private readonly Func<Hash256?, Task> _sendHash;
         private int _disposed;
 
@@ -65,11 +65,11 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         private void OnNewPending(object? sender, TxEventArgs e)
         {
             if (e.Transaction is not { } transaction) return;
-            if (_includeTransactions) ScheduleAction(_sendTransaction, transaction);
+            if (_includeTransactions) ScheduleAction(_sendTransaction, new MempoolTransaction(transaction, e.NetworkWrapper));
             else ScheduleAction(_sendHash, transaction.Hash);
         }
 
-        private Task SendTransaction(Transaction transaction) => Send(CreateSubscriptionMessage(_payloads.Get(transaction)));
+        private Task SendTransaction(MempoolTransaction transaction) => Send(CreateSubscriptionMessage(_payloads.Get(transaction)));
 
         private Task SendHash(Hash256? hash) => Send(CreateSubscriptionMessage(hash!));
 

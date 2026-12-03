@@ -20,8 +20,8 @@ using NUnit.Framework;
 namespace Nethermind.Evm.ZkEvm.Test;
 
 /// <summary>
-/// A precompile the guest runs inline in a frame takes it from the per-depth frame cache, not the shared pool; a value-less
-/// CALL or STATICCALL takes no frame at all.
+/// A precompile the guest runs inline in a frame takes it from the per-depth frame cache, not the shared pool; a STATICCALL,
+/// a DELEGATECALL or a value-less CALL or CALLCODE takes no frame at all.
 /// </summary>
 public class GuestPrecompileFrameCacheTests
 {
@@ -34,8 +34,10 @@ public class GuestPrecompileFrameCacheTests
     [Test]
     public void Inline_precompile_calls_reuse_the_cached_frame([Values] bool outOfGas)
     {
-        PrecompileVirtualMachine vm = new();
-        byte[] code = [.. CallPrecompile(Instruction.DELEGATECALL, outOfGas), .. CallPrecompile(Instruction.DELEGATECALL, outOfGas)];
+        PrecompileVirtualMachine vm = new(outOfGas ? Ripemd160Precompile.Instance : Ripemd160StandIn.Instance);
+        vm.State.AccountExists(Ripemd160).Returns(true);
+        vm.State.IsDeadAccount(Ripemd160).Returns(true);
+        byte[] code = [.. CallPrecompile(Instruction.CALL, outOfGas, Ripemd160), .. CallPrecompile(Instruction.CALL, outOfGas, Ripemd160)];
 
         vm.Call(code);
         VmState<EthereumGasPolicy>? first = vm.FrameCache[1];
@@ -52,9 +54,13 @@ public class GuestPrecompileFrameCacheTests
     /// Calls RIPEMD-160 at an absent account, which runs in the caller too. The guest build of
     /// <see cref="Ripemd160Precompile"/> runs RIPEMD-160 as a zkVM call, so only a failed call uses it.
     /// </param>
+    /// <remarks>
+    /// A DELEGATECALL or CALLCODE runs as the executing account, which is never dead, so the call does not read it to
+    /// see whether the call touches it.
+    /// </remarks>
     [Test]
     public void Value_less_precompile_calls_take_no_frame(
-        [Values(Instruction.CALL, Instruction.STATICCALL)] Instruction op,
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op,
         [Values] bool outOfGas,
         [Values] bool ripemd160)
     {
@@ -63,7 +69,13 @@ public class GuestPrecompileFrameCacheTests
 
         vm.Call([.. CallPrecompile(op, outOfGas, target), .. CallPrecompile(op, outOfGas, target)]);
 
-        Assert.That(vm.FrameCache[1], Is.Null);
+        int senderReads = vm.State.ReceivedCalls().Count(static call =>
+            call.GetMethodInfo().Name is nameof(IWorldState.AccountExists) or nameof(IWorldState.IsDeadAccount) && Sender.Equals(call.GetArguments()[0]));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(vm.FrameCache[1], Is.Null);
+            Assert.That(senderReads, Is.Zero, "the executing account is not read for the touch");
+        }
     }
 
     /// <remarks>
@@ -86,7 +98,7 @@ public class GuestPrecompileFrameCacheTests
         Assert.That(touches, Is.EqualTo(outOfGas ? 0 : 1));
     }
 
-    /// <param name="op">The call; a CALL moves no value.</param>
+    /// <param name="op">The call; a CALL or CALLCODE moves no value.</param>
     /// <param name="outOfGas">Forwards 1 gas, so the precompile fails and a frame it took is released on the hard-failure exit.</param>
     /// <param name="precompile">The precompile address; <see cref="Identity"/> when not given.</param>
     private static byte[] CallPrecompile(Instruction op, bool outOfGas, Address? precompile = null)
@@ -95,7 +107,7 @@ public class GuestPrecompileFrameCacheTests
         return
         [
             (byte)Instruction.PUSH0, (byte)Instruction.PUSH0, (byte)Instruction.PUSH0, (byte)Instruction.PUSH0,
-            .. op == Instruction.CALL ? (byte[])[(byte)Instruction.PUSH0] : [],
+            .. op is Instruction.CALL or Instruction.CALLCODE ? (byte[])[(byte)Instruction.PUSH0] : [],
             (byte)Instruction.PUSH20, .. (precompile ?? Identity).Bytes, .. gas, (byte)op, (byte)Instruction.POP
         ];
     }

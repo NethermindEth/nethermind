@@ -34,8 +34,14 @@ public class GeneratedBlockAccessList
     {
         ArrayPoolListRef<GeneratedAccountChanges> result = new(_accountChanges.Count);
         foreach (GeneratedAccountChanges ac in _accountChanges.Values) result.Add(ac);
-        result.AsSpan().Sort(GenericComparer.GetOptimized<GeneratedAccountChanges>());
+        result.AsSpan().Sort(default(AddressOrder));
         return result;
+    }
+
+    /// <remarks>A struct, so the sort calls it directly rather than through <see cref="IComparable{T}"/>.</remarks>
+    private readonly struct AddressOrder : IComparer<GeneratedAccountChanges>
+    {
+        public int Compare(GeneratedAccountChanges? x, GeneratedAccountChanges? y) => x!.Address.CompareTo(y!.Address);
     }
 
     public bool HasAccount(Address address) => _accountChanges.ContainsKey(address);

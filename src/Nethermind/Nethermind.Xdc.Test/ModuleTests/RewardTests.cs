@@ -439,8 +439,15 @@ public class RewardTests
         }
     }
 
-    [Test]
-    public void TestHookRewardAfterUpgrade([Values] bool rewardedCheckpointIsSwitchBlock)
+    // The rewarded epoch 901..1799 holds 59 sign slots (915, 930, ..., 1785). A fixed payout gives every signer its
+    // full tier reward; a proportional one scales it by the slots signed, e.g. 500 * 2 / 59 = 16 for signer2.
+    // A V1 checkpoint has no standby nodes, so only its masternodes are paid.
+    [TestCase(false, false, 450, 450, 360, 360, 270, 210, 2100)]
+    [TestCase(true, false, 7, 14, 5, 11, 4, 2, 43)]
+    [TestCase(false, true, 450, 450, 0, 0, 0, 100, 1000)]
+    public void TestHookRewardAfterUpgrade(bool proportional, bool rewardedCheckpointIsSwitchBlock, int signer1Reward,
+        int signer2Reward, int protector1Reward, int protector2Reward, int observer1Reward, int foundationReward,
+        int expectedTotalMinted)
     {
         const ulong epochLength = 900;
         const ulong mergeSignRange = 15;
@@ -474,6 +481,7 @@ public class RewardTests
         xdcSpec.SwitchBlock.Returns(switchBlock);
         xdcSpec.MergeSignRange.Returns(mergeSignRange);
         xdcSpec.IsTipUpgradeRewardEnabled.Returns(true);
+        xdcSpec.IsTipProportionalRewardEnabled.Returns(proportional);
         xdcSpec.MaxProtectorNodes.Returns(2);
         xdcSpec.MaxObserverNodes.Returns(1);
         xdcSpec.MasternodeReward.Returns((UInt256)500);
@@ -583,24 +591,17 @@ public class RewardTests
 
         BlockReward[] rewards = rewardCalculator.CalculateRewards(blocks[(int)checkpointNumber]);
 
-        // A V1 checkpoint has no standby nodes, so only its masternodes are paid.
-        Dictionary<Address, UInt256> expectedRewards = rewardedCheckpointIsSwitchBlock
-            ? new()
-            {
-                [signer1.Address] = 450,
-                [signer2.Address] = 450,
-                [foundationWalletAddr] = 100,
-            }
-            : new()
-            {
-                [signer1.Address] = 450,
-                [signer2.Address] = 450,
-                [protector1.Address] = 360,
-                [protector2.Address] = 360,
-                [observer1.Address] = 270,
-                [foundationWalletAddr] = 210,
-            };
-        Assert.That(rewards.ToDictionary(r => r.Address, r => r.Value), Is.EquivalentTo(expectedRewards));
+        Dictionary<Address, UInt256> expectedRewards = new()
+        {
+            [signer1.Address] = (UInt256)signer1Reward,
+            [signer2.Address] = (UInt256)signer2Reward,
+            [protector1.Address] = (UInt256)protector1Reward,
+            [protector2.Address] = (UInt256)protector2Reward,
+            [observer1.Address] = (UInt256)observer1Reward,
+            [foundationWalletAddr] = (UInt256)foundationReward,
+        };
+        Assert.That(rewards.ToDictionary(r => r.Address, r => r.Value),
+            Is.EquivalentTo(expectedRewards.Where(r => !r.Value.IsZero)));
 
         // Validate minted-record accounting side effects produced by the reward upgrade path.
         UInt256 epochNumber = 3;
@@ -616,7 +617,7 @@ public class RewardTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(totalMinted, Is.EqualTo((UInt256)(rewardedCheckpointIsSwitchBlock ? 1000 : 2100)));
+            Assert.That(totalMinted, Is.EqualTo((UInt256)expectedTotalMinted));
             Assert.That(rewardBlock, Is.EqualTo((UInt256)checkpointNumber));
             Assert.That(onsetBlock, Is.EqualTo((UInt256)checkpointNumber));
             Assert.That(totalBurned, Is.EqualTo(UInt256.Zero));

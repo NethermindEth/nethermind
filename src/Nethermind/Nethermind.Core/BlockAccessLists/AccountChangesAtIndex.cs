@@ -37,7 +37,7 @@ public class AccountChangesAtIndex(Address address)
     // resolves both with a single lookup. The records sit in a list, found through the index, so walking the changes
     // reads them in place.
     private readonly List<StorageSlot> _storageSlots = [];
-    private readonly Dictionary<UInt256, int> _storageSlotIndex = [with(UInt256Comparer.GetOptimized())];
+    private readonly OptimizedDictionary<StorageSlotKey, int> _storageSlotIndex = [];
     // The record GetOrAddSlot last resolved: a contract writing one slot again and again skips the index. A hit needs the
     // full key to match. An index left over from before a reset meets the emptied list and fails the bounds check, and
     // that first miss overwrites it. The key's low limb sits beside it, so a different slot, which almost always differs
@@ -47,6 +47,13 @@ public class AccountChangesAtIndex(Address address)
     private int _storageChangeCount;
     private readonly HashSet<UInt256> _storageReads = [with(UInt256Comparer.GetOptimized())];
     private bool _storageReadsMayHoldChangedSlots;
+    // The read AddStorageReadUnchecked recorded last, held out of the set: an SSTORE reads its slot just before it writes
+    // it, and a write that changes the slot drops the read, so it never enters the set to leave it again. It counts as a
+    // member: what reads the set, or removes a key that may be it, adds it first.
+    private UInt256 _pendingRead;
+    private bool _hasPendingRead;
+    // Set once StorageReads hands out the set, until Reset: a caller may hold the set, so reads go straight into it.
+    private bool _storageReadsExposed;
 
     /// <summary>The slots changed at this index, each with its change.</summary>
     public StorageChangeView StorageChanges => new(this);
@@ -59,6 +66,8 @@ public class AccountChangesAtIndex(Address address)
     {
         get
         {
+            AddPendingRead();
+            _storageReadsExposed = true;
             if (_storageReadsMayHoldChangedSlots) RemoveChangedSlotsFromReads();
             return _storageReads;
         }
@@ -72,10 +81,26 @@ public class AccountChangesAtIndex(Address address)
 
     private ref StorageSlot FindSlot(in UInt256 key)
     {
-        ref int index = ref CollectionsMarshal.GetValueRefOrNullRef(_storageSlotIndex, key);
+        ref int index = ref _storageSlotIndex.GetValueRefOrNullRef(StorageSlotKey.Of(in key));
         if (Unsafe.IsNullRef(ref index)) return ref Unsafe.NullRef<StorageSlot>();
 
         return ref CollectionsMarshal.AsSpan(_storageSlots)[index];
+    }
+
+    /// <summary>Resolves <paramref name="key"/> through <paramref name="hint"/> first, then as <see cref="GetOrAddSlot(in UInt256)"/>.</summary>
+    /// <remarks>
+    /// A record holds one key, so a hint whose record holds this key is the slot's, however old the hint. Any other
+    /// hint misses and is replaced.
+    /// </remarks>
+    private ref StorageSlot GetOrAddSlot(in UInt256 key, ref int hint)
+    {
+        Span<StorageSlot> slots = CollectionsMarshal.AsSpan(_storageSlots);
+        int at = hint;
+        if ((uint)at < (uint)slots.Length && slots[at].Key == key) return ref slots[at];
+
+        ref StorageSlot slot = ref GetOrAddSlot(in key);
+        hint = _lastSlot;
+        return ref slot;
     }
 
     private ref StorageSlot GetOrAddSlot(in UInt256 key)
@@ -87,7 +112,7 @@ public class AccountChangesAtIndex(Address address)
             if ((uint)last < (uint)slots.Length && slots[last].Key == key) return ref slots[last];
         }
 
-        ref int index = ref CollectionsMarshal.GetValueRefOrAddDefault(_storageSlotIndex, key, out bool exists);
+        ref int index = ref _storageSlotIndex.GetValueRefOrAddDefault(StorageSlotKey.Of(in key), out bool exists);
         if (!exists)
         {
             index = _storageSlots.Count;
@@ -141,7 +166,11 @@ public class AccountChangesAtIndex(Address address)
         _storageChangeCount = 0;
     }
 
-    public void AddStorageRead(in UInt256 key) => _storageReads.Add(key);
+    public void AddStorageRead(in UInt256 key)
+    {
+        AddPendingRead();
+        _storageReads.Add(key);
+    }
 
     /// <summary>Records a read of <paramref name="key"/>, which may also have a change at this index.</summary>
     /// <remarks>
@@ -150,10 +179,36 @@ public class AccountChangesAtIndex(Address address)
     /// </remarks>
     public void AddStorageReadUnchecked(in UInt256 key)
     {
+        if (_storageReadsExposed)
+        {
+            AddReadOfSlotThatMayHaveChange(key);
+            return;
+        }
+
+        AddPendingRead();
+        _pendingRead = key;
+        _hasPendingRead = true;
+    }
+
+    /// <summary>Moves the read <see cref="AddStorageReadUnchecked"/> holds back into the set.</summary>
+    private void AddPendingRead()
+    {
+        if (!_hasPendingRead) return;
+
+        _hasPendingRead = false;
+        AddReadOfSlotThatMayHaveChange(_pendingRead);
+    }
+
+    private void AddReadOfSlotThatMayHaveChange(in UInt256 key)
+    {
         if (_storageReads.Add(key) && _storageChangeCount != 0) _storageReadsMayHoldChangedSlots = true;
     }
 
-    public bool RemoveStorageRead(in UInt256 key) => _storageReads.Remove(key);
+    public bool RemoveStorageRead(in UInt256 key)
+    {
+        AddPendingRead();
+        return _storageReads.Remove(key);
+    }
 
     /// <summary>
     /// Records a write of <paramref name="after"/> over <paramref name="before"/> to <paramref name="key"/> at
@@ -171,10 +226,11 @@ public class AccountChangesAtIndex(Address address)
     /// A write back to the transaction prestate drops the slot's change and lists it as a read, as EIP-7928 does.
     /// One undo per slot between snapshot boundaries also covers interleaved writes to other slots.
     /// </remarks>
+    /// <param name="slotHint">The slot's record index a caller kept from an earlier write, updated to its current one.</param>
     internal bool RecordStorageWrite(in UInt256 key, in UInt256 before, in UInt256 after, uint index, ulong journalEpoch,
-        out StorageChange previous, out bool hadChange)
+        out StorageChange previous, out bool hadChange, ref int slotHint)
     {
-        ref StorageSlot slot = ref GetOrAddSlot(in key);
+        ref StorageSlot slot = ref GetOrAddSlot(in key, ref slotHint);
         hadChange = slot.HasChange;
         previous = slot.Change;
         bool needsUndo = !slot.HasPreTx || slot.JournalEpoch != journalEpoch;
@@ -188,12 +244,13 @@ public class AccountChangesAtIndex(Address address)
         if (slot.PreTx != after)
         {
             slot.Change = new StorageChange(index, after);
+            if (_hasPendingRead && _pendingRead == key) _hasPendingRead = false;
             if (!hadChange)
             {
                 slot.HasChange = true;
                 _storageChangeCount++;
                 // An existing change already excludes this slot from the read set, or the next StorageReads access will.
-                _storageReads.Remove(key);
+                if (_storageReads.Count != 0) _storageReads.Remove(key);
             }
         }
         else
@@ -204,7 +261,7 @@ public class AccountChangesAtIndex(Address address)
                 slot.Change = default;
                 _storageChangeCount--;
             }
-            _storageReads.Add(key);
+            if (!_hasPendingRead || _pendingRead != key) _storageReads.Add(key);
         }
 
         return needsUndo;
@@ -330,12 +387,19 @@ public class AccountChangesAtIndex(Address address)
         PreTxBalance = null;
         PreTxNonce = null;
         PreTxCode = default;
-        _storageSlotIndex.ClearAndTrim();
-        _storageSlots.Clear();
-        if (_storageSlots.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity)
-            _storageSlots.Capacity = Collections.CollectionExtensions.DefaultTrimToCapacity;
+        // Most accounts a transaction touches hold no slots; skip the clear and trim calls for them.
+        if (_storageSlots.Count != 0)
+        {
+            _storageSlotIndex.ClearAndTrim();
+            _storageSlots.Clear();
+            if (_storageSlots.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity)
+                _storageSlots.Capacity = Collections.CollectionExtensions.DefaultTrimToCapacity;
+        }
+
         _storageChangeCount = 0;
-        _storageReads.ClearAndTrim();
+        if (_storageReads.Count != 0 || _storageReads.Capacity > Collections.CollectionExtensions.DefaultTrimAboveCapacity) _storageReads.ClearAndTrim();
         _storageReadsMayHoldChangedSlots = false;
+        _hasPendingRead = false;
+        _storageReadsExposed = false;
     }
 }

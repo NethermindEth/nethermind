@@ -20,7 +20,6 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Facade.Eth.RpcTransaction;
-using Nethermind.Init;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -34,6 +33,7 @@ using Nethermind.JsonRpc.Test.Data;
 using NSubstitute;
 using NUnit.Framework;
 using Nethermind.Core.Messages;
+using Nethermind.Trie.PruningTrieStore;
 
 namespace Nethermind.JsonRpc.Test.Modules.Eth;
 
@@ -66,6 +66,33 @@ public partial class EthRpcModuleTests
         {
             Assert.That(parsed["error"], Is.Not.Null, response);
             Assert.That(parsed["error"]!["message"]!.Value<string>(), Does.Contain(TxErrorMessages.InvalidTxType(spec.Name)), response);
+        }
+    }
+
+    /// <summary>A frame entry's P256 signature is checked by the verifier selected for the call, even when the
+    /// protocol's verifier accepted the same entry in an earlier call.</summary>
+    [Test]
+    public async Task EthCall_FrameP256UsesTheVerifierSelectedForTheCall()
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc request = UnsignedFrameRequest();
+        // Both gas dimensions given, so each call runs the transaction once, without a frame gas search.
+        foreach (FrameForRpc frame in request.Frames!) frame.StateGas = 0;
+        // Entry 0 stays the default VERIFY frame's placeholder; entry 1 is a P256 entry the protocol verifies.
+        request.Signatures = [.. request.Signatures!, new FrameSignatureForRpc(FrameTxTestFrames.FreshP256DigestSignature())];
+        // The BLS12-381 pairing check, moved to the P256VERIFY address, rejects the 160-byte input it is given.
+        object? selectPairingCheck = JsonSerializer.Deserialize<object>(
+            """{"0x000000000000000000000000000000000000000f":{"movePrecompileToAddress":"0x0000000000000000000000000000000000000100"}}""");
+
+        string control = await ctx.Test.TestEthRpc("eth_call", request, "latest");
+        string selected = await ctx.Test.TestEthRpc("eth_call", request, "latest", selectPairingCheck);
+
+        JToken controlJson = JToken.Parse(control);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(controlJson["error"], Is.Null, control);
+            Assert.That(controlJson["result"]?.Value<string>(), Is.EqualTo("0x"), control);
+            Assert.That(JToken.Parse(selected)["error"]?["message"]?.Value<string>() ?? string.Empty, Does.Contain(FrameTxSignatureValidator.InvalidSignature), selected);
         }
     }
 
@@ -1429,9 +1456,8 @@ public partial class EthRpcModuleTests
 
     /// <summary>
     /// A gas-less call defaults its gas limit to the RPC gas cap, which is unbounded when
-    /// <c>JsonRpc.GasCap</c> is unset or <c>0</c>. EIP-8037 rejects any transaction above
-    /// TX_MAX_TOTAL_GAS_LIMIT regardless of validation being skipped, so the default has to be
-    /// clamped to that cap or the call is rejected before it runs.
+    /// <c>JsonRpc.GasCap</c> is unset or <c>0</c>. The default is clamped to EIP-8037's
+    /// TX_MAX_TOTAL_GAS_LIMIT, which eth_estimateGas and eth_createAccessList, sharing the default, reject above.
     /// </summary>
     [TestCase(0UL, TestName = "Eth_call_without_gas_is_clamped_to_eip8037_total_cap(uncapped)")]
     [TestCase(1_000_000_000_000UL, TestName = "Eth_call_without_gas_is_clamped_to_eip8037_total_cap(above cap)")]
@@ -1449,29 +1475,102 @@ public partial class EthRpcModuleTests
     }
 
     /// <summary>
-    /// Only eth_simulateV1 with <c>validation: false</c> lifts the EIP-7825 execution gas cap; eth_call keeps it.
+    /// eth_call and debug_traceCall skip the transaction gas caps (execution-apis#977): all gas after the intrinsic
+    /// cost is execution gas, and a gas limit above EIP-8037's TX_MAX_TOTAL_GAS_LIMIT still runs.
     /// </summary>
     [Test]
-    public async Task Eth_call_keeps_the_execution_gas_cap_for_gas_above_it()
+    public async Task Call_methods_give_all_gas_after_intrinsic_to_execution(
+        [Values("eth_call", "debug_traceCall")] string method,
+        [Values(0x2000000UL, Eip8037Constants.TxMaxTotalGasLimit + 1)] ulong gas)
     {
         using Context ctx = await Context.CreateWithAmsterdamEnabled();
-        ulong gas = Eip7825Constants.DefaultTxGasLimitCap * 2;
         ctx.Test.RpcConfig.GasCap = gas * 2;
 
-        Address probe = EthRpcSimulateTestsBase.GasProbeContractAddress;
-        TransactionForRpc transaction = ctx.Test.JsonSerializer.Deserialize<TransactionForRpc>(
-            $$"""{"from":"{{TestItem.AddressA}}","to":"{{probe}}","gas":"0x{{gas:X}}"}""")!;
-        object stateOverride = JsonSerializer.Deserialize<object>(
-            $$$"""{"{{{probe}}}":{"code":"{{{EthRpcSimulateTestsBase.GasProbeBytecode}}}"}}""")!;
-        object blockOverride = JsonSerializer.Deserialize<object>($$"""{"gasLimit":"0x{{gas:X}}"}""")!;
+        string serialized = await RunGasCapCall(ctx, method, EthRpcSimulateTestsBase.GasProbeBytecode, gas);
 
-        string serialized = await ctx.Test.TestEthRpc("eth_call", transaction, "latest", stateOverride, blockOverride);
-
-        string? result = JToken.Parse(serialized)["result"]?.Value<string>();
+        JToken response = JToken.Parse(serialized);
+        string? result = method == "eth_call"
+            ? response["result"]?.Value<string>()
+            : response["result"]?["returnValue"]?.Value<string>();
 #pragma warning disable NUnit2045 // The later assertion consumes or dereferences the value checked by the earlier guard, including through a constraint or conversion.
         Assert.That(result, Is.Not.Null, serialized);
 #pragma warning restore NUnit2045
-        Assert.That(new UInt256(Bytes.FromHexString(result!), isBigEndian: true), Is.LessThan((UInt256)Eip7825Constants.DefaultTxGasLimitCap));
+        // Before GAS runs, the call pays TX_BASE_COST, the recipient's cold access and GAS itself.
+        ulong expected = gas - GasCostOf.TransactionEip2780 - Eip8038Constants.ColdAccountAccess - GasCostOf.Base;
+        Assert.That(new UInt256(Bytes.FromHexString(result!), isBigEndian: true), Is.EqualTo((UInt256)expected), serialized);
+    }
+
+    /// <summary>
+    /// The calldata floor of 450,000 non-zero bytes exceeds EIP-7825's cap, which limits the intrinsic and floor costs of
+    /// a transaction but not of eth_call and debug_traceCall.
+    /// </summary>
+    [Test]
+    public async Task Call_methods_skip_the_cap_on_the_intrinsic_cost([Values("eth_call", "debug_traceCall")] string method)
+    {
+        using Context ctx = await Context.CreateWithAmsterdamEnabled();
+        const ulong gas = 0x1c9c380;
+        ctx.Test.RpcConfig.GasCap = gas * 2;
+
+        string serialized = await RunGasCapCall(ctx, method, "0x00", gas, data: new string('1', 900_000).Insert(0, "0x"));
+
+        JToken response = JToken.Parse(serialized);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response["error"], Is.Null, serialized);
+            if (method == "debug_traceCall") Assert.That(response["result"]?["failed"]?.Value<bool>(), Is.False, serialized);
+        }
+    }
+
+    /// <summary>
+    /// The rerun that names a failing operation follows the call's gas rules, so it still runs gas above EIP-8037's
+    /// TX_MAX_TOTAL_GAS_LIMIT.
+    /// </summary>
+    [Test]
+    public async Task Eth_call_names_the_failing_operation_above_the_eip8037_total_cap()
+    {
+        using Context ctx = await Context.CreateWithAmsterdamEnabled();
+        const ulong gas = Eip8037Constants.TxMaxTotalGasLimit + 1;
+        ctx.Test.RpcConfig.GasCap = gas * 2;
+
+        string serialized = await RunGasCapCall(ctx, "eth_call", "0xfe", gas);
+
+        Assert.That(JToken.Parse(serialized)["error"]?["message"]?.Value<string>(), Is.EqualTo("invalid opcode: INVALID"), serialized);
+    }
+
+    /// <summary>
+    /// eth_estimateGas keeps the transaction rule, since its result goes into a transaction: gas above EIP-7825's cap
+    /// goes to the state-gas reservoir, so code that needs more execution gas than the cap cannot succeed.
+    /// </summary>
+    [Test]
+    public async Task Eth_estimateGas_keeps_the_execution_gas_cap()
+    {
+        using Context ctx = await Context.CreateWithAmsterdamEnabled();
+        const ulong gas = 0x2000000;
+        ctx.Test.RpcConfig.GasCap = gas * 2;
+        // Reverts unless GAS reads at least EIP-7825's cap.
+        const string needsMoreThanTheCap = "0x5a6301000000111560105760006000fd5b00";
+
+        string call = await RunGasCapCall(ctx, "eth_call", needsMoreThanTheCap, gas);
+        string estimate = await RunGasCapCall(ctx, "eth_estimateGas", needsMoreThanTheCap, gas);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JToken.Parse(call)["error"], Is.Null, call);
+            Assert.That(JToken.Parse(estimate)["error"]?["message"]?.Value<string>(), Is.EqualTo("execution reverted"), estimate);
+        }
+    }
+
+    private static Task<string> RunGasCapCall(Context ctx, string method, string code, ulong gas, string data = "0x")
+    {
+        Address probe = EthRpcSimulateTestsBase.GasProbeContractAddress;
+        TransactionForRpc transaction = ctx.Test.JsonSerializer.Deserialize<TransactionForRpc>(
+            $$"""{"from":"{{TestItem.AddressA}}","to":"{{probe}}","gas":"0x{{gas:X}}","data":"{{data}}"}""")!;
+        object stateOverride = JsonSerializer.Deserialize<object>($$$"""{"{{{probe}}}":{"code":"{{{code}}}"}}""")!;
+        object blockOverride = JsonSerializer.Deserialize<object>($$"""{"gasLimit":"0x{{gas:X}}"}""")!;
+        return method == "debug_traceCall"
+            ? RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method, transaction, "latest",
+                new { stateOverrides = stateOverride, blockOverrides = blockOverride })
+            : ctx.Test.TestEthRpc(method, transaction, "latest", stateOverride, blockOverride);
     }
 
     /// <summary>

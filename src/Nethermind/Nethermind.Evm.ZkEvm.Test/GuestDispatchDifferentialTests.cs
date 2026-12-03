@@ -203,9 +203,10 @@ public class GuestDispatchDifferentialTests
     }
 
     /// <remarks>
-    /// A frame with its own address, caller and value calls a child that returns its ADDRESS, CALLER, CALLVALUE, ORIGIN and
-    /// GASPRICE, then stores its own ADDRESS, CALLER and CALLVALUE. The child runs nested in the caller's dispatch chain, so a word
-    /// read from the wrong frame shows in the child's words, or in the caller's words after the child returns.
+    /// A frame with its own address, caller and value reads its ADDRESS and CALLER, calls a child that returns its ADDRESS,
+    /// CALLER, CALLVALUE, ORIGIN and GASPRICE, then stores its own ADDRESS, CALLER and CALLVALUE. The child runs nested in the
+    /// caller's dispatch chain, so a word read from the wrong frame, or kept from the other frame's read, shows in the child's
+    /// words, or in the caller's words after the child returns.
     /// </remarks>
     [Test]
     public void Frame_words_follow_nested_frames([Values(Instruction.CALL, Instruction.DELEGATECALL, Instruction.STATICCALL)] Instruction call)
@@ -219,6 +220,7 @@ public class GuestDispatchDifferentialTests
         ];
         byte[] parentCode =
         [
+            (byte)Instruction.ADDRESS, (byte)Instruction.CALLER, (byte)Instruction.POP, (byte)Instruction.POP,
             (byte)Instruction.PUSH1, childOutputSize, (byte)Instruction.PUSH0, (byte)Instruction.PUSH0, (byte)Instruction.PUSH0,
             .. call is Instruction.CALL ? [(byte)Instruction.PUSH0] : (byte[])[],
             (byte)Instruction.PUSH20, .. child.Bytes, (byte)Instruction.GAS, (byte)call, (byte)Instruction.POP,
@@ -238,9 +240,70 @@ public class GuestDispatchDifferentialTests
             AddressWord(ContextAccount), AddressWord(ContextCaller), ContextCallValue
         ];
         Assert.That(Convert.ToHexString(output), Is.EqualTo(string.Concat(expected.Select(static word => Convert.ToHexString(word.ToBigEndian())))));
-
-        static UInt256 AddressWord(Address address) => new(address.Bytes, isBigEndian: true);
     }
+
+    /// <remarks>
+    /// A frame calls a child that returns its ADDRESS and CALLER, then delegates to it, so the second child frame runs in
+    /// the environment the VM keeps at that call depth, whose limbs the first one kept for another account and caller.
+    /// </remarks>
+    [Test]
+    public void Frame_words_follow_reused_environments()
+    {
+        Address child = ContextAddress(0xb0);
+        const byte childOutputSize = 2 * EvmStack.WordSize;
+        byte[] childCode =
+        [
+            .. StoreWords([Instruction.ADDRESS, Instruction.CALLER], 0),
+            (byte)Instruction.PUSH1, childOutputSize, (byte)Instruction.PUSH0, (byte)Instruction.RETURN
+        ];
+        byte[] parentCode =
+        [
+            .. CallChild(Instruction.CALL, 0),
+            .. CallChild(Instruction.DELEGATECALL, childOutputSize),
+            (byte)Instruction.PUSH1, 2 * childOutputSize, (byte)Instruction.PUSH0, (byte)Instruction.RETURN
+        ];
+
+        GuestTransactionVirtualMachine vm = new(childCode, ContextOrigin, ContextGasPrice);
+        byte[] output = vm.Call(parentCode, 1_000_000, ContextAccount, ContextCaller, ContextCallValue);
+
+        UInt256[] expected = [AddressWord(child), AddressWord(ContextAccount), AddressWord(ContextAccount), AddressWord(ContextCaller)];
+        Assert.That(Convert.ToHexString(output), Is.EqualTo(string.Concat(expected.Select(static word => Convert.ToHexString(word.ToBigEndian())))));
+
+        byte[] CallChild(Instruction call, byte outputOffset) =>
+        [
+            (byte)Instruction.PUSH1, childOutputSize, (byte)Instruction.PUSH1, outputOffset, (byte)Instruction.PUSH0, (byte)Instruction.PUSH0,
+            .. call is Instruction.CALL ? [(byte)Instruction.PUSH0] : (byte[])[],
+            (byte)Instruction.PUSH20, .. child.Bytes, (byte)Instruction.GAS, (byte)call, (byte)Instruction.POP
+        ];
+    }
+
+    /// <remarks>
+    /// COINBASE runs twice on one VM, the second time from the limbs the first one kept. A block of the same fork with
+    /// another beneficiary, which differs in every limb, follows, so limbs kept for the first beneficiary show.
+    /// </remarks>
+    [Test]
+    public void Coinbase_follows_the_block_context()
+    {
+        Address[] beneficiaries = [ContextAddress(0xc0), ContextAddress(0xe0)];
+        byte[] code =
+        [
+            .. StoreWords([Instruction.COINBASE, Instruction.COINBASE], 0),
+            (byte)Instruction.PUSH1, 2 * EvmStack.WordSize, (byte)Instruction.PUSH0, (byte)Instruction.RETURN
+        ];
+        GuestTransactionVirtualMachine vm = new(code, ContextOrigin, ContextGasPrice);
+
+        foreach (Address beneficiary in beneficiaries)
+        {
+            vm.SetBlockExecutionContext(new BlockExecutionContext(
+                new BlockHeader(Hash256.Zero, Hash256.Zero, beneficiary, UInt256.Zero, 1, 60_000_000, 1, []), Osaka.Instance));
+            byte[] output = vm.Call(code, 1_000_000, ContextAccount, ContextCaller, ContextCallValue);
+
+            string word = Convert.ToHexString(AddressWord(beneficiary).ToBigEndian());
+            Assert.That(Convert.ToHexString(output), Is.EqualTo(word + word), beneficiary.ToString());
+        }
+    }
+
+    private static UInt256 AddressWord(Address address) => new(address.Bytes, isBigEndian: true);
 
     /// <summary>Code that stores <paramref name="words"/> in consecutive memory words from <paramref name="offset"/>.</summary>
     private static IEnumerable<byte> StoreWords(Instruction[] words, byte offset) =>
@@ -1435,13 +1498,13 @@ public class GuestDispatchDifferentialTests
     /// </remarks>
     [Test]
     public void Calls_match_the_shared_handlers(
-        [Values(Instruction.CALL, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op,
+        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op,
         [Values] CallTarget target,
         [ValueSource(nameof(StorageLoadForks))] IReleaseSpec spec,
         [Values] bool isStatic)
     {
         // A value transfer outside a static frame reads the balance, which the substitute world state cannot return by reference.
-        byte value = isStatic ? (byte)1 : (byte)0;
+        byte value = isStatic && op == Instruction.CALL ? (byte)1 : (byte)0;
         Address noCode = new("0x00000000000000000000000000000000000000aa");
         Address withCode = new("0x00000000000000000000000000000000000000bb");
         Address delegating = new("0x00000000000000000000000000000000000000cc");
@@ -1498,9 +1561,12 @@ public class GuestDispatchDifferentialTests
             if (onFrameGas)
             {
                 // The guest handler runs a value-less precompile call in the caller, with no frame snapshot; the shared
-                // handler's snapshot frames no state change, so only the calls between them are compared.
-                untraced = untraced with { WorldStateCalls = WithoutSnapshots(untraced.WorldStateCalls) };
-                shared = shared with { WorldStateCalls = WithoutSnapshots(shared.WorldStateCalls) };
+                // handler's snapshot frames no state change, so only the calls between them are compared. A DELEGATECALL
+                // or CALLCODE runs as the executing account, which is never dead, so the guest does not read it to see
+                // whether the call touches it.
+                bool runsAsCaller = op is Instruction.DELEGATECALL or Instruction.CALLCODE;
+                untraced = untraced with { WorldStateCalls = WithoutSnapshots(untraced.WorldStateCalls, runsAsCaller) };
+                shared = shared with { WorldStateCalls = WithoutSnapshots(shared.WorldStateCalls, runsAsCaller) };
                 // The guest handler reads whether RIPEMD-160 touches an empty account before it leaves that call to the
                 // frame path, which reads it again.
                 string probe = $"AccountExists({ripemd}); IsDeadAccount({ripemd})";
@@ -1522,11 +1588,15 @@ public class GuestDispatchDifferentialTests
                 : EvmExceptionType.Stop));
         }
 
+        static string WithoutSnapshots(string calls, bool runsAsCaller) =>
+            string.Join("; ", calls.Split("; ").Where(call => !call.StartsWith("TakeSnapshot(") && !call.StartsWith("Restore(")
+                && !(runsAsCaller && (call == $"AccountExists({Address.Zero})" || call == $"IsDeadAccount({Address.Zero})"))));
+
         static byte[] Call(Instruction op, Address to, byte inputOffset, byte inputLength, byte outputOffset, byte outputLength, byte value) =>
         [
             (byte)Instruction.PUSH1, outputLength, (byte)Instruction.PUSH1, outputOffset,
             (byte)Instruction.PUSH1, inputLength, (byte)Instruction.PUSH1, inputOffset,
-            .. op != Instruction.CALL ? [] : value == 0 ? (byte[])[(byte)Instruction.PUSH0] : [(byte)Instruction.PUSH1, value],
+            .. op is not (Instruction.CALL or Instruction.CALLCODE) ? [] : value == 0 ? (byte[])[(byte)Instruction.PUSH0] : [(byte)Instruction.PUSH1, value],
             (byte)Instruction.PUSH20, .. to.Bytes, (byte)Instruction.PUSH1, 0x40, (byte)op
         ];
     }
@@ -1810,7 +1880,7 @@ public class GuestDispatchDifferentialTests
     });
 
     /// <param name="initial">The frame's full policy, whose execution gas must be <paramref name="gas"/>; by default one holding only it.</param>
-    /// <param name="codeInfoRepository">The code the calls read; without it CALL, STATICCALL and DELEGATECALL run as INVALID.</param>
+    /// <param name="codeInfoRepository">The code the calls read; without it CALL, CALLCODE, STATICCALL and DELEGATECALL run as INVALID.</param>
     /// <param name="txContext">The transaction's context, which holds the versioned blob hashes; without it BLOBHASH runs as INVALID.</param>
     /// <param name="slotStore">Whether the world state is a <see cref="IGuestSlotStore"/> for transient storage, which TLOAD then reads through.</param>
     /// <param name="onFrameGas">Runs the chain on the frame's gas, which a precompile call run in a frame refunds, as the dispatch loop does; a nested code frame needs the frame loop instead.</param>
@@ -1889,7 +1959,7 @@ public class GuestDispatchDifferentialTests
                 !(balance is not null && (Instruction)opcode == Instruction.SELFBALANCE) &&
                 !(loadsStorage && (Instruction)opcode is Instruction.SLOAD or Instruction.SSTORE or Instruction.TLOAD or Instruction.TSTORE) &&
                 !(returnData is not null && (Instruction)opcode is Instruction.RETURNDATASIZE or Instruction.RETURNDATACOPY) &&
-                !(codeInfoRepository is not null && (Instruction)opcode is Instruction.CALL or Instruction.STATICCALL or Instruction.DELEGATECALL) &&
+                !(codeInfoRepository is not null && (Instruction)opcode is Instruction.CALL or Instruction.CALLCODE or Instruction.STATICCALL or Instruction.DELEGATECALL) &&
                 !(context is not null && (Instruction)opcode is Instruction.BLOCKHASH) &&
                 !(txContext is not null && (Instruction)opcode is Instruction.BLOBHASH))
                 handlers[opcode] = handlers[(int)Instruction.INVALID];

@@ -2697,10 +2697,34 @@ public class FlatWorldStateScopeProviderTests
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
+    [Test]
+    public void FlatStateReader_prefetches_every_account_when_planning_modifies_the_samples()
+    {
+        Address[] accounts = Enumerable.Range(0, 2 * BasePersistence.PrefetchSamples)
+            .Select(i => new Address(i.ToString("x40"))).ToArray();
+        Address[] expected = [.. accounts];
+        PrefetchRecordingReader persistence = new();
+        IFlatDbManager manager = Substitute.For<IFlatDbManager>();
+        manager.GatherReadOnlySnapshotBundle(Arg.Any<StateId>(), ReaderFlags.None)
+            .Returns(_ => new ReadOnlySnapshotBundle(new SnapshotPooledList(0), persistence, false, PersistedSnapshotStack.Empty(), bufferPin: null));
+        using TestMemDb codeDb = new();
+        FlatStateReader reader = new(codeDb, manager, NullHistoricalTrieVisitor.Instance);
+
+        reader.PrefetchAccounts(null, accounts);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(persistence.AccountSamples, Is.EqualTo(expected.Where((_, i) => i % 2 == 0)));
+            Assert.That(persistence.Accounts, Is.EqualTo(expected));
+        }
+    }
+
     /// <summary>A persistence reader that holds nothing and records the keys it is asked to prefetch.</summary>
     private sealed class PrefetchRecordingReader : IPersistence.IPersistenceReader, IPersistence.IPrefetchingReader
     {
         private readonly IPersistence.IPersistenceReader _empty = Substitute.For<IPersistence.IPersistenceReader>();
+        private readonly Dictionary<Address, int> _accountReadCounts = [];
+        private int _getAccountCalls;
 
         public List<Address> Accounts { get; } = [];
         public List<StorageCell> Slots { get; } = [];
@@ -2708,16 +2732,26 @@ public class FlatWorldStateScopeProviderTests
         public List<StorageCell> SlotSamples { get; } = [];
         public bool SupportsPrefetch { get; init; } = true;
         public IPersistence.PrefetchColumns Plan { get; init; } = IPersistence.PrefetchColumns.All;
+        public Func<Address, Account?>? AccountSource { get; init; }
+        public Action? OnPrefetch { get; init; }
+        public int GetAccountCalls => Volatile.Read(ref _getAccountCalls);
+
+        public int GetAccountCallsFor(Address address)
+        {
+            lock (Accounts) return _accountReadCounts.GetValueOrDefault(address);
+        }
 
         public IPersistence.PrefetchColumns PlanPrefetch(Span<Address> accountSamples, Span<StorageCell> slotSamples)
         {
             AccountSamples.AddRange(accountSamples);
             SlotSamples.AddRange(slotSamples);
+            accountSamples.Clear();
             return Plan;
         }
 
         public void Prefetch(IPersistence.PrefetchColumns columns, Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken)
         {
+            OnPrefetch?.Invoke();
             lock (Accounts)
             {
                 if ((columns & IPersistence.PrefetchColumns.Accounts) != 0) Accounts.AddRange(accounts);
@@ -2725,7 +2759,12 @@ public class FlatWorldStateScopeProviderTests
             }
         }
 
-        public Account? GetAccount(Address address) => _empty.GetAccount(address);
+        public Account? GetAccount(Address address)
+        {
+            Interlocked.Increment(ref _getAccountCalls);
+            lock (Accounts) _accountReadCounts[address] = _accountReadCounts.GetValueOrDefault(address) + 1;
+            return AccountSource is not null ? AccountSource(address) : _empty.GetAccount(address);
+        }
         public bool TryGetSlot(Address address, in UInt256 slot, ref UInt256 outValue) => _empty.TryGetSlot(address, slot, ref outValue);
         public StateId CurrentState => _empty.CurrentState;
         public MigrationCursor? GetMigrationCursor() => null;
@@ -2984,7 +3023,7 @@ public class FlatWorldStateScopeProviderTests
     }
 
     [Test]
-    public async Task HintBal_SecondBal_ReplacesPreviousWriteSet()
+    public async Task HintBal_SecondBal_ReplacesPreviousWriteSet([Values] bool writesOnly)
     {
         using TestContext ctx = CreateContextWithRecordingWarmer(out RecordingTrieWarmer warmer);
         FlatWorldStateScope scope = ctx.Scope;
@@ -2994,7 +3033,7 @@ public class FlatWorldStateScopeProviderTests
         await scope.HintBal(CreateBal(WrittenAccount(TestItem.AddressA)));
         scope._pausePrewarmer = false;
 
-        await scope.HintBal(CreateBal(ReadOnlyAccount(TestItem.AddressB)));
+        await scope.HintBal(CreateBal(ReadOnlyAccount(TestItem.AddressB)), writesOnly ? new RecordingBalReaderSink { WritesOnly = true } : null);
 
         scope.HintWarmAccount(TestItem.AddressA);
 
@@ -3036,10 +3075,144 @@ public class FlatWorldStateScopeProviderTests
         }
     }
 
-    private sealed class RecordingBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink
+    [Test]
+    public async Task HintBal_WritesOnly_PrefetchesOnlyWhenColdAndStillWarmsTriesAndPromotesChangedAccounts(
+        [Values] bool alreadyWarmInMemory,
+        [Values] bool prefetchFaults)
+    {
+        Account contract = new(1, 1, TestItem.KeccakA, Keccak.OfAnEmptyString);
+        PrefetchRecordingReader reader = new()
+        {
+            Plan = alreadyWarmInMemory ? IPersistence.PrefetchColumns.None : IPersistence.PrefetchColumns.All,
+            AccountSource = addr => addr == TestItem.AddressA ? contract : null,
+            OnPrefetch = prefetchFaults ? static () => throw new InvalidOperationException("prefetch failed") : null,
+        };
+        RecordingTrieWarmer warmer = new(acceptSlotJob: false, acceptMpmcSlotJob: false);
+        using TestContext ctx = new(persistenceReader: reader, trieWarmer: warmer);
+        RecordingBalReaderSink sink = new() { WritesOnly = true };
+
+        await ctx.Scope.HintBal(CreateBal(WrittenAccount(TestItem.AddressA, BalWriteKind.Storage), ReadOnlyAccount(TestItem.AddressB)), sink);
+        Account? promoted = ctx.Scope.Get(TestItem.AddressA);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(promoted, Is.EqualTo(contract));
+            Assert.That(reader.GetAccountCalls, Is.EqualTo(1), "changed account was promoted into the snapshot during the hint");
+            Assert.That(reader.AccountSamples, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(reader.SlotSamples, Is.Empty);
+            Assert.That(reader.Accounts, Is.EqualTo(alreadyWarmInMemory || prefetchFaults ? Array.Empty<Address>() : new[] { TestItem.AddressA }));
+            Assert.That(reader.Slots, Is.Empty);
+            Assert.That(sink.AccountReads, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(sink.SlotReads, Is.Zero);
+            Assert.That(warmer.AddressJobPushes, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(warmer.MpmcSlotJobPushes, Is.EqualTo(1));
+        }
+    }
+
+    public enum HintPromotionMode { NoSink, SinkUncached, SinkCached }
+
+    [Test]
+    public async Task HintBal_PromotesOnlyChangedAccountsAcrossSinkModes([Values] HintPromotionMode mode)
+    {
+        Account changedAccount = new(1, 10);
+        Account readOnlyAccount = new(1, 20);
+        PrefetchRecordingReader reader = new()
+        {
+            AccountSource = addr => addr == TestItem.AddressA ? changedAccount : addr == TestItem.AddressB ? readOnlyAccount : null,
+        };
+        using TestContext ctx = new(persistenceReader: reader);
+        IWorldStateScopeProvider.IAsyncBalReaderSink? sink = mode switch
+        {
+            HintPromotionMode.NoSink => null,
+            HintPromotionMode.SinkUncached => new RecordingBalReaderSink(),
+            HintPromotionMode.SinkCached => new RecordingBalReaderSink
+            {
+                CachedAccountSource = addr => (true, addr == TestItem.AddressA ? changedAccount : readOnlyAccount),
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+        };
+
+        await ctx.Scope.HintBal(CreateBal(WrittenAccount(TestItem.AddressA, BalWriteKind.Balance), ReadOnlyAccount(TestItem.AddressB)), sink);
+
+        Account? readChanged = ctx.Scope.Get(TestItem.AddressA);
+        Account? readUnchanged = ctx.Scope.Get(TestItem.AddressB);
+
+        int expectedChangedReads = mode == HintPromotionMode.SinkCached ? 0 : 1;
+        int expectedReadOnlyReads = mode == HintPromotionMode.SinkCached ? 1 : 2;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readChanged, Is.EqualTo(changedAccount));
+            Assert.That(readUnchanged, Is.EqualTo(readOnlyAccount));
+            Assert.That(reader.GetAccountCallsFor(TestItem.AddressA), Is.EqualTo(expectedChangedReads), "changed account is promoted");
+            Assert.That(reader.GetAccountCallsFor(TestItem.AddressB), Is.EqualTo(expectedReadOnlyReads), "read-only account is not promoted");
+        }
+    }
+
+    [Test]
+    public async Task ApplyBal_PrefetchesChangedAccountsOnlyWhenNotAlreadyHinted([Values] bool hintedFirst)
+    {
+        PrefetchRecordingReader reader = new();
+        using TestContext ctx = new(persistenceReader: reader);
+        ReadOnlyBlockAccessList bal = CreateBal(WrittenAccount(TestItem.AddressA, BalWriteKind.Balance), ReadOnlyAccount(TestItem.AddressB));
+        if (hintedFirst)
+        {
+            await ctx.Scope.HintBal(bal, new RecordingBalReaderSink { WritesOnly = true });
+        }
+
+        ctx.Scope.ApplyBal(bal);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.Accounts, Is.EqualTo(new[] { TestItem.AddressA }));
+            Assert.That(reader.Slots, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void EmptyWriteBatchDispose_DoesNotAdvanceHintSequenceId([Values] bool writeAccount, [Values] bool writeStorage)
+    {
+        using TestContext ctx = new();
+        int before = ctx.Scope.HintSequenceId;
+
+        using (IWorldStateScopeProvider.IWorldStateWriteBatch batch = ctx.Scope.StartWriteBatch(1))
+        {
+            if (writeAccount) batch.Set(TestItem.AddressA, new Account(1, 1));
+            if (writeStorage)
+            {
+                using IWorldStateScopeProvider.IStorageWriteBatch storage = batch.CreateStorageWriteBatch(TestItem.AddressA, 1);
+                storage.Set(1, 7);
+            }
+        }
+
+        Assert.That(ctx.Scope.HintSequenceId, Is.EqualTo(writeAccount || writeStorage ? before + 1 : before));
+    }
+
+    [Test]
+    public void Commit_WithoutWriteBatch_AdvancesHintSequenceIdAndDropsQueuedWarmups()
+    {
+        using TestContext ctx = new();
+        FlatWorldStateScope scope = ctx.Scope;
+        int before = scope.HintSequenceId;
+
+        scope.Commit(1);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(scope.HintSequenceId, Is.EqualTo(before + 1));
+            scope.IncrementOutstandingWarmups();
+            Assert.That(scope.WarmUpStateTrie(TestItem.AddressA, before), Is.False);
+        }
+    }
+
+    private sealed class RecordingBalReaderSink : IWorldStateScopeProvider.IAsyncBalReaderSink, IBalHintOptions
     {
         private readonly Lock _lock = new();
         private readonly List<Address> _accountReads = [];
+        private int _slotReads;
+
+        public bool WritesOnly { get; init; }
+        public Func<Address, (bool Cached, Account? Account)>? CachedAccountSource { get; init; }
+        public int SlotReads => Volatile.Read(ref _slotReads);
 
         public Address[] AccountReads
         {
@@ -3054,10 +3227,16 @@ public class FlatWorldStateScopeProviderTests
             lock (_lock) _accountReads.Add(address);
         }
 
-        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) { }
+        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) => Interlocked.Increment(ref _slotReads);
 
         public bool StillNeeded(Address address, out Account? account)
         {
+            if (CachedAccountSource is { } source)
+            {
+                (bool cached, account) = source(address);
+                return !cached;
+            }
+
             account = null;
             return true;
         }
