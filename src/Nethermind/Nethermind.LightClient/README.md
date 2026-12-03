@@ -636,11 +636,12 @@ any block body or receipt set is unavailable; log ranges are capped at 512
 inclusive blocks and 10,000 matches.
 Address lists and topic alternatives can use the request body budget. Log filters
 accept at most four topic positions.
-An otherwise valid numbered log range above the authenticated head returns
-`-32602` with the message `requested block range is in the future`.
+After resolving block selectors, a numbered bound above the authenticated head
+returns `-32602` with the message `requested block range is in the future`.
 Verified block, transaction, receipt, log, fee-history and proof results have an
-8 MiB UTF-8 JSON limit. `eth_getLogs` and `eth_getFilterLogs` use the HTTP or
-WebSocket admission and peer request budgets. Other execution-data requests,
+8 MiB UTF-8 JSON limit. `eth_getLogs` and `eth_getFilterLogs` share eight slots
+across HTTP and WebSocket and return `-32005` when all eight are occupied.
+Results hold their slots through response encoding. Other execution-data requests,
 including log change polls, share four slots and receive `-32005` immediately
 when all four are in use. The serialized subscription publisher has separate
 capacity. HTTP batches have a 16 MiB response budget. Earlier responses and
