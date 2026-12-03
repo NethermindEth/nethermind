@@ -1039,6 +1039,30 @@ public partial class StorageProviderTests(bool useFlat)
         }
     }
 
+    [Test]
+    public void Restoring_empty_journals_reverses_nested_storage_clears_and_transient_writes()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        provider.Set(cell, 7);
+        provider.Commit(Frontier.Instance);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        provider.Set(cell, 11);
+        provider.ClearStorage(ctx.Address1);
+        provider.Set(cell, 13);
+        provider.SetTransientState(cell, 17);
+
+        provider.Restore(snapshot);
+        provider.GetTransientState(cell, out UInt256 transient);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ReadSlot(provider, cell), Is.EqualTo((UInt256)7));
+            Assert.That(transient, Is.EqualTo(UInt256.Zero));
+        }
+    }
+
     private static (bool, UInt256) BeforeClear(WorldState provider, in StorageCell cell)
     {
         bool cleared = provider.TryGetStorageBeforeClear(in cell, out UInt256 value);

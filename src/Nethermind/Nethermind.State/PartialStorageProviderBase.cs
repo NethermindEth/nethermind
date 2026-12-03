@@ -83,6 +83,13 @@ namespace Nethermind.State
                 return;
             }
 
+            if (snapshot == Resettable.EmptyPosition)
+            {
+                RestoreStorageClears();
+                ResetJournal(trim: false);
+                return;
+            }
+
             if (_intraBlockCache.Count > _intraBlockCacheHighWater) _intraBlockCacheHighWater = _intraBlockCache.Count;
 
             ReadOnlySpan<Change> changes = CollectionsMarshal.AsSpan(_changes);
@@ -148,33 +155,33 @@ namespace Nethermind.State
         /// Used for storage-specific logic
         /// </summary>
         /// <param name="tracer">Storage tracer</param>
-        protected virtual void CommitCore(IStorageTracer tracer) => Reset();
+        protected virtual void CommitCore(IStorageTracer tracer) => ResetJournal(trim: true);
 
         /// <summary>
         /// Reset the storage state
         /// </summary>
-        public virtual void Reset(bool resetBlockChanges = true) => Reset();
+        public virtual void Reset(bool resetBlockChanges = true) => ResetJournal(trim: true);
 
-        private void Reset()
+        private void ResetJournal(bool trim)
         {
             if (_logger.IsTrace) _logger.Trace("Resetting storage");
 
-            ClearIntraBlockCache();
+            ClearIntraBlockCache(trim);
             _changes.Clear();
             _protectedPosition = Resettable.EmptyPosition;
             _transactionChangesSnapshots.Clear();
         }
 
-        private void ClearIntraBlockCache()
+        private void ClearIntraBlockCache(bool trim)
         {
             int highWater = Math.Max(_intraBlockCacheHighWater, _intraBlockCache.Count);
+            _intraBlockCacheHighWater = highWater;
             if (!Core.Collections.CollectionExtensions.IsSparseForRemoval(highWater, _intraBlockCache.Capacity))
             {
-                FullyClearIntraBlockCache();
+                FullyClearIntraBlockCache(trim);
                 return;
             }
 
-            _intraBlockCacheHighWater = highWater;
             ReadOnlySpan<Change> changes = CollectionsMarshal.AsSpan(_changes);
             for (int i = changes.Length - 1; i >= 0; i--)
             {
@@ -183,13 +190,20 @@ namespace Nethermind.State
             }
 
             Debug.Assert(_intraBlockCache.Count == 0, "Every cached cell has an update without a previous one.");
-            if (_intraBlockCache.Count != 0) FullyClearIntraBlockCache();
+            if (_intraBlockCache.Count != 0) FullyClearIntraBlockCache(trim);
         }
 
-        private void FullyClearIntraBlockCache()
+        private void FullyClearIntraBlockCache(bool trim)
         {
-            _intraBlockCache.ClearAndTrim();
-            _intraBlockCacheHighWater = 0;
+            if (trim)
+            {
+                _intraBlockCache.ClearAndTrim();
+                _intraBlockCacheHighWater = 0;
+            }
+            else
+            {
+                _intraBlockCache.Clear();
+            }
         }
 
         /// <summary>
@@ -266,6 +280,8 @@ namespace Nethermind.State
             _changes.Add(new Change(in marker, UInt256.Zero, StorageChangeType.StorageClear, journalIndex, -1));
             _protectedPosition = _changes.Count - 1;
         }
+
+        protected virtual void RestoreStorageClears() { }
 
         protected virtual void RestoreStorageClear(int journalIndex) =>
             throw new InvalidOperationException($"{GetType().Name} cannot restore storage clear journal entry {journalIndex}");

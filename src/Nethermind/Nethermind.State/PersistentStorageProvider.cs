@@ -95,10 +95,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     {
         if (!resetBlockChanges)
         {
-            for (int i = _storageClearJournal.Count - 1; i >= 0; i--)
-            {
-                RestoreStorageClear(i);
-            }
+            RestoreStorageClears();
         }
 
         _storageClearJournal.Clear();
@@ -911,6 +908,12 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
 
         return !CurrentScope.StorageRootsAreAuthoritative || CurrentScope.Get(address)?.HasStorage == true;
+    }
+
+    protected override void RestoreStorageClears()
+    {
+        for (int i = _storageClearJournal.Count - 1; i >= 0; i--)
+            RestoreStorageClear(i);
     }
 
     protected override void RestoreStorageClear(int journalIndex)
