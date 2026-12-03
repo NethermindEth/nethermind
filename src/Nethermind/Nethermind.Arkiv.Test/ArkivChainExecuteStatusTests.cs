@@ -7,7 +7,6 @@ using System.IO;
 using System.Linq;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Native;
-using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
@@ -38,13 +37,15 @@ public sealed class ArkivChainExecuteStatusTests
     {
         _directory = Path.Combine(Path.GetTempPath(), $"arkiv-status-{Guid.NewGuid():N}");
         _blocks = [];
+        _chain = null!;
         _chain = RabdiFixture.OpenChain(_directory, new MemDb(), RabdiFixture.BlockTreeOver(_blocks));
     }
 
     [TearDown]
     public void TearDown()
     {
-        _chain.Dispose();
+        _chain?.Dispose();
+        _chain = null!;
         if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
     }
 
