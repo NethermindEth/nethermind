@@ -22,7 +22,7 @@ public class BlockProductionWithdrawalProcessor(IWithdrawalProcessor processor) 
         {
             block.Header.WithdrawalsRoot = block.Withdrawals is not { Length: > 0 } withdrawals ? Keccak.EmptyTreeHash :
                 block is BlockToProduce { PreparedWithdrawalsRoot: { } prepared } && prepared.Matches(withdrawals)
-                    ? prepared.Root : WithdrawalTrie.CalculateRoot(withdrawals);
+                    ? new Hash256(prepared.Root) : WithdrawalTrie.CalculateRoot(withdrawals);
         }
 
         _processor.ProcessWithdrawals(block, spec);

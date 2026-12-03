@@ -265,7 +265,15 @@ public class ExecutionPayload : IExecutionPayloadParams, IExecutionPayloadFactor
         return block;
     }
 
-    protected virtual Hash256? BuildWithdrawalsRoot() => Withdrawals is null ? null : WithdrawalTrie.CalculateRoot(Withdrawals);
+    internal PayloadAttributes.WithdrawalCommitment? PreparedWithdrawals { get; set; }
+
+    protected virtual Hash256? BuildWithdrawalsRoot()
+    {
+        if (Withdrawals is not { } withdrawals) return null;
+        if (withdrawals.Length == 0) return Keccak.EmptyTreeHash;
+        return PreparedWithdrawals is { } commitment && commitment.Matches(withdrawals)
+            ? new Hash256(commitment.Root) : WithdrawalTrie.CalculateRoot(withdrawals);
+    }
 
     protected Transaction[]? _transactions = null;
 

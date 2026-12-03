@@ -895,6 +895,24 @@ public class PayloadPreparationServiceTests
         Assert.That(disposed, Is.True);
     }
 
+    [Test]
+    public void GetCommittedTransactions_looks_up_the_winner_by_its_served_hash()
+    {
+        using TestPayloadPreparationService service = CreateService(Substitute.For<IBlockImprovementContextFactory>());
+        string payloadId = Attributes.GetPayloadId(ParentHeader);
+        BlockToProduce winner = new(ParentHeader.Clone()) { CommittedTransactions = new([]) };
+        winner.Header.Hash = new(TestItem.KeccakA.ValueHash256);
+        service.Store(payloadId, new MockBlockImprovementContext(winner, DateTimeOffset.UtcNow));
+        Retrieve(service, payloadId);
+        winner.Header.Hash.Bytes.Clear();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(service.GetCommittedTransactions(TestItem.KeccakA), Is.SameAs(winner.CommittedTransactions));
+            Assert.That(service.GetCommittedTransactions(winner.Header.Hash), Is.Null);
+        }
+    }
+
     private sealed class TestPayloadPreparationService(
         IBlockProducer blockProducer,
         ITxPool txPool,

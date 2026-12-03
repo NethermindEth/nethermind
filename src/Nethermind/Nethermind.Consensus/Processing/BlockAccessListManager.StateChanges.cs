@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -14,10 +15,12 @@ namespace Nethermind.Consensus.Processing;
 /// </summary>
 public partial class BlockAccessListManager
 {
+    private const int MaxRetainedAccessListBytes = 1024 * 1024;
+
     public void SetBlockAccessList(Block block)
     {
         if (PrepareBlockAccessList(block) is { } generated)
-            (block.EncodedBlockAccessList, block.Header.BlockAccessListHash) = EncodeBlockAccessList(generated);
+            (block.EncodedBlockAccessList, block.Header.BlockAccessListHash) = EncodeBlockAccessList(block, generated);
     }
 
     internal GeneratedBlockAccessList? PrepareBlockAccessList(Block block)
@@ -64,9 +67,12 @@ public partial class BlockAccessListManager
         return GeneratedBlockAccessList;
     }
 
-    internal static (byte[] Bytes, Hash256 Hash) EncodeBlockAccessList(GeneratedBlockAccessList generated)
+    internal static (byte[] Bytes, Hash256 Hash) EncodeBlockAccessList(Block block, GeneratedBlockAccessList generated)
     {
         byte[] bytes = BlockAccessListDecoder.EncodeToBytes(generated);
-        return (bytes, new(ValueKeccak.Compute(bytes).Bytes));
+        Hash256 hash = new(ValueKeccak.Compute(bytes).Bytes);
+        if (block is BlockToProduce { CommittedTransactions: { } handoff } && bytes.Length <= MaxRetainedAccessListBytes)
+            handoff.AccessList = new(bytes, hash, generated.ItemCount);
+        return (bytes, hash);
     }
 }

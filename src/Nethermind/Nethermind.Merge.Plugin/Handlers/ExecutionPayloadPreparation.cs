@@ -30,6 +30,7 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
     public ExecutionPayloadPreparation(ExecutionPayload payload, PayloadTransactions? committed = null)
     {
         _payload = payload;
+        payload.PreparedWithdrawals = committed?.Withdrawals;
         _encodedTransactions = payload.Transactions;
         if (committed?.Matches(_encodedTransactions) == true) payload.TransactionsRoot = committed.Root;
         if (payload.TransactionsRoot is null && _encodedTransactions.Length >= MinTxsForBackgroundRoot && !RuntimeInformation.IsSingleProcessor)

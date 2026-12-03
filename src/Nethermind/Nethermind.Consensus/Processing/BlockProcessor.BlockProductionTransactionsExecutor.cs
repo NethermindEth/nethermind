@@ -250,7 +250,10 @@ namespace Nethermind.Consensus.Processing
 
                 if (blockToProduce?.PayloadRound is not null)
                 {
-                    blockToProduce.CommittedTransactions = new PayloadTransactions(includedTx.AsSpan(), encodingSession is null ? [] : encodingSession.Entries);
+                    blockToProduce.CommittedTransactions = new PayloadTransactions(includedTx.AsSpan(), encodingSession is null ? [] : encodingSession.Entries)
+                    {
+                        Withdrawals = blockToProduce.PreparedWithdrawalsRoot
+                    };
                     block.Header.TxRoot = blockToProduce.CommittedTransactions.Root;
                 }
                 else

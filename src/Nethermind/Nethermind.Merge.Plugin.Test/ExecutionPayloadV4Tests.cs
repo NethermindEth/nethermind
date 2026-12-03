@@ -7,6 +7,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -22,6 +23,32 @@ namespace Nethermind.Merge.Plugin.Test;
 [TestFixture]
 public class ExecutionPayloadV4Tests
 {
+    [Test]
+    public void Local_access_list_commitment_requires_exact_wire_bytes_and_sufficient_gas([Values] bool match, [Values] bool enoughGas)
+    {
+        ReadOnlyBlockAccessList local = Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges.WithAddress(TestItem.AddressA).WithStorageReads(1).TestObject).TestObject;
+        byte[] encoded = BlockAccessListDecoder.EncodeToBytes(local);
+        Hash256 hash = Keccak.Compute(encoded);
+        PayloadBlockAccessList commitment = new(encoded, hash, local.ItemCount);
+        byte[] wire = (byte[])encoded.Clone();
+        // The response buffer can be modified after the producer captures its commitment.
+        hash.Bytes[0] ^= 1;
+        BlockAccessListDecoder.EncodeToBytes(Build.A.BlockAccessList
+            .WithAccountChanges(Build.An.AccountChanges.WithAddress(TestItem.AddressB).WithStorageReads(1).TestObject).TestObject).CopyTo(encoded, 0);
+        if (!match) wire = encoded;
+        ExecutionPayloadV4 payload = new() { BlockAccessList = wire, PreparedAccessList = commitment };
+
+        bool valid = payload.TryDecodeBlockAccessList(enoughGas ? 2 * Eip7928Constants.ItemCost : Eip7928Constants.ItemCost,
+            out ReadOnlyBlockAccessList? decoded, out string? error, out bool overLimit);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(valid, Is.EqualTo(enoughGas), error);
+        Assert.That(overLimit, Is.EqualTo(!enoughGas));
+        if (!valid) return;
+        Assert.That(decoded!.WireHash, Is.EqualTo(Keccak.Compute(wire)));
+    }
+
     [TestCaseSource(nameof(MalformedBlockAccessLists))]
     public void TryGetBlock_returns_decoding_error_for_malformed_block_access_list(byte[] blockAccessList)
     {
@@ -43,6 +70,22 @@ public class ExecutionPayloadV4Tests
             Assert.That(result.Error, Does.StartWith("Error decoding block access list:"));
         }
         Assert.That(result.Error, Does.Not.Contain(Environment.NewLine));
+    }
+
+    [Test]
+    public void Matching_local_bytes_still_require_canonical_encoding()
+    {
+        byte[] malformed = [0xc1, 0xc0];
+        ExecutionPayloadV4 payload = new()
+        {
+            BlockAccessList = malformed,
+            PreparedAccessList = new(malformed, Keccak.Compute(malformed), 1)
+        };
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(payload.TryDecodeBlockAccessList(Eip7928Constants.ItemCost, out _, out string? error, out bool overLimit), Is.False);
+        Assert.That(error, Does.StartWith("Error decoding block access list:"));
+        Assert.That(overLimit, Is.False);
     }
 
     [TestCase(5UL, false)]

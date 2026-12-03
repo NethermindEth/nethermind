@@ -15,8 +15,11 @@ internal sealed class PayloadTransactions
 {
     // The direct response writer borrows these buffers. Mutable payload DTOs get their own copies.
     internal byte[][] Encoded { get; }
-    internal Hash256 Root { get; }
+    private readonly ValueHash256 _root;
+    internal Hash256 Root => new(_root);
+    internal PayloadAttributes.WithdrawalCommitment? Withdrawals { get; init; }
     internal PayloadStatePrefetch? StatePrefetch { get; set; }
+    internal PayloadBlockAccessList? AccessList { get; set; }
 
     internal PayloadTransactions(ReadOnlySpan<Transaction> transactions, ReadOnlySpan<BlockBuildingSession.Entry> checkpoints = default)
     {
@@ -26,7 +29,7 @@ internal sealed class PayloadTransactions
             Encoded[i] = checkpoints[i].Encoded ??= Encode(transactions[i]);
         for (; i < Encoded.Length; i++)
             Encoded[i] = Encode(transactions[i]);
-        Root = TxTrie.CalculateRoot(Encoded);
+        _root = TxTrie.CalculateRoot(Encoded);
 
         static byte[] Encode(Transaction tx) => Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping);
     }

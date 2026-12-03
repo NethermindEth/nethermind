@@ -379,9 +379,43 @@ public class ExecutionPayloadTests
         Block block = preparation.TryGetBlock().Data!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(ReferenceEquals(block.TxRoot, committed.Root), Is.EqualTo(!swap));
+            Assert.That(Equals(block.TxRoot, committed.Root), Is.EqualTo(!swap));
             Assert.That(block.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(bytes)));
         }
+        block.Header.TxRoot!.Bytes.Clear();
+        Assert.That(committed.Root, Is.EqualTo(TxTrie.CalculateRoot(committed.Encoded)));
+    }
+
+    [Test]
+    public void Empty_withdrawal_commitment_preserves_absent_and_empty_payloads([Values] bool omitted)
+    {
+        PayloadTransactions committed = new([]) { Withdrawals = new([]) };
+        ExecutionPayload payload = new() { Withdrawals = omitted ? null : [] };
+        using ExecutionPayloadPreparation preparation = new(payload, committed);
+        Assert.That(preparation.TryGetBlock().Data!.WithdrawalsRoot, Is.SameAs(omitted ? null : Keccak.EmptyTreeHash));
+    }
+
+    [Test]
+    public void Returned_withdrawals_reuse_only_the_matching_commitment([Values] bool changeAmount, [Values] bool hasNull)
+    {
+        Withdrawal source = new() { Address = TestItem.AddressA, AmountInGwei = 1 };
+        PayloadAttributes attributes = new() { Withdrawals = hasNull ? [source, null!] : [source] };
+        attributes.GetPayloadId(Build.A.BlockHeader.TestObject);
+        PayloadTransactions committed = new([]) { Withdrawals = attributes.PreparedWithdrawalsRoot };
+        source.Address = TestItem.AddressB;
+        Withdrawal copy = new() { Address = TestItem.AddressA, AmountInGwei = 1 };
+        Withdrawal[] returned = hasNull ? [copy, null!] : [copy];
+        ExecutionPayload incoming = new() { Withdrawals = returned };
+        using ExecutionPayloadPreparation preparation = new(incoming, committed);
+        if (changeAmount) returned[0].AmountInGwei++;
+        Block block = preparation.TryGetBlock().Data!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.WithdrawalsRoot, Is.EqualTo(WithdrawalTrie.CalculateRoot(returned)));
+            Assert.That(committed.Withdrawals!.Matches(returned), Is.EqualTo(!changeAmount));
+        }
+        block.WithdrawalsRoot!.Bytes.Clear();
+        Assert.That(preparation.TryGetBlock().Data!.WithdrawalsRoot, Is.EqualTo(WithdrawalTrie.CalculateRoot(returned)));
     }
 
     [Test]

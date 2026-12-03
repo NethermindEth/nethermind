@@ -56,9 +56,10 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
     private volatile RetrievedTransactions? _lastRetrieved;
 
     internal PayloadTransactions? GetCommittedTransactions(Hash256 hash) =>
-        _lastRetrieved is { } retrieved && retrieved.Hash == hash ? retrieved.Transactions : null;
+        _lastRetrieved is { } retrieved && retrieved.Hash == hash && retrieved.Transactions.TryGetTarget(out PayloadTransactions? transactions)
+            ? transactions : null;
 
-    private sealed record RetrievedTransactions(Hash256 Hash, PayloadTransactions Transactions);
+    private sealed record RetrievedTransactions(ValueHash256 Hash, WeakReference<PayloadTransactions> Transactions);
 
     public PayloadPreparationService(
         IBlockProducer blockProducer,
@@ -529,7 +530,7 @@ public class PayloadPreparationService : IPayloadPreparationService, IDisposable
                 blockContext.DisposeAndCancelOngoingImprovements();
                 BlockProductionSnapshot best = blockContext.Best;
                 _lastRetrieved = best.CurrentBestBlock is BlockToProduce { Hash: { } hash, CommittedTransactions: { } transactions }
-                    ? new(hash, transactions) : null;
+                    ? new(hash, new(transactions)) : null;
                 return best;
             }
             finally

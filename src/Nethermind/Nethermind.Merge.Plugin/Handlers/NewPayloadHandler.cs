@@ -140,6 +140,12 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         _lastBlockGasLimit = block.Header.GasLimit;
     }
 
+    internal void PrepareLocalPayload(ExecutionPayload payload)
+    {
+        if (payload is ExecutionPayloadV4 amsterdam)
+            amsterdam.PreparedAccessList = (_payloadPreparationService as PayloadPreparationService)?.GetCommittedTransactions(payload.BlockHash)?.AccessList;
+    }
+
     /// <summary>A payload's <c>Received</c> line held back until its block is handed to the processing queue, or until the request first has to wait.</summary>
     /// <remarks>Written at most once: by <see cref="Write"/> at the first of those, or on dispose by a request that ends before either.</remarks>
     private sealed class ReceivedLine(NewPayloadHandler handler, string requestStr, Block block) : IDisposable

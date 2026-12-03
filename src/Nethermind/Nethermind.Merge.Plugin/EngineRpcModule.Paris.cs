@@ -116,6 +116,7 @@ public partial class EngineRpcModule : IEngineRpcModule
         // The converter reads "0x" as the EIP-7668 bloom; before the fork it is the zero bloom, as it always was.
         if (executionPayload.LogsBloom is { IsZeroLength: true } && !releaseSpec.IsEip7668Enabled) executionPayload.LogsBloom = new Bloom();
 
+        if (_newPayloadV1Handler is NewPayloadHandler handler) handler.PrepareLocalPayload(executionPayload);
         ValidationResult validationResult = executionPayloadParams.ValidateParams(releaseSpec, version, _transactionCountGuard, out string? error, out Hash256? latestValidHash);
         if (validationResult != ValidationResult.Success)
         {

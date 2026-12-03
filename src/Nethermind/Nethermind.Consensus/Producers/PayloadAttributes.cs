@@ -74,23 +74,37 @@ public class PayloadAttributes
     internal WithdrawalCommitment? PreparedWithdrawalsRoot { get; private set; }
 
     // A producer can replace withdrawals or change a withdrawal in place after computing the payload id.
-    internal sealed class WithdrawalCommitment(Withdrawal[] withdrawals)
+    internal sealed class WithdrawalCommitment
     {
-        internal Hash256 Root { get; } = WithdrawalTrie.CalculateRoot(withdrawals);
-        private readonly Entry?[] _entries = Array.ConvertAll(withdrawals, Entry.From);
+        private readonly Withdrawal[] _snapshot;
+        internal ValueHash256 Root { get; }
+
+        internal WithdrawalCommitment(Withdrawal[] withdrawals)
+        {
+            _snapshot = Array.ConvertAll(withdrawals, static w => w is null ? null! : new Withdrawal
+            {
+                Index = w.Index,
+                ValidatorIndex = w.ValidatorIndex,
+                Address = w.Address,
+                AmountInGwei = w.AmountInGwei
+            });
+            Root = WithdrawalTrie.CalculateRoot(_snapshot);
+        }
 
         internal bool Matches(Withdrawal[] current)
         {
-            if (current.Length != _entries.Length) return false;
+            if (current.Length != _snapshot.Length) return false;
             for (int i = 0; i < current.Length; i++)
-                if (_entries[i] != Entry.From(current[i])) return false;
+            {
+                Withdrawal? saved = _snapshot[i], returned = current[i];
+                if (saved is null || returned is null)
+                {
+                    if (saved != returned) return false;
+                }
+                else if (saved.Index != returned.Index || saved.ValidatorIndex != returned.ValidatorIndex
+                    || saved.AmountInGwei != returned.AmountInGwei || saved.Address != returned.Address) return false;
+            }
             return true;
-        }
-
-        private readonly record struct Entry(ulong Index, ulong ValidatorIndex, Address Address, ulong Amount)
-        {
-            internal static Entry? From(Withdrawal? withdrawal) => withdrawal is null ? null :
-                new Entry(withdrawal.Index, withdrawal.ValidatorIndex, withdrawal.Address, withdrawal.AmountInGwei);
         }
     }
 
@@ -144,8 +158,7 @@ public class PayloadAttributes
         if (Withdrawals is not null)
         {
             PreparedWithdrawalsRoot = new(Withdrawals);
-            Hash256 withdrawalsRootHash = PreparedWithdrawalsRoot.Root;
-            withdrawalsRootHash.Bytes.CopyTo(inputSpan.Slice(position, Keccak.Size));
+            PreparedWithdrawalsRoot.Root.Bytes.CopyTo(inputSpan.Slice(position, Keccak.Size));
             position += Keccak.Size;
         }
 
