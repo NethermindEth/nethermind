@@ -806,7 +806,7 @@ public sealed class ArkivChain : IDisposable
 
         foreach ((Hash256 entity, List<(ulong Number, byte[]? Json)> snapshots) in events)
         {
-            List<ulong> numbers = new(snapshots.Count);
+            List<ulong> numbers = [];
             foreach ((ulong number, byte[]? json) in snapshots)
             {
                 numbers.Add(number);
@@ -821,7 +821,7 @@ public sealed class ArkivChain : IDisposable
     private static List<ulong> DecodeEntityIndex(ReadOnlySpan<byte> index)
     {
         if (index.Length % sizeof(ulong) != 0) throw new InvalidDataException("Arkiv: entity history index is malformed");
-        List<ulong> numbers = new(index.Length / sizeof(ulong));
+        List<ulong> numbers = [];
         for (int offset = 0; offset < index.Length; offset += sizeof(ulong))
             numbers.Add(BinaryPrimitives.ReadUInt64BigEndian(index[offset..]));
         return numbers;

@@ -9,6 +9,7 @@ using System.Linq;
 using System.Text.Json;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Rpc;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
