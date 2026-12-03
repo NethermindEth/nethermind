@@ -106,6 +106,10 @@ public class SszStaticTests
 
         Map<SyncCommittee>("SyncCommittee", AltairPlus, presetDependent: true);
         Map<SyncAggregate>("SyncAggregate", AltairPlus, presetDependent: true);
+        Map<SyncCommitteeMessage>("SyncCommitteeMessage", AltairPlus);
+        Map<SyncCommitteeContribution>("SyncCommitteeContribution", AltairPlus, presetDependent: true);
+        Map<ContributionAndProof>("ContributionAndProof", AltairPlus, presetDependent: true);
+        Map<SignedContributionAndProof>("SignedContributionAndProof", AltairPlus, presetDependent: true);
         Map<LightClientHeader>("LightClientHeader", ElectraFulu);
         Map<GloasLightClientHeader>("LightClientHeader", GloasOnly);
         MapLightClient<LightClientBootstrap, GloasLightClientBootstrap>("LightClientBootstrap",
@@ -136,6 +140,7 @@ public class SszStaticTests
 
         // Electra EIP-7549 shape; Gloas retypes attestation/execution-requests again for ePBS.
         // Attestation indices/bits use preset-scaled committee bounds.
+        Map<SingleAttestation>("SingleAttestation", ElectraPlus);
         Map<IndexedAttestation>("IndexedAttestation", ElectraFulu, presetDependent: true);
         Map<IndexedAttestationGloas>("IndexedAttestation", GloasOnly);
         Map<Attestation>("Attestation", ElectraFulu, presetDependent: true);
@@ -195,22 +200,21 @@ public class SszStaticTests
     private static readonly IReadOnlyDictionary<string, int> RegisteredContainerCounts = new Dictionary<string, int>(StringComparer.Ordinal)
     {
         ["phase0"] = 15,
-        ["altair"] = 17,
-        ["bellatrix"] = 17,
-        ["capella"] = 21,
-        ["deneb"] = 24,
-        ["electra"] = 45,
-        ["fulu"] = 47,
-        ["gloas"] = 59,
+        ["altair"] = 21,
+        ["bellatrix"] = 21,
+        ["capella"] = 25,
+        ["deneb"] = 28,
+        ["electra"] = 50,
+        ["fulu"] = 52,
+        ["gloas"] = 64,
     };
 
     private const string BeforeElectra = "the fork predates Electra, the oldest fork this node runs, and no container is modeled for it";
     private const string UnrunFork = "heze is not a fork this node runs";
     private const string LightClient = "light-client wire formats before Electra are not supported";
-    private const string SyncCommitteeDuty = "the node neither produces nor consumes sync committee contributions or messages";
+    private const string SyncCommitteeDuty = "sync aggregator selection data is not modeled";
     private const string PowChain = "the node has no eth1 data voting or proof-of-work block tracking";
     private const string BlobSidecars = "blob sidecars are not modeled; Fulu replaces them with data column sidecars";
-    private const string SingleAttestations = "the node does not subscribe to attestation subnets, so SingleAttestation is never decoded";
     private const string PartialColumns = "partial data column messages and matrix entries are not modeled; no router handles them";
     private const string ProposerPreferences = "the node does not subscribe to proposer_preferences, so it never decodes them";
 
@@ -219,10 +223,9 @@ public class SszStaticTests
         [BeforeElectra] = 55,
         [UnrunFork] = 75,
         [LightClient] = 20,
-        [SyncCommitteeDuty] = 35,
+        [SyncCommitteeDuty] = 7,
         [PowChain] = 14,
         [BlobSidecars] = 4,
-        [SingleAttestations] = 3,
         [PartialColumns] = 9,
         [ProposerPreferences] = 2,
     };
@@ -231,10 +234,9 @@ public class SszStaticTests
     {
         _ when fork == "heze" => UnrunFork,
         _ when container.StartsWith("LightClient", StringComparison.Ordinal) => LightClient,
-        "ContributionAndProof" or "SignedContributionAndProof" or "SyncAggregatorSelectionData" or "SyncCommitteeContribution" or "SyncCommitteeMessage" => SyncCommitteeDuty,
+        "SyncAggregatorSelectionData" => SyncCommitteeDuty,
         "Eth1Block" or "PowBlock" => PowChain,
         "BlobSidecar" or "BlobIdentifier" => BlobSidecars,
-        "SingleAttestation" => SingleAttestations,
         "MatrixEntry" or "PartialDataColumnGroupID" or "PartialDataColumnHeader" or "PartialDataColumnPartsMetadata" or "PartialDataColumnSidecar" => PartialColumns,
         "ProposerPreferences" or "SignedProposerPreferences" => ProposerPreferences,
         _ when AllForks.Take(Array.IndexOf(AllForks, "electra")).Contains(fork) => BeforeElectra,

@@ -106,8 +106,8 @@ public class IdentifyTimeoutTests
                 Exception failure = dial.Exception!.InnerException!;
                 using (Assert.EnterMultipleScope())
                 {
-                    Assert.That(PeerFailureClassifier.Classify(failure), Is.AnyOf(PeerFailureReason.RequestFailed, PeerFailureReason.SessionClosed),
-                        "identify rejection can surface as the raw closed channel or a wrapped failed connection");
+                    Assert.That(PeerFailureClassifier.Classify(failure), Is.EqualTo(PeerFailureReason.RequestFailed),
+                        "identify rejection closes the channel, which the dial reports as a failed connection");
                     Assert.That(failure.GetBaseException(), Is.Not.InstanceOf<TimeoutException>());
                     Assert.That(PeerManager.DescribeFailure(failure), Does.Not.Contain("timed out"));
                 }

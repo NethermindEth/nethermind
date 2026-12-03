@@ -18,10 +18,11 @@ namespace Nethermind.Xdc.Test;
 
 internal class XdcStateSyncSnapshotManagerTests
 {
+    // Gap blocks start at the epoch before the pivot's: the first checkpoint after the pivot rewards it.
     [
-        TestCase(24UL, 10UL, 5UL, new int[] { 0, 9, 18, 23 }, new int[] { 15 }),
-        TestCase(25UL, 10UL, 5UL, new int[] { 0, 9, 18, 23 }, new int[] { 15, 25 }),
-        TestCase(26UL, 10UL, 5UL, new int[] { 0, 9, 18, 23 }, new int[] { 15, 25 }),
+        TestCase(24UL, 10UL, 5UL, new int[] { 0, 9, 18, 23 }, new int[] { 5, 15 }),
+        TestCase(25UL, 10UL, 5UL, new int[] { 0, 9, 18, 23 }, new int[] { 5, 15, 25 }),
+        TestCase(26UL, 10UL, 5UL, new int[] { 0, 9, 18, 23 }, new int[] { 5, 15, 25 }),
         TestCase(26UL, 10UL, 5UL, new int[] { 0, 9, 18, 28 }, new int[] { 5, 15, 25 }),
         TestCase(11UL, 10UL, 5UL, new int[] { 0, 9 }, new int[] { 5 }),
         TestCase(4UL, 10UL, 5UL, new int[] { 0 }, new int[] { }),
@@ -70,6 +71,7 @@ internal class XdcStateSyncSnapshotManagerTests
     // V1 branch triggers when gapBlockNum + gap == switchBlock
     [TestCase(27UL, 10UL, 10UL, 5UL, new int[] { 10, 19 }, new int[] { 15, 25 })]
     [TestCase(14UL, 10UL, 10UL, 5UL, new int[] { 10 }, new int[] { })]
+    [TestCase(20UL, 20UL, 10UL, 5UL, new int[] { 0, 10, 20 }, new int[] { 5 })]
     public async Task GetGapBlocks_WhenGapLandsOnSwitchBlock_StoresV1Snapshot(
         ulong pivotNumber,
         ulong switchBlock,

@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Nethermind.Core;
+using Nethermind.Core.Threading;
 
 //TODO: Redo clique block producer
 [assembly: InternalsVisibleTo("Nethermind.Consensus.Clique")]
@@ -14,22 +15,37 @@ using Nethermind.Core;
 
 namespace Nethermind.Consensus.Producers
 {
+    /// <remarks>
+    /// The blobs bundle of a produced payload reads its sidecars from this type only. <see cref="WithReplacedHeader"/>
+    /// keeps the type; a copy made with <see cref="Block.WithReplacedBody"/> or a <see cref="Block"/> constructor does not.
+    /// </remarks>
     [DebuggerDisplay("{Hash} ({Number})")]
     public class BlockToProduce : Block
     {
-        private IEnumerable<Transaction>? _transactions;
+        private IEnumerable<MempoolTransaction>? _transactions;
 
-        public new IEnumerable<Transaction> Transactions
+        /// <summary>
+        /// The candidate transactions before processing and the included ones after it, each with the blob sidecar it
+        /// travels with, so a produced payload can be served with its blobs bundle.
+        /// </summary>
+        public new IEnumerable<MempoolTransaction> Transactions
         {
-            get => _transactions ?? base.Transactions;
+            get => _transactions ?? Array.ConvertAll(base.Transactions, static tx => (MempoolTransaction)tx);
             set
             {
                 _transactions = value;
-                if (_transactions is Transaction[] transactionsArray)
+                if (_transactions is MempoolTransaction[] transactionsArray)
                 {
-                    base.Transactions = transactionsArray;
+                    base.Transactions = Array.ConvertAll(transactionsArray, static tx => tx.Transaction);
                 }
             }
+        }
+
+        /// <summary>Sets the transactions from their mempool and canonical forms, which the caller keeps in step.</summary>
+        internal void SetTransactions(MempoolTransaction[] transactions, Transaction[] canonicalTransactions)
+        {
+            _transactions = transactions;
+            base.Transactions = canonicalTransactions;
         }
 
         public BlockToProduce(BlockHeader header) : base(
@@ -42,16 +58,21 @@ namespace Nethermind.Consensus.Producers
         { }
 
         public BlockToProduce(BlockHeader blockHeader,
-            IEnumerable<Transaction> transactions,
+            IEnumerable<MempoolTransaction> transactions,
             IEnumerable<BlockHeader> uncles,
             IEnumerable<Withdrawal>? withdrawals = null)
             : base(blockHeader, Array.Empty<Transaction>(), uncles, withdrawals) => Transactions = transactions;
 
         public long TxByteLength { get; internal set; }
+        internal BlockMarginalWatermark? ArrivalWatermark { get; set; }
         public IReadOnlySet<Transaction>? TransactionsExemptFromByteLimit { get; set; }
         public Transaction[]? RequiredTransactions { get; set; }
         public Transaction[]? InclusionList { get; set; }
         public CancellationToken AbandonToken { get; internal set; }
+        internal SharedCancellationTokenSource? PayloadRound { get; set; }
+        internal PayloadTransactions? CommittedTransactions { get; set; }
+        internal int ReusedReceiptCount { get; set; }
+        internal PayloadAttributes.WithdrawalCommitment? PreparedWithdrawalsRoot { get; init; }
 
         public override Block WithReplacedHeader(BlockHeader newHeader) => new BlockToProduce(newHeader, Transactions, Uncles, Withdrawals)
         {
@@ -59,6 +80,9 @@ namespace Nethermind.Consensus.Producers
             RequiredTransactions = RequiredTransactions,
             InclusionList = InclusionList,
             AbandonToken = AbandonToken,
+            ArrivalWatermark = ArrivalWatermark,
+            PayloadRound = PayloadRound,
+            PreparedWithdrawalsRoot = PreparedWithdrawalsRoot,
         };
     }
 }

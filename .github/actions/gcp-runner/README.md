@@ -2,7 +2,18 @@
 
 The composite action sets up the .NET SDK from `global.json` before running `create.cs` or `destroy.cs`.
 Both programs preserve the action's environment inputs and GitHub output names.
-Runner names include the run attempt so retries can register a new JIT runner.
+Runner names include the run attempt so retries can register a new JIT runner. A destroy
+job that can be re-run on its own should pass the create job's attempt as `run_attempt`,
+so a teardown re-run still finds the instance.
+Registering the JIT runner is retried on GitHub 5xx responses and when no response arrives,
+judged by the HTTP status rather than gh's message. A rate limit is retried once GitHub
+allows it, if that is within five minutes. A 409 after a retry means the timed-out request
+did register the name, so that registration is removed first.
+
+"Re-run failed jobs" does not re-run a create job that succeeded, so a re-run sync job would
+wait for a runner that no longer exists. Callers should create, sync and tear down in one
+reusable workflow per runner, skip the sync when the create job's attempt differs from
+`github.run_attempt`, and have users re-run the create job, which re-runs its dependents.
 
 Teardown runs in a separate job and still requires SDK installation and compilation.
 The pinned SDK supports `#:include`; an arbitrary preinstalled SDK may not. Restore
@@ -29,10 +40,8 @@ launch the vendor runner, without another restore or compile. The service stops 
 whole control group, including the vendor runner's descendants. Dockerfiles, image builds, and container entrypoints
 are unchanged. Python remains available for other tools used by sync jobs.
 
-The spawner service account may only manage `gh-*` instances and disks in the runner zones
-and use the runner subnetwork; its other compute access is read-only. Changing the `gh-`
-prefix in `Gcp.InstanceName`, `GCP_ZONES` or the subnetwork also requires updating
-`runner_name_prefix`, `zones` or the network in the `github-runners` unit of the terragrunt repository.
+Changing the `gh-` prefix in `Gcp.InstanceName`, `GCP_ZONES`, the subnetwork or the workflow
+files that create runners needs a matching change to the spawner's permissions.
 
 Run the Linux regression suites without cloud credentials or real instances:
 

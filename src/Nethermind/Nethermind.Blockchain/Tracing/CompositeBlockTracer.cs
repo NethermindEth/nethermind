@@ -97,21 +97,34 @@ public class CompositeBlockTracer : IBlockTracer, ITxDiscardAwareTracer
 
     public void Add(IBlockTracer tracer)
     {
-        _childTracers.Add(tracer);
-        IsTracingRewards |= tracer.IsTracingRewards;
+        AddCore(tracer);
         _version++;
     }
 
-    public void AddRange(params IBlockTracer[] tracers) => AddRange((IEnumerable<IBlockTracer>)tracers);
+    public void AddRange(IBlockTracer[] tracers) => AddRange(tracers.AsSpan());
+
+    public void AddRange(params ReadOnlySpan<IBlockTracer> tracers)
+    {
+        foreach (IBlockTracer tracer in tracers)
+        {
+            AddCore(tracer);
+        }
+        _version++;
+    }
 
     public void AddRange(IEnumerable<IBlockTracer> tracers)
     {
         foreach (IBlockTracer tracer in tracers)
         {
-            _childTracers.Add(tracer);
-            IsTracingRewards |= tracer.IsTracingRewards;
+            AddCore(tracer);
         }
         _version++;
+    }
+
+    private void AddCore(IBlockTracer tracer)
+    {
+        _childTracers.Add(tracer);
+        IsTracingRewards |= tracer.IsTracingRewards;
     }
 
     public void Remove(IBlockTracer tracer)
