@@ -223,7 +223,9 @@ public class GethStyleTracer(
             }
             else if (prevRandao is not null)
             {
-                processor.SetBlockExecutionContext(BlockExecutionContext.WithPrevRandao(context.Header, context.Spec, prevRandao.ValueHash256));
+                // Keeps the context's blob base fee, which a chain-specific context may not derive from the header.
+                processor.SetBlockExecutionContext(BlockExecutionContext.WithPrevRandaoAndBlobBaseFee(context.Header, context.Spec,
+                    prevRandao.ValueHash256, new UInt256(context.BlobBaseFee.Bytes, isBigEndian: true)));
             }
             else
             {

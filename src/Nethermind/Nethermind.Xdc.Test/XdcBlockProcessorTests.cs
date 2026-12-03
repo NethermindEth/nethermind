@@ -143,11 +143,18 @@ internal class XdcBlockProcessorTests
         }
     }
 
-    [Test]
-    public async Task Trace_UsesXdcBlockExecutionContext([Values] bool indexedCall)
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task Trace_UsesXdcBlockExecutionContext(bool indexedCall, bool overridePrevRandao)
     {
         using XdcTestBlockchain chain = await CreateRpcChain();
-        chain.ChangeReleaseSpec(spec => spec.IsEip4844Enabled = true);
+        chain.ChangeReleaseSpec(spec =>
+        {
+            spec.IsEip4844Enabled = true;
+            // With the test chain's zero update fraction the generic blob fee is zero as well.
+            spec.BlobBaseFeeUpdateFraction = Eip4844Constants.DefaultBlobGasPriceUpdateFraction;
+        });
         byte[] initCode = Prepare.EvmCode
             .Op(Instruction.PREVRANDAO)
             .PushData(0)
@@ -171,21 +178,30 @@ internal class XdcBlockProcessorTests
         IDebugRpcModule debug = chain.Container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
         string response = indexedCall
             ? await RpcTest.TestSerializedRequest(debug, "debug_traceCall",
-                new { from = TestItem.AddressA.ToString(), input = initCode.ToHexString(true), gas = "0x30d40" },
+                // A priced call: one without fees runs with a zero blob fee whatever the context holds.
+                new { from = TestItem.AddressA.ToString(), input = initCode.ToHexString(true), gas = "0x30d40", gasPrice = transaction.GasPrice.ToHexString(true) },
                 $"0x{block.Number:x}",
-                new { txIndex = $"0x{Array.IndexOf(block.Transactions, transaction):x}" })
+                new
+                {
+                    txIndex = $"0x{Array.IndexOf(block.Transactions, transaction):x}",
+                    blockOverrides = overridePrevRandao ? new { prevRandao = TestItem.KeccakA.ToString() } : null,
+                })
             : await RpcTest.TestSerializedRequest(debug, "debug_traceTransaction", transaction.Hash!);
 
         JToken trace = JToken.Parse(response)["result"]!;
-        ValueHash256 prevRandao = ValueKeccak.Compute(block.Number.ToBigEndianSpanWithoutLeadingZeros(out _));
-        // The init code starts with PREVRANDAO, so the second step's stack holds its result.
-        JToken stepAfterPrevRandao = trace["structLogs"]![1]!;
+        ValueHash256 prevRandao = overridePrevRandao
+            ? TestItem.KeccakA.ValueHash256
+            : ValueKeccak.Compute(block.Number.ToBigEndianSpanWithoutLeadingZeros(out _));
+        // PREVRANDAO and BLOBBASEFEE are the init code's first and fourth instructions, so their results top the stack
+        // of the second and fifth steps.
+        UInt256 TopOfStackAfter(int step) =>
+            new(Bytes.FromHexString((string)trace["structLogs"]![step + 1]!["stack"]!.Last()!), isBigEndian: true);
         using (Assert.EnterMultipleScope())
         {
             Assert.That((bool?)trace["failed"], Is.False, response);
             Assert.That((ulong?)trace["gas"], Is.EqualTo(receipt.GasUsed), response);
-            Assert.That(new UInt256(Bytes.FromHexString((string)stepAfterPrevRandao["stack"]!.Last()!), isBigEndian: true),
-                Is.EqualTo(new UInt256(prevRandao.Bytes, isBigEndian: true)), response);
+            Assert.That(TopOfStackAfter(0), Is.EqualTo(new UInt256(prevRandao.Bytes, isBigEndian: true)), response);
+            Assert.That(TopOfStackAfter(3), Is.EqualTo(UInt256.Zero), response);
         }
     }
 
