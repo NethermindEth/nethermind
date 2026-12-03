@@ -140,8 +140,12 @@ if (args.Length == 2)
             + "The OpenVM guest may trap on ere-server: see the top of scripts/ci/add-openvm-jump-targets.cs, and ask the code owners of src/Nethermind/Nethermind.Stateless*");
     }
 
+    // The instruction before a label reaches it, but an indirect jump still may
+    foreach (var (address, _) in labels)
+        targets.Add((uint)address);
+
     Console.WriteLine($"Jump targets cover the {functions.Count} functions in {Path.GetFileName(args[1])}"
-        + (labels.Count > 0 ? $", {labels.Count} of them labels that only the instruction before reaches: {string.Join(", ", labels.Select(l => l.Name))}" : ""));
+        + (labels.Count > 0 ? $", {labels.Count} of them labels the instruction before falls into, added: {string.Join(", ", labels.Select(l => l.Name))}" : ""));
 }
 
 var table = targets.Order().SelectMany(t => BitConverter.GetBytes(t)).ToArray();

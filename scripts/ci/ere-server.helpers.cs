@@ -29,14 +29,26 @@ static class EreServer
     }
 
     // ExecuteResponse { oneof result { ExecuteOk ok = 1 { bytes public_values = 1; ... }; string err = 2; } }, null
-    // for any other response. Protobuf keeps the last member of a oneof, and merges a repeated ok as if concatenated.
+    // for any other response. Protobuf keeps the last member of a oneof, and merges the fields of a repeated ok.
     internal static byte[]? PublicValues(byte[] response)
     {
-        byte[]? ok = null;
+        var ok = false;
+        byte[]? values = null;
         foreach (var (number, payload) in Delimited(response) ?? [])
-            ok = number switch { 1 => [.. ok ?? [], .. payload], 2 => null, _ => ok };
+        {
+            if (number == 2)
+            {
+                (ok, values) = (false, null);
+            }
+            else if (number == 1)
+            {
+                if (Delimited(payload) is not { } fields)
+                    return null;
+                (ok, values) = (true, fields.LastOrDefault(field => field.Number == 1).Payload ?? values);
+            }
+        }
 
-        return ok is null ? null : Delimited(ok)?.LastOrDefault(field => field.Number == 1).Payload;
+        return ok ? values : null;
     }
 
     // OpenVM publishes 32 bytes, the digest, in public values of a fixed size

@@ -29,6 +29,7 @@ foreach (var (name, response, expected) in new (string, byte[], byte[]?)[]
     ("ok, then an error", [.. real, .. error], null),
     ("an error, then ok", [.. error, .. real], values),
     ("ok merged with a later ok", [.. real, .. Delimited(1, Convert.FromHexString("1001"))], values),
+    ("public values split over two oks", [.. Delimited(1, Delimited(1, values)[..131]), .. Delimited(1, Delimited(1, values)[131..])], null),
     ("a response cut short", real[..200], null),
     ("a field longer than the message", Convert.FromHexString("0a05aabb"), null),
     ("an unfinished varint", Convert.FromHexString("0a89"), null),

@@ -88,8 +88,8 @@ try
     File.WriteAllText(map, Map(0x10, 0x84));
     File.WriteAllBytes(elf, Elf(243, 0x800, Table1, Data));
     result = await Run(elf, map);
-    Assert(result.Code == 0 && result.Output.Contains("1 of them labels that only the instruction before reaches: function_84", StringComparison.Ordinal),
-        $"exit {result.Code}: {result.Output}{result.Error}");
+    Assert(result.Code == 0 && result.Output.Contains("1 of them labels the instruction before falls into, added: function_84", StringComparison.Ordinal)
+        && JumpTable(File.ReadAllBytes(elf)).Contains(Text + 0x84), $"exit {result.Code}: {result.Output}{result.Error}");
     Pass("a label the instruction before falls into");
 
     File.WriteAllText(map, Map(0x10, 0x40, 0x8c));
