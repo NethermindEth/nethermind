@@ -29,6 +29,9 @@ public class TxPoolInfoBenchmarks
     private IChainHeadInfoProvider _head = null!;
     private TxPoolInfoProvider _provider = null!;
 
+    [Params(false, true)]
+    public bool AllQueued { get; set; }
+
     [GlobalSetup]
     public void Setup()
     {
@@ -48,17 +51,18 @@ public class TxPoolInfoBenchmarks
             BinaryPrimitives.WriteInt32BigEndian(key.AsSpan(28), i);
             using PrivateKey signer = new(key);
             state.CreateAccount(signer.Address, UInt256.MaxValue);
-            bool blob = i % 250 == 0;
+            bool blob = !AllQueued && i % 250 == 0;
             MempoolTransaction tx = Build.A.Transaction.WithType(blob ? TxType.Blob : TxType.EIP1559)
                 .WithShardBlobTxTypeAndFieldsIfBlobTx(spec: Cancun.Instance)
-                .WithNonce(!blob && i % 4 == 0 ? 1UL : 0UL)
+                .WithNonce(AllQueued || (!blob && i % 4 == 0) ? 1UL : 0UL)
                 .WithMaxFeePerGas(1.GWei).WithMaxPriorityFeePerGas(1.GWei)
                 .SignedAndResolved(ecdsa, signer).MempoolTestObject;
             AcceptTxResult result = _pool.SubmitTx(tx, TxHandlingOptions.None);
             if (!result) throw new InvalidOperationException($"Sender {i}: {result}");
         }
         _provider = new(_head, _pool);
-        if (_provider.GetCounts() != new TxPoolCounts(3008, 992)) throw new InvalidOperationException("Unexpected pool counts.");
+        TxPoolCounts expected = AllQueued ? new(0, Senders) : new(3008, 992);
+        if (_provider.GetCounts() != expected) throw new InvalidOperationException("Unexpected pool counts.");
     }
 
     [Benchmark]

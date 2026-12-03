@@ -22,6 +22,7 @@ namespace Nethermind.JsonRpc.Modules.TxPool
 
     internal sealed class TxPoolInspectionConverter : JsonConverter<TxPoolInspection>
     {
+        private const int PrefixedAddressLength = 2 + 2 * Address.Size;
         private static readonly TxPoolTxKeyConverter KeyConverter = new();
 
         public override TxPoolInspection Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
@@ -44,7 +45,7 @@ namespace Nethermind.JsonRpc.Modules.TxPool
             JsonSerializerOptions options)
         {
             writer.WriteStartObject();
-            Span<char> address = stackalloc char[2 + 2 * Address.Size];
+            Span<char> address = stackalloc char[PrefixedAddressLength];
             foreach (KeyValuePair<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> byAddress in source)
             {
                 byAddress.Key.Value.Bytes.OutputBytesToCharHexWithEip55Checksum(address, withZeroX: true);
@@ -69,7 +70,7 @@ namespace Nethermind.JsonRpc.Modules.TxPool
             int prefixLength;
             if (tx.To is { } recipient)
             {
-                prefixLength = 2 + 2 * Address.Size;
+                prefixLength = PrefixedAddressLength;
                 recipient.Bytes.OutputBytesToCharHexWithEip55Checksum(summary[..prefixLength], withZeroX: true);
             }
             else

@@ -3432,6 +3432,7 @@ namespace Nethermind.TxPool
             // dictionary remove, so a plain loop is cheaper than grouping the addresses and fanning out to the thread pool.
             public void RemoveAccounts(ArrayPoolList<AddressAsKey> addresses)
             {
+                if (addresses.Count == 0) return;
                 foreach (AddressAsKey address in addresses.AsSpan())
                 {
                     _caches[GetCacheIndex(address.Value)].Delete(address);

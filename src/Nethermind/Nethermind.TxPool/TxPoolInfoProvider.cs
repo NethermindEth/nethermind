@@ -27,7 +27,7 @@ public class TxPoolInfoProvider(IAccountStateProvider accountStateProvider, ITxP
     public TxPoolInfo GetInfo()
     {
         IDictionary<AddressAsKey, MempoolTransaction[]> standard = _pool?.GetStandardSnapshot() ?? txPool.GetPendingTransactionsBySender();
-        Dictionary<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> pending = [with(standard.Count)];
+        Dictionary<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> pending = [];
         Dictionary<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> queued = [];
 
         if (standard is SenderSnapshot snapshot)
@@ -44,7 +44,11 @@ public class TxPoolInfoProvider(IAccountStateProvider accountStateProvider, ITxP
         void AddSender(KeyValuePair<AddressAsKey, MempoolTransaction[]> group)
         {
             (Dictionary<TxPoolTxKey, Transaction>? senderPending, Dictionary<TxPoolTxKey, Transaction>? senderQueued) = SplitByNonce(group.Key, group.Value);
-            if (senderPending is not null) pending[group.Key] = senderPending;
+            if (senderPending is not null)
+            {
+                if (pending.Count == 0) pending.EnsureCapacity(standard.Count);
+                pending[group.Key] = senderPending;
+            }
             if (senderQueued is not null) queued[group.Key] = senderQueued;
         }
     }
