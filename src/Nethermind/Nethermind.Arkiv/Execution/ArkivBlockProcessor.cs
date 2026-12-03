@@ -95,6 +95,11 @@ public class ArkivBlockProcessor(
         chain.PrepareBuild(block.Header);
         Transaction purge = ArkivPurge.Create(_specProvider.ChainId, number, chain.PurgeKeys(number));
         block.Transactions = Prepend(purge, block.Transactions);
+        HashSet<Transaction> transactionsExemptFromByteLimit = block.TransactionsExemptFromByteLimit is null
+            ? []
+            : new HashSet<Transaction>(block.TransactionsExemptFromByteLimit);
+        transactionsExemptFromByteLimit.Add(purge);
+        block.TransactionsExemptFromByteLimit = transactionsExemptFromByteLimit;
         context.BeginBuild(chain.BeginBuild(block.Header));
         try
         {
