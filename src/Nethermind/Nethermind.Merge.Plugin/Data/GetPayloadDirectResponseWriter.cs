@@ -10,6 +10,7 @@ using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.JsonRpc;
 using Nethermind.Serialization.FluentRlp;
@@ -214,13 +215,40 @@ internal static class GetPayloadDirectResponseWriter
         }
 
         writer.Write(",\"proofs\":"u8);
-        if (await WriteHexByteArraysAsync(writer, blobsBundle.Proofs, chunked: false, cancellationToken))
+        if (blobsBundle.PackedProofs is { } groups)
+        {
+            writer.Write("["u8);
+            for (int i = 0; i < groups.Length; i++)
+            {
+                WriteCellProofs(writer, groups[i], i == groups.Length - 1);
+                if (await StreamableResultWriter.FlushIfNeededAsync(writer, cancellationToken)) return true;
+            }
+            writer.Write("]"u8);
+        }
+        else if (await WriteHexByteArraysAsync(writer, blobsBundle.Proofs, chunked: false, cancellationToken))
         {
             return true;
         }
 
         writer.Write("}"u8);
         return false;
+    }
+
+    private static void WriteCellProofs(PipeWriter writer, ReadOnlySpan<byte> proofs, bool last)
+    {
+        const int proofSize = ShardBlobNetworkWrapper.BytesPerProof;
+        const int itemSize = 3 + 2 * proofSize + 2;
+        int length = proofs.Length / proofSize * itemSize;
+        Span<byte> output = writer.GetSpan(length);
+        while (!proofs.IsEmpty)
+        {
+            "\"0x"u8.CopyTo(output);
+            HexEncoder.EncodeToHex(ref output[3], proofs[..proofSize]);
+            "\","u8.CopyTo(output[(itemSize - 2)..]);
+            output = output[itemSize..];
+            proofs = proofs[proofSize..];
+        }
+        writer.Advance(last ? length - 1 : length);
     }
 
     private static async ValueTask<bool> WriteHexByteArraysAsync(

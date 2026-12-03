@@ -154,6 +154,36 @@ public class TxPoolSourceTests
     }
 
     [Test]
+    public void Producer_heap_matches_full_width_comparison([Values] bool london)
+    {
+        TestSingleReleaseSpecProvider specs = new(london ? London.Instance : Berlin.Instance);
+        BlockPreparationContext context = new(100, 1);
+        IComparer<MempoolTransaction> producer = new TransactionComparerProvider(specs, null!).GetDefaultProducerComparer(context);
+        IComparer<MempoolTransaction> reference = new CompositeComparer<MempoolTransaction>(
+            new GasPriceTxComparerForProducer(context, specs).ForMempool(), BlobTxPriorityComparer.Instance.ForMempool(),
+            CompareTxByTimestamp.Instance.ForMempool(), CompareTxByPoolIndex.Instance, CompareTxByGasLimit.Instance.ForMempool());
+        UInt256[] prices = [1, 2, ulong.MaxValue - 1, ulong.MaxValue, (UInt256)ulong.MaxValue + 1, UInt256.MaxValue];
+        Dictionary<AddressAsKey, MempoolTransaction[]> buckets = [];
+        for (int i = 0; i < prices.Length * 2; i++)
+        {
+            Address sender = Address.FromNumber((UInt256)(i + 1));
+            buckets.Add(sender, Enumerable.Range(0, prices.Length).Select(n => new MempoolTransaction(new Transaction
+            {
+                SenderAddress = sender,
+                Type = (i & 1) == 0 ? TxType.EIP1559 : TxType.Legacy,
+                GasPrice = prices[(i + n) % prices.Length],
+                DecodedMaxFeePerGas = prices[(i * 3 + n) % prices.Length],
+                Timestamp = (UInt256)(i % 3),
+                Nonce = (ulong)n,
+                GasLimit = 21_000
+            }, null) { PoolIndex = (ulong)i }).ToArray());
+        }
+
+        MempoolTransaction[] actual = [.. TxPoolTxSource.Order(buckets, producer, _ => true, ulong.MaxValue, London.Instance)];
+        Assert.That(actual, Is.EqualTo(TxPoolTxSource.Order(buckets, reference, _ => true, ulong.MaxValue, London.Instance)));
+    }
+
+    [Test]
     public void Producer_comparer_uses_target_blocks_fee_rules([Values(9UL, 10UL)] ulong blockNumber)
     {
         using IContainer container = new ContainerBuilder()
@@ -1041,25 +1071,34 @@ public class TxPoolSourceTests
     }
 
     [Test]
-    public void GetTransactions_should_not_resolve_blob_when_blob_fee_is_too_low()
+    public void GetTransactions_prunes_an_underpriced_blob_chain_unless_its_nonces_are_independent([Values] bool keyedHead)
     {
-        TestSingleReleaseSpecProvider specProvider = new(Cancun.Instance);
+        IReleaseSpec spec = keyedHead ? Eip8250Prototype.Instance : Cancun.Instance;
+        TestSingleReleaseSpecProvider specProvider = new(spec);
         TransactionComparerProvider transactionComparerProvider = new(specProvider, Build.A.BlockTree().TestObject);
-        MempoolTransaction blobTx = Build.A.Transaction
-            .WithShardBlobTxTypeAndFields()
-            .WithMaxFeePerBlobGas(0)
+        MempoolTransaction next = Build.A.Transaction
+            .WithShardBlobTxTypeAndFields(spec: spec)
+            .WithMaxFeePerBlobGas(1)
+            .WithNonce(1)
             .SignedAndResolved(TestItem.PrivateKeyA)
             .MempoolTestObject;
+        LightTransaction underpriced = new(keyedHead ? BuildFrameBlobTxWithSidecar(1, 1) : next)
+        {
+            Nonce = 0,
+            SenderAddress = next.SenderAddress,
+            NonceKeys = keyedHead ? [42] : null,
+            MaxFeePerBlobGas = 0
+        };
 
         ITxPool txPool = Substitute.For<ITxPool>();
         SetPendingForProduction(txPool, blobTransactions: new Dictionary<AddressAsKey, MempoolTransaction[]>
         {
-            { new AddressAsKey(blobTx.SenderAddress!), [new LightTransaction(blobTx)] }
-        });
-
+            [next.SenderAddress!] = [underpriced, new LightTransaction(next)]
+        }, isRevalidated: true);
+        txPool.TryGetPendingBlobTransaction(next.Hash!, out Arg.Any<MempoolTransaction?>())
+            .Returns(call => { call[1] = next; return true; });
         ITxFilterPipeline txFilterPipeline = Substitute.For<ITxFilterPipeline>();
         txFilterPipeline.Execute(Arg.Any<Transaction>(), Arg.Any<TxFilterContext>()).Returns(true);
-
         TxPoolTxSource txSource = new(txPool, specProvider, transactionComparerProvider, LimboLogs.Instance,
             txFilterPipeline, new BlocksConfig(), CreateSpecChangeTxValidator(specProvider));
 
@@ -1067,9 +1106,10 @@ public class TxPoolSourceTests
         BlockHeader targetBlock = Build.A.BlockHeader.WithNumber(1).WithExcessBlobGas(0).TestObject;
         Transaction[] result = txSource.GetTransactions(parent, targetBlock, long.MaxValue).Select(static tx => tx.Transaction).ToArray();
 
-        using (Assert.EnterMultipleScope())
+        Assert.That(result, Is.EqualTo(keyedHead ? new[] { next.Transaction } : Array.Empty<Transaction>()).UsingTransactionComparer());
+        if (!keyedHead)
         {
-            Assert.That(result, Is.Empty);
+            txFilterPipeline.DidNotReceiveWithAnyArgs().Execute(default!, default);
             txPool.DidNotReceiveWithAnyArgs().TryGetPendingBlobTransaction(Arg.Any<Hash256>(), out _);
         }
     }

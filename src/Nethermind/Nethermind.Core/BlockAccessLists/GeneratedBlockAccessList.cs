@@ -50,7 +50,7 @@ public class GeneratedBlockAccessList
             int count = _accountChanges.Count;
             foreach (GeneratedAccountChanges acc in _accountChanges.Values)
             {
-                count += acc.StorageChanges.Count + acc.StorageReads.Count;
+                count += acc.StorageItemCount;
             }
             return count;
         }
@@ -93,6 +93,35 @@ public class GeneratedBlockAccessList
                 ??= new GeneratedAccountChanges(sourceAccount.Address);
             target.Merge(sourceAccount);
         }
+    }
+
+    /// <summary>Merges a transaction that fits the remaining budget and reports how many distinct items it added.</summary>
+    internal bool TryMergeWithinBudget(BlockAccessListAtIndex slice, long remaining, out int added)
+    {
+        long upperBound = slice.AccountCount;
+        foreach (AccountChangesAtIndex account in slice.AccountChanges)
+            upperBound += account.StorageChangeCount + account.StorageReads.Count;
+
+        // Only a slice that might overflow needs a separate exact count before touching the accumulator.
+        if (upperBound > remaining)
+        {
+            added = CountNewItems(slice);
+            if (added > remaining) return false;
+            Merge(slice);
+            return true;
+        }
+
+        added = 0;
+        foreach (AccountChangesAtIndex account in slice.AccountChanges)
+        {
+            ref GeneratedAccountChanges? entry = ref CollectionsMarshal.GetValueRefOrAddDefault(_accountChanges, account.Address, out bool exists);
+            GeneratedAccountChanges target = entry ??= new(account.Address);
+            int before = target.StorageItemCount;
+            target.Merge(account);
+            added += target.StorageItemCount - before + (exists ? 0 : 1);
+        }
+
+        return true;
     }
 
     public void Clear() => _accountChanges.ClearAndTrim();

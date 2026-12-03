@@ -5565,7 +5565,7 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
-        public async Task should_not_accept_stale_persistent_read_after_same_hash_replacement()
+        public async Task should_not_accept_stale_persistent_read_after_same_hash_replacement([Values] bool loadFullTransaction)
         {
             TxPoolConfig txPoolConfig = new()
             {
@@ -5589,11 +5589,9 @@ namespace Nethermind.TxPool.Test
             Assert.That(blobPool.TryInsert(firstEvictor.Hash, ForBlobPool(firstEvictor), out _), Is.True);
 
             storage.BlockNextRead();
-            Task<(bool Found, byte FirstByte)> staleRead = RunOnDedicatedThread(() =>
-            {
-                bool found = blobPool.TryGetCells(original.Hash!.ValueHash256, initialMask, out _, out byte[][] cells);
-                return (found, found ? cells[0][0] : default);
-            });
+            Task<bool> staleRead = RunOnDedicatedThread(() => loadFullTransaction
+                ? blobPool.TryGetMempoolTransaction(original.Hash!.ValueHash256, out _)
+                : blobPool.TryGetCells(original.Hash!.ValueHash256, initialMask, out _, out _));
             Assert.That(storage.WaitForBlockedRead(TimeSpan.FromSeconds(5)), Is.True);
             byte replacementFirstByte;
             try
@@ -5622,7 +5620,7 @@ namespace Nethermind.TxPool.Test
             }
 
 #pragma warning disable NUnit2045 // The cell lookup must succeed before its returned array is indexed.
-            Assert.That((await staleRead).Found, Is.False);
+            Assert.That(await staleRead, Is.False);
 #pragma warning restore NUnit2045
             Assert.That(blobPool.TryGetCells(
                 original.Hash!.ValueHash256,

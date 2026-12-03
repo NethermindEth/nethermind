@@ -13,6 +13,7 @@ using Nethermind.Evm.GasPolicy;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
+using Nethermind.State;
 using Nethermind.TxPool;
 
 namespace Nethermind.Consensus.Processing
@@ -35,17 +36,23 @@ namespace Nethermind.Consensus.Processing
 
             protected void OnAddingTransaction(AddingTxEventArgs e) => AddingTransaction?.Invoke(this, e);
 
+            internal IReleaseSpec GetAdmissionSpec(BlockHeader header) => _specProvider.GetSpec(header);
+
             public virtual AddingTxEventArgs CanAddTransaction(
                 Block block,
                 Transaction currentTx,
                 IReadOnlySet<Transaction> transactionsInBlock,
                 IReadOnlyStateProvider stateProvider,
                 ulong cumulativeBlockExecutionGas,
-                ulong cumulativeBlockStateGas)
+                ulong cumulativeBlockStateGas) => CheckTransaction(block, currentTx, transactionsInBlock, stateProvider,
+                    cumulativeBlockExecutionGas, cumulativeBlockStateGas, null, true, true)!;
+
+            internal AddingTxEventArgs? CheckTransaction(Block block, Transaction currentTx, IReadOnlySet<Transaction> transactionsInBlock,
+                IReadOnlyStateProvider stateProvider, ulong cumulativeBlockExecutionGas, ulong cumulativeBlockStateGas,
+                IReleaseSpec? blockSpec, bool requireArgs, bool explainRejection)
             {
                 ulong gasRemaining = block.Header.GasLimit.SaturatingSub(cumulativeBlockExecutionGas);
-
-                IReleaseSpec spec = _specProvider.GetSpec(block.Header);
+                IReleaseSpec spec = blockSpec ?? GetAdmissionSpec(block.Header);
 
                 // No more gas available in block for any transactions, the only case we have to really stop. EIP-2780
                 // lowers the base cost and an EIP-8141 frame transaction reserves from its own lower intrinsic cost.
@@ -100,7 +107,12 @@ namespace Nethermind.Consensus.Processing
                 // EIP-8141 exempts frame transactions from EIP-3607 ("Do not apply the restriction put
                 // in place by EIP-3607 to frame transactions"), so the pool admits one from a contract
                 // sender; without the same exemption here it could never be built into a block.
-                if (!ignoreEip3607 && !currentTx.SupportsFrames && stateProvider.IsInvalidContractSender(spec, currentTx.SenderAddress))
+                Account? sender = !currentTx.SupportsFrames && stateProvider is WorldState worldState
+                    ? worldState.GetAccount(currentTx.SenderAddress)
+                    : null;
+                if (!ignoreEip3607 && !currentTx.SupportsFrames && (sender is null
+                        ? stateProvider.IsInvalidContractSender(spec, currentTx.SenderAddress)
+                        : spec.IsEip3607Enabled && sender.HasCode && (!spec.IsEip7702Enabled || !stateProvider.IsDelegatedCode(currentTx.SenderAddress))))
                 {
                     return NewArgs(block, currentTx, transactionsInBlock).Set(TxAction.Skip, $"Sender is contract");
                 }
@@ -116,27 +128,29 @@ namespace Nethermind.Consensus.Processing
                 }
                 else
                 {
-                    ulong expectedNonce = stateProvider.GetNonce(currentTx.SenderAddress);
+                    ulong expectedNonce = sender?.Nonce ?? stateProvider.GetNonce(currentTx.SenderAddress);
                     if (expectedNonce != currentTx.Nonce)
                     {
                         return new DeferredSkipArgs(block, currentTx, transactionsInBlock, DeferredSkipReason.Nonce, expectedNonce);
                     }
                 }
 
-                AddingTxEventArgs args = NewArgs(block, currentTx, transactionsInBlock);
-
                 // A frame transaction's fees are paid by the frame that approves payment, which need not
                 // be the sender, so a sender-balance gate here would skip transactions that do pay.
                 if (!currentTx.SupportsFrames)
                 {
-                    UInt256 balance = stateProvider.GetBalance(currentTx.SenderAddress);
-                    if (!HasEnoughFunds(currentTx, balance, args, block, spec))
+                    UInt256 balance = sender?.Balance ?? stateProvider.GetBalance(currentTx.SenderAddress);
+                    if (!HasEnoughFunds(currentTx, balance, block, spec, explainRejection, out string? reason))
                     {
-                        return args;
+                        return NewArgs(block, currentTx, transactionsInBlock).Set(TxAction.Skip, reason!);
                     }
                 }
 
-                OnAddingTransaction(args);
+                EventHandler<AddingTxEventArgs>? addingTransaction = AddingTransaction;
+                if (!requireArgs && addingTransaction is null) return null;
+
+                AddingTxEventArgs args = NewArgs(block, currentTx, transactionsInBlock);
+                addingTransaction?.Invoke(this, args);
                 return args;
             }
 
@@ -167,14 +181,15 @@ namespace Nethermind.Consensus.Processing
                 return "Invalid nonce sequence";
             }
 
-            private static bool HasEnoughFunds(Transaction transaction, in UInt256 senderBalance, AddingTxEventArgs e, Block block, IReleaseSpec releaseSpec)
+            private static bool HasEnoughFunds(Transaction transaction, in UInt256 senderBalance, Block block, IReleaseSpec releaseSpec, bool explainRejection, out string? reason)
             {
+                reason = null;
                 bool eip1559Enabled = releaseSpec.IsEip1559Enabled;
                 UInt256 transactionPotentialCost = transaction.CalculateTransactionPotentialCost(eip1559Enabled, block.BaseFeePerGas);
 
                 if (senderBalance < transactionPotentialCost)
                 {
-                    e.Set(TxAction.Skip, $"Transaction cost ({transactionPotentialCost}) is higher than sender balance ({senderBalance})");
+                    reason = explainRejection ? $"Transaction cost ({transactionPotentialCost}) is higher than sender balance ({senderBalance})" : string.Empty;
                     return false;
                 }
 
@@ -184,7 +199,7 @@ namespace Nethermind.Consensus.Processing
 
                     if (senderBalance < maxFee)
                     {
-                        e.Set(TxAction.Skip, $"{maxFee} is higher than sender balance ({senderBalance}), MaxFeePerGas: ({transaction.MaxFeePerGas}), GasLimit {transaction.GasLimit}");
+                        reason = explainRejection ? $"{maxFee} is higher than sender balance ({senderBalance}), MaxFeePerGas: ({transaction.MaxFeePerGas}), GasLimit {transaction.GasLimit}" : string.Empty;
                         return false;
                     }
 
@@ -192,7 +207,7 @@ namespace Nethermind.Consensus.Processing
                         !BlobGasCalculator.TryCalculateBlobBaseFee(block.Header, transaction, releaseSpec.BlobBaseFeeUpdateFraction, out UInt256 blobBaseFee) ||
                         senderBalance < (maxFee += blobBaseFee)))
                     {
-                        e.Set(TxAction.Skip, $"{maxFee} is higher than sender balance ({senderBalance}), MaxFeePerGas: ({transaction.MaxFeePerGas}), GasLimit {transaction.GasLimit}, BlobBaseFee: {blobBaseFee}");
+                        reason = explainRejection ? $"{maxFee} is higher than sender balance ({senderBalance}), MaxFeePerGas: ({transaction.MaxFeePerGas}), GasLimit {transaction.GasLimit}, BlobBaseFee: {blobBaseFee}" : string.Empty;
                         return false;
                     }
                 }

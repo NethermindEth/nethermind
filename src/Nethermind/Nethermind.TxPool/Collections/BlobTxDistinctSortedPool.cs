@@ -167,7 +167,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     /// Gets the full pooled blob transaction, sidecar included.
     /// </summary>
     /// <returns><c>true</c> when the transaction is present in the blob pool and its body is available.</returns>
-    public bool TryGetMempoolTransaction(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
+    public virtual bool TryGetMempoolTransaction(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
     {
         using McsLock.Disposable lockRelease = Lock.Acquire();
         return TryGetMempoolTransactionNonLocked(hash, out blobTx);

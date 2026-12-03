@@ -16,7 +16,7 @@ using static Nethermind.Evm.State.IWorldStateScopeProvider;
 namespace Nethermind.Consensus.Producers;
 
 /// <summary>Runs each candidate against fresh parent state and retains the last candidate's trie for finalization.</summary>
-internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProvider> createProvider) : IWorldStateScopeProvider, IDisposable
+internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProvider> createProvider, Func<Hash256?, PreBlockCaches?>? getWarmedAccounts = null) : IWorldStateScopeProvider, IDisposable
 {
     private readonly Lazy<IWorldStateScopeProvider> _reader = new(createProvider);
     private IWorldStateScopeProvider? _executionProvider;
@@ -34,9 +34,10 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
         IWorldStateScopeProvider execution = Interlocked.Exchange(ref _executionProvider, null) ?? createProvider();
         try
         {
+            PreBlockCaches? warmedAccounts = execution.GetType() == typeof(TrieStoreScopeProvider) ? getWarmedAccounts?.Invoke(target.ParentHash) : null;
             if (execution.TryBeginScopeAtTarget(target, metrics, out scope))
             {
-                scope = _candidate = new CandidateScope(this, execution, scope);
+                scope = _candidate = new CandidateScope(this, execution, scope, warmedAccounts);
                 return true;
             }
         }
@@ -131,7 +132,7 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
         }
     }
 
-    private sealed class CandidateScope(PayloadFinalizationScopeProvider owner, IWorldStateScopeProvider executionProvider, IScope parent) : IScope
+    private sealed class CandidateScope(PayloadFinalizationScopeProvider owner, IWorldStateScopeProvider executionProvider, IScope parent, PreBlockCaches? warmedAccounts) : IScope
     {
         private const int MinContractsForParallelDisposal = 64;
         private Round? _round;
@@ -151,7 +152,18 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
         public Hash256 RootHash => Current.RootHash;
         public bool StorageRootsAreAuthoritative => parent.StorageRootsAreAuthoritative;
         public ICodeDb CodeDb => parent.CodeDb;
-        public Account? Get(Address address) => Current.Get(address);
+        private PreBlockCaches? _warmedAccounts = warmedAccounts;
+        private Hash256? _readRoot;
+
+        public Account? Get(Address address)
+        {
+            if (_warmedAccounts is { } cache && cache.TryReadProducerAccount(_readRoot ??= parent.RootHash, address, out Account? account))
+            {
+                parent.HintGet(address, account);
+                return account;
+            }
+            return Current.Get(address);
+        }
         public void HintGet(Address address, Account? account) => Current.HintGet(address, account);
         public void HintWarmAccount(Address address) => parent.HintWarmAccount(address);
         public void HintWarmSlot(Address address, in UInt256 index) => parent.HintWarmSlot(address, in index);
@@ -172,6 +184,7 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
 
         public IWorldStateWriteBatch StartWriteBatch(int estimatedAccountNum)
         {
+            _warmedAccounts = null;
             // A plugin that flushes an intermediate root no longer has the entire candidate in its last batch.
             if (!CanCapture) ApplyPendingChanges();
             CanCapture = false;
@@ -217,6 +230,7 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
 
         private void ApplyPendingChanges()
         {
+            _warmedAccounts = null;
             if (_changes is { } changes)
             {
                 _changes = null;

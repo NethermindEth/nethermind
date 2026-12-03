@@ -11,6 +11,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -24,6 +25,7 @@ using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Logging;
+using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.TxPool;
 using Nethermind.State;
@@ -79,6 +81,23 @@ public class BranchProcessorVerdictTests
             Assert.That(block.IsInclusionListSatisfied, Is.EqualTo(!fundedBeforeTransactions));
             Assert.That(context.WorldState.GetBalance(TestItem.AddressA), Is.GreaterThanOrEqualTo(1.GWei));
         }
+    }
+
+    [Test]
+    public void Only_post_merge_production_skips_the_final_read_only_commit([Values] bool postMerge, [Values] bool producing)
+    {
+        BlockToProduce block = new(Build.A.Block.WithNumber(0).TestObject.Header);
+        block.Header.IsPostMerge = postMerge;
+        IWorldState state = Substitute.For<IWorldState>();
+        state.IsInScope.Returns(true);
+        IBlockProcessor processor = Substitute.For<IBlockProcessor>();
+        processor.ProcessOne(block, Arg.Any<ProcessingOptions>(), Arg.Any<IBlockTracer>(), Arg.Any<IReleaseSpec>(), Arg.Any<CancellationToken>())
+            .Returns((block, Array.Empty<TxReceipt>()));
+        BranchProcessor branch = new(processor, new TestSpecProvider(Osaka.Instance), state, Substitute.For<IBlockhashProvider>(),
+            Substitute.For<IInclusionListSatisfactionChecker>(), LimboLogs.Instance, Substitute.For<IWorldStateManager>());
+        ProcessingOptions options = producing ? ProcessingOptions.ProducingBlock : ProcessingOptions.ReadOnlyChain | ProcessingOptions.NoValidation;
+        branch.Process(null, [block], options, NullBlockTracer.Instance);
+        state.Received(postMerge && producing ? 0 : 1).CommitTree(0UL);
     }
 
     [Test]

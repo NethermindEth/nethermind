@@ -64,6 +64,10 @@ public class GeneratedAccountChanges(Address address) : IComparable<GeneratedAcc
         return result;
     }
 
+    internal Dictionary<UInt256, GeneratedSlotChanges>.ValueCollection.Enumerator GetStorageChangeEnumerator() => _storageChanges.Values.GetEnumerator();
+    internal HashSet<UInt256>.Enumerator GetStorageReadEnumerator() => _storageReads.GetEnumerator();
+    internal int StorageItemCount => _storageChanges.Count + _storageReads.Count;
+
     /// <summary>Whether <paramref name="key"/> is already an item of this account, as a storage change or a storage read.</summary>
     internal bool HasStorageKey(in UInt256 key) => _storageChanges.ContainsKey(key) || _storageReads.Contains(key);
 

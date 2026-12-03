@@ -248,8 +248,9 @@ public class BranchProcessor(
                 // Hint producers touch the active snapshot bundle, which CommitTree rotates.
                 DrainAndClear(ref prewarming);
 
-                // be cautious here as AuRa depends on processing
-                if (notReadOnly || i != blocksCount - 1 || suggestedBlock is not BlockToProduce { PayloadRound: not null })
+                // The last post-merge candidate already has its state root and its read-only scope is discarded.
+                if (notReadOnly || i != blocksCount - 1 || suggestedBlock is not BlockToProduce candidate ||
+                    (candidate.PayloadRound is null && !(candidate.Header.IsPostMerge && options.ContainsFlag(ProcessingOptions.ProducingBlock))))
                     PreCommitBlock(suggestedBlock.Header);
                 processedBlocksCount = i + 1;
 

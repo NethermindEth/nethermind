@@ -91,6 +91,7 @@ namespace Nethermind.Consensus.Processing
                 HashSet<Transaction> consideredTx = [with(ByHashTxComparer.Instance)];
                 HashSet<Transaction>? executedAndSkippedTx = null;
                 BlockAccessListItemBudget itemBudget = CreateItemBudget(block);
+                IReleaseSpec? admissionSpec = null;
                 BlockBuildingSession? session = OpenSession(blockToProduce, receiptsTracer.OtherTracer);
                 BlockBuildingSession? encodingSession = session;
                 foreach (MempoolTransaction mempoolTx in transactions)
@@ -107,7 +108,7 @@ namespace Nethermind.Consensus.Processing
                     }
                     ulong previousBlockGas = currentTx.BlockGasUsed;
                     bool previouslyMeasured = currentTx.HasBlockGasUsed;
-                    TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, out bool executed, session);
+                    TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, ref admissionSpec, out bool executed, session);
                     if (blockToProduce?.ArrivalWatermark is { } arrival)
                     {
                         if (standardAdmission && arrival.HasStableGasEstimate(currentTx, previousBlockGas, previouslyMeasured)) arrival.Observe(currentTx);
@@ -187,7 +188,7 @@ namespace Nethermind.Consensus.Processing
                                             continue;
                                         }
 
-                                        TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, out bool executed);
+                                        TxAction action = ProcessTransaction(block, currentTx, includedTx.Count, receiptsTracer, processingOptions, consideredTx, ref itemBudget, ref admissionSpec, out bool executed);
                                         if (action == TxAction.Stop)
                                         {
                                             added = false;
@@ -325,6 +326,7 @@ namespace Nethermind.Consensus.Processing
                 ProcessingOptions processingOptions,
                 HashSet<Transaction> transactionsInBlock,
                 ref BlockAccessListItemBudget itemBudget,
+                ref IReleaseSpec? admissionSpec,
                 out bool executed,
                 BlockBuildingSession? session = null)
             {
@@ -348,17 +350,16 @@ namespace Nethermind.Consensus.Processing
                 // Include reads performed by admission in the replayable state journal.
                 Snapshot beforeAdmission = capacity > 0 ? stateProvider.TakeSnapshot() : Snapshot.Empty;
                 executed = false;
-                AddingTxEventArgs args = txPicker.CanAddTransaction(
-                    block,
-                    currentTx,
-                    transactionsInBlock,
-                    stateProvider,
-                    receiptsTracer.CumulativeExecutionGasUsed,
-                    receiptsTracer.BlockStateGasUsed);
+                AddingTxEventArgs? args = txPicker is BlockProductionTransactionPicker picker && picker.GetType() == typeof(BlockProductionTransactionPicker)
+                    ? picker.CheckTransaction(block, currentTx, transactionsInBlock, stateProvider,
+                        receiptsTracer.CumulativeExecutionGasUsed, receiptsTracer.BlockStateGasUsed, admissionSpec ??= picker.GetAdmissionSpec(block.Header),
+                        requireArgs: false, explainRejection: _logger.IsDebug)
+                    : txPicker.CanAddTransaction(block, currentTx, transactionsInBlock, stateProvider,
+                        receiptsTracer.CumulativeExecutionGasUsed, receiptsTracer.BlockStateGasUsed);
 
-                if (args.Action != TxAction.Add)
+                if (args is { Action: not TxAction.Add })
                 {
-                    if (_logger.IsDebug) DebugSkipReason(currentTx, args);
+                    if (_logger.IsDebug) DebugSkipReason(currentTx, args.Reason);
                 }
                 else
                 {
@@ -368,15 +369,21 @@ namespace Nethermind.Consensus.Processing
                     int receiptsSnapshot = receiptsTracer.TakeSnapshot();
                     TransactionResult result = processor.ProcessTransaction(currentTx, receiptsTracer, processingOptions, stateProvider);
 
-                    int balItems = result && itemBudget.Enabled ? balManager.CountPendingTransactionItems() : 0;
-                    if (result && itemBudget.Enabled && !itemBudget.TryConsume(balItems))
+                    int balItems = 0;
+                    // Subscribers observe the block accumulator before this transaction is merged.
+                    BlockAccessListManager? merged = itemBudget.Enabled && _transactionProcessed is null &&
+                        processingOptions.ContainsFlag(ProcessingOptions.ProducingBlock) && balManager is BlockAccessListManager { ParallelExecutionEnabled: false } sequential
+                        ? sequential : null;
+                    if (result && itemBudget.Enabled && !itemBudget.TryConsumePending(balManager, merged, out balItems))
                     {
                         // Leave the executed transaction out: undo its state, its slice and its receipt.
                         stateProvider.Restore(snapshot);
                         balManager.Rollback();
                         receiptsTracer.DiscardLastTx();
-                        args.Set(TxAction.Skip, "Block access list item limit reached");
-                        if (_logger.IsDebug) DebugSkipReason(currentTx, args);
+                        const string reason = "Block access list item limit reached";
+                        args?.Set(TxAction.Skip, reason);
+                        if (_logger.IsDebug) DebugSkipReason(currentTx, reason);
+                        return TxAction.Skip;
                     }
                     else if (result)
                     {
@@ -390,11 +397,14 @@ namespace Nethermind.Consensus.Processing
                         if (changes is not null && balManager.Enabled)
                         {
                             slice = ((BlockAccessListManager)balManager).RetainProductionSlice(
-                                capacity - changes.Accounts.Length - changes.Slots.Length, out retainedItems);
+                                capacity - changes.Accounts.Length - changes.Slots.Length, out retainedItems, merged: merged is not null);
                             if (slice is null) changes = null;
                         }
                         if (slice is null)
-                            balManager.NextTransaction();
+                        {
+                            if (merged is null) balManager.NextTransaction();
+                            else merged.AdvanceMergedProductionSlice();
+                        }
                         if (changes is not null)
                         {
                             FeesTracer feesTracer = (FeesTracer)receiptsTracer.OtherTracer;
@@ -408,16 +418,17 @@ namespace Nethermind.Consensus.Processing
                         // gas is not reset here, but the next receipt rewrites the header's gas used from receipts kept.
                         receiptsTracer.Restore(receiptsSnapshot);
                         balManager.Rollback();
-                        args.Set(TxAction.Skip, result.ErrorDescription!);
+                        args?.Set(TxAction.Skip, result.ErrorDescription!);
                         EvictUnpaidFrameTx(currentTx, result);
+                        return TxAction.Skip;
                     }
                 }
 
-                return args.Action;
+                return args?.Action ?? TxAction.Add;
 
                 [MethodImpl(MethodImplOptions.NoInlining)]
-                void DebugSkipReason(Transaction currentTx, AddingTxEventArgs args)
-                    => _logger.Debug($"Skipping transaction {currentTx.ToShortString()} because: {args.Reason}.");
+                void DebugSkipReason(Transaction currentTx, string reason)
+                    => _logger.Debug($"Skipping transaction {currentTx.ToShortString()} because: {reason}.");
             }
 
             /// <summary>Block access list items left for transactions; a disabled budget admits everything.</summary>
@@ -426,6 +437,18 @@ namespace Nethermind.Consensus.Processing
                 public readonly bool Enabled = true;
                 private long _remaining = remaining;
                 public readonly bool IsFull => Enabled && _remaining <= 0;
+
+                public bool TryConsumePending(IBlockAccessListManager manager, BlockAccessListManager? merge, out int items)
+                {
+                    if (merge is null)
+                    {
+                        items = manager.CountPendingTransactionItems();
+                        return TryConsume(items);
+                    }
+                    if (!merge.TryMergeProductionSlice(_remaining, out items)) return false;
+                    _remaining -= items;
+                    return true;
+                }
 
                 public bool TryConsume(int items)
                 {

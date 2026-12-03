@@ -1324,6 +1324,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     // For tests: true once a session has published its handoff marker.
     internal bool SpeculativeMarkerPublished => Volatile.Read(ref _warmMarker) is not null;
 
+    internal PreBlockCaches? GetWarmedProducerAccounts(Hash256? parentHash) =>
+        Volatile.Read(ref _warmMarker) is { } marker && marker.ParentHash == parentHash ? _preBlockCaches : null;
+
     // For tests: the recovery tracker the container wired in.
     internal ISenderRecoveryTracker? SenderRecovery => _senderRecovery;
 

@@ -555,6 +555,17 @@ namespace Nethermind.TxPool
             Dictionary<AddressAsKey, MempoolTransaction[]> ready = [with(bySender.Count)];
             foreach ((AddressAsKey sender, MempoolTransaction[] bucket) in bySender)
             {
+                if (bucket.Length == 1)
+                {
+                    Transaction tx = bucket[0].Transaction;
+                    if (tx.CanPayBaseFee(baseFee) && (KeyedNonceManager.UsesKeyedNonce(tx)
+                            ? IsKeyedNonceCurrent(tx, state)
+                            : tx.Nonce == accounts.GetNonce(sender)))
+                    {
+                        ready.Add(sender, bucket);
+                    }
+                    continue;
+                }
                 if (bucket.Length == 0) continue;
                 ulong accountNonce = accounts.GetNonce(sender);
                 if (HasReadyTransaction(bucket, accountNonce, baseFee, state))
