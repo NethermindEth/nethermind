@@ -680,6 +680,29 @@ public sealed class ArkivChain : IDisposable
 
     // ---- reads ----------------------------------------------------------------------------------------------------
 
+    /// <summary>Reads Arkiv state only while the managed store head is the canonical tip (or its held parent).</summary>
+    /// <remarks>
+    /// The callback runs under the execution lock and receives the committed store height. When the canonical tip is a
+    /// held block, that height is its direct parent, whose state the native store still serves.
+    /// </remarks>
+    internal (bool Available, ulong Requested, ulong Latest, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
+    {
+        lock (_lock)
+        {
+            (ulong committedNumber, Hash256 committedHash) = Head;
+            Block? canonical = _blockTree.Value.Head;
+            ulong requested = canonical?.Number ?? committedNumber;
+            ulong latest = canonical?.Number ?? committedNumber;
+            bool matchesCanonical = canonical?.Hash is { } canonicalHash &&
+                ((canonical.Number == committedNumber && canonicalHash == committedHash) || IsHeldChild(canonical, committedNumber, committedHash));
+            if (!matchesCanonical) return (false, requested, latest, default!);
+            return (true, requested, latest, read(committedNumber));
+        }
+    }
+
+    private bool IsHeldChild(Block canonical, ulong committedNumber, Hash256 committedHash) =>
+        _config.HoldHeadBlock && canonical.Number > committedNumber && canonical.Number - committedNumber == 1 && canonical.ParentHash == committedHash;
+
     /// <summary>An <c>arkiv_*</c> method answered natively at the store's head; the JSON holds <c>result</c> or <c>error</c>.</summary>
     /// <remarks>
     /// Reads and calls take the execution lock: a commit invalidates every view over the head it replaces, so a read
