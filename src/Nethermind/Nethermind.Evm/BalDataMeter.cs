@@ -21,6 +21,7 @@ public sealed class BalDataMeter
 {
     private readonly HashSet<AddressAsKey> _meteredAddresses = [with(AddressAsKey.EqualityComparer)];
     private readonly HashSet<StorageCell> _meteredStorageKeys = [with(StorageCell.EqualityComparer)];
+    private Address? _lastAddress;
     private ulong _staticFloor;
     private ulong _floorLimit;
 
@@ -43,6 +44,7 @@ public sealed class BalDataMeter
         _staticFloor = staticFloor;
         _floorLimit = Math.Min(gasLimit, Eip7825Constants.DefaultTxGasLimitCap);
         BalDataBytes = 0;
+        _lastAddress = null;
         // Trimmed after a large transaction so later resets do not keep walking its buckets.
         _meteredAddresses.ClearAndTrim();
         _meteredStorageKeys.ClearAndTrim();
@@ -68,10 +70,15 @@ public sealed class BalDataMeter
     /// </remarks>
     public bool TryMeterAddress(Address address)
     {
-        if (!_meteredAddresses.Add(address)) return true;
-        if (TryMeter(Eip8279Constants.AddressBytes)) return true;
-        _meteredAddresses.Remove(address);
-        return false;
+        if (ReferenceEquals(_lastAddress, address)) return true;
+        if (_meteredAddresses.Add(address) && !TryMeter(Eip8279Constants.AddressBytes))
+        {
+            _meteredAddresses.Remove(address);
+            return false;
+        }
+
+        _lastAddress = address;
+        return true;
     }
 
     /// <summary>Meters a storage slot's key bytes on the transaction's first access to it.</summary>
