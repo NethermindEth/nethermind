@@ -60,7 +60,7 @@ public partial class FrameTxProcessorTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(inlineRead, Is.True, "precondition: the inline proof reads its verifier");
+            Assert.That(inlineRead, Is.False, "precondition: a protocol verifier enters no block access list");
             Assert.That(strippedRead, Is.EqualTo(inlineRead));
             Assert.That(strippedGas, Is.EqualTo(inlineGas));
         }
