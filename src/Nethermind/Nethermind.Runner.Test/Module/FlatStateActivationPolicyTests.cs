@@ -19,7 +19,6 @@ using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Db;
-using static Nethermind.Core.Test.Db.SpyFlatColumnsDb;
 using Nethermind.Db;
 using Nethermind.Init;
 using Nethermind.Logging;
