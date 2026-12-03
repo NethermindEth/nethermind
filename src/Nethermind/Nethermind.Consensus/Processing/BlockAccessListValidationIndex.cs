@@ -421,8 +421,9 @@ internal sealed partial class BlockAccessListValidationIndex : IDisposable
     public IEnumerable<int> EnumerateMarkedOrdinals()
     {
         // Extra ordinals are all at or above the shared ones, so the shared words first keeps the order ascending.
-        foreach (ulong[] words in (ulong[][])[_hasAccountWords, ExtraAccountWords])
+        for (int pass = 0; pass < 2; pass++)
         {
+            ulong[] words = pass == 0 ? _hasAccountWords : ExtraAccountWords;
             for (int wordIdx = 0; wordIdx < words.Length; wordIdx++)
             {
                 ulong word = words[wordIdx];
