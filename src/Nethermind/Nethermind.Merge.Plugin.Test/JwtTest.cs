@@ -182,6 +182,25 @@ public class JwtTest
     }
 
     [Test]
+    public async Task Compact_header_defers_escaped_claim_names_to_library([Values] bool escapeClaimName)
+    {
+        ManualTimestamper ts = new() { UtcNow = DateTimeOffset.FromUnixTimeSeconds(TestIat).UtcDateTime };
+        TestLogger logger = new();
+        IRpcAuthentication auth = JwtAuthentication.FromSecret(HexSecret, ts, new ILogger(logger));
+        string expClaimName = escapeClaimName ? """\u0065xp""" : "exp";
+        string payload = $"{{\"iat\":{TestIat},\"{expClaimName}\":{TestIat + 2}}}";
+        string token = CreateJwt(CreateHeader(useLibraryFallback: false), payload);
+
+        bool accepted = await auth.Authenticate(token);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accepted, Is.True);
+            Assert.That(logger.LogList, Has.Count.EqualTo(escapeClaimName ? 1 : 0),
+                "Only the library path logs successful validation");
+        }
+    }
+
+    [Test]
     public async Task Expired_exp_claim_is_rejected(
         [Values] bool useLibraryFallback,
         [Values("0", "-1", "1644994970")] string exp)

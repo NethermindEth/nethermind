@@ -336,9 +336,8 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
         // The scanner finds quoted 3-letter keys and parses the integer after the colon.
         ReadOnlySpan<byte> json = decoded[..bytesWritten];
 
-        // The scanner reads keys without tracking depth, so it only takes a flat object; a nested object or an
-        // array, whose "exp" the library ignores, goes to the library.
-        if (json.IsEmpty || json[0] != '{' || json[1..].IndexOfAny((byte)'{', (byte)'[') >= 0)
+        // The scanner reads raw bytes, so defer nesting and JSON escapes to the library.
+        if (json.IsEmpty || json[0] != '{' || json[1..].IndexOfAny((byte)'{', (byte)'[', (byte)'\\') >= 0)
             return false;
         bool foundIat = false;
         bool expParsed = true;
