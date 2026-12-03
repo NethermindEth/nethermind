@@ -1283,6 +1283,64 @@ public class EthSimulateTestsBlocksAndTransactions
         Assert.That(logs.First().Address == (eip7708 ? TransferLog.Sender : TransferLog.Erc20Sender));
     }
 
+    private static readonly Address CallCodeCaller = new("0xc100000000000000000000000000000000000000");
+    private static readonly Address CallCodeTarget = new("0xc200000000000000000000000000000000000000");
+    private static readonly Address CallCodeInnerTarget = new("0xc300000000000000000000000000000000000000");
+    private const string Log0Code = "60006000a0";
+
+    private static IEnumerable<TestCaseData> CallCodeTransferLogCases()
+    {
+        yield return new TestCaseData("00", false, Array.Empty<Address>())
+            .SetName("CALLCODE logs no transfer to the code address");
+        // The code at 0xc2 runs as 0xc1, so its CALL with value 1 moves ether from 0xc1 to 0xc3.
+        yield return new TestCaseData($"6000600060006000600173{CallCodeInnerTarget.Bytes.ToHexString()}5af15000", false, new[] { TransferLog.Erc20Sender })
+            .SetName("CALL inside a CALLCODE frame logs its transfer");
+        yield return new TestCaseData("60006000fd", true, new[] { CallCodeCaller })
+            .SetName("CALLCODE frame that reverts keeps the caller's earlier log");
+    }
+
+    [TestCaseSource(nameof(CallCodeTransferLogCases))]
+    public async Task Test_eth_simulateV1_traces_transfers_of_callcode(string targetCode, bool callerLogsFirst, Address[] expectedLogAddresses)
+    {
+        // CALLCODE(gas, 0xc2, 1, 0, 0, 0, 0), discard the success flag, STOP.
+        string callerCode = (callerLogsFirst ? Log0Code : "") + $"6000600060006000600173{CallCodeTarget.Bytes.ToHexString()}5af25000";
+
+        SimulatePayload<TransactionForRpc> payload = new()
+        {
+            TraceTransfers = true,
+            BlockStateCalls =
+            [
+                new()
+                {
+                    StateOverrides = new Dictionary<Address, AccountOverride>
+                    {
+                        { TestItem.AddressA, new AccountOverride { Balance = 100.Ether } },
+                        { CallCodeCaller, new AccountOverride { Balance = 10, Code = Bytes.FromHexString(callerCode) } },
+                        { CallCodeTarget, new AccountOverride { Code = Bytes.FromHexString(targetCode) } }
+                    },
+                    Calls = [new LegacyTransactionForRpc { From = TestItem.AddressA, To = CallCodeCaller, Gas = 200_000, GasPrice = 0 }]
+                }
+            ]
+        };
+
+        using TestRpcBlockchain chain = await EthRpcSimulateTestsBase.CreateChain(new OverridableReleaseSpec(London.Instance));
+        ResultWrapper<IReadOnlyList<SimulateBlockResult<SimulateCallResult>>> result = chain.EthRpcModule.eth_simulateV1(payload, BlockParameter.Latest);
+
+        Assert.That((bool)result.Result, Is.True, result.Result.ToString());
+        SimulateCallResult call = result.Data[0].Calls.First();
+        Log[] logs = call.Logs.ToArray();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.Status, Is.EqualTo(StatusCode.Success));
+            Assert.That(logs.Select(static l => l.Address), Is.EqualTo(expectedLogAddresses));
+            foreach (Log transfer in logs.Where(static l => l.Address == TransferLog.Erc20Sender))
+            {
+                Assert.That(transfer.Topics, Is.EqualTo(new[] { TransferLog.TransferSignature, CallCodeCaller.ToHash().ToHash256(), CallCodeInnerTarget.ToHash().ToHash256() }));
+                Assert.That(new UInt256(transfer.Data, isBigEndian: true), Is.EqualTo(UInt256.One));
+            }
+        }
+    }
+
     [Test]
     public async Task TestSerializationEthSimulate()
     {

@@ -30,7 +30,10 @@ public class SimulateTxTracerTests
         }
     }
 
+    [TestCase(ExecutionType.TRANSACTION, 1)]
     [TestCase(ExecutionType.CALL, 1)]
+    [TestCase(ExecutionType.CREATE, 1)]
+    [TestCase(ExecutionType.CREATE2, 1)]
     [TestCase(ExecutionType.CALLCODE, 0)]
     [TestCase(ExecutionType.DELEGATECALL, 0)]
     public void Traces_a_transfer_only_for_a_call_that_moves_ether(ExecutionType callType, int expectedLogs)
