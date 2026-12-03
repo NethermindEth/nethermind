@@ -61,6 +61,7 @@ public sealed class ArkivChain : IDisposable
     private static readonly byte[] HeadKey = [0x05, (byte)'H'];
     private static readonly byte[] PendingKey = [0x05, (byte)'P'];
     private static readonly byte[] RestoreKey = [0x05, (byte)'R'];
+    private static readonly byte[] UnknownEntityHistoryKey = [0x05, (byte)'U'];
     private static readonly byte[] Tombstone = [0x00];
 
     private readonly IArkivConfig _config;
@@ -74,6 +75,11 @@ public sealed class ArkivChain : IDisposable
     private readonly object _lock = new();
     private ulong _handle;
     private bool _publishedRestorePending;
+
+    private sealed record EntityHistoryRepair(
+        ulong PreserveThrough,
+        List<(ulong Number, ArkivEntitySnapshot[] Entities)> Suffix,
+        ulong? UnknownFrom);
 
     public ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager)
     {
@@ -640,6 +646,201 @@ public sealed class ArkivChain : IDisposable
 
     // ---- entity history -------------------------------------------------------------------------------------------
 
+    private EntityHistoryRepair? BuildEntityHistoryRepair(Hash256 previousManagedHash, BlockHeader actualHead, IBlockTree tree)
+    {
+        if (!_config.EntityHistory) return null;
+
+        ulong? previousUnknown = UnknownEntityHistoryFrom();
+        BlockHeader? previousManaged = tree.FindHeader(previousManagedHash, BlockTreeLookupOptions.None);
+        BlockHeader? common = previousManaged is null ? null : FindCommonAncestor(tree, previousManaged, actualHead);
+        if (common is null)
+        {
+            return new EntityHistoryRepair(0, [], EarliestUnknown(previousUnknown, 1));
+        }
+
+        ulong? preservedUnknown = previousUnknown is { } previousNumber && previousNumber <= common.Number
+            ? previousNumber
+            : null;
+        List<BlockHeader>? path = RestorePath(tree, common, actualHead);
+        if (path is null)
+        {
+            return new EntityHistoryRepair(common.Number, [], EarliestUnknown(preservedUnknown, NextHeight(common.Number)));
+        }
+
+        List<(ulong Number, ArkivEntitySnapshot[] Entities)> suffix = [];
+        ulong? missing = null;
+        foreach (BlockHeader block in path)
+        {
+            if (block.Hash is not { } hash || !TryGetCachedEntities(block, hash, out ArkivBlockResult result))
+            {
+                missing = block.Number;
+                break;
+            }
+            suffix.Add((block.Number, result.Entities));
+        }
+
+        ulong? unknown = missing is { } missingNumber
+            ? EarliestUnknown(preservedUnknown, missingNumber)
+            : preservedUnknown;
+        return new EntityHistoryRepair(common.Number, suffix, unknown);
+    }
+
+    private bool TryGetCachedEntities(BlockHeader header, Hash256 hash, out ArkivBlockResult result)
+    {
+        result = null!;
+        if (header.StateRoot is not { } expectedRoot || !TryGetResultBytes(hash, out byte[]? encoded)) return false;
+        try
+        {
+            result = ArkivBlockResult.Decode(encoded);
+        }
+        catch (Exception e) when (e is FormatException or ArgumentException or IndexOutOfRangeException)
+        {
+            return false;
+        }
+        return result.StateRoot == expectedRoot;
+    }
+
+    private static BlockHeader? FindCommonAncestor(IBlockTree tree, BlockHeader left, BlockHeader right)
+    {
+        while (left.Number > right.Number)
+        {
+            BlockHeader? parent = ParentHeader(tree, left);
+            if (parent is null) return null;
+            left = parent;
+        }
+        while (right.Number > left.Number)
+        {
+            BlockHeader? parent = ParentHeader(tree, right);
+            if (parent is null) return null;
+            right = parent;
+        }
+        while (left.Hash != right.Hash)
+        {
+            BlockHeader? leftParent = ParentHeader(tree, left);
+            BlockHeader? rightParent = ParentHeader(tree, right);
+            if (leftParent is null || rightParent is null) return null;
+            left = leftParent;
+            right = rightParent;
+        }
+        return left;
+    }
+
+    private static List<BlockHeader>? RestorePath(IBlockTree tree, BlockHeader common, BlockHeader actualHead)
+    {
+        if (actualHead.Number < common.Number) return null;
+        List<BlockHeader> reverse = [];
+        BlockHeader cursor = actualHead;
+        while (cursor.Number > common.Number)
+        {
+            reverse.Add(cursor);
+            BlockHeader? parent = ParentHeader(tree, cursor);
+            if (parent is null) return null;
+            cursor = parent;
+        }
+        if (cursor.Hash != common.Hash) return null;
+        reverse.Reverse();
+        return reverse;
+    }
+
+    private static BlockHeader? ParentHeader(IBlockTree tree, BlockHeader header) =>
+        header.Number == 0 || header.ParentHash is not { } parentHash
+            ? null
+            : tree.FindHeader(parentHash, BlockTreeLookupOptions.None);
+
+    private static ulong NextHeight(ulong height) => height == ulong.MaxValue ? height : height + 1;
+
+    private static ulong EarliestUnknown(ulong? existing, ulong candidate) =>
+        existing is { } value ? Math.Min(value, candidate) : candidate;
+
+    private ulong? UnknownEntityHistoryFrom()
+    {
+        byte[]? encoded = _db.Get(UnknownEntityHistoryKey);
+        if (encoded is null) return null;
+        return encoded.Length == sizeof(ulong) ? BinaryPrimitives.ReadUInt64BigEndian(encoded) : 0;
+    }
+
+    private void ApplyEntityHistoryRepair(IWriteBatch batch, EntityHistoryRepair repair)
+    {
+        Dictionary<Hash256, List<(ulong Number, byte[]? Json)>> events = [];
+        foreach ((ulong number, ArkivEntitySnapshot[] entities) in repair.Suffix)
+        {
+            foreach (ArkivEntitySnapshot entity in entities)
+            {
+                if (!events.TryGetValue(entity.Key, out List<(ulong Number, byte[]? Json)>? snapshots))
+                {
+                    snapshots = [];
+                    events.Add(entity.Key, snapshots);
+                }
+                if (snapshots.Count > 0 && snapshots[^1].Number == number)
+                    snapshots[^1] = (number, entity.Json);
+                else
+                    snapshots.Add((number, entity.Json));
+            }
+        }
+
+        foreach (KeyValuePair<byte[], byte[]> entry in _db.GetAll())
+        {
+            if (entry.Key.Length != 1 + Hash256.Size || entry.Key[0] != EntityIndexPrefix) continue;
+            Hash256 entity = new(entry.Key.AsSpan(1));
+            int keep = EntityHistoryUpperBound(entry.Value, repair.PreserveThrough);
+            if (!events.Remove(entity, out List<(ulong Number, byte[]? Json)>? snapshots) &&
+                keep * sizeof(ulong) == entry.Value.Length)
+                continue;
+
+            List<ulong> numbers = DecodeEntityIndex(entry.Value[..(keep * sizeof(ulong))]);
+            for (int offset = keep * sizeof(ulong); offset < entry.Value.Length; offset += sizeof(ulong))
+            {
+                ulong number = BinaryPrimitives.ReadUInt64BigEndian(entry.Value.AsSpan(offset));
+                batch.Set(EntityKey(entity, number), null);
+            }
+            if (snapshots is not null)
+            {
+                foreach ((ulong number, byte[]? json) in snapshots)
+                {
+                    if (numbers.Count == 0 || numbers[^1] != number) numbers.Add(number);
+                    batch.Set(EntityKey(entity, number), json ?? Tombstone);
+                }
+            }
+            batch.Set(entry.Key, numbers.Count == 0 ? null : EncodeEntityIndex(numbers));
+        }
+
+        foreach ((Hash256 entity, List<(ulong Number, byte[]? Json)> snapshots) in events)
+        {
+            List<ulong> numbers = new(snapshots.Count);
+            foreach ((ulong number, byte[]? json) in snapshots)
+            {
+                numbers.Add(number);
+                batch.Set(EntityKey(entity, number), json ?? Tombstone);
+            }
+            batch.Set(Key(EntityIndexPrefix, entity.Bytes), EncodeEntityIndex(numbers));
+        }
+
+        batch.Set(UnknownEntityHistoryKey, repair.UnknownFrom is { } unknown ? HeightValue(unknown) : null);
+    }
+
+    private static List<ulong> DecodeEntityIndex(ReadOnlySpan<byte> index)
+    {
+        if (index.Length % sizeof(ulong) != 0) throw new InvalidDataException("Arkiv: entity history index is malformed");
+        List<ulong> numbers = new(index.Length / sizeof(ulong));
+        for (int offset = 0; offset < index.Length; offset += sizeof(ulong))
+            numbers.Add(BinaryPrimitives.ReadUInt64BigEndian(index[offset..]));
+        return numbers;
+    }
+
+    private static byte[] EncodeEntityIndex(IReadOnlyList<ulong> numbers)
+    {
+        byte[] encoded = new byte[numbers.Count * sizeof(ulong)];
+        for (int i = 0; i < numbers.Count; i++) BinaryPrimitives.WriteUInt64BigEndian(encoded.AsSpan(i * sizeof(ulong)), numbers[i]);
+        return encoded;
+    }
+
+    private static byte[] HeightValue(ulong height)
+    {
+        byte[] value = new byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64BigEndian(value, height);
+        return value;
+    }
+
     private void RecordEntities(IWriteBatch batch, ulong number, ArkivEntitySnapshot[] entities)
     {
         Span<byte> numberBytes = stackalloc byte[8];
@@ -678,6 +879,14 @@ public sealed class ArkivChain : IDisposable
         return (true, JsonDocument.Parse(json).RootElement.Clone());
     }
 
+    internal bool IsEntityHistoryUnavailable(ulong number)
+    {
+        if (!_config.EntityHistory) return true;
+        byte[]? encoded = _db.Get(UnknownEntityHistoryKey);
+        if (encoded is null) return false;
+        return encoded.Length != sizeof(ulong) || number >= BinaryPrimitives.ReadUInt64BigEndian(encoded);
+    }
+
     // ---- reads ----------------------------------------------------------------------------------------------------
 
     /// <summary>Reads Arkiv state only while the managed store head is the canonical tip (or its held parent).</summary>
@@ -685,18 +894,17 @@ public sealed class ArkivChain : IDisposable
     /// The callback runs under the execution lock and receives the committed store height. When the canonical tip is a
     /// held block, that height is its direct parent, whose state the native store still serves.
     /// </remarks>
-    internal (bool Available, ulong Requested, ulong Latest, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
+    internal (bool Available, ulong Canonical, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
     {
         lock (_lock)
         {
             (ulong committedNumber, Hash256 committedHash) = Head;
             Block? canonical = _blockTree.Value.Head;
-            ulong requested = canonical?.Number ?? committedNumber;
-            ulong latest = canonical?.Number ?? committedNumber;
+            ulong canonicalNumber = canonical?.Number ?? committedNumber;
             bool matchesCanonical = canonical?.Hash is { } canonicalHash &&
                 ((canonical.Number == committedNumber && canonicalHash == committedHash) || IsHeldChild(canonical, committedNumber, committedHash));
-            if (!matchesCanonical) return (false, requested, latest, default!);
-            return (true, requested, latest, read(committedNumber));
+            if (!matchesCanonical) return (false, canonicalNumber, default!);
+            return (true, canonicalNumber, read(committedNumber));
         }
     }
 
@@ -872,6 +1080,7 @@ public sealed class ArkivChain : IDisposable
         string live = StoreDirectoryPath;
         string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
         string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        Hash256 previousManagedHash = Head.Hash;
         if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         // The candidate is copied beside the live directory, so each subsequent Directory.Move is a same-filesystem
         // rename. The old live directory remains open and untouched while this copy is completed and checked.
@@ -879,6 +1088,7 @@ public sealed class ArkivChain : IDisposable
         try
         {
             BlockHeader actualHead = ValidateCheckpointStore(staging, header, tree);
+            EntityHistoryRepair? historyRepair = BuildEntityHistoryRepair(previousManagedHash, actualHead, tree);
             // A leftover backup from a previously published restore is never safe to reinterpret as this restore's
             // predecessor. Reject it before the journal or the live handle changes.
             if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
@@ -899,7 +1109,7 @@ public sealed class ArkivChain : IDisposable
                 {
                     throw new InvalidDataException($"Arkiv: restored store head changed from {actualHead.Hash} to {reopenedTag}");
                 }
-                PublishRestoredHead(actualHead.Number, actualHead.Hash!);
+                PublishRestoredHead(actualHead.Number, actualHead.Hash!, historyRepair);
                 CompletePublishedRestore(reopenedTag);
             }
             catch
@@ -1246,8 +1456,17 @@ public sealed class ArkivChain : IDisposable
         WriteHead(batch, number, hash);
     }
 
-    private void PublishRestoredHead(ulong number, Hash256 hash)
-        => PublishInstalledHead(number, hash, null);
+    private void PublishRestoredHead(ulong number, Hash256 hash, EntityHistoryRepair? historyRepair)
+    {
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            if (historyRepair is not null) ApplyEntityHistoryRepair(batch, historyRepair);
+            WriteHead(batch, number, hash, truncateEntityHistory: historyRepair is null);
+            batch.Set(RestoreKey, [RestoreJournalPublished]);
+        }
+        _db.SyncWal();
+        _publishedRestorePending = true;
+    }
 
     private void PublishInstalledHead(ulong number, Hash256 hash, Hash256? trieRoot)
     {
@@ -1262,19 +1481,19 @@ public sealed class ArkivChain : IDisposable
         _publishedRestorePending = true;
     }
 
-    private void WriteHead(IWriteBatch batch, ulong number, Hash256 hash)
+    private void WriteHead(IWriteBatch batch, ulong number, Hash256 hash, bool truncateEntityHistory = true)
     {
-        if (number < Head.Number)
+        if (truncateEntityHistory && number < Head.Number)
         {
             foreach (KeyValuePair<byte[], byte[]> entry in _db.GetAll())
             {
                 if (entry.Key.Length != 1 + Hash256.Size || entry.Key[0] != EntityIndexPrefix) continue;
                 int keep = EntityHistoryUpperBound(entry.Value, number);
-                if (keep * 8 == entry.Value.Length) continue;
+                if (keep * sizeof(ulong) == entry.Value.Length) continue;
                 Hash256 entity = new(entry.Key.AsSpan(1));
-                for (int offset = keep * 8; offset < entry.Value.Length; offset += 8)
+                for (int offset = keep * sizeof(ulong); offset < entry.Value.Length; offset += sizeof(ulong))
                     batch.Set(EntityKey(entity, BinaryPrimitives.ReadUInt64BigEndian(entry.Value.AsSpan(offset))), null);
-                batch.Set(entry.Key, keep == 0 ? null : entry.Value.AsSpan(0, keep * 8).ToArray());
+                batch.Set(entry.Key, keep == 0 ? null : entry.Value.AsSpan(0, keep * sizeof(ulong)).ToArray());
             }
         }
         batch.Set(HeadKey, HeadValue(number, hash));

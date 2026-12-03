@@ -36,7 +36,7 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
                 return ResultWrapper<JsonElement?>.Success(IsLive(entity.Value, number) ? entity : null);
             }
             return Native("arkiv_getEntity", Params(key.ToString(), requested));
-        }, requested);
+        }, requested, historicalEntity: true);
     }
 
     public ResultWrapper<JsonElement?> arkiv_debugEntityExists(Hash256 key, string? block = null)
@@ -50,7 +50,7 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
                 return ResultWrapper<JsonElement?>.Success(JsonSerializer.SerializeToElement(found && entity is not null));
             }
             return Native("arkiv_debugEntityExists", Params(key.ToString(), requested));
-        }, requested);
+        }, requested, historicalEntity: true);
     }
 
     public ResultWrapper<JsonElement?> arkiv_query(string query, JsonElement? options = null) =>
@@ -101,10 +101,18 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
         return ResultWrapper<JsonElement?>.Fail(message, BlockUnavailableCode, data);
     }
 
-    private ResultWrapper<JsonElement?> ReadAtCanonical(Func<ulong, ResultWrapper<JsonElement?>> read, ulong? requested = null)
+    private ResultWrapper<JsonElement?> ReadAtCanonical(
+        Func<ulong, ResultWrapper<JsonElement?>> read,
+        ulong? requested = null,
+        bool historicalEntity = false)
     {
-        (bool available, ulong canonicalNumber, ulong latest, ResultWrapper<JsonElement?> result) = chain.TryReadAtCanonical(read);
-        return available ? result : BlockUnavailable(requested ?? canonicalNumber, latest);
+        ResultWrapper<JsonElement?> Read(ulong canonicalNumber) =>
+            historicalEntity && requested is { } number && number < canonicalNumber && chain.IsEntityHistoryUnavailable(number)
+                ? BlockUnavailable(number, canonicalNumber)
+                : read(canonicalNumber);
+
+        (bool available, ulong canonicalNumber, ResultWrapper<JsonElement?> result) = chain.TryReadAtCanonical(Read);
+        return available ? result : BlockUnavailable(requested ?? canonicalNumber, canonicalNumber);
     }
 
     /// <summary>An entity is live at a block while its expiry is after it, as <c>arkiv-reth-rpc</c>'s <c>is_live</c>.</summary>

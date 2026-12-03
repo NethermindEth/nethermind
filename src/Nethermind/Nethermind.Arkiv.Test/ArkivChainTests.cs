@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Nethermind.Arkiv.Native;
+using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -16,7 +17,9 @@ using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Db;
+using Nethermind.JsonRpc;
 using Nethermind.Specs.Forks;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Arkiv.Test;
@@ -51,8 +54,8 @@ public class ArkivChainTests
         if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
     }
 
-    private ArkivChain Open(ulong checkpointInterval = 0, bool holdHeadBlock = false) =>
-        RabdiFixture.OpenChain(_directory, _db, RabdiFixture.BlockTreeOver(_tree), checkpointInterval, holdHeadBlock);
+    private ArkivChain Open(ulong checkpointInterval = 0, bool holdHeadBlock = false, IBlockTree? blockTree = null) =>
+        RabdiFixture.OpenChain(_directory, _db, blockTree ?? RabdiFixture.BlockTreeOver(_tree), checkpointInterval, holdHeadBlock);
 
     private static Block B(int number) => RabdiFixture.Blocks[number - 1];
 
@@ -377,6 +380,82 @@ public class ArkivChainTests
         }
     }
 
+    [TestCase(false, TestName = "A_second_restore_rebuilds_entity_history_from_the_new_branch_when_its_checkpoint_is_ahead")]
+    [TestCase(true, TestName = "A_missing_cached_restore_result_marks_the_suffix_unavailable")]
+    public void A_second_restore_repairs_entity_history(bool missingCachedResult)
+    {
+        int entityHeight = RabdiFixture.EntityBlockIndexes.First() + 1;
+        ulong checkpointInterval = (ulong)Math.Min(entityHeight / 2 + 1, entityHeight - 2);
+        int canonicalCheckpointHeight = (int)(((ulong)entityHeight + checkpointInterval - 1) / checkpointInterval * checkpointInterval);
+        int forkHeight = entityHeight - 1;
+        IBlockTree? blockTree = missingCachedResult ? RabdiFixture.BlockTreeOver(_tree) : null;
+        if (blockTree is not null) blockTree.Head.Returns(B(canonicalCheckpointHeight + 1));
+        using ArkivChain chain = Open(checkpointInterval: checkpointInterval, blockTree: blockTree);
+        for (int n = 1; n <= canonicalCheckpointHeight; n++) chain.Execute(B(n), commit: true);
+
+        Block branch = RabdiFixture.Sibling(B(forkHeight));
+        _tree[branch.Hash!] = branch;
+        chain.Execute(branch, commit: true);
+        branch = RabdiFixture.OnParent(B(entityHeight), branch);
+        _tree[branch.Hash!] = branch;
+        ArkivBlockResult branchResult = chain.Execute(branch, commit: true);
+        Assert.That(branchResult.Entities, Is.Not.Empty, "the first entity block must touch an entity");
+        ArkivEntitySnapshot snapshot = branchResult.Entities[0];
+        ulong snapshotNumber = (ulong)entityHeight;
+        ulong abandonedHead = chain.Head.Number;
+
+        string? expected;
+        if (snapshot.Json is null)
+        {
+            expected = null;
+        }
+        else
+        {
+            using JsonDocument document = JsonDocument.Parse(snapshot.Json);
+            expected = document.RootElement.GetRawText();
+        }
+        _db[EntityValueKey(snapshot.Key, snapshotNumber)] = JsonSerializer.SerializeToUtf8Bytes("stale branch snapshot");
+
+        string canonicalCheckpoint = Path.Combine(_directory, "store.checkpoints", $"{canonicalCheckpointHeight:D12}-{B(canonicalCheckpointHeight).Hash}");
+        Assert.That(Directory.Exists(canonicalCheckpoint), Is.True);
+        Hash256 missingHash = CheckpointNativeTag(canonicalCheckpoint);
+        BlockHeader missingHeader = _tree.Values.Select(block => block.Header).Single(header => header.Hash == missingHash);
+        if (missingCachedResult)
+        {
+            Assert.That(missingHeader.Number, Is.GreaterThan((ulong)forkHeight));
+            _db[ResultKey(missingHash)] = null;
+        }
+        else
+        {
+            Assert.That(missingHeader.Number, Is.GreaterThanOrEqualTo(abandonedHead));
+        }
+        chain.Execute(B(canonicalCheckpointHeight + 1), commit: true);
+
+        if (missingCachedResult)
+        {
+            ArkivRpcModule rpc = new(chain, blockTree!);
+            ResultWrapper<JsonElement?> unavailable = rpc.arkiv_debugEntityExists(snapshot.Key, missingHeader.Number.ToString());
+            ResultWrapper<JsonElement?> prefix = rpc.arkiv_debugEntityExists(snapshot.Key, (missingHeader.Number - 1).ToString());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chain.Head, Is.EqualTo(((ulong)canonicalCheckpointHeight + 1, B(canonicalCheckpointHeight + 1).Hash!)));
+                Assert.That(unavailable.ErrorCode, Is.EqualTo(-32006));
+                Assert.That(prefix.Result.ResultType, Is.EqualTo(ResultType.Success));
+                Assert.That(chain.IsEntityHistoryUnavailable(missingHeader.Number), Is.True);
+            }
+        }
+        else
+        {
+            (bool found, JsonElement? restored) = chain.EntityAt(snapshot.Key, snapshotNumber);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chain.Head, Is.EqualTo(((ulong)canonicalCheckpointHeight + 1, B(canonicalCheckpointHeight + 1).Hash!)));
+                Assert.That(found, Is.True);
+                Assert.That(restored?.GetRawText(), Is.EqualTo(expected));
+            }
+        }
+    }
+
     [Test]
     public void Held_blocks_commit_as_their_children_arrive_and_reach_every_headers_root()
     {
@@ -632,6 +711,38 @@ public class ArkivChainTests
         foreach (string directory in Directory.GetDirectories(source))
         {
             CopyDirectoryForRestoreTest(directory, Path.Combine(destination, Path.GetFileName(directory)));
+        }
+    }
+
+    private static byte[] EntityValueKey(Hash256 entity, ulong snapshotBlock)
+    {
+        byte[] key = new byte[1 + Hash256.Size + sizeof(ulong)];
+        key[0] = 0x04;
+        entity.Bytes.CopyTo(key.AsSpan(1));
+        BinaryPrimitives.WriteUInt64BigEndian(key.AsSpan(1 + Hash256.Size), snapshotBlock);
+        return key;
+    }
+
+    private static byte[] ResultKey(Hash256 blockHash)
+    {
+        byte[] key = new byte[1 + Hash256.Size];
+        key[0] = 0x01;
+        blockHash.Bytes.CopyTo(key.AsSpan(1));
+        return key;
+    }
+
+    private static Hash256 CheckpointNativeTag(string directory)
+    {
+        ulong handle = 0;
+        try
+        {
+            byte[] opened = ArkivNative.Open(RabdiFixture.GenesisFile, directory);
+            handle = BinaryPrimitives.ReadUInt64LittleEndian(opened);
+            return new Hash256(ArkivNative.Head(handle).AsSpan(sizeof(ulong), Hash256.Size));
+        }
+        finally
+        {
+            if (handle != 0) ArkivNative.arkiv_close(handle);
         }
     }
 
