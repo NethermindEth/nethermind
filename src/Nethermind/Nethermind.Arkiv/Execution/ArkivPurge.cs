@@ -29,6 +29,28 @@ public static class ArkivPurge
     /// <summary><c>keccak("purgeExpired(bytes32[])")[..4]</c>.</summary>
     private static readonly byte[] Selector = Bytes.FromHexString("0xad9e3f1c");
 
+    internal static bool IsProtocolPurge(Transaction transaction, ulong chainId, ulong blockNumber)
+    {
+        if (transaction.Type != TxType.EIP1559
+            || transaction.ChainId != chainId
+            || transaction.Nonce != blockNumber
+            || transaction.To != Arkiv
+            || transaction.GasLimit != GasLimit
+            || transaction.MaxFeePerGas != (UInt256.One << 128) - 1
+            || !transaction.MaxPriorityFeePerGas.IsZero
+            || !transaction.Value.IsZero
+            || transaction.AccessList is { IsEmpty: false }
+            || transaction.BlobVersionedHashes is { Length: > 0 }
+            || transaction.AuthorizationList is { Length: > 0 })
+        {
+            return false;
+        }
+
+        return transaction.Data.Span.StartsWith(Selector)
+            && transaction.Signature is not null
+            && new EthereumEcdsa(chainId).Verify(Sender, transaction);
+    }
+
     public static Transaction Create(ulong chainId, ulong blockNumber, IReadOnlyList<Hash256> keys)
     {
         Transaction tx = new()

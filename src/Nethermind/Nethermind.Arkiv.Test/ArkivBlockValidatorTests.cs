@@ -5,6 +5,7 @@ using System;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
@@ -131,6 +132,31 @@ public sealed class ArkivBlockValidatorTests
         ArkivBlockValidator validator = new(specProvider, Always.Valid, Always.Valid, LimboLogs.Instance);
 
         Assert.That(validator.ValidateSuggestedBlock(block, parent, out string? error, validateHashes: false), Is.True, error);
+    }
+
+    [Test]
+    public void Protocol_purge_requires_the_authenticated_envelope_and_block_nonce()
+    {
+        const ulong blockNumber = 1;
+        Hash256[] keys = new Hash256[4_000];
+        Array.Fill(keys, Hash256.Zero);
+        Transaction matching = ArkivPurge.Create(ChainId, blockNumber, keys);
+        matching.SenderAddress = TestItem.AddressA;
+        Transaction nearMatch = ArkivPurge.Create(ChainId, blockNumber + 1, keys);
+        ArkivTransactionValidator validator = new(ChainId);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(ArkivPurge.IsProtocolPurge(matching, ChainId, blockNumber), Is.True);
+            Assert.That(ArkivPurge.IsProtocolPurge(nearMatch, ChainId, blockNumber), Is.False);
+            Assert.That(
+                validator.IsWellFormedForBlock(matching, Spec, 30_000_000, blockNumber).AsBool(),
+                Is.True);
+            Assert.That(
+                validator.IsWellFormedForBlock(nearMatch, Spec, 30_000_000, blockNumber).Error,
+                Is.EqualTo(TxErrorMessages.IntrinsicGasTooLow));
+            Assert.That(matching.SenderAddress, Is.EqualTo(ArkivPurge.Sender));
+        }
     }
 
     private static Transaction BuildTypedTransfer(TxType type)

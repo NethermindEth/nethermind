@@ -12,25 +12,52 @@ using Nethermind.TxPool;
 namespace Nethermind.Arkiv.Execution;
 
 /// <summary>Validates Arkiv blocks with the intrinsic-gas policy used by the Arkiv executor.</summary>
-public sealed class ArkivBlockValidator(
-    ISpecProvider specProvider,
-    IHeaderValidator headerValidator,
-    IUnclesValidator unclesValidator,
-    ILogManager logManager)
-    : BlockValidator(
-        new ArkivTransactionValidator(specProvider.ChainId),
-        headerValidator,
-        unclesValidator,
-        specProvider,
-        logManager);
+public sealed class ArkivBlockValidator : BlockValidator
+{
+    private readonly ArkivTransactionValidator _transactionValidator;
+
+    public ArkivBlockValidator(
+        ISpecProvider specProvider,
+        IHeaderValidator headerValidator,
+        IUnclesValidator unclesValidator,
+        ILogManager logManager)
+        : this(
+            specProvider,
+            headerValidator,
+            unclesValidator,
+            logManager,
+            new ArkivTransactionValidator(specProvider.ChainId))
+    {
+    }
+
+    private ArkivBlockValidator(
+        ISpecProvider specProvider,
+        IHeaderValidator headerValidator,
+        IUnclesValidator unclesValidator,
+        ILogManager logManager,
+        ArkivTransactionValidator transactionValidator)
+        : base(transactionValidator, headerValidator, unclesValidator, specProvider, logManager)
+    {
+        _transactionValidator = transactionValidator;
+    }
+
+    protected override ValidationResult ValidateTransaction(
+        Transaction transaction,
+        IReleaseSpec spec,
+        ulong blockNumber,
+        ulong blockGasLimit) =>
+        _transactionValidator.IsWellFormedForBlock(transaction, spec, blockGasLimit, blockNumber);
+}
 
 /// <summary>Applies the normal transaction checks while replacing only Arkiv's envelope gas rules.</summary>
 internal sealed class ArkivTransactionValidator : ITxValidator
 {
+    private readonly ulong _chainId;
     private readonly TxValidator _validator;
 
     public ArkivTransactionValidator(ulong chainId)
     {
+        _chainId = chainId;
         _validator = new(chainId);
         ExpectedChainIdTxValidator expectedChainId = new(chainId);
 
@@ -109,6 +136,23 @@ internal sealed class ArkivTransactionValidator : ITxValidator
         ulong blockGasLimit,
         TxValidationOptions options) =>
         ValidateArkivAdmission(transaction, _validator.IsWellFormed(transaction, releaseSpec, blockGasLimit, options));
+
+    public ValidationResult IsWellFormedForBlock(
+        Transaction transaction,
+        IReleaseSpec releaseSpec,
+        ulong blockGasLimit,
+        ulong blockNumber)
+    {
+        ValidationResult result = _validator.IsWellFormed(transaction, releaseSpec, blockGasLimit, TxValidationOptions.None);
+        if (result.Error == TxErrorMessages.IntrinsicGasTooLow
+            && ArkivPurge.IsProtocolPurge(transaction, _chainId, blockNumber))
+        {
+            transaction.SenderAddress = ArkivPurge.Sender;
+            result = ValidationResult.Success;
+        }
+
+        return ValidateArkivAdmission(transaction, result);
+    }
 
     private static ValidationResult ValidateArkivAdmission(Transaction transaction, ValidationResult result) =>
         transaction.CreatesTopLevelContract && result.AsBool()
