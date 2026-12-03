@@ -100,6 +100,44 @@ internal static unsafe class ZiskArithmetic
         return true;
     }
 
+    /// <summary>Computes the signed quotient <c>a / b</c>, rounded toward zero, into <paramref name="quotient"/>, which may alias either operand.</summary>
+    /// <param name="a">The dividend, as two's complement.</param>
+    /// <param name="b">The divisor, as two's complement, not zero.</param>
+    /// <param name="quotient">The word to receive the quotient.</param>
+    /// <returns>Whether the hint checked out; if not, nothing is written and the caller divides another way.</returns>
+    /// <remarks>
+    /// Divides the magnitudes as <see cref="TryDivide"/> does and negates the quotient when the signs differ. The
+    /// overflowing case, -2^255 / -1, needs no test: the magnitude 2^255 negates to itself.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool TrySignedDivide(ulong* a, ulong* b, ulong* quotient)
+    {
+        DivisionBlock* block = (DivisionBlock*)Unsafe.AsPointer(ref s_division);
+        ulong* magnitudes = (ulong*)&block->Magnitudes;
+        ulong* zero = (ulong*)&block->Zero;
+        bool negativeDividend = (long)a[3] < 0;
+        bool negativeDivisor = (long)b[3] < 0;
+        if (negativeDividend)
+        {
+            U256Sub(zero, a, magnitudes);
+            a = magnitudes;
+        }
+
+        if (negativeDivisor)
+        {
+            U256Sub(zero, b, magnitudes + 4);
+            b = magnitudes + 4;
+        }
+
+        if (!TryDivide(a, b, quotient))
+            return false;
+
+        if (negativeDividend != negativeDivisor)
+            U256Sub(zero, quotient, quotient);
+
+        return true;
+    }
+
     /// <summary>The hint's words and the <c>arith256</c> block that checks them, which only the divisor changes in.</summary>
     [StructLayout(LayoutKind.Sequential)]
     private struct DivisionBlock
@@ -107,6 +145,15 @@ internal static unsafe class ZiskArithmetic
         public Words16 Words;
         public Accelerators.Arith256Parameters Product;
         public UInt256 Zero;
+
+        /// <summary>The magnitudes of the negative operands of a signed division.</summary>
+        public Words8 Magnitudes;
+    }
+
+    [InlineArray(8)]
+    private struct Words8
+    {
+        private ulong _element;
     }
 
     // Written only through pointers: the hint's copy and the product's fields.

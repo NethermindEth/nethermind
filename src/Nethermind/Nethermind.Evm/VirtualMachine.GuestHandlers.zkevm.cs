@@ -178,6 +178,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         lookup[(int)Instruction.XOR] = AsTableEntry(&RawCalliHelper.ExecuteBinary<RawCalliHelper.XorOperation>);
         lookup[(int)Instruction.MUL] = AsTableEntry(&RawCalliHelper.ExecuteMul);
         lookup[(int)Instruction.DIV] = AsTableEntry(&RawCalliHelper.ExecuteDiv);
+        if (ZiskFlag.IsActive)
+            lookup[(int)Instruction.SDIV] = AsTableEntry(&RawCalliHelper.ExecuteSDiv);
         lookup[(int)Instruction.ADDMOD] = AsTableEntry(&RawCalliHelper.ExecuteModular<EvmInstructions.OpAddMod>);
         lookup[(int)Instruction.MULMOD] = AsTableEntry(&RawCalliHelper.ExecuteModular<EvmInstructions.OpMulMod>);
         lookup[(int)Instruction.SIGNEXTEND] = AsTableEntry(&RawCalliHelper.ExecuteBinary<RawCalliHelper.SignExtendOperation>);
@@ -4515,6 +4517,53 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             ip = ref Unsafe.Add(ref ip, 1);
             nint next = NextHandler(handlers, ref ip);
             return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+        }
+
+        /// <summary>SDIV in the ZisK guest: operands of either sign through the executor's checked division hint.</summary>
+        /// <remarks>
+        /// Two non-negative operands run <see cref="ExecuteDiv"/>, which handles one-limb operands and powers of two
+        /// natively. A zero divisor leaves the zero its slot holds. A hint that fails its check, a short stack or gas
+        /// runs the shared SDIV handler, whose library routine halts on such a hint.
+        /// </remarks>
+        [SkipLocalsInit]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static EvmExceptionType ExecuteSDiv(
+            ref EvmStack stack,
+            nuint gas,
+            ref DispatchState state,
+            ref byte ip,
+            nint head,
+            nint* handlers,
+            ref byte code,
+            ref byte sp)
+        {
+            if (head > 1 && ChargeUntested(ref gas, LowGasCost.GasCost))
+            {
+                // The dividend is the top word; the quotient replaces the divisor below it.
+                ref ulong quotient = ref Unsafe.As<byte, ulong>(ref SlotBelow(ref sp, 2));
+                ref ulong dividend = ref Unsafe.Add(ref quotient, LimbsPerWord);
+                if ((long)(Unsafe.Add(ref quotient, 3) | Unsafe.Add(ref dividend, 3)) >= 0)
+                {
+                    gas += (nuint)LowGasCost.GasCost;
+                    nint unsigned = Entry(&ExecuteDiv);
+                    return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, unsigned);
+                }
+
+                ulong* divisorWord = (ulong*)Unsafe.AsPointer(ref quotient);
+                if (IsZeroWord(ref quotient) || ZiskArithmetic.TrySignedDivide(divisorWord + LimbsPerWord, divisorWord, divisorWord))
+                {
+                    head--;
+                    sp = ref Moved(ref sp, -1);
+                    ip = ref Unsafe.Add(ref ip, 1);
+                    nint next = NextHandler(handlers, ref ip);
+                    return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, next);
+                }
+
+                gas += (nuint)LowGasCost.GasCost;
+            }
+
+            nint shared = Entry(&ExecuteOpcode<Math2Opcode<EvmInstructions.OpSDiv, OffFlag>, OffFlag, OffFlag, OnFlag>);
+            return TailDispatch(ref stack, gas, ref state, ref ip, head, handlers, ref code, ref sp, shared);
         }
 
         /// <summary>JUMP onto a destination the incremental bitmap already holds, with the JUMPDEST it lands on.</summary>
