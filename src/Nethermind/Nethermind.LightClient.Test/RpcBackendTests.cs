@@ -1403,6 +1403,24 @@ public class RpcBackendTests
         Assert.That(source.ReceiptReads, Is.EqualTo(forgery == "receipts" ? 4 : 0));
     }
 
+    [TestCase("0xAbCdEf0123456789abcdef0123456789abcdef01", true)]
+    [TestCase("\\u0030\\u0078\\u0041bCdEf0123456789abcdef0123456789abcdef01", true)]
+    [TestCase("0Xabcdef0123456789abcdef0123456789abcdef01", false)]
+    [TestCase("abcdef0123456789abcdef0123456789abcdef01", false)]
+    [TestCase("0xabcdef0123456789abcdef0123456789abcdef010", false)]
+    [TestCase("0xgbcdef0123456789abcdef0123456789abcdef01", false)]
+    [TestCase("0x\\u0067bcdef0123456789abcdef0123456789abcdef01", false)]
+    public void Log_filter_addresses_require_exact_prefixed_hex_after_unescaping(string address, bool valid)
+    {
+        using JsonDocument document = JsonDocument.Parse($$"""{"address":"{{address}}"}""");
+        if (valid)
+            Assert.That(RpcBackend.ParseLogQuery(document.RootElement).Addresses,
+                Is.EquivalentTo(new[] { new Address("0xabcdef0123456789abcdef0123456789abcdef01") }));
+        else
+            Assert.That(() => RpcBackend.ParseLogQuery(document.RootElement),
+                Throws.TypeOf<RpcException>().With.Property(nameof(RpcException.Code)).EqualTo(-32602));
+    }
+
     [TestCase("0x191", "latest", -32602, "requested block range is in the future")]
     [TestCase("0x190", "0x191", -32602, "requested block range is in the future")]
     [TestCase("0x191", "0x191", -32602, "requested block range is in the future")]

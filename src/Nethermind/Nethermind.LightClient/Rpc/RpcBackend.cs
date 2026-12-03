@@ -599,9 +599,17 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
 
         void Add(JsonElement item)
         {
-            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { } text
-                || text.Length != 42 || !Address.IsValidAddress(text, allowPrefix: true)) throw InvalidParameters();
-            result.Add(new Address(text));
+            if (item.ValueKind != JsonValueKind.String) throw InvalidParameters();
+            const int prefixedHexLength = 2 + Address.Size * 2;
+            ReadOnlySpan<byte> hex = JsonMarshal.GetRawUtf8Value(item)[1..^1];
+            Span<byte> bytes = stackalloc byte[Address.Size];
+            if (hex.Length != prefixedHexLength || !hex.StartsWith("0x"u8) || !HexConverter.TryDecodeFromUtf8(hex[2..], bytes))
+            {
+                if (!hex.Contains((byte)'\\') || item.GetString() is not { Length: prefixedHexLength } text
+                    || !Address.IsValidAddress(text, allowPrefix: true)) throw InvalidParameters();
+                Bytes.FromHexString(text.AsSpan(), bytes);
+            }
+            result.Add(new Address(bytes));
         }
     }
 
