@@ -364,6 +364,34 @@ public class HostMemoryFastPathTests
         }
     }
 
+    [TestCase((ulong)long.MaxValue + GasCostOf.VeryLow + 1)]
+    [TestCase(ulong.MaxValue)]
+    public void Fixed_dispatch_accepts_unsigned_gas_for_checked_body(ulong gas)
+    {
+        byte[] stack = new byte[2 * EvmStack.WordSize];
+        stack[0] = 1;
+        stack[EvmStack.WordSize] = 2;
+        byte[] code = [ADD, STOP];
+        Harness harness = new();
+
+        Outcome plain = harness.Run(code, gas, Table.PlainNoTrace, Setup.Fresh, stack: stack);
+        Outcome fast = harness.Run(code, gas, Table.NoTrace, Setup.Fresh, stack: stack);
+        Outcome traced = harness.Run(code, gas, Table.Traced, Setup.Fresh, stack: stack);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fast, Is.EqualTo(plain));
+            Assert.That(fast.Exception, Is.EqualTo(EvmExceptionType.Stop));
+            Assert.That(fast.GasLeft, Is.EqualTo(gas - GasCostOf.VeryLow));
+            Assert.That(fast.Head, Is.EqualTo((nint)1));
+            Assert.That(fast.Stack, Is.EqualTo("03" + new string('0', EvmStack.WordSize * 2 - 2)));
+            Assert.That(traced.Exception, Is.EqualTo(fast.Exception));
+            Assert.That(traced.GasLeft, Is.EqualTo(fast.GasLeft));
+            Assert.That(traced.Head, Is.EqualTo(fast.Head));
+            Assert.That(traced.Stack, Is.EqualTo(fast.Stack));
+        }
+    }
+
     [TestCase(EvmStack.MaxStackSize - 2, EvmExceptionType.Stop, EvmStack.MaxStackSize - 1, 2)]
     [TestCase(EvmStack.MaxStackSize - 1, EvmExceptionType.StackOverflow, EvmStack.MaxStackSize - 1, 1)]
     public void Fixed_stack_growth_checks_the_strict_upper_boundary(int depth, EvmExceptionType exception, int head, int opCodeCount)

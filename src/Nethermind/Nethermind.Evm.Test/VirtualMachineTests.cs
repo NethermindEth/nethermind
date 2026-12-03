@@ -74,17 +74,22 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     ];
 
     private const ulong FullWidthGasLimit = (ulong)long.MaxValue + GasCostOf.Transaction + 1;
+    private static readonly ulong[] FullWidthGasLimits = [FullWidthGasLimit, ulong.MaxValue];
 
     private static IEnumerable<TestCaseData> FullWidthFailureCases()
     {
-        yield return new TestCaseData(FullWidthGasLimit, Bytes.FromHexString("5f57"), nameof(EvmExceptionType.StackUnderflow))
-            .SetName("Later_checked_JUMPI_stack_underflow");
-        yield return new TestCaseData(FullWidthGasLimit, Bytes.FromHexString("57"), nameof(EvmExceptionType.StackUnderflow))
-            .SetName("Checked_JUMPI_stack_underflow");
+        foreach (ulong gasLimit in FullWidthGasLimits)
+        {
+            yield return new TestCaseData(gasLimit, Bytes.FromHexString("5f57"), nameof(EvmExceptionType.StackUnderflow))
+                .SetName($"Later_checked_JUMPI_stack_underflow_{gasLimit}");
+            yield return new TestCaseData(gasLimit, Bytes.FromHexString("57"), nameof(EvmExceptionType.StackUnderflow))
+                .SetName($"Checked_JUMPI_stack_underflow_{gasLimit}");
+            yield return new TestCaseData(gasLimit, Bytes.FromHexString("6001600657005bfe"), nameof(EvmExceptionType.BadInstruction))
+                .SetName($"JUMPI_to_invalid_opcode_{gasLimit}");
+        }
+
         yield return new TestCaseData(GasCostOf.Transaction + 1, Bytes.FromHexString("57"), nameof(EvmExceptionType.OutOfGas))
             .SetName("Checked_JUMPI_insufficient_gas_before_stack_check");
-        yield return new TestCaseData(FullWidthGasLimit, Bytes.FromHexString("6001600657005bfe"), nameof(EvmExceptionType.BadInstruction))
-            .SetName("JUMPI_to_invalid_opcode");
     }
 
     private static IEnumerable<TestCaseData> DeferredOverdrawCases()
@@ -490,11 +495,12 @@ public class VirtualMachineTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Untraced_full_width_revert_preserves_partial_gas_usage()
+    public void Untraced_full_width_revert_preserves_partial_gas_usage(
+        [ValueSource(nameof(FullWidthGasLimits))] ulong gasLimit)
     {
         byte[] code = Prepare.EvmCode.Revert(0, 0).Done;
         TestAllTracerWithOutput receipt = ExecuteUntraced(
-            MainnetSpecProvider.CancunActivation, FullWidthGasLimit, code, blockGasLimit: FullWidthGasLimit);
+            MainnetSpecProvider.CancunActivation, gasLimit, code, blockGasLimit: gasLimit);
 
         using (Assert.EnterMultipleScope())
         {
@@ -553,11 +559,14 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
     [Test]
     public void Cancellation_is_polled_at_a_taken_jump_once_the_loop_passes_the_interval(
-        [ValueSource(nameof(EndlessLoops))] string loop, [Values] bool traceInstructions)
+        [ValueSource(nameof(EndlessLoops))] string loop,
+        [Values] bool traceInstructions,
+        [Values(100_000UL, FullWidthGasLimit, ulong.MaxValue)] ulong gasLimit)
     {
         CountingCancellationTracer tracer = new(cancelAtPoll: 2, traceInstructions);
 
-        Assert.Throws<OperationCanceledException>(() => Execute(tracer, Bytes.FromHexString(loop)), "an endless loop must reach a cancellation poll");
+        Assert.Throws<OperationCanceledException>(() => ExecuteCancellation(tracer, gasLimit, Bytes.FromHexString(loop)),
+            "an endless loop must reach a cancellation poll");
         Assert.That(tracer.PollCount, Is.EqualTo(2), "the first poll is at frame entry and the second at a taken jump");
     }
 
@@ -1019,6 +1028,12 @@ public class VirtualMachineTests : VirtualMachineTestsBase
 
     private TestAllTracerWithOutput ExecuteUntraced(ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false) =>
         ExecuteUntraced(Activation, gasLimit, code, blockGasLimit, cancelable);
+
+    private void ExecuteCancellation(CountingCancellationTracer tracer, ulong gasLimit, byte[] code)
+    {
+        (Block block, Transaction transaction) = PrepareTx(Activation, gasLimit, code, blockGasLimit: gasLimit);
+        _processor.Execute(transaction, new BlockExecutionContext(block.Header, SpecProvider.GetSpec(block.Header)), tracer);
+    }
 
     private TestAllTracerWithOutput ExecuteUntraced(ForkActivation activation, ulong gasLimit, byte[] code, ulong blockGasLimit = DefaultBlockGasLimit, bool cancelable = false)
     {
