@@ -162,7 +162,10 @@ jobs:
           chunks = []
           batch_blocks = max(batch["artifactCount"] for batch in batches)
           for guest in GUESTS:
-              batches_per_job = max(1, int(JOB_MINUTES / (batch_blocks * guest["minutes_per_block"])))
+              batches_per_job = int(JOB_MINUTES / (batch_blocks * guest["minutes_per_block"]))
+              if batches_per_job == 0:
+                  print(f"::error title=Batch too large::A batch of {batch_blocks} blocks does not fit in a {JOB_MINUTES}-minute {guest['vm']} job")
+                  sys.exit(1)
               stride = math.ceil(len(batches) / (guest["max_jobs"] * batches_per_job))
               selected = batches[run_number % stride::stride]
               chunk_size = math.ceil(len(selected) / guest["max_jobs"])
