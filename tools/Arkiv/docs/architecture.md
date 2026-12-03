@@ -117,7 +117,7 @@ GolemDB has no rewind and opens a block only over its head. `ArkivChain` handles
 | Situation | Handling |
 | --- | --- |
 | Block's parent is the store's head | execute; commit iff the root matches the header |
-| Block already committed (restart that lost Nethermind's last blocks, a retried branch) | replay its cached result |
+| Block already committed (restart that lost Nethermind's last blocks, a retried branch) | replay its cached result. Before each native adoption attempt, the exact result and a pending-block marker are WAL-synced. On restart, a matching native head finalizes the staged metadata. A staged-only result is discarded so the block can be executed again. |
 | Store behind (parent is a descendant of the head) | execute the missing blocks from Nethermind's block tree |
 | Reorg below the head | restore the newest store copy on the new branch's ancestry, replay forward |
 | Wrong state root | `InvalidBlockException`; nothing committed |

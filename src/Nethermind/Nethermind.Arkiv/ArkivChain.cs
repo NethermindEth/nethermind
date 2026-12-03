@@ -55,6 +55,7 @@ public sealed class ArkivChain : IDisposable
     private const byte EntityIndexPrefix = 0x03;
     private const byte EntityPrefix = 0x04;
     private static readonly byte[] HeadKey = [0x05, (byte)'H'];
+    private static readonly byte[] PendingKey = [0x05, (byte)'P'];
     private static readonly byte[] Tombstone = [0x00];
 
     private readonly IArkivConfig _config;
@@ -123,12 +124,22 @@ public sealed class ArkivChain : IDisposable
         Directory.CreateDirectory(_storeDirectory);
         byte[] opened = ArkivNative.Open(_genesisJson, _storeDirectory);
         _handle = BinaryPrimitives.ReadUInt64LittleEndian(opened);
-        GenesisRoot = new Hash256(opened.AsSpan(8, 32));
-        GenesisHash = new Hash256(opened.AsSpan(40, 32));
-        byte[] head = ArkivNative.Head(_handle);
-        Hash256 tag = new(head.AsSpan(8, 32));
-        if (_logger.IsInfo) _logger.Info($"Arkiv store at {_storeDirectory}: genesis {GenesisHash} (root {GenesisRoot}), head commit {BinaryPrimitives.ReadUInt64LittleEndian(head)} block {tag}");
-        if (tag == GenesisHash) WriteHead(0, GenesisHash);
+        try
+        {
+            GenesisRoot = new Hash256(opened.AsSpan(8, 32));
+            GenesisHash = new Hash256(opened.AsSpan(40, 32));
+            byte[] head = ArkivNative.Head(_handle);
+            Hash256 tag = NativeHeadHash(head);
+            if (_logger.IsInfo) _logger.Info($"Arkiv store at {_storeDirectory}: genesis {GenesisHash} (root {GenesisRoot}), head commit {BinaryPrimitives.ReadUInt64LittleEndian(head)} block {tag}");
+            RecoverPending(tag);
+            if (tag == GenesisHash) WriteHead(0, GenesisHash);
+        }
+        catch
+        {
+            if (_handle != 0) ArkivNative.arkiv_close(_handle);
+            _handle = 0;
+            throw;
+        }
     }
 
     /// <summary>
@@ -146,18 +157,18 @@ public sealed class ArkivChain : IDisposable
         {
             throw new InvalidBlockException(block, $"Arkiv does not support consensus-layer withdrawals; the block carries {withdrawals.Length}");
         }
-        ArkivApply apply = !commit ? ArkivApply.DryRun : _config.HoldHeadBlock ? ArkivApply.Hold : ArkivApply.Commit;
         lock (_lock)
         {
+            RecoverPending();
             if (TryGetResult(block.Hash!, out ArkivBlockResult? replayed)) return replayed;
             try
             {
-                return ExecuteOnHead(block, apply);
+                return ExecuteForChain(block, commit);
             }
             catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
             {
                 BringHeadTo(block.Header);
-                return ExecuteOnHead(block, apply);
+                return ExecuteForChain(block, commit);
             }
         }
     }
@@ -170,11 +181,12 @@ public sealed class ArkivChain : IDisposable
     {
         lock (_lock)
         {
+            RecoverPending();
             if (Head.Hash != header.ParentHash) BringHeadTo(header);
         }
     }
 
-    private ArkivBlockResult ExecuteOnHead(Block block, ArkivApply apply)
+    private ArkivBlockResult ExecuteOnHead(Block block, ArkivApply apply, bool durableIntent = false)
     {
         byte[] senders = new byte[block.Transactions.Length * Address.Size];
         for (int i = 0; i < block.Transactions.Length; i++)
@@ -202,39 +214,72 @@ public sealed class ArkivChain : IDisposable
         ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
         if (apply != ArkivApply.DryRun)
         {
-            // Kept for a held block too: Nethermind processing it again is answered from it, and its adoption reads it.
-            _db.PutSpan(Key(ResultPrefix, block.Hash!.Bytes), encoded);
-            if (apply == ArkivApply.Commit) Committed(block.Header, result);
+            if (durableIntent) StagePending(block.Header, encoded);
+            else _db.PutSpan(Key(ResultPrefix, block.Hash!.Bytes), encoded);
         }
+        return result;
+    }
+
+    private ArkivBlockResult ExecuteForChain(Block block, bool commit)
+    {
+        if (!commit) return ExecuteOnHead(block, ArkivApply.DryRun);
+        return _config.HoldHeadBlock ? ExecuteOnHead(block, ArkivApply.Hold) : ExecuteAndAdopt(block);
+    }
+
+    private ArkivBlockResult ExecuteAndAdopt(Block block)
+    {
+        ArkivBlockResult result = ExecuteOnHead(block, ArkivApply.Hold, durableIntent: true);
+        Adopt(block.Header, result);
         return result;
     }
 
     /// <summary>Records what the store's head moving to <paramref name="header"/>'s block entails beside it.</summary>
     private void Committed(BlockHeader header, ArkivBlockResult result)
     {
+        CommitMetadata(header.Number, header.Hash!, result);
+        MaybeCheckpoint(header);
+    }
+
+    private void CommitMetadata(ulong number, Hash256 hash, ArkivBlockResult result)
+    {
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             // The native side reports each touched entity once per block, so no key repeats within a batch.
-            if (_config.EntityHistory) RecordEntities(batch, header.Number, result.Entities);
-            batch.Set(HeadKey, HeadValue(header.Number, header.Hash!));
+            if (_config.EntityHistory) RecordEntities(batch, number, result.Entities);
+            batch.Set(HeadKey, HeadValue(number, hash));
+            batch.Set(PendingKey, null);
         }
-        MaybeCheckpoint(header);
     }
 
     /// <summary>Commits <paramref name="header"/>'s block if the store holds it over its head; false when it does not.</summary>
     private bool TryAdopt(BlockHeader header)
     {
-        if (!TryGetResult(header.Hash!, out ArkivBlockResult? result)) return false;
+        if (!TryGetResultBytes(header.Hash!, out byte[]? encoded)) return false;
+        ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
+        StagePending(header, encoded);
+        try
+        {
+            Adopt(header, result);
+        }
+        catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private void Adopt(BlockHeader header, ArkivBlockResult result)
+    {
         try
         {
             ArkivNative.Adopt(_handle, header.Hash!.Bytes);
         }
         catch (ArkivNativeException e) when (e.Status == ArkivStatus.NotOnHead)
         {
-            return false;
+            ClearPending(header.Hash!);
+            throw;
         }
         Committed(header, result);
-        return true;
     }
 
     /// <summary>
@@ -243,7 +288,7 @@ public sealed class ArkivChain : IDisposable
     /// </summary>
     private void ReadHeadFromStore()
     {
-        Hash256 tag = new(ArkivNative.Head(_handle).AsSpan(8, 32));
+        Hash256 tag = NativeHeadHash(ArkivNative.Head(_handle));
         if (tag == Head.Hash) return;
         if (_blockTree.Value.FindHeader(tag, BlockTreeLookupOptions.None) is { } header) WriteHead(header.Number, tag);
     }
@@ -286,7 +331,7 @@ public sealed class ArkivChain : IDisposable
             if (TryAdopt(ancestry[i])) continue;
             Block block = tree.FindBlock(ancestry[i].Hash!, BlockTreeLookupOptions.None)
                 ?? throw new InvalidOperationException($"Arkiv: block {ancestry[i].ToString(BlockHeader.Format.Short)} has no body to replay");
-            ExecuteOnHead(block, ArkivApply.Commit);
+            ExecuteAndAdopt(block);
             executed++;
         }
         if (executed > 0 && _logger.IsWarn)
@@ -310,6 +355,59 @@ public sealed class ArkivChain : IDisposable
     {
         bytes = _db.Get(Key(ResultPrefix, blockHash.Bytes))!;
         return bytes is not null;
+    }
+
+    private void StagePending(BlockHeader header, byte[] encoded)
+    {
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            batch.Set(Key(ResultPrefix, header.Hash!.Bytes), encoded);
+            batch.Set(PendingKey, HeadValue(header.Number, header.Hash));
+        }
+        _db.SyncWal();
+    }
+
+    private void RecoverPending(Hash256? nativeTag = null)
+    {
+        byte[]? pending = _db.Get(PendingKey);
+        if (pending is null) return;
+        if (pending.Length != 8 + Hash256.Size)
+        {
+            throw new InvalidDataException($"Arkiv: pending block marker has {pending.Length} bytes");
+        }
+
+        ulong number = BinaryPrimitives.ReadUInt64BigEndian(pending);
+        Hash256 hash = new(pending.AsSpan(8));
+        Hash256 actualTag = nativeTag ?? NativeHeadHash(ArkivNative.Head(_handle));
+        if (actualTag != hash)
+        {
+            ClearPending(hash);
+            return;
+        }
+
+        if (!TryGetResultBytes(hash, out byte[]? encoded))
+        {
+            throw new InvalidDataException($"Arkiv: native head {hash} has no staged block result");
+        }
+
+        ArkivBlockResult result = ArkivBlockResult.Decode(encoded);
+        CommitMetadata(number, hash, result);
+    }
+
+    private void ClearPending(Hash256 hash)
+    {
+        using IWriteBatch batch = _db.StartWriteBatch();
+        batch.Set(PendingKey, null);
+        batch.Set(Key(ResultPrefix, hash.Bytes), null);
+    }
+
+    private static Hash256 NativeHeadHash(ReadOnlySpan<byte> head)
+    {
+        if (head.Length < sizeof(ulong) + Hash256.Size)
+        {
+            throw new InvalidDataException($"Arkiv: native head response has {head.Length} bytes");
+        }
+        return new Hash256(head.Slice(sizeof(ulong), Hash256.Size));
     }
 
     // ---- block building ------------------------------------------------------------------------------------------

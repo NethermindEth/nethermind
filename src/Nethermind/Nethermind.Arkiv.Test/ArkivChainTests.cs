@@ -322,6 +322,70 @@ public class ArkivChainTests
     }
 
     [Test]
+    public void A_wal_failure_before_adoption_discards_the_staged_result_for_retry()
+    {
+        FaultingMemDb db = new();
+        _db = db;
+        using (ArkivChain chain = Open())
+        {
+            db.FailNextWal = true;
+            IOException? failure = Assert.Throws<IOException>(() => chain.Execute(B(1), commit: true));
+            ArkivBlockResult retried = chain.Execute(B(2), commit: true);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(failure, Is.Not.Null);
+                Assert.That(retried.StateRoot, Is.EqualTo(B(2).StateRoot!));
+                Assert.That(chain.Head, Is.EqualTo((2UL, B(2).Hash!)));
+            }
+        }
+
+        using ArkivChain reopened = Open();
+        bool found = reopened.TryGetResult(B(2).Hash!, out ArkivBlockResult result);
+        Assert.That(found, Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.StateRoot, Is.EqualTo(B(2).StateRoot!));
+            Assert.That(reopened.Head, Is.EqualTo((2UL, B(2).Hash!)));
+        }
+    }
+
+    [Test]
+    public void A_managed_batch_failure_after_held_adoption_recovers_staged_entities()
+    {
+        FaultingMemDb db = new();
+        _db = db;
+        int firstEntity = RabdiFixture.EntityBlockIndexes.First();
+        Block block = RabdiFixture.Blocks[firstEntity];
+        using (ArkivChain chain = Open(holdHeadBlock: true))
+        {
+            for (int i = 0; i < firstEntity; i++) chain.Execute(RabdiFixture.Blocks[i], commit: true);
+            ArkivBlockResult held = chain.Execute(block, commit: true);
+            db.FailNextHeadBatch = true;
+            IOException? failure = Assert.Throws<IOException>(() => chain.PrepareBuild(RabdiFixture.Blocks[firstEntity + 1].Header));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(held.Entities, Is.Not.Empty);
+                Assert.That(failure, Is.Not.Null);
+            }
+        }
+
+        using ArkivChain reopened = Open(holdHeadBlock: true);
+        bool found = reopened.TryGetResult(block.Hash!, out ArkivBlockResult result);
+        Assert.That(found, Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.Head, Is.EqualTo((block.Number, block.Hash!)));
+            Assert.That(result.StateRoot, Is.EqualTo(block.StateRoot!));
+        }
+        Assert.That(result.Entities, Is.Not.Empty);
+
+        ArkivEntitySnapshot snapshot = result.Entities[0];
+        (bool found, JsonElement? entity) = reopened.EntityAt(snapshot.Key, block.Number);
+        Assert.That(found, Is.True);
+        Assert.That(entity?.GetRawText(), Is.EqualTo(snapshot.Json is null ? null : System.Text.Encoding.UTF8.GetString(snapshot.Json)));
+    }
+
+    [Test]
     public void A_reorg_with_no_store_copy_on_the_new_branch_is_refused()
     {
         using ArkivChain chain = Open();
@@ -430,5 +494,58 @@ public class ArkivChainTests
             Bloom = new Bloom(result.Receipts[i].Logs),
         }).ToArray();
         return ReceiptsRootCalculator.Instance.GetReceiptsRoot(receipts, Prague.Instance, block.ReceiptsRoot);
+    }
+
+    private sealed class FaultingMemDb : MemDb
+    {
+        public bool FailNextWal { get; set; }
+        public bool FailNextHeadBatch { get; set; }
+
+        public override void Flush(bool onlyWal = false)
+        {
+            if (onlyWal && FailNextWal)
+            {
+                FailNextWal = false;
+                throw new IOException("injected WAL failure");
+            }
+        }
+
+        public override IWriteBatch StartWriteBatch() => new FaultingWriteBatch(base.StartWriteBatch(), TakeHeadBatchFailure);
+
+        private bool TakeHeadBatchFailure()
+        {
+            if (!FailNextHeadBatch) return false;
+            FailNextHeadBatch = false;
+            return true;
+        }
+    }
+
+    private sealed class FaultingWriteBatch(IWriteBatch inner, Func<bool> failHeadBatch) : IWriteBatch
+    {
+        private bool _hasHead;
+        private bool _disposed;
+
+        public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            _hasHead |= key.Length == 2 && key[0] == 0x05 && key[1] == (byte)'H';
+            inner.Set(key, value, flags);
+        }
+
+        public void Merge(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, WriteFlags flags = WriteFlags.None) => inner.Merge(key, value, flags);
+
+        public void Clear() => inner.Clear();
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_hasHead && failHeadBatch())
+            {
+                inner.Clear();
+                inner.Dispose();
+                throw new IOException("injected managed batch failure");
+            }
+            inner.Dispose();
+        }
     }
 }
