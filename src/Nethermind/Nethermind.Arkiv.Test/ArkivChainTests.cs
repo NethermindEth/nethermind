@@ -21,6 +21,7 @@ using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Db;
 using Nethermind.JsonRpc;
+using Nethermind.Logging;
 using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
@@ -849,6 +850,78 @@ public class ArkivChainTests
         Assert.That(Directory.GetFileSystemEntries(source).Select(Path.GetFileName), Is.EqualTo(new[] { "data" }));
         ArkivChain.CopyDirectory(source, source + "-sibling");
         Assert.That(File.ReadAllText(Path.Combine(source + "-sibling", "data")), Is.EqualTo("x"), "a sibling destination is copied");
+    }
+
+    [Test]
+    public void A_relative_database_path_finds_the_same_store_from_any_working_directory()
+    {
+        string relative = "arkiv-chain-tests-" + Guid.NewGuid().ToString("N");
+        string runnerBase = Path.Combine(PathUtils.ExecutingDirectory, relative);
+        string first = Directory.CreateDirectory(Path.Combine(_directory, "cwd-1")).FullName;
+        string second = Directory.CreateDirectory(Path.Combine(_directory, "cwd-2")).FullName;
+        string workingDirectory = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(first);
+            using (ArkivChain chain = OpenWithDefaultStore(relative, _db)) chain.Execute(B(1), commit: true);
+
+            Directory.SetCurrentDirectory(second);
+            using ArkivChain reopened = OpenWithDefaultStore(relative, _db);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(reopened.StoreDirectory, Is.EqualTo(Path.Combine(runnerBase, "arkiv_golemdb")));
+                Assert.That(reopened.Head, Is.EqualTo((1UL, B(1).Hash!)));
+                Assert.That(Directory.Exists(Path.Combine(first, relative)), Is.False, "nothing is made under the working directory");
+            }
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(workingDirectory);
+            if (Directory.Exists(runnerBase)) Directory.Delete(runnerBase, recursive: true);
+        }
+    }
+
+    [Test]
+    public void A_store_an_earlier_version_left_under_the_working_directory_is_named_not_reseeded()
+    {
+        string relative = "arkiv-chain-tests-" + Guid.NewGuid().ToString("N");
+        string runnerStore = Path.Combine(PathUtils.ExecutingDirectory, relative, "arkiv_golemdb");
+        string workingDirectory = Path.Combine(_directory, "cwd");
+        string former = Path.Combine(workingDirectory, relative, "arkiv_golemdb");
+        ArkivConfig explicitConfig = RabdiFixture.Config(_directory);
+        explicitConfig.StoreDirectory = former;
+        using (ArkivChain earlier = RabdiFixture.OpenChain(explicitConfig, new InitConfig { BaseDbPath = relative }, _db, RabdiFixture.BlockTreeOver(_tree)))
+        {
+            earlier.Execute(B(1), commit: true);
+        }
+
+        string previous = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(workingDirectory);
+            // A fresh managed database too: nothing else would stop a new genesis store.
+            InvalidDataException? refused = Assert.Throws<InvalidDataException>(() => OpenWithDefaultStore(relative, new MemDb()).Dispose());
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(refused!.Message, Does.Contain(former).And.Contain("Arkiv.StoreDirectory"));
+                Assert.That(Directory.Exists(runnerStore), Is.False, "no genesis store is seeded");
+            }
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(previous);
+            if (Directory.Exists(Path.GetDirectoryName(runnerStore))) Directory.Delete(Path.GetDirectoryName(runnerStore)!, recursive: true);
+        }
+
+        using ArkivChain reopened = RabdiFixture.OpenChain(explicitConfig, new InitConfig { BaseDbPath = relative }, _db, RabdiFixture.BlockTreeOver(_tree));
+        Assert.That(reopened.Head, Is.EqualTo((1UL, B(1).Hash!)), "the setting the message names reopens it");
+    }
+
+    private ArkivChain OpenWithDefaultStore(string baseDbPath, IDb db)
+    {
+        ArkivConfig config = RabdiFixture.Config(baseDbPath);
+        config.StoreDirectory = null;
+        return RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = baseDbPath }, db, RabdiFixture.BlockTreeOver(_tree));
     }
 
     private static void CopyDirectoryForRestoreTest(string source, string destination)

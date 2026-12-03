@@ -72,6 +72,8 @@ public sealed class ArkivChain : IDisposable
     private readonly IEthereumEcdsa _ecdsa;
     private readonly ILogger _logger;
     private readonly string _storeDirectory;
+    // A store left where an earlier version resolved the default against the working directory, if any.
+    private readonly string? _formerStoreDirectory;
     private readonly string _genesisJson;
     private readonly ClockCache<ValueHash256, Hash256> _roots = new(1 << 16);
     private readonly object _lock = new();
@@ -96,6 +98,7 @@ public sealed class ArkivChain : IDisposable
         string storeDirectory = config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath);
         // One absolute form without a trailing separator, so the sibling copy roots never land inside the store.
         _storeDirectory = NormalizeStoreDirectoryIfSafe(storeDirectory) ?? Path.GetFullPath(storeDirectory);
+        _formerStoreDirectory = config.StoreDirectory is null ? FormerDefaultStoreDirectory(initConfig.BaseDbPath, _storeDirectory) : null;
         ArkivNative.Configure(config.NativeLibrary);
         Open();
     }
@@ -129,14 +132,39 @@ public sealed class ArkivChain : IDisposable
     /// <c>arkiv_golemdb</c> beside the plugin's <c>arkiv</c> database. Early builds put the store inside that database's
     /// directory (<c>arkiv/golemdb</c>); a store found there is kept where it is.
     /// </summary>
-    public static string DefaultStoreDirectory(string baseDbPath)
+    /// <remarks>
+    /// A relative database path resolves as Nethermind's databases resolve it: against Nethermind's directory unless it
+    /// starts with <c>./</c> or <c>../</c>, so the store stays beside the <c>arkiv</c> database whatever the working directory.
+    /// </remarks>
+    public static string DefaultStoreDirectory(string baseDbPath) => DefaultStoreDirectoryIn(DatabaseDirectory(baseDbPath));
+
+    private static string DatabaseDirectory(string baseDbPath) => Path.GetFullPath(string.Empty.GetApplicationResourcePath(baseDbPath));
+
+    private static string DefaultStoreDirectoryIn(string databaseDirectory)
     {
-        string legacy = Path.Combine(baseDbPath, ArkivModule.DbName, "golemdb");
-        string current = Path.Combine(baseDbPath, "arkiv_golemdb");
+        string legacy = Path.Combine(databaseDirectory, ArkivModule.DbName, "golemdb");
+        string current = Path.Combine(databaseDirectory, "arkiv_golemdb");
         // A process can stop after renaming the live directory to its restore backup. Keep selecting the path whose
         // journaled swap was in progress, including the legacy location used by early Arkiv builds.
         return Directory.Exists(legacy) || Directory.Exists(legacy + RestoreBackupSuffix) ? legacy : current;
     }
+
+    /// <summary>
+    /// The store an earlier version made by default for a relative <paramref name="baseDbPath"/>, which it took from the
+    /// working directory, when that is a different directory holding a store; otherwise null.
+    /// </summary>
+    private static string? FormerDefaultStoreDirectory(string baseDbPath, string storeDirectory)
+    {
+        if (string.IsNullOrEmpty(baseDbPath)) return null;
+        string workingDirectoryBase = Path.GetFullPath(baseDbPath);
+        if (string.Equals(workingDirectoryBase, DatabaseDirectory(baseDbPath), StringComparison.Ordinal)) return null;
+        string former = Path.TrimEndingDirectorySeparator(DefaultStoreDirectoryIn(workingDirectoryBase));
+        return !string.Equals(former, storeDirectory, StringComparison.Ordinal) && HoldsStore(former) ? former : null;
+    }
+
+    private static bool HoldsStore(string directory) =>
+        (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any()) ||
+        Directory.Exists(directory + RestoreBackupSuffix);
 
     private void Open()
     {
@@ -174,7 +202,21 @@ public sealed class ArkivChain : IDisposable
     {
         bool exists = Directory.Exists(_storeDirectory);
         bool hasEntries = exists && Directory.EnumerateFileSystemEntries(_storeDirectory).Any();
-        if (exists && hasEntries) return;
+        if (exists && hasEntries)
+        {
+            if (_formerStoreDirectory is not null && _logger.IsWarn)
+                _logger.Warn($"Arkiv: opening the store at {_storeDirectory}; another store at {_formerStoreDirectory}, where earlier versions resolved the default against the working directory, is not used");
+            return;
+        }
+
+        if (_formerStoreDirectory is not null)
+        {
+            // Never seed a new genesis store while the node's progressed store may sit where an earlier version put it.
+            throw new InvalidDataException(
+                $"Arkiv: no store at {_storeDirectory}, but earlier versions resolved the default store directory against the working " +
+                $"directory and a store exists at {_formerStoreDirectory}; set Arkiv.StoreDirectory to {_formerStoreDirectory} to keep " +
+                $"using it, or move it to {_storeDirectory}");
+        }
 
         bool recordedBeyondGenesis = RecordedHeadBeyondGenesis();
         string? backup = RestoreBackupPathIfSafe(_storeDirectory);
