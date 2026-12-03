@@ -7,8 +7,13 @@ using System.Net.Http;
 using System.Text;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Test.ValidatorApi;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.Core.Crypto;
 using NSubstitute;
 using NSubstitute.ClearExtensions;
@@ -24,10 +29,10 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     private static readonly Hash256 Root = FilledHash(0xcd);
     private static readonly Hash256 OtherRoot = FilledHash(0xce);
 
-    private readonly IBeaconNodeValidatorApi _api = Substitute.For<IBeaconNodeValidatorApi>();
+    private readonly IValidatorApis _api = Substitute.For<IValidatorApis>();
 
     [OneTimeSetUp]
-    public async Task StartHost() => _host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, validatorApi: _api);
+    public async Task StartHost() => _host = await BeaconApiTestHost.StartAsync(BeaconChainSpec.Mainnet, validatorApis: _api);
 
     [SetUp]
     public void ResetApi() => _api.ClearSubstitute();
@@ -35,35 +40,35 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     private static IEnumerable<TestCaseData> ServedRoutes()
     {
         yield return new TestCaseData(HttpMethod.Post, "/eth/v1/validator/duties/attester/5", """["1","2"]""",
-            (Action<IBeaconNodeValidatorApi>)(api => api.GetAttesterDuties(5, Arg.Is<IReadOnlyList<ulong>>(indices => indices.SequenceEqual(new ulong[] { 1, 2 })), Arg.Any<CancellationToken>())
+            (Action<IValidatorApis>)(api => api.GetAttesterDuties(5, Arg.Is<IReadOnlyList<ulong>>(indices => indices.SequenceEqual(new ulong[] { 1, 2 })), Arg.Any<CancellationToken>())
                 .Returns(new ValueTask<DutiesResult<AttesterDuty>>(new DutiesResult<AttesterDuty>(Root, true, [new AttesterDuty(Key, 2, 3, 4, 5, 6, 7)])))),
             $$"""{"dependent_root":"{{Root}}","execution_optimistic":true,"data":[{"pubkey":"{{Key}}","validator_index":"2","committee_index":"3","committee_length":"4","committees_at_slot":"5","validator_committee_index":"6","slot":"7"}]}""")
             .SetName("Attester duties");
         yield return new TestCaseData(HttpMethod.Get, "/eth/v2/validator/duties/proposer/5", null,
-            (Action<IBeaconNodeValidatorApi>)(api => api.GetProposerDuties(5, Arg.Any<CancellationToken>())
+            (Action<IValidatorApis>)(api => api.GetProposerDuties(5, Arg.Any<CancellationToken>())
                 .Returns(new ValueTask<DutiesResult<ProposerDuty>>(new DutiesResult<ProposerDuty>(Root, false, [new ProposerDuty(Key, 9, 160)])))),
             $$"""{"dependent_root":"{{Root}}","execution_optimistic":false,"data":[{"pubkey":"{{Key}}","validator_index":"9","slot":"160"}]}""")
             .SetName("Proposer duties");
         foreach (string indices in new[] { """["1"]""", "[1]" })
         {
             yield return new TestCaseData(HttpMethod.Post, "/eth/v1/validator/duties/sync/256", indices,
-                (Action<IBeaconNodeValidatorApi>)(api => api.GetSyncDuties(256, Arg.Is<IReadOnlyList<ulong>>(values => values.SequenceEqual(new ulong[] { 1 })), Arg.Any<CancellationToken>())
+                (Action<IValidatorApis>)(api => api.GetSyncDuties(256, Arg.Is<IReadOnlyList<ulong>>(values => values.SequenceEqual(new ulong[] { 1 })), Arg.Any<CancellationToken>())
                     .Returns(new ValueTask<DutiesResult<SyncDuty>>(new DutiesResult<SyncDuty>(null, false, [new SyncDuty(Key, 1, [0, 511])])))),
                 $$"""{"execution_optimistic":false,"data":[{"pubkey":"{{Key}}","validator_index":"1","validator_sync_committee_indices":["0","511"]}]}""")
                 .SetName($"Sync duties carry no dependent root ({indices})");
         }
         yield return new TestCaseData(HttpMethod.Get, "/eth/v1/validator/attestation_data?slot=7&committee_index=3", null,
-            (Action<IBeaconNodeValidatorApi>)(api => api.ProduceAttestationData(7, 3, Arg.Any<CancellationToken>()).Returns(new ValueTask<AttestationData>(Data()))),
+            (Action<IValidatorApis>)(api => api.ProduceAttestationData(7, 3, Arg.Any<CancellationToken>()).Returns(new ValueTask<AttestationData>(Data()))),
             $$$$"""{"data":{"slot":"7","index":"0","beacon_block_root":"{{{{Root}}}}","source":{"epoch":"1","root":"{{{{Root}}}}"},"target":{"epoch":"2","root":"{{{{OtherRoot}}}}"}}}""")
             .SetName("Attestation data");
         yield return new TestCaseData(HttpMethod.Get, $"/eth/v2/validator/aggregate_attestation?attestation_data_root={OtherRoot}&slot={FuluSlot}&committee_index=2", null,
-            (Action<IBeaconNodeValidatorApi>)(api => api.GetAggregateAttestation(FuluSlot, OtherRoot, 2, Arg.Any<CancellationToken>()).Returns(new ValueTask<Attestation>(Aggregate()))),
+            (Action<IValidatorApis>)(api => api.GetAggregateAttestation(FuluSlot, OtherRoot, 2, Arg.Any<CancellationToken>()).Returns(new ValueTask<Attestation>(Aggregate()))),
             $$$$"""{"version":"fulu","data":{"aggregation_bits":"0x0d","data":{"slot":"7","index":"0","beacon_block_root":"{{{{Root}}}}","source":{"epoch":"1","root":"{{{{Root}}}}"},"target":{"epoch":"2","root":"{{{{OtherRoot}}}}"}},"signature":"{{{{Signature}}}}","committee_bits":"0x0400000000000000"}}""")
             .SetName("Aggregate attestation, versioned by the fork of its slot");
     }
 
     [TestCaseSource(nameof(ServedRoutes))]
-    public async Task Served_routes_decode_the_request_and_encode_the_api_result(HttpMethod method, string path, string? body, Action<IBeaconNodeValidatorApi> arrange, string expected)
+    public async Task Served_routes_decode_the_request_and_encode_the_api_result(HttpMethod method, string path, string? body, Action<IValidatorApis> arrange, string expected)
     {
         arrange(_api);
 
@@ -78,7 +83,7 @@ public class ValidatorEndpointsTests : BeaconApiFixture
         foreach (bool refused in new[] { false, true })
         {
             yield return new TestCaseData("/eth/v2/beacon/pool/attestations", $$"""{"committee_index":"3","attester_index":"9","data":{{data}},"signature":"{{Signature}}"}""",
-                (Func<IBeaconNodeValidatorApi, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
+                (Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
                 {
                     byte[][] submitted = [];
                     api.SubmitAttestations(Arg.Do<IReadOnlyList<SingleAttestation>>(attestations => submitted = [.. attestations.Select(SingleAttestation.Encode)]), Arg.Any<CancellationToken>())
@@ -89,7 +94,7 @@ public class ValidatorEndpointsTests : BeaconApiFixture
                 .SetName($"Pool attestations, {(refused ? "one refused" : "all published")}");
             yield return new TestCaseData("/eth/v2/validator/aggregate_and_proofs",
                 $$"""{"message":{"aggregator_index":"9","aggregate":{"aggregation_bits":"0x0d","data":{{data}},"signature":"{{Signature}}","committee_bits":"0x0400000000000000"},"selection_proof":"{{OtherSignature}}"},"signature":"{{Signature}}"}""",
-                (Func<IBeaconNodeValidatorApi, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
+                (Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>>)((api, failures) =>
                 {
                     byte[][] submitted = [];
                     api.SubmitAggregateAndProofs(Arg.Do<IReadOnlyList<SignedAggregateAndProof>>(aggregates => submitted = [.. aggregates.Select(SignedAggregateAndProof.Encode)]), Arg.Any<CancellationToken>())
@@ -106,7 +111,7 @@ public class ValidatorEndpointsTests : BeaconApiFixture
     }
 
     [TestCaseSource(nameof(Submissions))]
-    public async Task Submissions_are_decoded_and_the_refused_ones_reported_by_index(string path, string item, Func<IBeaconNodeValidatorApi, IReadOnlyList<SubmissionFailure>, Func<byte[][]>> arrange,
+    public async Task Submissions_are_decoded_and_the_refused_ones_reported_by_index(string path, string item, Func<IValidatorApis, IReadOnlyList<SubmissionFailure>, Func<byte[][]>> arrange,
         byte[] expected, string message, bool refused)
     {
         Func<byte[][]> submitted = arrange(_api, refused ? [new SubmissionFailure(1, "The signature is invalid.")] : []);

@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using Nethermind.BeaconChain.Attestations;
+using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.StateTransition;
+using Nethermind.BeaconChain.Sync;
+using Nethermind.BeaconChain.Types;
+using Nethermind.Core.Crypto;
+using Nethermind.Libp2p.Protocols.Pubsub;
+using Snappier;
+
+namespace Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+
+/// <summary>Serves <see cref="IAggregatorApi"/> from the attestations the node validated and the gossip checks it runs.</summary>
+/// <remarks>
+/// A submitted aggregate goes through the <c>beacon_aggregate_and_proof</c> checks a gossip aggregate does: the stateless ones in
+/// <see cref="GossipRouter"/> on the calling thread, then the aggregator's and the aggregate's on the worker, which feeds it to fork
+/// choice. The call waits for that verdict, at most a third of a slot, and publishes the aggregate once accepted.
+/// </remarks>
+public sealed class AggregatorApi(
+    BeaconChainSpec spec,
+    SlotClock slotClock,
+    HeadSnapshotHolder headSnapshots,
+    BeaconSyncOrchestrator orchestrator,
+    GossipRouter gossip,
+    AttestationPool attestationPool,
+    AttestationSubnets attestationSubnets,
+    ValidatorApiHead apiHead) : IAggregatorApi
+{
+    /// <summary>The longest a submitted aggregate waits for the worker's verdict: a third of a slot, so an aggregate due two thirds into its slot is still published within it.</summary>
+    private readonly TimeSpan _aggregateVerdictTimeout = TimeSpan.FromMilliseconds(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// An aggregator's subnet is joined from <see cref="AttestationSubnets.JoinLeadSlots"/> before its slot until the slot has passed
+    /// (<see cref="AttestationSubnets"/>); a subscription that does not aggregate needs nothing joined, as its attestation is published by
+    /// fanout. A subscription for a slot that has passed is ignored.
+    /// </remarks>
+    /// <exception cref="BeaconNodeApiException">
+    /// <see cref="BeaconNodeApiError.InvalidRequest"/> for a committee outside its slot's committee count or a slot after the next epoch,
+    /// and <see cref="BeaconNodeApiError.NotSupported"/> for a Gloas slot; then nothing is subscribed.
+    /// </exception>
+    public ValueTask SubscribeToBeaconCommittees(IReadOnlyList<BeaconCommitteeSubscription> subscriptions, CancellationToken cancellationToken)
+    {
+        ulong currentSlot = slotClock.CurrentSlot;
+        ulong endSlot = BeaconStateAccessors.ComputeStartSlotAtEpoch(slotClock.CurrentEpoch + 2);
+        foreach (BeaconCommitteeSubscription subscription in subscriptions)
+        {
+            if (subscription.CommitteesAtSlot is 0 or > Presets.MaxCommitteesPerSlot || subscription.CommitteeIndex >= subscription.CommitteesAtSlot)
+                throw ValidatorApiHead.InvalidRequest($"Committee {subscription.CommitteeIndex} is not one of the {subscription.CommitteesAtSlot} committees of slot {subscription.Slot}.");
+            if (subscription.Slot >= endSlot) throw ValidatorApiHead.InvalidRequest($"Slot {subscription.Slot} is after the epoch following the current epoch {slotClock.CurrentEpoch}.");
+            apiHead.RefuseGloas(spec.GetEpoch(subscription.Slot));
+        }
+
+        // Checking the attestations of a joined subnet needs the head state.
+        headSnapshots.CaptureState = true;
+        foreach (BeaconCommitteeSubscription subscription in subscriptions)
+        {
+            if (subscription.IsAggregator && subscription.Slot >= currentSlot)
+                attestationSubnets.Add(GossipTopics.ComputeSubnetForAttestation(subscription.CommitteesAtSlot, subscription.Slot, subscription.CommitteeIndex), subscription.Slot);
+        }
+
+        attestationSubnets.Update(currentSlot);
+        return default;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Served from the <see cref="AttestationPool"/>, which aggregates every attestation the node validated for the vote.</remarks>
+    public ValueTask<Attestation> GetAggregateAttestation(ulong slot, Hash256 attestationDataRoot, ulong committeeIndex, CancellationToken cancellationToken)
+    {
+        apiHead.RefuseGloas(spec.GetEpoch(slot));
+        return new(attestationPool.GetAggregate(slot, attestationDataRoot, committeeIndex)
+            ?? throw new BeaconNodeApiException(BeaconNodeApiError.NotFound, $"No attestation of committee {committeeIndex} at slot {slot} with data root {attestationDataRoot} is held."));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// An aggregate ignored because gossip already covers it, by its aggregator or by a superset of its bits, is neither published
+    /// again nor refused: the network has it (p2p-interface.md <c>beacon_aggregate_and_proof</c> Seen).
+    /// </remarks>
+    /// <exception cref="BeaconNodeApiException"><see cref="BeaconNodeApiError.NotReady"/> before gossip has started.</exception>
+    public async ValueTask<IReadOnlyList<SubmissionFailure>> SubmitAggregateAndProofs(IReadOnlyList<SignedAggregateAndProof> aggregates, CancellationToken cancellationToken)
+    {
+        foreach (SignedAggregateAndProof aggregate in aggregates)
+        {
+            if (aggregate.Message?.Aggregate?.Data is { } data) apiHead.RefuseGloas(spec.GetEpoch(data.Slot));
+        }
+
+        if (!orchestrator.GossipStarted) throw ValidatorApiHead.NotReady("Gossip has not started yet; the node is still catching up.");
+
+        Task<string?>[] submissions = new Task<string?>[aggregates.Count];
+        for (int i = 0; i < submissions.Length; i++) submissions[i] = SubmitAggregate(aggregates[i], cancellationToken);
+        string?[] refusals = await Task.WhenAll(submissions);
+
+        List<SubmissionFailure> failures = [];
+        for (int i = 0; i < refusals.Length; i++)
+        {
+            if (refusals[i] is { } refusal) failures.Add(new SubmissionFailure(i, refusal));
+        }
+
+        return failures;
+    }
+
+    /// <returns>Why the aggregate was not published, or <c>null</c>.</returns>
+    private async Task<string?> SubmitAggregate(SignedAggregateAndProof aggregate, CancellationToken cancellationToken)
+    {
+        if (aggregate.Message is not { Aggregate: { Data.Target: not null, CommitteeBits: { } committeeBits, AggregationBits: { } aggregationBits } attestation } message)
+            return "The aggregate has no attestation.";
+
+        byte[] compressed = Snappy.CompressToArray(SignedAggregateAndProof.Encode(aggregate));
+        TaskCompletionSource<MessageValidity> verdictGiven = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        GossipVerdict verdict = new(verdictGiven.TrySetResult, null);
+        MessageValidity checkedHere = gossip.Handle(GossipTopics.BeaconAggregateAndProof, gloasTopic: false, compressed, verdict);
+        if (!verdict.IsHandedOff) verdict.Complete(checkedHere);
+
+        MessageValidity validity;
+        try
+        {
+            validity = await verdictGiven.Task.WaitAsync(_aggregateVerdictTimeout, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            return "The node did not finish checking the aggregate in time.";
+        }
+
+        return validity switch
+        {
+            MessageValidity.Ignored when gossip.IsAggregateSeen(attestation.Data, committeeBits, aggregationBits, message.AggregatorIndex) => null,
+            MessageValidity.Accepted => apiHead.Publish(GossipTopics.Topic(ForkDigest.Compute(spec, spec.GetEpoch(attestation.Data.Slot)), GossipTopics.BeaconAggregateAndProof), compressed, "aggregate"),
+            MessageValidity.Rejected => "The aggregate fails a beacon_aggregate_and_proof gossip rule.",
+            MessageValidity.Throttled => "The node is too busy to check the aggregate.",
+            _ => "The aggregate cannot be checked now, such as for a block the node does not know or a slot outside the current and previous epoch.",
+        };
+    }
+}

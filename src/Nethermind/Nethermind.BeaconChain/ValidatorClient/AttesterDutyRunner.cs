@@ -7,6 +7,8 @@ using Nethermind.BeaconChain.StateTransition;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.Config;
 using Nethermind.Core.Attributes;
 using Nethermind.Core.Collections;
@@ -17,7 +19,7 @@ using Nethermind.Logging;
 
 namespace Nethermind.BeaconChain.ValidatorClient;
 
-/// <summary>Performs the attester and aggregation duties of the configured validators, talking to the node only through <see cref="IBeaconNodeValidatorApi"/>.</summary>
+/// <summary>Performs the attester and aggregation duties of the configured validators, talking to the node only through <see cref="IBeaconNodeValidatorApi"/>, <see cref="IAttesterApi"/> and <see cref="IAggregatorApi"/>.</summary>
 /// <remarks>
 /// <para>
 /// Each slot it first looks up keys not yet in the registry (once an epoch) and polls the duties of the slot's epoch and the
@@ -40,6 +42,8 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 public sealed class AttesterDutyRunner(
     IValidatorClientConfig config,
     IBeaconNodeValidatorApi node,
+    IAttesterApi attesterApi,
+    IAggregatorApi aggregatorApi,
     IValidatorSigner signer,
     BeaconChainSpec spec,
     SlotClock slotClock,
@@ -166,7 +170,7 @@ public sealed class AttesterDutyRunner(
             if (dutyEpoch >= spec.GloasForkEpoch) break;
             try
             {
-                DutiesResult<AttesterDuty> epochDuties = await node.GetAttesterDuties(dutyEpoch, validatorIndices, cancellationToken);
+                DutiesResult<AttesterDuty> epochDuties = await attesterApi.GetAttesterDuties(dutyEpoch, validatorIndices, cancellationToken);
                 if (_dutiesByEpoch.TryGetValue(dutyEpoch, out DutiesResult<AttesterDuty>? known) && known.DependentRoot != epochDuties.DependentRoot && _logger.IsInfo)
                     _logger.Info($"Attester duties of epoch {dutyEpoch} changed with their dependent root, from {known.DependentRoot} to {epochDuties.DependentRoot}");
                 _dutiesByEpoch[dutyEpoch] = epochDuties;
@@ -244,7 +248,7 @@ public sealed class AttesterDutyRunner(
         if (subscriptions.Count == 0) return;
         try
         {
-            await node.SubscribeToBeaconCommittees(subscriptions, cancellationToken);
+            await aggregatorApi.SubscribeToBeaconCommittees(subscriptions, cancellationToken);
             foreach ((AttesterDuty duty, BlsSignature? selectionProof) in subscribing) _subscribedDuties[duty] = selectionProof;
         }
         catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -265,7 +269,7 @@ public sealed class AttesterDutyRunner(
                 return null;
             }
 
-            AttestationData data = await node.ProduceAttestationData(slot, 0, cancellationToken);
+            AttestationData data = await attesterApi.ProduceAttestationData(slot, 0, cancellationToken);
             ulong targetEpoch = data.Target!.Epoch;
             using ArrayPoolList<AttesterDuty> signing = new(duties.Count);
             foreach (AttesterDuty duty in duties)
@@ -299,7 +303,7 @@ public sealed class AttesterDutyRunner(
 
             if (attestations.Count > 0)
             {
-                IReadOnlyList<SubmissionFailure> failures = await node.SubmitAttestations(attestations, cancellationToken);
+                IReadOnlyList<SubmissionFailure> failures = await attesterApi.SubmitAttestations(attestations, cancellationToken);
                 foreach (SubmissionFailure failure in failures)
                     Skip("RefusedOnSubmit", 1, $"the node refused the attestation of validator {attestations[failure.Index].AttesterIndex}: {failure.Message}");
 
@@ -363,7 +367,7 @@ public sealed class AttesterDutyRunner(
             }
 
             if (signed.Count == 0) return;
-            IReadOnlyList<SubmissionFailure> failures = await node.SubmitAggregateAndProofs(signed, cancellationToken);
+            IReadOnlyList<SubmissionFailure> failures = await aggregatorApi.SubmitAggregateAndProofs(signed, cancellationToken);
             foreach (SubmissionFailure failure in failures)
                 SkipAggregation("RefusedOnSubmit", 1, $"the node refused the aggregate of validator {signed[failure.Index].Message!.AggregatorIndex}: {failure.Message}");
 
@@ -381,7 +385,7 @@ public sealed class AttesterDutyRunner(
     {
         try
         {
-            return await node.GetAggregateAttestation(slot, dataRoot, committeeIndex, cancellationToken);
+            return await aggregatorApi.GetAggregateAttestation(slot, dataRoot, committeeIndex, cancellationToken);
         }
         catch (BeaconNodeApiException e) when (e.Error == BeaconNodeApiError.NotFound)
         {

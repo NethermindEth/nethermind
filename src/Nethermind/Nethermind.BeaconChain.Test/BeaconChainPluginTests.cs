@@ -11,11 +11,12 @@ using Nethermind.BeaconChain.DataAvailability;
 using Nethermind.BeaconChain.P2P;
 using Nethermind.BeaconChain.P2P.Discovery;
 using Nethermind.BeaconChain.P2P.Gossip;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
 using Nethermind.Config;
 using Nethermind.BeaconChain.Spec;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
-using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -178,7 +179,8 @@ public class BeaconChainPluginTests
         List<(Type Consumer, Type Dependency, object? Instance)> resolved = [];
         using IContainer container = BeaconChainTestContainer.BuildTrackingDependencies(BeaconChainTestContainer.Builder(), resolved, typeof(SingleAttestationValidator), typeof(AttestationSubnets));
 
-        container.Resolve<IBeaconNodeValidatorApi>();
+        container.Resolve<IAttesterApi>();
+        container.Resolve<IAggregatorApi>();
         object validator = container.Resolve<SingleAttestationValidator>();
         object subnets = container.Resolve<AttestationSubnets>();
 
@@ -186,8 +188,8 @@ public class BeaconChainPluginTests
         {
             (typeof(GossipRouter), typeof(SingleAttestationValidator), true),
             (typeof(BeaconSyncOrchestrator), typeof(AttestationSubnets), true),
-            (typeof(BeaconNodeValidatorApi), typeof(SingleAttestationValidator), true),
-            (typeof(BeaconNodeValidatorApi), typeof(AttestationSubnets), true),
+            (typeof(AttesterApi), typeof(SingleAttestationValidator), true),
+            (typeof(AggregatorApi), typeof(AttestationSubnets), true),
         }));
     }
 

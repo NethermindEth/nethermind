@@ -19,6 +19,10 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorApi.AggregatorDuties;
+using Nethermind.BeaconChain.ValidatorApi.AttesterDuties;
+using Nethermind.BeaconChain.ValidatorApi.ProposerDuties;
+using Nethermind.BeaconChain.ValidatorApi.SyncCommitteeDuties;
 using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Config;
 using Nethermind.Core;
@@ -99,7 +103,12 @@ public class BeaconChainModule : Module
             .AddSingleton<BeaconSyncOrchestrator>()
             .AddSingleton<ForkChoiceSnapshotHolder>()
             .AddSingleton<ProposerLookaheadHolder>()
+            .AddSingleton<ValidatorApiHead>()
             .AddSingleton<IBeaconNodeValidatorApi, BeaconNodeValidatorApi>()
+            .AddSingleton<IAttesterApi, AttesterApi>()
+            .AddSingleton<IAggregatorApi, AggregatorApi>()
+            .AddSingleton<IProposerApi, ProposerApi>()
+            .AddSingleton<ISyncCommitteeApi, SyncCommitteeApi>()
             .AddSingleton<IValidatorSigner, Web3SignerClient>()
             .AddSingleton<AttesterDutyRunner>()
             .AddStep(typeof(StartValidatorClient))
