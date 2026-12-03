@@ -13,7 +13,6 @@ using Nethermind.Crypto;
 using Nethermind.Network.Discovery.Discv5.Messages;
 using Nethermind.Network.Enr;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.Discovery.Discv5.Packets;
 

@@ -7,9 +7,8 @@ namespace Nethermind.Network.Rlpx.Sockets;
 /// Counts the bytes a connection has taken to send and not yet sent, and tells whether it takes more.
 /// </summary>
 /// <remarks>
-/// It uses the watermarks <see cref="RlpxHost"/> gives DotNetty, with the comparisons of DotNetty's
-/// <c>ChannelOutboundBuffer</c>: no longer writable at the high watermark, writable again at the low one. The
-/// connection updates it under its lock; <see cref="IsWritable"/> can be read from any thread.
+/// No longer writable at the high watermark, writable again at the low one. The connection updates it under its lock;
+/// <see cref="IsWritable"/> can be read from any thread.
 /// </remarks>
 internal sealed class OutboundBytes
 {

@@ -87,7 +87,7 @@ public class FrameDecoderBenchmarks
     public int Decode()
     {
         using FrameMacProcessor mac = new(Secrets());
-        FrameDecoder decoder = new(new FrameCipher(_aes), mac, ZeroFrameDecoder.DefaultMaxInboundFrameSize);
+        FrameDecoder decoder = new(new FrameCipher(_aes), mac, Frame.DefaultMaxInboundFrameSize);
         Span<byte> header = stackalloc byte[Frame.HeaderSize];
         byte[] frame = null;
         int frameSize = 0;

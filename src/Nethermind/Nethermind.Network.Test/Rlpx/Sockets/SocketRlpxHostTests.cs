@@ -44,13 +44,13 @@ public class SocketRlpxHostTests
     public void RestoreDiagTracer() => NetworkDiagTracer.IsEnabled = _diagTracerWasEnabled;
 
     [Test]
-    public async Task Is_the_rlpx_host_when_configured([Values] RlpxTransport transport)
+    public async Task Is_the_rlpx_host()
     {
-        await using IContainer container = CreateListenerContainer("127.0.0.1", IPAddress.Loopback, GetAvailablePort(), transport: transport);
+        await using IContainer container = CreateListenerContainer("127.0.0.1", IPAddress.Loopback, GetAvailablePort());
         IRlpxHost host = container.Resolve<IRlpxHost>();
         try
         {
-            Assert.That(host, Is.TypeOf(transport == RlpxTransport.Sockets ? typeof(SocketRlpxHost) : typeof(RlpxHost)));
+            Assert.That(host, Is.TypeOf<SocketRlpxHost>());
         }
         finally
         {
@@ -71,7 +71,7 @@ public class SocketRlpxHostTests
         }
 
         int port = GetAvailablePort();
-        await using IContainer container = CreateListenerContainer(configuredIp, address, port, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateListenerContainer(configuredIp, address, port);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
         try
@@ -98,7 +98,7 @@ public class SocketRlpxHostTests
     {
         int port = GetAvailablePort();
         IPrivilegedIpProvider privilegedIpProvider = Substitute.For<IPrivilegedIpProvider>();
-        await using IContainer container = CreateListenerContainer(null, IPAddress.Any, port, privilegedIpProvider: privilegedIpProvider, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateListenerContainer(null, IPAddress.Any, port, privilegedIpProvider: privilegedIpProvider);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
         TaskCompletionSource<string> remoteHost = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -133,7 +133,7 @@ public class SocketRlpxHostTests
         using Socket ipv6Blocker = CreateTcpListenerSocket(IPAddress.IPv6Any, 0);
         int port = ((IPEndPoint)ipv6Blocker.LocalEndPoint!).Port;
         NetworkListenerState listenerState = new(IPAddress.Any, IPAddress.IPv6Any, LimboLogs.Instance);
-        await using IContainer container = CreateListenerContainer(null, IPAddress.Any, port, listenerState, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateListenerContainer(null, IPAddress.Any, port, listenerState);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         try
         {
@@ -174,7 +174,7 @@ public class SocketRlpxHostTests
         using (Socket blocker = CreateTcpListenerSocket(blockerAddress, 0, blockerExclusiveAddressUse))
         {
             port = ((IPEndPoint)blocker.LocalEndPoint!).Port;
-            await using IContainer container = CreateListenerContainer(configuredIp, listenerAddress, port, transport: RlpxTransport.Sockets);
+            await using IContainer container = CreateListenerContainer(configuredIp, listenerAddress, port);
             IRlpxHost host = container.Resolve<IRlpxHost>();
             NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
             try
@@ -196,7 +196,7 @@ public class SocketRlpxHostTests
     {
         // RFC 5737 documentation address, never assigned to a local interface.
         const string unassignedIp = "192.0.2.1";
-        await using IContainer container = CreateListenerContainer(unassignedIp, IPAddress.Parse(unassignedIp), GetAvailablePort(), transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateListenerContainer(unassignedIp, IPAddress.Parse(unassignedIp), GetAvailablePort());
         IRlpxHost host = container.Resolve<IRlpxHost>();
         try
         {
@@ -241,14 +241,14 @@ public class SocketRlpxHostTests
         {
             string ip = endpoint.Address.ToString();
             LocalChannelFactory channelFactory = new(networkGroup, new NetworkConfig { LocalIp = ip, P2PPort = endpoint.Port });
-            return CreateListenerContainer(ip, endpoint.Address, endpoint.Port, channelFactory: channelFactory, transport: RlpxTransport.Sockets);
+            return CreateListenerContainer(ip, endpoint.Address, endpoint.Port, channelFactory: channelFactory);
         }
     }
 
     [Test]
     public async Task Closes_an_inbound_connection_the_filter_rejects()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: true, subnetBucketing: false, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: true, subnetBucketing: false);
         SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
         int sessions = 0;
         host.SessionCreated += (_, _) => Interlocked.Increment(ref sessions);
@@ -284,7 +284,7 @@ public class SocketRlpxHostTests
         int filterCalls = 0;
         privilegedIps.IsPrivileged(Arg.Any<IPAddress>()).Returns(_ =>
             !inSessionSubscriber && Interlocked.Increment(ref filterCalls) == 1 ? throw new InvalidOperationException("Filter failure") : false);
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, privilegedIpProvider: privilegedIps, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, privilegedIpProvider: privilegedIps);
         SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
         int sessions = 0;
         host.SessionCreated += (_, _) =>
@@ -317,7 +317,7 @@ public class SocketRlpxHostTests
     [Test]
     public async Task Returns_false_for_a_refused_dial()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         using Socket refused = ReserveRefusedPort(IPAddress.Loopback);
         try
@@ -334,7 +334,7 @@ public class SocketRlpxHostTests
     [Test]
     public async Task Throws_when_the_caller_cancels_a_dial()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         using CancellationTokenSource canceled = new();
         canceled.Cancel();
@@ -350,12 +350,11 @@ public class SocketRlpxHostTests
         }
     }
 
-    /// <remarks>DotNetty starts no connect timer for a zero timeout, which leaves <see cref="RlpxHost"/>'s 2-second watchdog.</remarks>
     [TestCase(0, 2000)]
     [TestCase(500, 500)]
     public async Task Gives_a_dial_the_connect_timeout_or_two_seconds_for_zero(int connectTimeoutMs, int expectedMs)
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, transport: RlpxTransport.Sockets, connectTimeoutMs: connectTimeoutMs);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, connectTimeoutMs: connectTimeoutMs);
         SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
         try
         {
@@ -370,7 +369,7 @@ public class SocketRlpxHostTests
     [Test]
     public async Task Every_shutdown_call_waits_for_the_first()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         await host.Init();
 
@@ -384,7 +383,7 @@ public class SocketRlpxHostTests
     [Test]
     public async Task Closes_a_listener_bound_after_shutdown_started()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
         SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
 
         await host.Shutdown();
@@ -401,7 +400,7 @@ public class SocketRlpxHostTests
     [Test]
     public async Task Shutdown_waits_for_a_pending_dial_which_publishes_nothing()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
         IRlpxHost host = container.Resolve<IRlpxHost>();
         int sessions = 0;
         host.SessionCreated += (_, _) => Interlocked.Increment(ref sessions);
@@ -430,7 +429,7 @@ public class SocketRlpxHostTests
     [Test]
     public async Task Shutdown_closes_the_connections_and_waits_for_them()
     {
-        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, transport: RlpxTransport.Sockets);
+        await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
         SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
         TaskCompletionSource<DisconnectEventArgs> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
         host.SessionDisconnected += (_, _, args) => disconnected.TrySetResult(args);
@@ -445,7 +444,7 @@ public class SocketRlpxHostTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(host.ConnectionCount, Is.Zero);
-            // The closed connection or the final sweep of shutdown reports it, whichever comes first, as on RlpxHost.
+            // The closed connection or the final sweep of shutdown reports it, whichever comes first.
             Assert.That(await disconnected.Task.WaitAsync(timeout.Token), Is.Not.Null, "the session is reported disconnected");
             Assert.That(await ReceiveAsync(client, timeout.Token), Is.Zero, "the client sees the connection close");
         }

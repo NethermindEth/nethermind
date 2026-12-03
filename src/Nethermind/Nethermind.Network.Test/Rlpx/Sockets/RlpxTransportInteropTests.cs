@@ -34,8 +34,8 @@ using NUnit.Framework;
 namespace Nethermind.Network.Test.Rlpx.Sockets;
 
 /// <summary>
-/// Connects two nodes over loopback TCP, each on a chosen RLPx transport, so the socket transport is checked against
-/// DotNetty on the wire: the handshake, Hello and Snappy, requests in both directions, and a disconnect.
+/// Connects two nodes over loopback TCP, so the socket transport is checked on the wire: the handshake, Hello and Snappy,
+/// requests in both directions, and a disconnect.
 /// </summary>
 [Parallelizable(ParallelScope.None)]
 public class RlpxTransportInteropTests
@@ -45,14 +45,12 @@ public class RlpxTransportInteropTests
     private const int TransactionDataSize = 512;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
-    [TestCase(RlpxTransport.DotNetty, RlpxTransport.Sockets)]
-    [TestCase(RlpxTransport.Sockets, RlpxTransport.DotNetty)]
-    [TestCase(RlpxTransport.Sockets, RlpxTransport.Sockets)]
-    public async Task Nodes_exchange_messages_and_deliver_a_disconnect_reason(RlpxTransport serverTransport, RlpxTransport clientTransport)
+    [Test]
+    public async Task Nodes_exchange_messages_and_deliver_a_disconnect_reason()
     {
         using CancellationTokenSource cancellation = new(Timeout);
-        IContainer server = CreateNode(TestItem.PrivateKeyA, serverTransport);
-        IContainer client = CreateNode(TestItem.PrivateKeyB, clientTransport);
+        IContainer server = CreateNode(TestItem.PrivateKeyA);
+        IContainer client = CreateNode(TestItem.PrivateKeyB);
         try
         {
             await StartNetwork(server);
@@ -95,8 +93,8 @@ public class RlpxTransportInteropTests
     public async Task Socket_host_stops_with_the_node()
     {
         using CancellationTokenSource cancellation = new(Timeout);
-        IContainer server = CreateNode(TestItem.PrivateKeyA, RlpxTransport.Sockets);
-        IContainer client = CreateNode(TestItem.PrivateKeyB, RlpxTransport.Sockets);
+        IContainer server = CreateNode(TestItem.PrivateKeyA);
+        IContainer client = CreateNode(TestItem.PrivateKeyB);
         try
         {
             await StartNetwork(server);
@@ -107,7 +105,7 @@ public class RlpxTransportInteropTests
             Assert.That(await client.Resolve<IRlpxHost>().ConnectAsync(new Node(serverEnode.PublicKey, new IPEndPoint(serverEnode.HostIp, serverEnode.Port)), cancellation.Token), Is.True);
             await WaitForPeer(client.Resolve<ISyncPeerPool>(), cancellation.Token);
 
-            // The node's shutdown finds the host as a stoppable service, as it finds RlpxHost.
+            // The node's shutdown finds the host as a stoppable service.
             await server.Resolve<IServiceStopper>().StopAllServices().WaitAsync(cancellation.Token);
 
             using (Assert.EnterMultipleScope())
@@ -126,10 +124,10 @@ public class RlpxTransportInteropTests
         }
     }
 
-    private static IContainer CreateNode(PrivateKey nodeKey, RlpxTransport transport)
+    private static IContainer CreateNode(PrivateKey nodeKey)
     {
         ConfigProvider configProvider = new(
-            new NetworkConfig { P2PPort = GetAvailablePort(), FilterPeersByRecentIp = false, RlpxTransport = transport },
+            new NetworkConfig { P2PPort = GetAvailablePort(), FilterPeersByRecentIp = false },
             new SyncConfig());
 
         ChainSpec chainSpec = new()

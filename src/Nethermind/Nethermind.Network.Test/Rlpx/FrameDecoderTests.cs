@@ -59,8 +59,8 @@ public class FrameDecoderTests
     [Test]
     public void Authenticated_header_enforces_default_frame_limit([Range(-1, 1)] int delta)
     {
-        int size = ZeroFrameDecoder.DefaultMaxInboundFrameSize + delta;
-        (FrameDecoder decoder, byte[] header) = EncryptHeader(size, ZeroFrameDecoder.DefaultMaxInboundFrameSize);
+        int size = Frame.DefaultMaxInboundFrameSize + delta;
+        (FrameDecoder decoder, byte[] header) = EncryptHeader(size, Frame.DefaultMaxInboundFrameSize);
 
         if (delta > 0)
             Assert.That(() => ReadHeader(decoder, header), Throws.InstanceOf<InvalidFrameException>());
@@ -71,7 +71,7 @@ public class FrameDecoderTests
     [Test]
     public void Rejects_zero_size_frame()
     {
-        (FrameDecoder decoder, byte[] header) = EncryptHeader(0, ZeroFrameDecoder.DefaultMaxInboundFrameSize);
+        (FrameDecoder decoder, byte[] header) = EncryptHeader(0, Frame.DefaultMaxInboundFrameSize);
 
         Assert.That(() => ReadHeader(decoder, header), Throws.InstanceOf<InvalidFrameException>());
     }

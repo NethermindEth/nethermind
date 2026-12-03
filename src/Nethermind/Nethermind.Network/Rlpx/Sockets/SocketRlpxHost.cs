@@ -22,18 +22,18 @@ using Nethermind.Stats.Model;
 namespace Nethermind.Network.Rlpx.Sockets;
 
 /// <summary>
-/// An RLPx host on sockets and System.IO.Pipelines, without DotNetty.
+/// An RLPx host on sockets and System.IO.Pipelines.
 /// </summary>
 /// <remarks>
-/// Selected with <see cref="INetworkConfig.RlpxTransport"/>. It shares its dial, filter and session policy with
-/// <see cref="RlpxHost"/>, and owns only the transport: the listener, the dials and the connections.
+/// It takes its dial, filter and session policy from <see cref="RlpxDialPolicy"/> and <see cref="RlpxSessionTracker"/>,
+/// and owns only the transport: the listener, the dials and the connections.
 /// </remarks>
 public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
 {
     private const int ListenBacklog = 100;
     private static readonly TimeSpan AcceptRetryDelay = TimeSpan.FromMilliseconds(100);
 
-    // DotNetty starts no connect timer for a zero timeout, which leaves RlpxHost's 2-second watchdog.
+    // A dial still has a deadline when ConnectTimeoutMs is not positive.
     private static readonly TimeSpan ZeroConnectTimeoutDeadline = TimeSpan.FromSeconds(2);
 
     private readonly IMessageSerializationService _serializationService;
@@ -313,7 +313,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         }
         catch (Exception e)
         {
-            // A failure closes only this connection, so the accept loop keeps running, as on DotNetty.
+            // A failure closes only this connection, so the accept loop keeps running.
             if (_logger.IsError) _logger.Error("Failed to set up an inbound RLPx connection", e);
             if (connection is null)
             {
@@ -348,7 +348,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
             IStreamSocket socket = _channelFactory?.CreateStreamSocket()
                 ?? new TcpStreamSocket(new Socket(node.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp));
             SocketRlpxConnection connection = CreateConnection(socket, HandshakeRole.Initiator);
-            // Constructed before connecting, as RlpxHost constructs it at channel initialization; this starts its pong window.
+            // Constructed before connecting, which starts its pong window.
             Session session = new(LocalPort, node, connection, _disconnectsAnalyzer, _logManager);
 
             using CancellationTokenSource connectCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
@@ -405,7 +405,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
             _processingThreads!.Next(),
             _logManager,
             _sendLatency,
-            ZeroFrameDecoder.DefaultMaxInboundFrameSize);
+            Frame.DefaultMaxInboundFrameSize);
 
     /// <summary>Tracks a connection until its loops finish, or closes it if the host is shutting down.</summary>
     private bool TryTrack(SocketRlpxConnection connection)
@@ -445,7 +445,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         }
         catch (Exception e)
         {
-            // A failing subscriber closes only this connection, as a failing handler closes only its channel on DotNetty.
+            // A failing subscriber closes only this connection.
             if (_logger.IsError) _logger.Error($"Failed to activate {session:hide}", e);
             Untrack(connection);
             _ = connection.DisconnectAsync();

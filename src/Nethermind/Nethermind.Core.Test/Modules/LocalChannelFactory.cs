@@ -7,8 +7,6 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using DotNetty.Transport.Channels;
-using DotNetty.Transport.Channels.Local;
 using Nethermind.Network;
 using Nethermind.Network.Config;
 using NonBlocking;
@@ -16,8 +14,7 @@ using NonBlocking;
 namespace Nethermind.Core.Test.Modules;
 
 /// <summary>
-/// Create dotnetty's LocalChannel. This is used in test to not actually create TCP client or server.
-/// Internally the LocalChannel uses string as address instead of IP address.
+/// Creates in-memory stream and datagram sockets, so that tests do not open TCP or UDP sockets.
 /// To separate between different network group so that different test that use the same address does not conflict
 /// with each other, a networkGroup parameter need to be specified.
 /// </summary>
@@ -27,78 +24,11 @@ public class LocalChannelFactory(string networkGroup, INetworkConfig networkConf
 {
     private IPEndPoint LocalEndpoint = new(IPAddress.Parse(networkConfig.LocalIp ?? "127.0.0.1"), networkConfig.P2PPort);
 
-    public IServerChannel CreateServer() => new LocalServerChannelInterceptor(networkGroup);
-
-    public IChannel CreateClient() => new LocalClientChannel(networkGroup, LocalEndpoint);
-
     public IStreamListener CreateStreamListener() => new LocalStreamListener(networkGroup);
 
     public IStreamSocket CreateStreamSocket() => new LocalStreamSocket(networkGroup, LocalEndpoint);
 
     public IDatagramSocket CreateDatagramSocket() => new LocalDatagramSocket(networkGroup);
-
-    private class LocalClientChannel(string networkGroup, IPEndPoint localIPEndpoint) : LocalChannel
-    {
-        public override Task ConnectAsync(EndPoint remoteAddress, EndPoint localAddress)
-        {
-            if (localAddress is IPEndPoint ipAddress)
-            {
-                localAddress = new NethermindLocalAddress(networkGroup + ipAddress.Port.ToString(), ipAddress);
-            }
-            if (remoteAddress is IPEndPoint ipAddress2)
-            {
-                remoteAddress = new NethermindLocalAddress(networkGroup + ipAddress2.Port.ToString(), ipAddress2);
-            }
-            return base.ConnectAsync(remoteAddress, localAddress);
-        }
-
-        public override Task ConnectAsync(EndPoint localAddress)
-        {
-            if (localAddress is IPEndPoint ipAddress)
-            {
-                localAddress = new NethermindLocalAddress(networkGroup + ipAddress.Port.ToString(), ipAddress);
-            }
-            return base.ConnectAsync(localAddress);
-        }
-
-        protected override void DoBind(EndPoint endpoint)
-        {
-            if (endpoint is LocalAddress localAddress and not NethermindLocalAddress)
-            {
-                endpoint = new NethermindLocalAddress(localAddress.Id, localIPEndpoint);
-            }
-            base.DoBind(endpoint);
-        }
-    }
-
-    private class LocalServerChannelInterceptor(string networkGroup) : LocalServerChannel
-    {
-        protected override void DoBind(EndPoint localAddress)
-        {
-            if (localAddress is IPEndPoint ipAddress)
-            {
-                localAddress = new NethermindLocalAddress(networkGroup + ipAddress.Port.ToString(), ipAddress);
-            }
-            base.DoBind(localAddress);
-        }
-    }
-
-    // Needed because the default local address did not compare the ID and because it needs to be convertible to
-    // IPEndpoint
-    private class NethermindLocalAddress(string id, IPEndPoint ipEndPoint) : LocalAddress(id), IIPEndpointSource
-    {
-
-        public IPEndPoint IPEndpoint => ipEndPoint;
-
-        // Ah great. Equal is not overridden so it never match unless the address instance is exactly the same.
-        public override bool Equals(object? obj)
-        {
-            if (obj is LocalAddress other) return Id == other.Id;
-            return false;
-        }
-
-        public override int GetHashCode() => Id.GetHashCode();
-    }
 
     /// <summary>
     /// In-memory listener that accepts the stream sockets of the same network group connecting to its port.

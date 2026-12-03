@@ -941,7 +941,7 @@ public class SocketRlpxConnectionTests
             queued++;
         }
 
-        Assert.That(queued, Is.EqualTo(30), "unlike DotNetty, which charges a delayed packet once its write starts");
+        Assert.That(queued, Is.EqualTo(30), "a delayed packet is charged when queued, not once its write starts");
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
@@ -956,7 +956,7 @@ public class SocketRlpxConnectionTests
         test.Enqueue(Content(3_100_000, 1));
         Assert.That(test.Connection.IsWritable, Is.False, "over the high watermark");
 
-        // Three sends leave less than the low watermark unsent, but the packet is still incomplete, as DotNetty counts it.
+        // Three sends leave less than the low watermark unsent, but the packet is still incomplete.
         permits.Release(3);
         await test.Peer.Socket.ReceiveExactlyAsync(3_000_000, test.Cancellation);
         await Task.Delay(100);
@@ -992,7 +992,7 @@ public class SocketRlpxConnectionTests
 
         int length = test.Connection.Enqueue(new PayloadMessage(content, () => test.Connection.DisconnectAsync()) { AdaptivePacketType = 0x10 });
 
-        Assert.That(length, Is.EqualTo(content.Length + 1), "as on DotNetty, the packet counts as sent");
+        Assert.That(length, Is.EqualTo(content.Length + 1), "the packet counts as sent");
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
@@ -1214,7 +1214,7 @@ public class SocketRlpxConnectionTests
                 Threads.Next(),
                 LimboLogs.Instance,
                 sendLatency,
-                ZeroFrameDecoder.DefaultMaxInboundFrameSize,
+                Frame.DefaultMaxInboundFrameSize,
                 Pool,
                 ReceivePool)
             {

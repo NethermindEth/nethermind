@@ -8,7 +8,6 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using DotNetty.Transport.Channels;
 using Nethermind.Config;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
@@ -761,10 +760,6 @@ public class CompositeDiscoveryAppTests
         public List<Socket> CreatedSockets { get; } = [];
 
         public IDatagramSocket CreateDatagramSocket() => CreateSocket(IPAddress.Any, CreatedSockets);
-
-        public IServerChannel CreateServer() => throw new NotSupportedException();
-
-        public IChannel CreateClient() => throw new NotSupportedException();
 
         public IStreamListener CreateStreamListener() => throw new NotSupportedException();
 

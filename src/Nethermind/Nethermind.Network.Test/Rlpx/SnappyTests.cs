@@ -6,12 +6,10 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
 using Nethermind.Network.Rlpx;
-using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 using Snappier;
 
@@ -21,16 +19,6 @@ public class SnappyTests
 {
     private static readonly ILogger Logger = LimboLogs.Instance.GetClassLogger<SnappyTests>();
     private readonly string _uncompressedTestFileName = Path.Combine(TestContext.CurrentContext.WorkDirectory, "Rlpx", "block.rlp");
-
-    public class ZeroSnappyEncoderForTest : ZeroSnappyEncoder
-    {
-        public ZeroSnappyEncoderForTest()
-            : base(LimboLogs.Instance)
-        {
-        }
-
-        public void TestEncode(IByteBuffer input, IByteBuffer output) => Encode(null, input, output);
-    }
 
     [Test]
     public void Can_load_block_rlp_test_file()
@@ -176,29 +164,6 @@ public class SnappyTests
         byte[] compressed = Compress(Bytes.Concat(1, expectedUncompressed));
         byte[] uncompressedResult = Snappy.DecompressToArray(compressed.Skip(1).ToArray());
         Assert.That(uncompressedResult, Is.EqualTo(expectedUncompressed));
-    }
-
-    /// <summary>
-    /// Verifies that Encode does not leak an intermediate pooled IByteBuffer.
-    /// Before the fix, ReadBytes(n) allocated a new pooled buffer that was written
-    /// to output but never released, leaking one buffer per outbound P2P message.
-    /// </summary>
-    [Test]
-    public void Encode_does_not_leak_pooled_buffers()
-    {
-        using PooledBufferLeakDetector detector = new();
-        ZeroSnappyEncoderForTest encoder = new();
-
-        // RLP-encoded packet type (0x01) followed by an RLP-encoded body
-        byte[] packetType = Rlp.Encode(1);
-        byte[] body = Rlp.Encode(new byte[100]);
-        byte[] payload = Bytes.Concat(packetType, body);
-        using DisposableByteBuffer input = detector.Allocator.Buffer().AsDisposable();
-        using DisposableByteBuffer output = detector.Allocator.Buffer().AsDisposable();
-
-        input.WriteBytes(payload);
-
-        encoder.TestEncode(input, output);
     }
 
     private static void AssertRawSnappyBlock(byte[] encoded, int length, bool valid)

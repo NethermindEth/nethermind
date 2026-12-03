@@ -505,31 +505,6 @@
     "hash": "sha256-WCDknNLkND/Bh/w8yKF7YeH3TgeK+InVUpgRrYQTAK8="
   },
   {
-    "pname": "Nethermind.DotNetty.Buffers",
-    "version": "0.8.0.11",
-    "hash": "sha256-wydMpFxS+/3kX0ISMCjcr1fn3GlpkMLLrJOah4/MmhY="
-  },
-  {
-    "pname": "Nethermind.DotNetty.Codecs",
-    "version": "0.8.0.11",
-    "hash": "sha256-0P5zBH870QUZRSGXAHNtUGyHVOtBRMk7Ay3tXhIutU8="
-  },
-  {
-    "pname": "Nethermind.DotNetty.Common",
-    "version": "0.8.0.11",
-    "hash": "sha256-vzAWkLkX8zbJYyvp4DEqpvdo861FceJOjgCHKt64BN4="
-  },
-  {
-    "pname": "Nethermind.DotNetty.Handlers",
-    "version": "0.8.0.11",
-    "hash": "sha256-x/ixcVQI0zAyAX8MtTo/8BpZ1taJT1vd/etZ91jqKrE="
-  },
-  {
-    "pname": "Nethermind.DotNetty.Transport",
-    "version": "0.8.0.11",
-    "hash": "sha256-BITEkmV0YBaQebIUWVTShnXD5Bv8tppu0blLqW9typU="
-  },
-  {
     "pname": "Nethermind.GmpBindings",
     "version": "6.3.0.203",
     "hash": "sha256-wEab9bNjvVl89ii+jLi47XzpWL8uSmwv0cTblrgZmEM="

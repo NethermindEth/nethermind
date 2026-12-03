@@ -4,7 +4,6 @@
 using System;
 using System.Buffers;
 using System.Linq;
-using DotNetty.Buffers;
 using Nethermind.Core.Test;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -88,22 +87,6 @@ public class RlpByteArrayListTests
 
         Assert.That(writer.Length, Is.EqualTo(expected.Length));
         Assert.That(buffer.AsSpan(0, writer.Length), Is.SequenceEqualTo(expected));
-    }
-
-    [TestCaseSource(nameof(TestCases))]
-    public void ByteBuffer_RlpWriter_WithWrapper_MatchesCanonicalEncoding(byte[][] items)
-    {
-        using RlpByteArrayList list = CreateList(items);
-        byte[] expected = EncodeItems(items);
-
-        using DisposableByteBuffer byteBuffer = Unpooled.Buffer(expected.Length).AsDisposable();
-        int length = Rlp.LengthOfByteArrayList(list);
-        RlpWriter writer = byteBuffer.StartRlpWrite(length);
-        writer.WriteByteArrayList(list);
-        byteBuffer.CompleteRlpWrite(writer, length);
-
-        Assert.That(byteBuffer.ReadableBytes, Is.EqualTo(expected.Length));
-        Assert.That(byteBuffer.AsSpan(), Is.SequenceEqualTo(expected));
     }
 
     [TestCaseSource(nameof(TestCases))]

@@ -281,21 +281,6 @@
         "resolved": "1.0.2",
         "contentHash": "Yw9+sYL3qdTEXDKAEeiXsVwsP2K2nyWOxgvbDD1w5j+yu0CYk5edLvGmmJHqqFxuBFrVsgb7iF2XGprRlt+SEA=="
       },
-      "Nethermind.DotNetty.Codecs": {
-        "type": "Transitive",
-        "resolved": "0.8.0.11",
-        "contentHash": "RxVQiA2oH1MYlWLldTe7ehB5ffabp1JkPizKLF1ldqUumftmoC0odyRZomAQI12eMtR7vorcWSGQYF6eUYk7HQ==",
-        "dependencies": {
-          "Nethermind.DotNetty.Buffers": "0.8.0.11",
-          "Nethermind.DotNetty.Common": "0.8.0.11",
-          "Nethermind.DotNetty.Transport": "0.8.0.11"
-        }
-      },
-      "Nethermind.DotNetty.Common": {
-        "type": "Transitive",
-        "resolved": "0.8.0.11",
-        "contentHash": "ODezeZIFS6gYsPRHV5V3dRxpgvTwcJ+C50X0dQjr8vf7UXydOQmDHbR5ZS1c7i/pP08v2sAITpk1wbgnom+Mmw=="
-      },
       "Nethermind.Multiformats.Address": {
         "type": "Transitive",
         "resolved": "1.1.11",
@@ -872,7 +857,6 @@
           "Nethermind.Config": "[2.4.0-preview, )",
           "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Crypto": "[2.4.0-preview, )",
-          "Nethermind.DotNetty.Handlers": "[0.8.0.11, )",
           "Nethermind.Network.Contract": "[2.4.0-preview, )",
           "Nethermind.Network.Core": "[2.4.0-preview, )",
           "Nethermind.Network.Enr": "[2.4.0-preview, )",
@@ -892,7 +876,6 @@
         "dependencies": {
           "Nethermind.Config": "[2.4.0-preview, )",
           "Nethermind.Core": "[2.4.0-preview, )",
-          "Nethermind.DotNetty.Transport": "[0.8.0.11, )",
           "Nethermind.Logging": "[2.4.0-preview, )",
           "Nethermind.Network.Contract": "[2.4.0-preview, )",
           "Nethermind.Network.Enr": "[2.4.0-preview, )",
@@ -1029,7 +1012,6 @@
         "dependencies": {
           "Ckzg.Bindings": "[2.1.8.1680, )",
           "Nethermind.Core": "[2.4.0-preview, )",
-          "Nethermind.DotNetty.Buffers": "[0.8.0.11, )",
           "Nethermind.Serialization.FluentRlp": "[2.4.0-preview, )"
         }
       },
@@ -1447,37 +1429,6 @@
         "requested": "[1.2.1, )",
         "resolved": "1.2.1",
         "contentHash": "kps+V0EhSlGboNYZ/GCPwZO1fvtjm50f8LkKPp4OzVmdgqoOSZVwDV9BjSOXdhHTPZnRxWaZQFx/2sDjJEQU7Q=="
-      },
-      "Nethermind.DotNetty.Buffers": {
-        "type": "CentralTransitive",
-        "requested": "[0.8.0.11, )",
-        "resolved": "0.8.0.11",
-        "contentHash": "H1urL+G+bG2O9ER91sZ21lop77e427Co32ngD8+TUvxTGPCAGqP9z4FVd0sXvQ8xMqG5CgDu1LtyXpTHKShEiw==",
-        "dependencies": {
-          "Nethermind.DotNetty.Common": "0.8.0.11"
-        }
-      },
-      "Nethermind.DotNetty.Handlers": {
-        "type": "CentralTransitive",
-        "requested": "[0.8.0.11, )",
-        "resolved": "0.8.0.11",
-        "contentHash": "HdM7op1nVgoL5fUANakKC/Vs5agB2ropVcU+4Han1oEz+jUilIkJ665ePnF0R2I12nJWxlMjPbDMIvWY3x0kig==",
-        "dependencies": {
-          "Nethermind.DotNetty.Buffers": "0.8.0.11",
-          "Nethermind.DotNetty.Codecs": "0.8.0.11",
-          "Nethermind.DotNetty.Common": "0.8.0.11",
-          "Nethermind.DotNetty.Transport": "0.8.0.11"
-        }
-      },
-      "Nethermind.DotNetty.Transport": {
-        "type": "CentralTransitive",
-        "requested": "[0.8.0.11, )",
-        "resolved": "0.8.0.11",
-        "contentHash": "GwnyAcSKyC9xY9tRXk7hpDhZBgPKY802oMnGPb/56L68hiQBF0uMJ+gnP4cVaGEhVmE86aot6GiCuq+3ublxLQ==",
-        "dependencies": {
-          "Nethermind.DotNetty.Buffers": "0.8.0.11",
-          "Nethermind.DotNetty.Common": "0.8.0.11"
-        }
       },
       "Nethermind.GmpBindings": {
         "type": "CentralTransitive",

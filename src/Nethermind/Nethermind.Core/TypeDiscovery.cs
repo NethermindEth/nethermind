@@ -51,8 +51,7 @@ public static class TypeDiscovery
                     || assembly.FullName.StartsWith("Microsoft")
                     || assembly.FullName.StartsWith("NLog")
                     || assembly.FullName.StartsWith("netstandard")
-                    || assembly.FullName.StartsWith("TestableIO")
-                    || assembly.FullName.StartsWith("DotNetty"))
+                    || assembly.FullName.StartsWith("TestableIO"))
                 {
                     continue;
                 }
