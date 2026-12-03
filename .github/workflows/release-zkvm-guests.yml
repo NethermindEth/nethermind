@@ -8,9 +8,11 @@ permissions:
 
 env:
   PACKAGE_DIR: guests
-  # Provers use ere-server, so the verification keys come from it. Bump together with the
-  # ere_digests, and check the OpenVM moduli order in the OpenVM guest's Makefile again
+  # Provers use ere-server, so the verification keys come from it. Bump together with
+  # ERE_OPENVM_DIGEST and the ere_digests, and check the OpenVM moduli order in the
+  # OpenVM guest's Makefile again
   ERE_VERSION: 0.20.1
+  ERE_OPENVM_DIGEST: sha256:39825cf09d567cccaa02177d8d9afc4e843dc00af679906dc02b2187195ab44b
 
 jobs:
   # The tested binaries are what gets released, so nothing unexecuted is ever signed
@@ -21,10 +23,96 @@ jobs:
       contents: read
       id-token: write
 
+  # Keygen does not run a guest, and ere-server's OpenVM compiles it with rvr, which the tests' runner does not use. So
+  # each OpenVM ELF to be signed first runs on that ere-server: a valid block, and a truncated input, which the guest
+  # throws and catches on. Compiling the guest takes most of an hour of the first execution.
+  ere-execute:
+    name: Execute ${{ matrix.guest }} on ere-server
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 150
+    strategy:
+      matrix:
+        guest: [nethermind-openvm, nethermind-openvm-trusted]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        if: endsWith(matrix.guest, '-trusted')
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Download the guest
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.guest }}
+          path: ${{ runner.temp }}/guest
+
+      - name: Prepare the inputs
+        run: |
+          set -euo pipefail
+          read -r input hash digest < <(jq -r '.[] | select(.input == "25526356.ssz") | "\(.input) \(.hash) \(.digest)"' \
+            src/Nethermind/Nethermind.Stateless.ZiskGuest/inputs.json)
+          # The bucket the tests download the pinned blocks from
+          url=$(grep -m 1 -o 'https://us-southeast-1.linodeobjects.com/zktests/[0-9]*/' .github/workflows/stateless-tests.yml)
+          curl -fsSL --retry 3 "$url$input" -o "$RUNNER_TEMP/$input"
+          echo "$hash  $RUNNER_TEMP/$input" | sha256sum -c -
+          if [[ "${{ matrix.guest }}" == *-trusted ]]; then
+            dotnet run --project tools/StatelessInputGen/StatelessInputGen.csproj -c release -- \
+              convert --source "$RUNNER_TEMP/$input" --output "$RUNNER_TEMP" | tee "$RUNNER_TEMP/convert.log"
+            read -r input _ digest < <(grep -E '^[^ ]+\.nti [0-9a-f]+ [0-9a-f]{64}$' "$RUNNER_TEMP/convert.log")
+          fi
+          # ExecuteRequest { bytes input_stdin = 1; } around the unframed input, whole and cut in half. Half fails to
+          # decode, so the guest outputs the zero sentinel, published as keccak256 of 43 zero bytes.
+          python3 - "$RUNNER_TEMP/$input" "$RUNNER_TEMP" <<'PY'
+          import struct, sys
+          b = open(sys.argv[1], 'rb').read()
+          data = b[8:8 + struct.unpack_from('<Q', b)[0]]
+          for name, part in (('valid', data), ('truncated', data[:len(data) // 2])):
+              v, out = len(part), bytearray(b'\x0a')
+              while v >= 0x80:
+                  out.append(v & 0x7f | 0x80)
+                  v >>= 7
+              out.append(v)
+              open(f'{sys.argv[2]}/{name}.bin', 'wb').write(bytes(out) + part)
+          PY
+          echo "$digest" > "$RUNNER_TEMP/valid.digest"
+          echo dafb08ad2e8051263f565108f38cabb76abdca652cbe1b7f859cc22e76f2f85c > "$RUNNER_TEMP/truncated.digest"
+
+      - name: Execute
+        run: |
+          set -euo pipefail
+          elf=$(find "$RUNNER_TEMP/guest" -type f -name 'nethermind*')
+          image="ghcr.io/eth-act/ere/ere-server-openvm:$ERE_VERSION@$ERE_OPENVM_DIGEST"
+          for i in 1 2 3; do docker pull "$image" && break; sleep 10; done
+          docker run -d --name ere -p 3000:3000 -v "$elf:/input/guest.elf:ro" "$image" --elf-path /input/guest.elf cpu
+          until curl -sf http://localhost:3000/health; do
+            [ "$(docker inspect -f '{{.State.Running}}' ere)" = true ] || exit 1
+            sleep 5
+          done
+          status=0
+          for input in valid truncated; do
+            curl -sS -m 7200 -o "$RUNNER_TEMP/$input.out" -H 'Content-Type: application/protobuf' \
+              --data-binary @"$RUNNER_TEMP/$input.bin" http://localhost:3000/twirp/api.ZkvmService/Execute || true
+            # The public values hold the digest
+            if xxd -p "$RUNNER_TEMP/$input.out" | tr -d '\n' | grep -q "$(cat "$RUNNER_TEMP/$input.digest")"; then
+              echo "$input: OK"
+            else
+              echo "::error::$input: the public values do not hold $(cat "$RUNNER_TEMP/$input.digest")"
+              head -c 2000 "$RUNNER_TEMP/$input.out" || true
+              status=1
+            fi
+          done
+          exit $status
+
+      - name: Server logs
+        if: failure()
+        run: docker logs ere 2>&1 | tail -200
+
   release:
     name: Draft release on GitHub
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, ere-execute]
     permissions:
       attestations: write
       contents: read
@@ -72,7 +160,7 @@ jobs:
           declare -A ere_digests=(
             [zisk]=sha256:61b04979791314d6918743d96a3ec5f60dc825f9395447ecacd4430da320e009
             [sp1]=sha256:955279c0632fd2a33f3d6d1a33aac1ace70587fdde7180956836193360ed015e
-            [openvm]=sha256:39825cf09d567cccaa02177d8d9afc4e843dc00af679906dc02b2187195ab44b
+            [openvm]=$ERE_OPENVM_DIGEST
           )
           # The OpenVM of ere-server, which proves the guest; the runner it is tested on is a newer one
           declare -A ere_zkvm_versions=([openvm]=2.1.0-preview)
