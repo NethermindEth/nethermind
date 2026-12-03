@@ -501,9 +501,10 @@ public class WireTests
         Hash256 currentNodeHash = TestItem.PrivateKeyA.PublicKey.Hash;
         // With K = 2 and Beta = 1, the farthest distance splits into two leaf buckets on the second bit.
         // GetAllAtDistance lists the bucket of the second bit 0 first, so the sibling bucket sits at the end.
-        PrivateKey[] ownBucketKeys = FindFarthestKeys(currentNodeHash, secondBit: false, count: 3);
+        PrivateKey[] ownBucketKeys = FindFarthestKeys(currentNodeHash, secondBit: false, count: 4);
         PrivateKey[] siblingBucketKeys = FindFarthestKeys(currentNodeHash, secondBit: true, count: 2);
-        PrivateKey liveKey = ownBucketKeys[2];
+        PrivateKey competingKey = ownBucketKeys[2];
+        PrivateKey liveKey = ownBucketKeys[3];
         Node currentNode = new(TestItem.PrivateKeyA.PublicKey, endpointA, true);
         BucketTreeKademlia table = new(DiscoveryKademliaConfigFactory.Create(
             currentNode,
@@ -514,7 +515,9 @@ public class WireTests
             CreateSignedNode(ownBucketKeys[0], IPEndPoint.Parse("127.0.0.1:11000")),
             CreateSignedNode(ownBucketKeys[1], IPEndPoint.Parse("127.0.0.1:11001")),
             CreateSignedNode(siblingBucketKeys[0], IPEndPoint.Parse("127.0.0.1:11002")),
-            CreateSignedNode(siblingBucketKeys[1], IPEndPoint.Parse("127.0.0.1:11003"))
+            CreateSignedNode(siblingBucketKeys[1], IPEndPoint.Parse("127.0.0.1:11003")),
+            // The own bucket is full, so this node waits in its replacement cache.
+            CreateSignedNode(competingKey, IPEndPoint.Parse("127.0.0.1:11004"))
         ];
         foreach (Node honestNode in honestNodes)
         {
@@ -535,16 +538,17 @@ public class WireTests
         Task pingTask = peerB.Adapter.Ping(nodeA, cancellationSource.Token);
         await PumpUntilComplete(pingTask, peerB, peerA, cancellationSource.Token);
         await pingTask;
-        await PumpUntil(() => table.Contains(liveKey.PublicKey), peerA, peerB, cancellationSource.Token);
+        await PumpUntil(() => table.IsInBucket(liveKey.PublicKey), peerA, peerB, cancellationSource.Token);
 
         await cancellationSource.CancelAsync();
         await Task.WhenAll(runA, runB);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(table.Contains(siblingBucketKeys[0].PublicKey), Is.True);
-            Assert.That(table.Contains(siblingBucketKeys[1].PublicKey), Is.True);
-            Assert.That(table.Contains(ownBucketKeys[0].PublicKey) ^ table.Contains(ownBucketKeys[1].PublicKey), Is.True);
+            Assert.That(table.IsInBucket(siblingBucketKeys[0].PublicKey), Is.True);
+            Assert.That(table.IsInBucket(siblingBucketKeys[1].PublicKey), Is.True);
+            Assert.That(table.IsInBucket(ownBucketKeys[0].PublicKey) ^ table.IsInBucket(ownBucketKeys[1].PublicKey), Is.True);
+            Assert.That(table.IsInBucket(competingKey.PublicKey), Is.False);
         }
     }
 
@@ -1039,6 +1043,20 @@ public class WireTests
         public void Remove(Node node) => Tree.Remove(node.Id.Hash.ValueHash256);
 
         public bool Contains(PublicKey publicKey) => Tree.TryGet(publicKey.Hash.ValueHash256, out _);
+
+        /// <summary>Checks the active bucket entries only; <see cref="Contains"/> also finds replacement cache entries.</summary>
+        public bool IsInBucket(PublicKey publicKey)
+        {
+            foreach (Node node in IterateNodes())
+            {
+                if (node.Id.Equals(publicKey))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         public Task Run(CancellationToken token) => throw new NotSupportedException();
 
