@@ -268,6 +268,25 @@ public class ArkivChainTests
     }
 
     [Test]
+    public void A_missing_live_store_with_progressed_managed_state_refuses_to_reseed_genesis()
+    {
+        using (ArkivChain chain = Open()) chain.Execute(B(1), commit: true);
+
+        string live = Path.Combine(_directory, "store");
+        string moved = live + ".temporarily-away";
+        Directory.Move(live, moved);
+        try
+        {
+            InvalidDataException? refused = Assert.Throws<InvalidDataException>(() => Open());
+            Assert.That(refused!.Message, Does.Contain("refusing to create a new genesis store"));
+        }
+        finally
+        {
+            if (Directory.Exists(moved)) Directory.Move(moved, live);
+        }
+    }
+
+    [Test]
     public void A_published_restore_marker_finishes_backup_cleanup_after_restart()
     {
         using (ArkivChain chain = Open(checkpointInterval: 50))

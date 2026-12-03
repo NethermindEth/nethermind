@@ -172,7 +172,7 @@ public sealed class ArkivChain : IDisposable
         {
             throw new InvalidDataException(
                 $"Arkiv: the store at {_storeDirectory} is missing, but managed state or a restore artifact remains; " +
-                "refusing to create a new genesis store");
+                "refusing to create a new genesis store; restore from a known-good backup or use a fresh data directory");
         }
     }
 
@@ -284,10 +284,9 @@ public sealed class ArkivChain : IDisposable
             {
                 Directory.Delete(backup, recursive: true);
             }
-            catch (Exception e)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove old store backup {backup}: {e}");
-                throw;
+                if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove old store backup {backup}; keeping the live store usable and refusing later restores until it is removed: {e}");
             }
         }
 
@@ -313,6 +312,8 @@ public sealed class ArkivChain : IDisposable
     }
 
     private string StoreDirectoryPath => NormalizeStoreDirectory(_storeDirectory);
+
+    internal string IncomingStoreDirectory => StoreDirectoryPath + ".incoming";
 
     private static string NormalizeStoreDirectory(string storeDirectory) =>
         NormalizeStoreDirectoryIfSafe(storeDirectory)
@@ -1090,58 +1091,128 @@ public sealed class ArkivChain : IDisposable
         return data;
     }
 
-    /// <summary>
-    /// Makes the store in <paramref name="directory"/>, fetched from a peer, this node's store, provided its head commit is
-    /// <paramref name="header"/>'s block — tagged with its hash and with the root its header carries — on this chain.
-    /// Otherwise the node's own store is put back and the call throws. Returns every account the store holds, with its
-    /// balance and nonce, for the local account trie.
-    /// </summary>
-    public IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> InstallStore(string directory, BlockHeader header)
+    internal IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> InstallStore(
+        BlockHeader header,
+        Func<IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)>, Hash256> prepare)
     {
-        // Listed while no environment is open on the directory.
-        byte[] listed = ArkivNative.StoreAccounts(directory);
+        ArgumentNullException.ThrowIfNull(prepare);
+        if (header.Hash is not { } expectedTag || header.StateRoot is not { } expectedRoot)
+            throw new InvalidDataException("Arkiv: state-sync header has no hash or state root");
+
+        string live = StoreDirectoryPath;
+        string incoming = IncomingStoreDirectory;
+
+        string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
+        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        Hash256 expectedGenesisHash = GenesisHash;
+        Hash256 expectedGenesisRoot = GenesisRoot;
         lock (_lock)
         {
-            string replaced = _storeDirectory + ".replaced";
-            if (Directory.Exists(replaced)) Directory.Delete(replaced, recursive: true);
-            ArkivNative.arkiv_close(_handle);
-            _handle = 0;
-            Directory.Move(_storeDirectory, replaced);
-            Directory.Move(directory, _storeDirectory);
+            // A backup is evidence for a different restore. Never reinterpret it as this install's predecessor.
+            if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
+            if (Directory.Exists(staging)) throw new IOException($"Arkiv: restore staging already exists at {staging}");
+
+            // StoreAccounts requires the candidate to be closed. Keep the current native handle and live directory
+            // untouched while the candidate is opened, checked, and materialized.
+            byte[] listed = ArkivNative.StoreAccounts(incoming);
+            IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts = ReadCandidateAccounts(
+                incoming,
+                expectedTag,
+                expectedRoot,
+                listed);
+            Hash256 trieRoot = prepare(accounts);
+            bool nativeClosed = false;
+
             try
             {
-                // Open refuses a store of another chain (no commit tagged with this genesis).
-                Open();
-                byte[] head = ArkivNative.Head(_handle);
-                Hash256 tag = new(head.AsSpan(8, 32));
-                Hash256 root = new(head.AsSpan(40, 32));
-                if (tag != header.Hash || root != header.StateRoot)
-                {
-                    throw new InvalidDataException($"the store's head is block {tag} with root {root}, not block {header.ToString(BlockHeader.Format.Short)} with root {header.StateRoot}");
-                }
+                // The journal is durable before any directory rename. Moving the downloaded sibling to the deterministic
+                // restore staging name makes the subsequent swap recoverable by the same startup path as local restores.
+                PersistRestoreJournal();
+                Directory.Move(incoming, staging);
+                if (_handle != 0) ArkivNative.arkiv_close(_handle);
+                _handle = 0;
+                nativeClosed = true;
+
+                Directory.Move(live, backup);
+                Directory.Move(staging, live);
+                OpenNative(recoverStartup: false);
+                Hash256 reopenedTag = ValidateInstalledStore(header, expectedRoot, expectedGenesisHash, expectedGenesisRoot);
+                PublishInstalledHead(header.Number, expectedTag, trieRoot);
+                CompletePublishedRestore(reopenedTag);
             }
             catch
             {
-                if (_handle != 0) ArkivNative.arkiv_close(_handle);
-                _handle = 0;
-                Directory.Delete(_storeDirectory, recursive: true);
-                Directory.Move(replaced, _storeDirectory);
-                Open();
+                // Before the live handle is closed, the candidate is still only the downloaded sibling. After a
+                // failed swap ReopenAfterRestoreFailure has either restored it or left a durable marker for startup.
+                if (nativeClosed) ReopenAfterRestoreFailure();
+                else RecoverRestore();
+                if (_handle != 0 && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
                 throw;
             }
-            Directory.Delete(replaced, recursive: true);
-            WriteHead(header.Number, header.Hash!);
+
+            return accounts;
+        }
+    }
+
+    private IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> ReadCandidateAccounts(
+        string directory,
+        Hash256 expectedTag,
+        Hash256 expectedRoot,
+        byte[] listed)
+    {
+        if (listed.Length % Address.Size != 0)
+            throw new InvalidDataException($"Arkiv: native store account listing has {listed.Length} bytes");
+
+        ulong candidate = 0;
+        try
+        {
+            byte[] opened = ArkivNative.Open(_genesisJson, directory);
+            candidate = BinaryPrimitives.ReadUInt64LittleEndian(opened);
+            Hash256 candidateGenesisRoot = new(opened.AsSpan(sizeof(ulong), Hash256.Size));
+            Hash256 candidateGenesisHash = new(opened.AsSpan(sizeof(ulong) + Hash256.Size, Hash256.Size));
+            if (candidateGenesisHash != GenesisHash || candidateGenesisRoot != GenesisRoot)
+                throw new InvalidDataException($"Arkiv: state-sync store at {directory} belongs to another genesis");
+
+            byte[] head = ArkivNative.Head(candidate);
+            Hash256 tag = NativeHeadHash(head);
+            Hash256 root = NativeHeadRoot(head);
+            if (tag != expectedTag || root != expectedRoot)
+            {
+                throw new InvalidDataException(
+                    $"Arkiv: state-sync store's head is block {tag} with root {root}, not block {expectedTag} with root {expectedRoot}");
+            }
 
             List<(Address, UInt256, ulong)> accounts = [with(listed.Length / Address.Size)];
             for (int i = 0; i < listed.Length; i += Address.Size)
             {
                 Address address = new(listed.AsSpan(i, Address.Size));
-                byte[] account = ArkivNative.Account(_handle, address.Bytes);
+                byte[] account = ArkivNative.Account(candidate, address.Bytes);
+                if (account.Length != 1 + 32 + sizeof(ulong))
+                    throw new InvalidDataException($"Arkiv: native account {address} has {account.Length} bytes");
                 if (account[0] == 0) continue;
                 accounts.Add((address, new UInt256(account.AsSpan(1, 32), isBigEndian: true), BinaryPrimitives.ReadUInt64LittleEndian(account.AsSpan(33))));
             }
             return accounts;
         }
+        finally
+        {
+            if (candidate != 0) ArkivNative.arkiv_close(candidate);
+        }
+    }
+
+    private Hash256 ValidateInstalledStore(BlockHeader expected, Hash256 expectedRoot, Hash256 expectedGenesisHash, Hash256 expectedGenesisRoot)
+    {
+        if (GenesisHash != expectedGenesisHash || GenesisRoot != expectedGenesisRoot)
+            throw new InvalidDataException("Arkiv: installed state-sync store belongs to another genesis");
+        byte[] head = ArkivNative.Head(_handle);
+        Hash256 tag = NativeHeadHash(head);
+        Hash256 root = NativeHeadRoot(head);
+        if (tag != expected.Hash! || root != expectedRoot)
+        {
+            throw new InvalidDataException(
+                $"Arkiv: installed state-sync store's head is block {tag} with root {root}, not block {expected.ToString(BlockHeader.Format.Short)} with root {expectedRoot}");
+        }
+        return tag;
     }
 
     // ---- keys -----------------------------------------------------------------------------------------------------
@@ -1153,13 +1224,18 @@ public sealed class ArkivChain : IDisposable
     }
 
     private void PublishRestoredHead(ulong number, Hash256 hash)
+        => PublishInstalledHead(number, hash, null);
+
+    private void PublishInstalledHead(ulong number, Hash256 hash, Hash256? trieRoot)
     {
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             WriteHead(batch, number, hash);
+            if (trieRoot is not null) batch.Set(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
             batch.Set(RestoreKey, [RestoreJournalPublished]);
         }
         _db.SyncWal();
+        if (trieRoot is not null) _roots.Set(hash, trieRoot);
         _publishedRestorePending = true;
     }
 

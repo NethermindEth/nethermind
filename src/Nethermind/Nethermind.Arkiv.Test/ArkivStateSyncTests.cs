@@ -9,6 +9,7 @@ using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
@@ -51,6 +52,9 @@ public class ArkivStateSyncTests
 
     private ArkivChain Open(string name) =>
         RabdiFixture.OpenChain(Path.Combine(_directory, name), new MemDb(), RabdiFixture.BlockTreeOver(_tree));
+
+    private ArkivChain Open(string name, IDb db) =>
+        RabdiFixture.OpenChain(Path.Combine(_directory, name), db, RabdiFixture.BlockTreeOver(_tree));
 
     private static Block B(int number) => RabdiFixture.Blocks[number - 1];
 
@@ -181,8 +185,9 @@ public class ArkivStateSyncTests
         Assert.That((copy.Number, copy.Hash), Is.EqualTo((409UL, B(409).Hash)));
 
         using ArkivChain node = Open("node");
+        _ = Fetch(server, copy, node.IncomingStoreDirectory);
         IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts =
-            node.InstallStore(Fetch(server, copy, Path.Combine(_directory, "incoming")), B(409).Header);
+            node.InstallStore(B(409).Header, static _ => Keccak.Zero);
 
         Assert.That(node.Head, Is.EqualTo((409UL, B(409).Hash)));
         // Block 409's transfer: both sides are accounts, with the serving node's values.
@@ -215,12 +220,71 @@ public class ArkivStateSyncTests
         ArkivStoreCopy copy = WaitForCopy(server, 20);
 
         using ArkivChain node = Open("node");
+        node.Execute(B(1), commit: true);
+        Hash256 oldNativeTag = NativeTag(node);
         // Offered as block 19's state: its head commit is block 20's.
+        _ = Fetch(server, copy, node.IncomingStoreDirectory);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(() => node.InstallStore(Fetch(server, copy, Path.Combine(_directory, "incoming")), B(19).Header), Throws.TypeOf<InvalidDataException>());
-            Assert.That(node.Head, Is.EqualTo((0UL, RabdiFixture.GenesisHash)));
-            Assert.That(node.Execute(B(1), commit: true).StateRoot, Is.EqualTo(B(1).StateRoot));
+            Assert.That(() => node.InstallStore(B(19).Header, static _ => Keccak.Zero), Throws.TypeOf<InvalidDataException>());
+            Assert.That(node.Head, Is.EqualTo((1UL, B(1).Hash)));
+            Assert.That(NativeTag(node), Is.EqualTo(oldNativeTag));
+            Assert.That(node.Execute(B(2), commit: true).StateRoot, Is.EqualTo(B(2).StateRoot));
+        }
+    }
+
+    [Test]
+    public void Failed_account_trie_preparation_keeps_the_old_store_and_head()
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 20; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 20);
+
+        using ArkivChain node = Open("node");
+        node.Execute(B(1), commit: true);
+        Hash256 oldNativeTag = NativeTag(node);
+        _ = Fetch(server, copy, node.IncomingStoreDirectory);
+
+        Assert.That(
+            () => node.InstallStore(B(20).Header, static _ => throw new InvalidOperationException("prepare")),
+            Throws.TypeOf<InvalidOperationException>());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(node.Head, Is.EqualTo((1UL, B(1).Hash)));
+            Assert.That(NativeTag(node), Is.EqualTo(oldNativeTag));
+            Assert.That(node.TrieRootOf(B(20).Hash), Is.Null);
+            Assert.That(node.Execute(B(2), commit: true).StateRoot, Is.EqualTo(B(2).StateRoot));
+        }
+    }
+
+    [Test]
+    public void Installed_head_and_local_root_are_durable_together()
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 20; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 20);
+        MemDb db = new();
+        Hash256 trieRoot = Keccak.Compute("state-sync-root");
+
+        using (ArkivChain node = Open("node", db))
+        {
+            _ = Fetch(server, copy, node.IncomingStoreDirectory);
+            node.InstallStore(B(20).Header, _ => trieRoot);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(node.Head, Is.EqualTo((20UL, B(20).Hash)));
+                Assert.That(NativeTag(node), Is.EqualTo(B(20).Hash));
+                Assert.That(node.TrieRootOf(B(20).Hash), Is.EqualTo(trieRoot));
+            }
+        }
+
+        using ArkivChain reopened = Open("node", db);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reopened.Head, Is.EqualTo((20UL, B(20).Hash)));
+            Assert.That(NativeTag(reopened), Is.EqualTo(B(20).Hash));
+            Assert.That(reopened.TrieRootOf(B(20).Hash), Is.EqualTo(trieRoot));
         }
     }
 
@@ -285,4 +349,7 @@ public class ArkivStateSyncTests
         Assert.That(read.RequestId, Is.EqualTo(message.RequestId));
         return read;
     }
+
+    private static Hash256 NativeTag(ArkivChain chain) =>
+        new(ArkivNative.Head(chain.Handle).AsSpan(sizeof(ulong), Hash256.Size));
 }

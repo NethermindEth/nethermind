@@ -135,17 +135,17 @@ public sealed class ArkivStateSyncRunner(
                 continue;
             }
 
-            string incoming = chain.StoreDirectory + ".incoming";
+            string incoming = chain.IncomingStoreDirectory;
             try
             {
                 if (Directory.Exists(incoming)) Directory.Delete(incoming, recursive: true);
                 if (!await Download(peer, manifest, incoming, token)) continue;
                 Stopwatch install = Stopwatch.StartNew();
-                IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts = chain.InstallStore(incoming, header);
-                Hash256 trieRoot = BuildAccountTrie(accounts);
-                chain.MapRoot(header.Hash!, trieRoot);
+                IReadOnlyList<(Address Address, UInt256 Balance, ulong Nonce)> accounts = chain.InstallStore(
+                    header,
+                    BuildAccountTrie);
                 treeSyncStore.FinalizeSync(header);
-                if (_logger.IsInfo) _logger.Info($"Arkiv state sync finished at block {header.ToString(BlockHeader.Format.Short)}: GolemDB root {header.StateRoot} verified, {accounts.Count} accounts in the local trie (root {trieRoot}), installed in {install.Elapsed.TotalSeconds:N1} s");
+                if (_logger.IsInfo) _logger.Info($"Arkiv state sync finished at block {header.ToString(BlockHeader.Format.Short)}: GolemDB root {header.StateRoot} verified, {accounts.Count} accounts in the local trie (root {chain.TrieRootOf(header.Hash)}), installed in {install.Elapsed.TotalSeconds:N1} s");
                 return true;
             }
             catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
