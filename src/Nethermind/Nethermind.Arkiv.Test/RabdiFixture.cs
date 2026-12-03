@@ -77,11 +77,15 @@ public static class RabdiFixture
         ServeState = true,
     };
 
-    /// <summary>Opens an <see cref="ArkivChain"/> as the node does, with an optional log.</summary>
-    internal static ArkivChain OpenChain(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, ILogManager? logManager = null)
+    /// <summary>Opens an <see cref="ArkivChain"/> as the node does, with an optional log and free-space probe.</summary>
+    internal static ArkivChain OpenChain(IArkivConfig config, IInitConfig initConfig, IDb db, IBlockTree blockTree, ILogManager? logManager = null, Func<string, long?>? availableSpace = null)
     {
         RequireNativeLibrary();
-        return new ArkivChain(config, initConfig, db, new Lazy<IBlockTree>(blockTree), new EthereumEcdsa(ChainId), logManager ?? LimboLogs.Instance);
+        Lazy<IBlockTree> tree = new(blockTree);
+        ILogManager logs = logManager ?? LimboLogs.Instance;
+        return availableSpace is null
+            ? new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs)
+            : new ArkivChain(config, initConfig, db, tree, new EthereumEcdsa(ChainId), logs, availableSpace);
     }
 
     private static void RequireNativeLibrary()

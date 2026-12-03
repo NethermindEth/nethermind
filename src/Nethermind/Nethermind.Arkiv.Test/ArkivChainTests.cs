@@ -8,6 +8,8 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Rpc;
@@ -850,6 +852,150 @@ public class ArkivChainTests
         Assert.That(Directory.GetFileSystemEntries(source).Select(Path.GetFileName), Is.EqualTo(new[] { "data" }));
         ArkivChain.CopyDirectory(source, source + "-sibling");
         Assert.That(File.ReadAllText(Path.Combine(source + "-sibling", "data")), Is.EqualTo("x"), "a sibling destination is copied");
+    }
+
+    [Test]
+    public void A_served_copy_short_of_space_is_refused_before_copying_and_retried_only_after_the_interval()
+    {
+        SpaceProbe probe = new() { Available = 0 };
+        using ArkivChain chain = OpenServing(probe, servedCopyAge: 5);
+        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
+
+        Assert.That(chain.ServedCopy(5), Is.Null);
+        Assert.That(() => probe.Calls, Is.EqualTo(1).After(10_000, 10));
+        _ = chain.Account(Address.Zero); // the attempt runs under the execution lock: once that is free, it is over
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(RequestsStartNoCopy(chain, 5, probe, 1), Is.True, "a burst after the failure starts no copy");
+            Assert.That(ServedEntries(), Is.Empty, "refused before anything was copied");
+        }
+
+        for (int n = 6; n <= 9; n++) chain.Execute(B(n), commit: true);
+        Assert.That(RequestsStartNoCopy(chain, 9, probe, 1), Is.True, "four blocks on, the interval has not passed");
+
+        chain.Execute(B(10), commit: true);
+        probe.Available = long.MaxValue;
+        ArkivStoreCopy? copy = null;
+        Assert.That(() => copy = chain.ServedCopy(10), Is.Not.Null.After(60_000, 50));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(probe.Calls, Is.EqualTo(2));
+            Assert.That((copy!.Number, copy.Hash), Is.EqualTo((10UL, B(10).Hash)));
+            Assert.That(ServedEntries(), Is.EqualTo(new[] { $"{10:D12}-{B(10).Hash}" }));
+            Assert.That(copy.Files, Is.Not.Empty);
+            Assert.That(CheckpointNativeTag(copy.Directory), Is.EqualTo(B(10).Hash));
+        }
+    }
+
+    [Test]
+    public void A_copy_failing_midway_leaves_no_partial_and_the_earlier_copy_stays_served()
+    {
+        SpaceProbe probe = new();
+        using ArkivChain chain = OpenServing(probe, servedCopyAge: 5);
+        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
+        ArkivStoreCopy? first = null;
+        Assert.That(() => first = chain.ServedCopy(5), Is.Not.Null.After(60_000, 50));
+        for (int n = 6; n <= 10; n++) chain.Execute(B(n), commit: true);
+
+        // A file the copy cannot read: it fails after the staging directory was made and partly filled.
+        string unreadable = Path.Combine(_directory, "store", "zz-unreadable");
+        File.CreateSymbolicLink(unreadable, Path.Combine(_directory, "missing"));
+        try
+        {
+            Assert.That(chain.ServedCopy(10), Is.Null);
+            Assert.That(() => probe.Calls, Is.EqualTo(2).After(10_000, 10));
+            _ = chain.Account(Address.Zero);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(RequestsStartNoCopy(chain, 10, probe, 2), Is.True, "a burst after the failure starts no copy");
+                Assert.That(ServedEntries(), Is.EqualTo(new[] { $"{5:D12}-{B(5).Hash}" }), "no partial copy is left");
+                Assert.That(chain.ServedCopy(5), Is.SameAs(first), "the earlier copy is still served");
+            }
+        }
+        finally
+        {
+            File.Delete(unreadable);
+        }
+    }
+
+    [Test]
+    public void Concurrent_requests_start_one_served_copy()
+    {
+        using ManualResetEventSlim spaceChecked = new();
+        SpaceProbe probe = new() { Gate = spaceChecked };
+        TestLogger logger = new();
+        // No interval: only the copy already running keeps the others from starting one.
+        using ArkivChain chain = OpenServing(probe, servedCopyAge: 0, new OneLoggerLogManager(new ILogger(logger)));
+        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
+
+        Parallel.For(0, 8, _ => chain.ServedCopy(5));
+        Assert.That(() => probe.Calls, Is.EqualTo(1).After(10_000, 10));
+        Parallel.For(0, 8, _ => chain.ServedCopy(5));
+        spaceChecked.Set();
+
+        // Every copy started logs when it is served, a later one too: it finds the first one's directory and reuses it.
+        Assert.That(() => chain.ServedCopy(5), Is.Not.Null.After(60_000, 50));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(SpinWait.SpinUntil(() => ServingMessages(logger) > 1, 1_000), Is.False, "one copy for all the requests");
+            Assert.That(ServingMessages(logger), Is.EqualTo(1));
+            Assert.That(probe.Calls, Is.EqualTo(1));
+        }
+    }
+
+    private static int ServingMessages(TestLogger logger) =>
+        logger.GetSnapshot().Count(m => m.Contains("serving a store copy at block"));
+
+    [Test]
+    public void A_request_past_the_head_starts_and_charges_no_copy()
+    {
+        SpaceProbe probe = new();
+        using ArkivChain chain = OpenServing(probe, servedCopyAge: 64);
+        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(RequestsStartNoCopy(chain, 6, probe, 0), Is.True);
+            Assert.That(Directory.Exists(Path.Combine(_directory, "store.served")), Is.False, "no staging directory");
+        }
+
+        chain.Execute(B(6), commit: true);
+        ArkivStoreCopy? copy = null;
+        Assert.That(() => copy = chain.ServedCopy(6), Is.Not.Null.After(60_000, 50), "the request is served once the head reaches it");
+        Assert.That((copy!.Number, probe.Calls), Is.EqualTo((6UL, 1)));
+    }
+
+    private ArkivChain OpenServing(SpaceProbe probe, ulong servedCopyAge, ILogManager? logManager = null)
+    {
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = servedCopyAge;
+        return RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree), logManager, probe.Probe);
+    }
+
+    /// <summary>Asks for a copy at <paramref name="minNumber"/> for a second; true when no copy was started meanwhile.</summary>
+    private static bool RequestsStartNoCopy(ArkivChain chain, ulong minNumber, SpaceProbe probe, int callsBefore) =>
+        !SpinWait.SpinUntil(() => chain.ServedCopy(minNumber) is not null || probe.Calls > callsBefore, 1_000);
+
+    private string[] ServedEntries()
+    {
+        string root = Path.Combine(_directory, "store.served");
+        return Directory.Exists(root) ? Directory.GetFileSystemEntries(root).Select(e => Path.GetFileName(e)).ToArray() : [];
+    }
+
+    /// <summary>The free-space probe a copy consults: counts its calls, and can hold a copy at its space check.</summary>
+    private sealed class SpaceProbe
+    {
+        private int _calls;
+        public long Available { get; set; } = long.MaxValue;
+        public ManualResetEventSlim? Gate { get; init; }
+        public int Calls => Volatile.Read(ref _calls);
+
+        public long? Probe(string directory)
+        {
+            Interlocked.Increment(ref _calls);
+            Gate?.Wait(TimeSpan.FromMinutes(1));
+            return Available;
+        }
     }
 
     [Test]

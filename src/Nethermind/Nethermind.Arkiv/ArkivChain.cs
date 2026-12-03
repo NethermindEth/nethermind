@@ -5,6 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Abstractions;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -17,11 +18,13 @@ using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
 using Nethermind.Db;
 using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
+using Testably.Abstractions;
 
 namespace Nethermind.Arkiv;
 
@@ -75,6 +78,7 @@ public sealed class ArkivChain : IDisposable
     // A store left where an earlier version resolved the default against the working directory, if any.
     private readonly string? _formerStoreDirectory;
     private readonly string _genesisJson;
+    private readonly Func<string, long?> _availableSpace;
     private readonly ClockCache<ValueHash256, Hash256> _roots = new(1 << 16);
     private readonly object _lock = new();
     private ulong _handle;
@@ -86,7 +90,14 @@ public sealed class ArkivChain : IDisposable
         ulong? UnknownFrom);
 
     public ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager)
+        : this(config, initConfig, arkivDb, blockTree, ecdsa, logManager, AvailableFreeSpace)
     {
+    }
+
+    /// <param name="availableSpace">The free bytes on the drive holding a directory, or null when unknown.</param>
+    internal ArkivChain(IArkivConfig config, IInitConfig initConfig, IDb arkivDb, Lazy<IBlockTree> blockTree, IEthereumEcdsa ecdsa, ILogManager logManager, Func<string, long?> availableSpace)
+    {
+        _availableSpace = availableSpace;
         _config = config;
         _db = arkivDb;
         _blockTree = blockTree;
@@ -1131,11 +1142,8 @@ public sealed class ArkivChain : IDisposable
     private void Checkpoint(ulong number, Hash256 hash)
     {
         string target = Path.Combine(CheckpointRoot, $"{number:D12}-{hash}");
-        string staging = target + ".partial";
-        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
         // Under the execution lock no commit runs, so the store's files are those of this head commit.
-        CopyDirectory(_storeDirectory, staging);
-        Directory.Move(staging, target);
+        CopyStore(CheckpointRoot, target);
         // Two copies: the newest, and the one before it should a reorg reach behind the newest.
         foreach (string old in Directory.GetDirectories(CheckpointRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal)).OrderByDescending(d => d).Skip(2))
         {
@@ -1295,6 +1303,62 @@ public sealed class ArkivChain : IDisposable
         return cursor;
     }
 
+    /// <summary>
+    /// Copies the live store to <paramref name="target"/> in <paramref name="root"/> through a staging sibling, once the
+    /// drive is known to have room for it; a failed copy leaves no staging behind. The caller holds the execution lock.
+    /// </summary>
+    private void CopyStore(string root, string target)
+    {
+        string staging = target + ".partial";
+        EnsureOutside(_storeDirectory, staging);
+        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        Directory.CreateDirectory(root);
+        long required = StoreBytes(_storeDirectory);
+        if (_availableSpace(root) is { } available && available < required)
+        {
+            throw new IOException($"Arkiv: a store copy needs {required} bytes, but {root} has {available} bytes free");
+        }
+
+        try
+        {
+            CopyDirectory(_storeDirectory, staging);
+            Directory.Move(staging, target);
+        }
+        catch
+        {
+            DeleteStaging(staging);
+            throw;
+        }
+    }
+
+    private void DeleteStaging(string staging)
+    {
+        try
+        {
+            if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (_logger.IsWarn) _logger.Warn($"Arkiv: could not remove the unfinished store copy {staging}: {e.Message}");
+        }
+    }
+
+    /// <summary>The bytes a copy of the store takes: every file but the lock files, which are not copied.</summary>
+    private static long StoreBytes(string directory)
+    {
+        long total = 0;
+        foreach (FileInfo file in new DirectoryInfo(directory).EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            if (!IsLockFile(file.Name)) total += file.Length;
+        }
+        return total;
+    }
+
+    private static readonly IFileSystem Disk = new RealFileSystem();
+
+    private static long? AvailableFreeSpace(string directory) =>
+        Disk.GetDriveInfos(directory).FirstOrDefault()?.AvailableFreeSpace;
+
     /// <summary>Copies <paramref name="from"/> to <paramref name="to"/>, which must not be the source or lie inside it.</summary>
     internal static void CopyDirectory(string from, string to)
     {
@@ -1337,6 +1401,8 @@ public sealed class ArkivChain : IDisposable
     // The copy before the newest, kept readable for peers still fetching it.
     private ArkivStoreCopy? _servedBefore;
     private bool _servedLoaded;
+    // The head at the last copy started, or the block of the newest copy made, whichever is later.
+    private ulong? _lastCopyAttempt;
     private Task _copying = Task.CompletedTask;
 
     /// <summary>
@@ -1345,8 +1411,9 @@ public sealed class ArkivChain : IDisposable
     /// </summary>
     /// <remarks>
     /// A copy older than an asker can use is replaced by one made at the head in the background, and the asker asks again.
-    /// A copy is several gigabytes, so a new one is made at most once every <see cref="IArkivConfig.ServedCopyAge"/>
-    /// blocks: peers asking for ever newer ones cannot keep the node copying.
+    /// A copy is several gigabytes, so a new one is started at most once every <see cref="IArkivConfig.ServedCopyAge"/>
+    /// blocks, whether the last one succeeded or failed, and only one runs at a time: peers asking for ever newer ones, or
+    /// asking again after a failure, cannot keep the node copying.
     /// </remarks>
     public ArkivStoreCopy? ServedCopy(ulong minNumber)
     {
@@ -1358,11 +1425,18 @@ public sealed class ArkivChain : IDisposable
                 LoadServedCopies();
                 _servedLoaded = true;
             }
+            if (_served is not null && _served.Number >= minNumber) return _served;
+
             ulong head = Head.Number;
-            bool tooOld = _served is null || _served.Number < minNumber;
-            bool mayCopy = _served is null || head >= _served.Number + _config.ServedCopyAge;
-            if (tooOld && mayCopy && head > 0 && _copying.IsCompleted) _copying = Task.Run(CopyForServing);
-            return _served is not null && _served.Number >= minNumber ? _served : null;
+            // A copy is made at the head, so one asked for past it could not serve the asker: neither start nor charge it.
+            bool couldServe = head > 0 && minNumber <= head;
+            bool intervalPassed = _lastCopyAttempt is not { } last || (head >= last && head - last >= _config.ServedCopyAge);
+            if (couldServe && intervalPassed && _copying.IsCompleted)
+            {
+                _lastCopyAttempt = head;
+                _copying = Task.Run(CopyForServing);
+            }
+            return null;
         }
     }
 
@@ -1376,19 +1450,14 @@ public sealed class ArkivChain : IDisposable
                 // Under the execution lock no commit runs, so the store's files are those of this head commit.
                 (ulong number, Hash256 hash) = Head;
                 target = Path.Combine(ServedRoot, $"{number:D12}-{hash}");
-                if (!Directory.Exists(target))
-                {
-                    string staging = target + ".partial";
-                    if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
-                    CopyDirectory(_storeDirectory, staging);
-                    Directory.Move(staging, target);
-                }
+                if (!Directory.Exists(target)) CopyStore(ServedRoot, target);
             }
             ArkivStoreCopy copy = DescribeCopy(target);
             lock (_servedLock)
             {
                 if (_served?.Hash != copy.Hash) _servedBefore = _served;
                 _served = copy;
+                _lastCopyAttempt = Math.Max(_lastCopyAttempt ?? 0, copy.Number);
                 foreach (string old in Directory.GetDirectories(ServedRoot))
                 {
                     if (old != _served.Directory && old != _servedBefore?.Directory) Directory.Delete(old, recursive: true);
@@ -1409,6 +1478,7 @@ public sealed class ArkivChain : IDisposable
         foreach (string partial in Directory.GetDirectories(ServedRoot).Where(d => d.EndsWith(".partial", StringComparison.Ordinal))) Directory.Delete(partial, recursive: true);
         if (copies.Length > 0) _served = DescribeCopy(copies[0]);
         if (copies.Length > 1) _servedBefore = DescribeCopy(copies[1]);
+        _lastCopyAttempt = _served?.Number;
     }
 
     private static ArkivStoreCopy DescribeCopy(string directory)
