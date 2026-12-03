@@ -23,7 +23,7 @@ public partial class GethStyleTracer
 
     internal sealed class CallBatch(GethStyleTracer owner, BlockHeader header, GethTraceOptions options, IOverridableEnv<BlockProcessingComponents> env) : IDisposable
     {
-        private readonly TracerRuntime.Batch _runtime = new();
+        private readonly GethTraceOptions _batchOptions = options with { JavaScriptBatch = new TracerRuntime.Batch() };
         private Scope<BlockProcessingComponents>? _scope;
         private Dictionary<Address, ulong>? _originalNonces;
         private bool _disposed;
@@ -38,7 +38,7 @@ public partial class GethStyleTracer
             try
             {
                 _scope ??= env.BuildAndOverride(header.Clone(), stateOverride: null);
-                GethLikeTxTrace? result = owner.TraceCall(header, tx, options with { JavaScriptBatch = _runtime }, token, writer, pipeWriter, this);
+                GethLikeTxTrace? result = owner.TraceCall(header, tx, _batchOptions, token, writer, pipeWriter, this);
                 if (Preparation.Prepared) _scope.Component.WorldState.Reset();
                 else CloseScope();
                 return result;
@@ -94,7 +94,7 @@ public partial class GethStyleTracer
             if (_disposed) return;
             _disposed = true;
             try { CloseScope(); }
-            finally { _runtime.Dispose(); }
+            finally { _batchOptions.JavaScriptBatch!.Dispose(); }
         }
     }
 }

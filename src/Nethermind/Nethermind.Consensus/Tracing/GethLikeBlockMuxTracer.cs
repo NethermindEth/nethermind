@@ -43,7 +43,7 @@ internal sealed class GethLikeBlockMuxTracer : IBlockTracer<GethLikeTxTrace>, ID
             {
                 if (name.Length == 0)
                     throw new InvalidDataException("SyntaxError: SyntaxError: (anonymous): Line 1:3 Unexpected token )");
-                IBlockTracer<GethLikeTxTrace> child = createChild(options with { Tracer = name, TracerConfig = config });
+                IBlockTracer<GethLikeTxTrace> child = createChild(options with { Tracer = name, TracerConfig = config, JavaScriptBatch = null });
                 _children.Add(name, child);
                 _composite.Add(child);
             }

@@ -169,6 +169,25 @@ public partial class DebugRpcModuleTests
     }
 
     [Test]
+    public async Task GetBundleTraces_uses_the_state_at_the_requested_transaction_index([Values(0UL, 1UL)] ulong index)
+    {
+        IDebugBridge? bridge = null;
+        using TestRpcBlockchain chain = await TestRpcBlockchain.ForTest(SealEngineType.NethDev)
+            .Build(builder => builder.AddDecorator<IDebugBridge>((_, inner) => bridge = inner));
+        Address sender = TestItem.GetRandomAddress();
+        await chain.AddFunds((sender, 10.Ether), (TestItem.AddressB, 1.Ether));
+        _ = chain.DebugRpcModule;
+        TransactionBundle bundle = CreateBundle(CreateTransaction(from: sender), CreateTransaction(from: sender));
+        List<bool> failed = [];
+        foreach (GethLikeTxTrace trace in bridge!.GetBundleTraces([bundle], BlockParameter.Latest, null, CancellationToken.None,
+                     new GethTraceOptions { TxIndex = index }).SelectMany(traces => traces))
+        {
+            using (trace) failed.Add(trace.Failed);
+        }
+        Assert.That(failed, Is.EqualTo(new[] { index == 0, index == 0 }));
+    }
+
+    [Test]
     public async Task Debug_traceCallMany_with_multiple_bundles()
     {
         using Context ctx = await CreateContext();

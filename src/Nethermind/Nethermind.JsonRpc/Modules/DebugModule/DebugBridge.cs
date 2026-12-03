@@ -427,7 +427,8 @@ public class DebugBridge : IDebugBridge
 
     public Hash256? GetTransactionBlockHash(Hash256 transactionHash) => _receiptStorage.FindBlockHash(transactionHash);
 
-    internal GethStyleTracer.CallBatch? OpenCallBatch(BlockHeader header, GethTraceOptions options) => (_tracer as GethStyleTracer)?.OpenCallBatch(header, options);
+    internal GethStyleTracer.CallBatch? OpenCallBatch(BlockHeader header, GethTraceOptions options) =>
+        options.TxIndex is null ? (_tracer as GethStyleTracer)?.OpenCallBatch(header, options) : null;
 
     public IEnumerable<IEnumerable<GethLikeTxTrace>> GetBundleTraces(TransactionBundle[] bundles, BlockParameter blockParameter, ulong? gasCap, CancellationToken cancellationToken, GethTraceOptions? gethTraceOptions = null)
     {

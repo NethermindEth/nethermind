@@ -472,7 +472,7 @@ public partial class GethStyleTracer(
         {
             IBlockTracer traced = GethLikeBlockDeadlineTracer.WithCancellation(tracer, cancellationToken);
             CallAtIndexBlockTracer? overridesTracer = null;
-            if (batch is not null)
+            if (batch is not null && (!batch.Preparation.Prepared || options.StateOverrides is not null))
             {
                 traced = overridesTracer = new CallAtIndexBlockTracer(traced, options.StateOverrides is null ? null : block.Header, 0,
                     b => batch.Prepare(b.Transactions[0], codeInfoRepository, spec, b.Number));
