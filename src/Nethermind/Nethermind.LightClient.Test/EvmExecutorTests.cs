@@ -837,7 +837,7 @@ public class EvmExecutorTests
 
         JsonElement transaction = JsonSerializer.SerializeToElement(new { to = Contract.ToString() });
         string result = await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None);
-        // A speculative pass reads the second contract's code as an empty placeholder; the shared code cache must not keep it.
+        // A speculative pass reads the second contract's code as placeholder code; the shared code cache must not keep it.
         string cached = await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
@@ -1101,6 +1101,41 @@ public class EvmExecutorTests
             Assert.That(error!.Message, Does.Contain("too many distinct state items"));
             Assert.That(source.StorageFetches, Is.Zero);
         }
+    }
+
+    [Test]
+    public async Task Gas_estimation_does_not_search_on_unauthenticated_placeholder_state()
+    {
+        // Slot 0 holds 42; only its zero placeholder leads to reading a slot keyed by the remaining gas, which differs per probe.
+        FakeSource source = new([0x60, 0x00, 0x54, 0x60, 0x09, 0x57, 0x5a, 0x54, 0x50, 0x5b, 0x00]);
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+
+        string estimate = await call.ExecuteAsync(source.Head,
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), true, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Convert.ToUInt64(estimate[2..], 16), Is.InRange(21_000, 30_000));
+            Assert.That(source.StorageFetches, Is.EqualTo(2), "Only the single discovery run reads placeholder state.");
+        }
+    }
+
+    [Test]
+    public async Task Slots_held_back_for_their_account_count_once_towards_the_state_bound()
+    {
+        // Reads slots n..1, where n is the first calldata word.
+        FakeSource source = new([0x60, 0x00, 0x35, 0x5b, 0x80, 0x15, 0x60, 0x13, 0x57, 0x80, 0x54, 0x50, 0x60, 0x01, 0x90, 0x03,
+            0x60, 0x03, 0x56, 0x5b, 0x00]);
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        await call.ExecuteAsync(source.Head, ReadSlots(1), false, CancellationToken.None);
+        source.Head = new(source.Head.Slot + 1, source.Head.Number + 1, Keccak.Compute("new block"), Keccak.Compute("new state"));
+
+        string result = await call.ExecuteAsync(source.Head, ReadSlots(4000), false, CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo("0x"));
+
+        static JsonElement ReadSlots(int count) =>
+            JsonSerializer.SerializeToElement(new { to = Contract.ToString(), data = $"0x{count:x64}" });
     }
 
     [Test]

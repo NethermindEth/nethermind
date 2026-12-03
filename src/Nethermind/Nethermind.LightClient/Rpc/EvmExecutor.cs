@@ -36,6 +36,8 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
     private const int CodeCacheCapacity = 256;
     private const int MaxCallStateItems = 4096;
     private const int MaxParallelFills = 16;
+    /// <summary>Last-seen entries hold only a value, without the verified entry's bookkeeping, so they weigh less.</summary>
+    private const long LastSeenWeight = 128;
     private readonly BoundedMemoryCache _cache = new();
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly ICodeCache _codeCache = new StaticCodeCache(CodeCacheCapacity);
@@ -283,6 +285,9 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         StatePrefetch? prefetch = null;
         CallMisses misses = new() { Sender = tx.SenderAddress };
         int requested = 0;
+        // Searches execute the call many times; a single run records the state they read, so a search starts only once it reads none.
+        // Frame estimation does not run the frames as one call, so a call cannot predict what it reads.
+        bool discovered = kind is not (SingleCallKind.EstimateGas or SingleCallKind.AccessList) || tx.Type == TxType.FrameTx;
         try
         {
             for (int attempt = 0; attempt < 128; attempt++)
@@ -312,12 +317,20 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                             if (tx.NonceKeys is null) tx.Nonce = state.GetNonce(tx.SenderAddress);
                             ITransactionProcessor processor = environment.Resolve<ITransactionProcessor>();
                             BlockExecutionContext context = blobFeeOverride is { } overriddenFee ? new(callHeader, spec, overriddenFee) : new(callHeader, spec);
-                            T result = run(processor, state, tx, model, in context, token);
-                            // A pass that read unauthenticated placeholders only discovers state; its result is discarded.
-                            if (misses.Count == 0)
+                            if (!discovered)
                             {
-                                completed = true;
-                                return result;
+                                processor.CallAndRestore(tx, in context, new CallOutputTracer().WithCancellation(token));
+                                discovered = misses.Count == 0;
+                            }
+                            if (discovered)
+                            {
+                                T result = run(processor, state, tx, model, in context, token);
+                                // A pass that read unauthenticated placeholders only discovers state; its result is discarded.
+                                if (misses.Count == 0)
+                                {
+                                    completed = true;
+                                    return result;
+                                }
                             }
                             filling = true;
                         }
@@ -340,7 +353,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                     }
                 }
                 finally { _slots.Release(); }
-                requested += misses.Count + (missingState is null ? 0 : 1);
+                requested += misses.FillableCount + (missingState is null ? 0 : 1);
                 if (requested > MaxCallStateItems) break;
                 if (attempt == 0 && codeCache is null)
                     prefetch = StartPrefetch(head, tx, spec, misses.FirstKind ?? missingState!.Kind, trace, token);
@@ -523,7 +536,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         if (_cache.TryGetValue(key, out Account? cached)) return cached!;
         Account account = await execution.GetAccountAsync(head, address, token);
         _cache.Set(key, account, 512);
-        _cache.Set(new LastSeenAccount(address), account, 512);
+        _cache.Set(new LastSeenAccount(address), account, LastSeenWeight);
         return account;
     }
 
@@ -533,7 +546,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         if (_cache.TryGetValue(key, out UInt256 _)) return;
         UInt256 value = await execution.GetStorageAsync(head, address, owner, slot, token);
         _cache.Set(key, value, 512);
-        _cache.Set(new LastSeenSlot(address, slot), value, 512);
+        _cache.Set(new LastSeenSlot(address, slot), value, LastSeenWeight);
     }
 
     private async Task GetCodeAsync(Account owner, CancellationToken token)
@@ -587,6 +600,8 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         public Dictionary<ValueHash256, Address> Codes { get; } = [];
         public MissingKind? FirstKind { get; private set; }
         public int Count => Accounts.Count + Slots.Count + Codes.Count;
+        /// <summary>The items <see cref="FillMissesAsync"/> fills: all but the slots of accounts that were missed too.</summary>
+        public int FillableCount => Accounts.Count + Codes.Count + Slots.Count(slot => !Accounts.Contains(slot.Address));
 
         public void AddAccount(Address address) => Record(Accounts.Add(address), MissingKind.Account);
         public void AddSlot(Address address, in UInt256 slot) => Record(Slots.Add((address, slot)), MissingKind.Storage);
