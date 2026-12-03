@@ -11,8 +11,8 @@ using NUnit.Framework;
 namespace Nethermind.Evm.ZkEvm.Test;
 
 /// <summary>
-/// <see cref="WordPower"/> against a <see cref="BigInteger"/> oracle, with its product step in software: the ZisK guest
-/// runs the same steps on its <c>arith256</c> precompile, which the host does not have.
+/// <see cref="WordPower"/> against a <see cref="BigInteger"/> oracle, with its product step in software: a zkVM guest
+/// runs the same steps on its own product step, which calls precompiles the host does not have.
 /// </summary>
 public unsafe class WordPowerTests
 {
@@ -44,6 +44,8 @@ public unsafe class WordPowerTests
         // An odd base and a long exponent: the squares and then the series.
         yield return new TestCaseData((UInt256)3, Max).SetName("3 to the largest exponent");
         yield return new TestCaseData((UInt256)7, UInt256.One << 64).SetName("7 ^ 2^64");
+        // Base 3 squares 30 times, which leaves a count of 2^64: its first decrement borrows from the second limb.
+        yield return new TestCaseData((UInt256)3, UInt256.One << 94).SetName("3 ^ 2^94");
         yield return new TestCaseData(Max - 2, Max - 4).SetName("-3 ^ -5");
         yield return new TestCaseData(high + 1, high + 12345).SetName("2^255 + 1 to a long exponent");
         // A base near one or minus one: few squares, and a series with few terms.
@@ -97,6 +99,19 @@ public unsafe class WordPowerTests
         }
     }
 
+    [Test]
+    public void A_base_near_one_takes_only_the_terms_it_needs()
+    {
+        UInt256 power = (UInt256.One << 128) + 1;
+        UInt256 result = Exp(power, Max);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(Expected(power, Max)));
+            // No square, and one term: from k = 2 on, each term is a multiple of 2^256.
+            Assert.That(_products, Is.EqualTo(2));
+        }
+    }
+
     private static UInt256 Next(Random random, Span<byte> bytes, int width)
     {
         bytes.Clear();
@@ -107,9 +122,13 @@ public unsafe class WordPowerTests
     private static UInt256 Exp(UInt256 power, UInt256 exponent)
     {
         _products = 0;
-        UInt256 result;
-        WordPower.Exp<SoftwareProduct>((ulong*)&power, (ulong*)&exponent, (ulong*)&result);
-        return result;
+        // The caller's words on a 32-byte boundary, so every word that reaches a product must be one.
+        byte* buffer = stackalloc byte[3 * 32 + 31];
+        UInt256* words = (UInt256*)(((nuint)buffer + 31) & ~(nuint)31);
+        words[0] = power;
+        words[1] = exponent;
+        WordPower.Exp<SoftwareProduct>((ulong*)words, (ulong*)(words + 1), (ulong*)(words + 2));
+        return words[2];
     }
 
     private static UInt256 Expected(UInt256 power, UInt256 exponent) =>
@@ -120,6 +139,15 @@ public unsafe class WordPowerTests
         public static void MultiplyAdd(Accelerators.Arith256Parameters* block)
         {
             _products++;
+            // Airbender's delegation takes 32-byte aligned operands from RAM: the stack, not the read-only data.
+            byte local;
+            nint stack = (nint)(&local);
+            foreach (nint word in (ReadOnlySpan<nint>)[(nint)block->A, (nint)block->B, (nint)block->C, (nint)block->Low])
+            {
+                if ((word & 31) != 0 || Math.Abs((long)word - stack) >= 1 << 20)
+                    Assert.Fail("a word is not 32-byte aligned on the stack");
+            }
+
             Assert.That(new[] { (nint)block->Low, (nint)block->High }, Has.None.AnyOf((nint)block->A, (nint)block->B, (nint)block->C),
                 "a result word overlaps an operand");
             BigInteger value = (BigInteger)(*(UInt256*)block->A) * (BigInteger)(*(UInt256*)block->B) + (BigInteger)(*(UInt256*)block->C);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Nethermind.Zkvm.Abstractions;
@@ -19,7 +20,7 @@ internal unsafe interface IWordProduct
     static abstract void MultiplyAdd(Accelerators.Arith256Parameters* block);
 }
 
-/// <summary>EXP as a short run of 256-bit products, for a guest whose zkVM takes one product as one precompile.</summary>
+/// <summary>EXP as a short run of 256-bit products, for a guest whose zkVM computes a product in a few precompile calls.</summary>
 internal static unsafe class WordPower
 {
     /// <summary>Computes <c>power ^ exponent mod 2^256</c> into <paramref name="result"/>, which aliases neither operand.</summary>
@@ -43,6 +44,7 @@ internal static unsafe class WordPower
     public static void Exp<TProduct>(ulong* power, ulong* exponent, ulong* result)
         where TProduct : struct, IWordProduct
     {
+        Debug.Assert((exponent[0] | exponent[1] | exponent[2] | exponent[3]) != 0, "a zero exponent");
         const int Zero = 0, High = 4, Square = 8, Value = 16, Count = 24, Product = 28, Sum = 36, Factor = 44;
         // On a 32-byte boundary, as Airbender's delegation takes its operands.
         byte* unaligned = stackalloc byte[48 * sizeof(ulong) + 31];
