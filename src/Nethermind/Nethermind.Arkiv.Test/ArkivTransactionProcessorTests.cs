@@ -243,7 +243,7 @@ public class ArkivTransactionProcessorTests
     private void UseHoldingChain(Block canonicalHead)
     {
         _chain.Dispose();
-        Dictionary<Hash256, Block> blocks = new();
+        Dictionary<Hash256, Block> blocks = [];
         foreach (Block block in RabdiFixture.Blocks.Take(2)) blocks[block.Hash!] = block;
         IBlockTree tree = RabdiFixture.BlockTreeOver(blocks);
         tree.Head.Returns(canonicalHead);
