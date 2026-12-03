@@ -18,6 +18,7 @@ using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Test;
 using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Int256;
@@ -916,7 +917,103 @@ public class ArkivChainTests
         }
     }
 
+    [Test]
+    public void A_new_unknown_history_height_is_logged_once_after_it_is_durable()
+    {
+        FaultingMemDb db = new();
+        _db = db;
+        TestLogger logger = new();
+        ArkivConfig config = RabdiFixture.Config(_directory, entityHistory: false);
+        using (ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, RabdiFixture.BlockTreeOver(_tree), new OneLoggerLogManager(new ILogger(logger))))
+        {
+            db.FailNextHeadBatch = true;
+            Assert.Throws<IOException>(() => chain.Execute(B(1), commit: true));
+            Assert.That(CutoffMessages(logger), Is.Empty, "an aborted publication logs nothing");
+
+            for (int n = 2; n <= 5; n++) chain.Execute(B(n), commit: true);
+            _ = chain.Rpc("arkiv_getEntityCount", "[]");
+        }
+        using (ArkivChain reopened = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, RabdiFixture.BlockTreeOver(_tree), new OneLoggerLogManager(new ILogger(logger))))
+        {
+            reopened.Execute(B(6), commit: true);
+        }
+
+        string[] messages = CutoffMessages(logger);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(messages, Has.Length.EqualTo(1), "the retried publication logs once; later imports and reads add nothing");
+            Assert.That(messages[0], Does.Contain("unknown from block 1:").And.Contain("EntityHistory is off"));
+        }
+    }
+
+    [Test]
+    public void An_earlier_unknown_history_height_is_logged_with_its_new_height()
+    {
+        TestLogger logger = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = Open(blockTree: tree))
+        {
+            for (int n = 1; n <= 12; n++) chain.Execute(B(n), commit: true);
+        }
+        // As an earlier version left the database: no history-tracking stamp, history unknown from 10.
+        _db[HistoryTrackingKey] = null;
+        _db[UnknownHistoryKey] = HeightBytes(10);
+
+        for (int open = 0; open < 2; open++)
+        {
+            using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, _db, tree, new OneLoggerLogManager(new ILogger(logger)));
+            upgraded.Execute(B(13 + open), commit: true);
+        }
+
+        string[] messages = CutoffMessages(logger);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(messages, Has.Length.EqualTo(1), "the second open finds the stamp and logs nothing");
+            Assert.That(messages[0], Does.Contain("unknown from block 1:").And.Contain("without entity-history tracking"));
+            Assert.That(_db[UnknownHistoryKey], Is.EqualTo(HeightBytes(1)));
+        }
+    }
+
+    [Test]
+    public void A_restore_that_cannot_rebuild_history_logs_its_unknown_height_once()
+    {
+        TestLogger logger = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 5), new InitConfig { BaseDbPath = _directory }, _db, tree, new OneLoggerLogManager(new ILogger(logger)));
+        for (int n = 1; n <= 10; n++) chain.Execute(B(n), commit: true);
+        // A sibling of 9 restores the copy at 5 and replays 6-8: nothing is lost.
+        Block sibling = RabdiFixture.Sibling(B(9));
+        _tree[sibling.Hash!] = sibling;
+        chain.Execute(sibling, commit: true);
+        Assert.That(CutoffMessages(logger), Is.Empty);
+
+        // Back on 11 restores the copy at 10, whose block's cached result is gone, so its entity history is unknown.
+        _db[ResultKey(B(10).Hash!)] = null;
+        for (int n = 11; n <= 13; n++) chain.Execute(B(n), commit: true);
+
+        string[] messages = CutoffMessages(logger);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Head, Is.EqualTo((13UL, B(13).Hash!)));
+            Assert.That(messages, Has.Length.EqualTo(1));
+            Assert.That(messages[0], Does.Contain("unknown from block 10:").And.Contain("restoring the store copy at block 10"));
+            Assert.That(chain.IsEntityHistoryUnavailable(9), Is.False);
+            Assert.That(chain.IsEntityHistoryUnavailable(10), Is.True);
+        }
+    }
+
+    private static string[] CutoffMessages(TestLogger logger) =>
+        logger.GetSnapshot().Where(m => m.Contains("entity history is unknown from block")).ToArray();
+
     private static readonly byte[] UnknownHistoryKey = [0x05, (byte)'U'];
+    private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
+
+    private static byte[] HeightBytes(ulong height)
+    {
+        byte[] bytes = new byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64BigEndian(bytes, height);
+        return bytes;
+    }
 
     [Test]
     public void A_served_copy_short_of_space_is_refused_before_copying_and_retried_only_after_the_interval()

@@ -491,16 +491,39 @@ public sealed class ArkivChain : IDisposable
 
     private void CommitMetadata(ulong number, Hash256 hash, ArkivBlockResult result)
     {
-        using IWriteBatch batch = _db.StartWriteBatch();
-        // The native side reports each touched entity once per block, so no key repeats within a batch.
-        if (_config.EntityHistory) RecordEntities(batch, number, result.Entities);
-        else
+        ulong? unknownBefore = null, unknownAfter = null;
+        using (IWriteBatch batch = _db.StartWriteBatch())
         {
-            ulong? unknown = UnknownEntityHistoryFrom();
-            if (unknown is null || number < unknown.Value) batch.Set(UnknownEntityHistoryKey, HeightValue(number));
+            // The native side reports each touched entity once per block, so no key repeats within a batch.
+            if (_config.EntityHistory) RecordEntities(batch, number, result.Entities);
+            else
+            {
+                ulong? unknown = UnknownEntityHistoryFrom();
+                if (unknown is null || number < unknown.Value) batch.Set(UnknownEntityHistoryKey, HeightValue(number));
+                (unknownBefore, unknownAfter) = (unknown, EarliestUnknown(unknown, number));
+            }
+            batch.Set(HeadKey, HeadValue(number, hash));
+            batch.Set(PendingKey, null);
         }
-        batch.Set(HeadKey, HeadValue(number, hash));
-        batch.Set(PendingKey, null);
+        ReportEntityHistoryCutoff(unknownBefore, unknownAfter, $"{nameof(IArkivConfig.EntityHistory)} is off, so block {number}'s entity changes are not archived", warn: false);
+    }
+
+    /// <summary>Logs an unknown-history height once it is durable, when it is new or earlier than the one before.</summary>
+    private void ReportEntityHistoryCutoff(ulong? before, ulong? after, string reason, bool warn = true)
+    {
+        if (after is not { } cutoff || before <= cutoff) return;
+        string message = $"Arkiv: entity history is unknown from block {cutoff}: {reason}. Past arkiv_getEntity and " +
+            $"arkiv_debugEntityExists reads at block {cutoff} or later answer -32006; the latest state stays readable. Complete " +
+            "history needs a checkpoint restore whose replay finds every later block's cached result, or a rebuild with " +
+            $"Arkiv.{nameof(IArkivConfig.EntityHistory)}=true from genesis or from a matching backup of both the store and the arkiv database.";
+        if (warn)
+        {
+            if (_logger.IsWarn) _logger.Warn(message);
+        }
+        else if (_logger.IsInfo)
+        {
+            _logger.Info(message);
+        }
     }
 
     /// <summary>Commits <paramref name="header"/>'s block if the store holds it over its head; false when it does not.</summary>
@@ -719,11 +742,19 @@ public sealed class ArkivChain : IDisposable
         bool shouldMarkFromGenesis = nativeTag != GenesisHash && (!hasStamp || missingNonGenesisCoverage);
         if (hasStamp && !missingNonGenesisCoverage) return;
 
-        using IWriteBatch batch = _db.StartWriteBatch();
-        if (!hasStamp) batch.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
         ulong? unknown = UnknownEntityHistoryFrom();
-        if (shouldMarkFromGenesis && (unknown is null || unknown.Value > 1))
-            batch.Set(UnknownEntityHistoryKey, HeightValue(1));
+        bool markFromGenesis = shouldMarkFromGenesis && (unknown is null || unknown.Value > 1);
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            if (!hasStamp) batch.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
+            if (markFromGenesis) batch.Set(UnknownEntityHistoryKey, HeightValue(1));
+        }
+        if (markFromGenesis)
+        {
+            ReportEntityHistoryCutoff(unknown, 1, hasStamp
+                ? "the store is past genesis, but the arkiv database records no head beyond it"
+                : "the arkiv database was written without entity-history tracking (by an earlier version or a peer sync), so none of its past entity history is trusted");
+        }
     }
 
     private EntityHistoryRepair BuildEntityHistoryRepair(Hash256 previousManagedHash, BlockHeader actualHead, IBlockTree tree)
@@ -1220,7 +1251,8 @@ public sealed class ArkivChain : IDisposable
                 {
                     throw new InvalidDataException($"Arkiv: restored store head changed from {actualHead.Hash} to {reopenedTag}");
                 }
-                PublishReplacementHead(actualHead.Number, actualHead.Hash!, trieRoot: null, historyRepair: historyRepair);
+                PublishReplacementHead(actualHead.Number, actualHead.Hash!, trieRoot: null, historyRepair: historyRepair,
+                    $"restoring the store copy at block {actualHead.Number} could not rebuild every restored block's entity history from cached results");
                 CompletePublishedRestore(reopenedTag);
             }
             catch
@@ -1567,7 +1599,8 @@ public sealed class ArkivChain : IDisposable
                 Directory.Move(staging, live);
                 OpenNative(recoverStartup: false);
                 Hash256 reopenedTag = ValidateInstalledStore(header, expectedRoot, expectedGenesisHash, expectedGenesisRoot);
-                PublishReplacementHead(header.Number, expectedTag, trieRoot, historyCoverage);
+                PublishReplacementHead(header.Number, expectedTag, trieRoot, historyCoverage,
+                    $"the state-sync store installed at block {header.Number} carries no entity history of the blocks it skips");
                 CompletePublishedRestore(reopenedTag);
             }
             catch
@@ -1653,8 +1686,9 @@ public sealed class ArkivChain : IDisposable
         WriteHead(batch, number, hash, clearUnknownHistory: clearUnknownHistory);
     }
 
-    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair)
+    private void PublishReplacementHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyRepair, string cutoffReason)
     {
+        ulong? unknownBefore = UnknownEntityHistoryFrom();
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
             try
@@ -1673,6 +1707,7 @@ public sealed class ArkivChain : IDisposable
         _db.SyncWal();
         if (trieRoot is not null) _roots.Set(hash, trieRoot);
         _publishedRestorePending = true;
+        ReportEntityHistoryCutoff(unknownBefore, historyRepair.UnknownFrom, cutoffReason, warn: _config.EntityHistory);
     }
 
     private void WriteHead(
