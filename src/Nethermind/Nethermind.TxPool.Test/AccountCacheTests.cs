@@ -39,9 +39,13 @@ public class AccountCacheTests
         }
 
         using ArrayPoolList<AddressAsKey> changed = new(addresses.Length / 2);
+        long version = cache.Version;
+        cache.RemoveAccounts(changed);
+        Assert.That(cache.Version, Is.EqualTo(version));
         for (int i = 0; i < addresses.Length / 2; i++) changed.Add(addresses[i]);
         cache.RemoveAccounts(changed);
 
+        Assert.That(cache.Version, Is.GreaterThan(version));
         foreach (Address address in addresses) cache.TryGetAccount(address, out _);
 
         using (Assert.EnterMultipleScope())
