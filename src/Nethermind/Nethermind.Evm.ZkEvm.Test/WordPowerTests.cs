@@ -44,6 +44,8 @@ public unsafe class WordPowerTests
         // An odd base and a long exponent: the squares and then the series.
         yield return new TestCaseData((UInt256)3, Max).SetName("3 to the largest exponent");
         yield return new TestCaseData((UInt256)7, UInt256.One << 64).SetName("7 ^ 2^64");
+        // Base 3 squares 30 times, which leaves a count of 2^64: its first decrement borrows from the second limb.
+        yield return new TestCaseData((UInt256)3, UInt256.One << 94).SetName("3 ^ 2^94");
         yield return new TestCaseData(Max - 2, Max - 4).SetName("-3 ^ -5");
         yield return new TestCaseData(high + 1, high + 12345).SetName("2^255 + 1 to a long exponent");
         // A base near one or minus one: few squares, and a series with few terms.
@@ -94,6 +96,19 @@ public unsafe class WordPowerTests
         {
             Assert.That(result, Is.EqualTo(UInt256.Zero));
             Assert.That(_products, Is.Zero);
+        }
+    }
+
+    [Test]
+    public void A_base_near_one_takes_only_the_terms_it_needs()
+    {
+        UInt256 power = (UInt256.One << 128) + 1;
+        UInt256 result = Exp(power, Max);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(Expected(power, Max)));
+            // No square, and one term: from k = 2 on, each term is a multiple of 2^256.
+            Assert.That(_products, Is.EqualTo(2));
         }
     }
 
