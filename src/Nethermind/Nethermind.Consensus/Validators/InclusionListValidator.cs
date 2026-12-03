@@ -76,19 +76,14 @@ public static class InclusionListValidator
         bool[]? rented = il.Length > StackAllocEntries
             ? ArrayPool<bool>.Shared.Rent(il.Length)
             : null;
-        try
-        {
-            Span<bool> included = rented is null ? stackalloc bool[il.Length] : rented.AsSpan(0, il.Length);
-            included.Clear();
-            if (gasUsedBefore is not null && gasUsedBefore.Count != block.Transactions.Length) gasUsedBefore = null;
-            Profile2Inputs profile2 = new(profile2Active, maxVerifyGasPerTx, inclusionLists,
-                ClaimedIndices(claims, block.Transactions.Length), replayer, gasUsedBefore);
-            return Evaluate(block, il, included, state, spec, txValidator, in profile2, payloadSize ?? PayloadSize(block));
-        }
-        finally
-        {
-            if (rented is not null) ArrayPool<bool>.Shared.Return(rented);
-        }
+        Span<bool> included = rented is null ? stackalloc bool[il.Length] : rented.AsSpan(0, il.Length);
+        included.Clear();
+        if (gasUsedBefore is not null && gasUsedBefore.Count != block.Transactions.Length) gasUsedBefore = null;
+        Profile2Inputs profile2 = new(profile2Active, maxVerifyGasPerTx, inclusionLists,
+            ClaimedIndices(claims, block.Transactions.Length), replayer, gasUsedBefore);
+        bool? result = Evaluate(block, il, included, state, spec, txValidator, in profile2, payloadSize ?? PayloadSize(block));
+        if (rented is not null) ArrayPool<bool>.Shared.Return(rented);
+        return result;
     }
 
     private static bool? Evaluate(Block block, Transaction[] il, Span<bool> included, IReadOnlyStateProvider state, IReleaseSpec spec, ITxValidator txValidator, in Profile2Inputs profile2, ulong payloadSize)
