@@ -58,6 +58,7 @@ public class SocketRlpxHostTests
         }
     }
 
+    [TestCase("0.0.0.0", true, false)]
     [TestCase("127.0.0.1", true, false)]
     [TestCase("::1", false, true)]
     [TestCase("::", true, true)]
@@ -93,6 +94,35 @@ public class SocketRlpxHostTests
     }
 
     [Test]
+    public async Task DefaultListener_UsesSupportedFamiliesAndNormalizesIpv4Session()
+    {
+        int port = GetAvailablePort();
+        IPrivilegedIpProvider privilegedIpProvider = Substitute.For<IPrivilegedIpProvider>();
+        await using IContainer container = CreateListenerContainer(null, IPAddress.Any, port, privilegedIpProvider: privilegedIpProvider, transport: RlpxTransport.Sockets);
+        IRlpxHost host = container.Resolve<IRlpxHost>();
+        NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
+        TaskCompletionSource<string> remoteHost = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.SessionCreated += (_, args) => remoteHost.TrySetResult(args.Session.RemoteHost);
+        bool acceptsIpv6 = Socket.OSSupportsIPv6 && !OperatingSystem.IsMacOS();
+        try
+        {
+            await host.Init();
+
+#pragma warning disable NUnit2045 // The assertions sequence an asynchronous state transition or wait prerequisite with dependent state checks; preserve fail-fast ordering.
+            Assert.That(listenerState.RlpxAddress, Is.EqualTo(acceptsIpv6 ? IPAddress.IPv6Any : IPAddress.Any));
+#pragma warning restore NUnit2045
+            Assert.That(await CanConnect(AddressFamily.InterNetwork, port), Is.True);
+            Assert.That(await remoteHost.Task.WaitAsync(Timeout), Is.EqualTo(IPAddress.Loopback.ToString()));
+            privilegedIpProvider.Received().IsPrivileged(Arg.Is<IPAddress>(ip => ip.Equals(IPAddress.Loopback)));
+            Assert.That(await CanConnect(AddressFamily.InterNetworkV6, port), Is.EqualTo(acceptsIpv6));
+        }
+        finally
+        {
+            await host.Shutdown();
+        }
+    }
+
+    [Test]
     public async Task Falls_back_to_ipv4_when_the_widened_bind_fails()
     {
         if (!Socket.OSSupportsIPv6)
@@ -120,23 +150,45 @@ public class SocketRlpxHostTests
         }
     }
 
-    [Test]
-    public async Task Reports_a_port_in_use()
+    [TestCase(null, "0.0.0.0", "0.0.0.0", false, Description = "Default listener with a reuse-enabled IPv4 blocker")]
+    [TestCase(null, "0.0.0.0", "0.0.0.0", true, Description = "Default listener with an exclusive IPv4 blocker")]
+    [TestCase("127.0.0.1", "127.0.0.1", "127.0.0.1", false, Description = "Explicit IPv4 listener")]
+    [TestCase("127.0.0.1", "127.0.0.1", "127.0.0.1", true, Description = "Explicit IPv4 listener with an exclusive blocker")]
+    [TestCase("::1", "::1", "::1", false, Description = "Explicit IPv6 listener")]
+    [TestCase("::", "::", "::", true, Description = "Explicit dual-stack listener")]
+    public async Task Reports_a_port_in_use(
+        string? configuredIp,
+        string listenerAddressText,
+        string blockerAddressText,
+        bool blockerExclusiveAddressUse)
     {
-        using Socket blocker = CreateTcpListenerSocket(IPAddress.Loopback, 0);
-        int port = ((IPEndPoint)blocker.LocalEndPoint!).Port;
-        await using IContainer container = CreateListenerContainer("127.0.0.1", IPAddress.Loopback, port, transport: RlpxTransport.Sockets);
-        IRlpxHost host = container.Resolve<IRlpxHost>();
-        NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
-        try
+        IPAddress listenerAddress = IPAddress.Parse(listenerAddressText);
+        IPAddress blockerAddress = IPAddress.Parse(blockerAddressText);
+        if ((listenerAddress.AddressFamily == AddressFamily.InterNetworkV6 || blockerAddress.AddressFamily == AddressFamily.InterNetworkV6) &&
+            !Socket.OSSupportsIPv6)
         {
-            Assert.That(async () => await host.Init(), Throws.TypeOf<PortInUseException>());
-            Assert.That(listenerState.RlpxAddress, Is.Null);
+            Assert.Ignore("IPv6 is not supported on this host.");
         }
-        finally
+
+        int port;
+        using (Socket blocker = CreateTcpListenerSocket(blockerAddress, 0, blockerExclusiveAddressUse))
         {
-            await host.Shutdown();
+            port = ((IPEndPoint)blocker.LocalEndPoint!).Port;
+            await using IContainer container = CreateListenerContainer(configuredIp, listenerAddress, port, transport: RlpxTransport.Sockets);
+            IRlpxHost host = container.Resolve<IRlpxHost>();
+            NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
+            try
+            {
+                Assert.That(async () => await host.Init(), Throws.TypeOf<PortInUseException>());
+                Assert.That(listenerState.RlpxAddress, Is.Null);
+            }
+            finally
+            {
+                await host.Shutdown();
+            }
         }
+
+        using Socket released = CreateTcpListenerSocket(blockerAddress, port);
     }
 
     [Test]

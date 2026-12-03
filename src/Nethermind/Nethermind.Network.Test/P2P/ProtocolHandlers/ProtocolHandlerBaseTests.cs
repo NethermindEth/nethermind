@@ -445,13 +445,22 @@ public class ProtocolHandlerBaseTests
         IMessageSerializationService serializationService = Substitute.For<IMessageSerializationService>();
         serializationService.Deserialize<TestRequestMessage>(Arg.Any<ArraySegment<byte>>()).Returns(_ => throw exception);
         TestLogger logger = new() { IsTrace = false };
+        ISession session = Substitute.For<ISession>();
         TestProtocolHandler handler = new(
-            Substitute.For<ISession>(),
+            session,
             TimeSpan.FromMilliseconds(50),
             serializationService: serializationService,
             logManager: new OneLoggerLogManager(new ILogger(logger)));
 
         Assert.That(() => handler.Deserialize([]), Throws.TypeOf(exception.GetType()));
         Assert.That(logger.LogList, Is.Empty);
+        if (limitExceeded)
+        {
+            session.Received(1).InitiateDisconnect(DisconnectReason.MessageLimitsBreached, "limit");
+        }
+        else
+        {
+            session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
+        }
     }
 }

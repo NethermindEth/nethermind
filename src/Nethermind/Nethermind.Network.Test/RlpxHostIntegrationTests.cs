@@ -120,7 +120,7 @@ public class RlpxHostIntegrationTests
         Assert.That(notifications, Is.EqualTo(1));
     }
 
-    private static Session CreateInitializedSession(IPAddress remoteIp)
+    internal static Session CreateInitializedSession(IPAddress remoteIp)
     {
         Session session = new(30303, new Node(TestItem.PublicKeyA, remoteIp.ToString(), 30303), Substitute.For<IRlpxConnection>(), NullDisconnectsAnalyzer.Instance, LimboLogs.Instance);
         session.Handshake(TestItem.PublicKeyA);
@@ -1050,10 +1050,10 @@ public class RlpxHostIntegrationTests
         Assert.That(RlpxDialPolicy.TryCreateAlternateDialNode(publicToPrivate, allowNonRoutable: false, out _), Is.False);
     }
 
-    private static Node CreateDualStackNode(int ipv4Port, int ipv6Port)
+    internal static Node CreateDualStackNode(int ipv4Port, int ipv6Port)
         => CreateDualStackNode(IPAddress.Loopback, ipv4Port, IPAddress.IPv6Loopback, ipv6Port, verified: true);
 
-    private static Node CreateDualStackNode(
+    internal static Node CreateDualStackNode(
         IPAddress ipv4,
         int ipv4Port,
         IPAddress ipv6,
@@ -1062,7 +1062,7 @@ public class RlpxHostIntegrationTests
         ulong sequence = 0) =>
         CreateNode(CreateDualStackRecord(ipv4, ipv4Port, ipv6, ipv6Port, sequence), verified);
 
-    private static NodeRecord CreateDualStackRecord(
+    internal static NodeRecord CreateDualStackRecord(
         IPAddress ipv4,
         int ipv4Port,
         IPAddress? ipv6,
@@ -1085,7 +1085,7 @@ public class RlpxHostIntegrationTests
         return record;
     }
 
-    private static Node CreateNode(NodeRecord record, bool verified)
+    internal static Node CreateNode(NodeRecord record, bool verified)
     {
         Assert.That(Node.TryFromEnr(record, out Node? node), Is.True);
         if (verified)

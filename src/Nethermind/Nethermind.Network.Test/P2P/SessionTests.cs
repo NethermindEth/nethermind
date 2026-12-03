@@ -384,6 +384,8 @@ public class SessionTests
     [TestCase(true, DisconnectReason.InvalidForkId, true)]
     [TestCase(false, DisconnectReason.IncompatibleP2PVersion, true)]
     [TestCase(true, DisconnectReason.IncompatibleP2PVersion, true)]
+    [TestCase(false, DisconnectReason.MessageLimitsBreached, true)]
+    [TestCase(true, DisconnectReason.MessageLimitsBreached, true)]
     public void Privileged_node_disconnect_depends_on_reason(bool useStatic, DisconnectReason reason, bool shouldDisconnect)
     {
         bool wasCalled = false;
