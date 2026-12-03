@@ -25,6 +25,7 @@ using Nethermind.Logging;
 [assembly: InternalsVisibleTo("Nethermind.State.ZkEvm.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Benchmark")]
 [assembly: InternalsVisibleTo("Nethermind.Blockchain.Test")]
+[assembly: InternalsVisibleTo("Nethermind.Consensus")]
 [assembly: InternalsVisibleTo("Nethermind.Consensus.Test")]
 [assembly: InternalsVisibleTo("Nethermind.Merge.Plugin")]
 [assembly: InternalsVisibleTo("Nethermind.State.Flat.Test")]
@@ -409,6 +410,16 @@ namespace Nethermind.State
             return _currentScope.HintBal(bal);
         }
 
+        internal static Task HintBalForParallelApply(IWorldState state, ReadOnlyBlockAccessList bal)
+        {
+            while (state is WorldStateDecorator decorator) state = decorator.InnerState;
+            if (state is not WorldState worldState) return state.HintBal(bal);
+            worldState.GuardInScope();
+            ParallelApplyHint hint = new();
+            Task completed = worldState._currentScope.HintBal(bal, hint);
+            return completed.IsCompleted ? completed : Task.WhenAny(completed, hint.AccountsReady.Task).Unwrap();
+        }
+
         internal Task HintBalWrites(ReadOnlyBlockAccessList bal)
         {
             GuardInScope();
@@ -594,9 +605,18 @@ namespace Nethermind.State
         }
     }
 
+    internal sealed class ParallelApplyHint : IWorldStateScopeProvider.IAsyncBalReaderSink
+    {
+        internal TaskCompletionSource AccountsReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void OnAccountRead(Address address, Account? account) { }
+        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) { }
+    }
+
     internal interface IBalHintOptions
     {
         bool WritesOnly { get; }
+
+        TaskCompletionSource? AccountsReady => null;
 
         public static ArrayPoolList<ReadOnlyAccountChanges> CopyAccounts(ReadOnlySpan<ReadOnlyAccountChanges> accounts, bool writesOnly)
         {

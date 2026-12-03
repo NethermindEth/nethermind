@@ -78,7 +78,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
         ulong gasLimit,
         [NotNullWhen(true)] out ReadOnlyBlockAccessList? blockAccessList,
         [NotNullWhen(false)] out string? error,
-        out bool isOverItemLimit)
+        out bool isOverItemLimit, Action? startTransactionWork = null)
     {
         isOverItemLimit = false;
         byte[]? encodedBlockAccessList = BlockAccessList;
@@ -97,7 +97,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
             return !isOverItemLimit;
         }
 
-        if (!TryDecodeBlockAccessList(encodedBlockAccessList, gasLimit, out blockAccessList, out error, out isOverItemLimit))
+        if (!TryDecodeBlockAccessList(encodedBlockAccessList, gasLimit, out blockAccessList, out error, out isOverItemLimit, startTransactionWork))
         {
             return false;
         }
@@ -133,7 +133,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
         ulong gasLimit,
         [NotNullWhen(true)] out ReadOnlyBlockAccessList? blockAccessList,
         [NotNullWhen(false)] out string? error,
-        out bool isOverItemLimit)
+        out bool isOverItemLimit, Action? startTransactionWork = null)
     {
         if (!IsWithinItemLimit(encodedBlockAccessList, gasLimit, out error, out isOverItemLimit))
         {
@@ -141,6 +141,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
             return false;
         }
 
+        startTransactionWork?.Invoke();
         return TryDecodeBlockAccessList(encodedBlockAccessList, out blockAccessList, out error);
     }
 
@@ -187,8 +188,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
     {
         try
         {
-            blockAccessList = Rlp.Decode<ReadOnlyBlockAccessList>(encodedBlockAccessList)
-                ?? throw new RlpReaderException("Block access list decoded as null.");
+            blockAccessList = BlockAccessListDecoder.DecodePayload(encodedBlockAccessList);
             error = null;
             return true;
         }

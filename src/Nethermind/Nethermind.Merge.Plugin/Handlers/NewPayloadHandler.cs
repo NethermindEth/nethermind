@@ -179,16 +179,19 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// <returns></returns>
     public async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request)
     {
-        // Every wait this request takes comes out of one budget, taken here.
-        long deadline = _timeProvider.GetTimestamp() + (long)(_timeout.TotalSeconds * _timeProvider.TimestampFrequency);
-
         using ExecutionPayloadPreparation preparation = new(request);
-        using CancellationTokenSource senderRecoveryCancellation = new();
+        return await HandleAsync(request, preparation);
+    }
+
+    internal async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request, ExecutionPayloadPreparation preparation)
+    {
+        using CancellationTokenSource senderRecoveryCancellation = preparation.TakeSenderRecovery();
+        long deadline = _timeProvider.GetTimestamp() + (long)(_timeout.TotalSeconds * _timeProvider.TimestampFrequency);
         Result<Block> decodingResult;
-        using (preparation.Workers.Enter())
+        using (preparation.Enter())
         {
             // Started before TryGetBlock so recovery overlaps the background transactions-root job it waits for.
-            StartSenderRecovery(request, senderRecoveryCancellation.Token);
+            if (!preparation.StartedTransactionWork) StartSenderRecovery(request, senderRecoveryCancellation.Token);
             decodingResult = preparation.TryGetBlock(_poSSwitcher.FinalTotalDifficulty);
         }
         if (decodingResult.IsError)
@@ -690,7 +693,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// few-blocks-to-process window in <see cref="ShouldProcessBlock"/>.</summary>
     private const ulong NearHeadRecoveryDistance = 8;
 
-    private void StartSenderRecovery(ExecutionPayload request, CancellationToken cancellationToken)
+    internal void StartSenderRecovery(ExecutionPayload request, CancellationToken cancellationToken)
     {
         // Far-from-tip payloads (beacon/forward sync) take Syncing/insert paths that never use
         // the senders; they recover in the processing queue as before.
