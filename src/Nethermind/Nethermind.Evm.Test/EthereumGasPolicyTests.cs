@@ -70,12 +70,11 @@ public class EthereumGasPolicyTests
         int snapshot = cells.TakeSnapshot();
         StorageCell first = new(TestItem.AddressA, new UInt256(0, 1, 0, 0));
         StorageCell second = new(TestItem.AddressA, new UInt256(0, 2, 0, 0));
+        foreach ((StorageCell cell, bool expected) in new[] { (first, true), (second, true), (first, false) })
+            Assert.That(tracker.WarmUp(in cell), Is.EqualTo(expected));
+        cells.Restore(snapshot);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(tracker.WarmUp(in first), Is.True);
-            Assert.That(tracker.WarmUp(in second), Is.True);
-            Assert.That(tracker.WarmUp(in first), Is.False);
-            cells.Restore(snapshot);
             Assert.That(tracker.IsCold(in first), Is.True);
             Assert.That(tracker.IsCold(in second), Is.True);
         }
@@ -87,19 +86,17 @@ public class EthereumGasPolicyTests
         using StackAccessTracker tracker = new();
         Address first = Address.FromNumber(1);
         Address collision = Address.FromNumber(17);
-        using (Assert.EnterMultipleScope())
-        {
-            JournalSet<AddressAsKey> addresses = tracker.AccessedAddresses;
-            tracker.WarmUp(first);
-            int snapshot = addresses.TakeSnapshot();
-            Assert.That(tracker.WarmUp(collision), Is.True);
-            Assert.That(tracker.WarmUp(collision), Is.False);
-            addresses.Restore(snapshot);
-            Assert.That(tracker.WarmUp(collision), Is.True);
-            Assert.That(tracker.WarmUp(Address.FromNumber(1)), Is.False);
-            addresses.Clear();
-            Assert.That(tracker.WarmUp(first), Is.True);
-        }
+        JournalSet<AddressAsKey> addresses = tracker.AccessedAddresses;
+        tracker.WarmUp(first);
+        int snapshot = addresses.TakeSnapshot();
+        foreach (bool expected in new[] { true, false })
+            Assert.That(tracker.WarmUp(collision), Is.EqualTo(expected));
+        addresses.Restore(snapshot);
+        Assert.That(tracker.WarmUp(collision), Is.True);
+        Address alias = Address.FromNumber(1);
+        Assert.That(tracker.WarmUp(alias), Is.False);
+        addresses.Clear();
+        Assert.That(tracker.WarmUp(first), Is.True);
     }
 
     /// <summary>Returning a tracker to the pool must drop the remembered warm cell, or the next rental

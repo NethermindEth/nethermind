@@ -70,19 +70,15 @@ public class Eip8279Tests : VirtualMachineTestsBase
         Address collision = Address.FromNumber(17);
         Address alias = new(first.Bytes);
         ulong cost = Eip8279Constants.AddressBytes * Eip8131Constants.FloorGasPerByte;
-        using (Assert.EnterMultipleScope())
-        {
-            meter.Reset(0, 2 * cost);
-            foreach (Address address in new[] { first, first, collision, collision, alias, first })
-                Assert.That(meter.TryMeterAddress(address), Is.True);
-            Assert.That(meter.BalDataBytes, Is.EqualTo(2 * Eip8279Constants.AddressBytes));
+        meter.Reset(0, 2 * cost);
+        foreach (Address address in new[] { first, first, collision, collision, alias, first })
+            Assert.That(meter.TryMeterAddress(address), Is.True);
+        Assert.That(meter.BalDataBytes, Is.EqualTo(2 * Eip8279Constants.AddressBytes));
 
-            meter.Reset(0, cost);
-            Assert.That(meter.TryMeterAddress(collision), Is.True);
-            Assert.That(meter.TryMeterAddress(first), Is.False);
-            Assert.That(meter.TryMeterAddress(alias), Is.False);
-            Assert.That(meter.BalDataBytes, Is.EqualTo(Eip8279Constants.AddressBytes));
-        }
+        meter.Reset(0, cost);
+        foreach ((Address address, bool expected) in new[] { (collision, true), (first, false), (alias, false) })
+            Assert.That(meter.TryMeterAddress(address), Is.EqualTo(expected));
+        Assert.That(meter.BalDataBytes, Is.EqualTo(Eip8279Constants.AddressBytes));
     }
 
     [Test]
