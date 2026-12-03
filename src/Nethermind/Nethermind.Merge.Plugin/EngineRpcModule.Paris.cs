@@ -137,7 +137,7 @@ public partial class EngineRpcModule : IEngineRpcModule
 
         if (prepareTogether || await _locker.WaitAsync(LockTimeout))
         {
-            long startTime = Stopwatch.GetTimestamp();
+            long? startTime = null;
             try
             {
                 using ExecutionPayloadPreparation? preparation = prepareTogether ? new(executionPayload, deferRoot: true) : null;
@@ -148,6 +148,7 @@ public partial class EngineRpcModule : IEngineRpcModule
                     recovery!.Cancel();
                     return rejected;
                 }
+                startTime = Stopwatch.GetTimestamp();
                 IDisposable? region = _gcKeeper.TryStartNoGCRegion();
                 try
                 {
@@ -177,7 +178,7 @@ public partial class EngineRpcModule : IEngineRpcModule
             }
             finally
             {
-                Metrics.NewPayloadExecutionTime = (long)Stopwatch.GetElapsedTime(startTime).TotalMilliseconds;
+                if (startTime is long started) Metrics.NewPayloadExecutionTime = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 _locker.Release();
             }
         }

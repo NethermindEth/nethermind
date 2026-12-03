@@ -426,6 +426,30 @@ public partial class EngineModuleTests
         }
     }
 
+    [Test, NonParallelizable]
+    public async Task NewPayloadV5_preserves_execution_time_on_params_rejection([Values(1, 64 * 1024)] int balLength)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        ExecutionPayloadV4 payload = await GetPayloadV6OnHead(chain);
+        payload.BlockAccessList = new byte[balLength];
+
+        long previous = Metrics.NewPayloadExecutionTime;
+        try
+        {
+            Metrics.NewPayloadExecutionTime = -1;
+            PayloadStatusV1 status = (await chain.EngineRpcModule.engine_newPayloadV5(payload, [], TestItem.KeccakE, [])).Data;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
+                Assert.That(Metrics.NewPayloadExecutionTime, Is.EqualTo(-1));
+            }
+        }
+        finally
+        {
+            Metrics.NewPayloadExecutionTime = previous;
+        }
+    }
+
     [Test]
     public async Task NewPayloadV5_caches_a_block_without_parent_with_only_its_encoded_access_list()
     {
