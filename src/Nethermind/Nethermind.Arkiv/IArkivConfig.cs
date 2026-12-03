@@ -16,7 +16,7 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "Directory of the GolemDB store holding Arkiv's state. Defaults to `arkiv_golemdb` under `Init.BaseDbPath`, resolved as Nethermind resolves its databases: a relative path from Nethermind's directory, one starting with `./` or `../` from the working directory. Earlier versions resolved a relative path from the working directory: if a store is found only there, the node refuses to start and names it; set this to that path or move the store.", DefaultValue = "null")]
     string? StoreDirectory { get; set; }
 
-    [ConfigItem(Description = "Path of the native Arkiv library (libarkiv_ffi). Defaults to the one beside the plugin, or beside the application when the plugin copy is absent.", DefaultValue = "null")]
+    [ConfigItem(Description = "Path of the native Arkiv library (libarkiv_ffi). Defaults to the one beside the plugin, or beside the application when the plugin copy is absent. Whichever is loaded must be built from the same source as the plugin: a library of another ABI version, or one without a version, is refused at startup.", DefaultValue = "null")]
     string? NativeLibrary { get; set; }
 
     [ConfigItem(Description = "Keep every entity's state after every block, so `arkiv_getEntity` and `arkiv_debugEntityExists` answer at past blocks. When disabled, the first disabled committed height and its suffix are marked unknown: past entity lookups there return -32006 while head reads remain available, and they stay unavailable after it is turned back on. A missing cached replay result or a peer snapshot with no entity baseline leaves its historical range unavailable. The node logs the first unknown block.", DefaultValue = "true")]
