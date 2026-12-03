@@ -1014,7 +1014,7 @@ public partial class DebugRpcModuleTests
             new { tracer, timeout = "0s", tracerConfig = JsonSerializer.Deserialize<JsonElement>($$"""{"{{field}}":[]}""") });
         JToken json = JToken.Parse(response);
         Assert.That(json["error"], Is.Not.Null, response);
-        Assert.That(json["error"]!.ToString(), Does.Contain("Cannot convert").And.Not.Contain("execution timeout"), response);
+        Assert.That(json["error"]!.ToString(), Does.Contain("cannot unmarshal").And.Not.Contain("execution timeout"), response);
     }
 
     [Test]
@@ -1280,7 +1280,7 @@ public partial class DebugRpcModuleTests
         {
             Assert.That((int?)json["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), response);
             Assert.That(json["result"], Is.Null, response);
-            Assert.That((string?)json["error"]?["message"], Does.Contain("Cannot convert").And.Not.Contain("time: invalid duration"), response);
+            Assert.That((string?)json["error"]?["message"], Does.Contain("cannot unmarshal").And.Not.Contain("time: invalid duration"), response);
         }
     }
 
@@ -1343,7 +1343,7 @@ public partial class DebugRpcModuleTests
         {
             Assert.That((int?)buffered["error"]?["code"], Is.EqualTo(ErrorCodes.InvalidInput), buffered.ToString());
             Assert.That((int?)streamed["error"]?["code"], Is.EqualTo((int?)buffered["error"]?["code"]), streamed.ToString());
-            Assert.That((string?)streamed["error"]?["message"], Does.Contain("Cannot convert").And.Not.Contain("time: invalid duration"));
+            Assert.That((string?)streamed["error"]?["message"], Does.Contain("cannot unmarshal").And.Not.Contain("time: invalid duration"));
         }
     }
 
@@ -1496,7 +1496,7 @@ public partial class DebugRpcModuleTests
 #pragma warning disable NUnit2045 // The later assertion consumes or dereferences the value checked by the earlier guard, including through a constraint or conversion.
         Assert.That(error, Is.Not.Null, response);
 #pragma warning restore NUnit2045
-        Assert.That((string?)error["data"] ?? (string?)error["message"], Does.Contain("Cannot convert"), "native config errors remain top-level even with an expired timeout");
+        Assert.That((string?)error["data"] ?? (string?)error["message"], Does.Contain("cannot unmarshal"), "native config errors remain top-level even with an expired timeout");
     }
 
     [Test]
@@ -1577,10 +1577,10 @@ public partial class DebugRpcModuleTests
             ("unmatched", "bad", false, "muxTracer", "{}", raw, null, null),
             ("nonempty", "5s", false, "muxTracer", "{}", raw, null, null),
             ("nonempty", "5", false, "muxTracer", "{}", raw, null, null),
-            ("nonempty", "bad", false, "muxTracer", "{\"prestateTracer\":{\"diffMode\":[]}}", raw, ErrorCodes.InvalidInput, "Cannot convert"),
+            ("nonempty", "bad", false, "muxTracer", "{\"prestateTracer\":{\"diffMode\":[]}}", raw, ErrorCodes.InvalidInput, "cannot unmarshal"),
             ("nonempty", "bad", null, noop, null, raw, ErrorCodes.InvalidInput, "time: invalid duration"),
-            ("nonempty", "bad", null, "prestateTracer", invalidConfig, raw, ErrorCodes.InvalidInput, "Cannot convert"),
-            ("nonempty", "5s", null, "prestateTracer", invalidConfig, raw, ErrorCodes.InvalidInput, "Cannot convert"),
+            ("nonempty", "bad", null, "prestateTracer", invalidConfig, raw, ErrorCodes.InvalidInput, "cannot unmarshal"),
+            ("nonempty", "5s", null, "prestateTracer", invalidConfig, raw, ErrorCodes.InvalidInput, "cannot unmarshal"),
             ("nonempty", "5s", null, noop, null, raw, null, null),
             ("nonempty", "bad", null, "callTracer", nullConfig, raw, ErrorCodes.InvalidInput, "time: invalid duration"),
             ("nonempty", "5s", null, "callTracer", nullConfig, raw, null, null),
@@ -3490,6 +3490,110 @@ public partial class DebugRpcModuleTests
             JsonDocument.Parse(response).RootElement,
             JsonDocument.Parse(expected).RootElement),
             response);
+    }
+
+    [Test]
+    public async Task Debug_traceBlockFromFile_matches_debug_traceBlock([Values("head", "genesis", "tracer-error")] string content)
+    {
+        using Context context = await Context.Create();
+        await context.Blockchain.AddBlock(CreateTraceBlockTransactions(context.Blockchain));
+        byte[] blockRlp = Rlp.Encode(content == "genesis" ? context.Blockchain.BlockTree.FindBlock(0) : context.Blockchain.BlockTree.Head);
+        string fileName = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(fileName, blockRlp);
+            // A tracer error that reads like a decoding failure must not be taken for one.
+            const string script = "{fault:function(){},setup:function(){throw 'could not decode block metadata';},result:function(){return {};}}";
+            object options = content == "tracer-error"
+                ? new Dictionary<string, object> { ["tracer"] = "muxTracer", ["tracerConfig"] = new Dictionary<string, object> { [script] = new { } } }
+                : new GethTraceOptions { Tracer = "callTracer" };
+
+            string expected = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlock", blockRlp.ToHexString(true), options);
+            string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlockFromFile", fileName, options);
+
+            Assert.That(JsonElement.DeepEquals(JsonDocument.Parse(response).RootElement, JsonDocument.Parse(expected).RootElement),
+                $"{response}{Environment.NewLine}{expected}");
+        }
+        finally
+        {
+            File.Delete(fileName);
+        }
+    }
+
+    [TestCase("missing", ErrorCodes.InvalidInput, "could not read file: .+")]
+    [TestCase("directory", ErrorCodes.InvalidInput, "could not read file: .+")]
+    [TestCase("nul", ErrorCodes.InvalidInput, "could not read file: .+")]
+    [TestCase("oversized", ErrorCodes.InvalidInput, "could not read file: larger than 2 bytes")]
+    [TestCase("relative", ErrorCodes.InvalidParams, "file path must be an absolute local path")]
+    [TestCase("unc", ErrorCodes.InvalidParams, "file path must be an absolute local path")]
+    [TestCase("device-unc", ErrorCodes.InvalidParams, "file path must be an absolute local path")]
+    // RLP diagnostics would quote the file's bytes.
+    [TestCase("garbage", ErrorCodes.InvalidInput, "could not decode block")]
+    public async Task Debug_traceBlockFromFile_fails(string kind, int code, string message)
+    {
+        using Context context = await Context.Create();
+        context.Blockchain.RpcConfig.MaxRequestBodySize = 2;
+        string fileName = kind switch
+        {
+            "directory" => Path.GetTempPath(),
+            "nul" => Path.Combine(Path.GetTempPath(), "a\0b"),
+            "oversized" or "garbage" => Path.GetTempFileName(),
+            "relative" => Path.GetRandomFileName(),
+            "unc" => "//localhost/share/block.rlp",
+            "device-unc" => @"\??\UNC\localhost\share\block.rlp",
+            _ => Path.Combine(Path.GetTempPath(), Path.GetRandomFileName())
+        };
+        try
+        {
+            if (kind == "oversized") await File.WriteAllBytesAsync(fileName, [0xc2, 0x80, 0x80]);
+            if (kind == "garbage") await File.WriteAllBytesAsync(fileName, [0x01, 0x02]);
+
+            string response = await RpcTest.TestSerializedRequest(context.DebugRpcModule, "debug_traceBlockFromFile", fileName);
+
+            JsonElement error = JsonDocument.Parse(response).RootElement.GetProperty("error");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(code), response);
+                Assert.That(error.GetProperty("message").GetString(), Does.Match($"^{message}$"), response);
+            }
+        }
+        finally
+        {
+            if (kind is "oversized" or "garbage") File.Delete(fileName);
+        }
+    }
+
+    [Test]
+    public async Task Debug_traceBlockFromFile_checks_request_deadline_before_opening_file()
+    {
+        using Context context = await Context.Create();
+        string missingFile = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            context.DebugRpcModule.debug_traceBlockFromFile(missingFile, new GethTraceOptions(), new CancellationToken(canceled: true)));
+    }
+
+    [Test]
+    public async Task Debug_traceBlockFromFile_read_stops_when_request_deadline_expires_mid_read()
+    {
+        using CancellationTokenSource cancellation = new();
+        using CancelOnReadStream stream = new(cancellation);
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => DebugRpcModule.ReadExactlyAsync(stream, 2, cancellation.Token));
+        Assert.That(stream.Reads, Is.EqualTo(1));
+    }
+
+    /// <summary>Returns one byte per read and cancels the deadline, ignoring the token it is given.</summary>
+    private sealed class CancelOnReadStream(CancellationTokenSource cancellation) : MemoryStream(new byte[2])
+    {
+        public int Reads { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Reads++;
+            cancellation.Cancel();
+            return base.ReadAsync(buffer[..1], CancellationToken.None);
+        }
     }
 
     [TestCaseSource(nameof(TraceBlockSource))]

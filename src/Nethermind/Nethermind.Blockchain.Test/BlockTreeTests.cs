@@ -970,8 +970,16 @@ public class BlockTreeTests
         }
     }
 
+    public enum CanonicalHeadersBatchMode
+    {
+        ConsecutiveRange,
+        ConsecutiveBlockNumbers,
+        SparseBlockNumbers,
+        DefaultInterfaceConsecutiveRange,
+    }
+
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public void FindCanonicalHeadersIfBloomMatches_finds_what_the_single_lookup_finds([Values] bool bloomMatches)
+    public void FindCanonicalHeadersIfBloomMatches_finds_what_the_single_lookup_finds([Values] bool bloomMatches, [Values] CanonicalHeadersBatchMode mode)
     {
         BlockTreeBuilder builder = Build.A.BlockTree().OfChainLength(BlockStore.CacheSize + 8);
         BlockTree blockTree = builder.TestObject;
@@ -982,22 +990,50 @@ public class BlockTreeTests
         ((IClearableCache)builder.ChainLevelInfoRepository).ClearCache();
         ((IClearableCache)builder.HeaderStore).ClearCache();
 
-        BlockHeader?[] headers = new BlockHeader?[branch.Number + 2];
-        bool[] found = new bool[headers.Length];
-        blockTree.FindCanonicalHeadersIfBloomMatches(0, _ => bloomMatches, headers, found);
-
-        for (int i = 0; i < headers.Length; i++)
+        ulong[] blockNumbers = mode == CanonicalHeadersBatchMode.SparseBlockNumbers
+            ? [0, 1, 2, 3, 5, (ulong)BlockStore.CacheSize, branch.Number - 1, branch.Number, branch.Number + 1]
+            : Enumerable.Range(0, (int)branch.Number + 2).Select(static i => (ulong)i).ToArray();
+        BlockHeader?[] headers = new BlockHeader?[blockNumbers.Length];
+        bool[] found = new bool[blockNumbers.Length];
+        switch (mode)
         {
-            BlockHeader? expected = blockTree.FindCanonicalHeaderIfBloomMatches((ulong)i, _ => bloomMatches, out bool expectedFound);
+            case CanonicalHeadersBatchMode.ConsecutiveRange:
+                blockTree.FindCanonicalHeadersIfBloomMatches(0, _ => bloomMatches, headers, found);
+                break;
+            case CanonicalHeadersBatchMode.DefaultInterfaceConsecutiveRange:
+                SparseOnlyBlockFinder finder = new(blockTree);
+                ((IBlockFinder)finder).FindCanonicalHeadersIfBloomMatches(0, _ => bloomMatches, headers, found);
+                Assert.That(finder.SparseBatchCalled, Is.True);
+                break;
+            default:
+                blockTree.FindCanonicalHeadersIfBloomMatches(blockNumbers, _ => bloomMatches, headers, found);
+                break;
+        }
+
+        for (int i = 0; i < blockNumbers.Length; i++)
+        {
+            ulong number = blockNumbers[i];
+            BlockHeader? expected = blockTree.FindCanonicalHeaderIfBloomMatches(number, _ => bloomMatches, out bool expectedFound);
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(found[i], Is.EqualTo(expectedFound), $"found {i}");
-                Assert.That(headers[i]?.Hash, Is.EqualTo(expected?.Hash), $"hash {i}");
+                Assert.That(found[i], Is.EqualTo(expectedFound), $"found {number}");
+                Assert.That(headers[i]?.Hash, Is.EqualTo(expected?.Hash), $"hash {number}");
             }
         }
 
         Assert.That(found[1..3], Is.All.False, "a zero-hash level and a missing header are not found");
+    }
+
+    private sealed class SparseOnlyBlockFinder(IBlockTree inner) : BlockTreeTestDouble(inner), IBlockFinder
+    {
+        public bool SparseBatchCalled { get; private set; }
+
+        public void FindCanonicalHeadersIfBloomMatches(ReadOnlyMemory<ulong> blockNumbers, Func<ReadOnlySpan<byte>, bool> bloomMatches, Memory<BlockHeader?> headers, Memory<bool> found)
+        {
+            SparseBatchCalled = true;
+            Inner!.FindCanonicalHeadersIfBloomMatches(blockNumbers, bloomMatches, headers, found);
+        }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]

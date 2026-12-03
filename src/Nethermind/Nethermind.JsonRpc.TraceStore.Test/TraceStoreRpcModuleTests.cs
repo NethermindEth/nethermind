@@ -18,10 +18,14 @@ using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Core.Precompiles;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Db;
+using Nethermind.Db.Rocks;
+using Nethermind.Db.Rocks.Config;
 using Nethermind.Evm;
 using Nethermind.Evm.Tracing;
 using Nethermind.Blockchain.Tracing.ParityStyle;
@@ -30,11 +34,14 @@ using Nethermind.Int256;
 using Nethermind.JsonRpc.Data;
 using Nethermind.JsonRpc.Exceptions;
 using Nethermind.JsonRpc.Modules.Trace;
+using Nethermind.JsonRpc.TraceStore.Ots;
 using Nethermind.Logging;
 using Nethermind.Serialization.Json;
+using Nethermind.State;
 using NSubstitute;
 using NUnit.Framework;
 using Newtonsoft.Json.Linq;
+using Testably.Abstractions;
 
 namespace Nethermind.JsonRpc.TraceStore.Test;
 
@@ -415,11 +422,23 @@ public class TraceStoreRpcModuleTests
     }
 
     [Test]
-    public void trace_filter_returns_from_inner_module()
+    public async Task trace_filter_traces_missing_block_live([Values] bool streaming)
     {
-        using TestContext test = new();
+        using TestContext test = new(streaming: streaming);
+        Hash256 block1Hash = test.BlockFinder.FindHeader(1)!.Hash!;
+        ParityLikeTxTrace liveTrace = new() { BlockHash = block1Hash, BlockNumber = 1, TransactionHash = TestItem.KeccakB, Action = Call(TestItem.AddressA, TestItem.AddressC) };
+        test.InnerModule.trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == block1Hash), Arg.Any<string?>())
+            .Returns(_ => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(ParityTxTraceFromStore.FromTxTrace(liveTrace).ToArray()));
 
-        Assert.That(JToken.Parse(Serializer.Serialize(test.Module.trace_filter(new TraceFilterForRpc { FromBlock = new BlockParameter(1), ToBlock = new BlockParameter(1) }))), Is.EqualTo(JToken.Parse(Serializer.Serialize(ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(test.NonDbTraces.SelectMany(ParityTxTraceFromStore.FromTxTrace))))).Using(JToken.EqualityComparer));
+        using JsonRpcResponse response = test.Module.trace_filter(new TraceFilterForRpc { FromBlock = new BlockParameter(1), ToBlock = new BlockParameter(1) });
+        JToken result = JToken.Parse(Encoding.UTF8.GetString(await Serialize(response)))["result"]!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(JToken.Parse(Serializer.Serialize(ParityTxTraceFromStore.FromTxTrace(liveTrace)))).Using(JToken.EqualityComparer));
+            test.InnerModule.Received(1).trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == block1Hash), Arg.Any<string?>());
+            test.InnerModule.DidNotReceive().trace_filter(Arg.Any<TraceFilterForRpc>());
+        }
     }
 
     [Test]
@@ -840,13 +859,70 @@ public class TraceStoreRpcModuleTests
     }
 
     [Test]
-    public void trace_filter_returns_from_inner_module_when_any_block_trace_is_missing([Values(0, 1, 2)] int parallelization)
+    public async Task trace_filter_traces_only_missing_blocks_live(
+        [Values(0, 1, 2)] int parallelization,
+        [Values] bool streaming,
+        [Values(1ul, 2ul, 3ul)] ulong missingBlockNumber)
     {
-        using TestContext test = new(parallelization: parallelization);
+        ParityLikeTraceSerializer serializer = new(LimboLogs.Instance);
+        using TestContext test = new(parallelization: parallelization, streaming: streaming, chainLength: 4);
+        List<ParityLikeTxTrace> expected = [];
+        Hash256 missingHash = test.BlockFinder.FindHeader(missingBlockNumber)!.Hash!;
+        for (ulong number = 1; number <= 3; number++)
+        {
+            Hash256 hash = test.BlockFinder.FindHeader(number)!.Hash!;
+            Address to = number switch
+            {
+                1 => TestItem.AddressB,
+                2 => TestItem.AddressC,
+                _ => TestItem.AddressD,
+            };
+            ParityLikeTxTrace trace = new() { BlockHash = hash, BlockNumber = number, TransactionHash = TestItem.KeccakA, Action = Call(TestItem.AddressA, to) };
+            expected.Add(trace);
+            if (number == missingBlockNumber)
+            {
+                test.Store.Remove(hash.Bytes);
+                test.InnerModule.trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == hash), Arg.Any<string?>())
+                    .Returns(_ => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(ParityTxTraceFromStore.FromTxTrace(trace).ToArray()));
+            }
+            else
+            {
+                test.Store.Set(hash, serializer.Serialize([trace]));
+            }
+        }
 
-        Assert.That(JToken.Parse(Serializer.Serialize(test.Module.trace_filter(new TraceFilterForRpc { FromBlock = new BlockParameter(1), ToBlock = BlockParameter.Latest }))), Is.EqualTo(JToken.Parse(Serializer.Serialize(ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(test.NonDbTraces.SelectMany(ParityTxTraceFromStore.FromTxTrace))))).Using(JToken.EqualityComparer));
+        using JsonRpcResponse response = test.Module.trace_filter(new TraceFilterForRpc { FromBlock = new BlockParameter(1), ToBlock = BlockParameter.Latest });
+        JToken result = JToken.Parse(Encoding.UTF8.GetString(await Serialize(response)))["result"]!;
 
-        test.InnerModule.Received().trace_filter(Arg.Any<TraceFilterForRpc>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(JToken.Parse(Serializer.Serialize(expected.SelectMany(ParityTxTraceFromStore.FromTxTrace)))).Using(JToken.EqualityComparer));
+            test.InnerModule.DidNotReceive().trace_filter(Arg.Any<TraceFilterForRpc>());
+            test.InnerModule.Received(1).trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == missingHash), Arg.Any<string?>());
+            test.InnerModule.DidNotReceive().trace_block(Arg.Is<BlockParameter>(p => p.BlockHash != missingHash), Arg.Any<string?>());
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_from_genesis_skips_genesis_without_live_fallback([Values] bool streaming, [Values] bool genesisOnly)
+    {
+        ParityLikeTraceSerializer serializer = new(LimboLogs.Instance);
+        using TestContext test = new(streaming: streaming);
+        StoreCallOnEveryBlock(test, serializer);
+
+        using JsonRpcResponse response = test.Module.trace_filter(new TraceFilterForRpc
+        {
+            FromBlock = BlockParameter.Earliest,
+            ToBlock = genesisOnly ? BlockParameter.Earliest : BlockParameter.Latest,
+        });
+        JToken result = JToken.Parse(Encoding.UTF8.GetString(await Serialize(response)))["result"]!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count(), Is.EqualTo(genesisOnly ? 0 : 2));
+            test.InnerModule.DidNotReceive().trace_filter(Arg.Any<TraceFilterForRpc>());
+            test.InnerModule.DidNotReceive().trace_block(Arg.Any<BlockParameter>(), Arg.Any<string?>());
+        }
     }
 
     // Pending resolves to the head, whose traces are stored; neither the store nor the inner module may answer it.
@@ -1003,6 +1079,677 @@ public class TraceStoreRpcModuleTests
         await Assert.DoesNotThrowAsync(async () => await streaming.WriteToAsync(writer, CancellationToken.None));
 
         await writer.CompleteAsync();
+    }
+
+    private static readonly Address CreatedContractAddress = new("0x000000000000000000000000000000000000c0de");
+    private static readonly Address FailedCreateAddress = new("0x000000000000000000000000000000000000fa11");
+
+    private static IEnumerable<TestCaseData> IndexedFilterCases()
+    {
+        Address absent = new("0x000000000000000000000000000000000000dead");
+        Address[] manyFrom = [.. TestItem.Addresses.Where(a => a != TestItem.AddressA && a != TestItem.AddressC && a != TestItem.AddressD && a != TestItem.AddressE && a != TestItem.AddressF).Take(19), TestItem.AddressA];
+        Address[] manyTo = [.. TestItem.Addresses.Where(a => a != TestItem.AddressA && a != TestItem.AddressC && a != TestItem.AddressD && a != TestItem.AddressE && a != TestItem.AddressF).Skip(19).Take(19), TestItem.AddressC];
+        Address[] largeUnion = [.. TestItem.Addresses.Where(a => a != TestItem.AddressA && a != TestItem.AddressD && a != TestItem.AddressE && a != TestItem.AddressF).Take(35), TestItem.AddressF];
+
+        yield return new TestCaseData("from-only", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA] }, true).SetName("from-only");
+        yield return new TestCaseData("to-only-call", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, ToAddress = [TestItem.AddressB] }, true).SetName("to-only-call");
+        yield return new TestCaseData("to-only-with-rewards", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, ToAddress = [TestItem.AddressF] }, true).SetName("to-only-with-rewards");
+        yield return new TestCaseData("intersection-both", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA], ToAddress = [TestItem.AddressC], Mode = TraceFilterMode.Intersection }, true).SetName("intersection-both");
+        yield return new TestCaseData("intersection-same", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressB], ToAddress = [TestItem.AddressB], Mode = TraceFilterMode.Intersection }, true).SetName("intersection-same");
+        yield return new TestCaseData("intersection-disjoint", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA], ToAddress = [TestItem.AddressF], Mode = TraceFilterMode.Intersection }, true).SetName("intersection-disjoint");
+        yield return new TestCaseData("union-with-rewards", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA], ToAddress = [TestItem.AddressF], Mode = TraceFilterMode.Union }, true).SetName("union-with-rewards");
+        yield return new TestCaseData("union-duplicates", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA, TestItem.AddressA], ToAddress = [TestItem.AddressA, TestItem.AddressF, TestItem.AddressF], Mode = TraceFilterMode.Union }, true).SetName("union-duplicates");
+        yield return new TestCaseData("large-union", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA], ToAddress = largeUnion, Mode = TraceFilterMode.Union }, true).SetName("large-union");
+        yield return new TestCaseData("large-intersection", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = manyFrom, ToAddress = manyTo, Mode = TraceFilterMode.Intersection }, true).SetName("large-intersection");
+        yield return new TestCaseData("null-from-only", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [null!] }, false).SetName("null-from-only");
+        yield return new TestCaseData("null-from-intersection-to", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [null!], ToAddress = [TestItem.AddressF], Mode = TraceFilterMode.Intersection }, true).SetName("null-from-intersection-to");
+        yield return new TestCaseData("from-intersection-null-to", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA], ToAddress = [null!], Mode = TraceFilterMode.Intersection }, true).SetName("from-intersection-null-to");
+        yield return new TestCaseData("null-from-union-to", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [null!], ToAddress = [TestItem.AddressF], Mode = TraceFilterMode.Union }, false).SetName("null-from-union-to");
+        yield return new TestCaseData("create-succeeded", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, ToAddress = [CreatedContractAddress] }, true).SetName("create-succeeded");
+        yield return new TestCaseData("create-failed", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, ToAddress = [FailedCreateAddress] }, true).SetName("create-failed");
+        yield return new TestCaseData("precompile-to", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, ToAddress = [PrecompiledAddresses.Identity] }, true).SetName("precompile-to");
+        yield return new TestCaseData("unfiltered", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest }, false).SetName("unfiltered");
+        yield return new TestCaseData("absent-address", new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, ToAddress = [absent] }, true).SetName("absent-address");
+    }
+
+    private static IEnumerable<TestCaseData> IndexedFilterCasesWithStreaming()
+    {
+        foreach (bool streaming in new[] { false, true })
+        {
+            foreach (TestCaseData data in IndexedFilterCases())
+            {
+                yield return new TestCaseData(data.Arguments[0], data.Arguments[1], data.Arguments[2], streaming)
+                    .SetName($"{data.TestName} (streaming={streaming})");
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(IndexedFilterCasesWithStreaming))]
+    public async Task trace_filter_with_address_index_matches_unindexed_and_skips_unrelated_blocks(
+        string caseName, TraceFilterForRpc filter, bool expectFewerReads, bool streaming)
+    {
+        await using IndexedTraceFilterContext indexed = new(streaming: streaming, enableIndex: true);
+        await using IndexedTraceFilterContext unindexed = new(streaming: streaming, enableIndex: false);
+        foreach (IndexedTraceFilterContext ctx in new[] { indexed, unindexed })
+        {
+            PopulateDiverseChain(ctx);
+        }
+
+        await indexed.BuildIndexAsync();
+        indexed.Serializer.Reset();
+        unindexed.Serializer.Reset();
+
+        JToken expected = await unindexed.FilterResultAsync(filter);
+        JToken actual = await indexed.FilterResultAsync(filter);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(expected).Using(JToken.EqualityComparer), caseName);
+            if (expectFewerReads)
+            {
+                Assert.That(indexed.Serializer.DeserializeCount, Is.LessThan(unindexed.Serializer.DeserializeCount), caseName);
+            }
+            if (caseName == "absent-address")
+            {
+                Assert.That(indexed.Serializer.DeserializeCount, Is.Zero);
+            }
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_with_address_index_supports_block_hash_selection([Values] bool streaming, [Values] bool match)
+    {
+        await using IndexedTraceFilterContext indexed = new(streaming: streaming, enableIndex: true);
+        await using IndexedTraceFilterContext unindexed = new(streaming: streaming, enableIndex: false);
+        foreach (IndexedTraceFilterContext ctx in new[] { indexed, unindexed })
+        {
+            ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)]);
+            ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressB)]);
+        }
+
+        await indexed.BuildIndexAsync();
+        indexed.Serializer.Reset();
+
+        Hash256 targetHash = indexed.Blocks[match ? 2 : 1].Hash!;
+        TraceFilterForRpc filter = new() { BlockHash = targetHash, FromAddress = [TestItem.AddressA] };
+        JToken expected = await unindexed.FilterResultAsync(new TraceFilterForRpc { BlockHash = unindexed.Blocks[match ? 2 : 1].Hash!, FromAddress = [TestItem.AddressA] });
+        JToken actual = await indexed.FilterResultAsync(filter);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(expected).Using(JToken.EqualityComparer));
+            Assert.That(indexed.Serializer.DeserializeCount, Is.EqualTo(match ? 1 : 0));
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_with_address_index_handles_partial_coverage_and_missing_tail_live([Values] bool streaming)
+    {
+        await using IndexedTraceFilterContext indexed = new(streaming: streaming, enableIndex: true, fromBlock: 3, lag: 2);
+        await using IndexedTraceFilterContext unindexed = new(streaming: streaming, enableIndex: false);
+        foreach (IndexedTraceFilterContext ctx in new[] { indexed, unindexed })
+        {
+            // Prefix [1, 2]: match at 1, unrelated at 2.
+            ctx.AddBlock([Call(TestItem.AddressB, TestItem.AddressF)]);
+            ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)]);
+            // Covered [3, 8]: mostly unrelated, call match at 5, empty reward block at 6.
+            ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)]);
+            ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)]);
+            ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressF)]);
+            ctx.AddBlock(callActions: [], rewardAuthors: [TestItem.AddressF]);
+            ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)]);
+            ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)]);
+            // Suffix [9, 10]: stored match at 9, live-only match at 10.
+            ctx.AddBlock([Call(TestItem.AddressC, TestItem.AddressF)]);
+            ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressF)]);
+        }
+
+        await indexed.BuildIndexAsync();
+        Block tailBlock = indexed.Blocks[10];
+        ParityLikeTxTrace tailTrace = indexed.Traces[10][0];
+        indexed.Store.Remove(tailBlock.Hash!.Bytes);
+        indexed.InnerModule.trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == tailBlock.Hash), Arg.Any<string?>())
+            .Returns(_ => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(ParityTxTraceFromStore.FromTxTrace(tailTrace).ToArray()));
+
+        indexed.Serializer.Reset();
+        TraceFilterForRpc filter = new() { FromBlock = new(1), ToBlock = BlockParameter.Latest, ToAddress = [TestItem.AddressF] };
+        JToken expected = await unindexed.FilterResultAsync(filter);
+        JToken actual = await indexed.FilterResultAsync(filter);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actual, Is.EqualTo(expected).Using(JToken.EqualityComparer));
+            // Prefix (2) + covered matches (2: blocks 5 and 6) + suffix stored (1: block 9) = 5 deserializations (4 unrelated covered blocks skipped).
+            Assert.That(indexed.Serializer.DeserializeCount, Is.EqualTo(5));
+            indexed.InnerModule.DidNotReceive().trace_filter(Arg.Any<TraceFilterForRpc>());
+            indexed.InnerModule.Received(1).trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == tailBlock.Hash), Arg.Any<string?>());
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_with_address_index_paginates_across_batches_with_after_and_count([Values] bool streaming)
+    {
+        Address tailTarget = new("0x000000000000000000000000000000000000cafe");
+        Address[] filler = TestItem.Addresses
+            .Where(a => a != TestItem.AddressA && a != TestItem.AddressB && a != TestItem.AddressC
+                && a != TestItem.AddressD && a != TestItem.AddressE && a != TestItem.AddressF && a != tailTarget)
+            .ToArray();
+
+        await using IndexedTraceFilterContext indexed = new(streaming: streaming, enableIndex: true, parallelization: 1);
+        await using IndexedTraceFilterContext unindexed = new(streaming: streaming, enableIndex: false, parallelization: 1);
+        for (int i = 0; i < 310; i++)
+        {
+            ParityTraceAction action = i == 304
+                ? Call(TestItem.AddressA, tailTarget)
+                : (i % 31) switch
+                {
+                    5 => Call(TestItem.AddressD, TestItem.AddressE),
+                    10 => Call(TestItem.AddressC, TestItem.AddressF),
+                    15 => Call(TestItem.AddressA, TestItem.AddressE),
+                    20 => Call(TestItem.AddressD, TestItem.AddressB),
+                    _ => Call(TestItem.AddressA, TestItem.AddressB),
+                };
+            action.Value = (UInt256)(i + 1);
+            indexed.AddBlock([action]);
+            unindexed.AddBlock([action]);
+        }
+
+        await indexed.BuildIndexAsync();
+
+        Address[] largeUnionTo = [.. filler.Take(20), TestItem.AddressF];
+        Address[] manyFrom = [.. filler.Take(19), TestItem.AddressC, TestItem.AddressA];
+        Address[] manyTo = [.. filler.Skip(19).Take(19), TestItem.AddressF, TestItem.AddressB];
+        Address[] skewedTo = [.. filler.Skip(38).Take(34), tailTarget];
+
+        (string Name, int ExpectedCount, TraceFilterForRpc Query)[] modes =
+        [
+            ("from-only", 280, new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA] }),
+            ("small-intersection", 279, new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA, TestItem.AddressC], ToAddress = [TestItem.AddressB, TestItem.AddressF], Mode = TraceFilterMode.Intersection }),
+            ("large-union", 290, new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA], ToAddress = largeUnionTo, Mode = TraceFilterMode.Union }),
+            ("large-intersection", 279, new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = manyFrom, ToAddress = manyTo, Mode = TraceFilterMode.Intersection }),
+        ];
+
+        foreach ((string modeName, int expectedCount, TraceFilterForRpc query) in modes)
+        {
+            JToken expectedFull = await unindexed.FilterResultAsync(query);
+            JToken actualFull = await indexed.FilterResultAsync(query);
+
+            TraceFilterForRpc boundaryPage = new()
+            {
+                FromBlock = query.FromBlock,
+                ToBlock = query.ToBlock,
+                FromAddress = query.FromAddress,
+                ToAddress = query.ToAddress,
+                Mode = query.Mode,
+                After = 255,
+                Count = 5,
+            };
+            JToken expectedBoundary = await unindexed.FilterResultAsync(boundaryPage);
+            JToken actualBoundary = await indexed.FilterResultAsync(boundaryPage);
+
+            indexed.Serializer.Reset();
+            TraceFilterForRpc earlyPage = new()
+            {
+                FromBlock = query.FromBlock,
+                ToBlock = query.ToBlock,
+                FromAddress = query.FromAddress,
+                ToAddress = query.ToAddress,
+                Mode = query.Mode,
+                After = 2,
+                Count = 5,
+            };
+            JToken expectedEarly = await unindexed.FilterResultAsync(earlyPage);
+            JToken actualEarly = await indexed.FilterResultAsync(earlyPage);
+            int earlyReads = indexed.Serializer.DeserializeCount;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(actualFull.Count(), Is.EqualTo(expectedCount), modeName);
+                Assert.That(actualFull, Is.EqualTo(expectedFull).Using(JToken.EqualityComparer), modeName);
+                Assert.That(actualFull.ElementAtOrDefault(256), Is.EqualTo(expectedFull[256]).Using(JToken.EqualityComparer), $"{modeName} entry after 256 boundary");
+                Assert.That(actualBoundary.Count(), Is.EqualTo(5), $"{modeName} boundary page count");
+                Assert.That(actualBoundary, Is.EqualTo(expectedBoundary).Using(JToken.EqualityComparer), $"{modeName} boundary page");
+                Assert.That(actualBoundary.ElementAtOrDefault(1), Is.EqualTo(expectedFull[256]).Using(JToken.EqualityComparer), $"{modeName} boundary page entry 257");
+                Assert.That(actualEarly, Is.EqualTo(expectedEarly).Using(JToken.EqualityComparer), $"{modeName} early page");
+                Assert.That(earlyReads, Is.LessThanOrEqualTo(64), $"{modeName} early page reads");
+            }
+        }
+
+        // Skewed >32-source intersection: 1 busy sender across 280 blocks vs 35 recipients with a single match near the tail.
+        indexed.Serializer.Reset();
+        TraceFilterForRpc skewed = new()
+        {
+            FromBlock = new(1),
+            ToBlock = BlockParameter.Latest,
+            FromAddress = [TestItem.AddressA],
+            ToAddress = skewedTo,
+            Mode = TraceFilterMode.Intersection,
+            Count = 1,
+        };
+        JToken expectedSkewed = await unindexed.FilterResultAsync(skewed);
+        JToken actualSkewed = await indexed.FilterResultAsync(skewed);
+        int skewedReads = indexed.Serializer.DeserializeCount;
+
+        // Zero count reads nothing.
+        indexed.Serializer.Reset();
+        TraceFilterForRpc zero = new() { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = manyFrom, ToAddress = manyTo, Mode = TraceFilterMode.Intersection, Count = 0 };
+        JToken actualZero = await indexed.FilterResultAsync(zero);
+        int zeroReads = indexed.Serializer.DeserializeCount;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(actualSkewed.Count(), Is.EqualTo(1));
+            Assert.That(actualSkewed, Is.EqualTo(expectedSkewed).Using(JToken.EqualityComparer));
+            Assert.That(skewedReads, Is.EqualTo(1));
+            Assert.That(actualZero.Count(), Is.Zero);
+            Assert.That(zeroReads, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_with_address_index_handles_reorg_and_stopped_index(
+        [Values] bool streaming,
+        [Values("reorg-before", "reorg-during", "stopped-before", "stopped-during")] string scenario)
+    {
+        await using IndexedTraceFilterContext ctx = new(streaming: streaming, enableIndex: true, parallelization: 1);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressB)]);
+        ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressC)]);
+        await ctx.BuildIndexAsync();
+
+        Block BuildReplacementBlock()
+        {
+            Transaction tx = Build.A.Transaction.WithNonce(999).WithTo(TestItem.AddressF).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+            Block replacement = Build.A.Block.WithParent(ctx.Blocks[2]).WithTransactions([tx]).WithExtraData([1]).TestObject;
+            ctx.BlockFinder.SuggestBlock(replacement);
+            ctx.BlockFinder.TryUpdateMainChain(replacement.Header, true, true, replacement);
+            ParityLikeTxTrace trace = new()
+            {
+                BlockHash = replacement.Hash,
+                BlockNumber = replacement.Number,
+                TransactionHash = tx.Hash,
+                TransactionPosition = 0,
+                Action = Call(TestItem.AddressA, TestItem.AddressF),
+            };
+            ctx.Store.Set(replacement.Hash!, new ParityLikeTraceSerializer(LimboLogs.Instance).Serialize([trace]));
+            return replacement;
+        }
+
+        TraceFilterForRpc filter = new() { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA] };
+
+        if (scenario == "reorg-before")
+        {
+            BuildReplacementBlock();
+            JToken result = await ctx.FilterResultAsync(filter);
+            Assert.That(result.Select(static t => (string?)t["action"]!["to"]), Is.EqualTo(new[] { TestItem.AddressB.ToString(), TestItem.AddressF.ToString() }));
+            return;
+        }
+
+        if (scenario == "stopped-before")
+        {
+            await ctx.AddressIndex!.StopAsync();
+            JToken result = await ctx.FilterResultAsync(filter);
+            Assert.That(result.Select(static t => (string?)t["action"]!["to"]), Is.EqualTo(new[] { TestItem.AddressB.ToString(), TestItem.AddressC.ToString() }));
+            return;
+        }
+
+        if (scenario == "reorg-during")
+        {
+            ctx.Serializer.OnDeserialize = () =>
+            {
+                ctx.Serializer.OnDeserialize = null;
+                BuildReplacementBlock();
+            };
+
+            Exception? failure = await Assert.CatchAsync(async () => await ctx.FilterResultAsync(filter));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(failure, Is.InstanceOf<RpcErrorException>());
+                Assert.That((failure as RpcErrorException)?.Code, Is.EqualTo(ErrorCodes.ResourceUnavailable));
+            }
+            return;
+        }
+
+        // stopped-during: only works asynchronously across streaming start (in buffered mode it runs synchronously before StopAsync).
+        if (streaming)
+        {
+            using JsonRpcResponse response = ctx.Module.trace_filter(filter);
+            await ctx.AddressIndex!.StopAsync();
+            JToken result = JToken.Parse(Encoding.UTF8.GetString(await Serialize(response)))["result"]!;
+            Assert.That(result.Select(static t => (string?)t["action"]!["to"]), Is.EqualTo(new[] { TestItem.AddressB.ToString(), TestItem.AddressC.ToString() }));
+        }
+        else
+        {
+            await ctx.AddressIndex!.StopAsync();
+            JToken result = await ctx.FilterResultAsync(filter);
+            Assert.That(result.Select(static t => (string?)t["action"]!["to"]), Is.EqualTo(new[] { TestItem.AddressB.ToString(), TestItem.AddressC.ToString() }));
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_with_address_index_traces_deleted_candidate_live([Values] bool streaming)
+    {
+        await using IndexedTraceFilterContext ctx = new(streaming: streaming, enableIndex: true);
+        ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressB)]);
+        ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)]);
+        await ctx.BuildIndexAsync();
+
+        Block candidateBlock = ctx.Blocks[2];
+        ParityLikeTxTrace candidateTrace = ctx.Traces[2][0];
+        ctx.Store.Remove(candidateBlock.Hash!.Bytes);
+        ctx.InnerModule.trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == candidateBlock.Hash), Arg.Any<string?>())
+            .Returns(_ => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(ParityTxTraceFromStore.FromTxTrace(candidateTrace).ToArray()));
+
+        ctx.Serializer.Reset();
+        JToken result = await ctx.FilterResultAsync(new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest, FromAddress = [TestItem.AddressA] });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(JToken.Parse(Serializer.Serialize(ParityTxTraceFromStore.FromTxTrace(candidateTrace)))).Using(JToken.EqualityComparer));
+            Assert.That(ctx.Serializer.DeserializeCount, Is.Zero);
+            ctx.InnerModule.Received(1).trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == candidateBlock.Hash), Arg.Any<string?>());
+            ctx.InnerModule.DidNotReceive().trace_filter(Arg.Any<TraceFilterForRpc>());
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_fails_before_streaming_when_unstored_block_lacks_state(
+        [Values] bool streaming,
+        [Values] bool prunedParent,
+        [Values] bool indexed)
+    {
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        stateReader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(true);
+        await using IndexedTraceFilterContext ctx = new(streaming: streaming, enableIndex: indexed, fromBlock: 1, lag: indexed ? 2 : 0, stateReader: stateReader);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressB)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressC)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressD)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressE)]);
+        if (indexed) await ctx.BuildIndexAsync();
+
+        // Block 4 (suffix when indexed) is unstored and lacks state (either its own or its parent's).
+        Block unstoredBlock = ctx.Blocks[4];
+        Block prunedBlock = prunedParent ? ctx.Blocks[3] : unstoredBlock;
+        ctx.Store.Remove(unstoredBlock.Hash!.Bytes);
+        stateReader.HasStateForBlock(Arg.Is<BlockHeader?>(h => h != null && h.Hash == prunedBlock.Hash)).Returns(false);
+
+        ctx.Serializer.Reset();
+        using ResultWrapper<IEnumerable<ParityTxTraceFromStore>> response = ctx.Module.trace_filter(new TraceFilterForRpc
+        {
+            FromBlock = new(1),
+            ToBlock = BlockParameter.Latest,
+            FromAddress = [TestItem.AddressA],
+        });
+        JObject parsed = JObject.Parse(Encoding.UTF8.GetString(await Serialize(response)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.Result.ResultType, Is.EqualTo(ResultType.Failure));
+            Assert.That(response.ErrorCode, Is.EqualTo(ErrorCodes.ResourceUnavailable));
+            Assert.That((int?)parsed["error"]?["code"], Is.EqualTo(ErrorCodes.ResourceUnavailable), parsed.ToString());
+            Assert.That((string?)parsed["error"]?["message"], Does.Contain($"No state available for block {prunedBlock.Number}"), parsed.ToString());
+            Assert.That(parsed["result"], Is.Null);
+            Assert.That(ctx.Serializer.DeserializeCount, Is.Zero);
+            ctx.InnerModule.DidNotReceive().trace_block(Arg.Any<BlockParameter>(), Arg.Any<string?>());
+            ctx.InnerModule.DidNotReceive().trace_filter(Arg.Any<TraceFilterForRpc>());
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_ignores_pruned_state_for_stored_blocks([Values] bool streaming)
+    {
+        IStateReader stateReader = Substitute.For<IStateReader>();
+        stateReader.HasStateForBlock(Arg.Any<BlockHeader?>()).Returns(true);
+        await using IndexedTraceFilterContext ctx = new(streaming: streaming, enableIndex: false, stateReader: stateReader);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressB)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressC)]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressD)]);
+
+        // Block 1 is stored and its state is pruned; block 3 is unstored with state available (both block 3 and parent block 2).
+        stateReader.HasStateForBlock(Arg.Is<BlockHeader?>(h => h != null && h.Hash == ctx.Blocks[1].Hash)).Returns(false);
+        Block unstoredBlock = ctx.Blocks[3];
+        ParityLikeTxTrace liveTrace = ctx.Traces[3][0];
+        ctx.Store.Remove(unstoredBlock.Hash!.Bytes);
+        ctx.InnerModule.trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == unstoredBlock.Hash), Arg.Any<string?>())
+            .Returns(_ => ResultWrapper<IEnumerable<ParityTxTraceFromStore>>.Success(ParityTxTraceFromStore.FromTxTrace(liveTrace).ToArray()));
+
+        JToken result = await ctx.FilterResultAsync(new TraceFilterForRpc { FromBlock = new(1), ToBlock = BlockParameter.Latest });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Select(static t => (string?)t["action"]!["to"]),
+                Is.EqualTo(new[] { TestItem.AddressB.ToString(), TestItem.AddressC.ToString(), TestItem.AddressD.ToString() }));
+            ctx.InnerModule.Received(1).trace_block(Arg.Is<BlockParameter>(p => p.BlockHash == unstoredBlock.Hash), Arg.Any<string?>());
+            ctx.InnerModule.DidNotReceive().trace_filter(Arg.Any<TraceFilterForRpc>());
+        }
+    }
+
+    [Test]
+    public async Task trace_filter_with_address_index_stops_early_in_windowed_fallback_when_index_stops_mid_request()
+    {
+        await using IndexedTraceFilterContext ctx = new(streaming: true, enableIndex: true, parallelization: 1);
+        for (int i = 0; i < 140; i++)
+        {
+            ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressB)]);
+        }
+
+        await ctx.BuildIndexAsync();
+        ctx.Serializer.Reset();
+
+        using JsonRpcResponse response = ctx.Module.trace_filter(new TraceFilterForRpc
+        {
+            FromBlock = new(1),
+            ToBlock = BlockParameter.Latest,
+            FromAddress = [TestItem.AddressA],
+            Count = 1,
+        });
+        await ctx.AddressIndex!.StopAsync();
+        JToken result = JToken.Parse(Encoding.UTF8.GetString(await Serialize(response)))["result"]!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count(), Is.EqualTo(1));
+            Assert.That(ctx.Serializer.DeserializeCount, Is.LessThanOrEqualTo(64));
+        }
+    }
+
+    private static void PopulateDiverseChain(IndexedTraceFilterContext ctx)
+    {
+        ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)], [TestItem.AddressE]);
+        ctx.AddBlock([Call(TestItem.AddressA, TestItem.AddressB)]);
+        ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)], [TestItem.AddressE]);
+
+        ParityTraceAction callWithSubtrace = Call(TestItem.AddressA, TestItem.AddressC);
+        callWithSubtrace.Subtraces.Add(Call(TestItem.AddressC, TestItem.AddressF));
+        ctx.AddBlock([callWithSubtrace]);
+
+        ctx.AddBlock([Call(TestItem.AddressB, TestItem.AddressB)]);
+        ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)], [TestItem.AddressF]); // Non-empty block with reward to F.
+        ctx.AddBlock([], [TestItem.AddressF]); // Empty block with reward to F.
+        ctx.AddBlock([], []); // Empty block without rewards.
+        ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)]);
+
+        ParityTraceAction succeededCreate = new() { Type = "create", CallType = "create", CreationMethod = "create", From = TestItem.AddressA, To = CreatedContractAddress, Result = new() { Address = CreatedContractAddress } };
+        ParityTraceAction failedCreate = new() { Type = "create", CallType = "create", CreationMethod = "create", From = TestItem.AddressA, To = FailedCreateAddress, Result = null, Error = "Out of gas" };
+        ctx.AddBlock([succeededCreate, failedCreate]);
+
+        ctx.AddBlock([new() { Type = "call", CallType = "call", From = TestItem.AddressA, To = PrecompiledAddresses.Identity, IsPrecompiled = true }]);
+        ctx.AddBlock([new() { Type = "suicide", From = TestItem.AddressB, To = TestItem.AddressF, Result = null }]);
+        ctx.AddBlock([Call(TestItem.AddressD, TestItem.AddressE)], [TestItem.AddressE]);
+    }
+
+    private sealed class IndexedTraceFilterContext : IAsyncDisposable
+    {
+        private readonly TempPath _tempPath = TempPath.GetTempDirectory();
+        private readonly HyperClockCacheWrapper _cache = new(4_000_000);
+        private readonly IContainer _container;
+        private readonly ParityLikeTraceSerializer _innerSerializer = new(LimboLogs.Instance);
+
+        public ITraceRpcModule InnerModule { get; }
+        public IDb Store { get; }
+        public IBlockTree BlockFinder { get; }
+        public ITraceRpcModule Module { get; }
+        public TraceAddressIndex? AddressIndex { get; }
+        public ResettableCountingSerializer Serializer { get; }
+        public List<Block> Blocks { get; } = [];
+        public Dictionary<int, List<ParityLikeTxTrace>> Traces { get; } = [];
+
+        public IndexedTraceFilterContext(bool streaming, bool enableIndex, int fromBlock = 1, int lag = 0, int parallelization = 0, IStateReader? stateReader = null)
+        {
+            InnerModule = Substitute.For<ITraceRpcModule>();
+            Serializer = new ResettableCountingSerializer(_innerSerializer);
+            TraceStoreConfig traceConfig = new()
+            {
+                Enabled = true,
+                BlocksToKeep = 0,
+                TraceTypes = ParityTraceTypes.Trace | ParityTraceTypes.Rewards,
+                AddressIndexEnabled = enableIndex,
+                AddressIndexFromBlock = fromBlock,
+                AddressIndexLag = lag,
+                DeserializationParallelization = parallelization,
+            };
+            JsonRpcConfig rpcConfig = new() { EnableTracingStreamMode = streaming };
+            DbConfig dbConfig = new();
+            RocksDbConfigFactory rocksConfig = new(dbConfig, new PruningConfig(), new TestHardwareInfo(0), LimboLogs.Instance);
+            RocksDbFactory rocksFactory = new(rocksConfig, dbConfig, _cache, new RealFileSystem(), LimboLogs.Instance, _tempPath.Path);
+
+            ContainerBuilder builder = new ContainerBuilder()
+                .AddModule(new TestNethermindModule(traceConfig, rpcConfig))
+                .AddModule(new TraceStorePlugin(traceConfig, rpcConfig).Module)
+                .AddDecorator<IDbFactory>((_, inner) => enableIndex ? new IndexOnlyDbFactory(inner, rocksFactory) : inner)
+                .AddSingleton<ITraceRpcModule>(InnerModule)
+                .AddSingleton<ITraceSerializer<ParityLikeTxTrace>>(Serializer);
+            if (stateReader is not null)
+            {
+                builder.AddSingleton(stateReader);
+            }
+
+            _container = builder.Build();
+
+            BlockFinder = _container.Resolve<IBlockTree>();
+            Store = _container.ResolveKeyed<IDb>(TraceStorePlugin.DbName);
+            Module = _container.Resolve<ITraceRpcModule>();
+            AddressIndex = _container.ResolveOptional<TraceAddressIndex>();
+
+            Block genesis = Build.A.Block.Genesis.TestObject;
+            BlockFinder.SuggestBlock(genesis);
+            BlockFinder.TryUpdateMainChain(genesis.Header, true, true, genesis);
+            Blocks.Add(genesis);
+        }
+
+        public void AddBlock(ParityTraceAction[]? callActions = null, Address[]? rewardAuthors = null)
+        {
+            callActions ??= [];
+            rewardAuthors ??= [];
+            int number = Blocks.Count;
+            Transaction[] transactions = new Transaction[callActions.Length];
+            for (int i = 0; i < callActions.Length; i++)
+            {
+                transactions[i] = Build.A.Transaction
+                    .WithNonce((ulong)(number * 100 + i))
+                    .WithTo(callActions[i].Type == "create" ? null : callActions[i].To)
+                    .SignedAndResolved(TestItem.PrivateKeyA)
+                    .TestObject;
+            }
+
+            Block block = Build.A.Block
+                .WithParent(Blocks[^1])
+                .WithTransactions(transactions)
+                .WithTimestamp((ulong)number * 12)
+                .TestObject;
+            BlockFinder.SuggestBlock(block);
+            BlockFinder.TryUpdateMainChain(block.Header, true, true, block);
+            Blocks.Add(block);
+
+            List<ParityLikeTxTrace> blockTraces = [with(callActions.Length + rewardAuthors.Length)];
+            for (int i = 0; i < callActions.Length; i++)
+            {
+                blockTraces.Add(new ParityLikeTxTrace
+                {
+                    BlockHash = block.Hash,
+                    BlockNumber = block.Number,
+                    TransactionHash = transactions[i].Hash,
+                    TransactionPosition = i,
+                    Action = callActions[i],
+                });
+            }
+
+            foreach (Address author in rewardAuthors)
+            {
+                blockTraces.Add(new ParityLikeTxTrace
+                {
+                    BlockHash = block.Hash,
+                    BlockNumber = block.Number,
+                    Action = new ParityTraceAction
+                    {
+                        Type = "reward",
+                        CallType = "reward",
+                        Author = author,
+                        RewardType = "block",
+                        Value = 2,
+                        Result = null,
+                    },
+                });
+            }
+
+            Traces[number] = blockTraces;
+            Store.Set(block.Hash!, _innerSerializer.Serialize(blockTraces));
+        }
+
+        public async Task BuildIndexAsync()
+        {
+            Assert.That(AddressIndex, Is.Not.Null);
+            while (await AddressIndex!.BuildNextAsync(CancellationToken.None)) { }
+        }
+
+        public async Task<JToken> FilterResultAsync(TraceFilterForRpc filter)
+        {
+            using JsonRpcResponse response = Module.trace_filter(filter);
+            byte[] serialized = await Serialize(response);
+            JObject parsed = JObject.Parse(Encoding.UTF8.GetString(serialized));
+            Assert.That(parsed["error"], Is.Null, parsed.ToString());
+            return parsed["result"]!;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _container.DisposeAsync();
+            _cache.Dispose();
+            _tempPath.Dispose();
+        }
+
+        private sealed class IndexOnlyDbFactory(IDbFactory inner, IDbFactory index) : IDbFactory
+        {
+            public IDb CreateDb(DbSettings settings) => inner.CreateDb(settings);
+            public IColumnsDb<T> CreateColumnsDb<T>(DbSettings settings) where T : struct, Enum =>
+                (settings.DbName == TraceAddressIndex.DbName ? index : inner).CreateColumnsDb<T>(settings);
+        }
+    }
+
+    private sealed class ResettableCountingSerializer(ITraceSerializer<ParityLikeTxTrace> inner) : ITraceSerializer<ParityLikeTxTrace>
+    {
+        private int _deserializeCount;
+
+        public int DeserializeCount => Volatile.Read(ref _deserializeCount);
+        public Action? OnDeserialize { get; set; }
+        public void Reset() => Volatile.Write(ref _deserializeCount, 0);
+
+        public List<ParityLikeTxTrace>? Deserialize(Span<byte> serialized)
+        {
+            Interlocked.Increment(ref _deserializeCount);
+            OnDeserialize?.Invoke();
+            return inner.Deserialize(serialized);
+        }
+
+        public List<ParityLikeTxTrace>? Deserialize(Stream serialized)
+        {
+            Interlocked.Increment(ref _deserializeCount);
+            OnDeserialize?.Invoke();
+            return inner.Deserialize(serialized);
+        }
+
+        public byte[] Serialize(IReadOnlyCollection<ParityLikeTxTrace> traces) => inner.Serialize(traces);
     }
 
     private sealed class TestContext : IDisposable

@@ -273,6 +273,63 @@ public class ReceiptsRegenerationTests
     }
 
     [Test]
+    public void Prefetch_forwards_to_inner_receipt_finder([Values(null, true, false)] bool? prefetchBodies)
+    {
+        PrefetchRecordingReceiptFinder inner = new();
+        ReceiptsRegenerator regenerator = new(
+            Substitute.For<IShareableOverridableEnvSource<ReceiptsRegenerationEnv>>(),
+            new TestSpecProvider(Frontier.Instance),
+            Substitute.For<IEthereumEcdsa>(),
+            NoPoS.Instance,
+            LimboLogs.Instance);
+        RegeneratingReceiptFinder finder = new(inner, Substitute.For<IReceiptStorage>(), _chain.BlockFinder, regenerator);
+        (ulong Number, ValueHash256 Hash)[] blocks = [(3UL, TestItem.KeccakA.ValueHash256), (5UL, TestItem.KeccakB.ValueHash256)];
+
+        if (prefetchBodies is { } flag)
+        {
+            finder.Prefetch(blocks, flag);
+        }
+        else
+        {
+            finder.Prefetch(blocks);
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(inner.LastBlocks, Is.EqualTo(blocks));
+            Assert.That(inner.LastPrefetchBodies, Is.EqualTo(prefetchBodies));
+        }
+    }
+
+    private sealed class PrefetchRecordingReceiptFinder : IReceiptFinder
+    {
+        public (ulong Number, ValueHash256 Hash)[] LastBlocks { get; private set; }
+        public bool? LastPrefetchBodies { get; private set; }
+
+        public Hash256 FindBlockHash(Hash256 txHash) => null;
+        public TxReceipt[] Get(Block block, bool recover = true, bool recoverSender = true) => [];
+        public TxReceipt[] Get(Hash256 blockHash, bool recover = true) => [];
+        public bool CanGetReceiptsByHash(ulong blockNumber) => true;
+        public bool TryGetReceiptsIterator(ulong blockNumber, Hash256 blockHash, out ReceiptsIterator iterator)
+        {
+            iterator = default;
+            return false;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks)
+        {
+            LastBlocks = blocks.ToArray();
+            LastPrefetchBodies = null;
+        }
+
+        public void Prefetch(ReadOnlySpan<(ulong Number, ValueHash256 Hash)> blocks, bool prefetchBodies)
+        {
+            LastBlocks = blocks.ToArray();
+            LastPrefetchBodies = prefetchBodies;
+        }
+    }
+
+    [Test]
     public async Task Wiring_decorates_the_receipt_finder_when_recovery_is_enabled()
     {
         using RecoverReceiptsBlockchain chain = await RecoverReceiptsBlockchain.Create();
