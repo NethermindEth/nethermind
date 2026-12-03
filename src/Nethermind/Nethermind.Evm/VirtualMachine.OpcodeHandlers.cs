@@ -105,11 +105,12 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     internal const int FallbackHandlersOffset = byte.MaxValue + 1;
 
     /// <summary>
-    /// Whether the dispatch tables for <typeparamref name="TTracingInst"/> hold fast paths and so carry the fallback half:
-    /// untraced tables under <see cref="GasPolicy.EthereumGasPolicy"/>, where <see cref="IOpcodeBody.HasUntracedFastPath"/> can be true.
+    /// Whether the ordinary untraced dispatch table for <typeparamref name="TTracingInst"/> holds fast paths and so carries the fallback half.
+    /// The cold full-width table deliberately keeps only checked handlers, even under <see cref="GasPolicy.EthereumGasPolicy"/>.
     /// </summary>
     private static bool TablesHaveFastPaths<TTracingInst>() where TTracingInst : struct, IFlag =>
-        !TTracingInst.IsActive && DispatchFlags.UntracedFastPaths && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        typeof(TTracingInst) == typeof(OffFlag)
+            && DispatchFlags.UntracedFastPaths && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
 
     internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
         GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec, bool opcodeHooks = false)
