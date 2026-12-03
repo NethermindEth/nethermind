@@ -236,6 +236,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
             Eip8038TransitionTimestamp = parameters.Eip8038TransitionTimestamp,
             Eip8282TransitionTimestamp = parameters.Eip8282TransitionTimestamp,
             Eip8141TransitionTimestamp = parameters.Eip8141TransitionTimestamp,
+            Eip8288TransitionTimestamp = parameters.Eip8288TransitionTimestamp,
             Eip8250TransitionTimestamp = parameters.Eip8250TransitionTimestamp,
             Eip8272TransitionTimestamp = parameters.Eip8272TransitionTimestamp,
             Eip7906TransitionTimestamp = parameters.Eip7906TransitionTimestamp,
@@ -438,6 +439,7 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
         bool builderRequestsEnabled = parameters.Eip8282TransitionTimestamp is not null && genesisHeader.Timestamp >= parameters.Eip8282TransitionTimestamp;
         bool blockAccessListsEnabled = parameters.Eip7928TransitionTimestamp is not null && genesisHeader.Timestamp >= parameters.Eip7928TransitionTimestamp;
         bool slotNumberEnabled = parameters.Eip7843TransitionTimestamp is not null && genesisHeader.Timestamp >= parameters.Eip7843TransitionTimestamp;
+        bool dependencyProofEnabled = parameters.Eip8288TransitionTimestamp is not null && genesisHeader.Timestamp >= parameters.Eip8288TransitionTimestamp;
 
         if (withdrawalsEnabled)
         {
@@ -476,6 +478,12 @@ public class ChainSpecLoader(IJsonSerializer serializer, ILogManager logManager)
         if (slotNumberEnabled)
         {
             genesisHeader.SlotNumber = chainSpecJson.Genesis.SlotNumber ?? 0;
+        }
+
+        if (dependencyProofEnabled)
+        {
+            genesisHeader.DependencyProofHash = Keccak.OfAnEmptyString;
+            genesisHeader.BlockDepsHash = Keccak.OfAnEmptyString;
         }
 
         chainSpec.Genesis = !blockAccessListsEnabled ?

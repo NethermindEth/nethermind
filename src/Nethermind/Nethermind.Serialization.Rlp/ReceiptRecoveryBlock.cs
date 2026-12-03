@@ -61,6 +61,7 @@ public struct ReceiptRecoveryBlock
         RlpReader decoderContext = new(transactionData.Span);
         TxDecoder.Instance.Decode(ref decoderContext, ref _txBuffer, RlpBehaviors.AllowUnsigned | _inputMode, transactionData);
         Transaction tx = _txBuffer ?? throw new RlpReaderException("Transaction decoding returned null.");
+        FrameTxId.Assign(tx, FrameTxId.AppliesTo(Header));
         Hash256? _ = tx.Hash; // Force Hash evaluation
         _currentTransactionPosition += decoderContext.BytesRead;
 
@@ -79,7 +80,9 @@ public struct ReceiptRecoveryBlock
         for (int i = 0; i < index; i++) reader.SkipItem();
         Transaction? transaction = new();
         TxDecoder.Instance.Decode(ref reader, ref transaction, _inputMode);
-        return transaction ?? throw new RlpReaderException("Transaction decoding returned null.");
+        if (transaction is null) throw new RlpReaderException("Transaction decoding returned null.");
+        FrameTxId.Assign(transaction, FrameTxId.AppliesTo(Header));
+        return transaction;
     }
 
     /// <summary>Returns the hash of the next transaction without decoding its fields.</summary>
@@ -104,7 +107,7 @@ public struct ReceiptRecoveryBlock
         if (transactionHash is null)
         {
             transaction.Hash = transactionHash = transaction.Type == TxType.FrameTx
-                ? FrameTxHash.Compute(transaction)
+                ? FrameTxId.Compute(transaction, FrameTxId.AppliesTo(Header))
                 : TxDecoder.Instance.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
         }
 
@@ -121,7 +124,7 @@ public struct ReceiptRecoveryBlock
         }
 
         ReadOnlySpan<byte> hashInput = ReadNextTransactionHashInput(out int encodedLength);
-        ValueHash256 hash = hashInput[0] == (byte)TxType.FrameTx ? FrameTxHash.ComputeValue(hashInput) : ValueKeccak.Compute(hashInput);
+        ValueHash256 hash = hashInput is [(byte)TxType.FrameTx, ..] ? FrameTxId.Compute(hashInput, FrameTxId.AppliesTo(Header), _inputMode) : ValueKeccak.Compute(hashInput);
         _currentTransactionPosition += encodedLength;
         _currentTransactionIndex++;
         return hash;

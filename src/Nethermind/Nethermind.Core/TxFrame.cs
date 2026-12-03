@@ -185,6 +185,9 @@ public class TxFrame(FrameMode mode, FrameFlags flags, Address? target, ulong ex
     /// <summary>Whether a proof frame's <c>msg</c> is zero, so its claim is over the canonical signature hash.</summary>
     public bool ProvesSigHash => GetProofMsg().IndexOfAnyExcept((byte)0) < 0;
 
+    /// <summary>Whether the verified dependency proof of the block carrying this stripped proof frame proves its claim.</summary>
+    public bool IsProofAggregated { get; internal set; }
+
     private Secp256k1Recovery? _secp256k1Recovery;
 
     /// <summary>Records the signer a <c>SECP256K1_VERIFIER</c> proof recovers to over <paramref name="message"/>, so block

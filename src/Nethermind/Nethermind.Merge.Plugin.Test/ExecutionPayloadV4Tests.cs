@@ -235,17 +235,20 @@ public class ExecutionPayloadV4Tests
 
     // Two devnet fixture lines both call their Amsterdam successor Bogota while meaning different
     // things by it, so the label a genesis carries has to decide which newPayload version the node
-    // accepts: inclusion lists move it to V6, frame transactions leave it on Amsterdam's V5.
-    [TestCase("bogotaTime", EngineApiVersions.NewPayload.V6)]
-    [TestCase("eip8141PrototypeTime", EngineApiVersions.NewPayload.V5)]
-    public void ValidateForkOnNewPayload_accepts_the_version_the_genesis_fork_label_selects(string label, int accepted)
+    // accepts: inclusion lists move it to V6, EIP-8288 dependency proofs to V7 and ExecutionPayloadV5.
+    // ExecutionPayloadV5 extends Amsterdam's payload, so EIP-8288 without Amsterdam takes no version at all.
+    [TestCase("bogotaTime", EngineApiVersions.NewPayload.V6, true)]
+    [TestCase("eip8141PrototypeTime", EngineApiVersions.NewPayload.V5, true)]
+    [TestCase("eip8288PrototypeTime", EngineApiVersions.NewPayload.V7, true)]
+    [TestCase("eip8288PrototypeTime", 0, false)]
+    public void ValidateForkOnNewPayload_accepts_the_version_the_genesis_fork_label_selects(string label, int accepted, bool amsterdam)
     {
         string genesis = $$"""
             {
               "config": {
                 "chainId": 1, "homesteadBlock": 0, "eip150Block": 0, "eip155Block": 0, "eip158Block": 0, "byzantiumBlock": 0,
                 "constantinopleBlock": 0, "petersburgBlock": 0, "istanbulBlock": 0, "berlinBlock": 0, "londonBlock": 0,
-                "shanghaiTime": 0, "amsterdamTime": 15, "{{label}}": 15
+                "shanghaiTime": 0, {{(amsterdam ? "\"amsterdamTime\": 15, " : "")}}"{{label}}": 15
               },
               "difficulty": "0x1",
               "gasLimit": "0x8000000",
@@ -266,6 +269,17 @@ public class ExecutionPayloadV4Tests
             ReceiptsRoot = Keccak.EmptyTreeHash,
             StateRoot = Keccak.EmptyTreeHash,
         };
+        ExecutionPayloadV5 payloadV5 = new()
+        {
+            BlockAccessList = [],
+            SlotNumber = 0,
+            BlockNumber = 1,
+            Timestamp = 15,
+            GasLimit = 30_000_000,
+            ReceiptsRoot = Keccak.EmptyTreeHash,
+            StateRoot = Keccak.EmptyTreeHash,
+            DependencyProof = [],
+        };
 
         using (Assert.EnterMultipleScope())
         {
@@ -273,6 +287,8 @@ public class ExecutionPayloadV4Tests
                 Is.EqualTo(accepted == EngineApiVersions.NewPayload.V5));
             Assert.That(payload.ValidateForkOnNewPayload(specProvider, EngineApiVersions.NewPayload.V6),
                 Is.EqualTo(accepted == EngineApiVersions.NewPayload.V6));
+            Assert.That(payloadV5.ValidateForkOnNewPayload(specProvider, EngineApiVersions.NewPayload.V7),
+                Is.EqualTo(accepted == EngineApiVersions.NewPayload.V7));
         }
     }
 

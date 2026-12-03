@@ -16,6 +16,7 @@ using Nethermind.Config;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Ethash;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.ProofAggregation;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
@@ -528,6 +529,9 @@ public abstract partial class BlockchainTestBase
             .AddSingleton<ISealValidator>(new DifficultyOnlySealValidator(difficultyCalculator))
             .AddSingleton<ITxPool>(NullTxPool.Instance)
             .AddSingleton<IWitnessGeneratingBlockProcessingEnvFactory, WitnessGeneratingBlockProcessingEnvFactory>();
+
+        // The node loads EIP-8288 from its chain spec, which a fixture does not have.
+        if (specProvider.GetFinalSpec().IsEip8288Enabled) containerBuilder.AddModule(new Eip8288Module());
 
         // Wire in the merge module for any post-Merge test (engine API flow OR post-Paris
         // RLP-fed blockchain test). The merge module decorates IHeaderValidator with the
@@ -1078,6 +1082,9 @@ public abstract partial class BlockchainTestBase
         foreach (string fragment in FrameExceptionFragments.Decode)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_FORMAT", fragment);
         yield return ("BlockException.INVALID_DEPENDENCY_PROOF", BlockDependencyProof.TooLarge);
+        foreach (string fragment in (string[])[AggregatedDependencyProofHandler.UnexpectedProof, AggregatedDependencyProof.InvalidProof])
+            yield return ("BlockException.INVALID_DEPENDENCY_PROOF", fragment);
+        yield return ("BlockException.INVALID_BLOCK_DEPS_HASH", AggregatedDependencyProof.DepsHashMismatch);
         yield return ("BlockException.INVALID_DEPENDENCY_PROOF_HASH", BlockDependencyProof.HashMismatch);
         foreach (string fragment in FrameExceptionFragments.FeeOverflow)
         {

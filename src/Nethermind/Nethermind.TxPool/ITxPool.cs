@@ -129,6 +129,9 @@ namespace Nethermind.TxPool
         bool IsKnown(in ValueHash256 hash);
         bool TryGetPendingTransaction(in ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? transaction);
 
+        /// <summary>Gives a decoded transaction the hash the pool keys it by under its head fork.</summary>
+        void AssignTransactionHash(Transaction transaction) { }
+
         /// <summary>
         /// Gets a pending transaction for metadata-only consumers. Blob and cell payloads are
         /// elided from returned blob transactions while commitments and proofs are preserved.

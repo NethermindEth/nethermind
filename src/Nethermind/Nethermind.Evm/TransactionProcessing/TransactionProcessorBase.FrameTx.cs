@@ -1011,6 +1011,14 @@ public abstract partial class TransactionProcessorBase<TGasPolicy>
             return new TransactionSubstate(EvmExceptionType.OutOfGas, isTracingInstructions);
         }
 
+        // EIP-8288: the block's dependency proof, verified before the block executes, stands in for a stripped proof.
+        if (!ZkEvmFlag.IsActive && frame.IsProofStripped)
+        {
+            return frame.IsProofAggregated
+                ? new TransactionSubstate(ReadOnlyMemory<byte>.Empty, refund: 0, destroyList: null, logs: null, shouldRevert: false)
+                : new TransactionSubstate(EvmExceptionType.PrecompileFailure, isTracingInstructions);
+        }
+
         if (isProtocolVerifier)
         {
             return EvaluateProtocolVerifier(frame, verifier, frameContext, spec, entryExecution, isTracingInstructions, TTracing.IsActive);

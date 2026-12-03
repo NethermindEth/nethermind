@@ -449,6 +449,8 @@ public partial class EngineModuleTests
             (Bogota.Instance, EngineApiVersions.NewPayload.V6, ErrorCodes.None),
             (Bogota.Instance, EngineApiVersions.NewPayload.V7, MergeErrorCodes.UnsupportedFork),
             (Eip8141Prototype.Instance, EngineApiVersions.NewPayload.V7, MergeErrorCodes.UnsupportedFork),
+            (Eip8288Prototype.Instance, EngineApiVersions.NewPayload.V5, MergeErrorCodes.UnsupportedFork),
+            (Eip8288Prototype.Instance, EngineApiVersions.NewPayload.V7, ErrorCodes.None),
         ];
 
         foreach ((IReleaseSpec spec, int version, int expectedErrorCode) in cases)

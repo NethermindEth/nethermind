@@ -155,6 +155,7 @@ namespace Ethereum.Test.Base
                 RequestsHash = test.RequestsHash ?? (spec.RequestsEnabled ? ExecutionRequestExtensions.EmptyRequestsHash : null),
                 BlockAccessListHash = spec.IsEip7928Enabled ? Keccak.OfAnEmptySequenceRlp : null,
                 DependencyProofHash = spec.IsDependencyProofEnabled ? Keccak.OfAnEmptyString : null,
+                BlockDepsHash = spec.IsEip8288Enabled ? Keccak.OfAnEmptyString : null,
                 Bloom = spec.IsEip7668Enabled ? Bloom.ZeroLength : null,
                 TxRoot = TxTrie.CalculateRoot(transactions),
                 ReceiptsRoot = test.PostReceiptsRoot,

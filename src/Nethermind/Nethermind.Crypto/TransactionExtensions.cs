@@ -13,7 +13,7 @@ namespace Nethermind.Crypto
 
         public static Hash256 CalculateHash(this Transaction transaction)
             => transaction.Type == TxType.FrameTx
-                ? FrameTxHash.Compute(transaction)
+                ? FrameTxId.Compute(transaction)
                 : _txDecoder.ComputeHash(transaction, RlpBehaviors.SkipTypedWrapping);
     }
 }

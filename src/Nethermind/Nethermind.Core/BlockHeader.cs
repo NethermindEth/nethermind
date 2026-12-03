@@ -100,6 +100,9 @@ public class BlockHeader
     /// <summary>EIP-8141 <c>dependency_proof_hash</c>: the Keccak-256 of the block's dependency proof.</summary>
     public Hash256? DependencyProofHash { get; set; }
 
+    /// <summary>EIP-8288 <c>block_deps_hash</c>: the commitment to the dependencies of the block's stripped proof frames.</summary>
+    public Hash256? BlockDepsHash { get; set; }
+
     public bool HasBody => (TxRoot is not null && TxRoot != Keccak.EmptyTreeHash)
                            || (UnclesHash is not null && UnclesHash != Keccak.OfAnEmptySequenceRlp)
                            || (WithdrawalsRoot is not null && WithdrawalsRoot != Keccak.EmptyTreeHash)
@@ -158,6 +161,10 @@ public class BlockHeader
         if (DependencyProofHash is not null)
         {
             builder.AppendLine($"{indent}DependencyProofHash: {DependencyProofHash}");
+        }
+        if (BlockDepsHash is not null)
+        {
+            builder.AppendLine($"{indent}BlockDepsHash: {BlockDepsHash}");
         }
 
         return builder.ToString();
@@ -244,6 +251,7 @@ public class BlockHeader
         dst.ParentBeaconBlockRoot = ParentBeaconBlockRoot;
         dst.SlotNumber = SlotNumber;
         dst.DependencyProofHash = DependencyProofHash;
+        dst.BlockDepsHash = BlockDepsHash;
         dst.BlockAccessListHash = BlockAccessListHash;
         dst.BlobGasUsed = BlobGasUsed;
         dst.ExcessBlobGas = ExcessBlobGas;

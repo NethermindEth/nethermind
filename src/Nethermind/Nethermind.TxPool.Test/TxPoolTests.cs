@@ -3916,6 +3916,22 @@ namespace Nethermind.TxPool.Test
             }
         }
 
+        /// <summary>The pool hashes a frame transaction under its head's fork: with the EIP-8288 id once that fork is active,
+        /// and with the hash of its encoding before it.</summary>
+        [Test]
+        public void AssignTransactionHash_FollowsTheHeadFork([Values] bool eip8288)
+        {
+            _txPool = CreatePool(new TxPoolConfig(), new TestSpecProvider(eip8288 ? Eip8288Prototype.Instance : Eip8141Prototype.Instance));
+            Transaction tx = FrameTxProofFilterTests.SignedWithProof(TestItem.PrivateKeyA, FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA),
+                FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes));
+            tx.Hash = FrameTxId.Compute(tx, stable: false);
+            Assume.That(FrameTxId.Compute(tx, stable: true), Is.Not.EqualTo(tx.Hash));
+
+            _txPool.AssignTransactionHash(tx);
+
+            Assert.That(tx.Hash, Is.EqualTo(FrameTxId.Compute(tx, stable: eip8288)));
+        }
+
         [Test]
         public void SubmitTx_FrameTransaction_AcceptedWhenEip8141Active()
         {

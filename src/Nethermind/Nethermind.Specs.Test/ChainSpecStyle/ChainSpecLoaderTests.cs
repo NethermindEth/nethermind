@@ -10,6 +10,7 @@ using Nethermind.Consensus.Ethash;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.ExecutionRequest;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Logging;
@@ -257,6 +258,30 @@ public class ChainSpecLoaderTests
             Assert.That(new ChainSpecBasedSpecProvider(chainSpec).GenesisSpec.IsEip8282Enabled, Is.EqualTo(activeAtGenesis));
             Assert.That(chainSpec.Genesis!.Header.RequestsHash, Is.EqualTo(activeAtGenesis ? ExecutionRequestExtensions.EmptyRequestsHash : null));
         }
+    }
+
+    /// <summary>The dependency proof carries EIP-8288's proof version, so EIP-8141 alone leaves blocks without one and
+    /// the EIP-8288 handler is never asked to judge a block before EIP-8288 is active.</summary>
+    [TestCase("eip8141TransitionTimestamp", false)]
+    [TestCase("eip8288TransitionTimestamp", true)]
+    public void Dependency_proof_is_enabled_by_eip8288_only(string transitionParam, bool enabled)
+    {
+        IReleaseSpec spec = new ChainSpecBasedSpecProvider(LoadChainSpecWithTransition(transitionParam, 0)).GenesisSpec;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(spec.IsDependencyProofEnabled, Is.EqualTo(enabled));
+            Assert.That(Eip8141Prototype.Instance.IsDependencyProofEnabled, Is.False);
+            Assert.That(Eip8288Prototype.Instance.IsDependencyProofEnabled, Is.True);
+        }
+    }
+
+    [Test]
+    public void Genesis_commits_to_the_empty_dependency_proof_when_eip8288_is_active([Values(0ul, 1ul)] ulong transitionTimestamp)
+    {
+        ChainSpec chainSpec = LoadChainSpecWithTransition("eip8288TransitionTimestamp", transitionTimestamp);
+
+        Assert.That(chainSpec.Genesis!.Header.DependencyProofHash, Is.EqualTo(transitionTimestamp == 0 ? Keccak.OfAnEmptyString : null));
     }
 
     [Test]
