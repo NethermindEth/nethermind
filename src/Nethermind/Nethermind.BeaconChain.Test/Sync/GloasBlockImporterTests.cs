@@ -120,12 +120,48 @@ public class GloasBlockImporterTests
         PostStateCache states = (PostStateCache)typeof(BlockImporter).GetField("_states", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(importer)!;
         Assert.That(states.GetHeldGloasBlockState(target.Root), Is.Null, "fixture: the target's state is persisted only");
 
-        bool? signed = importer.VerifyEnvelopeSignature(target.Envelope);
+        bool? signed = importer.VerifyGossipEnvelope(target.Envelope);
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That(signed, Is.Null, "an unverified gossip envelope must not buy the decode of a full persisted state");
         Assert.That(states.GetHeldGloasBlockState(target.Root), Is.Null, "the read-back would also evict a live state from the per-block tier");
         Assert.That(importer.ImportEnvelope(target.Envelope), Is.EqualTo(ExecutionPayloadEnvelopeImportResult.Valid), "a req/resp import still reads the persisted state");
+    }
+
+    public enum PayloadStateField
+    {
+        None,
+        ParentHash,
+        Timestamp,
+        Withdrawals,
+    }
+
+    // gloas/p2p-interface.md execution_payload: [REJECT] a payload whose parent hash, timestamp or withdrawals disagree with the block's post-state,
+    // checked before the envelope is accepted; re-signing keeps the signature valid, so only the field decides.
+    [Test]
+    public void Gossip_envelope_check_rejects_a_signed_payload_that_disagrees_with_the_block_post_state([Values] PayloadStateField field)
+    {
+        BlockImporter importer = _chain.CreateImporter(new SignedGloasChain.EnvelopeEngine());
+        SignedGloasChain.Block first = Import(importer, _chain.Next(null, ForkSlot, full: false, 0xA1));
+        SignedGloasChain.Block target = Import(importer, _chain.Next(first, ForkSlot + 1, full: false, 0xA2));
+        SignedExecutionPayloadEnvelope.Decode(SignedExecutionPayloadEnvelope.Encode(target.Envelope), out SignedExecutionPayloadEnvelope envelope);
+        ExecutionPayloadGloas payload = envelope.Message!.Payload!;
+        switch (field)
+        {
+            case PayloadStateField.ParentHash:
+                payload.ParentHash = Keccak.OfAnEmptyString;
+                break;
+            case PayloadStateField.Timestamp:
+                payload.Timestamp++;
+                break;
+            case PayloadStateField.Withdrawals:
+                payload.Withdrawals = [.. payload.Withdrawals ?? [], new SszWithdrawal { Index = 1_000_000, Address = Address.Zero, Amount = 1 }];
+                break;
+        }
+
+        envelope.Signature = ImportableBlobBlock.Sign(ValidatorKey((int)target.Signed.Message!.ProposerIndex), SszRoots.HashTreeRoot(envelope.Message), target.PostState.GetDomain(DomainType.BeaconBuilder));
+
+        Assert.That(importer.VerifyGossipEnvelope(envelope), Is.EqualTo(field == PayloadStateField.None));
     }
 
     [Test]
@@ -1196,7 +1232,7 @@ public class GloasBlockImporterTests
         PubkeyCache pubkeys = new();
         pubkeys.Build(_chain.AnchorState.Validators!);
         BlockImporterFactory factory = new(_chain.Spec, _chain.CreateStore(), pubkeys, engine, new BeaconChainConfig(), LimboLogs.Instance, new DataColumnSidecarPool(),
-            clock: new SlotClock(_chain.Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(_chain.Spec.GenesisTime + (ForkSlot + 1) * _chain.Spec.SecondsPerSlot))));
+            clock: new SlotClock(_chain.Spec, new ManualTimestamper(DateTime.UnixEpoch.AddSeconds(_chain.Spec.GenesisTime + (ForkSlot + 1) * _chain.Spec.SecondsPerSlot))), committees: new());
         IBlockImporter importer = factory.Create(new ForkedBeaconState.OfFulu(_chain.AnchorState), new ForkedSignedBeaconBlock.OfFulu(_chain.AnchorBlock), _chain.AnchorRoot);
         SignedGloasChain.Block first = _chain.Next(null, ForkSlot, full: false, 0xA1, blobCommitments: [default]);
         importer.Import(first.Forked, first.Root, verifySignatures: true);

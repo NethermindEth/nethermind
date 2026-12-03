@@ -72,19 +72,6 @@
         "resolved": "1.4.0",
         "contentHash": "1cnkP90c+zNcRyabjKSA3VYJvpYfkGEpXeekfF8KdTFo3VyUUFOioAsANbG8nsMyedGcmUOqHWd1d3fOXke4VA=="
       },
-      "Common.Logging": {
-        "type": "Transitive",
-        "resolved": "3.4.1",
-        "contentHash": "5eZ/vgEOqzLg4PypZqnJ+wMhhgHyckicbZY4iDxqQ4FtOz0CpdYZ0xQ78aszMzeAJZiLLb5VdR9tPfunVQLz6g==",
-        "dependencies": {
-          "Common.Logging.Core": "3.4.1"
-        }
-      },
-      "Common.Logging.Core": {
-        "type": "Transitive",
-        "resolved": "3.4.1",
-        "contentHash": "wLHldZHvxsSD6Ahonfj00/SkfHfKqO+YT6jsUwVm8Rch1REL9IArHAcSLXxYxYfu5/4ydGtmXvOtaH3AkVPu0A=="
-      },
       "FastEnum.Core": {
         "type": "Transitive",
         "resolved": "2.0.8",
@@ -105,11 +92,6 @@
         "resolved": "2.14.1",
         "contentHash": "lQKvtaTDOXnoVJ20ibTuSIOf2i0uO0MPbDhd1jm238I+U/2ZnRENj0cktKZhtchBMtCUSRQ5v4xBCUbKNmyVMw=="
       },
-      "IPNetwork2": {
-        "type": "Transitive",
-        "resolved": "2.1.2",
-        "contentHash": "DZF2SbtyqukkLSzyu0KqcXUBdhDXQ/K3QWM27vlvdPo3W+iI81pgUCNTwyynNyVc5Q9AIn0znFVVhHGbhiofUg=="
-      },
       "JetBrains.FormatRipper": {
         "type": "Transitive",
         "resolved": "2.4.0",
@@ -127,25 +109,6 @@
         "type": "Transitive",
         "resolved": "1.0.20.1",
         "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
-      },
-      "Makaretu.Dns": {
-        "type": "Transitive",
-        "resolved": "2.0.1",
-        "contentHash": "qe/5w5Q/i2Xz2ZnCq3E49kLAtVFRuuBn40C1mQPWbLDwlHM0KVDzCkFqwxDedv7JgQis66Z9AZKyo1zCTRrdYA==",
-        "dependencies": {
-          "SimpleBase": "1.3.1"
-        }
-      },
-      "Makaretu.Dns.Multicast": {
-        "type": "Transitive",
-        "resolved": "0.27.0",
-        "contentHash": "MTMq3vca9yw8sMW0knox/lZcAkDghmH6FVLTRInJZWbuYE99QI/9k9EujsXusWQ8oDySXb/gX92bfZipKehQgw==",
-        "dependencies": {
-          "Common.Logging": "3.4.1",
-          "IPNetwork2": "2.1.2",
-          "Makaretu.Dns": "2.0.1",
-          "Tmds.LibC": "0.2.0"
-        }
       },
       "Microsoft.Bcl.Cryptography": {
         "type": "Transitive",
@@ -422,11 +385,6 @@
           "Testably.Abstractions.FileSystem.Interface": "10.4.0"
         }
       },
-      "Tmds.LibC": {
-        "type": "Transitive",
-        "resolved": "0.2.0",
-        "contentHash": "+RvLuNHOLW7cxzgDe9yHLoayBgjsuH2/gJtJnuVMxweKrxxYT6TwQNAmt06SFWpjwk68aRcwwD4FfMMA6tZvVA=="
-      },
       "nethermind.abi": {
         "type": "Project",
         "dependencies": {
@@ -463,7 +421,8 @@
           "Nethermind.Merge.Plugin": "[2.4.0-preview, )",
           "Nethermind.Network.Libp2p": "[2.4.0-preview, )",
           "Nethermind.Serialization.Ssz": "[2.4.0-preview, )",
-          "Snappier": "[1.3.1, )"
+          "Snappier": "[1.3.1, )",
+          "YamlDotNet": "[18.1.0, )"
         }
       },
       "nethermind.blockchain": {
@@ -962,22 +921,6 @@
           "Nethermind.Init": "[2.4.0-preview, )",
           "Nethermind.Logging": "[2.4.0-preview, )",
           "Nethermind.Synchronization": "[2.4.0-preview, )"
-        }
-      },
-      "nethermind.optimism": {
-        "type": "Project",
-        "dependencies": {
-          "Google.Protobuf": "[3.36.2, )",
-          "Nethermind.Api": "[2.4.0-preview, )",
-          "Nethermind.Blockchain": "[2.4.0-preview, )",
-          "Nethermind.Consensus": "[2.4.0-preview, )",
-          "Nethermind.Core": "[2.4.0-preview, )",
-          "Nethermind.Init": "[2.4.0-preview, )",
-          "Nethermind.JsonRpc": "[2.4.0-preview, )",
-          "Nethermind.Libp2p.Protocols.PubsubPeerDiscovery": "[1.2.0, )",
-          "Nethermind.Merge.Plugin": "[2.4.0-preview, )",
-          "Nethermind.Network.Libp2p": "[2.4.0-preview, )",
-          "Snappier": "[1.3.1, )"
         }
       },
       "nethermind.portfolioviewer.plugin": {
@@ -1570,17 +1513,6 @@
           "Nethermind.Libp2p.Protocols.Identify": "1.2.0"
         }
       },
-      "Nethermind.Libp2p.Protocols.PubsubPeerDiscovery": {
-        "type": "CentralTransitive",
-        "requested": "[1.2.0, )",
-        "resolved": "1.2.0",
-        "contentHash": "99Ts+sj6uovcjxdyCGmpMvKZrGBNXjlkazqlAQRRIPswoQZYy45SG+k+fT+KvNnzl48AKWsbYBNjHGyJsFLCdg==",
-        "dependencies": {
-          "Makaretu.Dns.Multicast": "0.27.0",
-          "Nethermind.Libp2p.Core": "1.2.0",
-          "Nethermind.Libp2p.Protocols.Pubsub": "1.2.0"
-        }
-      },
       "Nethermind.Libp2p.Protocols.Quic": {
         "type": "CentralTransitive",
         "requested": "[1.2.0, )",
@@ -1740,11 +1672,6 @@
         "resolved": "1.0.20.1",
         "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
       },
-      "Tmds.LibC": {
-        "type": "Transitive",
-        "resolved": "0.2.0",
-        "contentHash": "+RvLuNHOLW7cxzgDe9yHLoayBgjsuH2/gJtJnuVMxweKrxxYT6TwQNAmt06SFWpjwk68aRcwwD4FfMMA6tZvVA=="
-      },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
         "requested": "[2.1.8.1680, )",
@@ -1835,11 +1762,6 @@
         "type": "Transitive",
         "resolved": "1.0.20.1",
         "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
-      },
-      "Tmds.LibC": {
-        "type": "Transitive",
-        "resolved": "0.2.0",
-        "contentHash": "+RvLuNHOLW7cxzgDe9yHLoayBgjsuH2/gJtJnuVMxweKrxxYT6TwQNAmt06SFWpjwk68aRcwwD4FfMMA6tZvVA=="
       },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
@@ -1932,11 +1854,6 @@
         "resolved": "1.0.20.1",
         "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
       },
-      "Tmds.LibC": {
-        "type": "Transitive",
-        "resolved": "0.2.0",
-        "contentHash": "+RvLuNHOLW7cxzgDe9yHLoayBgjsuH2/gJtJnuVMxweKrxxYT6TwQNAmt06SFWpjwk68aRcwwD4FfMMA6tZvVA=="
-      },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
         "requested": "[2.1.8.1680, )",
@@ -2027,11 +1944,6 @@
         "type": "Transitive",
         "resolved": "1.0.20.1",
         "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
-      },
-      "Tmds.LibC": {
-        "type": "Transitive",
-        "resolved": "0.2.0",
-        "contentHash": "+RvLuNHOLW7cxzgDe9yHLoayBgjsuH2/gJtJnuVMxweKrxxYT6TwQNAmt06SFWpjwk68aRcwwD4FfMMA6tZvVA=="
       },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
@@ -2124,11 +2036,6 @@
         "resolved": "1.0.20.1",
         "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
       },
-      "Tmds.LibC": {
-        "type": "Transitive",
-        "resolved": "0.2.0",
-        "contentHash": "+RvLuNHOLW7cxzgDe9yHLoayBgjsuH2/gJtJnuVMxweKrxxYT6TwQNAmt06SFWpjwk68aRcwwD4FfMMA6tZvVA=="
-      },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",
         "requested": "[2.1.8.1680, )",
@@ -2219,11 +2126,6 @@
         "type": "Transitive",
         "resolved": "1.0.20.1",
         "contentHash": "pkiceEqJDQFHjbga3k/oPfTVX9g+GKJZ1VrkuiLhaymt9YNw1Dr7cX9hNuZuNaWcr9WD0moW55k4pMwzQ7JaZQ=="
-      },
-      "Tmds.LibC": {
-        "type": "Transitive",
-        "resolved": "0.2.0",
-        "contentHash": "+RvLuNHOLW7cxzgDe9yHLoayBgjsuH2/gJtJnuVMxweKrxxYT6TwQNAmt06SFWpjwk68aRcwwD4FfMMA6tZvVA=="
       },
       "Ckzg.Bindings": {
         "type": "CentralTransitive",

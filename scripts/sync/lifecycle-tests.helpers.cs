@@ -28,6 +28,11 @@ sealed class LifecycleFixture : IDisposable
     internal int RemoveMetadataStatus { get; set; }
     internal string DeleteError = "";
     internal readonly Queue<string> RunnerResponses = [];
+    internal readonly Queue<(int Status, string Headers, string Error)> RegistrationErrors = [];
+    internal readonly List<TimeSpan> Delays = [];
+    internal string RegisteredRunnerId = "";
+    internal int RunnerLookupStatus { get; set; }
+    internal int RunnerDeleteStatus { get; set; }
     internal string OnlineStatus = "online";
     internal int HttpStatus = 200;
     internal string Transcript = "";
@@ -41,7 +46,7 @@ sealed class LifecycleFixture : IDisposable
     internal string Summary => File.Exists(Environment["GITHUB_STEP_SUMMARY"]) ? File.ReadAllText(Environment["GITHUB_STEP_SUMMARY"]) : "";
     internal async Task<int> Execute(CancellationToken token = default)
     {
-        var lifecycle = new Lifecycle(Run, key => Environment.GetValueOrDefault(key), (_, _) => Task.CompletedTask);
+        var lifecycle = new Lifecycle(Run, key => Environment.GetValueOrDefault(key), (wait, _) => { Delays.Add(wait); return Task.CompletedTask; });
         var original = Console.Out;
         var originalError = Console.Error;
         using var output = new StringWriter();
@@ -61,8 +66,12 @@ sealed class LifecycleFixture : IDisposable
             {
                 var request = JsonNode.Parse(input!)!;
                 Cases.Equal("_work", request["work_folder"]!.ToString());
-                return Task.FromResult(new CommandResult(0, """{"runner":{"id":42},"encoded_jit_config":"ZmFrZQ=="}"""));
+                if (RegistrationErrors.TryDequeue(out var failure))
+                    return Task.FromResult(new CommandResult(1, failure.Status == 0 ? "" : $"HTTP/2.0 {failure.Status} Error\nContent-Type: application/json\r\n{failure.Headers}\r\n", failure.Error));
+                return Task.FromResult(new CommandResult(0, "HTTP/2.0 201 Created\nContent-Type: application/json\r\n\r\n" + """{"runner":{"id":42},"encoded_jit_config":"ZmFrZQ=="}"""));
             }
+            if (arguments.Contains("--paginate")) return Task.FromResult(new CommandResult(RunnerLookupStatus, RegisteredRunnerId, RunnerLookupStatus == 0 ? "" : "gh: Server Error (HTTP 502)"));
+            if (arguments.Contains("DELETE")) return Task.FromResult(new CommandResult(RunnerDeleteStatus, Error: RunnerDeleteStatus == 0 ? "" : "gh: Service Unavailable (HTTP 503)"));
             return Task.FromResult(new CommandResult(0));
         }
         if (executable == "curl")

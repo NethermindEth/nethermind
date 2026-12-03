@@ -10,7 +10,6 @@ using Nethermind.Logging;
 using Nethermind.Serialization.Json;
 using NSubstitute;
 using NUnit.Framework;
-
 namespace Nethermind.Db.Test.Rpc
 {
     [Parallelizable(ParallelScope.All)]

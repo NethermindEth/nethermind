@@ -49,12 +49,28 @@ public class FlatTrieVerifierTests(FlatLayout layout)
         _logManager = LimboLogs.Instance;
 
         _columnsDb = new SnapshotableMemColumnsDb<FlatDbColumns>();
+        _persistence = CreatePersistence(_columnsDb);
+    }
+
+    private IPersistence CreatePersistence(SnapshotableMemColumnsDb<FlatDbColumns> columnsDb)
+    {
         // These tests seed the Storage column with raw (un-wrapped) bytes after the persistence is built,
         // so slot-presence detection can't kick in — pin the raw encoding up front.
-        BasePersistence.SetSlotEncoding(_columnsDb.GetColumnDb(FlatDbColumns.Metadata), BasePersistence.SlotEncodingRaw);
-        _persistence = IsPreimage
-            ? new PreimageRocksdbPersistence(_columnsDb, _logManager, layout, NullTrieNodeLog.Instance)
-            : new RocksDbPersistence(_columnsDb, _logManager, NullTrieNodeLog.Instance);
+        BasePersistence.SetSlotEncoding(columnsDb.GetColumnDb(FlatDbColumns.Metadata), BasePersistence.SlotEncodingRaw);
+        return IsPreimage
+            ? new PreimageRocksdbPersistence(columnsDb, _logManager, layout, NullTrieNodeLog.Instance)
+            : new RocksDbPersistence(columnsDb, _logManager, NullTrieNodeLog.Instance);
+    }
+
+    /// <summary>
+    /// A sweep of an empty state on the same verifier succeeds only if no mismatch, missing-entry or storage-trie hash
+    /// count of an earlier sweep is left. The account and slot totals do not enter the result, so this does not check them.
+    /// </summary>
+    private void AssertCleanSweepSucceeds(FlatTrieVerifier verifier)
+    {
+        using SnapshotableMemColumnsDb<FlatDbColumns> emptyDb = new();
+        using IPersistence.IPersistenceReader reader = CreatePersistence(emptyDb).CreateReader();
+        Assert.That(verifier.Verify(reader, _trieStore, Keccak.EmptyTreeHash, CancellationToken.None), Is.True, "a clean sweep on the same verifier");
     }
 
     [TearDown]
@@ -293,6 +309,8 @@ public class FlatTrieVerifierTests(FlatLayout layout)
             Assert.That(verifier.Stats.MissingInFlat, Is.EqualTo(1));
             Assert.That(verifier.Stats.MissingInTrie, Is.EqualTo(0));
         }
+
+        AssertCleanSweepSucceeds(verifier);
     }
 
     [Test]
@@ -318,6 +336,8 @@ public class FlatTrieVerifierTests(FlatLayout layout)
             Assert.That(verifier.Stats.MissingInFlat, Is.EqualTo(0));
             Assert.That(verifier.Stats.MissingInTrie, Is.EqualTo(1));
         }
+
+        AssertCleanSweepSucceeds(verifier);
     }
 
     [Test]
@@ -409,6 +429,45 @@ public class FlatTrieVerifierTests(FlatLayout layout)
         }
     }
 
+    [Test]
+    public void Verify_AgainAfterTheFlatStateIsCorrected_CountsFromZero()
+    {
+        // The node keeps one verifier, so a retry must not report the mismatches of the run before it.
+        Address address = TestItem.AddressA;
+        StorageTree storageTree = CreateStorageTree(address, [((UInt256)1, [0x11])]);
+        Account account = new(1, 100, storageTree.RootHash, Keccak.Compute([1]));
+
+        _stateTree.Set(address, account);
+        _stateTree.Commit();
+        Hash256 stateRoot = _stateTree.RootHash;
+
+        WriteAccountToFlat(address, account, new StateId(1, stateRoot));
+        CorruptAccountInFlat(address, new Account(1, 200, storageTree.RootHash, Keccak.Compute([1])));
+        WriteStorageDirectToDb(address, 1, [0xFF]);
+
+        FlatTrieVerifier verifier = new(_logManager);
+        using (IPersistence.IPersistenceReader reader = _persistence.CreateReader())
+        {
+            Assert.That(verifier.Verify(reader, _trieStore, stateRoot, CancellationToken.None), Is.False);
+        }
+
+        // Make flat agree with the trie again.
+        CorruptAccountInFlat(address, account);
+        WriteStorageDirectToDb(address, 1, [0x11]);
+
+        using IPersistence.IPersistenceReader correctedReader = _persistence.CreateReader();
+        bool isOkAgain = verifier.Verify(correctedReader, _trieStore, stateRoot, CancellationToken.None);
+        FlatTrieVerifier freshVerifier = new(_logManager);
+        bool isOkFresh = freshVerifier.Verify(correctedReader, _trieStore, stateRoot, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(isOkFresh, Is.True, "the corrected state verifies on a fresh verifier");
+            Assert.That(isOkAgain, Is.True);
+            Assert.That(verifier.Stats, Is.EqualTo(freshVerifier.Stats));
+        }
+    }
+
     [TestCase(false, Description = "Stale account trie node")]
     [TestCase(true, Description = "Stale storage trie node")]
     public void Verify_TrieNodeRlpNotMatchingHash_Fails(bool inStorageTrie)
@@ -455,6 +514,8 @@ public class FlatTrieVerifierTests(FlatLayout layout)
             Assert.That(verifier.Stats, Is.EqualTo(new FlatTrieVerifier.VerificationStats(
                 AccountCount: 1, SlotCount: 1, MismatchedAccount: 0, MismatchedSlot: 0, MissingInFlat: 0, MissingInTrie: 0)));
         }
+
+        AssertCleanSweepSucceeds(verifier);
     }
 
     // Enough slots that the root and all 16 children are full branches, triggering the partitioned path.

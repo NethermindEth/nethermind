@@ -4,7 +4,6 @@
 #nullable enable
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
@@ -18,6 +17,8 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
+using Nethermind.Core.Test.Db;
+using static Nethermind.Core.Test.Db.SpyFlatColumnsDb;
 using Nethermind.Db;
 using Nethermind.Init;
 using Nethermind.Logging;
@@ -197,6 +198,21 @@ public class FlatStateActivationPolicyTests
 
         bool warned = testLogger.LogList.Any(l => l.Contains("--FlatDb.Layout") && l.Contains(nameof(FlatLayout.FlatInTrie)));
         Assert.That(warned, Is.EqualTo(expectWarn));
+    }
+
+    [Test]
+    public void DoesNotAdviseFlatInTrieLayoutWhenHistoryIsEnabled()
+    {
+        TestLogger testLogger = new();
+        IFlatDbConfig flatDbConfig = CreateFlatDbConfig();
+        flatDbConfig.HistoryEnabled.Returns(true);
+
+        CreatePolicy(
+            flatDbConfig: flatDbConfig,
+            availableMemoryBytes: 8.GiB,
+            logManager: new OneLoggerLogManager(new ILogger(testLogger)));
+
+        Assert.That(testLogger.LogList.Any(l => l.Contains("--FlatDb.Layout") && l.Contains(nameof(FlatLayout.FlatInTrie))), Is.False);
     }
 
     public enum RepairOutcome
@@ -469,29 +485,4 @@ public class FlatStateActivationPolicyTests
             metadata.Set(entry.Key, entry.Value);
     }
 
-    /// <summary>A flat columns DB that reports a configurable repair flag and records the write batch, flush and acknowledge calls in order.</summary>
-    public sealed class SpyFlatColumnsDb : SnapshotableMemColumnsDb<FlatDbColumns>, IColumnsDb<FlatDbColumns>, IDbMeta
-    {
-        public const string WriteEvent = "write";
-        public const string FlushEvent = "flush";
-        public const string AcknowledgeEvent = "acknowledge";
-
-        public List<string> Events { get; } = [];
-
-        public bool WasRepairedOnOpen { get; init; }
-
-        IColumnsWriteBatch<FlatDbColumns> IColumnsDb<FlatDbColumns>.StartWriteBatch()
-        {
-            Events.Add(WriteEvent);
-            return StartWriteBatch();
-        }
-
-        void IDbMeta.Flush(bool onlyWal)
-        {
-            Events.Add(FlushEvent);
-            Flush(onlyWal);
-        }
-
-        void IDbMeta.AcknowledgeRepair() => Events.Add(AcknowledgeEvent);
-    }
 }

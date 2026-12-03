@@ -16,6 +16,7 @@ using Nethermind.Core.Specs;
 using Nethermind.JsonRpc;
 using Nethermind.Merge.Plugin.Data;
 using Nethermind.Merge.Plugin.Handlers;
+using Nethermind.Serialization.Rlp.Eip7928;
 using ValidationResult = Nethermind.Merge.Plugin.Data.ValidationResult;
 
 namespace Nethermind.Merge.Plugin;
@@ -116,24 +117,40 @@ public partial class EngineRpcModule : IEngineRpcModule
         // The converter reads "0x" as the EIP-7668 bloom; before the fork it is the zero bloom, as it always was.
         if (executionPayload.LogsBloom is { IsZeroLength: true } && !releaseSpec.IsEip7668Enabled) executionPayload.LogsBloom = new Bloom();
 
-        ValidationResult validationResult = executionPayloadParams.ValidateParams(releaseSpec, version, _transactionCountGuard, out string? error, out Hash256? latestValidHash);
-        if (validationResult != ValidationResult.Success)
+        ResultWrapper<PayloadStatusV1>? ValidateParams(ExecutionPayloadPreparation? preparation = null, Action? startRecovery = null)
         {
+            ValidationResult validationResult = preparation is null
+                ? executionPayloadParams.ValidateParams(releaseSpec, version, _transactionCountGuard, out string? error, out Hash256? latestValidHash)
+                : preparation.ValidateParams(executionPayloadParams, releaseSpec, version, _transactionCountGuard, startRecovery!, out error, out latestValidHash);
+            if (validationResult == ValidationResult.Success) return null;
             if (_logger.IsWarn) _logger.Warn(error!);
             return validationResult == ValidationResult.Fail
                 ? ResultWrapper<PayloadStatusV1>.Fail(error!, ErrorCodes.InvalidParams)
                 : ResultWrapper<PayloadStatusV1>.Success(PayloadStatusV1.Invalid(latestValidHash, error));
         }
 
-        if (await _locker.WaitAsync(LockTimeout))
+        // Keep recovery serialized with the handler that owns it. A contended call still validates before waiting.
+        NewPayloadHandler? handler = _newPayloadV1Handler as NewPayloadHandler;
+        bool prepareTogether = handler is not null && executionPayload.BlockAccessList is { Length: >= BlockAccessListDecoder.MinParallelPayloadBytes }
+            && Environment.ProcessorCount > 1 && _locker.Wait(0);
+        if (!prepareTogether && ValidateParams() is { } invalid) return invalid;
+
+        if (prepareTogether || await _locker.WaitAsync(LockTimeout))
         {
-            long startTime = Stopwatch.GetTimestamp();
+            long? startTime = null;
             try
             {
+                using ExecutionPayloadPreparation? preparation = prepareTogether ? new(executionPayload, deferRoot: true) : null;
+                if (preparation is not null &&
+                    ValidateParams(preparation, () => handler!.StartSenderRecovery(executionPayload, preparation.SenderRecoveryToken)) is { } rejected)
+                    return rejected;
+                startTime = Stopwatch.GetTimestamp();
                 IDisposable? region = _gcKeeper.TryStartNoGCRegion();
                 try
                 {
-                    ResultWrapper<PayloadStatusV1> result = await _newPayloadV1Handler.HandleAsync(executionPayload);
+                    ResultWrapper<PayloadStatusV1> result = preparation is null
+                        ? await _newPayloadV1Handler.HandleAsync(executionPayload)
+                        : await handler!.HandleAsync(executionPayload, preparation);
                     // The answer is out before the block is committed; the region stays for the commit's allocations
                     // and ends when the block leaves the queue, on the thread that sees it leave.
                     _ = EndNoGCRegionAfterCommitAsync(region, executionPayload.BlockHash);
@@ -157,7 +174,7 @@ public partial class EngineRpcModule : IEngineRpcModule
             }
             finally
             {
-                Metrics.NewPayloadExecutionTime = (long)Stopwatch.GetElapsedTime(startTime).TotalMilliseconds;
+                if (startTime is long started) Metrics.NewPayloadExecutionTime = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 _locker.Release();
             }
         }

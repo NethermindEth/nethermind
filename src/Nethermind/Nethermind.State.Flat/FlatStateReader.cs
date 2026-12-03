@@ -19,6 +19,19 @@ public class FlatStateReader(
     IHistoricalTrieVisitor historicalTrieVisitor
 ) : IStateReader
 {
+    /// <inheritdoc/>
+    public void PrefetchAccounts(BlockHeader? baseBlock, Span<Address> accounts)
+    {
+        if (accounts.IsEmpty) return;
+        using ReadOnlySnapshotBundle reader = GatherForRead(baseBlock, ReaderFlags.None);
+        if (!reader.SupportsPrefetch) return;
+        BasePersistence.AccountSamples buffer = default;
+        Span<Address> samples = buffer;
+        samples = samples[..BasePersistence.FillSamples<Address>(accounts, samples)];
+        IPersistence.PrefetchColumns columns = reader.PlanPrefetch(samples, []);
+        if (columns != IPersistence.PrefetchColumns.None) reader.Prefetch(columns, accounts, [], default);
+    }
+
     public bool TryGetAccount(BlockHeader? baseBlock, Address address, out AccountStruct account)
     {
         using ReadOnlySnapshotBundle reader = GatherForRead(baseBlock, ReaderFlags.None);

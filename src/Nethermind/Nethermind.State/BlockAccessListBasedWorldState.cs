@@ -29,6 +29,8 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     private ReadOnlyBlockAccessList? _suggestedBlockAccessList;
     private BlockHeader? _suggestedBlockHeader;
     private IWorldState? _parentReader;
+    private static readonly ReadOnlyAccountChanges EmptyChanges = new(Address.Zero);
+    internal bool AllowUndeclaredFrameReads { private get; set; }
     private WorldState? _parentWorldState;
     private FrozenDictionary<ValueHash256, (uint Index, byte[] Code)>? _codeChangesByHash;
     private uint _blockAccessIndex = 0;
@@ -83,6 +85,7 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     public void ClearParentReader()
     {
         _readCoverage = null;
+        AllowUndeclaredFrameReads = false;
         _parentReader = null;
         _parentWorldState = null;
         _suggestedBlockAccessList = null;
@@ -97,7 +100,10 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         _lastPureAccount = null;
     }
 
-    public class InvalidBlockLevelAccessListException(BlockHeader block, string message) : InvalidBlockException(block, "InvalidBlockLevelAccessList: " + message);
+    public class InvalidBlockLevelAccessListException(BlockHeader block, string message) : InvalidBlockException(block, "InvalidBlockLevelAccessList: " + message)
+    {
+        internal bool UndeclaredAccess { get; init; }
+    }
 
     public override void AddToBalance(Address address, in UInt256 balanceChange, IReleaseSpec spec, out UInt256 oldBalance) => oldBalance = GetBalance(address);
 
@@ -161,8 +167,12 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
             return;
         }
 
-        ThrowMissingStorage(storageCell);
-        value = default;
+        if (AllowUndeclaredFrameReads)
+        {
+            _parentReader!.Get(in storageCell, out value);
+            return;
+        }
+        throw MissingStorage(storageCell);
     }
 
     public override void GetOriginal(in StorageCell storageCell, out UInt256 value)
@@ -189,8 +199,12 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
             return;
         }
 
-        ThrowMissingStorage(storageCell);
-        value = default;
+        if (AllowUndeclaredFrameReads)
+        {
+            _parentReader!.GetOriginal(in storageCell, out value);
+            return;
+        }
+        throw MissingStorage(storageCell);
     }
 
     /// <remarks>Writes do not reach this state, so its balance is the one at the start of the transaction.</remarks>
@@ -248,6 +262,10 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
 
     public override bool AdoptCode(Address address, in ValueHash256 codeHash, ReadOnlyMemory<byte> code, IReleaseSpec spec)
         => true;
+
+    /// <inheritdoc/>
+    /// <remarks>Reads can come from the current BAL slice even when the parent trie has no pending writes.</remarks>
+    public override bool MayHavePendingStorage(Address address) => true;
 
     public override void Set(in StorageCell storageCell, in UInt256 newValue) { }
 
@@ -491,7 +509,8 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
         ReadOnlyAccountChanges? accountChanges = _suggestedBlockAccessList.GetAccountChanges(address);
         if (accountChanges is null)
         {
-            ThrowMissingAccount(address);
+            if (AllowUndeclaredFrameReads) return EmptyChanges;
+            throw MissingAccount(address);
         }
 
         return accountChanges;
@@ -566,15 +585,13 @@ public class BlockAccessListBasedWorldState(IWorldState state, ILogManager logMa
     private static void ThrowParentReaderAlreadyAttached()
         => throw new InvalidOperationException($"{nameof(_parentReader)} is already attached.");
 
-    [DoesNotReturn, StackTraceHidden]
-    private void ThrowMissingAccount(Address address)
-        => throw new InvalidBlockLevelAccessListException(SuggestedBlockHeader, $"Suggested block-level access list missing account changes for {address} at index {_blockAccessIndex}.");
+    private InvalidBlockLevelAccessListException MissingAccount(Address address)
+        => new(SuggestedBlockHeader, $"Suggested block-level access list missing account changes for {address} at index {_blockAccessIndex}.") { UndeclaredAccess = true };
 
     [DoesNotReturn, StackTraceHidden]
     private ReadOnlyMemory<byte> ThrowMissingAdoptedCode(in ValueHash256 codeHash)
         => throw new InvalidBlockLevelAccessListException(SuggestedBlockHeader, $"Adopted code {codeHash} at index {_blockAccessIndex} is neither declared at a lower index nor in the parent state.");
 
-    [DoesNotReturn, StackTraceHidden]
-    private void ThrowMissingStorage(in StorageCell storageCell)
-        => throw new InvalidBlockLevelAccessListException(SuggestedBlockHeader, $"Storage access for {storageCell.Address} not in block access list at index {_blockAccessIndex}.");
+    private InvalidBlockLevelAccessListException MissingStorage(in StorageCell storageCell)
+        => new(SuggestedBlockHeader, $"Storage access for {storageCell.Address} not in block access list at index {_blockAccessIndex}.") { UndeclaredAccess = true };
 }

@@ -230,6 +230,7 @@ public sealed class FlatStateActivationPolicy
     private static void AdviseLayoutForMemory(IFlatDbConfig flatDbConfig, IHardwareInfo hardwareInfo, ILogger logger)
     {
         if (flatDbConfig.Layout == FlatLayout.FlatInTrie) return;
+        if (flatDbConfig.HistoryEnabled) return;
         if (hardwareInfo.AvailableMemoryBytes >= LowMemoryLayoutThreshold) return;
         if (!logger.IsWarn) return;
 

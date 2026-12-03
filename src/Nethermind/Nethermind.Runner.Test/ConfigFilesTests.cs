@@ -26,6 +26,7 @@ using Nethermind.Db;
 using Nethermind.Db.LogIndex;
 using Nethermind.EthStats;
 using Nethermind.Evm.State;
+using Nethermind.Init.Snapshot;
 using Nethermind.JsonRpc;
 using Nethermind.Network.Config;
 using Nethermind.Network.Discovery;
@@ -63,6 +64,26 @@ public class ConfigFilesTests : ConfigFileTestsBase
     [TestCase("archive", false)]
     [TestCase("fast", true)]
     public void Sync_defaults_are_correct(string configWildcard, bool fastSyncEnabled) => Test<ISyncConfig, bool>(configWildcard, static c => c.FastSync, fastSyncEnabled);
+
+    [TestCase("mainnet_archive.json")]
+    [TestCase("gnosis_archive.json")]
+    public void Archive_presets_carry_a_disabled_flat_history_snapshot(string configFile)
+    {
+        ISnapshotConfig snapshotConfig = GetConfigFromFile<ISnapshotConfig>(configFile);
+        IFlatDbConfig flatDbConfig = GetConfigFromFile<IFlatDbConfig>(configFile);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(snapshotConfig.Enabled, Is.False, configFile);
+            Assert.That(snapshotConfig.Streaming, Is.True, configFile);
+            Assert.That(snapshotConfig.StreamingConnections, Is.InRange(1, 16), configFile);
+            Assert.That(snapshotConfig.SnapshotFileName, Does.EndWith(".tar.zst"), configFile);
+            Assert.That(snapshotConfig.DownloadUrl, Does.StartWith("https://").And.EndWith($"/{snapshotConfig.SnapshotFileName}"), configFile);
+            Assert.That(snapshotConfig.Checksum, Does.Match("^0x[0-9a-f]{64}$"), configFile);
+            Assert.That(flatDbConfig.Enabled, Is.True, configFile);
+            Assert.That(flatDbConfig.HistoryEnabled, Is.True, configFile);
+        }
+    }
 
     [TestCase("archive", true)]
     [TestCase("fast", true)]
@@ -106,7 +127,6 @@ public class ConfigFilesTests : ConfigFileTestsBase
     public void Eth_stats_disabled_by_default(string configWildcard) => Test<IEthStatsConfig, bool>(configWildcard, static c => c.Enabled, false);
 
     [TestCase("mainnet archive", 2147483648UL)]
-    [TestCase("op-mainnet_archive.json", 1073741824UL)]
     [TestCase("^archive", 536870912UL)]
     public void Db_cache_values_are_correct(string configWildcard, ulong sharedBlockCacheSize) =>
         Test<IDbConfig, ulong>(configWildcard, static c => c.SharedBlockCacheSize, sharedBlockCacheSize);

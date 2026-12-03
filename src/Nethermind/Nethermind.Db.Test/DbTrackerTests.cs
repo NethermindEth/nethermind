@@ -19,7 +19,6 @@ using Nethermind.Init.Modules;
 using Nethermind.Logging;
 using NSubstitute;
 using NUnit.Framework;
-
 namespace Nethermind.Db.Test;
 
 public class DbTrackerTests

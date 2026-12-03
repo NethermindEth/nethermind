@@ -97,11 +97,9 @@ public partial class BlockProcessor(
         {
             if (_balManager.ParallelExecutionEnabled)
             {
-                // Some checks run only on the parallel path, so a false positive on a valid block must stand out from
-                // ordinary invalid blocks, even when a sequential retry later accepts it.
+                // Some checks run only on the parallel path, so record these rejections separately.
                 Interlocked.Increment(ref Blockchain.Metrics.ParallelBlockAccessListRejections);
                 if (_logger.IsWarn) _logger.Warn($"Parallel validation rejected block {suggestedBlock.ToString(Block.Format.FullHashAndNumber)} for its block access list: {ex.Message}");
-                if (HasFrameTransaction(suggestedBlock)) throw new BlockAccessListSequentialRetryException(suggestedBlock.Header, ex.Message, ex);
             }
 
             KeepGeneratedBlockAccessList(suggestedBlock, block.GeneratedBlockAccessList);
@@ -228,11 +226,7 @@ public partial class BlockProcessor(
 
         _balManager.Setup(block);
 
-        // EIP-8253: the fork-block nonce bump precedes every pre-execution system call.
-        _balManager.ApplyZeroNonceStorageAccountsTransition(header, spec);
-        _systemContractHandler.StoreBeaconRoot(block, spec, NullTxTracer.Instance);
-        _systemContractHandler.ApplyBlockhashStateChanges(header, spec);
-        CommitState(spec);
+        ApplyPreExecutionChanges(block, spec, blockTracer);
 
         TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
 
@@ -241,6 +235,15 @@ public partial class BlockProcessor(
         TransactionsExecuted?.Invoke(block);
 
         return FinalizeBlock(block, blockTracer, options, spec, receipts);
+    }
+
+    private protected virtual void ApplyPreExecutionChanges(Block block, IReleaseSpec spec, IBlockTracer blockTracer)
+    {
+        // EIP-8253: the fork-block nonce bump precedes every pre-execution system call.
+        _balManager.ApplyZeroNonceStorageAccountsTransition(block.Header, spec);
+        _systemContractHandler.StoreBeaconRoot(block, spec, NullTxTracer.Instance);
+        _systemContractHandler.ApplyBlockhashStateChanges(block.Header, spec);
+        CommitState(spec);
     }
 
     protected virtual TxReceipt[] FinalizeBlock(Block block, IBlockTracer blockTracer, ProcessingOptions options,

@@ -34,7 +34,8 @@ public class TestEnvironmentModule(PrivateKey nodeKey, string? networkGroup) : M
     public const string NodeKey = "NodeKey";
 
     /// <summary>
-    /// Whether RLPx and discovery run over in-memory channels. When disabled, they use real sockets as in production.
+    /// Whether discovery and the DotNetty RLPx transport run over in-memory channels. When disabled, they use real sockets
+    /// as in production, as the socket RLPx transport always does.
     /// </summary>
     public bool InMemoryNetwork { get; init; } = true;
 

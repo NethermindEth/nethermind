@@ -41,6 +41,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     private OptimizedDictionary<AddressAsKey, PerContractState>? _spareStorages;
     private readonly OptimizedDictionary<AddressAsKey, bool> _toUpdateRoots = [];
 
+    internal bool HasRootsToUpdate => _toUpdateRoots.Count > 0;
+
     /// <summary>
     /// <see href="https://eips.ethereum.org/EIPS/eip-1283"/>
     /// </summary>
@@ -60,6 +62,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
     // The low bit belongs to StorageChangeTrace.IsInitialValue; zero means never captured.
     private ulong _originalsRound = 2;
+
+    internal bool HasCachedStorage(Address address) => _storages.ContainsKey(address);
 
     /// <summary>Detects cached storage that would shadow an overlay, since contract reads consult local changes before the backend.</summary>
     internal bool HasCachedStorage(IStateReadOverlay overlay)
@@ -957,43 +961,18 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         bool WasCleared,
         int ChangeIndex);
 
-    /// <summary>A slot index as a map key.</summary>
-    /// <remarks>
-    /// Hashes through <see cref="UInt256Comparer"/>'s run-seeded mixer, as that comparer did when the maps were keyed by
-    /// <see cref="UInt256"/>, but as the key's own <see cref="GetHashCode"/>: the map then calls hash and equality
-    /// directly rather than through an interface call per probe.
-    /// </remarks>
-    private readonly struct SlotKey(in UInt256 index) : IEquatable<SlotKey>
-    {
-        public readonly UInt256 Index = index;
-
-        public bool Equals(SlotKey other) => Index.Equals(in other.Index);
-
-        public override bool Equals(object? obj) => obj is SlotKey other && Equals(other);
-
-        public override int GetHashCode() => UInt256Comparer.Instance.GetHashCode(Index);
-
-        public static implicit operator SlotKey(in UInt256 index) => new(in index);
-
-        public static implicit operator UInt256(in SlotKey key) => key.Index;
-
-        /// <summary>The index viewed in place as a key, where the implicit conversion copies it into a temporary.</summary>
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ref readonly SlotKey Of(in UInt256 index) => ref Unsafe.As<UInt256, SlotKey>(ref Unsafe.AsRef(in index));
-    }
-
     private sealed class DefaultableDictionary()
     {
         /// <summary>A full map of at least this many entries moves into one from <see cref="LargeMaps"/>.</summary>
         private const int GrowIntoLargeAt = 512;
-        private static readonly LargeMapPool<SlotKey, StorageChangeTrace> LargeMaps = new(comparer: null, minRetainedCapacity: GrowIntoLargeAt * 2);
+        private static readonly LargeMapPool<StorageSlotKey, StorageChangeTrace> LargeMaps = new(comparer: null, minRetainedCapacity: GrowIntoLargeAt * 2);
 
         private bool _missingAreDefault;
         private bool _clearedNonEmptyStorage;
-        private OptimizedDictionary<SlotKey, StorageChangeTrace> _dictionary = [];
-        private OptimizedDictionary<SlotKey, StorageChangeTrace>? _spare;
+        private OptimizedDictionary<StorageSlotKey, StorageChangeTrace> _dictionary = [];
+        private OptimizedDictionary<StorageSlotKey, StorageChangeTrace>? _spare;
         // The contract's own map while a pooled large one holds its entries.
-        private OptimizedDictionary<SlotKey, StorageChangeTrace>? _parked;
+        private OptimizedDictionary<StorageSlotKey, StorageChangeTrace>? _parked;
         public int EstimatedSize => _dictionary.Count + (_missingAreDefault ? 1 : 0);
         public int Count => _dictionary.Count;
         public bool HasClear => _missingAreDefault;
@@ -1040,7 +1019,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
         public ClearSnapshot ClearRevertibly(bool clearedNonEmptyStorage)
         {
-            OptimizedDictionary<SlotKey, StorageChangeTrace>? previousEntries = null;
+            OptimizedDictionary<StorageSlotKey, StorageChangeTrace>? previousEntries = null;
             if (_dictionary.Count != 0)
             {
                 previousEntries = _dictionary;
@@ -1078,13 +1057,13 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
         public ref StorageChangeTrace GetValueRefOrAddDefault(in UInt256 storageCellIndex, out bool exists)
         {
-            OptimizedDictionary<SlotKey, StorageChangeTrace> dictionary = _dictionary;
-            if (dictionary.Count == dictionary.Capacity && dictionary.Count >= GrowIntoLargeAt && !dictionary.ContainsKey(SlotKey.Of(in storageCellIndex)))
+            OptimizedDictionary<StorageSlotKey, StorageChangeTrace> dictionary = _dictionary;
+            if (dictionary.Count == dictionary.Capacity && dictionary.Count >= GrowIntoLargeAt && !dictionary.ContainsKey(StorageSlotKey.Of(in storageCellIndex)))
             {
                 GrowIntoLarge();
             }
 
-            ref StorageChangeTrace value = ref _dictionary.GetValueRefOrAddDefault(SlotKey.Of(in storageCellIndex), out exists);
+            ref StorageChangeTrace value = ref _dictionary.GetValueRefOrAddDefault(StorageSlotKey.Of(in storageCellIndex), out exists);
             if (!exists && _missingAreDefault)
             {
                 // Where we know the rest of the tree is empty
@@ -1100,9 +1079,9 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         /// otherwise regrow on the LOH every block or call.</remarks>
         private void GrowIntoLarge()
         {
-            OptimizedDictionary<SlotKey, StorageChangeTrace> current = _dictionary;
-            OptimizedDictionary<SlotKey, StorageChangeTrace> large = LargeMaps.Rent(current.Count * 2);
-            foreach (KeyValuePair<SlotKey, StorageChangeTrace> entry in current) large.Add(entry.Key, entry.Value);
+            OptimizedDictionary<StorageSlotKey, StorageChangeTrace> current = _dictionary;
+            OptimizedDictionary<StorageSlotKey, StorageChangeTrace> large = LargeMaps.Rent(current.Count * 2);
+            foreach (KeyValuePair<StorageSlotKey, StorageChangeTrace> entry in current) large.Add(entry.Key, entry.Value);
 
             if (_parked is null)
             {
@@ -1118,9 +1097,9 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
 
         public ref StorageChangeTrace GetValueRefOrNullRef(in UInt256 storageCellIndex)
-            => ref _dictionary.GetValueRefOrNullRef(SlotKey.Of(in storageCellIndex));
+            => ref _dictionary.GetValueRefOrNullRef(StorageSlotKey.Of(in storageCellIndex));
 
-        public OptimizedDictionary<SlotKey, StorageChangeTrace>.Enumerator GetEnumerator() => _dictionary.GetEnumerator();
+        public OptimizedDictionary<StorageSlotKey, StorageChangeTrace>.Enumerator GetEnumerator() => _dictionary.GetEnumerator();
 
         public void UnmarkClear()
         {
@@ -1129,7 +1108,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
 
         public readonly record struct ClearSnapshot(
-            OptimizedDictionary<SlotKey, StorageChangeTrace>? PreviousEntries,
+            OptimizedDictionary<StorageSlotKey, StorageChangeTrace>? PreviousEntries,
             bool MissingAreDefault,
             bool ClearedNonEmptyStorage);
     }
@@ -1585,7 +1564,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             if (BlockChange.Count == 0) return;
 
             using IWorldStateScopeProvider.IStorageWriteBatch storageWriteBatch = writeBatch.CreateStorageWriteBatch(Address, BlockChange.Count);
-            foreach (KeyValuePair<SlotKey, StorageChangeTrace> kvp in BlockChange)
+            foreach (KeyValuePair<StorageSlotKey, StorageChangeTrace> kvp in BlockChange)
             {
                 storageWriteBatch.Set(kvp.Key, kvp.Value.After);
             }
@@ -1596,7 +1575,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         {
             if (_wasCleared) return true;
 
-            foreach (KeyValuePair<SlotKey, StorageChangeTrace> kvp in BlockChange)
+            foreach (KeyValuePair<StorageSlotKey, StorageChangeTrace> kvp in BlockChange)
             {
                 if (!balChanges.TryGetDeclaredSlotChanges(kvp.Key, out ReadOnlySlotChanges? slotChanges) || slotChanges is null) return true;
             }
