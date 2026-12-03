@@ -94,11 +94,13 @@ public class CodeInfoRepository : ICodeInfoRepository
     }
 
     public IPrecompile? GetPrecompile(Address codeSource, IReleaseSpec vmSpec) =>
-        vmSpec.IsPrecompile(codeSource) ? PrecompileCodeInfo(codeSource).Precompile : null;
+        vmSpec.IsPrecompile(codeSource) ? PrecompileCodeInfo(codeSource).Precompile
+        : ProtocolVerifiers.IsActive(codeSource, vmSpec) ? _localPrecompiles.GetValueOrDefault(codeSource)?.Precompile
+        : null;
 
     public CodeInfo GetDelegatedCodeInfo(Address target, IReleaseSpec vmSpec)
     {
-        if (!vmSpec.IsPrecompile(target))
+        if (!vmSpec.IsPrecompile(target) && !ProtocolVerifiers.IsActive(target, vmSpec))
             return InternalGetCodeInfo(target);
 
         _worldState.RecordAccountAccess(target);

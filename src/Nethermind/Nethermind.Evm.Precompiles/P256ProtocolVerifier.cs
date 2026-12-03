@@ -11,18 +11,18 @@ using Nethermind.Int256;
 
 namespace Nethermind.Evm.Precompiles;
 
-/// <summary>EIP-8141 <c>P256_VERIFIER</c>: succeeds with the word 1 when <c>proof</c> is a canonical P-256 signature of
-/// <c>msg</c> by the public key whose address is <c>key</c>.</summary>
+/// <summary>EIP-8141 <c>P256_VERIFIER</c> protocol verifier: succeeds when <c>proof</c> is a canonical P-256 signature
+/// of <c>msg</c> by the public key whose address is <c>key</c>.</summary>
 /// <remarks>Input <c>key || msg || r || s || qx || qy</c>, 32 bytes each, <c>s</c> low, <c>key</c> the left-padded
-/// <c>keccak256(qx || qy)[12:]</c>; any other input fails.</remarks>
-public sealed class P256VerifierPrecompile : IPrecompile<P256VerifierPrecompile>
+/// <c>keccak256(qx || qy)[12:]</c>; any other input fails. <inheritdoc cref="FrameTxProofVerifier" path="/remarks"/></remarks>
+public sealed class P256ProtocolVerifier : IPrecompile<P256ProtocolVerifier>
 {
     private const int InputLength = 2 * 32 + Eip8141Constants.P256ProofLength;
     private const int AddressOffset = 32 - Address.Size;
 
-    private P256VerifierPrecompile() { }
+    private P256ProtocolVerifier() { }
 
-    public static P256VerifierPrecompile Instance { get; } = new();
+    public static P256ProtocolVerifier Instance { get; } = new();
 
     public static Address Address => Eip8141Constants.P256VerifierAddress;
 
@@ -38,7 +38,7 @@ public sealed class P256VerifierPrecompile : IPrecompile<P256VerifierPrecompile>
         inputData.Length == InputLength ? inputData : ReadOnlyMemory<byte>.Empty;
 
     public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) =>
-        VerifyCached(inputData, releaseSpec) ? FrameTxVerifierResult.Success : Errors.Failed;
+        VerifyCached(inputData, releaseSpec) ? Array.Empty<byte>() : Errors.Failed;
 
     private static bool VerifyCached(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec)
     {

@@ -45,40 +45,17 @@ public class ProofWrapperTests
         Assert.That(ProofWrapperCodec.Normalize(second), Is.EqualTo(ProofWrapperCodec.Normalize(first)));
     }
 
-    /// <summary>EIP-8437: proof bytes readable by execution, or committed to by a digest the aggregate does not show, are not
-    /// omitted, so such a leanSPHINCS proof frame does not make a transaction aggregatable.</summary>
-    [TestCase(FrameFlags.ProofRead)]
+    /// <summary>EIP-8437: proof bytes committed to by a digest the aggregate does not show are not omitted, nor are those of
+    /// a frame with a reserved flag, so such a leanSPHINCS proof frame does not make a transaction aggregatable.</summary>
+    [TestCase((FrameFlags)0x10)]
     [TestCase(FrameFlags.ProofCommit)]
-    public void Normalize_ReadableOrCommittedLeanSphincsProof_IsNull(FrameFlags flags)
+    public void Normalize_FlaggedLeanSphincsProof_IsNull(FrameFlags flags)
     {
         Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
         TxFrame proof = tx.Frames![0];
         tx.Frames[0] = new TxFrame(proof.Mode, flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, proof.Data);
 
         Assert.That(ProofWrapperCodec.Normalize(tx), Is.Null);
-    }
-
-    /// <summary>EIP-8437: transactions whose signature hashes match but whose execution-observable proof bytes differ do not
-    /// share a <c>tx-id</c>.</summary>
-    [Test]
-    public void TxId_ReadableProofBytesDiffer_DiffersWhileTheSignatureHashMatches()
-    {
-        static Transaction Readable(byte fill)
-        {
-            Transaction tx = FrameTxTestFrames.LeanSphincsTx(0, withSecp256k1Claim: false, (TestItem.KeccakA, TestItem.KeccakB));
-            TxFrame proof = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, TestItem.KeccakB.Bytes, fill);
-            tx.Frames![0] = new TxFrame(proof.Mode, FrameFlags.ProofRead, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, proof.Data);
-            return tx;
-        }
-
-        Transaction first = Readable(1);
-        Transaction second = Readable(2);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(FrameTxSigHash.ComputeValue(second), Is.EqualTo(FrameTxSigHash.ComputeValue(first)), "precondition");
-            Assert.That(second.CalculateHash(), Is.Not.EqualTo(first.CalculateHash()));
-        }
     }
 
     [Test]

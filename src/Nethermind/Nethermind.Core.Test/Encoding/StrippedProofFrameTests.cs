@@ -46,15 +46,15 @@ public class StrippedProofFrameTests
         Transaction tx = FrameTxTestFrames.FrameTx(FrameTxTestFrames.Secp256k1Proof(TestItem.AddressA), FrameTxTestFrames.SelfVerify());
         tx.ChainId = 1;
 
-        Assert.That(Decode(Encode(tx)).Hash, Is.EqualTo(Keccak.Compute(Encode(tx))));
+        Assert.That(Decode(Encode(tx)).Hash, Is.EqualTo(FrameTxHash.Compute(tx)));
     }
 
     [Test]
-    public void Id_without_eip8288_is_the_hash_of_the_encoding()
+    public void Id_without_eip8288_is_the_eip8141_hash()
     {
         Transaction tx = MixedTx();
         byte[] encoded = Encode(tx);
-        Hash256 hash = Keccak.Compute(encoded);
+        Hash256 hash = FrameTxHash.Compute(tx);
 
         using (Assert.EnterMultipleScope())
         {
@@ -66,12 +66,12 @@ public class StrippedProofFrameTests
     }
 
     /// <summary>The identity follows the fork of the block or pool a transaction is in, not a process-wide setting: a block
-    /// before EIP-8288 hashes the encoding and one after takes the stable id, side by side.</summary>
+    /// before EIP-8288 takes the EIP-8141 hash and one after takes the stable id, side by side.</summary>
     [Test]
     public void Id_follows_the_fork_of_each_block_and_spec()
     {
         Transaction tx = MixedTx();
-        Hash256 encodingHash = Keccak.Compute(Encode(tx));
+        Hash256 eip8141Hash = FrameTxHash.Compute(tx);
         Hash256 stableId = FrameTxId.Compute(tx, stable: true);
         Block before = Build.A.Block.WithTransactions(tx).TestObject;
         Block after = Build.A.Block.WithTransactions(tx).TestObject;
@@ -79,8 +79,8 @@ public class StrippedProofFrameTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(stableId, Is.Not.EqualTo(encodingHash), "precondition: the transaction has strippable proofs");
-            Assert.That(RoundTrip(before).Transactions[0].Hash, Is.EqualTo(encodingHash));
+            Assert.That(stableId, Is.Not.EqualTo(eip8141Hash), "precondition: the transaction has strippable proofs");
+            Assert.That(RoundTrip(before).Transactions[0].Hash, Is.EqualTo(eip8141Hash));
             Assert.That(RoundTrip(after).Transactions[0].Hash, Is.EqualTo(stableId));
             Assert.That(FrameTxId.OmitsAProof(tx, Eip8141Prototype.Instance), Is.False);
             Assert.That(FrameTxId.OmitsAProof(tx, Eip8288Prototype.Instance), Is.True);
@@ -89,14 +89,14 @@ public class StrippedProofFrameTests
 
     private static Block RoundTrip(Block block) => Rlp.Decode<Block>(Rlp.Encode(block))!;
 
-    public enum Defect { ReadFlag, CommitFlag, OtherVerifier, ShortProof, GasBelowVerifierCost }
+    public enum Defect { ReservedFlag, CommitFlag, OtherVerifier, ShortProof, GasBelowVerifierCost }
 
     [Test]
     public void Decode_refuses_a_stripped_frame_that_cannot_be_aggregated([Values] Defect defect)
     {
         TxFrame lean = FrameTxTestFrames.LeanSphincsProof(TestItem.KeccakA.Bytes, default);
         TxFrame frame = TxFrame.CreateStripped(FrameMode.Proof,
-            defect switch { Defect.ReadFlag => FrameFlags.ProofRead, Defect.CommitFlag => FrameFlags.ProofCommit, _ => FrameFlags.None },
+            defect switch { Defect.ReservedFlag => (FrameFlags)0x10, Defect.CommitFlag => FrameFlags.ProofCommit, _ => FrameFlags.None },
             defect == Defect.OtherVerifier ? Eip8141Constants.P256VerifierAddress : lean.Target,
             defect == Defect.GasBelowVerifierCost ? Eip8288Dependencies.StrippedFrameMinGas - 1 : lean.ExecutionGasLimit,
             0, UInt256.Zero, lean.Data[..TxFrame.ClaimLength], defect == Defect.ShortProof ? lean.Proof.Length - 1 : lean.Proof.Length);

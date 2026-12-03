@@ -49,7 +49,7 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([SenderProof(), DefaultSelfVerify(0, PrefixFrameGas)]);
+                return FrameTx([SenderProof(), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.Resolved, Sender);
 
         // The sponsor's pay frame runs code unverified at admission, so a third party is never named natively.
@@ -68,13 +68,13 @@ public class FrameTxPayerResolverTests
             {
                 DefaultCodeAccount(state, Sender);
                 DefaultCodeAccount(state, Sponsor);
-                return FrameTx([SenderProof(), Secp256k1Proof(Sponsor), DefaultSelfVerify(0, PrefixFrameGas), Pay(Sponsor, PrefixFrameGas)]);
+                return FrameTx([SenderProof(), Secp256k1Proof(Sponsor), SelfVerify(PrefixFrameGas), Pay(Sponsor, PrefixFrameGas)]);
             }, FrameTxPayerOutcome.RequiresSimulation, null);
 
         // A never-seen sender reads as default (empty) code, but approving payment also creates the
         // account, a state charge the frame's budget may not cover.
         yield return Case("SelfVerify_NonExistentSender_RequiresSimulation",
-            _ => FrameTx([SenderProof(), DefaultSelfVerify(0, PrefixFrameGas)]),
+            _ => FrameTx([SenderProof(), SelfVerify(PrefixFrameGas)]),
             FrameTxPayerOutcome.RequiresSimulation, null);
 
         // Budgeting the creation charge covers the worst case, so the shortcut needs no lookup to know it.
@@ -88,14 +88,14 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([SenderProof(), DefaultSelfVerify(0, Eip8038Constants.WarmAccess - 1)]);
+                return FrameTx([SenderProof(), SelfVerify(Eip8038Constants.WarmAccess - 1)]);
             }, FrameTxPayerOutcome.RequiresSimulation, null);
 
         yield return Case("SelfVerify_FrameCoveringItsEntryCharge_PayerIsSender",
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([SenderProof(), DefaultSelfVerify(0, Eip8038Constants.WarmAccess)]);
+                return FrameTx([SenderProof(), SelfVerify(Eip8038Constants.WarmAccess)]);
             }, FrameTxPayerOutcome.Resolved, Sender);
 
         // EIP-8250: a fresh key's slot is a state charge, and a frame budgeting none of it cannot afford
@@ -104,7 +104,7 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                Transaction tx = FrameTx([SenderProof(), DefaultSelfVerify(0, PrefixFrameGas)]);
+                Transaction tx = FrameTx([SenderProof(), SelfVerify(PrefixFrameGas)]);
                 tx.NonceKeys = [UInt256.One];
                 return tx;
             }, FrameTxPayerOutcome.RequiresSimulation, null);
@@ -133,7 +133,7 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                Transaction tx = FrameTx([SenderProof(), DefaultSelfVerify(0, PrefixFrameGas)]);
+                Transaction tx = FrameTx([SenderProof(), SelfVerify(PrefixFrameGas)]);
                 tx.NonceKeys = [];
                 return tx;
             }, FrameTxPayerOutcome.Resolved, Sender);
@@ -161,7 +161,7 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([SenderProof(), DeployFrame(), DefaultSelfVerify(0, PrefixFrameGas)]);
+                return FrameTx([SenderProof(), DeployFrame(), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.RequiresSimulation, null);
 
         // At most one deploy frame is skipped, so the second one is the frame that must name the payer and
@@ -170,7 +170,7 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([SenderProof(), DeployFrame(), DeployFrame(), DefaultSelfVerify(0, PrefixFrameGas)]);
+                return FrameTx([SenderProof(), DeployFrame(), DeployFrame(), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.RequiresSimulation, null);
 
         yield return Case("DeployFrameOnly_NoPayer",
@@ -184,7 +184,7 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DeployedCodeAccount(state, Sender);
-                return FrameTx([SenderProof(), DefaultSelfVerify(0, PrefixFrameGas)]);
+                return FrameTx([SenderProof(), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.RequiresSimulation, null);
 
         yield return Case("OnlyVerifyPay_DeployedCodePaymaster_RequiresSimulation",
@@ -207,12 +207,12 @@ public class FrameTxPayerResolverTests
                 }, FrameTxPayerOutcome.RequiresSimulation, null);
         }
 
-        // Precompile-verified proof frames are evaluated, gas included, before resolution, so any number may lead.
+        // Protocol-verified proof frames are evaluated, gas included, before resolution, so any number may lead.
         yield return Case("SelfVerify_DataNamingALaterProofFrame_PayerIsSender",
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([P256Proof(), Secp256k1Proof(Sponsor), SenderProof(), DefaultSelfVerify(2, PrefixFrameGas)]);
+                return FrameTx([P256Proof(), Secp256k1Proof(Sponsor), SenderProof(), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.Resolved, Sender);
 
         // A contract verifier runs code ahead of the self relay, so its success is not provable from the frame list.
@@ -220,14 +220,14 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([ContractProof(Sponsor), SenderProof(), DefaultSelfVerify(1, PrefixFrameGas)]);
+                return FrameTx([ContractProof(Sponsor), SenderProof(), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.RequiresSimulation, null);
 
         yield return Case("SenderVerifiedProofThenSelfVerify_RequiresSimulation",
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([ContractProof(verifier: null), SenderProof(), DefaultSelfVerify(1, PrefixFrameGas)]);
+                return FrameTx([ContractProof(verifier: null), SenderProof(), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.RequiresSimulation, null);
 
         yield return Case("ProofFramesOnly_NoPayer",
@@ -242,14 +242,14 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([SenderProof(), ExpiryAt(9999), DefaultSelfVerify(0, PrefixFrameGas)]);
+                return FrameTx([SenderProof(), ExpiryAt(9999), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.Resolved, Sender);
 
         yield return Case("ExpiryAfterSeveralProofFramesThenSelfVerify_PayerIsSender",
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([Secp256k1Proof(Sponsor), SenderProof(), ExpiryAt(9999), DefaultSelfVerify(1, PrefixFrameGas)]);
+                return FrameTx([Secp256k1Proof(Sponsor), SenderProof(), ExpiryAt(9999), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.Resolved, Sender);
 
         // A skipped expiry frame still has to run ahead of the self relay, and its predeploy target owes a cold
@@ -258,14 +258,14 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([SenderProof(), ExpiryAt(9999, Eip8141Constants.ExpiryFrameExecutionGas), DefaultSelfVerify(0, PrefixFrameGas)]);
+                return FrameTx([SenderProof(), ExpiryAt(9999, Eip8141Constants.ExpiryFrameExecutionGas), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.Resolved, Sender);
 
         yield return Case("ExpiryOneGasBelowItsCostThenSelfVerify_RequiresSimulation",
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([SenderProof(), ExpiryAt(9999, Eip8141Constants.ExpiryFrameExecutionGas - 1), DefaultSelfVerify(0, PrefixFrameGas)]);
+                return FrameTx([SenderProof(), ExpiryAt(9999, Eip8141Constants.ExpiryFrameExecutionGas - 1), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.RequiresSimulation, null);
 
         // The only shape where both prefix skips apply; the deploy frame still forces simulation.
@@ -273,7 +273,7 @@ public class FrameTxPayerResolverTests
             state =>
             {
                 DefaultCodeAccount(state, Sender);
-                return FrameTx([SenderProof(), ExpiryAt(9999), DeployFrame(), DefaultSelfVerify(0, PrefixFrameGas)]);
+                return FrameTx([SenderProof(), ExpiryAt(9999), DeployFrame(), SelfVerify(PrefixFrameGas)]);
             }, FrameTxPayerOutcome.RequiresSimulation, null);
 
         yield return Case("ExpiryFrameOnly_NoPayer",
@@ -293,15 +293,15 @@ public class FrameTxPayerResolverTests
 
     private static IEnumerable<(string Name, TxFrame[] Frames)> DefaultCodeClaimMismatches()
     {
-        yield return ("WithoutProofFrames", [DefaultSelfVerify(0, PrefixFrameGas)]);
-        yield return ("EmptyVerifyData", [SenderProof(), SelfVerify(PrefixFrameGas)]);
+        yield return ("WithoutProofFrames", [SelfVerify(PrefixFrameGas)]);
+        // The former one-byte proof index: default code now requires empty data.
+        yield return ("ProofIndexVerifyData", [SenderProof(), SelfVerifyWithData([0])]);
         yield return ("TwoByteVerifyData", [SenderProof(), SelfVerifyWithData([0, 0])]);
-        yield return ("DataNamingANonProofFrame", [SenderProof(), DefaultSelfVerify(1, PrefixFrameGas)]);
-        yield return ("DataNamingAnotherKey", [Secp256k1Proof(Sponsor), DefaultSelfVerify(0, PrefixFrameGas)]);
-        yield return ("DataNamingAnExplicitMsg", [Proof(Eip8141Constants.Secp256k1VerifierAddress, Sender.Bytes, ExplicitMsg,
-            new byte[Eip8141Constants.Secp256k1ProofLength], Secp256k1ProofGas), DefaultSelfVerify(0, PrefixFrameGas)]);
-        yield return ("DataNamingAP256ProofFrame", [P256Proof(), DefaultSelfVerify(0, PrefixFrameGas)]);
-        yield return ("DataNamingAContractVerifiedProofFrame", [ContractProof(Sponsor), DefaultSelfVerify(0, PrefixFrameGas)]);
+        yield return ("ClaimOfAnotherKey", [Secp256k1Proof(Sponsor), SelfVerify(PrefixFrameGas)]);
+        yield return ("ClaimOfAnExplicitMsg", [Proof(Eip8141Constants.Secp256k1VerifierAddress, Sender.Bytes, ExplicitMsg,
+            new byte[Eip8141Constants.Secp256k1ProofLength], Secp256k1ProofGas), SelfVerify(PrefixFrameGas)]);
+        yield return ("ClaimOfAP256Verifier", [P256Proof(), SelfVerify(PrefixFrameGas)]);
+        yield return ("ClaimOfAContractVerifier", [ContractProof(Sponsor), SelfVerify(PrefixFrameGas)]);
     }
 
     [Test]
@@ -332,7 +332,7 @@ public class FrameTxPayerResolverTests
         DefaultCodeAccount(state, Sender);
         TxFrame proof = SenderProof();
         TxFrame deploy = DeployFrame();
-        TxFrame selfVerify = DefaultSelfVerify(0, PrefixFrameGas);
+        TxFrame selfVerify = SelfVerify(PrefixFrameGas);
         TxFrame trailing = new(FrameMode.Default, flags: FrameFlags.None, target: null, gasLimit: 5_000_000, UInt256.Zero, default);
         Transaction tx = FrameTx([proof, deploy, selfVerify, trailing]);
 
@@ -378,7 +378,7 @@ public class FrameTxPayerResolverTests
     private static TxFrame Frame(FrameMode mode) => new(mode, flags: FrameFlags.None, target: null, gasLimit: 50_000, UInt256.Zero, default);
 
     private static TxFrame SelfVerifyWithStateGas(ulong stateGasLimit) =>
-        new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, PrefixFrameGas, stateGasLimit, UInt256.Zero, new byte[] { 0 });
+        new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, PrefixFrameGas, stateGasLimit, UInt256.Zero, default);
 
     private static TxFrame DeployFrame() => Frame(FrameMode.Default);
 }

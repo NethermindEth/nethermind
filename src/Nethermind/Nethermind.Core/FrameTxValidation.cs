@@ -252,7 +252,7 @@ public static class FrameTxValidation
         return false;
     }
 
-    /// <summary>The number of leading proof frames of <paramref name="frames"/>, <c>TXPARAM_PROOF_COUNT</c>.</summary>
+    /// <summary>The number of leading proof frames of <paramref name="frames"/>.</summary>
     public static int ProofFrameCount(TxFrame[] frames)
     {
         int count = 0;

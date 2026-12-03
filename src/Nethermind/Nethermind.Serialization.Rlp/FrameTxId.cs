@@ -13,7 +13,8 @@ using Nethermind.Serialization.Rlp.TxDecoders;
 namespace Nethermind.Serialization.Rlp;
 
 /// <summary>The identity of a frame transaction, chosen per fork: under EIP-8288 the provisional
-/// <c>keccak(tx_type || rlp(tx))</c> with every aggregatable proof frame stripped, otherwise the hash of its encoding.</summary>
+/// <c>keccak(tx_type || rlp(tx))</c> with every aggregatable proof frame stripped, otherwise the EIP-8141
+/// <see cref="FrameTxHash"/>.</summary>
 /// <remarks>The single place the frame transaction hash is chosen; an SSZ <c>hash_tree_root</c> (EIP-8526) would replace it
 /// here. The zkEVM guest verifies no aggregate, so it always hashes the encoding.</remarks>
 public static class FrameTxId
@@ -33,7 +34,9 @@ public static class FrameTxId
     [SkipLocalsInit]
     public static Hash256 Compute(Transaction transaction, bool stable = false)
     {
-        FrameElision elision = IsStable(transaction, stable) ? FrameElision.Aggregatable : FrameElision.None;
+        if (!IsStable(transaction, stable)) return FrameTxHash.Compute(transaction);
+
+        const FrameElision elision = FrameElision.Aggregatable;
         int length = FrameTxDecoder.GetTransactionLength(transaction, Behaviors, elision);
         if (length <= MaxStackLength)
         {

@@ -140,7 +140,7 @@ public class FrameTxSimulationFilterTests
     }
 
     private static Transaction SelfVerifyTx(Address sender) =>
-        FrameTx(sender, Secp256k1Proof(sender), DefaultSelfVerify(0, PrefixFrameGas));
+        FrameTx(sender, Secp256k1Proof(sender), SelfVerify(PrefixFrameGas));
 
     private static void RunPayerFilter(TestReadOnlyStateProvider state, MempoolTransaction tx)
     {

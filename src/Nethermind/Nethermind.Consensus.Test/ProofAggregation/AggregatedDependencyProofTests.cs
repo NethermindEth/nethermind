@@ -749,7 +749,7 @@ public class AggregatedDependencyProofTests
     {
         private readonly FrozenDictionary<AddressAsKey, CodeInfo> _precompiles = new Dictionary<AddressAsKey, CodeInfo>(inner.GetPrecompiles())
         {
-            [Eip8141Constants.LeanSphincsVerifierAddress] = new(new LeanSphincsVerifierPrecompile(verifier))
+            [Eip8141Constants.LeanSphincsVerifierAddress] = new(new LeanSphincsProtocolVerifier(verifier))
         }.ToFrozenDictionary();
 
         public FrozenDictionary<AddressAsKey, CodeInfo> GetPrecompiles() => _precompiles;

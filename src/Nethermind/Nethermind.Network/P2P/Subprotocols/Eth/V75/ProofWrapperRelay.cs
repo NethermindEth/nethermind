@@ -984,7 +984,7 @@ public sealed class ProofWrapperRelay : IDisposable
         {
             foreach (MempoolTransaction transaction in wrapper.Transactions)
             {
-                if (FrameTxProofVerifier.VerifyPrecompileClaims(transaction.Transaction, spec, _blockWorkInProgress, out bool preempted, out string? error)) continue;
+                if (FrameTxProofVerifier.VerifyProtocolVerifierClaims(transaction.Transaction, spec, _blockWorkInProgress, out bool preempted, out string? error)) continue;
                 if (preempted) return RetainedProofs.Deferred;
                 Discard(hash, $"retained proof of {transaction.Hash} failed: {error}");
                 return RetainedProofs.Failed;

@@ -28,7 +28,7 @@ public partial class FrameTxProcessorTests
     {
         Dictionary<AddressAsKey, CodeInfo> precompiles = new(new EthereumPrecompileProvider().GetPrecompiles())
         {
-            [Eip8141Constants.LeanSphincsVerifierAddress] = new(new LeanSphincsVerifierPrecompile(new FaultingLeanSphincsVerifier()))
+            [Eip8141Constants.LeanSphincsVerifierAddress] = new(new LeanSphincsProtocolVerifier(new FaultingLeanSphincsVerifier()))
         };
         EthereumTransactionProcessor processor = BuildProcessor(_stateProvider,
             new CacheCodeInfoRepository(_stateProvider, new FixedPrecompileProvider(precompiles.ToFrozenDictionary()), new StaticCodeCache(16)));
@@ -60,7 +60,7 @@ public partial class FrameTxProcessorTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(inlineRead, Is.True, "precondition: the inline proof reads its verifier");
+            Assert.That(inlineRead, Is.False, "precondition: a protocol verifier enters no block access list");
             Assert.That(strippedRead, Is.EqualTo(inlineRead));
             Assert.That(strippedGas, Is.EqualTo(inlineGas));
         }
@@ -71,7 +71,7 @@ public partial class FrameTxProcessorTests
     {
         Dictionary<AddressAsKey, CodeInfo> precompiles = new(new EthereumPrecompileProvider().GetPrecompiles())
         {
-            [Eip8141Constants.LeanSphincsVerifierAddress] = new(new LeanSphincsVerifierPrecompile(new AcceptingLeanSphincsVerifier()))
+            [Eip8141Constants.LeanSphincsVerifierAddress] = new(new LeanSphincsProtocolVerifier(new AcceptingLeanSphincsVerifier()))
         };
         TracedAccessWorldState tracedState = new(_stateProvider, parallel: false);
         tracedState.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());

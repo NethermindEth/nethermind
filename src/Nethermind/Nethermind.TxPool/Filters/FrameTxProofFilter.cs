@@ -16,21 +16,21 @@ using Nethermind.Serialization.Rlp;
 namespace Nethermind.TxPool.Filters;
 
 /// <summary>
-/// Rejects an EIP-8141 frame transaction with a proof frame whose verifier-precompile claim does not hold.
+/// Rejects an EIP-8141 frame transaction with a proof frame whose protocol-verifier claim does not hold.
 /// </summary>
 /// <remarks>
 /// Must run after <see cref="MalformedTxFilter"/> and last among the incoming filters, so the cheap state filters
 /// reject first. Verification yields to block work and an unavailable verifier defers the transaction without a verdict,
 /// as <see cref="FrameTxSimulationFilter"/> defers its simulation. Records <see cref="TxFilteringState.FrameProofsVerified"/>.
 /// </remarks>
-/// <param name="verifierPrecompiles">Resolves a verifier precompile; the node's own by default.</param>
+/// <param name="protocolVerifiers">Resolves a protocol verifier; the node's own by default.</param>
 /// <param name="aggregatedProofCoverage">Whether held, verified proofs cover a transaction's stripped proof frames, which is
 /// then admitted once EIP-8288 is active.</param>
 internal sealed class FrameTxProofFilter(
     IChainHeadSpecProvider specProvider,
     ILogger logger,
     IChainHeadInfoProvider? headInfo = null,
-    Func<Address, IPrecompile?>? verifierPrecompiles = null,
+    Func<Address, IPrecompile?>? protocolVerifiers = null,
     IAggregatedProofCoverage? aggregatedProofCoverage = null)
     : IIncomingTxFilter
 {
@@ -72,7 +72,7 @@ internal sealed class FrameTxProofFilter(
         string? error;
         try
         {
-            valid = FrameTxProofVerifier.VerifyPrecompileClaims(tx.Transaction, spec, local || state.ReAddedFromReorg ? null : _blockWorkInProgress, out preempted, out error, verifierPrecompiles, _heldClaims);
+            valid = FrameTxProofVerifier.VerifyProtocolVerifierClaims(tx.Transaction, spec, local || state.ReAddedFromReorg ? null : _blockWorkInProgress, out preempted, out error, protocolVerifiers, _heldClaims);
         }
         catch (NativeLeanBackendException e)
         {

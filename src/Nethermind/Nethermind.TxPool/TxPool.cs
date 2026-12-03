@@ -1646,7 +1646,7 @@ namespace Nethermind.TxPool
                         Interlocked.Increment(ref Metrics.PendingTransactionsFrameTxPaymasterWidthUnmet);
                         return false;
                     }
-                    // Verifier-precompile claims are state-independent; admission's verdict still holds.
+                    // Protocol-verifier claims are state-independent; admission's verdict still holds.
                     FrameTxSimulationResult simulated;
                     bool senderPaid = false;
                     try

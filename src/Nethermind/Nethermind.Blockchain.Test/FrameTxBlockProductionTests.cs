@@ -221,7 +221,7 @@ public class FrameTxBlockProductionTests
         Address signer = DefaultCodeSigner.Address;
         Transaction frameTx = FrameTx(signer,
             FrameTxTestFrames.Secp256k1Proof(signer),
-            FrameTxTestFrames.DefaultSelfVerify(),
+            FrameTxTestFrames.SelfVerify(),
             new TxFrame(FrameMode.Sender, 0, Observer, executionGasLimit: 200_000, stateGasLimit: 200_000, UInt256.Zero, default));
         FrameTxTestFrames.SignSecp256k1(frameTx, DefaultCodeSigner);
         if (tampered)
@@ -256,7 +256,7 @@ public class FrameTxBlockProductionTests
         }
     }
 
-    /// <summary>The node's leanSPHINCS verifier precompile accepts a real witness and rejects a tampered one.</summary>
+    /// <summary>The node's leanSPHINCS protocol verifier accepts a real witness and rejects a tampered one.</summary>
     [Test]
     public void LeanSphincs_claim_is_verified_by_the_native_verifier([Values] bool tampered)
     {
@@ -265,13 +265,9 @@ public class FrameTxBlockProductionTests
         byte[] signature = key.Sign(message);
         if (tampered) signature[^1] ^= 1;
 
-        Result<byte[]> result = LeanSphincsVerifierPrecompile.Instance.Run((byte[])[.. key.GetPublicKey(), .. message, .. signature], Eip8141Prototype.Instance);
+        Result<byte[]> result = LeanSphincsProtocolVerifier.Instance.Run((byte[])[.. key.GetPublicKey(), .. message, .. signature], Eip8141Prototype.Instance);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
-            if (!tampered) Assert.That(result.Data, Is.EqualTo(UInt256.One.ToBigEndian()));
-        }
+        Assert.That(result.IsError, Is.EqualTo(tampered), result.Error);
     }
 
     private static TxReceipt[] ProcessBlock(Chain chain, ulong slot, params Transaction[] transactions)
