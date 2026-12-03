@@ -89,16 +89,17 @@ public class PostBatchPosterTests
         }
     }
 
-    [TestCase(false, false, true, TestName = "Sign_AgainAfterAMempoolBroadcast_PaysEnoughToReplaceIt")]
-    [TestCase(true, false, false, TestName = "Sign_AgainAfterAMissedBundle_PaysTheUsualFees")]
-    [TestCase(true, true, false, TestName = "Sign_AgainAfterTheBuilderRefusedTheBundle_PaysTheUsualFees")]
-    public async Task Sign_AgainAtTheSameNonce_ReplacesOnlyWhatMayBePending(bool hasBuilder, bool refused, bool replaces)
+    [TestCase(false, false, false, true, TestName = "Sign_AgainAfterAMempoolBroadcast_PaysEnoughToReplaceIt")]
+    [TestCase(true, false, false, false, TestName = "Sign_AgainAfterAMissedBundle_PaysTheUsualFees")]
+    [TestCase(true, true, false, false, TestName = "Sign_AgainAfterTheBuilderRefusedTheBundle_PaysTheUsualFees")]
+    [TestCase(false, true, true, false, TestName = "Sign_AgainAfterABundleNothingTook_PaysTheUsualFees")]
+    public async Task Sign_AgainAtTheSameNonce_ReplacesOnlyWhatMayBePending(bool hasBuilder, bool refused, bool bundlesOnly, bool replaces)
     {
         _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL);
         _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
             .Returns(refused ? new RpcAnswer<object>(null, -32000, "bundle rejected") : new RpcAnswer<object>("0x1", null, null));
         _posting.SendRawTransaction(Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns(new RpcAnswer<Hash256>(PostBatch, null, null));
-        PostBatchPoster poster = Poster(hasBuilder: hasBuilder);
+        PostBatchPoster poster = Poster(bundlesOnly, hasBuilder);
         SignedPostBatch submitted = await poster.Sign([0x01], null, CancellationToken.None);
         Assert.That(() => poster.Submit([submitted.Raw], new BundleTarget(11, 1_000), CancellationToken.None), refused ? Throws.TypeOf<PostException>() : Throws.Nothing);
         Transaction first = Decode(submitted);

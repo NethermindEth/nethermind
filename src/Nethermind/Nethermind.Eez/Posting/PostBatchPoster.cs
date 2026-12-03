@@ -119,7 +119,7 @@ public sealed class PostBatchPoster(
         }
 
         // Only a batch sent to the mempool can still be pending at its nonce; a bundle is gone once its block passes.
-        if (_bundlesUnsupported) _lastSigned = (nonce, tip, maxFee);
+        if (_bundlesUnsupported && !settings.BundlesOnly) _lastSigned = (nonce, tip, maxFee);
         byte[] raw = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
         Hash256 hash = blobs is null ? Keccak.Compute(raw) : Keccak.Compute(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
         return new SignedPostBatch(raw, hash, nonce);

@@ -33,6 +33,7 @@ public class RollupXWindowsTests
     [TestCase(5UL, None, None, None, 6, TestName = "Fit_BlobsBeyondTheL1Limit_EndsOnAnEarlierSyncBlock")]
     [TestCase(6UL, 2_000_000UL, None, None, 6, TestName = "Fit_BytesBeyondTheSessionLimit_EndsOnAnEarlierSyncBlock")]
     [TestCase(6UL, None, 100UL, None, 6, TestName = "Fit_WitnessItemsBeyondTheSessionLimit_EndsOnAnEarlierSyncBlock")]
+    [TestCase(6UL, None, None, 6 * (BlobStream.BytesPerBlob + 6UL), 6, TestName = "Fit_FinalizeBeyondTheMessageLimit_EndsOnAnEarlierSyncBlock")]
     public void Fit_Limits_TakesTheLongestSyncPrefixThatFits(ulong blobLimit, ulong requestBytes, ulong witnessItems, ulong messageBytes, int expected)
     {
         (int count, byte[][] blobs) = RollupXWindows.Fit(Window, (0, 0), blobLimit, new SessionLimits(None, requestBytes, witnessItems, messageBytes), RollupId, SyncInterval);

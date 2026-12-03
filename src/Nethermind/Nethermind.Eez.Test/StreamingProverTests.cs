@@ -4,13 +4,20 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
+using Grpc.Net.Client;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Nethermind.Core;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Eez.Proving;
 using Nethermind.Logging;
@@ -43,6 +50,30 @@ public class StreamingProverTests
     }
 
     [Test]
+    public async Task Prove_AfterTheCapabilitiesAreReadAgain_CarriesTheNewIdentity()
+    {
+        IdentityProver prover = new();
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddGrpc();
+        builder.Services.AddSingleton(prover);
+        await using WebApplication app = builder.Build();
+        app.MapGrpcService<IdentityProver>();
+        await app.StartAsync();
+        using StreamingAttester attester = new(GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions { HttpHandler = app.GetTestServer().CreateHandler() }),
+            TestItem.AddressA, TestItem.AddressB);
+        ProveRequest request = new(1, 1, 1, RollupXAnchorBatch.Build(1, Keccak.Zero, Keccak.Zero, 1, [TestItem.AddressA]), [],
+            new RollupXEvidence(new Begin(), [new BlockWitness { Number = 1, Hash = ByteString.CopyFrom(new byte[32]) }],
+                new ShardBlobNetworkWrapper([new byte[1]], [], [], ProofVersion.V1), [Keccak.Compute("blob")], new L1PostingContext()));
+
+        Assert.That(() => attester.Prove(request, CancellationToken.None), Throws.TypeOf<ProveException>());
+        await attester.Capabilities(CancellationToken.None);
+        Assert.That(() => attester.Prove(request, CancellationToken.None), Throws.TypeOf<ProveException>());
+
+        Assert.That(prover.Sent, Is.EqualTo(new[] { "v1", "v2" }), "an upgraded prover's identity reaches the sessions after its capabilities are read again");
+    }
+
+    [Test]
     public void Tightest_AttesterTakingLessThanASyncInterval_IsLeftOut()
     {
         (Address, CapabilitiesResponse?)[] answers =
@@ -65,6 +96,23 @@ public class StreamingProverTests
             new Finalize());
 
     private static ServerFrame Validated(BlockWitness block) => new() { Validated = new Validated { Number = block.Number, Hash = block.Hash } };
+
+    /// <summary>A prover whose validation identity changes on every capabilities read, and that refuses every session.</summary>
+    private sealed class IdentityProver : Prover.ProverBase
+    {
+        private int _reads;
+
+        public List<string> Sent { get; } = [];
+
+        public override Task<CapabilitiesResponse> Capabilities(CapabilitiesRequest request, ServerCallContext context) =>
+            Task.FromResult(new CapabilitiesResponse { ValidationIdentity = ByteString.CopyFromUtf8($"v{++_reads}") });
+
+        public override Task ProveStream(IAsyncStreamReader<ClientFrame> requestStream, IServerStreamWriter<ServerFrame> responseStream, ServerCallContext context)
+        {
+            Sent.Add(Encoding.UTF8.GetString(context.RequestHeaders.GetValueBytes(StreamingProver.ValidationIdentityHeader)!));
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "stale identity"));
+        }
+    }
 
     /// <summary>A prover that answers the frames after Begin only once <paramref name="answerAfter"/> of them wait, or Finalize arrives.</summary>
     private sealed class Server : CallInvoker

@@ -24,7 +24,7 @@ internal sealed class StreamingProver(Prover.ProverClient client)
 {
     internal const string ValidationIdentityHeader = "eez-validation-identity-bin";
 
-    /// <summary>The most frames written ahead of their answers</summary>
+    /// <summary>The most frames written ahead of their answers.</summary>
     internal const int MaxInFlight = 32;
 
     public async Task<CapabilitiesResponse> Capabilities(CancellationToken token) =>
@@ -243,7 +243,7 @@ internal sealed class StreamingAttester(GrpcChannel channel, Address proofSystem
     public async Task<byte[]> Prove(ProveRequest request, CancellationToken token)
     {
         RollupXEvidence evidence = request.RollupX ?? throw new ProveException(ProveFailureKind.Backend, "A prove.v2 attester needs RollupX evidence.");
-        ByteString identity = (await Capabilities(token)).ValidationIdentity;
+        ByteString identity = (_capabilities ?? await Capabilities(token)).ValidationIdentity;
         Finalize finalize = new()
         {
             FromBlock = request.FromBlock,
@@ -260,12 +260,13 @@ internal sealed class StreamingAttester(GrpcChannel channel, Address proofSystem
         return proof.Proof_.ToByteArray();
     }
 
+    /// <summary>Reads the attester's capabilities afresh, which later sessions then carry the validation identity of.</summary>
     /// <exception cref="ProveException">The attester does not answer.</exception>
     internal async Task<CapabilitiesResponse> Capabilities(CancellationToken token)
     {
         try
         {
-            return _capabilities ??= await _prover.Capabilities(token);
+            return _capabilities = await _prover.Capabilities(token);
         }
         catch (RpcException e)
         {

@@ -227,7 +227,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             if (bytes > limits.RequestBytes || items > limits.WitnessItems || frame > limits.MessageBytes) continue;
             byte[][] blobs = BlobStream.Pack(RollupXAnchorBatch.Stream(rollupId, window.Blocks[..n]));
             ulong blobBytes = (ulong)blobs.Length * BlobBytes;
-            if ((ulong)blobs.Length <= blobLimit && blobBytes <= limits.MessageBytes && bytes + blobBytes <= limits.RequestBytes) return (n, blobs);
+            if ((ulong)blobs.Length <= blobLimit && blobBytes + SessionBytes <= limits.MessageBytes && bytes + blobBytes <= limits.RequestBytes) return (n, blobs);
         }
 
         throw new EezSequencerException(
