@@ -40,12 +40,14 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
     private readonly IJsonRpcConfig _jsonRpcConfig = jsonRpcConfig;
     private readonly HashSet<string> _methodsLoggingFiltering = [.. jsonRpcConfig.MethodsLoggingFiltering ?? []];
 
-    public ValueTask<JsonRpcResponse> SendRequestAsync(JsonRpcRequest rpcRequest, JsonRpcContext context, CancellationToken cancellationToken = default)
+    public async ValueTask<JsonRpcResponse> SendRequestAsync(JsonRpcRequest rpcRequest, JsonRpcContext context, CancellationToken cancellationToken = default)
     {
+        const string GetLogsMethodName = "eth_getLogs";
+
         if (context.IsAuthenticated && rpcRequest?.Method?.StartsWith("engine_newPayload", StringComparison.Ordinal) == true)
             gcKeeper.CancelPendingGC();
 
-        (int? errorCode, string? errorMessage, string methodName, ResolvedMethodInfo? method, bool operatorActionable) = Validate(rpcRequest, context);
+        (int? errorCode, string? errorMessage, string methodName, ResolvedMethodInfo? validatedMethod, bool operatorActionable) = Validate(rpcRequest, context);
         if (errorCode.HasValue)
         {
             if (_logger.IsDebug) _logger.Debug($"Validation error when handling request: {DescribeRequestForLog(rpcRequest)}");
@@ -55,31 +57,136 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
                 errorResponse.Error.OperatorActionable = true;
             }
 
-            return ValueTask.FromResult<JsonRpcResponse>(errorResponse);
+            return errorResponse;
         }
 
+        ResolvedMethodInfo method = validatedMethod!;
         try
         {
-            ValueTask<JsonRpcResponse> responseTask = ExecuteAsync(rpcRequest, methodName, method!, context, cancellationToken);
-            return responseTask.IsCompletedSuccessfully
-                ? responseTask
-                : AwaitRequestAsync(responseTask, rpcRequest, cancellationToken);
+            LogRequest(methodName);
+
+            if (rpcRequest.ParamsKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.Array))
+            {
+                return GetErrorResponse(methodName, ErrorCodes.InvalidParams, "non-array args", in rpcRequest.IdRef);
+            }
+
+            // Rented before decoding so that requests the pool queues or sheds do not pay for, or hold, decoded params.
+            IRpcModule rpcModule = await _rpcModuleProvider.Rent(method, cancellationToken);
+            if (rpcModule is IContextAwareRpcModule contextAwareModule)
+            {
+                contextAwareModule.Context = context;
+            }
+            bool returnImmediately = methodName != GetLogsMethodName;
+            Action? returnAction = returnImmediately ? null : CreateReturnAction(method, rpcModule);
+            IResultWrapper? resultWrapper = null;
+            CancellationTokenSource? methodCancellation = null;
+            CancellationTokenRegistration abortRegistration = default;
+            try
+            {
+                JsonRpcErrorResponse? value;
+                object?[]? parameters;
+                int parameterCount;
+                bool returnParametersToPool;
+                if (method.HasCancellationToken)
+                {
+                    // A rented timeout source rather than a linked one, so a request costs no new source.
+                    methodCancellation = _jsonRpcConfig.BuildTimeoutCancellationToken();
+                    abortRegistration = cancellationToken.UnsafeRegister(static source => ((CancellationTokenSource)source!).Cancel(), methodCancellation);
+                }
+
+                try
+                {
+                    value = PrepareParameters(
+                        rpcRequest,
+                        methodName,
+                        method,
+                        methodCancellation,
+                        out parameters,
+                        out parameterCount,
+                        out returnParametersToPool);
+                }
+                catch (Exception ex)
+                {
+                    // Binding failures are answered inside; anything escaping is a node fault, not an invocation error.
+                    returnImmediately = true;
+                    return ReturnErrorResponse(rpcRequest, ex);
+                }
+
+                if (value is not null)
+                {
+                    returnImmediately = true;
+                    return value;
+                }
+
+                object? invocationResult = Invoke(method, rpcModule, parameters, parameterCount, context);
+                ReturnParameters(parameters, returnParametersToPool);
+
+                switch (invocationResult)
+                {
+                    case IResultWrapper wrapper:
+                        resultWrapper = wrapper;
+                        break;
+                    case Task task:
+                        await task;
+                        resultWrapper = method.ReadTaskResult(task);
+                        break;
+                    default:
+                        break;
+                }
+
+                // A streamed result executes while the response is written, after this method has returned, on state the
+                // module owns (its overridable world state env). Returning the module now would let the next rental run on
+                // that same env concurrently, so the rental has to last until the response is disposed.
+                if (returnImmediately && resultWrapper is JsonRpcResponse invocationResponse && invocationResponse.TryGetStreamableResult(out _))
+                {
+                    returnImmediately = false;
+                    returnAction = CreateReturnAction(method, rpcModule);
+                }
+            }
+            catch (Exception ex) when (cancellationToken.IsCancellationRequested && ex is OperationCanceledException or { InnerException: OperationCanceledException })
+            {
+                // Nobody is left to read an answer, so the request ends unanswered, like one abandoned in the module queue.
+                returnImmediately = true;
+                throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                return HandleInvocationException(ex, methodName, rpcRequest, returnAction);
+            }
+            finally
+            {
+                if (methodCancellation is not null)
+                {
+                    abortRegistration.Dispose();
+                    JsonRpcConfigExtension.ReturnTimeoutCancellationToken(methodCancellation);
+                }
+
+                if (returnImmediately)
+                {
+                    _rpcModuleProvider.Return(method, rpcModule);
+                }
+            }
+
+            if (resultWrapper is null)
+            {
+                return HandleMissingResultWrapper(rpcRequest, methodName, returnAction);
+            }
+
+            if (resultWrapper is JsonRpcResponse response)
+            {
+                response = response.WithResponseContext(in rpcRequest.IdRef, returnAction);
+                if (response.TryGetStreamableResult(out IStreamableResult? streamable) && streamable is IDeferredExecutionResult)
+                {
+                    response.Streaming = new StreamingContext(this, rpcRequest, methodName);
+                }
+                return response;
+            }
+
+            return HandleUnsupportedResultWrapper(rpcRequest, methodName, returnAction);
         }
         catch (Exception ex) when (!IsTransportCancellation(ex, cancellationToken))
         {
-            return ValueTask.FromResult<JsonRpcResponse>(ReturnErrorResponse(rpcRequest, ex));
-        }
-
-        async ValueTask<JsonRpcResponse> AwaitRequestAsync(ValueTask<JsonRpcResponse> responseTask, JsonRpcRequest rpcRequest, CancellationToken cancellationToken)
-        {
-            try
-            {
-                return await responseTask;
-            }
-            catch (Exception ex) when (!IsTransportCancellation(ex, cancellationToken))
-            {
-                return ReturnErrorResponse(rpcRequest, ex);
-            }
+            return ReturnErrorResponse(rpcRequest, ex);
         }
     }
 
@@ -131,132 +238,6 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         if (_logger.IsDebug) _logger.Debug($"Internal error cause, request: {DescribeRequestForLog(request)}, exception chain: {ex.DescribeChain(MaxLoggedExceptionChainDepth):hide}");
     }
 
-    private async ValueTask<JsonRpcResponse> ExecuteAsync(JsonRpcRequest request, string methodName, ResolvedMethodInfo method, JsonRpcContext context, CancellationToken cancellationToken)
-    {
-        const string GetLogsMethodName = "eth_getLogs";
-
-        LogRequest(methodName);
-
-        if (request.ParamsKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.Array))
-        {
-            return GetErrorResponse(methodName, ErrorCodes.InvalidParams, "non-array args", in request.IdRef);
-        }
-
-        // Rented before decoding so that requests the pool queues or sheds do not pay for, or hold, decoded params.
-        IRpcModule rpcModule = await _rpcModuleProvider.Rent(method, cancellationToken);
-        if (rpcModule is IContextAwareRpcModule contextAwareModule)
-        {
-            contextAwareModule.Context = context;
-        }
-        bool returnImmediately = methodName != GetLogsMethodName;
-        Action? returnAction = returnImmediately ? null : CreateReturnAction(method, rpcModule);
-        IResultWrapper? resultWrapper = null;
-        CancellationTokenSource? methodCancellation = null;
-        CancellationTokenRegistration abortRegistration = default;
-        try
-        {
-            JsonRpcErrorResponse? value;
-            object?[]? parameters;
-            int parameterCount;
-            bool returnParametersToPool;
-            if (method.HasCancellationToken)
-            {
-                // A rented timeout source rather than a linked one, so a request costs no new source.
-                methodCancellation = _jsonRpcConfig.BuildTimeoutCancellationToken();
-                abortRegistration = cancellationToken.UnsafeRegister(static source => ((CancellationTokenSource)source!).Cancel(), methodCancellation);
-            }
-
-            try
-            {
-                value = PrepareParameters(
-                    request,
-                    methodName,
-                    method,
-                    methodCancellation,
-                    out parameters,
-                    out parameterCount,
-                    out returnParametersToPool);
-            }
-            catch (Exception ex)
-            {
-                // Binding failures are answered inside; anything escaping is a node fault, not an invocation error.
-                returnImmediately = true;
-                return ReturnErrorResponse(request, ex);
-            }
-
-            if (value is not null)
-            {
-                returnImmediately = true;
-                return value;
-            }
-
-            object? invocationResult = Invoke(method, rpcModule, parameters, parameterCount, context);
-            ReturnParameters(parameters, returnParametersToPool);
-
-            switch (invocationResult)
-            {
-                case IResultWrapper wrapper:
-                    resultWrapper = wrapper;
-                    break;
-                case Task task:
-                    await task;
-                    resultWrapper = method.ReadTaskResult(task);
-                    break;
-                default:
-                    break;
-            }
-
-            // A streamed result executes while the response is written, after this method has returned, on state the
-            // module owns (its overridable world state env). Returning the module now would let the next rental run on
-            // that same env concurrently, so the rental has to last until the response is disposed.
-            if (returnImmediately && resultWrapper is JsonRpcResponse invocationResponse && invocationResponse.TryGetStreamableResult(out _))
-            {
-                returnImmediately = false;
-                returnAction = CreateReturnAction(method, rpcModule);
-            }
-        }
-        catch (Exception ex) when (cancellationToken.IsCancellationRequested && ex is OperationCanceledException or { InnerException: OperationCanceledException })
-        {
-            // Nobody is left to read an answer, so the request ends unanswered, like one abandoned in the module queue.
-            returnImmediately = true;
-            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            return HandleInvocationException(ex, methodName, request, returnAction);
-        }
-        finally
-        {
-            if (methodCancellation is not null)
-            {
-                abortRegistration.Dispose();
-                JsonRpcConfigExtension.ReturnTimeoutCancellationToken(methodCancellation);
-            }
-
-            if (returnImmediately)
-            {
-                _rpcModuleProvider.Return(method, rpcModule);
-            }
-        }
-
-        if (resultWrapper is null)
-        {
-            return HandleMissingResultWrapper(request, methodName, returnAction);
-        }
-
-        if (resultWrapper is JsonRpcResponse response)
-        {
-            response = response.WithResponseContext(in request.IdRef, returnAction);
-            if (response.TryGetStreamableResult(out IStreamableResult? streamable) && streamable is IDeferredExecutionResult)
-            {
-                response.Streaming = new StreamingContext(this, request, methodName);
-            }
-            return response;
-        }
-
-        return HandleUnsupportedResultWrapper(request, methodName, returnAction);
-    }
-
     /// <summary>Invokes the method with <paramref name="context"/> as <see cref="JsonRpcContext.Current"/> until it returns or yields.</summary>
     private static object? Invoke(ResolvedMethodInfo method, IRpcModule rpcModule, object?[]? parameters, int parameterCount, JsonRpcContext context)
     {
@@ -277,7 +258,7 @@ public sealed class JsonRpcService(IRpcModuleProvider rpcModuleProvider, ILogMan
         }
     }
 
-    // Kept out of ExecuteAsync so its state machine does not hoist the captured locals into a closure on every call.
+    // Kept out of SendRequestAsync so the lambda capture does not allocate a closure on every request.
     private Action CreateReturnAction(ResolvedMethodInfo method, IRpcModule rpcModule) =>
         () => _rpcModuleProvider.Return(method, rpcModule);
 

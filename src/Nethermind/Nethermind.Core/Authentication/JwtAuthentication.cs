@@ -386,26 +386,20 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
 
     /// <summary>
     /// Library-based JWT validation for unrecognized header formats.
-    /// Checks for synchronous Task completion to avoid async state machine on the hot path.
     /// </summary>
-    private Task<bool> AuthenticateCore(string token, long nowUnixSeconds)
+    private async Task<bool> AuthenticateCore(string token, long nowUnixSeconds)
     {
         try
         {
             ReadOnlyMemory<char> tokenSlice = token.AsMemory(JwtMessagePrefix.Length);
             JsonWebToken jwtToken = _handler.ReadJsonWebToken(tokenSlice);
-            Task<TokenValidationResult> task = _handler.ValidateTokenAsync(jwtToken, _tokenValidationParameters);
-
-            // HS256 validation is CPU-bound → task is almost always already completed.
-            // Avoid async state machine overhead for the common synchronous path.
-            return task.IsCompletedSuccessfully
-                ? ValidateLibraryResult(task.GetAwaiter().GetResult(), token, jwtToken, nowUnixSeconds) ? True : False
-                : AwaitValidation(task, token, jwtToken, nowUnixSeconds);
+            TokenValidationResult result = await _handler.ValidateTokenAsync(jwtToken, _tokenValidationParameters);
+            return ValidateLibraryResult(result, token, jwtToken, nowUnixSeconds);
         }
         catch (Exception ex)
         {
             if (_logger.IsWarn) WarnAuthError(ex);
-            return False;
+            return false;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -452,23 +446,6 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
         [MethodImpl(MethodImplOptions.NoInlining)]
         void TraceAuth(JsonWebToken jwt, long now)
             => _logger.Trace($"Message authenticated. iat: {jwt.IssuedAt}, time: {now}");
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private async Task<bool> AwaitValidation(Task<TokenValidationResult> task, string token, JsonWebToken jwtToken, long nowUnixSeconds)
-    {
-        try
-        {
-            return ValidateLibraryResult(await task, token, jwtToken, nowUnixSeconds);
-        }
-        catch (Exception ex)
-        {
-            if (_logger.IsWarn) WarnAuthError(ex);
-            return false;
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void WarnAuthError(Exception? ex) => _logger.Warn($"Message authentication error: {ex?.GetType().Name}");
     }
 
     private bool LifetimeValidator(

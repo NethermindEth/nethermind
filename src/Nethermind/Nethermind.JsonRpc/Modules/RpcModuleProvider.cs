@@ -131,16 +131,8 @@ namespace Nethermind.JsonRpc.Modules
             }
         }
 
-        private static ValueTask<IRpcModule> RentModule<T>(IRpcModulePool<T> pool, bool canBeShared, CancellationToken cancellationToken) where T : IRpcModule
-        {
-            Task<T> moduleTask = pool.GetModule(canBeShared, cancellationToken);
-            return moduleTask.IsCompletedSuccessfully
-                ? ValueTask.FromResult<IRpcModule>(moduleTask.Result)
-                : AwaitRentModule(moduleTask);
-
-            static async ValueTask<IRpcModule> AwaitRentModule(Task<T> moduleTask) =>
-                await moduleTask;
-        }
+        private static async ValueTask<IRpcModule> RentModule<T>(IRpcModulePool<T> pool, bool canBeShared, CancellationToken cancellationToken) where T : IRpcModule =>
+            await pool.GetModule(canBeShared, cancellationToken);
 
         private IEnumerable<KeyValuePair<string, ResolvedMethodInfo>> GetMethods<T>(string moduleType) where T : IRpcModule
         {

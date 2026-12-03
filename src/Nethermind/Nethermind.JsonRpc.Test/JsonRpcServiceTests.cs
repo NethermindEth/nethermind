@@ -57,6 +57,14 @@ namespace Nethermind.JsonRpc.Test;
 public class JsonRpcServiceTests
 {
     [Test]
+    public void SendRequestAsync_is_compiled_with_runtime_async()
+    {
+        MethodInfo? method = typeof(JsonRpcService).GetMethod(nameof(JsonRpcService.SendRequestAsync));
+        Assert.That(method, Is.Not.Null);
+        Assert.That(method!.MethodImplementationFlags.HasFlag(MethodImplAttributes.Async), Is.True);
+    }
+
+    [Test]
     public void Safe_public_message_exception_preserves_single_string_constructor()
     {
         ConstructorInfo? constructor = typeof(SafePublicMessageFormatException).GetConstructor([typeof(string)]);

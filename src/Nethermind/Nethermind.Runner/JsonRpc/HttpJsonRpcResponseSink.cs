@@ -47,20 +47,26 @@ internal sealed class HttpJsonRpcResponseSink(
     public long BytesWritten => _writer?.WrittenCount ?? 0;
     public bool StopRequested { get; private set; }
 
-    public ValueTask WriteSingleAsync(JsonRpcResponse response, RpcReport report, CancellationToken cancellationToken)
+    public async ValueTask WriteSingleAsync(JsonRpcResponse response, RpcReport report, CancellationToken cancellationToken)
     {
         EnsureStarted(isCollection: false, response);
-        return WriteStartedAsync(response, report, isBatch: false, cancellationToken);
+        await WriteStartedAsync(response, report, isBatch: false, cancellationToken);
     }
 
-    private ValueTask WriteStartedAsync(JsonRpcResponse response, RpcReport report, bool isBatch, CancellationToken cancellationToken)
+    private async ValueTask WriteStartedAsync(JsonRpcResponse response, RpcReport report, bool isBatch, CancellationToken cancellationToken)
     {
         bool keepsBytes = _bufferedStream is not null || !response.TryGetStreamableResult(out _);
-        ValueTask writeTask;
+        // Only a deferred result can be replaced while it is written, so non-deferred responses are resolved
+        // before awaiting to avoid keeping the response alive in a suspension continuation.
+        JsonRpcResponse? deferredResponse = response.Streaming is not null ? response : null;
+        if (deferredResponse is null)
+        {
+            report = JsonRpcResponseWriteOutcome.Of(response).ApplyTo(report);
+        }
+
         try
         {
-            // A non-streamed response is serialized synchronously and can fail before a task exists.
-            writeTask = JsonRpcResponseWriter.WriteAsync(_writer!, response, EthereumJsonSerializer.JsonOptions, isBatch, cancellationToken);
+            await JsonRpcResponseWriter.WriteAsync(_writer!, response, EthereumJsonSerializer.JsonOptions, isBatch, cancellationToken);
         }
         catch
         {
@@ -68,49 +74,15 @@ internal sealed class HttpJsonRpcResponseSink(
             throw;
         }
 
-        if (writeTask.IsCompletedSuccessfully)
-        {
-            writeTask.GetAwaiter().GetResult();
-            ReserveWrittenBytes(keepsBytes, isBatch, report.Method);
-            CompleteWrite(response, report, isBatch);
-            return ValueTask.CompletedTask;
-        }
-
-        // Only a deferred result can be replaced while it is written, so any other response is reported as is and
-        // its continuation does not need to keep the response.
-        return response.Streaming is null
-            ? WriteAfterWriteAsync(writeTask, JsonRpcResponseWriteOutcome.Of(response).ApplyTo(report), isBatch, keepsBytes)
-            : WriteDeferredAfterWriteAsync(writeTask, response, report, isBatch, keepsBytes);
-    }
-
-    private async ValueTask WriteAfterWriteAsync(ValueTask writeTask, RpcReport report, bool isBatch, bool keepsBytes)
-    {
-        try
-        {
-            await writeTask;
-        }
-        catch
-        {
-            ReportWrite(report with { Success = false }, isBatch);
-            throw;
-        }
         ReserveWrittenBytes(keepsBytes, isBatch, report.Method);
-        ReportWrite(report, isBatch);
-    }
-
-    private async ValueTask WriteDeferredAfterWriteAsync(ValueTask writeTask, JsonRpcResponse response, RpcReport report, bool isBatch, bool keepsBytes)
-    {
-        try
+        if (deferredResponse is not null)
         {
-            await writeTask;
+            CompleteWrite(deferredResponse, report, isBatch);
         }
-        catch
+        else
         {
-            ReportWrite(report with { Success = false }, isBatch);
-            throw;
+            ReportWrite(report, isBatch);
         }
-        ReserveWrittenBytes(keepsBytes, isBatch, report.Method);
-        CompleteWrite(response, report, isBatch);
     }
 
     private void ReserveWrittenBytes(bool keepsBytes, bool isBatch, string method)
@@ -263,7 +235,7 @@ internal sealed class HttpJsonRpcResponseSink(
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask WriteBatchItemAsync(JsonRpcResponse response, RpcReport report, CancellationToken cancellationToken)
+    public async ValueTask WriteBatchItemAsync(JsonRpcResponse response, RpcReport report, CancellationToken cancellationToken)
     {
         if (!_isFirstBatchItem)
         {
@@ -271,7 +243,7 @@ internal sealed class HttpJsonRpcResponseSink(
         }
 
         _isFirstBatchItem = false;
-        return WriteStartedAsync(response, report, isBatch: true, cancellationToken);
+        await WriteStartedAsync(response, report, isBatch: true, cancellationToken);
     }
 
     private void ReportBatchItem(RpcReport report)
@@ -301,17 +273,17 @@ internal sealed class HttpJsonRpcResponseSink(
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask CompleteAsync(CancellationToken cancellationToken)
+    public async ValueTask CompleteAsync(CancellationToken cancellationToken)
     {
         if (_completed || _writer is null)
         {
-            return ValueTask.CompletedTask;
+            return;
         }
 
         if (_overLimit)
         {
             Abort(abortTransport: true);
-            return ValueTask.CompletedTask;
+            return;
         }
 
         _completed = true;
@@ -322,24 +294,18 @@ internal sealed class HttpJsonRpcResponseSink(
             context.Response.ContentLength = BytesWritten;
         }
 
-        ValueTask writerCompleteTask = _writer.CompleteAsync();
-        ValueTask completion = writerCompleteTask.IsCompletedSuccessfully
-            ? CompleteResponseAsync(cancellationToken)
-            : CompleteAfterWriterAsync(writerCompleteTask, cancellationToken);
-        if (completion.IsCompleted || _reservedBytes == 0)
-        {
-            ReleaseReservedBytes();
-            return completion;
-        }
-
-        return ReleaseAfterAsync(completion);
-    }
-
-    private async ValueTask ReleaseAfterAsync(ValueTask completion)
-    {
         try
         {
-            await completion;
+            await _writer.CompleteAsync();
+            if (_bufferedStream is not null)
+            {
+                await CompleteBufferedResponseAsync(cancellationToken);
+            }
+            else
+            {
+                Interlocked.Add(ref Metrics.JsonRpcBytesSentHttp, BytesWritten);
+                await context.Response.CompleteAsync();
+            }
         }
         finally
         {
@@ -367,26 +333,6 @@ internal sealed class HttpJsonRpcResponseSink(
                 _bufferedStream = null;
             }
         }
-    }
-
-    private async ValueTask CompleteAfterWriterAsync(ValueTask writerCompleteTask, CancellationToken cancellationToken)
-    {
-        await writerCompleteTask;
-        await CompleteResponseAsync(cancellationToken);
-    }
-
-    private ValueTask CompleteResponseAsync(CancellationToken cancellationToken)
-    {
-        if (_bufferedStream is not null)
-        {
-            return CompleteBufferedResponseAsync(cancellationToken);
-        }
-
-        Interlocked.Add(ref Metrics.JsonRpcBytesSentHttp, BytesWritten);
-        Task completeTask = context.Response.CompleteAsync();
-        return completeTask.IsCompletedSuccessfully
-            ? ValueTask.CompletedTask
-            : new ValueTask(completeTask);
     }
 
     private async ValueTask CompleteBufferedResponseAsync(CancellationToken cancellationToken)

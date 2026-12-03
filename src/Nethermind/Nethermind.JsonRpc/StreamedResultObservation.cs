@@ -3,6 +3,7 @@
 
 using System;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Logging;
@@ -42,23 +43,12 @@ internal sealed class StreamedResultObservation(IStreamedResultObserver observer
     /// A result without a status returns normally when a flush reports the reader completed or the flush cancelled,
     /// for example when an HTTP client disconnects, so such a result can be cut short without an error.
     /// </remarks>
-    private ValueTask<FlushResult> Flushed(ValueTask<FlushResult> flush)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private FlushResult Flushed(FlushResult result)
     {
-        if (!flush.IsCompletedSuccessfully) return AwaitFlushed(flush);
-
-        FlushResult result = flush.Result;
-        Flushed(result);
-        return new ValueTask<FlushResult>(result);
-    }
-
-    private async ValueTask<FlushResult> AwaitFlushed(ValueTask<FlushResult> flush)
-    {
-        FlushResult result = await flush;
-        Flushed(result);
+        _flushStopped |= result.IsCompleted || result.IsCanceled;
         return result;
     }
-
-    private void Flushed(FlushResult result) => _flushStopped |= result.IsCompleted || result.IsCanceled;
 
     private void Written(ReadOnlySpan<byte> utf8Json)
     {
@@ -90,7 +80,8 @@ internal sealed class StreamedResultObservation(IStreamedResultObserver observer
             writer.Advance(bytes);
         }
 
-        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) => observation.Flushed(writer.FlushAsync(cancellationToken));
+        public override async ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) =>
+            observation.Flushed(await writer.FlushAsync(cancellationToken));
 
         public override void CancelPendingFlush() => writer.CancelPendingFlush();
 
@@ -126,7 +117,8 @@ internal sealed class StreamedResultObservation(IStreamedResultObserver observer
             WrittenCount += bytes;
         }
 
-        public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) => _observation.Flushed(_writer.FlushAsync(cancellationToken));
+        public override async ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default) =>
+            _observation.Flushed(await _writer.FlushAsync(cancellationToken));
 
         public override void CancelPendingFlush() => _writer.CancelPendingFlush();
 
