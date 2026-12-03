@@ -58,7 +58,6 @@ public class Startup : IStartup
     // stack must not be re-advertised through an error this endpoint serves unauthenticated.
     private const string RequestBodyTimeoutMessage = "Request body read timed out.";
     private const string UnsupportedContentEncodingMessage = "Unsupported request body content encoding. Supported: gzip, deflate, br.";
-    private const string RequestDecompressionDisabledMessage = "Compressed request bodies are not accepted.";
 
     private IJsonRpcProcessor _jsonRpcProcessor = null!;
     private IJsonRpcService _jsonRpcService = null!;
@@ -541,13 +540,15 @@ public class Startup : IStartup
             }
         }
 
-        RequestContentEncoding contentEncoding = RequestContentEncodings.Parse(ctx.Request.Headers.ContentEncoding);
-        if (contentEncoding != RequestContentEncoding.Identity &&
-            (contentEncoding == RequestContentEncoding.Unsupported || !_jsonRpcConfig.RequestDecompressionEnabled))
+        RequestContentEncoding contentEncoding = RequestContentEncoding.Identity;
+        if (_jsonRpcConfig.RequestDecompressionEnabled)
         {
-            await PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest,
-                contentEncoding == RequestContentEncoding.Unsupported ? UnsupportedContentEncodingMessage : RequestDecompressionDisabledMessage);
-            return;
+            contentEncoding = RequestContentEncodings.Parse(ctx.Request.Headers.ContentEncoding);
+            if (contentEncoding == RequestContentEncoding.Unsupported)
+            {
+                await PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest, UnsupportedContentEncodingMessage);
+                return;
+            }
         }
 
         long? contentLength = ctx.Request.ContentLength;

@@ -7,6 +7,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.IO.Abstractions;
 using System.IO.Pipelines;
 using System.Linq;
@@ -25,15 +26,20 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Primitives;
 using Nethermind.Core;
 using Nethermind.Core.Authentication;
 using Nethermind.Core.Memory;
 using Nethermind.Core.Test;
+using Nethermind.Api;
+using Nethermind.Config;
+using Nethermind.HealthChecks;
 using Nethermind.JsonRpc;
 using Nethermind.JsonRpc.Modules;
 using Nethermind.JsonRpc.Exceptions;
@@ -896,7 +902,9 @@ public class StartupTests
     [TestCase(true, "identity")]
     [TestCase(false, "")]
     [TestCase(true, "")]
-    public async Task ProcessJsonRpcRequest_IdentityContentEncoding_IsNotDecoded(bool decompressionEnabled, string contentEncoding)
+    [TestCase(false, "gzip")]
+    [TestCase(false, "zstd")]
+    public async Task ProcessJsonRpcRequest_ContentEncoding_IsNotDecoded(bool decompressionEnabled, string contentEncoding)
     {
         Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = decompressionEnabled });
         byte[] request = Encoding.UTF8.GetBytes(CreateJsonRpcRequest());
@@ -910,7 +918,7 @@ public class StartupTests
     }
 
     [Test]
-    public async Task ProcessJsonRpcRequest_CompressedBodyWhenDisabled_ReturnsUnsupportedMediaType()
+    public async Task ProcessJsonRpcRequest_CompressedBodyWhenDisabled_UsesLegacyParseError()
     {
         byte[] compressed = Compress(CreateJsonRpcRequest(), "gzip");
 
@@ -918,8 +926,8 @@ public class StartupTests
             new MemoryStream(compressed), compressed.Length,
             configureContext: static ctx => ctx.Request.Headers.ContentEncoding = "gzip");
 
-        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status415UnsupportedMediaType));
-        AssertErrorCodeResponse(response, ErrorCodes.InvalidRequest);
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        AssertErrorCodeResponse(response, ErrorCodes.ParseError);
     }
 
     [TestCase("zstd")]
@@ -1002,6 +1010,82 @@ public class StartupTests
 
         Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
         AssertArrayResultResponse(body);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Kestrel_ResponseCompressionHonorsTrustedResponseOption(bool compressTrustedResponses)
+    {
+        JsonRpcConfig config = new() { Enabled = true, CompressTrustedResponses = compressTrustedResponses };
+        TestJsonRpcUrlCollection urls = new();
+        IJsonRpcProcessor processor = Substitute.For<IJsonRpcProcessor>();
+        processor.ProcessAsync(
+                Arg.Any<ReadOnlyMemory<byte>>(),
+                Arg.Any<JsonRpcContext>(),
+                Arg.Any<IJsonRpcResponseSink>(),
+                Arg.Any<JsonRpcProcessingOptions>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => call.Arg<IJsonRpcResponseSink>().WriteSingleAsync(
+                new JsonRpcSuccessResponse { Result = "ok" }, new RpcReport(GetBlobsV1Method, 0, true), call.Arg<CancellationToken>()));
+        WebApplicationBuilder builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
+        builder.Services.AddLogging();
+        builder.Services.AddSingleton<IConfigProvider>(new ConfigProvider(config, new InitConfig { WebSocketsEnabled = false }, new HealthChecksConfig()));
+        builder.Services.AddSingleton<IJsonRpcUrlCollection>(urls);
+        builder.Services.AddRouting();
+        builder.Services.AddCors(options => options.AddDefaultPolicy(Startup.CreateCorsPolicy(config)));
+        builder.Services.AddResponseCompression(options =>
+        {
+            options.Providers.Add<GzipCompressionProvider>();
+        });
+        builder.WebHost.UseKestrelCore().ConfigureKestrel(static options => options.Listen(IPAddress.Loopback, 0));
+
+        await using WebApplication app = builder.Build();
+        new Startup().Configure(
+            app,
+            app.Environment,
+            processor,
+            Substitute.For<IJsonRpcService>(),
+            Substitute.For<IJsonRpcLocalStats>(),
+            new EthereumJsonSerializer(),
+            new ApplicationLifetime(Substitute.For<Microsoft.Extensions.Logging.ILogger<ApplicationLifetime>>()));
+
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(30));
+        await app.StartAsync(cts.Token);
+        int port = ServerUri(app).Port;
+        urls.Add(port, new JsonRpcUrl("http", "127.0.0.1", port, RpcEndpoint.Http, false, [ModuleType.Eth]));
+        using HttpClient client = new();
+        client.DefaultRequestHeaders.AcceptEncoding.Add(new System.Net.Http.Headers.StringWithQualityHeaderValue("gzip"));
+        using StringContent request = new(CreateJsonRpcRequest(), Encoding.UTF8, "application/json");
+        using HttpResponseMessage response = await client.PostAsync($"http://127.0.0.1:{port}/", request, cts.Token);
+        byte[] body = await response.Content.ReadAsByteArrayAsync(cts.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            if (compressTrustedResponses)
+            {
+                Assert.That(response.Content.Headers.ContentEncoding, Has.Exactly(1).EqualTo("gzip"));
+            }
+            else
+            {
+                Assert.That(response.Content.Headers.ContentEncoding, Is.Empty);
+            }
+        }
+
+        string decoded;
+        if (compressTrustedResponses)
+        {
+            using MemoryStream compressedBody = new(body);
+            using GZipStream decoder = new(compressedBody, CompressionMode.Decompress);
+            using StreamReader reader = new(decoder);
+            decoded = await reader.ReadToEndAsync(cts.Token);
+        }
+        else
+        {
+            decoded = Encoding.UTF8.GetString(body);
+        }
+
+        AssertJsonResponse(decoded, static root => Assert.That(root.GetProperty("result").GetString(), Is.EqualTo("ok")));
     }
 
     [TestCase(null, false)]

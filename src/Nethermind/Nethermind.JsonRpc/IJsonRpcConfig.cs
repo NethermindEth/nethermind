@@ -339,7 +339,7 @@ public interface IJsonRpcConfig : IConfig
     [ConfigItem(
         Description = """
             Whether to accept HTTP JSON-RPC request bodies compressed with `gzip`, `deflate`, or `br`, as declared by the `Content-Encoding` header.
-            `MaxRequestBodySize` applies to the decompressed body. When disabled, a compressed request is rejected with HTTP 415.
+            `MaxRequestBodySize` applies to the decompressed body when enabled. When disabled, `Content-Encoding` is ignored and request bodies are parsed as received.
             """,
         DefaultValue = "false")]
     bool RequestDecompressionEnabled { get; set; }
