@@ -110,7 +110,7 @@ public class RlpxTransportInteropTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(((SocketRlpxHost)server.Resolve<IRlpxHost>()).ConnectionCount, Is.Zero);
+                Assert.That(((RlpxHost)server.Resolve<IRlpxHost>()).ConnectionCount, Is.Zero);
                 Assert.That(await clientDisconnected.Task.WaitAsync(cancellation.Token), Is.Not.Null, "the peer sees the node leave");
             }
         }

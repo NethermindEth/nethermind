@@ -28,7 +28,7 @@ namespace Nethermind.Network.Rlpx.Sockets;
 /// It takes its dial, filter and session policy from <see cref="RlpxDialPolicy"/> and <see cref="RlpxSessionTracker"/>,
 /// and owns only the transport: the listener, the dials and the connections.
 /// </remarks>
-public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
+public sealed class RlpxHost : IRlpxHost, IStoppableService
 {
     private const int ListenBacklog = 100;
     private static readonly TimeSpan AcceptRetryDelay = TimeSpan.FromMilliseconds(100);
@@ -65,7 +65,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
     private Task _acceptLoop = Task.CompletedTask;
     private bool _isInitialized;
 
-    public SocketRlpxHost(
+    public RlpxHost(
         IMessageSerializationService serializationService,
         IHandshakeService handshakeService,
         ISessionMonitor sessionMonitor,
@@ -88,7 +88,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         _handshakeService = handshakeService;
         _disconnectsAnalyzer = disconnectsAnalyzer;
         _logManager = logManager;
-        _logger = logManager.GetClassLogger<SocketRlpxHost>();
+        _logger = logManager.GetClassLogger<RlpxHost>();
         _listenerState = listenerState;
         _channelFactory = channelFactory;
         SessionMonitor = sessionMonitor;
@@ -158,7 +158,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         IStreamListener listener;
         try
         {
-            listener = await RlpxListener.BindAsync(_listenerState, LocalPort, _logger, nameof(SocketRlpxHost), Bind);
+            listener = await RlpxListener.BindAsync(_listenerState, LocalPort, _logger, nameof(RlpxHost), Bind);
         }
         catch (Exception ex)
         {
@@ -216,7 +216,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
 
     [DoesNotReturn, StackTraceHidden]
     private static void ThrowAlreadyInitialized()
-        => throw new InvalidOperationException($"{nameof(SocketRlpxHost)} already initialized.");
+        => throw new InvalidOperationException($"{nameof(RlpxHost)} already initialized.");
 
     private async Task AcceptLoopAsync()
     {
@@ -456,7 +456,7 @@ public sealed class SocketRlpxHost : IRlpxHost, IStoppableService
         _ = connection.Completion.ContinueWith(
             static (_, state) =>
             {
-                (SocketRlpxHost host, SocketRlpxConnection connection) = ((SocketRlpxHost, SocketRlpxConnection))state!;
+                (RlpxHost host, SocketRlpxConnection connection) = ((RlpxHost, SocketRlpxConnection))state!;
                 host.Untrack(connection);
             },
             (this, connection),

@@ -24,7 +24,7 @@ using static Nethermind.Network.Test.RlpxHostIntegrationTests;
 namespace Nethermind.Network.Test.Rlpx.Sockets;
 
 [NonParallelizable]
-public class SocketRlpxHostTests
+public class RlpxHostTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private bool _diagTracerWasEnabled;
@@ -50,7 +50,7 @@ public class SocketRlpxHostTests
         IRlpxHost host = container.Resolve<IRlpxHost>();
         try
         {
-            Assert.That(host, Is.TypeOf<SocketRlpxHost>());
+            Assert.That(host, Is.TypeOf<RlpxHost>());
         }
         finally
         {
@@ -249,7 +249,7 @@ public class SocketRlpxHostTests
     public async Task Closes_an_inbound_connection_the_filter_rejects()
     {
         await using IContainer container = CreateFilterContainer(filterEnabled: true, subnetBucketing: false);
-        SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
+        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
         int sessions = 0;
         host.SessionCreated += (_, _) => Interlocked.Increment(ref sessions);
         try
@@ -285,7 +285,7 @@ public class SocketRlpxHostTests
         privilegedIps.IsPrivileged(Arg.Any<IPAddress>()).Returns(_ =>
             !inSessionSubscriber && Interlocked.Increment(ref filterCalls) == 1 ? throw new InvalidOperationException("Filter failure") : false);
         await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, privilegedIpProvider: privilegedIps);
-        SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
+        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
         int sessions = 0;
         host.SessionCreated += (_, _) =>
         {
@@ -355,7 +355,7 @@ public class SocketRlpxHostTests
     public async Task Gives_a_dial_the_connect_timeout_or_two_seconds_for_zero(int connectTimeoutMs, int expectedMs)
     {
         await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false, connectTimeoutMs: connectTimeoutMs);
-        SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
+        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
         try
         {
             Assert.That(host.ConnectTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(expectedMs)));
@@ -384,7 +384,7 @@ public class SocketRlpxHostTests
     public async Task Closes_a_listener_bound_after_shutdown_started()
     {
         await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
-        SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
+        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
 
         await host.Shutdown();
         await host.Init();
@@ -430,7 +430,7 @@ public class SocketRlpxHostTests
     public async Task Shutdown_closes_the_connections_and_waits_for_them()
     {
         await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
-        SocketRlpxHost host = (SocketRlpxHost)container.Resolve<IRlpxHost>();
+        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
         TaskCompletionSource<DisconnectEventArgs> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
         host.SessionDisconnected += (_, _, args) => disconnected.TrySetResult(args);
         await host.Init();

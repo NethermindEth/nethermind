@@ -182,7 +182,7 @@ public class NetworkModule(IConfigProvider configProvider) : Module
             .AddProtocolHandler<Subprotocols.Eth.V71.Eth71ProtocolHandler>()
             .AddProtocolHandler<Subprotocols.Eth.V72.Eth72ProtocolHandler>()
 
-            .AddSingleton<IRlpxHost, SocketRlpxHost>()
+            .AddSingleton<IRlpxHost, RlpxHost>()
 
             ;
     }

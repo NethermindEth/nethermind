@@ -110,8 +110,8 @@ async Task RunClientAsync(CancellationToken stoppingToken)
             "Network.PeerManager",
             "Network.ProtocolsManager",
             "Network.ProtocolValidator",
+            "Network.Rlpx.Sockets.RlpxHost",
             "Network.Rlpx.Sockets.SocketRlpxConnection",
-            "Network.Rlpx.Sockets.SocketRlpxHost",
             "Synchronization.Peers.SyncPeerPool",
         ];
         foreach (string category in categories)
