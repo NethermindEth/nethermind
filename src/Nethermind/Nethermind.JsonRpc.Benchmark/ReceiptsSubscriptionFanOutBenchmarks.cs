@@ -137,9 +137,11 @@ public class ReceiptsSubscriptionFanOutBenchmarks
         const int blocks = 200;
         long before = GC.GetTotalAllocatedBytes(precise: true);
         long handlerTicks = 0;
+        long start = Stopwatch.GetTimestamp();
         for (int i = 0; i < blocks; i++) handlerTicks += DeliverAndTimeHandler();
+        TimeSpan elapsed = Stopwatch.GetElapsedTime(start);
         long bytes = (GC.GetTotalAllocatedBytes(precise: true) - before) / blocks;
-        Console.WriteLine($"// {Kind} {Subscribers} {Filters}: {bytes} B/block, {Stopwatch.GetElapsedTime(0, handlerTicks).TotalMicroseconds / blocks:F2} us/block in ReceiptsInserted");
+        Console.WriteLine($"// {Kind} {Subscribers} {Filters}: {bytes} B/block, {Stopwatch.GetElapsedTime(0, handlerTicks).TotalMicroseconds / blocks:F2} us/block in ReceiptsInserted, {elapsed.TotalMicroseconds / blocks:F2} us/block end to end");
 
         foreach (Subscription subscription in _subscriptions) subscription.Dispose();
         _filterStore.Dispose();

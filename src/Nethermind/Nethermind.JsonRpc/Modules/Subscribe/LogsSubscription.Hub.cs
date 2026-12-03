@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
@@ -30,44 +32,31 @@ public partial class LogsSubscription
         // Bound queued match metadata when many overlapping filters accept every log in a block.
         private const int MaxCachedLocationsPerBlock = 4096;
 
-        internal sealed class Group(LogsSubscription first)
-        {
-            public SubscriptionBucket<LogsSubscription> Members = new(first);
-        }
+        private readonly SubscriptionGroups<Filter, LogsSubscription> _groups = new(FilterComparer.Instance);
+        private readonly ImmutableDictionary<AddressAsKey, SubscriptionBucket<Filter>>.Builder _byAddress = ImmutableDictionary.CreateBuilder<AddressAsKey, SubscriptionBucket<Filter>>();
+        private readonly ImmutableDictionary<(int Slot, ValueHash256 Topic), SubscriptionBucket<Filter>>.Builder _byTopic = ImmutableDictionary.CreateBuilder<(int, ValueHash256), SubscriptionBucket<Filter>>();
+        private readonly ImmutableHashSet<Filter>.Builder _scan = ImmutableHashSet.CreateBuilder<Filter>();
+        private Filter? _all;
+        private int _topicSlots;
 
-        internal sealed class Index
+        internal sealed record Index(
+            ImmutableDictionary<Filter, SubscriptionBucket<LogsSubscription>> Members,
+            ImmutableDictionary<AddressAsKey, SubscriptionBucket<Filter>> ByAddress,
+            ImmutableDictionary<(int Slot, ValueHash256 Topic), SubscriptionBucket<Filter>> ByTopic,
+            ImmutableHashSet<Filter> Scan, Filter? All, int TopicSlots)
         {
-            public readonly Dictionary<AddressAsKey, SubscriptionBucket<Group>> ByAddress = [];
-            public readonly Dictionary<(int Slot, ValueHash256 Topic), SubscriptionBucket<Group>> ByTopic = [];
-            public readonly List<Group> Scan = [];
-            public Group? All;
-            public Group? Single;
-            public int TopicSlots;
+            public readonly SubscriptionBucket<LogsSubscription>? Single = Members.Count == 1 ? Members.Values.First() : null;
         }
 
         protected override void Attach() => monitor.ReceiptsInserted += OnReceipts;
         protected override void Detach() => monitor.ReceiptsInserted -= OnReceipts;
 
-        protected override Index BuildSnapshot(HashSet<LogsSubscription> members)
-        {
-            Dictionary<Filter, Group> groups = [with(FilterComparer.Instance)];
-            Index index = new();
-            foreach (LogsSubscription sub in members)
-            {
-                if (!groups.TryGetValue(sub._predicate, out Group? group))
-                {
-                    groups.Add(sub._predicate, group = new(sub));
-                    IndexGroup(index, group);
-                }
-                else group.Members.Add(sub);
-                index.Single = groups.Count == 1 ? group : null;
-            }
-            return index;
-        }
+        protected override Index BuildSnapshot(HashSet<LogsSubscription> members) =>
+            new(_groups.Snapshot(), _byAddress.ToImmutable(), _byTopic.ToImmutable(), _scan.ToImmutable(), _all, _topicSlots);
 
-        private static void IndexGroup(Index index, Group group)
+        protected override void MembershipChanged(LogsSubscription member, bool added)
         {
-            Filter predicate = group.Members.First._predicate;
+            if (_groups.Update(member._predicate, member, added) is not { } predicate) return;
             int keys = predicate.Address?.Count ?? int.MaxValue;
             int selected = -1;
             Hash256[]? selectedTopics = null;
@@ -87,15 +76,16 @@ public partial class LogsSubscription
             if (keys <= MaxIndexKeysPerGroup)
             {
                 if (selected == -1)
-                    foreach (AddressAsKey key in predicate.Address!) SubscriptionBucket<Group>.AddTo(index.ByAddress, key, group);
+                    foreach (AddressAsKey key in predicate.Address!) SubscriptionBucket<Filter>.Update(_byAddress, key, predicate, added);
                 else
                 {
-                    foreach (Hash256 topic in selectedTopics!) SubscriptionBucket<Group>.AddTo(index.ByTopic, (selected, topic.ValueHash256), group);
-                    index.TopicSlots = Math.Max(index.TopicSlots, selected + 1);
+                    foreach (Hash256 topic in selectedTopics!) SubscriptionBucket<Filter>.Update(_byTopic, (selected, topic.ValueHash256), predicate, added);
+                    _topicSlots = _byTopic.Count == 0 ? 0 : Math.Max(_topicSlots, selected + 1);
                 }
             }
-            else if (slot == 0 && predicate.Address is null) index.All = group;
-            else index.Scan.Add(group);
+            else if (slot == 0 && predicate.Address is null) _all = added ? predicate : null;
+            else if (added) _scan.Add(predicate);
+            else _scan.Remove(predicate);
         }
 
         private void OnReceipts(object? sender, ReceiptsEventArgs e)
@@ -104,9 +94,9 @@ public partial class LogsSubscription
             Index index = Snapshot();
             if (index.Single is { } single)
             {
-                LogsSubscription sub = single.Members.First;
+                LogsSubscription sub = single.First;
                 if (!sub._filter.Matches(e.BlockHeader.Bloom!)) return;
-                if (single.Members.Count == 1)
+                if (single.IsSingle)
                 {
                     // The send loop can finish a lone subscriber's scan without holding up canonical receipt dispatch.
                     foreach (Location first in sub.StreamMatches(e, default))
@@ -118,14 +108,14 @@ public partial class LogsSubscription
                 }
             }
 
-            Dictionary<Group, MatchedLogs>? matched = null;
+            Dictionary<Filter, MatchedLogs>? matched = null;
             int remaining = MaxCachedLocationsPerBlock;
             if (index.All is { } all)
             {
                 for (int r = 0; r < e.TxReceipts.Length; r++)
                 {
                     if (e.TxReceipts[r].Logs is not { Length: > 0 }) continue;
-                    Dispatch(all, new(e, new(r, 0, 0)));
+                    Dispatch(index.Members[all], new(e, new(r, 0, 0)));
                     break;
                 }
             }
@@ -137,16 +127,16 @@ public partial class LogsSubscription
                 {
                     TxReceipt receipt = e.TxReceipts[r];
                     if (receipt.Logs is not { Length: > 0 } logs) continue;
-                    if (index.Single is null || index.Single.Members.First._filter.Matches(receipt.Bloom!))
+                    if (index.Single is not { } only || only.First._filter.Matches(receipt.Bloom!))
                     {
                         for (int l = 0; l < logs.Length; l++)
                         {
                             LogEntry log = logs[l];
                             Location location = new(r, l, position + l);
-                            if (index.ByAddress.Count != 0 && index.ByAddress.TryGetValue(log.Address, out SubscriptionBucket<Group> addresses))
+                            if (index.ByAddress.Count != 0 && index.ByAddress.TryGetValue(log.Address, out SubscriptionBucket<Filter> addresses))
                                 Match(addresses, log, location);
                             for (int slot = 0; slot < Math.Min(index.TopicSlots, log.Topics.Length); slot++)
-                                if (index.ByTopic.TryGetValue((slot, log.Topics[slot].ValueHash256), out SubscriptionBucket<Group> groups))
+                                if (index.ByTopic.TryGetValue((slot, log.Topics[slot].ValueHash256), out SubscriptionBucket<Filter> groups))
                                     Match(groups, log, location);
                         }
                     }
@@ -154,14 +144,14 @@ public partial class LogsSubscription
                 }
             }
 
-            foreach (Group group in index.Scan) Scan(group);
+            foreach (Filter group in index.Scan) Scan(group);
 
             if (matched is null) return;
-            foreach ((Group group, MatchedLogs matches) in matched) Dispatch(group, matches);
+            foreach ((Filter group, MatchedLogs matches) in matched) Dispatch(index.Members[group], matches);
 
-            void Scan(Group group)
+            void Scan(Filter group)
             {
-                LogsSubscription sub = group.Members.First;
+                LogsSubscription sub = index.Members[group].First;
                 if (!sub._filter.Matches(e.BlockHeader.Bloom!)) return;
                 int position = 0;
                 for (int r = 0; r < e.TxReceipts.Length; r++)
@@ -175,16 +165,13 @@ public partial class LogsSubscription
                 }
             }
 
-            void Match(SubscriptionBucket<Group> groups, LogEntry log, Location location)
+            void Match(SubscriptionBucket<Filter> groups, LogEntry log, Location location)
             {
-                for (int i = 0; i < groups.Count; i++)
-                {
-                    Group group = groups[i];
-                    if (group.Members.First._filter.Accepts(log)) Record(group, location);
-                }
+                foreach (Filter group in groups)
+                    if (index.Members[group].First._filter.Accepts(log)) Record(group, location);
             }
 
-            bool Record(Group group, Location location)
+            bool Record(Filter group, Location location)
             {
                 matched ??= [];
                 if (!matched.TryGetValue(group, out MatchedLogs? matches))
@@ -200,12 +187,11 @@ public partial class LogsSubscription
             }
         }
 
-        private static void Dispatch(Group group, MatchedLogs matches)
+        private static void Dispatch(SubscriptionBucket<LogsSubscription> members, MatchedLogs matches)
         {
             BlockHeader header = matches.Event.BlockHeader;
-            for (int i = 0; i < group.Members.Count; i++)
+            foreach (LogsSubscription sub in members)
             {
-                LogsSubscription sub = group.Members[i];
                 try
                 {
                     if (!sub.IsWithinBound(sub._filter.FromBlock, header, true) || !sub.IsWithinBound(sub._filter.ToBlock, header, false)) continue;

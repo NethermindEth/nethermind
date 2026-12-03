@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -267,6 +268,69 @@ public class ReceiptsEventPayloadCacheTests
 
         Assert.That(LogsSubscription.FilterComparer.Instance.Equals(key, other), Is.EqualTo(equal));
         if (equal) Assert.That(LogsSubscription.FilterComparer.Instance.GetHashCode(key), Is.EqualTo(LogsSubscription.FilterComparer.Instance.GetHashCode(other)));
+    }
+
+    [Test]
+    public void Removing_a_filter_preserves_other_filters_indexed_by_the_same_key([Values("address", "topic", "hash")] string key, [Values] bool removeFirst)
+    {
+        using Fixture fixture = new();
+        ReceiptsEventArgs e = CreateEvent(removed: false, logIndexPerReceipt: false);
+        Hash256[] hashes = [TestItem.KeccakC];
+        Hash256[] overlapping = [TestItem.KeccakC, TestItem.KeccakD];
+        int count = ExpectedLogs(e, TestItem.AddressA).Count;
+        bool logs = key != "hash";
+        (CollectingClient, Subscription) first = key switch
+        {
+            "address" => fixture.SubscribeToLogs(TestItem.AddressA, count),
+            "topic" => fixture.SubscribeToLogs(null, count, [[TestItem.KeccakA]]),
+            _ => fixture.SubscribeToReceipts(hashes, 1)
+        };
+        (CollectingClient, Subscription) second = logs
+            ? fixture.SubscribeToLogs(key == "address" ? [TestItem.AddressA] : [TestItem.AddressA, TestItem.AddressD], count, [[TestItem.KeccakA]])
+            : fixture.SubscribeToReceipts(overlapping, 1);
+        if (logs) fixture.SubscribeToLogs(TestItem.AddressD, 0); // Keep indexed dispatch active after removal.
+
+        (CollectingClient client, Subscription kept) = removeFirst ? second : first;
+        (CollectingClient removed, Subscription leaving) = removeFirst ? first : second;
+        leaving.Dispose();
+        fixture.Monitor.Raise(e);
+
+        Assert.That(client.Received.Wait(DeliveryTimeout), Is.True);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removed.Messages, Is.Empty);
+            Assert.That(client.Messages, Is.EqualTo(logs ? ExpectedLogMessages(e, kept.Id, TestItem.AddressA)
+                : ExpectedReceiptMessages(e, kept.Id, removeFirst ? overlapping : hashes)));
+        }
+    }
+
+    [Test]
+    public void Replacing_members_of_a_shared_filter_keeps_earlier_snapshots_intact()
+    {
+        SubscriptionGroups<string, object> groups = new(StringComparer.OrdinalIgnoreCase);
+        object first = new(), second = new(), third = new();
+        groups.Update("one", first, added: true);
+        groups.Update("ONE", second, added: true);
+        groups.Update("One", third, added: true);
+        ImmutableDictionary<string, SubscriptionBucket<object>> before = groups.Snapshot();
+
+        groups.Update("ONE", second, added: false);
+        groups.Update("one", first, added: false);
+        ImmutableDictionary<string, SubscriptionBucket<object>> single = groups.Snapshot();
+        string? removedKey = groups.Update("One", third, added: false);
+        string? addedKey = groups.Update("ONE", second, added: true);
+
+        List<object> earlierMembers = [];
+        foreach (object member in before["one"]) earlierMembers.Add(member);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(removedKey, Is.EqualTo("one"));
+            Assert.That(addedKey, Is.EqualTo("ONE"));
+            Assert.That(earlierMembers, Is.EquivalentTo(new[] { first, second, third }));
+            Assert.That(single["one"].IsSingle, Is.True);
+            Assert.That(single["one"].First, Is.SameAs(third));
+            Assert.That(groups.Snapshot()["ONE"].First, Is.SameAs(second));
+        }
     }
 
     [Test]

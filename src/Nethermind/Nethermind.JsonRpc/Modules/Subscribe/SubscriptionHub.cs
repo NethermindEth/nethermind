@@ -3,17 +3,17 @@
 
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
+using System.Collections.Immutable;
+using System.Linq;
 using System.Threading;
 
 namespace Nethermind.JsonRpc.Modules.Subscribe;
 
 /// <summary>Shares upstream event handlers among subscriptions and provides a snapshot for dispatch.</summary>
 /// <remarks>
-/// The first member attaches the upstream handler and the last detaches it under the same lock.
-/// After membership changes, the next caller of <see cref="Snapshot"/> rebuilds the snapshot under that lock.
-/// This runs on the upstream event thread for synchronous handlers and on the refresh worker for syncing.
-/// Dispatch uses the snapshot outside the lock while subscriptions join or leave.
+/// Under the membership lock, the first member attaches the upstream handler and the last detaches it.
+/// The first dispatch after a membership change publishes a snapshot under that lock. Dispatch reads it
+/// outside the lock, so subscriptions can join or leave while an event is in progress.
 /// </remarks>
 internal abstract class SubscriptionHub<T, TSnapshot> where T : Subscription where TSnapshot : class
 {
@@ -25,7 +25,8 @@ internal abstract class SubscriptionHub<T, TSnapshot> where T : Subscription whe
     {
         lock (_lock)
         {
-            _members.Add(subscription);
+            if (!_members.Add(subscription)) return;
+            MembershipChanged(subscription, added: true);
             _snapshot = null;
             if (_members.Count == 1) Attach();
         }
@@ -36,6 +37,7 @@ internal abstract class SubscriptionHub<T, TSnapshot> where T : Subscription whe
         lock (_lock)
         {
             if (!_members.Remove(subscription)) return false;
+            MembershipChanged(subscription, added: false);
             _snapshot = null;
             if (_members.Count == 0) Detach();
             return true;
@@ -48,6 +50,7 @@ internal abstract class SubscriptionHub<T, TSnapshot> where T : Subscription whe
         lock (_lock) return _snapshot ??= BuildSnapshot(_members);
     }
 
+    protected virtual void MembershipChanged(T member, bool added) { }
     protected abstract void Attach();
     protected abstract void Detach();
     protected abstract TSnapshot BuildSnapshot(HashSet<T> members);
@@ -64,21 +67,86 @@ internal sealed class BroadcastHub<T, TEvent>(
     private void OnEvent(object? sender, TEvent e) => dispatch(Snapshot(), e);
 }
 
-/// <summary>Stores the first member of a dispatch bucket inline. Shared keys allocate overflow storage on their second member.</summary>
-internal struct SubscriptionBucket<T>(T first) where T : class
+/// <summary>Stores a singleton inline and shares unchanged members with snapshots already in dispatch.</summary>
+internal readonly struct SubscriptionBucket<T>(T first, ImmutableHashSet<T>? others = null) where T : class
 {
-    public readonly T First = first;
-    private List<T>? _additional;
+    public T First { get; } = first;
+    public bool IsSingle => others is null;
+    public SubscriptionBucket<T> Add(T member) => new(First, (others ?? ImmutableHashSet<T>.Empty).Add(member));
 
-    public readonly int Count => 1 + (_additional?.Count ?? 0);
-    public readonly T this[int index] => index == 0 ? First : _additional![index - 1];
-
-    public void Add(T member) => (_additional ??= []).Add(member);
-
-    public static void AddTo<TKey>(Dictionary<TKey, SubscriptionBucket<T>> index, TKey key, T member) where TKey : notnull
+    // The caller removes singleton buckets from the index.
+    public SubscriptionBucket<T> Remove(T member)
     {
-        ref SubscriptionBucket<T> bucket = ref CollectionsMarshal.GetValueRefOrAddDefault(index, key, out bool exists);
-        if (exists) bucket.Add(member);
-        else bucket = new(member);
+        bool removingFirst = ReferenceEquals(First, member);
+        T retained = removingFirst ? others!.First() : First;
+        ImmutableHashSet<T> remaining = others!.Remove(removingFirst ? retained : member);
+        return new(retained, remaining.IsEmpty ? null : remaining);
+    }
+
+    public Enumerator GetEnumerator() => new(First, others);
+
+    public struct Enumerator(T first, ImmutableHashSet<T>? others) : IDisposable
+    {
+        private ImmutableHashSet<T>.Enumerator _rest = others?.GetEnumerator() ?? default;
+        private bool _first = true;
+        public T Current { get; private set; } = first;
+
+        public bool MoveNext()
+        {
+            if (_first)
+            {
+                _first = false;
+                return true;
+            }
+            if (others is null || !_rest.MoveNext()) return false;
+            Current = _rest.Current;
+            return true;
+        }
+
+        public void Dispose()
+        {
+            if (others is not null) _rest.Dispose();
+        }
+    }
+
+    public static void Update<TKey>(ImmutableDictionary<TKey, SubscriptionBucket<T>>.Builder index, TKey key, T member, bool added) where TKey : notnull
+    {
+        if (added)
+            index[key] = index.TryGetValue(key, out SubscriptionBucket<T> bucket) ? bucket.Add(member) : new(member);
+        else if (index[key] is { IsSingle: false } shared)
+            index[key] = shared.Remove(member);
+        else
+            index.Remove(key);
+    }
+}
+
+/// <summary>Groups equivalent predicates on membership changes. Dispatch looks up their canonical keys by identity.</summary>
+internal sealed class SubscriptionGroups<TKey, T>(IEqualityComparer<TKey> comparer) where TKey : class where T : class
+{
+    private readonly HashSet<TKey> _keys = [with(comparer)];
+    private readonly ImmutableDictionary<TKey, SubscriptionBucket<T>>.Builder _members =
+        ImmutableDictionary.CreateBuilder<TKey, SubscriptionBucket<T>>(ReferenceEqualityComparer.Instance);
+
+    public ImmutableDictionary<TKey, SubscriptionBucket<T>> Snapshot() => _members.ToImmutable();
+
+    /// <returns>The canonical predicate to insert into or remove from the routing index when a group starts or ends.</returns>
+    public TKey? Update(TKey key, T member, bool added)
+    {
+        if (!_keys.TryGetValue(key, out TKey? existing))
+        {
+            _keys.Add(key);
+            _members.Add(key, new(member));
+            return key;
+        }
+
+        SubscriptionBucket<T> bucket = _members[existing];
+        if (!added && bucket.IsSingle)
+        {
+            _keys.Remove(existing);
+            _members.Remove(existing);
+            return existing;
+        }
+        _members[existing] = added ? bucket.Add(member) : bucket.Remove(member);
+        return null;
     }
 }
