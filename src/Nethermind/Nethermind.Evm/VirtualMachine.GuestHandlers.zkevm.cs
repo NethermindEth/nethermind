@@ -3338,12 +3338,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
 
         /// <summary>
         /// CALLDATACOPY, CODECOPY or RETURNDATACOPY, as <typeparamref name="TSource"/> sources it, into memory already written,
-        /// with no call: bytes the source holds in full, or a copy of a word or more that ends at most a word past a
-        /// zero-extending source; an empty copy charges its base cost alone.
+        /// with no call: bytes the source holds in full; an empty copy charges its base cost alone.
         /// </summary>
         /// <remarks>
-        /// With no call on its path, the handler saves no return address and reloads no dispatch register. Other copies past
-        /// a zero-extending source run <see cref="ExecuteDataCopyPastSource{TSource}"/>. Every other case runs
+        /// With no call on its path, the handler saves no return address and reloads no dispatch register. Every copy past a
+        /// zero-extending source runs <see cref="ExecuteDataCopyPastSource{TSource}"/>. Every other case runs
         /// <see cref="ExecuteDataCopy{TSource}"/>, which also zero-fills, expands memory and falls back to the shared handler.
         /// </remarks>
         [SkipLocalsInit]
@@ -3413,8 +3412,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// </summary>
         /// <remarks>
         /// Entered from <see cref="ExecuteDataCopyIntoWritten{TSource}"/> alone, which has checked the stack holds the three
-        /// operands, each below 2^32, and that the copy runs past the source. A one-word copy that starts past the source
-        /// clears that word; the caller takes every other copy of a word or more with at most a word of zeros. Kept apart from
+        /// operands, each below 2^32, and that the copy runs past the source. A copy of a word or more with at most a word of
+        /// zeros clears its last word and copies the bytes the source holds over it. Kept apart from
         /// <see cref="ExecuteDataCopyIntoWritten{TSource}"/>, where its registers would cost every copy the source holds.
         /// Every other case runs <see cref="ExecuteDataCopy{TSource}"/>.
         /// </remarks>
