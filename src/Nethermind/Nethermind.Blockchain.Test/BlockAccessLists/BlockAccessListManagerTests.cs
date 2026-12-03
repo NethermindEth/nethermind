@@ -17,6 +17,7 @@ using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Cpu;
+using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Blockchain;
@@ -33,6 +34,7 @@ using Nethermind.Int256;
 using Nethermind.Logging;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs;
+using Nethermind.Serialization.Rlp.Eip7928;
 
 namespace Nethermind.Blockchain.Test.BlockAccessLists;
 
@@ -247,6 +249,27 @@ public class BlockAccessListManagerTests
         Assert.That(drain.Wait(DrainTimeout), Is.True, "a stale hint from the previous block must not be awaited");
     }
 
+    // A host process cannot run the guest build (its keccak is a zkVM call), so this pins the guest branch through the flag.
+    [Test]
+    public void Guest_keeps_the_suggested_hash_only_for_bytes_equal_to_the_generated_encoding([Values] bool guest, [Values] bool equalBytes)
+    {
+        BlockAccessListAtIndex generatedAtIndex = new();
+        generatedAtIndex.AddAccountRead(TestItem.AddressA);
+        GeneratedBlockAccessList generatedList = new();
+        generatedList.Merge(generatedAtIndex);
+        byte[] generated = BlockAccessListDecoder.EncodeToBytes(generatedList);
+        // A well-formed list that execution did not generate, with a header hash of those bytes.
+        byte[] suggested = equalBytes ? generated : BlockAccessListDecoder.EncodeToBytes(new GeneratedBlockAccessList());
+        Hash256 suggestedHash = equalBytes ? Keccak.Zero : Keccak.Compute(suggested);
+
+        Hash256 hash = guest
+            ? BlockAccessListManager.GetBlockAccessListHash<OnFlag>(suggested, suggestedHash, generated)
+            : BlockAccessListManager.GetBlockAccessListHash<OffFlag>(suggested, suggestedHash, generated);
+
+        // A hash other than the suggested header's makes ValidateProcessedBlock reject the block.
+        Assert.That(hash, Is.EqualTo(guest && equalBytes ? suggestedHash : Keccak.Compute(generated)));
+    }
+
     // Parallel BAL execution keeps one parent-state reader per tx processor for the whole block, so later transactions
     // on a processor read through a scope earlier ones already used. This block makes the transactions share accounts and
     // slots, and checks that parallel execution still matches sequential execution.
@@ -297,6 +320,12 @@ public class BlockAccessListManagerTests
         (Block Block, TxReceipt[] Receipts, bool Parallel) sequential = Process(ProcessingOptions.ReadOnlyChain | ProcessingOptions.ForceSequentialBlockAccessList);
         // A second parallel run sets up the pool again, so it releases the readers kept for the first run.
         (Block Block, TxReceipt[] Receipts, bool Parallel) parallelAgain = Process(ProcessingOptions.ReadOnlyChain);
+        // A list kept undecoded runs sequentially. Outside the guest, equal bytes with an unchecked header hash
+        // (a re-processed block that holds its own generated encoding) still get the hash of the generated encoding.
+        (Block Block, TxReceipt[] Receipts, bool Parallel) undecoded = Process(ProcessingOptions.ReadOnlyChain, BlockAccessListDecoder.EncodeToBytes(bal), Keccak.Zero);
+        // Other bytes, with a header hash of those bytes, get the hash of the generated encoding instead.
+        byte[] otherEncoded = BlockAccessListDecoder.EncodeToBytes(new GeneratedBlockAccessList());
+        (Block Block, TxReceipt[] Receipts, bool Parallel) otherBytes = Process(ProcessingOptions.ReadOnlyChain, otherEncoded, Keccak.Compute(otherEncoded));
 
         chain.StateReader.GetStorage(block.Header, Counter, UInt256.Zero, out UInt256 count);
         using (Assert.EnterMultipleScope())
@@ -306,8 +335,9 @@ public class BlockAccessListManagerTests
             Assert.That(parallel.Parallel, Is.True, "the first run took the parallel path");
             Assert.That(sequential.Parallel, Is.False, "the second run took the sequential path");
             Assert.That(parallelAgain.Parallel, Is.True, "the third run took the parallel path");
+            Assert.That(undecoded.Parallel, Is.False, "the undecoded run took the sequential path");
 
-            foreach ((Block Block, TxReceipt[] Receipts, bool Parallel) run in new[] { parallel, sequential, parallelAgain })
+            foreach ((Block Block, TxReceipt[] Receipts, bool Parallel) run in new[] { parallel, sequential, parallelAgain, undecoded, otherBytes })
             {
                 Assert.That(run.Block.Header.StateRoot, Is.EqualTo(block.Header.StateRoot));
                 Assert.That(run.Block.Header.BlockAccessListHash, Is.EqualTo(block.Header.BlockAccessListHash));
@@ -316,10 +346,14 @@ public class BlockAccessListManagerTests
             }
         }
 
-        (Block Block, TxReceipt[] Receipts, bool Parallel) Process(ProcessingOptions options)
+        (Block Block, TxReceipt[] Receipts, bool Parallel) Process(ProcessingOptions options, byte[]? encoded = null, Hash256? blockAccessListHash = null)
         {
             Block suggested = block.WithReplacedHeader(block.Header.Clone());
-            suggested.BlockAccessList = bal;
+            if (encoded is null)
+                suggested.BlockAccessList = bal;
+            else
+                suggested.EncodedBlockAccessList = encoded;
+            if (blockAccessListHash is not null) suggested.Header.BlockAccessListHash = blockAccessListHash;
             using IDisposable scope = chain.MainWorldState.BeginScope(parent);
             (Block processed, TxReceipt[] receipts) = chain.BlockProcessor.ProcessOne(
                 suggested, options, NullBlockTracer.Instance, spec, CancellationToken.None);

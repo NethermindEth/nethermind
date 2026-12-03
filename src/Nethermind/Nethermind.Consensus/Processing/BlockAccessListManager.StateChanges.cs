@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Serialization.Rlp.Eip7928;
@@ -54,7 +55,20 @@ public partial class BlockAccessListManager
             return;
         }
 
-        block.EncodedBlockAccessList = BlockAccessListDecoder.EncodeToBytes(GeneratedBlockAccessList);
-        block.Header.BlockAccessListHash = new(ValueKeccak.Compute(block.EncodedBlockAccessList).Bytes);
+        byte[] encoded = BlockAccessListDecoder.EncodeToBytes(GeneratedBlockAccessList);
+        block.EncodedBlockAccessList = encoded;
+        block.Header.BlockAccessListHash = GetBlockAccessListHash<ZkEvmFlag>(_suggestedEncodedBlockAccessList, _suggestedBlockAccessListHash, encoded);
     }
+
+    /// <summary>Returns the header hash of the generated block access list encoded as <paramref name="encoded"/>.</summary>
+    /// <remarks>
+    /// In the guest the header hash comes from the suggested bytes (ExecutionPayloadV4.TryGetBlock), so equal bytes keep it there.
+    /// Elsewhere PostValidation copies the generated encoding to the suggested block, so a re-processed block could match its own bytes.
+    /// </remarks>
+    /// <typeparam name="TGuest">Whether the code runs in the guest.</typeparam>
+    internal static Hash256 GetBlockAccessListHash<TGuest>(byte[]? suggestedEncoded, Hash256? suggestedHash, byte[] encoded)
+        where TGuest : struct, IFlag =>
+        TGuest.IsActive && suggestedEncoded is not null && suggestedHash is not null && suggestedEncoded.AsSpan().SequenceEqual(encoded)
+            ? suggestedHash
+            : new(ValueKeccak.Compute(encoded).Bytes);
 }
