@@ -184,12 +184,15 @@ dotnet test --project src/Nethermind/Nethermind.Arkiv.Test -c Release -p:BuildAr
 (cd src/native/arkiv-ffi && cargo test --release)
 ```
 
-The C# suite (34 tests) executes Rabdi blocks 1–700 over a GolemDB store on disk and checks every state root, receipts
+The C# suite executes Rabdi blocks 1–700 over a GolemDB store on disk and checks every state root, receipts
 root, gas figure and mirrored account against the headers and the store, plus restart, store-behind, reorg,
-entity-history, transaction-processor and RPC-argument behaviour, and rebuilds all 700 purge transactions to their
-hashes, and serves a store copy that a fresh node installs only at its own block (state sync). The native suite (8 tests) checks the live genesis, that a block reports every account it wrote, and that
-building Rabdi's blocks chooses the same purge keys and reaches the same state roots, and that a store lists all its
-accounts.
+entity-history, store-copy, transaction-processor and RPC-argument behaviour, and rebuilds all 700 purge transactions to their
+hashes, and serves a store copy that a fresh node installs only at its own block (state sync). It also runs a node
+composed as the Runner composes it over the Engine API, for block production, import and the cases in
+[Block admission](docs/compatibility.md#block-admission), and checks that a native library of another ABI version is
+refused. The native suite checks the live genesis, that a block reports every account it wrote, and that
+building Rabdi's blocks chooses the same purge keys and reaches the same state roots, that a store lists all its
+accounts, and which status each kind of failure returns.
 
 Block production against the reference client, on a devnet:
 
