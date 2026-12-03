@@ -644,6 +644,8 @@ public partial class EngineModuleTests
         ResultWrapper<PayloadStatusV2> undecided = await NewPayloadV6(rpc, payload, [], [Rlp.Encode(BuildInclusionListTransfer())]);
         PayloadAttributes attributes = BuildBogotaPayloadAttributes(inclusionList: [], timestamp: payload.Timestamp + 1, slotNumber: 2);
         ResultWrapper<ForkchoiceUpdatedV1Result> whileUndecidable = await rpc.engine_forkchoiceUpdatedV5(forkchoice, attributes);
+        string payloadId = attributes.GetPayloadId(chain.BlockTree.FindHeader(payload.BlockHash)!);
+        ResultWrapper<GetPayloadV7Result?> builtWhileUndecidable = await rpc.engine_getPayloadV7(Bytes.FromHexString(payloadId));
         headState.PrunedBlock = null;
         ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV5(forkchoice, attributes);
 
@@ -655,9 +657,50 @@ public partial class EngineModuleTests
             Assert.That(whileUndecidable.Data.PayloadStatus.LatestValidHash, Is.Null);
             Assert.That(whileUndecidable.Data.PayloadId, Is.Null);
             Assert.That(HeadVerdict(whileUndecidable), Is.Null);
+            Assert.That(builtWhileUndecidable.ErrorCode, Is.EqualTo(MergeErrorCodes.UnknownPayload));
             Assert.That(fcu.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
             Assert.That(HeadVerdict(fcu), Is.False);
-            Assert.That(fcu.Data.PayloadId, Is.Not.Null);
+            Assert.That(fcu.Data.PayloadId, Is.EqualTo(payloadId));
+        }
+    }
+
+    [Test]
+    public async Task ForkchoiceUpdatedV5_keeps_a_later_forkchoice_that_arrives_during_the_head_check()
+    {
+        HeadStateInterceptor headState = new();
+        InclusionCheckInterceptor inclusionChecks = new();
+        using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState,
+            configure: builder => builder.AddDecorator<IInclusionChecks>((_, inner) =>
+            {
+                inclusionChecks.Inner = inner;
+                return inclusionChecks;
+            }));
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 parent = chain.BlockTree.HeadHash;
+        ExecutionPayloadV4 earlier = await BuildEmptyPayload(rpc, parent);
+        ExecutionPayloadV4 later = (await BuildBogotaPayload(rpc, parent, BuildBogotaPayloadAttributes(inclusionList: [], slotNumber: 2))).Data!.ExecutionPayload;
+
+        headState.PrunedBlock = earlier.BlockHash;
+        ResultWrapper<PayloadStatusV2> undecided = await NewPayloadV6(rpc, earlier, [], [Rlp.Encode(BuildInclusionListTransfer())]);
+        headState.PrunedBlock = null;
+        ResultWrapper<PayloadStatusV2> decided = await NewPayloadV6(rpc, later, [], []);
+        PayloadAttributes attributes = BuildBogotaPayloadAttributes(inclusionList: [], timestamp: earlier.Timestamp + 1, slotNumber: 3);
+        string payloadId = attributes.GetPayloadId(chain.BlockTree.FindHeader(earlier.BlockHash)!);
+        ResultWrapper<ForkchoiceUpdatedV1Result>? interleaved = null;
+        inclusionChecks.BeforeCheck = async () => interleaved = await rpc.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(later.BlockHash, Keccak.Zero, parent));
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV5(new ForkchoiceStateV1(earlier.BlockHash, Keccak.Zero, parent), attributes);
+        ResultWrapper<GetPayloadV7Result?> built = await rpc.engine_getPayloadV7(Bytes.FromHexString(payloadId));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(undecided.Data.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(decided.Data.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(interleaved?.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(chain.BlockTree.HeadHash, Is.EqualTo(later.BlockHash));
+            Assert.That(fcu.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(HeadVerdict(fcu), Is.False);
+            Assert.That(fcu.Data.PayloadId, Is.Null);
+            Assert.That(built.ErrorCode, Is.EqualTo(MergeErrorCodes.UnknownPayload));
         }
     }
 
@@ -1632,6 +1675,26 @@ public partial class EngineModuleTests
             where TCtx : struct, INodeContext<TCtx> => Inner.RunTreeVisitor(visitor, baseBlock, visitingOptions, diagnostics);
 
         private static bool Matches(BlockHeader? header, Hash256? hash) => hash is not null && header?.Hash == hash;
+    }
+
+    /// <summary>Wraps the chain's <see cref="IInclusionChecks"/> so a call can be made while a check is pending.</summary>
+    private sealed class InclusionCheckInterceptor : IInclusionChecks
+    {
+        public IInclusionChecks Inner { get; set; } = null!;
+
+        /// <summary>Runs once, before the next check starts.</summary>
+        public Func<Task>? BeforeCheck { get; set; }
+
+        public async Task<bool?> CheckAsync(ExecutionPayload executionPayload, byte[][][] inclusionLists, OmissionClaim[] claims, CancellationToken cancellationToken)
+        {
+            if (BeforeCheck is { } beforeCheck)
+            {
+                BeforeCheck = null;
+                await beforeCheck();
+            }
+
+            return await Inner.CheckAsync(executionPayload, inclusionLists, claims, cancellationToken);
+        }
     }
 
     /// <summary>Builds a Bogota chain whose <see cref="NewPayloadHandler"/> reads state through <paramref name="headState"/>.</summary>

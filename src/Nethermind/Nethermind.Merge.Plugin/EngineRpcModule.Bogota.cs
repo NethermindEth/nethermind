@@ -129,17 +129,31 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     }
 
     /// <remarks>A head whose retained inputs cannot be checked yet answers <c>SYNCING</c> and keeps them for the
-    /// next call, since <c>VALID</c> must carry a completed verdict.</remarks>
-    private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> WithHeadInclusionVerdict(Task<ResultWrapper<ForkchoiceUpdatedV1Result>> forkchoiceUpdated, Hash256 headBlockHash, Hash256 finalizedBlockHash)
+    /// next call, since <c>VALID</c> must carry a completed verdict. Payload attributes for such a head start the
+    /// build only after its check completes, since <c>SYNCING</c> must not begin a payload build.</remarks>
+    private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedWithHeadInclusionVerdict(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes)
     {
-        ResultWrapper<ForkchoiceUpdatedV1Result> result = await forkchoiceUpdated;
+        bool buildAfterVerdict = payloadAttributes is not null
+            && forkchoiceState.HeadBlockHash is { } head
+            && RetainedInclusionInputs.Lookup(head).Retained is not null;
+
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await ForkchoiceUpdatedV3(forkchoiceState, buildAfterVerdict ? null : payloadAttributes, EngineApiVersions.Fcu.V5);
         if (result.Result.ResultType != ResultType.Success) return result;
-        if (result.Data.PayloadStatus.Status == PayloadStatus.Valid) RetainedInclusionInputs.ReleaseFinalized(finalizedBlockHash);
+        if (result.Data.PayloadStatus.Status == PayloadStatus.Valid) RetainedInclusionInputs.ReleaseFinalized(forkchoiceState.FinalizedBlockHash);
 
         PayloadStatusV1 status = result.Data.PayloadStatus;
-        (bool? verdict, bool undecidable) = status.Status == PayloadStatus.Valid ? await HeadInclusionVerdict(headBlockHash) : default;
+        (bool? verdict, bool undecidable) = status.Status == PayloadStatus.Valid ? await HeadInclusionVerdict(forkchoiceState.HeadBlockHash) : default;
         if (undecidable)
             return ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result { PayloadStatus = new PayloadStatusV2 { Status = PayloadStatus.Syncing } });
+
+        if (buildAfterVerdict && status.Status == PayloadStatus.Valid)
+        {
+            result = await StartBuildUnlessSuperseded(forkchoiceState, payloadAttributes!, result);
+            if (result.Result.ResultType != ResultType.Success) return result;
+
+            status = result.Data.PayloadStatus;
+            if (status.Status != PayloadStatus.Valid) verdict = null;
+        }
 
         return ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result
         {
@@ -152,6 +166,34 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
                 InclusionListSatisfied = verdict
             }
         });
+    }
+
+    /// <summary>Starts the build for a forkchoice already applied by this call, under the engine lock.</summary>
+    /// <returns><paramref name="applied"/>, with no build, when a later forkchoice update replaced that state while
+    /// the head check ran, so the earlier update is not applied over the later one.</returns>
+    private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> StartBuildUnlessSuperseded(
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes payloadAttributes, ResultWrapper<ForkchoiceUpdatedV1Result> applied)
+    {
+        if (!await _locker.WaitAsync(LockTimeout))
+        {
+            if (_logger.IsWarn) _logger.Warn($"engine_forkchoiceUpdated{EngineApiVersions.Fcu.V5} timed out");
+            return ResultWrapper<ForkchoiceUpdatedV1Result>.Fail("Timed out", ErrorCodes.Timeout);
+        }
+
+        try
+        {
+            bool superseded = _blockFinder.HeadHash != forkchoiceState.HeadBlockHash
+                || IsReplaced(forkchoiceState.SafeBlockHash, _blockFinder.SafeHash)
+                || IsReplaced(forkchoiceState.FinalizedBlockHash, _blockFinder.FinalizedHash);
+
+            return superseded ? applied : await _forkchoiceUpdatedV1Handler.Handle(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5);
+        }
+        finally
+        {
+            _locker.Release();
+        }
+
+        static bool IsReplaced(Hash256 requested, Hash256? current) => requested != Keccak.Zero && requested != current;
     }
 
     public Task<ResultWrapper<ForkchoiceUpdatedV1Result>> engine_forkchoiceUpdatedV5(
@@ -176,6 +218,6 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
                 inclusionListTxSource.Set(inclusionLists, spec);
         }
 
-        return WithHeadInclusionVerdict(ForkchoiceUpdatedV3(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5), forkchoiceState.HeadBlockHash, forkchoiceState.FinalizedBlockHash);
+        return ForkchoiceUpdatedWithHeadInclusionVerdict(forkchoiceState, payloadAttributes);
     }
 }
