@@ -17,6 +17,7 @@ using Microsoft.Extensions.ObjectPool;
 using Nethermind.Blockchain;
 using Nethermind.Config;
 using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -2173,21 +2174,6 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
     internal const int MinCalldataWordsForAddressWarm = 8;
     internal const int MaxCalldataAddressesPerBlock = 4096;
 
-    /// <summary>Sorts <paramref name="items"/> and moves each distinct item to the front once.</summary>
-    /// <returns>The distinct items, a prefix of <paramref name="items"/>.</returns>
-    internal static Span<T> SortUnique<T, TComparer>(Span<T> items, TComparer comparer) where TComparer : IComparer<T>
-    {
-        if (items.Length < 2) return items;
-        items.Sort(comparer);
-        int unique = 1;
-        for (int i = 1; i < items.Length; i++)
-        {
-            if (comparer.Compare(items[i], items[unique - 1]) != 0) items[unique++] = items[i];
-        }
-
-        return items[..unique];
-    }
-
     /// <summary>The distinct addresses the block's large calldata names as ABI words, in calldata order; the caller disposes the list.</summary>
     /// <remarks>
     /// Words are deduplicated as they are: an ABI address word is the address left-padded to 32 bytes, the
@@ -2307,8 +2293,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             ObjectPool<IPrewarmerEnv> envPool = PreWarmer._envPool;
             try
             {
+                using ArrayPoolList<Address>? senders = CollectInclusionListSenders(block, parallelOptions.CancellationToken);
                 Address? beneficiary = Beneficiary;
-                if (warmSystemAccessLists || beneficiary is not null || WarmWithdrawals)
+                if (warmSystemAccessLists || beneficiary is not null || WarmWithdrawals || senders is { Count: > 0 })
                 {
                     IPrewarmerEnv env = envPool.Get();
                     try
@@ -2321,6 +2308,13 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                         // names a fee recipient, so the guard holds. With a block access list, HintBal prefetches
                         // the whole read set instead.
                         if (Bal is null && scope.WorldState.SupportsPrefetch) PrefetchKnownState(block, scope.WorldState, parallelOptions.CancellationToken);
+
+                        if (senders is { Count: > 0 } && scope.WorldState.SupportsPrefetch)
+                        {
+                            // Prefetch may compact its input. The warm pass still needs every sender.
+                            using ArrayPoolListRef<Address> hints = new(senders.AsSpan());
+                            scope.WorldState.Prefetch(hints.AsSpan(), [], parallelOptions.CancellationToken);
+                        }
 
                         WarmupSender(beneficiary, null, scope.WorldState);
 
@@ -2390,11 +2384,40 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
 
                     if (warmCalldataAddresses) WarmCalldataAddresses(parallelOptions, block, envPool);
                 }
+                else if (senders is { Count: > 0 })
+                {
+                    WarmAddresses(parallelOptions, block, envPool, senders, WarmInclusionListSender);
+                }
             }
             catch (OperationCanceledException)
             {
                 // Ignore, block completed cancel
             }
+        }
+
+        private void WarmInclusionListSender(IWorldState state, Address sender)
+        {
+            if (state.TryGetAccount(sender, out AccountStruct account) && account.HasCode)
+            {
+                if (PreWarmer._preBlockCaches.CodePrefetcher is { } prefetcher) prefetcher.Enqueue(account.CodeHash);
+                else _ = state.GetCode(account.CodeHash);
+            }
+        }
+
+        private ArrayPoolList<Address>? CollectInclusionListSenders(Block block, CancellationToken token)
+        {
+            if (Bal is null || !InclusionListValidator.HasRoom(block, block.InclusionListTransactions, Spec)) return null;
+            ArrayPoolList<Address>? senders = null;
+            foreach (Transaction tx in block.InclusionListTransactions!)
+            {
+                if (token.IsCancellationRequested) break;
+                // Included senders are already declared in the BAL and warmed by HintBal.
+                if (tx.SenderAddress is { } sender && InclusionListValidator.IsCandidate(tx, block, Spec) && !Bal.HasAccount(sender))
+                    (senders ??= [with(4)]).Add(sender);
+            }
+            if (senders is not null)
+                senders.Truncate(senders.AsSpan().SortUnique(default(AddressComparer)).Length);
+            return senders;
         }
 
         /// <summary>
@@ -2446,9 +2469,9 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                     foreach (Withdrawal withdrawal in block.Withdrawals!) accounts[accountCount++] = withdrawal.Address;
                 }
 
-                Span<Address> uniqueAccounts = SortUnique(accounts.AsSpan(0, accountCount), default(AddressComparer));
+                Span<Address> uniqueAccounts = accounts.AsSpan(0, accountCount).SortUnique(default(AddressComparer));
                 // Sorting by account also keeps each account's slots adjacent, so its hash is computed once.
-                Span<StorageCell> uniqueSlots = SortUnique(slots.AsSpan(0, slotCount), default(StorageCellComparer));
+                Span<StorageCell> uniqueSlots = slots.AsSpan(0, slotCount).SortUnique(default(StorageCellComparer));
                 if (uniqueAccounts.IsEmpty && uniqueSlots.IsEmpty) return;
                 worldState.Prefetch(uniqueAccounts, uniqueSlots, token);
             }
@@ -2522,8 +2545,15 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
             using ArrayPoolList<Address>? addresses = CollectCalldataAddresses(block, token);
             if (addresses is null || token.IsCancellationRequested) return;
 
+            WarmAddresses(parallelOptions, block, envPool, addresses, static (state, address) => WarmupSender(address, null, state));
+        }
+
+        private static void WarmAddresses(ParallelOptions parallelOptions, Block block, ObjectPool<IPrewarmerEnv> envPool, ArrayPoolList<Address> addresses,
+            Action<IWorldState, Address> warm)
+        {
+            CancellationToken token = parallelOptions.CancellationToken;
             int rangeSize = Math.Max(8, addresses.Count / (parallelOptions.MaxDegreeOfParallelism * 4));
-            WarmingState<(ArrayPoolList<Address> Addresses, int RangeSize, CancellationToken Token)> baseState = new(envPool, (addresses, rangeSize, token), block.Header);
+            WarmingState<(ArrayPoolList<Address>, int, CancellationToken, Action<IWorldState, Address>)> baseState = new(envPool, (addresses, rangeSize, token, warm), block.Header);
             ParallelUnbalancedWork.For(
                 0,
                 (addresses.Count + rangeSize - 1) / rangeSize,
@@ -2531,12 +2561,11 @@ public sealed class BlockCachePreWarmer : IBlockCachePreWarmer, IBlockProcessing
                 baseState.InitThreadState,
                 static (range, state) =>
                 {
-                    (ArrayPoolList<Address> addresses, int rangeSize, CancellationToken token) = state.Payload;
-                    WarmCalldataRange(addresses, range * rangeSize, Math.Min((range + 1) * rangeSize, addresses.Count), state.Scope!.WorldState,
-                        static (worldState, address) => AddressWarmer.WarmupSender(address, null, worldState), token);
+                    (ArrayPoolList<Address> addresses, int rangeSize, CancellationToken token, Action<IWorldState, Address> warm) = state.Payload;
+                    WarmCalldataRange(addresses, range * rangeSize, Math.Min((range + 1) * rangeSize, addresses.Count), state.Scope!.WorldState, warm, token);
                     return state;
                 },
-                WarmingState<(ArrayPoolList<Address>, int, CancellationToken)>.FinallyAction);
+                WarmingState<(ArrayPoolList<Address>, int, CancellationToken, Action<IWorldState, Address>)>.FinallyAction);
         }
 
         internal static void WarmupSender(Address? sender, Address? to, IWorldState worldState)
