@@ -855,6 +855,70 @@ public class ArkivChainTests
     }
 
     [Test]
+    public void Switching_entity_history_off_and_on_leaves_the_unrecorded_blocks_unavailable()
+    {
+        int created = RabdiFixture.EntityBlockIndexes.First() + 1;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(created + 3));
+        using (ArkivChain on = Open(blockTree: tree))
+        {
+            for (int n = 1; n < created - 1; n++) on.Execute(B(n), commit: true);
+        }
+        Hash256 key = Keccak.Zero;
+        using (ArkivChain off = RabdiFixture.OpenChain(_directory, _db, tree, entityHistory: false))
+        {
+            for (int n = created - 1; n <= created + 1; n++)
+            {
+                ArkivBlockResult result = off.Execute(B(n), commit: true);
+                if (n == created) key = result.Entities.First(e => e.Json is not null).Key;
+            }
+        }
+        using ArkivChain again = Open(blockTree: tree);
+        for (int n = created + 2; n <= created + 3; n++) again.Execute(B(n), commit: true);
+        ArkivRpcModule rpc = new(again, tree);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rpc.arkiv_getEntity(key, created.ToString()).ErrorCode, Is.EqualTo(-32006), "the entity's creation block went unrecorded");
+            Assert.That(rpc.arkiv_debugEntityExists(key, created.ToString()).ErrorCode, Is.EqualTo(-32006));
+            Assert.That(rpc.arkiv_debugEntityExists(key, (created + 2).ToString()).ErrorCode, Is.EqualTo(-32006), "recording again does not recover the gap");
+            Assert.That(rpc.arkiv_debugEntityExists(key, (created - 2).ToString()).Data?.GetBoolean(), Is.False, "blocks before the gap still answer");
+            Assert.That(rpc.arkiv_debugEntityExists(key).Result.ResultType, Is.EqualTo(ResultType.Success), "the head is read from the store");
+        }
+    }
+
+    [Test]
+    public void A_restore_from_a_fully_recorded_prefix_clears_the_unknown_history_without_a_restart()
+    {
+        using (ArkivChain on = Open(checkpointInterval: 10))
+        {
+            for (int n = 1; n <= 10; n++) on.Execute(B(n), commit: true);
+        }
+        using (ArkivChain off = RabdiFixture.OpenChain(_directory, _db, RabdiFixture.BlockTreeOver(_tree), checkpointInterval: 10, entityHistory: false))
+        {
+            for (int n = 11; n <= 15; n++) off.Execute(B(n), commit: true);
+        }
+        using ArkivChain chain = Open(checkpointInterval: 10);
+        for (int n = 16; n <= 20; n++) chain.Execute(B(n), commit: true);
+        bool unknownBefore = chain.IsEntityHistoryUnavailable(12);
+
+        // A fork at 12 restores the copy at 10, below the unrecorded blocks, and replays 11 with history on.
+        Block fork = RabdiFixture.Sibling(B(12));
+        _tree[fork.Hash!] = fork;
+        chain.Execute(fork, commit: true);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(unknownBefore, Is.True);
+            Assert.That(chain.Head, Is.EqualTo((12UL, fork.Hash!)));
+            Assert.That(chain.IsEntityHistoryUnavailable(12), Is.False);
+            Assert.That(_db[UnknownHistoryKey], Is.Null);
+        }
+    }
+
+    private static readonly byte[] UnknownHistoryKey = [0x05, (byte)'U'];
+
+    [Test]
     public void A_served_copy_short_of_space_is_refused_before_copying_and_retried_only_after_the_interval()
     {
         SpaceProbe probe = new() { Available = 0 };
