@@ -23,7 +23,15 @@ public sealed class BalDataMeter
 {
     private readonly HashSet<AddressAsKey> _meteredAddresses = [with(AddressAsKey.EqualityComparer)];
     private readonly HashSet<StorageCell> _meteredStorageKeys = [with(StorageCell.EqualityComparer)];
-    private Address? _lastAddress;
+    [InlineArray(16)]
+    private struct AddressHints
+    {
+        private Address? _first;
+    }
+
+    // Populate hints only on a duplicate. A scan of distinct accounts only touches the set.
+    private AddressHints _addressHints;
+    private Address? _firstRepeatedAddress;
     // The first storage account uses slot indexes alone. Other accounts share the full-cell set.
     private Address? _storageAccount;
     private OptimizedHashSet<StorageSlotKey>? _accountSlots;
@@ -54,7 +62,8 @@ public sealed class BalDataMeter
         _staticFloor = staticFloor;
         _floorLimit = Math.Min(gasLimit, Eip7825Constants.DefaultTxGasLimitCap);
         BalDataBytes = 0;
-        _lastAddress = null;
+        if (_firstRepeatedAddress is not null) _addressHints = default;
+        _firstRepeatedAddress = null;
         _storageAccount = null;
         _accountSlots?.ClearAndTrim();
         _keyCount = 0;
@@ -82,16 +91,20 @@ public sealed class BalDataMeter
     /// touched by a frame that later reverts, and an account pre-warmed by the access list, the transaction itself or
     /// as a precompile still enters it when first touched.
     /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryMeterAddress(Address address)
     {
-        if (ReferenceEquals(_lastAddress, address)) return true;
-        if (_meteredAddresses.Add(address) && !TryMeter(Eip8279Constants.AddressBytes))
+        if (ReferenceEquals(_firstRepeatedAddress, address)) return true;
+        if (_firstRepeatedAddress is not null && ReferenceEquals(_addressHints[address.Bytes[Address.Size - 1] & 15], address)) return true;
+        if (_meteredAddresses.Add(address))
         {
+            if (TryMeter(Eip8279Constants.AddressBytes)) return true;
             _meteredAddresses.Remove(address);
             return false;
         }
 
-        _lastAddress = address;
+        _addressHints[address.Bytes[Address.Size - 1] & 15] = address;
+        _firstRepeatedAddress ??= address;
         return true;
     }
 

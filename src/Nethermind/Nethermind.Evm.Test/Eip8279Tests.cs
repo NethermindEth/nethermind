@@ -63,6 +63,29 @@ public class Eip8279Tests : VirtualMachineTestsBase
         .DynamicCallWithInput(Instruction.STATICCALL, PrecompiledAddresses.ECRecover, 50_000, Eip8151Tests.CreateInput(EcRecoverSigner));
 
     [Test]
+    public void Address_meter_preserves_charges_across_hint_collisions_and_resets()
+    {
+        BalDataMeter meter = new();
+        Address first = Address.FromNumber(1);
+        Address collision = Address.FromNumber(17);
+        Address alias = new(first.Bytes);
+        ulong cost = Eip8279Constants.AddressBytes * Eip8131Constants.FloorGasPerByte;
+        using (Assert.EnterMultipleScope())
+        {
+            meter.Reset(0, 2 * cost);
+            foreach (Address address in new[] { first, first, collision, collision, alias, first })
+                Assert.That(meter.TryMeterAddress(address), Is.True);
+            Assert.That(meter.BalDataBytes, Is.EqualTo(2 * Eip8279Constants.AddressBytes));
+
+            meter.Reset(0, cost);
+            Assert.That(meter.TryMeterAddress(collision), Is.True);
+            Assert.That(meter.TryMeterAddress(first), Is.False);
+            Assert.That(meter.TryMeterAddress(alias), Is.False);
+            Assert.That(meter.BalDataBytes, Is.EqualTo(Eip8279Constants.AddressBytes));
+        }
+    }
+
+    [Test]
     public void Slot_meter_charges_each_account_and_full_index_once([Range(1, 3)] int mappingCount)
     {
         BalDataMeter meter = new();
