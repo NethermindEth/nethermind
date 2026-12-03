@@ -1270,13 +1270,20 @@ public class RpcBackendTests
             _ => Parameters("0x1", selector, Array.Empty<int>()),
         };
 
-        RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync(method, parameters, CancellationToken.None));
+        await AssertStaleFinalityAsync(parameters);
+        if (method == "eth_getLogs")
+            await AssertStaleFinalityAsync(Parameters(new { fromBlock = RpcBackend.Quantity(provider.Head.Number), toBlock = selector }));
 
-        using (Assert.EnterMultipleScope())
+        async Task AssertStaleFinalityAsync(JsonElement request)
         {
-            Assert.That(error!.Code, Is.EqualTo(-32001));
-            Assert.That(error.Message, Does.Contain("Verified finality is more than one hour old"));
-            AssertNoExecutionRequests(provider);
+            RpcException? error = await Assert.ThrowsAsync<RpcException>(async () => await rpc.InvokeAsync(method, request, CancellationToken.None));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(error!.Code, Is.EqualTo(-32001));
+                Assert.That(error.Message, Does.Contain("Verified finality is more than one hour old"));
+                AssertNoExecutionRequests(provider);
+            }
         }
     }
 
