@@ -51,10 +51,10 @@ namespace Nethermind.Consensus.Producers
             BlockHeader targetBlock,
             ulong gasLimit,
             PayloadAttributes? payloadAttributes = null,
-            bool filterSource = false) => GetTransactions(parent, targetBlock, gasLimit, filterSource, null);
+            bool filterSource = false) => GetTransactions(parent, targetBlock, gasLimit, filterSource, null, payloadAttributes?.InclusionListTransactions is { Length: > 0 });
 
         internal IEnumerable<MempoolTransaction> GetTransactions(
-            BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, bool filterSource, BlockMarginalWatermark? watermark)
+            BlockHeader parent, BlockHeader targetBlock, ulong gasLimit, bool filterSource, BlockMarginalWatermark? watermark, bool hasInclusionList = false)
         {
             IReleaseSpec spec = _specProvider.GetSpec(targetBlock);
             UInt256 baseFee = BaseFeeCalculator.Calculate(parent, spec);
@@ -92,8 +92,10 @@ namespace Nethermind.Consensus.Producers
             Dictionary<Hash256, MempoolTransaction>? fullBlobTxs = null;
             if (pendingBlobTransactionsEquivalences.Count > 0 && TryUpdateFeePerBlobGas(parent, spec, out UInt256 feePerBlobGas))
             {
-                // Keyed nonces can share a sender bucket with an independent account nonce.
-                UInt256 orderingBlobFee = spec.IsEip8250Enabled ? UInt256.Zero : feePerBlobGas;
+                // An inclusion-list transaction can consume the underpriced nonce before the pool is picked.
+                // Keyed nonces can also share a sender bucket with an independent account nonce.
+                bool checkBlobFeeAfterOrdering = spec.IsEip8250Enabled || hasInclusionList;
+                UInt256 orderingBlobFee = checkBlobFeeAfterOrdering ? UInt256.Zero : feePerBlobGas;
                 bool BlobFilter(Transaction tx) => !(orderingBlobFee > tx.MaxFeePerBlobGas)
                     && tx is LightTransaction { BlobCellMask.IsFull: true } light && light.ProofVersion == spec.BlobProofVersion
                     && _txFilterPipeline.Execute(tx, in filterContext) && FrameTxValidation.CoversRequiredMaxFee(tx, spec, baseFee, orderingBlobFee);
@@ -101,7 +103,7 @@ namespace Nethermind.Consensus.Producers
                 IEnumerable<(MempoolTransaction tx, ulong blobChain)> blobTransactions = GetOrderedBlobTransactions(
                     pendingBlobTransactionsEquivalences, comparer, BlobFilter, maxBlobCount, spec);
                 fullBlobTxs = SelectBlobTransactions(blobTransactions, spec, baseFee, feePerBlobGas,
-                    selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget, watermark);
+                    selectedBlobTxs, maxBlobCount, !isRevalidatedForTarget, checkBlobFeeAfterOrdering, watermark);
             }
 
             int selectedBlobIndex = 0;
@@ -166,6 +168,7 @@ namespace Nethermind.Consensus.Producers
             ArrayPoolList<MempoolTransaction> selectedBlobTxs,
             ulong maxBlobs,
             bool validateForkSensitiveState,
+            bool checkBlobFeeAfterOrdering,
             BlockMarginalWatermark? watermark)
         {
             // Allow more rejected sidecar loads than valid candidates, but keep storage work bounded. Light-only
@@ -191,7 +194,7 @@ namespace Nethermind.Consensus.Producers
                         continue;
                     }
 
-                    if (spec.IsEip8250Enabled && (feePerBlobGas > blobTx.MaxFeePerBlobGas
+                    if (checkBlobFeeAfterOrdering && (feePerBlobGas > blobTx.MaxFeePerBlobGas
                         || !FrameTxValidation.CoversRequiredMaxFee(blobTx, spec, baseFee, feePerBlobGas))) continue;
 
                     // A frameless record only bounds max_gas from below, so a max_fee is checked exactly on the full tx.
