@@ -363,12 +363,11 @@ public class ArkivTransactionProcessorTests
         return processor.Process(EntityNonceCall(), NullTxTracer.Instance, options);
     }
 
-    private static Transaction EntityNonceCall()
-    {
-        Address owner = TestItem.AddressA;
-        return Build.A.Transaction.To(RabdiFixture.ArkivAddress).WithSenderAddress(owner).WithValue(0).WithGasLimit(1_000_000)
+    private static Transaction EntityNonceCall() => EntityNonceCall(TestItem.AddressA);
+
+    private static Transaction EntityNonceCall(Address owner) =>
+        Build.A.Transaction.To(RabdiFixture.ArkivAddress).WithSenderAddress(owner).WithValue(0).WithGasLimit(1_000_000)
             .WithData(Bytes.FromHexString("0x36917bfd000000000000000000000000" + owner.ToString(false, false))).TestObject;
-    }
 
     private static BlockHeader WithCallEnvironmentNumber(BlockHeader header)
     {
@@ -379,14 +378,69 @@ public class ArkivTransactionProcessorTests
 
     private static BlockHeader CallHeader(BlockHeader header, bool overrideNumber) => overrideNumber ? WithCallEnvironmentNumber(header) : header;
 
-    private void UseHoldingChain(Block canonicalHead)
+    private IBlockTree UseHoldingChain(Block canonicalHead, int blockCount = 2)
     {
         _chain.Dispose();
         Dictionary<Hash256, Block> blocks = [];
-        foreach (Block block in RabdiFixture.Blocks.Take(2)) blocks[block.Hash!] = block;
+        foreach (Block block in RabdiFixture.Blocks.Take(blockCount)) blocks[block.Hash!] = block;
         IBlockTree tree = RabdiFixture.BlockTreeOver(blocks);
         tree.Head.Returns(canonicalHead);
         _chain = RabdiFixture.OpenChain(_directory, new MemDb(), tree, holdHeadBlock: true);
+        return tree;
+    }
+
+    [Test]
+    [TestCase(ExecutionOptions.BuildUp | ExecutionOptions.SkipValidation | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps)]
+    [TestCase(ExecutionOptions.CommitAndRestore)]
+    public void A_held_child_is_called_at_its_parent_state_and_at_its_own_once_adopted(ExecutionOptions options)
+    {
+        // An owner who minted entities before the child and mints more in it: its nonce tells the parent's state from
+        // the child's own and from a fresh account.
+        (int child, Address owner) = RepeatedOwnerBlock();
+        Block held = RabdiFixture.Blocks[child], next = RabdiFixture.Blocks[child + 1];
+        IBlockTree tree = UseHoldingChain(held, child + 2);
+        for (int i = 0; i <= child; i++) _chain.Execute(RabdiFixture.Blocks[i], commit: true);
+
+        ulong? parentNonce = EntityNonceAt(held.Header, owner, options);
+        Hash256 headWhileHeld = _chain.Head.Hash;
+        tree.Head.Returns(next);
+        _chain.Execute(next, commit: true);
+        ulong? childNonce = EntityNonceAt(next.Header, owner, options);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(held.Number, Is.EqualTo(541UL), "the fixture's first entity sender to mint again does so in block 541");
+            Assert.That(headWhileHeld, Is.EqualTo(held.ParentHash), "the child was held over its parent");
+            Assert.That(_chain.Head.Hash, Is.EqualTo(held.Hash), "the child is adopted once the next block builds on it");
+            Assert.That(parentNonce, Is.EqualTo(1UL), "the parent's state: one entity minted before the child");
+            Assert.That(childNonce, Is.EqualTo(2UL), "the child's own state once it is adopted");
+            Assert.That(EntityNonceAt(held.Header, owner, options), Is.Null, "the adopted child is no longer the head to call at");
+        }
+    }
+
+    /// <summary>The first entity block whose <c>execute</c> sender already ran one in an earlier block, and that sender.</summary>
+    private static (int Index, Address Owner) RepeatedOwnerBlock()
+    {
+        HashSet<Address> seen = [];
+        foreach (int i in RabdiFixture.EntityBlockIndexes)
+        {
+            Address[] senders = [.. RabdiFixture.Blocks[i].Transactions.Where(IsEntityExecute).Select(tx => tx.SenderAddress!)];
+            if (senders.FirstOrDefault(seen.Contains) is { } owner && i + 1 < RabdiFixture.Blocks.Count) return (i, owner);
+            seen.UnionWith(senders);
+        }
+        throw new InvalidOperationException("the fixture has no owner minting in two blocks");
+    }
+
+    /// <summary>The owner's entity nonce from a call at <paramref name="header"/>, or null when the call is refused.</summary>
+    private ulong? EntityNonceAt(BlockHeader header, Address owner, ExecutionOptions options)
+    {
+        ArkivTransactionProcessor processor = new(Substitute.For<ITransactionProcessor>(), new ArkivBlockContext(), _chain);
+        processor.SetBlockExecutionContext(header);
+        CallOutputTracer tracer = new();
+        TransactionResult result = processor.Process(EntityNonceCall(owner), tracer, options);
+        if (!result.TransactionExecuted) return null;
+        Assert.That(tracer.StatusCode, Is.EqualTo(StatusCode.Success), tracer.Error);
+        return (ulong)new UInt256(tracer.ReturnValue, isBigEndian: true);
     }
 
     [Test]
