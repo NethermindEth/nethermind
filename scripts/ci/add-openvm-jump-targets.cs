@@ -127,7 +127,9 @@ if (args.Length == 2)
     if (MapFunctions(args[1]) is not { } functions)
         return Fail($"{args[1]} is not an lld map");
 
-    var missing = functions.Where(f => !targets.Contains((uint)f.Address) && !blockStarts.Contains(f.Address)).ToList();
+    var uncovered = functions.Where(f => !targets.Contains((uint)f.Address) && !blockStarts.Contains(f.Address)).ToList();
+    var labels = uncovered.Where(f => FallenInto(f.Address)).ToList();
+    var missing = uncovered.Except(labels).ToList();
     if (functions.Count == 0 || missing.Count > 0 || unreadSwitches.Count > 0)
     {
         foreach (var (address, name) in missing.Take(20))
@@ -137,7 +139,8 @@ if (args.Length == 2)
         return Fail($"{missing.Count} of the {functions.Count} functions in {args[1]} are not jump targets, and {unreadSwitches.Count} switches are not read");
     }
 
-    Console.WriteLine($"Jump targets cover the {functions.Count} functions in {Path.GetFileName(args[1])}");
+    Console.WriteLine($"Jump targets cover the {functions.Count} functions in {Path.GetFileName(args[1])}"
+        + (labels.Count > 0 ? $", {labels.Count} of them labels that only the instruction before reaches: {string.Join(", ", labels.Select(l => l.Name))}" : ""));
 }
 
 var table = targets.Order().SelectMany(t => BitConverter.GetBytes(t)).ToArray();
@@ -233,6 +236,13 @@ List<(long Address, string Name)>? MapFunctions(string path)
             && !symbol.Name.StartsWith("$x", StringComparison.Ordinal) && !symbol.Name.StartsWith("$d", StringComparison.Ordinal))
         .ToList();
 }
+
+// A label inside a function, such as DoCardsXchg in the runtime's write barriers, which the instruction before it
+// falls into. A function is never entered so: control flow or padding comes before it.
+bool FallenInto(long address) =>
+    code.FirstOrDefault(s => (ulong)address >= s.Address + 4 && (ulong)address <= s.Address + s.FileSize) is { Type: PtLoad } segment
+    && BinaryPrimitives.ReadUInt32LittleEndian(At(segment, (ulong)address - 4)) is var previous
+    && previous is not (0 or Nop) && (previous & 0x7f) is not (0x63 or 0x67 or 0x6f or 0x73);
 
 static bool IsAuipcAddi(uint[] instructions, int i) =>
     (instructions[i] & 0x7f) == 0x17 && (instructions[i + 1] & 0x707f) == 0x13

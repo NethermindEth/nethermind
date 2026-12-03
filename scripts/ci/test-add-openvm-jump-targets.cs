@@ -17,7 +17,7 @@ const uint Text = 0x200800, Zero = 0, Ra = 1, T0 = 5, T1 = 6, T2 = 7, A0 = 10, A
 const uint Table1 = 0x201000, Table2 = 0x201010, Data = 0x1000000;
 
 // Each code address below is reached only through the rule its comment names
-var code = new uint[34];
+var code = new uint[37];
 Pair(0x00, A1, Text + 0x40); // a delegate: auipc+addi of function C
 code[2] = Ret();
 code[3] = Nop(); // function B after alignment padding
@@ -43,7 +43,10 @@ code[27] = code[28] = code[29] = Ret();
 code[30] = Addi(A0, Zero, 3); // function D, through a relative pointer in data
 code[31] = Ret();
 code[32] = Addi(A0, Zero, 4); // nothing refers to this
-code[33] = Ret();
+code[33] = Ret(); // a label the addi falls into
+code[34] = 0;
+code[35] = Addi(A0, Zero, 5); // a function after zero padding that nothing refers to
+code[36] = Ret();
 
 var rodata = new byte[0x20];
 foreach (var (k, target) in new[] { (0, 0x3cu), (1, 0x34u), (2, 0x38u) })
@@ -82,7 +85,14 @@ try
     Assert(result.Code == 0 && result.Output.Contains("cover the 4 functions", StringComparison.Ordinal), $"exit {result.Code}: {result.Output}{result.Error}");
     Pass("a linker map");
 
-    File.WriteAllText(map, Map(0x10, 0x40, 0x84));
+    File.WriteAllText(map, Map(0x10, 0x84));
+    File.WriteAllBytes(elf, Elf(243, 0x800, Table1, Data));
+    result = await Run(elf, map);
+    Assert(result.Code == 0 && result.Output.Contains("1 of them labels that only the instruction before reaches: function_84", StringComparison.Ordinal),
+        $"exit {result.Code}: {result.Output}{result.Error}");
+    Pass("a label the instruction before falls into");
+
+    File.WriteAllText(map, Map(0x10, 0x40, 0x8c));
     await Refused(elf, Elf(243, 0x800, Table1, Data), "a function nothing refers to", map);
     File.WriteAllText(map, "not a map\n");
     await Refused(elf, Elf(243, 0x800, Table1, Data), "not a map", map);
@@ -93,12 +103,12 @@ try
     await Refused(elf, Elf(243, 0x800, Table1, Data, unreadSwitch), "a switch whose table is not read", map);
 
     // clang's switch with 4097 cases, the last of them 0x14, over the table of RyuJIT's, whose jump is cut. The others
-    // are 0x84, the last instruction, so that no entry read as a relative pointer refers to 0x14.
+    // are 0x90, the last instruction, so that no entry read as a relative pointer refers to 0x14.
     var longSwitch = code.ToArray();
     longSwitch[26] = Nop();
     var longTable = new byte[4097 * 4];
     for (var k = 0; k < 4097; k++)
-        BinaryPrimitives.WriteInt32LittleEndian(longTable.AsSpan(k * 4), (int)(Text + (k < 4096 ? 0x84u : 0x14u) - Table1));
+        BinaryPrimitives.WriteInt32LittleEndian(longTable.AsSpan(k * 4), (int)(Text + (k < 4096 ? 0x90u : 0x14u) - Table1));
     File.WriteAllText(map, Map(0x14));
     File.WriteAllBytes(elf, Elf(243, 0x800, Table1, Data, longSwitch, longTable));
     result = await Run(elf, map);
@@ -128,7 +138,7 @@ static string Map(params uint[] offsets)
 {
     const string Header = "             VMA              LMA     Size Align Out     In      Symbol";
     var column = Header.IndexOf("Symbol", StringComparison.Ordinal);
-    var lines = new List<string> { Header, $"{Text,16:x} {Text,16:x} {0x88,8:x} {16,5} .text" };
+    var lines = new List<string> { Header, $"{Text,16:x} {Text,16:x} {0x94,8:x} {16,5} .text" };
     foreach (var (offset, name) in offsets.Select(o => (o, $"function_{o:x}")).Append((0x84u, ".L0")).Append((0x84u, "$xrv64i2p1_m2p0")))
     {
         var prefix = $"{Text + offset,16:x} {Text + offset,16:x} {0,8:x} {1,5}";
