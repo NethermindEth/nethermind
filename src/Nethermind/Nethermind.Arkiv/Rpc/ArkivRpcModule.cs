@@ -54,10 +54,10 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
     }
 
     public ResultWrapper<JsonElement?> arkiv_query(string query, JsonElement? options = null) =>
-        ReadAtCanonical(_ => Native("arkiv_query", Params(query, options)));
+        ReadAtCanonical(_ => Native("arkiv_query", Params(query, options)), RequestedBlock(options, "atBlock"));
 
     public ResultWrapper<JsonElement?> arkiv_getEntityCount(JsonElement? request = null) =>
-        ReadAtCanonical(_ => Native("arkiv_getEntityCount", Params(request)));
+        ReadAtCanonical(_ => Native("arkiv_getEntityCount", Params(request)), RequestedBlock(request, "block"));
 
     public ResultWrapper<JsonElement?> arkiv_getBlockTiming()
     {
@@ -91,6 +91,22 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
         return true;
     }
 
+    /// <summary>
+    /// The block an options object names in <paramref name="property"/>, for a refused read's error only: when the read
+    /// goes ahead, the native method parses and checks it. A JSON number or a string <see cref="TryBlock"/> takes;
+    /// anything else counts as the head.
+    /// </summary>
+    private static ulong? RequestedBlock(JsonElement? options, string property)
+    {
+        if (options is not { ValueKind: JsonValueKind.Object } value || !value.TryGetProperty(property, out JsonElement block)) return null;
+        return block.ValueKind switch
+        {
+            JsonValueKind.Number when block.TryGetUInt64(out ulong number) => number,
+            JsonValueKind.String when TryBlock(block.GetString(), out ulong? number) => number,
+            _ => null,
+        };
+    }
+
     private static ResultWrapper<JsonElement?> InvalidBlock(string? block) =>
         ResultWrapper<JsonElement?>.Fail($"invalid block param: {block}", ErrorCodes.InvalidParams);
 
@@ -106,13 +122,15 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
         ulong? requested = null,
         bool historicalEntity = false)
     {
-        ResultWrapper<JsonElement?> Read(ulong canonicalNumber) =>
-            historicalEntity && requested is { } number && number < canonicalNumber && chain.IsEntityHistoryUnavailable(number)
-                ? BlockUnavailable(number, canonicalNumber)
-                : read(canonicalNumber);
+        ResultWrapper<JsonElement?> Read(ulong committedNumber) =>
+            historicalEntity && requested is { } number && number < committedNumber && chain.IsEntityHistoryUnavailable(number)
+                ? BlockUnavailable(number, committedNumber)
+                : read(committedNumber);
 
-        (bool available, ulong canonicalNumber, ResultWrapper<JsonElement?> result) = chain.TryReadAtCanonical(Read);
-        return available ? result : BlockUnavailable(requested ?? canonicalNumber, canonicalNumber);
+        // Every refusal reports the one committed height the chain captured under its lock as the latest, and an
+        // omitted block is that height too: the state the store holds, not the canonical tip.
+        (bool available, ulong latest, ResultWrapper<JsonElement?> result) = chain.TryReadAtCanonical(Read);
+        return available ? result : BlockUnavailable(requested ?? latest, latest);
     }
 
     /// <summary>An entity is live at a block while its expiry is after it, as <c>arkiv-reth-rpc</c>'s <c>is_live</c>.</summary>

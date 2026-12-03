@@ -126,7 +126,7 @@ public class ArkivCanonicalRpcTests
         AssertSuccess(rpc.arkiv_getEntityCount());
 
         blockTree.Head.Returns(laterChild);
-        AssertUnavailable(rpc.arkiv_getEntityCount(), laterChild.Number, laterChild.Number);
+        AssertUnavailable(rpc.arkiv_getEntityCount(), committedParent.Number, committedParent.Number);
 
         blockTree.Head.Returns(canonicalChild);
         AssertSuccess(rpc.arkiv_getEntityCount());
@@ -223,6 +223,36 @@ public class ArkivCanonicalRpcTests
 
         AssertUnavailable(rpc.arkiv_getEntity(key, "1"), 1, canonical.Number);
         AssertSuccess(rpc.arkiv_getEntity(key));
+    }
+
+    [TestCase(true, TestName = "A_refusal_reports_the_requested_block_and_the_committed_height(held parent view)")]
+    [TestCase(false, TestName = "A_refusal_reports_the_requested_block_and_the_committed_height(off the canonical chain)")]
+    public void A_refusal_reports_the_requested_block_and_the_committed_height(bool heldParentView)
+    {
+        // The store commits block 9 and holds 10; the canonical tip is 10 (the held child) or 11 (not the store's).
+        ulong committed = RabdiFixture.Blocks[8].Number;
+        IBlockTree blockTree = RabdiFixture.BlockTreeOver(_tree);
+        blockTree.Head.Returns(RabdiFixture.Blocks[9]);
+        using ArkivChain chain = RabdiFixture.OpenChain(_directory, _db, blockTree, holdHeadBlock: true, entityHistory: false);
+        for (int number = 1; number <= 10; number++) chain.Execute(RabdiFixture.Blocks[number - 1], commit: true);
+        if (!heldParentView) blockTree.Head.Returns(RabdiFixture.Blocks[10]);
+        ArkivRpcModule rpc = new(chain, blockTree);
+        Hash256 key = new("0x0000000000000000000000000000000000000000000000000000000000000000");
+
+        Assert.That(chain.Head.Number, Is.EqualTo(committed));
+        AssertUnavailable(rpc.arkiv_query("*", JsonSerializer.SerializeToElement(new { atBlock = "0x1" })), 1, committed);
+        AssertUnavailable(rpc.arkiv_getEntityCount(JsonSerializer.SerializeToElement(new { block = 1 })), 1, committed);
+        AssertUnavailable(rpc.arkiv_getEntity(key, "1"), 1, committed);
+        AssertUnavailable(rpc.arkiv_debugEntityExists(key, "0x1"), 1, committed);
+        if (heldParentView)
+        {
+            AssertSuccess(rpc.arkiv_getEntityCount());
+        }
+        else
+        {
+            AssertUnavailable(rpc.arkiv_getEntityCount(), committed, committed);
+            AssertUnavailable(rpc.arkiv_query("*"), committed, committed);
+        }
     }
 
     private static void AssertSuccess(ResultWrapper<JsonElement?> response) =>

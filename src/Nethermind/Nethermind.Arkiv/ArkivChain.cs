@@ -1034,22 +1034,22 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>Reads Arkiv state only while the managed store head is the canonical tip (or its held parent).</summary>
     /// <remarks>
-    /// The callback runs under the execution lock and receives the committed store height. When the canonical tip is a
-    /// held block, that height is its direct parent, whose state the native store still serves.
+    /// The callback runs under the execution lock and receives the committed store height, which is also returned, read
+    /// or refused. When the canonical tip is a held block, that height is its direct parent, whose state the native store
+    /// still serves.
     /// </remarks>
-    internal (bool Available, ulong Canonical, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
+    internal (bool Available, ulong Committed, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
     {
         lock (_lock)
         {
             (ulong committedNumber, Hash256 committedHash) = Head;
             Block? canonical = _blockTree.Value.Head;
-            ulong canonicalNumber = canonical?.Number ?? committedNumber;
             bool matchesCanonical = canonical?.Hash is { } canonicalHash &&
                 ((canonical.Number == committedNumber && canonicalHash == committedHash) || IsHeldChild(canonical, committedNumber, committedHash));
-            if (!matchesCanonical) return (false, canonicalNumber, default!);
+            if (!matchesCanonical) return (false, committedNumber, default!);
             // Native adoption can precede managed publication; never read a view marked pending until recovery commits it.
-            if (_db.Get(PendingKey) is not null) return (false, canonicalNumber, default!);
-            return (true, canonicalNumber, read(committedNumber));
+            if (_db.Get(PendingKey) is not null) return (false, committedNumber, default!);
+            return (true, committedNumber, read(committedNumber));
         }
     }
 
