@@ -48,8 +48,13 @@ internal static unsafe partial class ArkivNative
 {
     private const string Library = "arkiv_ffi";
     private const string LibraryFileName = "libarkiv_ffi.so";
+
+    /// <summary>The <c>arkiv_ffi::ABI_VERSION</c> this plugin is written for: its calls, wire formats and statuses.</summary>
+    internal const uint AbiVersion = 1;
+
     private static string? _libraryPath;
     private static int _resolverSet;
+    private static volatile bool _abiChecked;
 
     /// <summary>Points the loader at <paramref name="path"/>, or at the packaged native library when null.</summary>
     /// <remarks>The library loads once per process, so only the first path counts.</remarks>
@@ -76,6 +81,9 @@ internal static unsafe partial class ArkivNative
         name == Library && _libraryPath is not null && File.Exists(_libraryPath)
             ? NativeLibrary.Load(_libraryPath)
             : IntPtr.Zero;
+
+    [LibraryImport(Library)]
+    private static partial uint arkiv_abi_version();
 
     [LibraryImport(Library)]
     private static partial int arkiv_open(byte* genesis, nuint genesisLen, byte* dir, nuint dirLen, out byte* outPtr, out nuint outLen);
@@ -139,6 +147,7 @@ internal static unsafe partial class ArkivNative
         {
             try
             {
+                CheckAbi();
                 int status = arkiv_open(g, (nuint)genesis.Length, d, (nuint)dir.Length, out byte* ptr, out nuint len);
                 return Take(status, ptr, len);
             }
@@ -149,6 +158,36 @@ internal static unsafe partial class ArkivNative
                     ExitCodes.ConflictingConfigurations);
             }
         }
+    }
+
+    /// <summary>Refuses, once per process, a loaded library that is not of <see cref="AbiVersion"/>.</summary>
+    private static void CheckAbi()
+    {
+        if (_abiChecked) return;
+        uint? actual;
+        try
+        {
+            actual = arkiv_abi_version();
+        }
+        catch (EntryPointNotFoundException)
+        {
+            actual = null;
+        }
+        EnsureAbi(actual, _libraryPath ?? Library);
+        _abiChecked = true;
+    }
+
+    /// <summary>
+    /// Throws unless <paramref name="actual"/>, the version <paramref name="library"/> reports (null when it has no
+    /// <c>arkiv_abi_version</c>, as libraries before versioning do not), is <see cref="AbiVersion"/>.
+    /// </summary>
+    internal static void EnsureAbi(uint? actual, string library)
+    {
+        if (actual == AbiVersion) return;
+        string found = actual is { } version ? $"is of ABI version {version}" : "has no arkiv_abi_version export (it predates versioning)";
+        throw new InvalidConfigurationException(
+            $"Arkiv's native library '{library}' {found}, but this Nethermind needs ABI version {AbiVersion}. Build src/native/arkiv-ffi from this Nethermind's source (for example with -p:BuildArkivNative=true), or set Arkiv.NativeLibrary to a library built from it.",
+            ExitCodes.ConflictingConfigurations);
     }
 
     public static byte[] Head(ulong handle)

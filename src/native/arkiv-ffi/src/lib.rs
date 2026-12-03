@@ -572,6 +572,22 @@ fn guarded(out_ptr: *mut *mut u8, out_len: *mut usize, f: impl FnOnce() -> Resul
     }
 }
 
+/// The version of this library's C ABI and of the behaviour behind it: the exported calls, their arguments and wire
+/// formats, and what each status means. The host refuses a library whose version is not the one it was built for.
+///
+/// Version 1, the first: a block that does not decode is [`Status::InvalidBlock`]; a block that executed a transaction
+/// but sealed no state is [`Status::Internal`]; a build's apply skips only candidates Arkiv refuses
+/// ([`Status::InvalidBlock`]) and ends the build on any other failure; [`arkiv_call`] reads the state of the block the
+/// host selects, held or committed, apart from the block number it simulates. Libraries without this export predate
+/// all of these.
+pub const ABI_VERSION: u32 = 1;
+
+/// [`ABI_VERSION`].
+#[unsafe(no_mangle)]
+pub extern "C" fn arkiv_abi_version() -> u32 {
+    ABI_VERSION
+}
+
 /// Open a chain from its genesis file (with `config.arkiv.golemdb`) over the GolemDB store in `dir` — created
 /// and seeded with genesis when empty. An empty `dir` opens an in-memory store. On success `out_ptr` holds
 /// `handle (8 bytes LE) ‖ genesis root (32) ‖ genesis hash (32)`.

@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Loader;
+using Nethermind.Arkiv.Native;
+using Nethermind.Config;
+using Nethermind.Core.Exceptions;
+using Nethermind.Db;
+using NUnit.Framework;
+
+namespace Nethermind.Arkiv.Test;
+
+/// <summary>
+/// L51: the plugin refuses, before it opens a store, a native library whose ABI is not the one it was built for — one
+/// that predates versioning (no <c>arkiv_abi_version</c>) or reports another version — and says which it found.
+/// </summary>
+[TestFixture]
+[NonParallelizable]
+public sealed class ArkivNativeLoaderTests
+{
+    private static string BuiltLibrary => Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so");
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate uint AbiVersion();
+
+    [Test]
+    public void The_built_library_reports_the_version_the_plugin_needs()
+    {
+        if (!File.Exists(BuiltLibrary)) Assert.Ignore("libarkiv_ffi.so was not built");
+        IntPtr library = NativeLibrary.Load(BuiltLibrary);
+        try
+        {
+            AbiVersion version = Marshal.GetDelegateForFunctionPointer<AbiVersion>(NativeLibrary.GetExport(library, "arkiv_abi_version"));
+            Assert.That(version(), Is.EqualTo(ArkivNative.AbiVersion));
+        }
+        finally
+        {
+            NativeLibrary.Free(library);
+        }
+    }
+
+    [Test]
+    public void The_built_library_opens_a_chain()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"arkiv-loader-{Guid.NewGuid():N}");
+        try
+        {
+            using ArkivChain chain = RabdiFixture.OpenChain(directory, new MemDb(), RabdiFixture.BlockTreeOver([]));
+            Assert.That(chain.Head.Hash, Is.EqualTo(RabdiFixture.GenesisHash));
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [TestCase(2u, "is of ABI version 2")]
+    [TestCase(0u, "is of ABI version 0")]
+    [TestCase(null, "has no arkiv_abi_version export (it predates versioning)")]
+    public void Refuses_a_library_of_another_version(uint? actual, string found)
+    {
+        InvalidConfigurationException e = Assert.Throws<InvalidConfigurationException>(() => ArkivNative.EnsureAbi(actual, "/x/libarkiv_ffi.so"))!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(e.Message, Does.Contain($"'/x/libarkiv_ffi.so' {found}"));
+            Assert.That(e.Message, Does.Contain($"needs ABI version {ArkivNative.AbiVersion}"));
+            Assert.That(e.ExitCode, Is.EqualTo(ExitCodes.ConflictingConfigurations));
+        }
+    }
+
+    [Test]
+    public void Accepts_the_library_of_its_version() => Assert.DoesNotThrow(() => ArkivNative.EnsureAbi(ArkivNative.AbiVersion, "/x/libarkiv_ffi.so"));
+
+    /// <summary>
+    /// A library without the export, loaded as the plugin loads one: the plugin's assembly in a load context of its own
+    /// (the library binds once per assembly instance, as once per process on a node), pointed at the library, then
+    /// asked to open a chain. Any library lacking the export stands in for one built before versioning; the runtime's
+    /// own <c>libSystem.Native</c> does unless <c>ARKIV_LEGACY_LIBRARY</c> names another (such as a shim built from an
+    /// earlier source).
+    /// </summary>
+    [Test]
+    public void Refuses_a_library_without_the_version_export_before_opening_a_store()
+    {
+        string library = Environment.GetEnvironmentVariable("ARKIV_LEGACY_LIBRARY")
+            ?? Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "libSystem.Native.so");
+        if (!File.Exists(library)) Assert.Ignore($"no library at {library}");
+
+        AssemblyLoadContext context = new($"arkiv-loader-{Guid.NewGuid():N}", isCollectible: true);
+        try
+        {
+            Assembly plugin = context.LoadFromAssemblyPath(typeof(ArkivChain).Assembly.Location);
+            Type native = plugin.GetType(typeof(ArkivNative).FullName!, throwOnError: true)!;
+            native.GetMethod(nameof(ArkivNative.Configure))!.Invoke(null, [library]);
+            MethodInfo open = native.GetMethod(nameof(ArkivNative.Open))!;
+            string directory = Path.Combine(Path.GetTempPath(), $"arkiv-loader-{Guid.NewGuid():N}");
+
+            TargetInvocationException e = Assert.Throws<TargetInvocationException>(() => open.Invoke(null, [File.ReadAllText(RabdiFixture.GenesisFile), directory]))!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(e.InnerException, Is.TypeOf<InvalidConfigurationException>());
+                Assert.That(e.InnerException!.Message, Does.Contain($"'{library}' has no arkiv_abi_version export"));
+                Assert.That(Directory.Exists(directory), Is.False, "no store was opened");
+            }
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    /// <summary>
+    /// The same check when no path is configured and the plugin has no library beside it, so the loader falls back to
+    /// the one beside the application: a library there without the export is refused before a store opens too.
+    /// </summary>
+    [Test]
+    public void Refuses_a_library_beside_the_application_without_the_version_export()
+    {
+        string library = Environment.GetEnvironmentVariable("ARKIV_LEGACY_LIBRARY")
+            ?? Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "libSystem.Native.so");
+        if (!File.Exists(library)) Assert.Ignore($"no library at {library}");
+
+        // Read while the base directory is still the test's own: the fixture's genesis path is relative to it.
+        string genesis = File.ReadAllText(RabdiFixture.GenesisFile);
+        const string BaseDirectoryKey = "APP_CONTEXT_BASE_DIRECTORY";
+        object? baseDirectory = AppContext.GetData(BaseDirectoryKey);
+        string root = Path.Combine(Path.GetTempPath(), $"arkiv-loader-{Guid.NewGuid():N}");
+        string pluginDirectory = Path.Combine(root, "plugins");
+        string applicationDirectory = Path.Combine(root, "app");
+        Directory.CreateDirectory(pluginDirectory);
+        Directory.CreateDirectory(applicationDirectory);
+        string pluginAssembly = Path.Combine(pluginDirectory, Path.GetFileName(typeof(ArkivChain).Assembly.Location));
+        File.Copy(typeof(ArkivChain).Assembly.Location, pluginAssembly);
+        string fallback = Path.Combine(applicationDirectory, "libarkiv_ffi.so");
+        File.CreateSymbolicLink(fallback, library);
+        AssemblyLoadContext context = new($"arkiv-loader-{Guid.NewGuid():N}", isCollectible: true);
+        try
+        {
+            AppContext.SetData(BaseDirectoryKey, applicationDirectory + Path.DirectorySeparatorChar);
+            Assembly plugin = context.LoadFromAssemblyPath(pluginAssembly);
+            Type native = plugin.GetType(typeof(ArkivNative).FullName!, throwOnError: true)!;
+            native.GetMethod(nameof(ArkivNative.Configure))!.Invoke(null, [null]);
+            MethodInfo open = native.GetMethod(nameof(ArkivNative.Open))!;
+            string directory = Path.Combine(root, "store");
+
+            TargetInvocationException e = Assert.Throws<TargetInvocationException>(() => open.Invoke(null, [genesis, directory]))!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(e.InnerException, Is.TypeOf<InvalidConfigurationException>());
+                Assert.That(e.InnerException!.Message, Does.Contain($"'{fallback}' has no arkiv_abi_version export"));
+                Assert.That(Directory.Exists(directory), Is.False, "no store was opened");
+            }
+        }
+        finally
+        {
+            AppContext.SetData(BaseDirectoryKey, baseDirectory);
+            context.Unload();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+}
