@@ -237,6 +237,43 @@ public sealed class ArkivHostTests
         }
     }
 
+    // M11 --------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// V1 X1-2: a fee cap of 2^128 does not fit Arkiv's executor, which refuses the block as one it cannot decode; the
+    /// node reports it invalid. A fee cap of 2^128 - 1 decodes and is refused for the sender's funds.
+    /// </summary>
+    [TestCase(false, "block rlp")]
+    [TestCase(true, "funds")]
+    public async Task A_fee_cap_wider_than_128_bits_is_an_invalid_block(bool fits, string error)
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Block template = await host.Produce();
+        UInt256 feeCap = fits ? (UInt256.One << 128) - 1 : UInt256.One << 128;
+        Transaction tx = Build.A.Transaction
+            .WithType(TxType.EIP1559)
+            .WithChainId(ArkivHost.ChainId)
+            .WithTo(Recipient)
+            .WithValue(1)
+            .WithGasLimit(21_000)
+            .WithMaxFeePerGas(feeCap)
+            .WithMaxPriorityFeePerGas(0)
+            .SignedAndResolved(ArkivHost.Ecdsa, Sender)
+            .TestObject;
+        Block block = ArkivHost.Craft(template, [template.Transactions[0], tx]);
+
+        PayloadStatusV1 status = await host.NewPayload(block);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(status.ValidationError, Does.Contain("Arkiv refused the block"));
+            Assert.That(status.ValidationError, Does.Contain(error));
+        }
+
+        // The node goes on: the template imports.
+        await host.Import(template);
+    }
+
     // L61 --------------------------------------------------------------------------------------------------------------
 
     /// <summary>

@@ -24,6 +24,17 @@ pub fn last_sealed() -> Option<(BranchId, [u8; 32])> {
     LAST_SEALED.get()
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_SEALS: ThreadCell<bool> = const { ThreadCell::new(false) };
+}
+
+/// Tests only: make every seal on this thread fail, as a store fault does.
+#[cfg(test)]
+pub fn fail_seals(fail: bool) {
+    FAIL_SEALS.set(fail);
+}
+
 /// A store that records each seal on the sealing thread and is otherwise the store it wraps.
 #[derive(Debug)]
 pub struct SealWatch(pub HostStore);
@@ -50,6 +61,10 @@ impl Store for SealWatch {
     }
 
     fn seal(&self, branch: BranchId) -> Result<SealedCommit, StoreError> {
+        #[cfg(test)]
+        if FAIL_SEALS.get() {
+            return Err(StoreError::Internal);
+        }
         let sealed = self.0.seal(branch)?;
         LAST_SEALED.set(Some((branch, sealed.state_root)));
         Ok(sealed)

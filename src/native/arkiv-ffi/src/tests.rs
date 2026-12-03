@@ -175,8 +175,9 @@ fn a_refused_transaction_leaves_the_build_untouched() {
     let (block, senders) = &blocks[0];
     let session = node.build_begin(block.header.clone()).unwrap();
     // The block's purge from any other sender is refused ("purgeExpired is protocol-only").
-    let refused = session.apply(block.body.transactions[0].clone(), Address::repeat_byte(0x11));
-    assert!(refused.unwrap_err().contains("protocol-only"));
+    let (status, refused) = session.apply(block.body.transactions[0].clone(), Address::repeat_byte(0x11)).unwrap_err();
+    assert_eq!(status, Status::InvalidBlock);
+    assert!(refused.contains("protocol-only"));
     session.apply(block.body.transactions[0].clone(), senders[0]).unwrap();
     assert_eq!(session.finish().unwrap().state_root, block.header.state_root);
 }

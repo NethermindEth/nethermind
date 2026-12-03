@@ -22,7 +22,7 @@ use reth_ethereum::evm::revm::State;
 use reth_ethereum::primitives::{Recovered, SealedBlock};
 use reth_ethereum::{Block, TransactionSigned};
 use reth_evm::ConfigureEvm;
-use reth_evm::execute::BlockExecutor;
+use reth_evm::execute::{BlockExecutionError, BlockExecutor, BlockValidationError};
 
 use crate::wire;
 use crate::{Node, Status};
@@ -118,10 +118,14 @@ impl Node {
                                     taken.push((sender, nonce));
                                     Ok(wire::Receipt::from(executor.receipts().last().expect("a receipt per transaction")))
                                 }
-                                // Refused before it touched anything: the builder skips it, as reth's does.
-                                Err(e) => Err(format!("{e}")),
+                                Err(e) => Err(apply_error(e)),
                             };
+                            let fatal = matches!(answer, Err((status, _)) if status != Status::InvalidBlock);
                             let _ = reply.send(answer);
+                            if fatal {
+                                // Not the candidate's fault, so not a skip: the build is over, nothing of it is kept.
+                                return;
+                            }
                         }
                         Command::Finish(reply) => {
                             let answer = match executor.finish() {
@@ -139,10 +143,10 @@ impl Node {
                                             accounts: Vec::new(),
                                             entities: Vec::new(),
                                         }),
-                                        None => Err("the built block's Arkiv state was not sealed".to_owned()),
+                                        None => Err((Status::Internal, "the built block's Arkiv state was not sealed".to_owned())),
                                     }
                                 }
-                                Err(e) => Err(format!("{e}")),
+                                Err(e) => Err(crate::block_execution_error(e)),
                             };
                             // The session's registry, and the sealed branch in it, is dropped as the thread ends:
                             // nothing is committed.
@@ -163,8 +167,21 @@ impl Node {
 }
 
 enum Command {
-    Apply(TransactionSigned, Address, mpsc::Sender<Result<wire::Receipt, String>>),
-    Finish(mpsc::Sender<Result<wire::BlockResult, String>>),
+    Apply(TransactionSigned, Address, mpsc::Sender<Result<wire::Receipt, (Status, String)>>),
+    Finish(mpsc::Sender<Result<wire::BlockResult, (Status, String)>>),
+}
+
+/// What an executor error on a candidate means for the build, as reth's payload builder reads it: a transaction the
+/// executor refuses, or one over the block's remaining gas, is skipped ([`Status::InvalidBlock`]) and the build goes
+/// on; any other error is a local failure ([`Status::Internal`]) that ends the build.
+fn apply_error(error: BlockExecutionError) -> (Status, String) {
+    let status = match &error {
+        BlockExecutionError::Validation(BlockValidationError::InvalidTx { .. } | BlockValidationError::TransactionGasLimitMoreThanAvailableBlockGas { .. }) => {
+            Status::InvalidBlock
+        }
+        _ => Status::Internal,
+    };
+    (status, error.to_string())
 }
 
 /// An open block build; see [`Node::build_begin`].
@@ -174,18 +191,19 @@ pub struct BuildSession {
 }
 
 impl BuildSession {
-    /// Apply `tx` from `sender`: its receipt when Arkiv's executor takes it, the reason when it refuses it.
-    pub fn apply(&self, tx: TransactionSigned, sender: Address) -> Result<wire::Receipt, String> {
+    /// Apply `tx` from `sender`: its receipt when Arkiv's executor takes it; [`Status::InvalidBlock`] and the reason
+    /// when it refuses it, and the build goes on without it; any other status when the build failed and is over.
+    pub fn apply(&self, tx: TransactionSigned, sender: Address) -> Result<wire::Receipt, (Status, String)> {
         let (reply, answer) = mpsc::channel();
-        self.commands.send(Command::Apply(tx, sender, reply)).map_err(|_| "the build has ended".to_owned())?;
-        answer.recv().map_err(|_| "the build thread ended".to_owned())?
+        self.commands.send(Command::Apply(tx, sender, reply)).map_err(|_| ended("has ended"))?;
+        answer.recv().map_err(|_| ended("thread ended"))?
     }
 
     /// Finish the block: post-execution changes, then the seal. The result carries the root the header must carry.
-    pub fn finish(mut self) -> Result<wire::BlockResult, String> {
+    pub fn finish(mut self) -> Result<wire::BlockResult, (Status, String)> {
         let (reply, answer) = mpsc::channel();
-        self.commands.send(Command::Finish(reply)).map_err(|_| "the build has ended".to_owned())?;
-        let result = answer.recv().map_err(|_| "the build thread ended".to_owned())?;
+        self.commands.send(Command::Finish(reply)).map_err(|_| ended("has ended"))?;
+        let result = answer.recv().map_err(|_| ended("thread ended"))?;
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -202,6 +220,10 @@ impl Drop for BuildSession {
             let _ = worker.join();
         }
     }
+}
+
+fn ended(what: &str) -> (Status, String) {
+    (Status::Internal, format!("the build {what}"))
 }
 
 fn retain_purge_candidate(candidates: &mut BinaryHeap<(u64, B256, usize)>, candidate: (u64, B256, usize)) {

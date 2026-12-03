@@ -20,7 +20,10 @@ public sealed class ArkivBuild : IDisposable
 
     internal ArkivBuild(ulong session) => _session = session;
 
-    /// <summary>Applies <paramref name="tx"/>; its receipt and the gas it spent, or null with the reason it was refused.</summary>
+    /// <summary>
+    /// Applies <paramref name="tx"/>; its receipt and the gas it spent, or null with the reason it was refused (the
+    /// build goes on without it). Any other native failure throws: the build is over and its block must not be built.
+    /// </summary>
     public (ArkivReceipt? Receipt, ulong Spent, string? Refused) Apply(Transaction tx)
     {
         byte[] encoded = Rlp.Encode(tx, RlpBehaviors.SkipTypedWrapping);
