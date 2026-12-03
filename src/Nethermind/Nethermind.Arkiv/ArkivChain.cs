@@ -685,6 +685,32 @@ public sealed class ArkivChain : IDisposable
         return new EntityHistoryRepair(common.Number, suffix, unknown);
     }
 
+    private EntityHistoryRepair BuildInstalledEntityHistoryCoverage((ulong Number, Hash256 Hash) previousManaged, BlockHeader incoming)
+    {
+        ulong? previousUnknown = UnknownEntityHistoryFrom();
+        if (previousManaged.Number == 0)
+        {
+            ulong? unknown = incoming.Number > 0 ? 1 : previousUnknown is 0 ? 0 : null;
+            return new EntityHistoryRepair(0, [], unknown);
+        }
+
+        IBlockTree tree = _blockTree.Value;
+        BlockHeader? previousManagedHeader = tree.FindHeader(previousManaged.Hash, BlockTreeLookupOptions.None);
+        BlockHeader? common = previousManagedHeader is null ? null : FindCommonAncestor(tree, previousManagedHeader, incoming);
+        if (common is null)
+        {
+            return new EntityHistoryRepair(0, [], EarliestUnknown(previousUnknown, 1));
+        }
+
+        ulong? preservedUnknown = previousUnknown is { } previousNumber && previousNumber <= common.Number
+            ? previousNumber
+            : null;
+        ulong? unknown = incoming.Number > common.Number
+            ? EarliestUnknown(preservedUnknown, NextHeight(common.Number))
+            : preservedUnknown;
+        return new EntityHistoryRepair(common.Number, [], unknown);
+    }
+
     private bool TryGetCachedEntities(BlockHeader header, Hash256 hash, out ArkivBlockResult result)
     {
         result = null!;
@@ -1341,6 +1367,9 @@ public sealed class ArkivChain : IDisposable
         Hash256 expectedGenesisRoot = GenesisRoot;
         lock (_lock)
         {
+            (ulong previousManagedNumber, Hash256 previousManagedHash) = Head;
+            EntityHistoryRepair historyCoverage = BuildInstalledEntityHistoryCoverage((previousManagedNumber, previousManagedHash), header);
+
             // A backup is evidence for a different restore. Never reinterpret it as this install's predecessor.
             if (Directory.Exists(backup)) throw new IOException($"Arkiv: restore backup already exists at {backup}");
             if (Directory.Exists(staging)) throw new IOException($"Arkiv: restore staging already exists at {staging}");
@@ -1370,7 +1399,7 @@ public sealed class ArkivChain : IDisposable
                 Directory.Move(staging, live);
                 OpenNative(recoverStartup: false);
                 Hash256 reopenedTag = ValidateInstalledStore(header, expectedRoot, expectedGenesisHash, expectedGenesisRoot);
-                PublishInstalledHead(header.Number, expectedTag, trieRoot);
+                PublishInstalledHead(header.Number, expectedTag, trieRoot, historyCoverage);
                 CompletePublishedRestore(reopenedTag);
             }
             catch
@@ -1468,11 +1497,12 @@ public sealed class ArkivChain : IDisposable
         _publishedRestorePending = true;
     }
 
-    private void PublishInstalledHead(ulong number, Hash256 hash, Hash256? trieRoot)
+    private void PublishInstalledHead(ulong number, Hash256 hash, Hash256? trieRoot, EntityHistoryRepair historyCoverage)
     {
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
-            WriteHead(batch, number, hash);
+            ApplyEntityHistoryRepair(batch, historyCoverage);
+            WriteHead(batch, number, hash, truncateEntityHistory: false);
             if (trieRoot is not null) batch.PutSpan(Key(RootPrefix, hash.Bytes), trieRoot.Bytes);
             batch.Set(RestoreKey, [RestoreJournalPublished]);
         }
