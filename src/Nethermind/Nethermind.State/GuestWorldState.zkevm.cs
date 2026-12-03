@@ -7,7 +7,7 @@ using Nethermind.Int256;
 
 namespace Nethermind.State;
 
-public sealed partial class GuestWorldState : IGuestSlotStore
+public sealed partial class GuestWorldState : IGuestSlotStore, IGuestBlockReadTracker
 {
     int IGuestSlotStore.ReadForStore(in StorageCell storageCell, out UInt256 current, out UInt256 original)
     {
@@ -17,6 +17,25 @@ public sealed partial class GuestWorldState : IGuestSlotStore
         current = ReadSlot(index);
         original = slot.TxStamp == _txId ? slot.TxOriginal : current;
         return index;
+    }
+
+    bool IGuestBlockReadTracker.MarkBlockRead(in StorageCell storageCell)
+    {
+        int index = SlotOf(in storageCell);
+        ref SlotEntry slot = ref _slots[index];
+        if (slot.BlockReadLogged) return false;
+        slot.BlockReadLogged = true;
+        return true;
+    }
+
+    bool IGuestBlockReadTracker.ReadMarkingBlockRead(in StorageCell storageCell, out UInt256 value)
+    {
+        int index = SlotOf(in storageCell);
+        value = ReadSlotInRound(index);
+        ref SlotEntry slot = ref _slots[index];
+        if (slot.BlockReadLogged) return false;
+        slot.BlockReadLogged = true;
+        return true;
     }
 
     void IGuestSlotStore.WriteAt(int slot, in StorageCell storageCell, in UInt256 current, in UInt256 newValue) => SetSlot(slot, in newValue);

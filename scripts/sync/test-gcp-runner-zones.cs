@@ -72,11 +72,26 @@ foreach (var scenario in new[] { "quota", "capacity", "not-offered", "nowhere", 
         }
         else Cases.True(fixture.Commands.Any(command => command[0] == "gh" && command.Contains("DELETE")), "runner cleanup");
     });
+foreach (var external in new[] { "true", "false" })
+    await Cases.Test($"create with external_ip {external}", async () =>
+    {
+        using var fixture = new LifecycleFixture();
+        fixture.Environment["EXTERNAL_IP"] = external;
+        fixture.SucceedZone = "europe-west1-b";
+        Cases.Equal(0, await fixture.Execute());
+        Cases.Equal(external == "false", fixture.Commands.Single(command => command.Contains("create")).Contains("--no-address"));
+    });
 Cases.Test("no implicit standard fallback", () =>
 {
     var text = File.ReadAllText(Path.Combine(Cases.Root(), ".github/actions/gcp-runner/action.yaml"));
     var block = text[text.IndexOf("  spot_fallback_to_standard:", StringComparison.Ordinal)..];
     Cases.True(SpotFallbackRegex().Match(block).Value.Contains("default: \"false\"", StringComparison.Ordinal), "default false");
+});
+Cases.Test("external_ip defaults to true and reaches create", () =>
+{
+    var text = File.ReadAllText(Path.Combine(Cases.Root(), ".github/actions/gcp-runner/action.yaml"));
+    Cases.True(ExternalIpRegex().Match(text).Value.Contains("default: \"true\"", StringComparison.Ordinal), "default true");
+    Cases.True(CreateStepRegex().Match(text).Value.Contains("EXTERNAL_IP: ${{ inputs.external_ip }}", StringComparison.Ordinal), "forwarded to create");
 });
 foreach (var response in new[] { "{broken", "[]", "null", "{\"status\":\"offline\"}" })
     await Cases.Test($"poll past invalid or offline runner response {response}", async () =>
@@ -88,10 +103,60 @@ foreach (var response in new[] { "{broken", "[]", "null", "{\"status\":\"offline
         Cases.Equal(2, fixture.Commands.Count(command => command[0] == "curl"));
         Cases.True(!fixture.Commands.Any(command => command.Contains("delete") || command.Contains("DELETE")), "retry leaves live runner intact");
     });
+foreach (var removed in new[] { true, false })
+    await Cases.Test($"create removes the JIT config from metadata once online (removal succeeds: {removed})", async () =>
+    {
+        using var fixture = new LifecycleFixture { SucceedZone = "europe-west1-b", RemoveMetadataStatus = removed ? 0 : 1 };
+        Cases.Equal(removed ? 0 : 1, await fixture.Execute());
+        Cases.True(fixture.Commands.Any(command => command.Contains("remove-metadata") && command.Contains("--keys=runner-jit-config") && command.Contains("--zone=europe-west1-b")), "JIT config removal requested");
+        Cases.Equal(!removed, fixture.Commands.Any(command => command.Contains("delete") && command.Contains("instances")));
+        Cases.Equal(!removed, fixture.Commands.Any(command => command[0] == "gh" && command.Contains("DELETE")));
+    });
+var reset = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 90;
+foreach (var (scenario, responses, expected, posts, lookup, delays) in new (string, (int, string, string)[], int, int, bool, int[])[]
+{
+    ("gateway timeout", [(504, "", "gh: We couldn't respond to your request in time. (HTTP 504)")], 0, 2, false, [10]),
+    ("server error with an empty JSON body", [(502, "", "unexpected end of JSON input")], 0, 2, false, [10]),
+    ("no response", [(0, "", "connection reset by peer")], 0, 2, false, [10]),
+    ("server error then name taken", [(502, "", "gh: Server Error (HTTP 502)"), (409, "", "gh: Already exists (HTTP 409)")], 0, 3, true, [10, 20]),
+    ("persistent outage", [(502, "", "gh: Server Error (HTTP 502)"), (502, "", "gh: Server Error (HTTP 502)"), (502, "", "gh: Server Error (HTTP 502)"), (502, "", "gh: Server Error (HTTP 502)")], 1, 4, false, [10, 20, 30]),
+    ("not retryable", [(403, "", "gh: Resource not accessible by integration (HTTP 403)")], 1, 1, false, []),
+    ("first-attempt conflict", [(409, "", "gh: Already exists (HTTP 409)")], 1, 1, false, []),
+    ("rate limited without a deadline", [(429, "", "gh: rate limited (HTTP 429)")], 0, 2, false, [60]),
+    ("rate limited with Retry-After", [(429, "Retry-After: 120\r\n", "gh: rate limited (HTTP 429)")], 0, 2, false, [120]),
+    ("secondary rate limit", [(403, "Retry-After: 30\r\n", "gh: You have exceeded a secondary rate limit (HTTP 403)")], 0, 2, false, [30]),
+    ("primary rate limit", [(403, $"X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n", "gh: API rate limit exceeded (HTTP 403)")], 0, 2, false, [90]),
+    ("rate limited past the wait limit", [(429, "Retry-After: 600\r\n", "gh: rate limited (HTTP 429)")], 1, 1, false, []),
+})
+    await Cases.Test($"JIT registration {scenario}", async () =>
+    {
+        using var fixture = new LifecycleFixture { SucceedZone = "europe-west1-b" };
+        foreach (var response in responses) fixture.RegistrationErrors.Enqueue(response);
+        Cases.Equal(expected, await fixture.Execute());
+        Cases.Equal(posts, fixture.Commands.Count(command => command[0] == "gh" && command.Contains("POST")));
+        Cases.Equal(lookup, fixture.Commands.Any(command => command[0] == "gh" && command.Contains("--paginate")));
+        Cases.Equal(expected == 0, fixture.Attempts.Count > 0);
+        // The reset is measured from the wall clock, so allow for the time the test takes.
+        Cases.Equal(string.Join(',', delays), string.Join(',', fixture.Delays.Select(wait => (int)Math.Round(wait.TotalSeconds / 5) * 5)));
+    });
+foreach (var (scenario, lookupStatus, deleteStatus, error) in new[] { ("lookup", 1, 0, "looking up the runner registration failed"), ("deletion", 0, 1, "removing runner registration 7 failed") })
+    await Cases.Test($"JIT registration conflict recovery surfaces a failed {scenario}", async () =>
+    {
+        using var fixture = new LifecycleFixture { SucceedZone = "europe-west1-b", RegisteredRunnerId = "7\n", RunnerLookupStatus = lookupStatus, RunnerDeleteStatus = deleteStatus };
+        fixture.RegistrationErrors.Enqueue((502, "", "gh: Server Error (HTTP 502)"));
+        fixture.RegistrationErrors.Enqueue((409, "", "gh: Already exists (HTTP 409)"));
+        Cases.Equal(1, await fixture.Execute());
+        Cases.Equal(2, fixture.Commands.Count(command => command[0] == "gh" && command.Contains("POST")));
+        Cases.True(fixture.Transcript.Contains(error, StringComparison.Ordinal), "cleanup failure reported");
+    });
 Cases.Finish();
 
 partial class Program
 {
     [GeneratedRegex(@"\A  spot_fallback_to_standard:\n(?:    .*\n)*")]
     private static partial Regex SpotFallbackRegex();
+    [GeneratedRegex(@"^  external_ip:\n(?:    .*\n)*", RegexOptions.Multiline)]
+    private static partial Regex ExternalIpRegex();
+    [GeneratedRegex(@"^    - name: Create runner\n(?:      .*\n)*", RegexOptions.Multiline)]
+    private static partial Regex CreateStepRegex();
 }

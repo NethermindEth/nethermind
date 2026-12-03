@@ -232,6 +232,10 @@ public static partial class EvmInstructions
     /// <param name="stack">The EVM stack.</param>
     /// <param name="gasAvailable">The remaining gas, reduced by the operation cost and any memory extension costs.</param>
     /// <returns>An <see cref="EvmExceptionType"/> result.</returns>
+    /// <remarks>
+    /// The untraced tables run the common case under <see cref="EthereumGasPolicy"/> in <c>MStore8Opcode.TryExecuteFast</c>,
+    /// which charges the base gas itself; a change to that charge must be made there too.
+    /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static EvmExceptionType InstructionMStore8<TGasPolicy, TTracingInst>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
@@ -429,7 +433,7 @@ public static partial class EvmInstructions
                 if (traceCurrent.IsZero && !traceValue.IsZero)
                     attemptedCost += GasCostOf.SSet - GasCostOf.SReset;
                 if (!traceCurrent.IsZero && traceValue.IsZero)
-                    vm.TraceStorageRefund((long)spec.GasCosts.SClearRefund);
+                    vm.TraceStorageRefund(TGasPolicy.GetStorageClearRefund(spec));
                 vm.TraceOperationReady(attemptedCost, "out of gas");
             }
             goto OutOfGas;
@@ -457,8 +461,20 @@ public static partial class EvmInstructions
         // Determine whether the new value is identical to the current stored value.
         bool newSameAsCurrent = currentValue == newValue;
 
+        if (!newSameAsCurrent)
+        {
+            EvmExceptionType accountingResult = TGasPolicy.ApplyStorageTransitionAccounting(
+                ref gas, vm, in storageCell, in currentValue, in newValue);
+            if (accountingResult != EvmExceptionType.None)
+            {
+                if (TTracingInst.IsActive)
+                    vm.TraceOperationReady(traceStorageAccessCost + spec.GasCosts.SStoreResetCost, accountingResult.GetEvmExceptionDescription());
+                return accountingResult;
+            }
+        }
+
         // Retrieve the refund value associated with clearing storage.
-        long sClearRefunds = (long)spec.GasCosts.SClearRefund;
+        long sClearRefunds = TGasPolicy.GetStorageClearRefund(spec);
 
         // Legacy metering: if storing zero and the value changes, grant a clearing refund.
         if (newIsZero)
@@ -597,7 +613,7 @@ public static partial class EvmInstructions
         bool newSameAsCurrent = currentValue == newValue;
 
         // Retrieve the refund value associated with clearing storage.
-        long sClearRefunds = (long)gasCosts.SClearRefund;
+        long sClearRefunds = TGasPolicy.GetStorageClearRefund(spec);
 
         ulong traceExecutionCost = traceStorageAccessCost + (Eip8038.IsActive ? 0 : gasCosts.NetMeteredSStoreCost);
 
@@ -613,6 +629,16 @@ public static partial class EvmInstructions
         {
             // Retrieve the original storage value to determine if this is a reversal.
             vm.WorldState.GetOriginal(in storageCell, out UInt256 originalValue);
+            EvmExceptionType accountingResult = TGasPolicy.ApplyStorageTransitionAccounting(
+                ref gas, vm, in storageCell, in currentValue, in newValue);
+            if (accountingResult != EvmExceptionType.None)
+            {
+                // A changed value has paid only the slot access so far; the net-metered base is charged with the write.
+                if (TTracingInst.IsActive)
+                    vm.TraceOperationReady(traceStorageAccessCost, accountingResult.GetEvmExceptionDescription());
+                return accountingResult;
+            }
+
             bool originalIsZero = originalValue.IsZero;
             bool currentSameAsOriginal = originalValue == currentValue;
 
@@ -681,7 +707,7 @@ public static partial class EvmInstructions
                         if (originalValue == newValue)
                             attemptedRefund += Eip8038.IsActive ? (long)Eip8038Constants.StorageWrite
                                 : TEip8037.IsActive && originalIsZero ? (long)(GasCostOf.SSetExecution - GasCostOf.WarmStateRead)
-                                : (long)gasCosts.RefundFromReversal(originalIsZero);
+                                : TGasPolicy.GetStorageReversalRefund(spec, originalIsZero);
                         vm.TraceStorageRefund(attemptedRefund);
                         vm.TraceOperationReady(traceExecutionCost, "out of gas");
                     }
@@ -714,7 +740,7 @@ public static partial class EvmInstructions
                     // a freshly-created slot (original 0) additionally refunds its state gas in-frame.
                     long refundFromReversal = Eip8038.IsActive
                         ? (long)Eip8038Constants.StorageWrite
-                        : (long)gasCosts.RefundFromReversal(originalIsZero);
+                        : TGasPolicy.GetStorageReversalRefund(spec, originalIsZero);
 
                     if (TEip8037.IsActive && originalIsZero)
                     {
@@ -741,7 +767,13 @@ public static partial class EvmInstructions
             }
         }
 
-        if (TTracingInst.IsActive) vm.TraceOperationReady(traceExecutionCost);
+        if (TTracingInst.IsActive)
+        {
+            // EIP-8037: as in Geth, the step's cost is its execution charge alone; state gas spilled into gas_left
+            // or refilled from it shows only in the remaining gas.
+            if (TEip8037.IsActive) vm.TraceOperationGasCost(traceExecutionCost);
+            vm.TraceOperationReady(traceExecutionCost);
+        }
 
         // Only update storage if the new value differs from the current value.
         if (!newSameAsCurrent)

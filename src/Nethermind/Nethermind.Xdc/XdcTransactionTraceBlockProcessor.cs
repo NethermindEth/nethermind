@@ -21,8 +21,8 @@ namespace Nethermind.Xdc;
 
 /// <summary>
 /// The <see cref="XdcBlockProcessor"/> that RPC replays a transaction prefix with, as
-/// <see cref="TransactionTraceBlockProcessor"/> does for other chains. A replay executes with the XDC block execution
-/// context, so <c>PREVRANDAO</c> and <c>BLOBBASEFEE</c> return what the chain returned.
+/// <see cref="TransactionTraceBlockProcessor"/> does for other chains. A replay runs on an <see cref="XdcBlockHeader"/>
+/// and in the XDC block execution context, as the block was processed.
 /// </summary>
 internal sealed class XdcTransactionTraceBlockProcessor(
     ISpecProvider specProvider,

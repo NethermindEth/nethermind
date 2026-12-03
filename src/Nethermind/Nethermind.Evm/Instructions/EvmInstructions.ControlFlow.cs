@@ -387,12 +387,13 @@ public static partial class EvmInstructions
     /// and marks the executing account for destruction where the fork still allows it.
     /// </summary>
     [SkipLocalsInit]
-    internal static EvmExceptionType InstructionSelfDestruct<TGasPolicy, TTracingInst, TEip8037, TEip7708, TSpec>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
+    internal static EvmExceptionType InstructionSelfDestruct<TGasPolicy, TTracingInst, TEip8037, TEip7708, TSpec, TOpcodeHooks>(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TEip8037 : struct, IFlag
         where TEip7708 : struct, IFlag
         where TSpec : struct, ISelfDestructSpec
+        where TOpcodeHooks : struct, IFlag
     {
         vm.MetricsCounters.IncrementSelfDestructs();
 
@@ -406,6 +407,11 @@ public static partial class EvmInstructions
             if (!TGasPolicy.TryConsumeSelfDestructGas(ref gas))
                 goto OutOfGas;
         }
+
+        // A machine with opcode hooks may run SELFDESTRUCT its own way once the constant charge above is paid. A static
+        // frame never reaches it: it fails write protection below, after the same charge.
+        if (TOpcodeHooks.IsActive && !vmState.IsStatic && vm.TryExecuteSelfDestruct(ref stack, ref gas, out EvmExceptionType hookResult))
+            return hookResult;
 
         // Pop the inheritor address from the stack; signal underflow if missing.
         Address? inheritor = stack.PopAddress(vm.AddressCache);
@@ -575,7 +581,10 @@ public static partial class EvmInstructions
     {
         ulong newAccountCost = !chargesNewAccount ? 0
             : (TSpec.IsEip8038Enabled ? Eip8038Constants.AccountWrite : 0) + (TEip8037.IsActive ? 0 : GasCostOf.NewAccount);
-        vm.TraceOperationReady(SelfDestructGas<TSpec>() + accessCost + newAccountCost + transientCreateCost, error);
+        ulong gasCost = SelfDestructGas<TSpec>() + accessCost + newAccountCost + transientCreateCost;
+        // EIP-8037: as in Geth, a step that runs costs its execution charge; state gas spilled into gas_left shows only in the remaining gas.
+        if (TEip8037.IsActive && error is null) vm.TraceOperationGasCost(gasCost);
+        vm.TraceOperationReady(gasCost, error);
     }
 
     /// <summary>Reports a SELFDESTRUCT before Berlin that cannot pay its base charge, at the cost Geth's gas function prices with the new-account charge.</summary>

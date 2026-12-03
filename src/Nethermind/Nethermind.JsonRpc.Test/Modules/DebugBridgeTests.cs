@@ -9,11 +9,9 @@ using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Evm.State;
-using Nethermind.Init;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs;
-using Nethermind.Trie.Pruning;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Find;
@@ -41,6 +39,7 @@ using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastBlocks;
 using Nethermind.Synchronization.Peers;
 using Nethermind.Synchronization.ParallelSync;
+using Nethermind.Trie.PruningTrieStore;
 using Nethermind.TxPool;
 using NSubstitute;
 using NUnit.Framework;
@@ -62,10 +61,10 @@ public class DebugBridgeTests
         receiptFinder.Get(Arg.Any<Block>()).Returns(_ => throw new InvalidOperationException("Receipt bodies must not be read"));
         Transaction pending = Build.A.Transaction.WithNonce(3).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.TryGetPendingTransaction(pending.Hash!, out Arg.Any<Transaction?>())
+        txPool.TryGetPendingTransaction(pending.Hash!, out Arg.Any<MempoolTransaction?>())
             .Returns(call =>
             {
-                call[1] = pending;
+                call[1] = new MempoolTransaction(pending, null);
                 return true;
             });
         await using IContainer container = new ContainerBuilder()
@@ -93,7 +92,7 @@ public class DebugBridgeTests
 
         if (lookup == RawTransactionLookup.ReceiptsRemoved)
         {
-            storage.RemoveReceipts(block.Number, block.Hash!);
+            container.Resolve<IReceiptPruner>().RemoveReceipts(block.Number, block.Hash!);
             Assert.That(storage.FindBlockHash(hash), Is.EqualTo(block.Hash), "removing receipt bodies must retain the transaction locator");
         }
         else if (lookup == RawTransactionLookup.Unindexed)
@@ -111,7 +110,7 @@ public class DebugBridgeTests
             Assert.That(storage.FindBlockHash(hash), Is.EqualTo(genesis.Hash), "the stale locator must point to a block without the requested transaction");
         }
 
-        Transaction? actual = container.Resolve<IDebugBridge>().GetTransactionFromHash(hash);
+        MempoolTransaction? actual = container.Resolve<IDebugBridge>().GetTransactionFromHash(hash);
         Assert.That(actual?.Hash, Is.EqualTo(lookup is RawTransactionLookup.Present or RawTransactionLookup.ReceiptsRemoved or RawTransactionLookup.Pending ? hash : null));
         receiptFinder.DidNotReceiveWithAnyArgs().Get(default(Block)!);
     }
@@ -614,7 +613,7 @@ public class DebugBridgeTests
         tree.SuggestBlock(next);
         IDebugRpcModule debug = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
         if (processingState != ProcessingState.Running) container.Resolve<IBlockProcessingPauseControl>().Pause();
-        tree.IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
+        container.Resolve<BlockProcessingTracker>().IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
         if (processingState == ProcessingState.PausedQueued)
             await container.Resolve<IBlockProcessingQueue>().Enqueue(head, ProcessingOptions.None);
         const string refusalWarning = "Cannot mutate the chain: pause block processing and wait for it to drain.";
@@ -648,7 +647,7 @@ public class DebugBridgeTests
         finally
         {
             releaseRefusal.Set();
-            tree.IsProcessingBlock = false;
+            container.Resolve<BlockProcessingTracker>().IsProcessingBlock = false;
         }
         await DrainWorkers(request, assertionFailure);
         int result = await request;
@@ -674,7 +673,7 @@ public class DebugBridgeTests
         AddToMainChain(tree, head);
         IBlockProcessingPauseControl pause = container.Resolve<IBlockProcessingPauseControl>();
         if (processingState != ProcessingState.Running) pause.Pause();
-        tree.IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
+        container.Resolve<BlockProcessingTracker>().IsProcessingBlock = processingState == ProcessingState.PausedExecuting;
         if (processingState == ProcessingState.PausedQueued)
             await container.Resolve<IBlockProcessingQueue>().Enqueue(head, ProcessingOptions.None);
         IDebugRpcModule debug = container.Resolve<IRpcModuleFactory<IDebugRpcModule>>().Create();
@@ -691,7 +690,7 @@ public class DebugBridgeTests
         }
         if (!accepted && processingState != ProcessingState.PausedQueued)
         {
-            tree.IsProcessingBlock = false;
+            container.Resolve<BlockProcessingTracker>().IsProcessingBlock = false;
             pause.Pause();
             Assert.That(MutateChain(debug, genesis, mutation), Is.EqualTo(1), "retry must succeed after processing becomes paused and idle");
         }
@@ -1207,7 +1206,7 @@ public class DebugBridgeTests
             Substitute.For<IBadBlockStore>(),
             Substitute.For<IBlockStore>(),
             worldStateManager,
-            logManager, new BlockTreeMutationLock(), pauseControl, processingQueue,
+            logManager, new BlockTreeMutationLock(), pauseControl, processingQueue, new BlockProcessingTracker(),
             Substitute.For<ISyncProgressResolver>(), Substitute.For<ISyncPointers>(), Substitute.For<ITxPool>());
 
         List<(Hash256 CleanupTarget, Hash256? LiveHead, byte[]? PersistedHead)> cleanupHeads = [];

@@ -31,9 +31,11 @@ public class FinalizedHeaderHistoryTests
             await using ExecutionPeerTransport transport = new("sepolia", LimboLogs.Instance,
                 new VerifiedHead(0, 0, KnownHashes.SepoliaGenesis, Keccak.Zero), 0, directory);
             using CancellationTokenSource stop = new();
-            VerifiedHead anchor = new(650, 650, Keccak.Zero, Keccak.Zero);
+            const ulong latest = 4_350;
+            VerifiedHead anchor = new(latest, latest, Keccak.Zero, Keccak.Zero);
             VerifiedHead finalized = optimistic ? new(100, 100, Keccak.Zero, Keccak.Zero) : anchor;
-            Task<BlockHeader[]> request = transport.GetLogHeadersAsync(anchor, finalized, optimistic ? 139UL : 138UL, 650, stop.Token);
+            ulong first = latest - (optimistic ? 511UL : 4_096UL);
+            Task<BlockHeader[]> request = transport.GetLogHeadersAsync(anchor, finalized, first, latest, stop.Token);
             if (optimistic)
             {
                 stop.Cancel();
@@ -64,14 +66,24 @@ public class FinalizedHeaderHistoryTests
     }
 
     [Test]
-    public void Shared_log_verifier_keeps_range_and_optimistic_work_bounded(
-        [Values(513, 514)] int width)
+    public async Task Shared_log_verifier_keeps_optimistic_work_bounded([Values(512UL, 513UL)] ulong depth)
     {
-        Chain chain = new(700);
+        const ulong latest = 700;
+        const ulong first = 100;
+        Chain chain = new((int)latest);
         IExecutionStateSource source = chain;
-        Assert.That(async () => await source.GetLogHeadersAsync(chain.Head(700), chain.Head(300),
-            701 - (ulong)width, 700, CancellationToken.None), Throws.TypeOf<RpcException>());
-        Assert.That(chain.AncestorDepths, Is.Empty);
+        VerifiedHead finalized = chain.Head(latest - depth);
+        if (depth == 512)
+        {
+            BlockHeader[] headers = await source.GetLogHeadersAsync(chain.Head(latest), finalized, first, latest, CancellationToken.None);
+            AssertHeaders(headers, chain, first, latest);
+        }
+        else
+        {
+            Assert.That(async () => await source.GetLogHeadersAsync(chain.Head(latest), finalized, first, latest, CancellationToken.None),
+                Throws.TypeOf<RpcException>().With.Message.EqualTo("Block is outside the optimistic log history window."));
+            Assert.That(chain.AncestorDepths, Is.Empty);
+        }
     }
 
     [Test]
@@ -90,24 +102,54 @@ public class FinalizedHeaderHistoryTests
             Throws.TypeOf<InvalidDataException>());
     }
 
-    [Test]
-    public async Task Backfill_saves_pages_once_and_reuses_complete_verified_ranges()
+    [TestCase(499, 4)]
+    [TestCase(4_000, 32)]
+    [TestCase(4_096, 33)]
+    public async Task Backfill_saves_pages_once_and_reuses_complete_verified_ranges(int width, int expectedRequests)
     {
-        Chain chain = new(700);
-        await using FinalizedHeaderHistory history = Create(chain, new MemDb());
-        BlockHeader[] first = await history.GetHeadersAsync(chain.Head(600), 100, 598, CancellationToken.None);
-        AssertHeaders(first, chain, 100, 598);
+        const ulong first = 100;
+        ulong last = first + (ulong)width - 1;
+        ulong anchor = last + 2;
+        Chain chain = new((int)anchor);
+        await using FinalizedHeaderHistory history = Create(chain, new MemDb(), capacity: 8_192);
+        BlockHeader[] cold = await history.GetHeadersAsync(chain.Head(anchor), first, last, CancellationToken.None);
+        AssertHeaders(cold, chain, first, last);
         int requests = chain.PageRequests;
-        BlockHeader[] second = await history.GetHeadersAsync(chain.Head(600), 101, 599, CancellationToken.None);
-        AssertHeaders(second, chain, 101, 599);
+        BlockHeader[] warm = await history.GetHeadersAsync(chain.Head(anchor), first + 1, last + 1, CancellationToken.None);
+        AssertHeaders(warm, chain, first + 1, last + 1);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(requests, Is.EqualTo(4));
+            Assert.That(requests, Is.EqualTo(expectedRequests));
             Assert.That(chain.PageRequests, Is.EqualTo(requests));
             Assert.That(chain.AnchorRequests, Is.EqualTo(1));
-            Assert.That(history.Progress.FirstVerifiedBlock, Is.EqualTo(100));
-            Assert.That(history.Progress.LastVerifiedBlock, Is.EqualTo(600));
+            Assert.That(history.Progress.FirstVerifiedBlock, Is.EqualTo(first));
+            Assert.That(history.Progress.LastVerifiedBlock, Is.EqualTo(anchor));
         }
+    }
+
+    [Test]
+    [CancelAfter(10_000)]
+    public async Task Canceling_a_cached_range_read_releases_the_next_reader(CancellationToken token)
+    {
+        Chain chain = new(700);
+        ReadCallbackDb db = new();
+        await using FinalizedHeaderHistory history = Create(chain, db);
+        VerifiedHead head = chain.Head(600);
+        await history.GetHeadersAsync(head, 100, 598, token);
+        long before = db.ReadsCount;
+        using CancellationTokenSource canceled = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<BlockHeader[]>? next = null;
+        db.OnNextRead = () =>
+        {
+            next = history.GetHeadersAsync(head, 598, 598, token);
+            canceled.Cancel();
+        };
+
+        await Assert.ThatAsync(async () => await history.GetHeadersAsync(head, 100, 598, canceled.Token),
+            Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(next, Is.Not.Null);
+        AssertHeaders(await next!.WaitAsync(token), chain, 598, 598);
+        Assert.That(db.ReadsCount - before, Is.EqualTo(2));
     }
 
     [Test]
@@ -897,6 +939,17 @@ public class FinalizedHeaderHistoryTests
         public Task<byte[]> GetCodeAsync(Account account, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
+    private sealed class ReadCallbackDb : MemDb
+    {
+        internal Action? OnNextRead;
+
+        public override byte[]? Get(ReadOnlySpan<byte> key, ReadFlags flags = ReadFlags.None)
+        {
+            Interlocked.Exchange(ref OnNextRead, null)?.Invoke();
+            return base.Get(key, flags);
+        }
+    }
+
     private sealed class FailCommitDb : MemDb
     {
         internal int FailAt;
@@ -959,6 +1012,7 @@ public class FinalizedHeaderHistoryTests
         public bool IsInitialized { get; set; }
         public bool IsPriority { get; set; }
         public byte ProtocolVersion => 69;
+        public bool CanGetNodeData => false;
         public string ProtocolCode => "eth";
         public Task<IOwnedReadOnlyList<BlockHeader>?> GetBlockHeaders(ulong number, int count, int skip, CancellationToken token) => read(number, count, token);
         public Task<IOwnedReadOnlyList<BlockHeader>?> GetBlockHeaders(Hash256 hash, int count, int skip, CancellationToken token) => throw new NotSupportedException();

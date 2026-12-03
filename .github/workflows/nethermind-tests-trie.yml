@@ -60,7 +60,6 @@ jobs:
               Nethermind.Db.Test
               Nethermind.Init.Test
               Nethermind.Network.Dns.Test
-              Nethermind.Optimism.Test
               Nethermind.State.Test
               Nethermind.Wallet.Test
           - name: Nethermind tests 2
@@ -69,11 +68,11 @@ jobs:
               Nethermind.Api.Test
               Nethermind.Core.Test
               Nethermind.Ethash.Test
-              Nethermind.Shutter.Test
               Nethermind.Sockets.Test
               Nethermind.Specs.Test
               Nethermind.State.Test.Runner.Test
               Nethermind.Trie.Test
+              Nethermind.Trie.PruningTrieStore.Test
           - name: Nethermind tests 3
             list: >-
               Nethermind.BalRecorder.Test

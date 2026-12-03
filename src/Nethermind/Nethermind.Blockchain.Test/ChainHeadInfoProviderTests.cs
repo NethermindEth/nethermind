@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Threading.Tasks;
+using Autofac;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test.Blockchain;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
+using Nethermind.State;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -16,6 +20,17 @@ namespace Nethermind.Blockchain.Test;
 public class ChainHeadInfoProviderTests
 {
     private const ulong HeadGasLimit = 30_000_000;
+
+    [Test]
+    public async Task Test_chain_reports_the_shared_processing_state()
+    {
+        using BasicTestBlockchain chain = await BasicTestBlockchain.Create();
+        BlockProcessingTracker tracker = chain.Container.Resolve<BlockProcessingTracker>();
+        tracker.IsProcessingBlock = true;
+        Assert.That(chain.ChainHeadInfoProvider.IsProcessingBlock, Is.True);
+        tracker.IsProcessingBlock = false;
+        Assert.That(chain.ChainHeadInfoProvider.IsProcessingBlock, Is.False);
+    }
 
     [TestCase(9_999_999UL, 12_000_000UL, TestName = "seeds_from_the_processed_head_while_syncing")]
     [TestCase(9_999_999UL, 9_999_999UL, TestName = "seeds_from_the_processed_head_when_synced")]
@@ -77,10 +92,28 @@ public class ChainHeadInfoProviderTests
         }
     }
 
+    [Test]
+    public void Production_parent_state_stays_bound_when_the_head_changes([Values] bool buildsOnHead)
+    {
+        Block parent = Build.A.Block.WithNumber(15).TestObject;
+        Block other = Build.A.Block.WithNumber(16).WithParent(parent).TestObject;
+        BlockHeader target = Build.A.BlockHeader.WithParent(parent.Header).TestObject;
+        IBlockTree tree = Substitute.For<IBlockTree>();
+        tree.Head.Returns(buildsOnHead ? parent : other);
+        tree.FindHeader(parent.Hash!, BlockTreeLookupOptions.TotalDifficultyNotNeeded, parent.Number).Returns(parent.Header);
+        IChainHeadSpecProvider spec = Substitute.For<IChainHeadSpecProvider>();
+        spec.GetSpec(Arg.Any<ForkActivation>()).Returns(Cancun.Instance);
+        ChainHeadInfoProvider provider = new(spec, tree, Substitute.For<IStateReader>(), new());
+
+        IReadOnlyStateProvider? state = provider.GetProductionParentState(target);
+        tree.Head.Returns(other);
+        Assert.That((state as SpecificBlockReadOnlyStateProvider)?.BaseBlock, Is.SameAs(parent.Header));
+    }
+
     private static ChainHeadInfoProvider CreateProvider(IBlockTree blockTree)
     {
         IChainHeadSpecProvider specProvider = Substitute.For<IChainHeadSpecProvider>();
         specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(Cancun.Instance);
-        return new ChainHeadInfoProvider(specProvider, blockTree, Substitute.For<IReadOnlyStateProvider>());
+        return new ChainHeadInfoProvider(specProvider, blockTree, Substitute.For<IReadOnlyStateProvider>(), new());
     }
 }

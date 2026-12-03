@@ -29,7 +29,6 @@ using Nethermind.Network.Discovery.Discv4.Messages;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.Synchronization;
 using Nethermind.Synchronization.FastSync;
-using Nethermind.Synchronization.ParallelSync;
 using Nethermind.TxPool;
 using Nethermind.Xdc.Contracts;
 using Nethermind.Xdc.P2P;
@@ -77,6 +76,8 @@ public class XdcModule : Module
             .AddSingleton<IBlockStore, XdcBlockStore>()
             .AddSingleton<IBlockTree, XdcBlockTree>()
             .AddDecorator<IBlockhashStore, XdcBlockhashStore>()
+            .AddDecorator<IBlockhashStore, XdcMulticall3Installer>()
+            .AddDecorator<IPrecompileProvider, XdcPrecompileProvider>()
 
             // Sys contracts
             //TODO this might not be wired correctly
@@ -119,10 +120,8 @@ public class XdcModule : Module
 
             // sync
             .AddSingleton<IBeaconSyncStrategy, XdcBeaconSyncStrategy>()
-            .AddSingleton<IPeerAllocationStrategyFactory<StateSyncBatch>, XdcStateSyncAllocationStrategyFactory>()
             .AddSingleton<IXdcStateSyncSnapshotManager, XdcStateSyncSnapshotManager>()
             .AddSingleton<IStateSyncPivot, XdcStateSyncPivot>()
-            .AddSingleton<ISyncDownloader<StateSyncBatch>, XdcStateSyncDownloader>()
 
 
             //Network

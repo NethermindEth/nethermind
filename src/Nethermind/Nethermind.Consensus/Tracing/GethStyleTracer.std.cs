@@ -112,16 +112,19 @@ public class GethStyleTracer(
         (BlockHeader callHeader, IReleaseSpec callSpec) = PrepareCallHeader(block, options);
         using Scope<BlockProcessingComponents> scope = blockProcessingEnv.BuildAndOverride(FindParent(block));
         IWorldState state = scope.Component.WorldState;
-        bool tracePreceding = WantsLogIndex(options);
+        bool wantsLogIndex = index > 0 && WantsLogIndex(options);
+        using ArrayPoolList<int>? firstLogIndexes = wantsLogIndex ? FirstLogIndexes(block) : null;
+        bool tracePreceding = wantsLogIndex && firstLogIndexes is null;
+        BlockLogIndex? logIndex = wantsLogIndex ? new(firstLogIndexes?[(int)index] ?? 0) : null;
         IBlockTracer<GethLikeTxTrace> tracer = CreateIndexedCallTracer(callHeader, call, options, state, callSpec,
-            cancellationToken, writer, pipeWriter, tracePreceding, (int)index);
+            cancellationToken, writer, pipeWriter, tracePreceding, (int)index, logIndex);
         TransactionProcessorAdapterFactory previous = transactionProcessorAdapter.CurrentAdapterFactory;
         try
         {
             // Prefix execution uses canonical state and block context. Overrides belong only to the synthetic call.
             CallAtIndexBlockTracer callTracer = new(GethLikeBlockDeadlineTracer.WithCancellation(tracer, cancellationToken), callHeader, (int)index,
                 tracedBlock => PrepareIndexedCall(tracedBlock, call, options, state, callSpec));
-            IBlockTracer boundary = TransactionTraceBoundary.WrapAt(callTracer, call.Hash, (int)index);
+            IBlockTracer boundary = TransactionTraceBoundary.WrapAt(callTracer, call.Hash, (int)index, tracePreceding ? null : prefixSeeds, block);
             scope.Component.BlockchainProcessor.Process(replay, TraceProcessingOptions.ReadOnlyReplay, boundary, cancellationToken);
             if (!callTracer.IsPrepared) throw new InvalidOperationException($"The synthetic call at index {index} in block {block.Hash} was not prepared for tracing.");
             // The replay ends at the selected call; an earlier transaction may have the same hash.
@@ -158,14 +161,13 @@ public class GethStyleTracer(
 
     private IBlockTracer<GethLikeTxTrace> CreateIndexedCallTracer(BlockHeader header, Transaction call,
         GethTraceOptions options, IWorldState state, IReleaseSpec spec, CancellationToken cancellationToken,
-        Utf8JsonWriter? writer, PipeWriter? pipeWriter, bool tracePreceding, int callIndex)
+        Utf8JsonWriter? writer, PipeWriter? pipeWriter, bool tracePreceding, int callIndex, BlockLogIndex? logIndex)
     {
         GethTraceOptions filtered = options with { TxHash = tracePreceding ? null : call.Hash, ExecutionCancellationToken = cancellationToken };
-        BlockLogIndex logIndex = new();
         return writer is null
             ? GethLikeBlockDeadlineTracer.Wrap(
                 effective => CreateOptionsTracer(header, filtered with { DeadlineScope = effective.DeadlineScope }, state, specProvider,
-                    tracePreceding ? (_, _) => logIndex : null),
+                    logIndex is null ? null : (_, _) => tracePreceding ? logIndex : new BlockLogIndex(logIndex.Next)),
                 options with { TxHash = call.Hash }, cancellationToken, callIndex)
             : new GethLikeBlockStreamingMemoryTracer(filtered, writer, pipeWriter, cancellationToken, (long)spec.GasCosts.DestroyRefund);
     }
@@ -207,7 +209,8 @@ public class GethStyleTracer(
 
     private sealed class TraceCallTransactionProcessorAdapter(ITransactionProcessor processor, BlockOverride? overrides, UInt256? blobBaseFee) : ITransactionProcessorAdapter
     {
-        public TransactionResult Execute(Transaction transaction, ITxTracer tracer) => processor.Trace(transaction, tracer);
+        public TransactionResult Execute(Transaction transaction, ITxTracer tracer) =>
+            processor.Process(transaction, tracer, ExecutionOptions.SkipValidationAndCommit | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps);
 
         public void SetBlockExecutionContext(in BlockExecutionContext context)
         {
@@ -359,14 +362,55 @@ public class GethStyleTracer(
         using Scope<BlockProcessingComponents> scope = blockProcessingEnv.BuildAndOverrideAtTarget(block.Header);
         // Chains whose block processor cannot stop before a transaction (AuRa, Taiko) do not install the trace executor.
         if (scope.Component.TraceExecutor is null) throw new NotSupportedException("Replaying a block up to a transaction is not supported on this chain.");
-        TransactionTraceBoundary boundary = TransactionTraceBoundary.BeforeTransaction(NullBlockTracer.Instance.WithCancellation(cancellationToken), block, txIndex);
-        scope.Component.BlockchainProcessor.Process(block, TraceProcessingOptions.ReadOnlyReplay, boundary, cancellationToken);
-        // A processor that must build the full block access list executes the whole block, past the boundary.
-        if (!boundary.HasExecuted) throw new InvalidOperationException($"Block {block.Hash} was replayed past transaction {txIndex}, so the state before it is not available.");
-
-        // The prefix state is committed into the environment's overlay so that its tries can be walked.
         IWorldState worldState = scope.Component.WorldState;
-        worldState.Commit(specProvider.GetSpec(block.Header), commitRoots: true);
+        // Keep the lease off the world's read path: trie walks require real storage roots.
+        IReleaseSpec commitSpec = specProvider.GetSpec(block.Header);
+        StateReadOverlaySlot? slot = txIndex > 0 && prefixSeeds.MayCover(block) ? new() : null;
+        try
+        {
+            IStorageRangeOverlay? storage = slot is not null && prefixSeeds.TrySeed(block, txIndex, slot)
+                ? slot.Current as IStorageRangeOverlay : null;
+            TransactionTraceBoundary boundary = TransactionTraceBoundary.BeforeTransaction(NullBlockTracer.Instance.WithCancellation(cancellationToken), block, storage is null ? txIndex : 0);
+            scope.Component.BlockchainProcessor.Process(block, TraceProcessingOptions.ReadOnlyReplay, boundary, cancellationToken);
+            if (!boundary.HasExecuted) throw new InvalidOperationException($"Block {block.Hash} was replayed past transaction {txIndex}, so the state before it is not available.");
+
+            // TryGetAccount opens the storage trie, so check for pending writes before reading the account.
+            bool canReadParent = (storage is not null || txIndex == 0) && !worldState.MayHavePendingStorage(address);
+            if (storage is not null)
+            {
+                bool exists = worldState.TryGetAccount(address, out AccountStruct basis);
+                if (storage.TryGetAccount(address, exists ? basis.ToAccount() : null, out Account? account))
+                {
+                    if (account is null) return new StorageRangeVisitor(address, startKey, limit);
+                    if (!exists)
+                    {
+                        worldState.CreateAccount(address, account.Balance, account.Nonce);
+                        // Only storage is materialized. A new contract may owe its existence to its code alone.
+                        commitSpec = commitSpec.WithoutEip158();
+                    }
+                }
+                if (storage.HasStorage(address))
+                {
+                    storage.ApplyStorage(worldState, address);
+                    canReadParent = false;
+                }
+            }
+
+            if (canReadParent)
+            {
+                if (!worldState.TryGetAccount(address, out AccountStruct current) || !current.HasStorage)
+                    return new StorageRangeVisitor(address, startKey, limit);
+                BlockHeader? parent = blockTree.FindParentHeader(block.Header, BlockTreeLookupOptions.None);
+                if (parent is not null && scope.Component.StateReader.GetStorageRoot(parent, address) == current.StorageRoot)
+                    return scope.Component.StateReader.CollectStorageRange(parent, address, startKey, limit);
+            }
+        }
+        finally
+        {
+            slot?.Disarm();
+        }
+
+        worldState.Commit(commitSpec, commitRoots: true);
         worldState.CommitTree(block.Number);
         BlockHeader stateHeader = block.Header.Clone();
         stateHeader.StateRoot = worldState.StateRoot;

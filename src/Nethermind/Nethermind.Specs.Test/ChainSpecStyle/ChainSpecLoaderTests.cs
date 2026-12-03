@@ -24,6 +24,14 @@ namespace Nethermind.Specs.Test.ChainSpecStyle;
 [Parallelizable(ParallelScope.All)]
 public class ChainSpecLoaderTests
 {
+    [TestCase("foundation.json")]
+    public void Built_in_chain_spec_resource_is_embedded_in_specs_assembly(string fileName)
+    {
+        using Stream? resource = typeof(ChainSpecFileLoader).Assembly.GetManifestResourceStream($"Nethermind.Specs.chainspec.{fileName}");
+
+        Assert.That(resource, Is.Not.Null);
+    }
+
     private static ChainSpec LoadChainSpec(string path)
     {
         ChainSpecFileLoader loader = new(new EthereumJsonSerializer(), LimboLogs.Instance);

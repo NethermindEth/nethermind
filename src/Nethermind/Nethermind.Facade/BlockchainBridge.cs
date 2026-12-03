@@ -13,7 +13,6 @@ using Nethermind.Blockchain.Receipts;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Core.Attributes;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
@@ -59,14 +58,13 @@ namespace Nethermind.Facade
         ITxPool txPool,
         [KeyFilter(IReceiptFinder.RegenerableKey)] IReceiptFinder receiptStorage,
         FilterStore filterStore,
-        FilterManager filterManager,
         IEthereumEcdsa ecdsa,
         ITimestamper timestamper,
         IRpcLogFinder logFinder,
         IBlockAccessListStore balStore,
         ISpecProvider specProvider,
         IBlocksConfig blocksConfig,
-        IMiningConfig miningConfig)
+        ICallTransactionProcessorDecorator? callProcessorDecorator = null)
         : IBlockchainBridge
     {
         private readonly SimulateBridgeHelper _simulateBridgeHelper = new(blocksConfig, specProvider);
@@ -78,8 +76,6 @@ namespace Nethermind.Facade
                 return blockTree.Head;
             }
         }
-
-        public bool IsMining { get; } = miningConfig.Enabled;
 
         private bool TryGetCanonicalTransaction(
             Hash256 txHash,
@@ -209,13 +205,13 @@ namespace Nethermind.Facade
                     excessBlobGas: header.ExcessBlobGas);
 
 
-                result = new TransactionLookupResult(tx, extraData);
+                result = new TransactionLookupResult(tx, extraData, null);
                 return true;
             }
 
-            if (checkTxnPool && txPool.TryGetPendingTransaction(txHash, out Transaction? transaction))
+            if (checkTxnPool && txPool.TryGetPendingTransaction(txHash, out MempoolTransaction transaction))
             {
-                result = new TransactionLookupResult(transaction, TransactionForRpcContext.ForPending(specProvider, blockTree.Head?.Header, blocksConfig.SecondsPerSlot));
+                result = new TransactionLookupResult(transaction.Transaction, TransactionForRpcContext.ForPending(specProvider, blockTree.Head?.Header, blocksConfig.SecondsPerSlot), transaction.NetworkWrapper);
                 return true;
             }
 
@@ -297,6 +293,7 @@ namespace Nethermind.Facade
 
         private CallOutput RunCall(IWorldState nonceSource, ITransactionProcessor txProcessor, BlockHeader header, Transaction tx, UInt256? blobBaseFeeOverride, CancellationToken cancellationToken)
         {
+            if (callProcessorDecorator is not null) txProcessor = callProcessorDecorator.Decorate(txProcessor);
             CallOutputTracer tracer = new();
             BlockExecutionContext blockContext = PrepareCall(nonceSource, header, tx, blobBaseFeeOverride);
             TransactionResult result = TipAboveFeeCap(tx, blockContext.Spec) is { } tipAboveFeeCap
@@ -308,7 +305,7 @@ namespace Nethermind.Facade
             {
                 // The call keeps its changes, so the rerun that names the failure must start from the state the call started from.
                 nonceSource.Reset(resetBlockChanges: false);
-                if (ExecutionFailureText.TryDescribe(txProcessor, tx, in blockContext, result.EvmExceptionType, error, cancellationToken, out string failureText))
+                if (ExecutionFailureText.TryDescribe(txProcessor, tx, in blockContext, result.EvmExceptionType, error, cancellationToken, out string failureText, ExecutionOptions.SkipTxGasCaps))
                 {
                     error = failureText;
                 }
@@ -549,7 +546,8 @@ namespace Nethermind.Facade
             try
             {
                 txProcessor.SetBlockExecutionContext(in blockContext);
-                return txProcessor.Process(transaction, tracer, ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp);
+                return txProcessor.Process(transaction, tracer,
+                    ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps);
             }
             catch (InsufficientBalanceException)
             {
@@ -628,9 +626,6 @@ namespace Nethermind.Facade
 
         public ulong GetChainId() => blockTree.ChainId;
 
-        public bool FilterExists(int filterId) => filterStore.FilterExists(filterId);
-        public FilterType GetFilterType(int filterId) => filterStore.GetFilterType(filterId);
-
         public IEnumerable<FilterLog> GetLogs(
             BlockParameter fromBlock,
             BlockParameter toBlock,
@@ -653,34 +648,6 @@ namespace Nethermind.Facade
             BlockHeader fromBlock,
             BlockHeader toBlock,
             CancellationToken cancellationToken = default) => logFinder.FindLogs(filter, fromBlock, toBlock, cancellationToken);
-
-        public LogFilter? GetLogFilter(int filterId) => filterStore.GetFilter<LogFilter>(filterId);
-
-        public int NewFilter(BlockParameter fromBlock, BlockParameter toBlock,
-            HashSet<AddressAsKey>? address = null, IEnumerable<Hash256[]?>? topics = null)
-        {
-            LogFilter filter = filterStore.CreateLogFilter(fromBlock, toBlock, address, topics);
-            filterStore.SaveFilter(filter);
-            return filter.Id;
-        }
-
-        public int NewBlockFilter()
-        {
-            BlockFilter filter = filterStore.CreateBlockFilter();
-            filterStore.SaveFilter(filter);
-            return filter.Id;
-        }
-
-        public int NewPendingTransactionFilter()
-        {
-            PendingTransactionFilter filter = filterStore.CreatePendingTransactionFilter();
-            filterStore.SaveFilter(filter);
-            return filter.Id;
-        }
-
-        public bool UninstallFilter(int filterId) => filterStore.RemoveFilter(filterId);
-        public ArrayPoolList<FilterLog> GetLogFilterChanges(int filterId) => filterManager.PollLogs(filterId);
-        public ArrayPoolList<Hash256> GetBlockFilterChanges(int filterId) => filterManager.PollBlockHashes(filterId);
 
         public void RecoverTxSenders(Block block)
         {
@@ -763,9 +730,6 @@ namespace Nethermind.Facade
         public Address? RecoverTxSender(Transaction tx, bool useSignatureChainId) =>
             ecdsa.TryRecoverAddress(tx, out Address? senderAddress, useSignatureChainId) ? senderAddress : null;
 
-        public ArrayPoolList<Hash256> GetPendingTransactionFilterChanges(int filterId) =>
-            filterManager.PollPendingTransactionHashes(filterId);
-
         public Address? RecoverTxSender(Transaction tx) =>
             ecdsa.TryRecoverAddress(tx, out Address? senderAddress) ? senderAddress : null;
 
@@ -783,10 +747,6 @@ namespace Nethermind.Facade
 
         public MemoryManager<byte>? GetBlockAccessListRlp(ulong blockNumber, Hash256 blockHash)
             => balStore.GetRlp(blockNumber, blockHash);
-
-        // for testing
-        public void DeleteBlockAccessList(ulong blockNumber, Hash256 blockHash)
-            => balStore.Delete(blockNumber, blockHash);
 
         public Witness GenerateExecutionWitness(BlockHeader parent, Block block) =>
             GenerateExecutionWitness(parent, block, NullBlockTracer.Instance);

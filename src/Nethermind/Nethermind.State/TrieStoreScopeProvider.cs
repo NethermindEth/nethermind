@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Runtime.Intrinsics.X86;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -94,7 +93,7 @@ public partial class TrieStoreScopeProvider(
 
     private class TrieStoreWorldStateBackendScope(StateTree backingStateTree, TrieStoreScopeProvider scopeProvider, IWorldStateScopeProvider.ICodeDb codeDb, IDisposable trieStoreCloser, ILogManager logManager) : IWorldStateScopeProvider.IScope
     {
-        // Tracked HintBal background task — StartWriteBatch / Dispose cancel and drain it.
+        // Tracked HintBal background task — StartWriteBatch / Commit / Dispose cancel and drain it.
         private CancellationTokenSource? _hintBalCts;
         private Task? _hintBalTask;
 
@@ -153,6 +152,8 @@ public partial class TrieStoreScopeProvider(
             int accountCount = bal.AccountChanges.Count;
             if (accountCount == 0) return Task.CompletedTask;
 
+            bool writesOnly = sink is IBalHintOptions { WritesOnly: true };
+
             // The one processor that will run the block would only contend with a warm-up task, so
             // feed the sink inline; the guest folds the threaded path away.
             if (Core.Cpu.RuntimeInformation.IsSingleProcessor)
@@ -160,14 +161,19 @@ public partial class TrieStoreScopeProvider(
                 ReadOnlySpan<ReadOnlyAccountChanges> accounts = bal.AccountChanges.AsSpan();
                 for (int i = 0; i < accounts.Length; i++)
                 {
-                    WarmAccount(sink, in accounts[i]);
+                    WarmAccount(sink, writesOnly, in accounts[i]);
                 }
 
                 return Task.CompletedTask;
             }
 
             // Copy the span into a pooled array so the parallel loop can capture it.
-            ArrayPoolList<ReadOnlyAccountChanges> accountChanges = [with(bal.AccountChanges.AsSpan())];
+            ArrayPoolList<ReadOnlyAccountChanges> accountChanges = IBalHintOptions.CopyAccounts(bal.AccountChanges.AsSpan(), writesOnly);
+            if (accountChanges.Count == 0)
+            {
+                accountChanges.Dispose();
+                return Task.CompletedTask;
+            }
 
             _hintBalCts = new CancellationTokenSource();
             CancellationToken token = _hintBalCts.Token;
@@ -181,11 +187,11 @@ public partial class TrieStoreScopeProvider(
                 try
                 {
                     using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
-                    ParallelUnbalancedWork.For(0, accountCount, parallelOptions, (i) =>
+                    ParallelUnbalancedWork.For(0, accountChanges.Count, parallelOptions, (i) =>
                     {
                         if (token.IsCancellationRequested) return;
                         ReadOnlyAccountChanges ac = accountChanges[i];
-                        WarmAccount(sink, in ac);
+                        WarmAccount(sink, writesOnly, in ac);
                     });
                 }
                 catch (OperationCanceledException) { }
@@ -196,8 +202,10 @@ public partial class TrieStoreScopeProvider(
             });
         }
 
-        private void WarmAccount(IWorldStateScopeProvider.IAsyncBalReaderSink sink, in ReadOnlyAccountChanges ac)
+        private void WarmAccount(IWorldStateScopeProvider.IAsyncBalReaderSink sink, bool writesOnly, in ReadOnlyAccountChanges ac)
         {
+            if (writesOnly && !ac.HasStateChanges) return;
+
             Address address = ac.Address;
 
             // Swallow MissingTrieNodeException so a partially-synced trie can't blow up
@@ -223,13 +231,22 @@ public partial class TrieStoreScopeProvider(
                 if (storageRoot == Keccak.EmptyTreeHash) return;
 
                 ReadOnlySpan<UInt256> changed = ac.ChangedSlots;
-                ReadOnlySpan<UInt256> reads = ac.StorageReads;
+                ReadOnlySpan<UInt256> reads = writesOnly ? default : ac.StorageReads;
                 if (changed.Length + reads.Length == 0) return;
 
                 // Sorted-merge walk over (ChangedSlots, StorageReads) — both arrays are
                 // ascending and disjoint, so one merged pass keeps adjacent trie paths
                 // hot across consecutive Get calls.
                 StorageTree storageTree = _scopeProvider.CreateStorageTree(address, storageRoot);
+                if (writesOnly)
+                {
+                    for (int i = 0; i < changed.Length; i++)
+                    {
+                        storageTree.Get(in changed[i], out _);
+                    }
+                    return;
+                }
+
                 int slotIndex = 0;
                 int readIndex = 0;
                 while (slotIndex < changed.Length || readIndex < reads.Length)
@@ -282,6 +299,8 @@ public partial class TrieStoreScopeProvider(
 
         public void Commit(ulong blockNumber)
         {
+            CancelHintBal();
+
             using ParallelUnbalancedWork.WorkerScope workers = ParallelUnbalancedWork.BeginWorkerScope(Environment.ProcessorCount);
             using IBlockCommitter blockCommitter = _scopeProvider._trieStore.BeginBlockCommit(blockNumber);
 
@@ -432,7 +451,7 @@ public partial class TrieStoreScopeProvider(
             }
             else
             {
-                if (Avx2.IsSupported)
+                if (KeccakHash.MaxBatchWidth != 0)
                 {
                     if (!StorageTree.TryGetCachedKey(index, out _keyBuff, out ValueHash256 preimage))
                     {

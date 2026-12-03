@@ -55,6 +55,8 @@ namespace Nethermind.JsonRpc.Modules.Eth;
 public partial class EthRpcModule(
     IJsonRpcConfig rpcConfig,
     IBlockchainBridge blockchainBridge,
+    FilterStore filterStore,
+    FilterManager filterManager,
     IBlockFinder blockFinder,
     IBlockTree blockTree,
     IReceiptFinder receiptFinder,
@@ -97,6 +99,7 @@ public partial class EthRpcModule(
     private readonly IReceiptFinder? _storedReceiptFinder = storedReceiptFinder;
     protected readonly ILogger _logger = logManager.GetClassLogger<EthRpcModule>();
     private static readonly TxDecoder TxRlpDecoder = TxDecoder.Instance;
+    private static readonly MempoolTxDecoder MempoolTxRlpDecoder = MempoolTxDecoder.Instance;
     protected readonly IGasPriceOracle _gasPriceOracle = gasPriceOracle ?? throw new ArgumentNullException(nameof(gasPriceOracle));
     private readonly IEthCapabilitiesProvider _capabilitiesProvider = capabilitiesProvider ?? throw new ArgumentNullException(nameof(capabilitiesProvider));
     protected readonly IEthSyncingInfo _ethSyncingInfo = ethSyncingInfo ?? throw new ArgumentNullException(nameof(ethSyncingInfo));
@@ -136,14 +139,20 @@ public partial class EthRpcModule(
             return ResultWrapper<UInt256?>.Success(null);
         }
 
+        // The next block's blob fee, from the head's blob parameters as in eth_feeHistory, also across a BPO fork (ethereum/execution-apis#1004)
         IReleaseSpec spec = _specProvider.GetSpec(head);
-        if (!BlobGasCalculator.TryCalculateFeePerBlobGas(head.ExcessBlobGas.Value,
+        ulong nextExcessBlobGas = GetNextExcessBlobGas(head, spec) ?? 0;
+        if (!BlobGasCalculator.TryCalculateFeePerBlobGas(nextExcessBlobGas,
                 spec.BlobBaseFeeUpdateFraction, out UInt256 feePerBlobGas))
         {
-            return ResultWrapper<UInt256?>.Fail("Unable to calculate the current blob base fee");
+            return ResultWrapper<UInt256?>.Fail("Unable to calculate the next blob base fee");
         }
         return ResultWrapper<UInt256?>.Success(feePerBlobGas);
     }
+
+    /// <summary>The excess blob gas of the block after <paramref name="head"/>.</summary>
+    protected virtual ulong? GetNextExcessBlobGas(BlockHeader head, IReleaseSpec spec) =>
+        BlobGasCalculator.CalculateExcessBlobGas(head, spec);
 
     public ResultWrapper<UInt256?> eth_baseFee()
     {
@@ -471,12 +480,12 @@ public partial class EthRpcModule(
         DecodeRawTransaction(transaction) is { } tx ? await SendTx(tx) : InvalidRawTransaction();
 
     /// <summary>Decodes the payload of <c>eth_sendRawTransaction</c>, or returns <c>null</c> when it is not valid transaction RLP.</summary>
-    protected static Transaction? DecodeRawTransaction(byte[] transaction)
+    protected static MempoolTransaction? DecodeRawTransaction(byte[] transaction)
     {
         try
         {
-            return TxRlpDecoder.DecodeCompleteNotNull(transaction,
-                RlpBehaviors.AllowUnsigned | RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+            return MempoolTxRlpDecoder.DecodeCompleteNotNull(transaction,
+                RlpBehaviors.AllowUnsigned | RlpBehaviors.SkipTypedWrapping);
         }
         catch (RlpReaderException)
         {
@@ -485,7 +494,7 @@ public partial class EthRpcModule(
     }
 
     protected static ResultWrapper<Hash256> InvalidRawTransaction() =>
-        ResultWrapper<Hash256>.Fail("Invalid RLP.", ErrorCodes.TransactionRejected);
+        ResultWrapper<Hash256>.Fail("Invalid RLP.", ErrorCodes.TransactionRejected, isRequestError: true);
 
     public virtual ResultWrapper<SignTransactionResult> eth_signTransaction(SignableTransactionForRpc rpcTx)
     {
@@ -517,13 +526,13 @@ public partial class EthRpcModule(
         if (feeCapError is not null)
             return feeCapError;
 
-        // Sidecar must be attached before encode; signing only sets tx.Signature so the wrapper survives.
+        ShardBlobNetworkWrapper? sidecar = null;
         if (rpcTx is BlobTransactionForRpc blobTx)
         {
             ProofVersion version = _blockFinder.Head?.Header is { } head
                 ? _specProvider.GetSpec(head).BlobProofVersion
                 : ProofVersion.V0;
-            if (blobTx.TryAttachSidecar(tx, version) is { } attachError)
+            if (blobTx.TryAttachSidecar(tx, version, out sidecar) is { } attachError)
                 return ResultWrapper<SignTransactionResult>.Fail(attachError, ErrorCodes.InvalidInput);
         }
 
@@ -540,21 +549,33 @@ public partial class EthRpcModule(
 
         if (_logger.IsInfo) _logger.Info($"eth_signTransaction signed tx {tx.Hash} from {tx.SenderAddress}");
 
-        return BuildSignedResult(tx);
+        return BuildSignedResult(new MempoolTransaction(tx, sidecar));
     }
 
     private bool HoldsAccount(Address? address) => address is not null && _wallet.HasKey(address);
 
-    private static ResultWrapper<SignTransactionResult> BuildSignedResult(Transaction tx)
+    private static TransactionForRpc ToRpcModel(Transaction tx, ShardBlobNetworkWrapper? sidecar, in TransactionForRpcContext? extraData)
     {
-        const RlpBehaviors encodeBehaviors = RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm;
-        ArrayPoolList<byte> buffer = TxDecoder.Instance.EncodeToArrayPoolList(tx, encodeBehaviors);
+        TransactionForRpc model = TransactionForRpc.FromTransaction(tx, extraData);
+        if (model is BlobTransactionForRpc blobModel)
+        {
+            blobModel.PopulateSidecar(sidecar);
+        }
+
+        return model;
+    }
+
+    private static ResultWrapper<SignTransactionResult> BuildSignedResult(MempoolTransaction tx)
+    {
+        ArrayPoolList<byte> buffer = tx.NetworkWrapper is null
+            ? TxRlpDecoder.EncodeToArrayPoolList(tx.Transaction, RlpBehaviors.SkipTypedWrapping)
+            : MempoolTxRlpDecoder.EncodeToArrayPoolList(tx, RlpBehaviors.SkipTypedWrapping);
         try
         {
             return ResultWrapper<SignTransactionResult>.Success(new SignTransactionResult
             {
                 Raw = buffer,
-                Tx = TransactionForRpc.FromTransaction(tx)
+                Tx = ToRpcModel(tx.Transaction, tx.NetworkWrapper, null)
             });
         }
         catch
@@ -623,15 +644,16 @@ public partial class EthRpcModule(
 
         tx.ChainId = chainId;
 
+        ShardBlobNetworkWrapper? sidecar = null;
         if (rpcTx is BlobTransactionForRpc { Blobs: not null } withSidecar
-            && withSidecar.TryAttachSidecar(tx, spec.BlobProofVersion) is { } attachError)
+            && withSidecar.TryAttachSidecar(tx, spec.BlobProofVersion, out sidecar) is { } attachError)
         {
             return ResultWrapper<FillTransactionResult>.Fail(attachError, ErrorCodes.InvalidInput);
         }
 
         return ResultWrapper<FillTransactionResult>.Success(new FillTransactionResult
         {
-            Tx = TransactionForRpc.FromTransaction(tx)
+            Tx = ToRpcModel(tx, sidecar, null)
         });
     }
 
@@ -728,7 +750,7 @@ public partial class EthRpcModule(
         ResultWrapper<Hash256> sendResult = await eth_sendRawTransaction(transaction);
         if (sendResult.Result.ResultType != ResultType.Success)
         {
-            return ResultWrapper<ReceiptForRpc?>.Fail(sendResult.Result.Error ?? "Send failed", sendResult.ErrorCode);
+            return ResultWrapper<ReceiptForRpc?>.Fail(sendResult.Result.Error ?? "Send failed", sendResult.ErrorCode, sendResult.IsTemporary, sendResult.IsRequestError);
         }
         Hash256 hash = sendResult.Data;
 
@@ -771,7 +793,7 @@ public partial class EthRpcModule(
         return @default > 0 ? Math.Min(@default, max) : max;
     }
 
-    private async Task<ResultWrapper<Hash256>> SendTx(Transaction tx,
+    private async Task<ResultWrapper<Hash256>> SendTx(MempoolTransaction tx,
         TxHandlingOptions txHandlingOptions = TxHandlingOptions.None)
     {
         try
@@ -782,9 +804,12 @@ public partial class EthRpcModule(
             if (acceptTxResult.Equals(AcceptTxResult.Accepted))
                 return ResultWrapper<Hash256>.Success(txHash);
 
+            // A rejected transaction is the caller's error, so it is logged like a request error rather than a warning
+            // per request. A result that reports the node's state rather than the transaction keeps its warning.
             return acceptTxResult.Equals(AcceptTxResult.SignFailed)
                 ? ResultWrapper<Hash256>.Fail("authentication needed: password or unlock", ErrorCodes.AccountLocked)
-                : ResultWrapper<Hash256>.Fail(acceptTxResult?.ToString() ?? string.Empty, ErrorCodes.TransactionRejected);
+                : ResultWrapper<Hash256>.Fail(acceptTxResult?.ToString() ?? string.Empty, ErrorCodes.TransactionRejected,
+                    isRequestError: acceptTxResult is { } rejection && !IsNodeState(rejection));
         }
         catch (Exception e)
         {
@@ -792,6 +817,10 @@ public partial class EthRpcModule(
             return ResultWrapper<Hash256>.Fail(e.Message, ErrorCodes.TransactionRejected);
         }
     }
+
+    /// <summary>Whether a rejection reports this node's state, so it is not the caller's fault.</summary>
+    private static bool IsNodeState(AcceptTxResult rejection) =>
+        rejection.Equals(AcceptTxResult.Syncing) || rejection.Equals(AcceptTxResult.FrameSimulationDeferred);
 
     public virtual ResultWrapper<HexBytes> eth_call(SignableTransactionForRpc transactionCall, BlockParameter? blockParameter = null, Dictionary<Address, AccountOverride>? stateOverride = null, BlockOverride? blockOverride = null, CancellationToken cancellationToken = default) =>
         ExecuteWithFrameGas(new CallTxExecutor(_blockchainBridge, _blockFinder, _rpcConfig, _specProvider),
@@ -900,10 +929,8 @@ public partial class EthRpcModule(
         }
 
         RecoverTxSenderIfNeeded(transactionResult.Value.Transaction);
-        TransactionForRpcContext extraData = transactionResult.Value.ExtraData;
-        TransactionForRpc transactionModel = TransactionForRpc.FromTransaction(
-            transaction: transactionResult.Value.Transaction,
-            extraData: extraData);
+        // The execution-apis spec does not define sidecar fields for this method; they are filled only for a pending blob transaction.
+        TransactionForRpc transactionModel = ToRpcModel(transactionResult.Value.Transaction, transactionResult.Value.NetworkWrapper, transactionResult.Value.ExtraData);
         if (_logger.IsTrace) _logger.Trace($"eth_getTransactionByHash request {transactionHash}, result: {transactionModel.Hash}");
         return ResultWrapper<TransactionForRpc?>.Success(transactionModel);
     }
@@ -916,19 +943,21 @@ public partial class EthRpcModule(
         }
 
         Transaction transaction = transactionResult.Value.Transaction;
-
-        RlpBehaviors encodingSettings = RlpBehaviors.SkipTypedWrapping | (transaction.IsInMempoolForm() ? RlpBehaviors.InMempoolForm : RlpBehaviors.None);
-        return ResultWrapper<ArrayPoolList<byte>?>.Success(TxRlpDecoder.EncodeToArrayPoolList(transaction, encodingSettings));
+        ShardBlobNetworkWrapper? networkWrapper = transactionResult.Value.NetworkWrapper;
+        // A mined transaction is served in its canonical form, a pending one that carries a sidecar in its mempool form.
+        return ResultWrapper<ArrayPoolList<byte>?>.Success(networkWrapper is null
+            ? TxRlpDecoder.EncodeToArrayPoolList(transaction, RlpBehaviors.SkipTypedWrapping)
+            : MempoolTxRlpDecoder.EncodeToArrayPoolList(new MempoolTransaction(transaction, networkWrapper), RlpBehaviors.SkipTypedWrapping));
     }
 
     public virtual ResultWrapper<TransactionForRpc[]> eth_pendingTransactions()
     {
-        Transaction[] transactions = _txPool.GetPendingTransactions();
+        MempoolTransaction[] transactions = _txPool.GetPendingTransactions();
         TransactionForRpc[] transactionsModels = new TransactionForRpc[transactions.Length];
         TransactionForRpcContext extraData = TransactionForRpcContext.ForPending(_specProvider, _blockFinder.Head?.Header, _secondsPerSlot);
         for (int i = 0; i < transactions.Length; i++)
         {
-            Transaction transaction = transactions[i];
+            Transaction transaction = transactions[i].Transaction;
             RecoverTxSenderIfNeeded(transaction);
             transactionsModels[i] = TransactionForRpc.FromTransaction(transaction, extraData);
             transactionsModels[i].BlockHash = Keccak.Zero;
@@ -1063,20 +1092,23 @@ public partial class EthRpcModule(
     {
         BlockParameter fromBlock = filter.FromBlock;
         BlockParameter toBlock = filter.ToBlock;
-        int filterId = _blockchainBridge.NewFilter(fromBlock, toBlock, filter.Address, filter.Topics);
-        return ResultWrapper<UInt256?>.Success((UInt256)filterId);
+        LogFilter logFilter = filterStore.CreateLogFilter(fromBlock, toBlock, filter.Address, filter.Topics);
+        filterStore.SaveFilter(logFilter);
+        return ResultWrapper<UInt256?>.Success((UInt256)logFilter.Id);
     }
 
     public ResultWrapper<UInt256?> eth_newBlockFilter()
     {
-        int filterId = _blockchainBridge.NewBlockFilter();
-        return ResultWrapper<UInt256?>.Success((UInt256)filterId);
+        BlockFilter filter = filterStore.CreateBlockFilter();
+        filterStore.SaveFilter(filter);
+        return ResultWrapper<UInt256?>.Success((UInt256)filter.Id);
     }
 
     public ResultWrapper<UInt256?> eth_newPendingTransactionFilter()
     {
-        int filterId = _blockchainBridge.NewPendingTransactionFilter();
-        return ResultWrapper<UInt256?>.Success((UInt256)filterId);
+        PendingTransactionFilter filter = filterStore.CreatePendingTransactionFilter();
+        filterStore.SaveFilter(filter);
+        return ResultWrapper<UInt256?>.Success((UInt256)filter.Id);
     }
 
     public ResultWrapper<bool?> eth_uninstallFilter(UInt256 filterId)
@@ -1087,43 +1119,24 @@ public partial class EthRpcModule(
         if (filterId > int.MaxValue)
             return ResultWrapper<bool?>.Success(false);
 
-        return ResultWrapper<bool?>.Success(_blockchainBridge.UninstallFilter((int)filterId));
+        return ResultWrapper<bool?>.Success(filterStore.RemoveFilter((int)filterId));
     }
 
     public ResultWrapper<IEnumerable<object>> eth_getFilterChanges(UInt256 filterId)
     {
         int id = filterId <= int.MaxValue ? (int)filterId : -1;
-        FilterType filterType = _blockchainBridge.GetFilterType(id);
-        switch (filterType)
+        return filterStore.GetFilter<FilterBase>(id) switch
         {
-            case FilterType.BlockFilter:
-                {
-                    return _blockchainBridge.FilterExists(id)
-                        ? ResultWrapper<IEnumerable<object>>.Success(_blockchainBridge.GetBlockFilterChanges(id))
-                        : ResultWrapper<IEnumerable<object>>.Fail(ErrorMessages.FilterNotFound, ErrorCodes.InvalidInput);
-                }
-            case FilterType.PendingTransactionFilter:
-                {
-                    return _blockchainBridge.FilterExists(id)
-                        ? ResultWrapper<IEnumerable<object>>.Success(_blockchainBridge.GetPendingTransactionFilterChanges(id))
-                        : ResultWrapper<IEnumerable<object>>.Fail(ErrorMessages.FilterNotFound, ErrorCodes.InvalidInput);
-                }
-            case FilterType.LogFilter:
-                {
-                    return _blockchainBridge.FilterExists(id)
-                        ? ResultWrapper<IEnumerable<object>>.Success(_blockchainBridge.GetLogFilterChanges(id))
-                        : ResultWrapper<IEnumerable<object>>.Fail(ErrorMessages.FilterNotFound, ErrorCodes.InvalidInput);
-                }
-            default:
-                {
-                    return ResultWrapper<IEnumerable<object>>.Fail($"Filter type {filterType} is not supported.", ErrorCodes.InvalidInput);
-                }
-        }
+            null => ResultWrapper<IEnumerable<object>>.Fail(ErrorMessages.FilterNotFound, ErrorCodes.InvalidInput),
+            LogFilter => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollLogs(id)),
+            PendingTransactionFilter => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollPendingTransactionHashes(id)),
+            _ => ResultWrapper<IEnumerable<object>>.Success(filterManager.PollBlockHashes(id))
+        };
     }
 
     public ResultWrapper<IEnumerable<FilterLog>> eth_getFilterLogs(UInt256 filterId)
     {
-        LogFilter? logFilter = filterId <= int.MaxValue ? _blockchainBridge.GetLogFilter((int)filterId) : null;
+        LogFilter? logFilter = filterId <= int.MaxValue ? filterStore.GetFilter<LogFilter>((int)filterId) : null;
         return logFilter is null
             ? ResultWrapper<IEnumerable<FilterLog>>.Fail(ErrorMessages.FilterNotFound, ErrorCodes.InvalidInput)
             : GetLogs(logFilter, logFilter.FromBlock, logFilter.ToBlock);
