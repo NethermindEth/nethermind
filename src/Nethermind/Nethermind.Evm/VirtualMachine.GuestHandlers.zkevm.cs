@@ -3951,13 +3951,14 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         /// On ZisK one permutation costs about what 670 steps do, and a loop that hashes more distinct words than the memo
         /// holds runs one for each, so the memo there is 64 MiB. On SP1, which charges for each word of memory that is
         /// touched, the same size takes a third off the gas of such a loop and adds at most 0.02% to a real block. On
-        /// Airbender a touched word is 4 trace cells and a permutation 80,105. OpenVM keeps the small memo until the
-        /// memory that the large one touches is measured there.
+        /// Airbender a touched word is 4 trace cells and a permutation 80,105. On OpenVM, with the memory AIRs counted,
+        /// such a loop takes 29% fewer trace cells and a real block at most 0.03% more. A build for no zkVM, as the
+        /// tests on the host are, keeps the small memo.
         /// </remarks>
         private static int WordKeccakMemoBits
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get => ZiskFlag.IsActive || Sp1Flag.IsActive || AirbenderFlag.IsActive ? 19 : 12;
+            get => ZiskFlag.IsActive || Sp1Flag.IsActive || AirbenderFlag.IsActive || OpenVmFlag.IsActive ? 19 : 12;
         }
 
         /// <summary>The longs of an entry of <see cref="s_wordKeccakMemo"/>: the input, at most 64 bytes, its digest in limb layout, and its length.</summary>
