@@ -40,8 +40,10 @@ internal static unsafe class WordPower
     public static void Exp<TProduct>(ulong* power, ulong* exponent, ulong* result)
         where TProduct : struct, IWordProduct
     {
-        const int Zero = 0, High = 4, Square = 8, Value = 16, Count = 24, Product = 28, Sum = 36;
-        ulong* words = stackalloc ulong[44];
+        const int Zero = 0, High = 4, Square = 8, Value = 16, Count = 24, Product = 28, Sum = 36, Factor = 44;
+        // On a 32-byte boundary, as Airbender's delegation takes its operands.
+        ulong* unaligned = stackalloc ulong[48 + 3];
+        ulong* words = (ulong*)(((nuint)unaligned + 31) & ~(nuint)31);
         Accelerators.Arith256Parameters first, second;
         words[Zero] = 0;
         words[Zero + 1] = 0;
@@ -175,7 +177,9 @@ internal static unsafe class WordPower
                 TProduct.MultiplyAdd(&second);
                 Swap(ref product, ref nextProduct);
                 term.A = product;
-                term.B = factors + 4 * k;
+                // Out of the read-only data: Airbender's delegation takes its operands from RAM.
+                Unsafe.CopyBlock(words + Factor, factors + 4 * k, 32);
+                term.B = words + Factor;
                 term.C = sum;
                 term.Low = nextSum;
                 TProduct.MultiplyAdd(&term);

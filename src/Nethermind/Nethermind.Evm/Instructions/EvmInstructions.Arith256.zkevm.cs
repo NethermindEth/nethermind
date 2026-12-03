@@ -217,7 +217,7 @@ public static unsafe partial class EvmInstructions
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static partial void Exp256(in UInt256 a, in UInt256 exponent, out UInt256 result)
     {
-        if (!ZiskFlag.IsActive || IsSmallPower(in a, in exponent))
+        if (!(ZiskFlag.IsActive || AirbenderFlag.IsActive) || IsSmallPower(in a, in exponent))
         {
             UInt256.Exp(in a, in exponent, out result);
             return;
@@ -225,7 +225,12 @@ public static unsafe partial class EvmInstructions
 
         Unsafe.SkipInit(out result);
         fixed (UInt256* pa = &a, pe = &exponent, pr = &result)
-            ZiskArithmetic.Exp((ulong*)pa, (ulong*)pe, (ulong*)pr);
+        {
+            if (ZiskFlag.IsActive)
+                ZiskArithmetic.Exp((ulong*)pa, (ulong*)pe, (ulong*)pr);
+            else
+                WordPower.Exp<AirbenderArithmetic.Product>((ulong*)pa, (ulong*)pe, (ulong*)pr);
+        }
     }
 
     /// <summary>Whether <see cref="UInt256.Exp"/> takes <paramref name="a"/> to <paramref name="exponent"/> without wide products.</summary>
