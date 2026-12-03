@@ -23,13 +23,13 @@ if (args.Length != 4)
 
 // keccak256 of the 43 zero bytes the guest outputs for an input that fails to decode
 const string ZeroSentinelDigest = "dafb08ad2e8051263f565108f38cabb76abdca652cbe1b7f859cc22e76f2f85c";
-const string Container = "ere-server";
 const string Server = "http://localhost:3000";
 
 var (image, elf) = (args[0], Path.GetFullPath(args[1]));
 var framed = File.ReadAllBytes(args[2]);
 var input = framed.AsSpan(8, (int)BinaryPrimitives.ReadUInt64LittleEndian(framed)).ToArray();
 var status = 1;
+string? container = null;
 try
 {
     for (var attempt = 1; (await ScriptProcess.Run("docker", ["pull", image], CancellationToken.None, echo: true, capture: false)).Code != 0; attempt++)
@@ -39,15 +39,16 @@ try
         await Task.Delay(TimeSpan.FromSeconds(10));
     }
 
-    var run = await ScriptProcess.Run("docker", ["run", "-d", "--name", Container, "-p", "3000:3000",
+    var run = await ScriptProcess.Run("docker", ["run", "-d", "-p", "3000:3000",
         "-v", $"{elf}:/input/guest.elf:ro", image, "--elf-path", "/input/guest.elf", "cpu"], CancellationToken.None);
     if (run.Code != 0)
         return Fail($"could not start ere-server: {run.Error}");
+    container = run.Output.Trim();
 
     using var http = new HttpClient { Timeout = TimeSpan.FromHours(2) };
     while (!await Healthy(http))
     {
-        var inspect = await ScriptProcess.Run("docker", ["inspect", "-f", "{{.State.Running}}", Container], CancellationToken.None);
+        var inspect = await ScriptProcess.Run("docker", ["inspect", "-f", "{{.State.Running}}", container], CancellationToken.None);
         if (inspect.Output.Trim() != "true")
             return Fail("ere-server stopped before it was healthy");
         await Task.Delay(TimeSpan.FromSeconds(5));
@@ -84,9 +85,12 @@ catch (Exception exception) when (exception is HttpRequestException or TaskCance
 }
 finally
 {
-    if (status != 0)
-        await ScriptProcess.Run("docker", ["logs", "--tail", "200", Container], CancellationToken.None, echo: true, capture: false);
-    await ScriptProcess.Run("docker", ["rm", "-f", Container], CancellationToken.None);
+    if (container is not null)
+    {
+        if (status != 0)
+            await ScriptProcess.Run("docker", ["logs", "--tail", "200", container], CancellationToken.None, echo: true, capture: false);
+        await ScriptProcess.Run("docker", ["rm", "-f", container], CancellationToken.None);
+    }
 }
 
 static async Task<bool> Healthy(HttpClient http)
