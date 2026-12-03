@@ -26,6 +26,7 @@ using Nethermind.State.Proofs;
 using Nethermind.Specs.Forks;
 using NSubstitute;
 using NUnit.Framework;
+using ValidationResult = Nethermind.Merge.Plugin.Data.ValidationResult;
 
 namespace Nethermind.Merge.Plugin.Test;
 
@@ -346,6 +347,31 @@ public class ExecutionPayloadTests
             Assert.That(result.Error, Is.Null);
             Assert.That(result.Transactions.Select(tx => tx.Nonce), Is.EqualTo(expected));
         }
+    }
+
+    [Test]
+    public void Preparation_cancels_sender_recovery_until_handoff([Values] bool throwDuringPreparation)
+    {
+        ExecutionPayloadV4 payload = new() { BlockAccessList = [0xc0], SlotNumber = 0, Withdrawals = [], BlobGasUsed = 0, ExcessBlobGas = 0 };
+        ExecutionPayloadParams<ExecutionPayloadV4> parameters = new(payload, [], TestItem.KeccakA, []);
+        CancellationToken recovery = default;
+
+        void Prepare()
+        {
+            using ExecutionPayloadPreparation preparation = new(payload, deferRoot: true);
+            ValidationResult result = preparation.ValidateParams(parameters, Amsterdam.Instance, EngineApiVersions.NewPayload.V5, null, () =>
+            {
+                recovery = preparation.SenderRecoveryToken;
+                if (throwDuringPreparation) throw new InvalidOperationException();
+            }, out string? error, out _);
+            Assert.That(result, Is.EqualTo(ValidationResult.Success), error);
+            using CancellationTokenSource handlerRecovery = preparation.TakeSenderRecovery();
+            Assert.That(handlerRecovery.Token, Is.EqualTo(recovery));
+        }
+
+        if (throwDuringPreparation) Assert.Throws<InvalidOperationException>(Prepare);
+        else Prepare();
+        Assert.That(recovery.IsCancellationRequested, Is.EqualTo(throwDuringPreparation));
     }
 
     [Test]

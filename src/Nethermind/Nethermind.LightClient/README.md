@@ -642,13 +642,19 @@ batch with a limit error and its ID when readable.
 No request is forwarded without verification. Receipt/log queries fail when
 any block body or receipt set is unavailable. Log ranges are capped at 4,096
 inclusive blocks and 10,000 matches.
+Address lists and topic alternatives can use the request body budget. Log filters
+accept at most four topic positions.
+After resolving block selectors, a numbered bound above the authenticated head
+returns `-32602` with the message `requested block range is in the future`.
 Verified block, transaction, receipt, log, fee-history and proof results have an
-8 MiB UTF-8 JSON limit. At most four execution-data requests may fetch and render
-at once; admission happens after freshness waits and before historical header
-downloads. The serialized subscription publisher has separate capacity.
-Excess work receives `-32005` immediately. HTTP batches have a 16 MiB
-response budget. Earlier responses and their IDs are retained when the budget
-is reached; remaining requests receive `-32005` without executing. If the error
+8 MiB UTF-8 JSON limit. `eth_getLogs` and `eth_getFilterLogs` share eight slots
+across HTTP and WebSocket and return `-32005` when all eight are occupied.
+Results hold their slots through response encoding. Other execution-data requests,
+including log change polls, share four slots and receive `-32005` immediately
+when all four are in use. The serialized subscription publisher has separate
+capacity. HTTP batches have a 16 MiB response budget. Earlier responses and
+their IDs are retained when the budget is reached; remaining requests receive
+`-32005` without executing. If the error
 tail itself cannot fit, a final ID-less `-32005` ends the response and the
 remaining items are not executed. Notifications still produce no response, and invalid
 envelopes retain their standard errors. Oversized results fail explicitly rather

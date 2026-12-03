@@ -8,6 +8,7 @@ using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Threading;
 using Nethermind.Serialization.FluentRlp;
 
 namespace Nethermind.Serialization.Rlp.Eip7928;
@@ -16,6 +17,7 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
 {
     public static readonly BlockAccessListDecoder Instance = new();
 
+    internal const int MinParallelPayloadBytes = 64 * 1024;
     private static readonly RlpLimit _accountsLimit = new(Eip7928Constants.MaxAccounts, "", ReadOnlyMemory<char>.Empty);
 
     public override int GetLength(ReadOnlyBlockAccessList? item, RlpBehaviors rlpBehaviors)
@@ -51,6 +53,62 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
 
         ReadOnlyAccountChanges[] accountChanges = DecodeAccountChanges<TCanonicalChecks>(ref reader);
 
+        int itemCount = ValidateAccountsAndCountItems(accountChanges);
+        return new ReadOnlyBlockAccessList(accountChanges, itemCount, committedHash ?? new Hash256(ValueKeccak.Compute(wireRlp)), decoded: true);
+    }
+
+    /// <summary>Decodes a complete engine payload BAL, sharing the worker budget with other payload preparation.</summary>
+    internal static ReadOnlyBlockAccessList DecodePayload(byte[] encoded)
+    {
+        ArgumentNullException.ThrowIfNull(encoded);
+        if (encoded.Length < MinParallelPayloadBytes || ParallelUnbalancedWork.GetCurrentGroup() is not { Concurrency: > 1 } group ||
+            Rlp.GetDecoder<ReadOnlyBlockAccessList>()?.GetType() != typeof(BlockAccessListDecoder))
+            return Rlp.Decode<ReadOnlyBlockAccessList>(encoded) ?? throw new RlpReaderException("Block access list decoded as null.");
+
+        RlpReader reader = new(encoded);
+        RlpReader accounts = reader.EnterSequence(out int itemLength);
+        int contentLength = accounts.Remaining;
+        int contentStart = itemLength - contentLength;
+        int chunkBytes = 1 + (contentLength - 1) / group.Concurrency;
+        (int Offset, int FirstAccount)[] boundaries = new (int, int)[Math.Min(group.Concurrency, contentLength) + 1];
+        int chunks = 0, count = 0;
+        while (accounts.HasNext)
+        {
+            if (count == _accountsLimit.Limit) Rlp.ThrowCountOverLimit((uint)count + 1, contentLength, _accountsLimit);
+            int offset = contentStart + accounts.BytesRead;
+            if (chunks == 0 || offset - boundaries[chunks - 1].Offset >= chunkBytes)
+                boundaries[chunks++] = (offset, count);
+            accounts.SkipItem();
+            count++;
+        }
+        reader.ExitSequence(in accounts, itemLength);
+        reader.CheckEnd();
+        boundaries[chunks] = (encoded.Length, count);
+
+        ReadOnlyAccountChanges[] changes = new ReadOnlyAccountChanges[count];
+        Hash256? wireHash = null;
+        ParallelUnbalancedWork.For(0, chunks + 1, i =>
+        {
+            if (i == 0)
+            {
+                wireHash = new Hash256(ValueKeccak.Compute(encoded));
+                return;
+            }
+
+            int chunk = i - 1;
+            (int offset, int start) = boundaries[chunk];
+            (int endOffset, int end) = boundaries[i];
+            RlpReader items = new(encoded.AsSpan(offset, endOffset - offset));
+            for (int j = start; j < end; j++)
+                changes[j] = AccountChangesDecoder.Decode<OnFlag>(ref items, RlpBehaviors.None);
+            items.CheckEnd();
+        });
+        int itemCount = ValidateAccountsAndCountItems(changes);
+        return new ReadOnlyBlockAccessList(changes, itemCount, wireHash!, decoded: true);
+    }
+
+    private static int ValidateAccountsAndCountItems(ReadOnlyAccountChanges[] accountChanges)
+    {
         Address? lastAddress = null;
         int itemCount = 0;
         foreach (ReadOnlyAccountChanges accountChange in accountChanges)
@@ -65,8 +123,7 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
             itemCount += 1 + accountChange.StorageChanges.Length + accountChange.StorageReads.Length;
         }
 
-        Hash256 wireHash = committedHash ?? new(ValueKeccak.Compute(wireRlp));
-        return new ReadOnlyBlockAccessList(accountChanges, itemCount, wireHash);
+        return itemCount;
     }
 
     public static int CountItems(ReadOnlySpan<byte> encodedBlockAccessList)

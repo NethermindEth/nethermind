@@ -1416,9 +1416,7 @@ namespace Nethermind.TxPool.Test
 
             Assert.That(_txPool.SubmitTx(transaction, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
 
-            ReaderWriterLockSlim newHeadLock = (ReaderWriterLockSlim)typeof(TxPool)
-                .GetField("_newHeadLock", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(_txPool)!;
+            ReaderWriterLockSlim newHeadLock = GetNewHeadLock();
             Block forkBlock = Build.A.Block.WithNumber(head.Number + 1).TestObject;
             Transaction forkSpecTransaction = Build.A.Transaction
                 .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyB)
@@ -9009,6 +9007,154 @@ namespace Nethermind.TxPool.Test
             }
 
             return transactions.ToArray();
+        }
+
+        [Test]
+        public async Task Rpc_counts_follow_nonce_changes_without_membership_changes([Values] bool processHead)
+        {
+            CountingReadOnlyStateProvider state = new(_stateProvider);
+            _txPool = CreatePool(chainHeadInfoProvider: new ChainHeadInfoProvider(
+                new ChainHeadSpecProvider(_specProvider, _blockTree), _blockTree, state, _blockProcessing));
+            Address sender = TestItem.AddressA;
+            Transaction tx = GetTransaction(TestItem.PrivateKeyA, Address.Zero, nonce: 1);
+            EnsureSenderBalance(sender, UInt256.MaxValue);
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            TxPoolInfoProvider rpc = new(_headInfo, _txPool);
+            state.ResetCounts();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(0, 1)));
+                Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(0, 1)));
+                Assert.That(state.AccountReads(sender), Is.Zero);
+            }
+
+            _txPool.ResetAddress(sender);
+            rpc.GetSenderInfo(sender);
+            rpc.GetInfo();
+            Assert.That(state.AccountReads(sender), Is.EqualTo(1), "both content calls share the account loaded after eviction");
+
+            _stateProvider.IncrementNonce(sender);
+            if (processHead)
+                await RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
+            else
+                _txPool.ResetAddress(sender);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(1, 0)));
+                Assert.That(rpc.GetInfo().Pending[sender].Values, Is.EqualTo(new[] { tx }));
+                Assert.That(rpc.GetSenderInfo(sender).Pending.Values, Is.EqualTo(new[] { tx }));
+            }
+        }
+
+        [Test]
+        public void Rpc_classifies_transactions_against_the_supplied_state([Values] bool useHeadProvider)
+        {
+            _txPool = CreatePool();
+            Address sender = TestItem.AddressA;
+            Transaction tx = GetTransaction(TestItem.PrivateKeyA, Address.Zero, nonce: 1);
+            Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+
+            TestReadOnlyStateProvider state = new();
+            TxPoolInfoProvider rpc = useHeadProvider
+                ? new(new ChainHeadInfoProvider(new ChainHeadSpecProvider(_specProvider, _blockTree), _blockTree, state, _blockProcessing), _txPool)
+                : new(state, _txPool);
+            Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(0, 1)));
+            state.IncrementNonce(sender);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(1, 0)));
+                Assert.That(rpc.GetInfo().Pending, Does.ContainKey(new AddressAsKey(sender)));
+                Assert.That(rpc.GetSenderInfo(sender).Pending.Values, Is.EqualTo(new[] { tx }));
+            }
+        }
+
+        private ReaderWriterLockSlim GetNewHeadLock() => (ReaderWriterLockSlim)typeof(TxPool)
+            .GetField("_newHeadLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(_txPool)!;
+
+        [Test]
+        public async Task Rpc_nonce_read_overlapping_a_head_update_cannot_repopulate_old_state()
+        {
+            long nonce = 0;
+            int pauseRead = 0;
+            TaskCompletionSource reading = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using ManualResetEventSlim resume = new();
+            ChainHeadInfoProvider head = CreateHeadInfoWithState(call =>
+            {
+                ulong accountNonce = call.ArgAt<Address>(0) == TestItem.AddressA ? (ulong)Volatile.Read(ref nonce) : 0;
+                call[1] = new AccountStruct(accountNonce, UInt256.MaxValue);
+                if (Interlocked.Exchange(ref pauseRead, 0) == 1)
+                {
+                    reading.SetResult();
+                    if (!resume.Wait(HeadChangeTimeout)) throw new TimeoutException();
+                }
+                return true;
+            });
+            _txPool = CreatePool(specProvider: GetCancunSpecProvider(), chainHeadInfoProvider: head);
+            TxPoolInfoProvider rpc = new(head, _txPool);
+            Transaction first = GetTransaction(TestItem.PrivateKeyA, Address.Zero, nonce: 1);
+            Transaction other = GetTransaction(TestItem.PrivateKeyB, Address.Zero);
+            Assert.That(_txPool.SubmitTx(first, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            _txPool.ResetAddress(TestItem.AddressA);
+            Volatile.Write(ref pauseRead, 1);
+            Task<TxPoolCounts> poll = Task.Run(rpc.GetCounts);
+            await reading.Task.WaitAsync(HeadChangeTimeout);
+            Volatile.Write(ref nonce, 1);
+            ReaderWriterLockSlim headLock = GetNewHeadLock();
+            Task headChange = RaiseBlockAddedToMainAndWaitForNewHead(Build.A.Block.WithNumber(1).TestObject);
+            // Keep the old nonce read paused until the head tries to evict it.
+            bool headWaitedForRead = SpinWait.SpinUntil(() => headLock.WaitingWriteCount != 0 || headChange.IsCompleted, HeadChangeTimeout)
+                && !headChange.IsCompleted;
+            Task<AcceptTxResult> submit = Task.Run(() => _txPool.SubmitTx(other, TxHandlingOptions.None));
+            Task content = Task.Run(rpc.GetInfo);
+            Task senderInfo = Task.Run(() => rpc.GetSenderInfo(TestItem.AddressA));
+            resume.Set();
+            await Task.WhenAll(poll, headChange, submit, content, senderInfo).WaitAsync(HeadChangeTimeout);
+            Assert.That(await submit, Is.EqualTo(AcceptTxResult.Accepted));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(2, 0)));
+                Assert.That(headWaitedForRead, Is.True, "the head update must wait for the in-flight cache fill");
+                Assert.That(rpc.GetSenderInfo(TestItem.AddressA).Pending.Values, Is.EqualTo(new[] { first }));
+            }
+        }
+
+        [Test]
+        public void Rpc_counts_follow_standard_and_blob_pool_mutations([Values] bool blob)
+        {
+            _txPool = CreatePool(new TxPoolConfig { BlobsSupport = BlobsSupportMode.InMemory }, GetCancunSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            TxPoolInfoProvider rpc = new(_headInfo, _txPool);
+            Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(0, 0)));
+
+            MempoolTransaction BuildTx(UInt256 fee) => Build.A.Transaction
+                .WithType(blob ? TxType.Blob : TxType.EIP1559)
+                .WithShardBlobTxTypeAndFieldsIfBlobTx()
+                .WithMaxFeePerBlobGas(blob ? fee : null).WithMaxFeePerGas(fee).WithMaxPriorityFeePerGas(fee)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).MempoolTestObject;
+
+            MempoolTransaction first = BuildTx(1.GWei);
+            AcceptTxResult admitted = _txPool.SubmitTx(first, TxHandlingOptions.None);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(admitted, Is.EqualTo(AcceptTxResult.Accepted));
+                Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(1, 0)));
+            }
+            MempoolTransaction replacement = BuildTx(3.GWei);
+            Assert.That(_txPool.SubmitTx(replacement, TxHandlingOptions.None), Is.EqualTo(AcceptTxResult.Accepted));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(1, 0)));
+                Assert.That(rpc.GetSenderInfo(TestItem.AddressA).Pending.Values,
+                    Is.EqualTo(blob ? Array.Empty<Transaction>() : new[] { replacement.Transaction }));
+            }
+            bool removed = _txPool.RemoveTransaction(replacement.Hash);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(removed, Is.True);
+                Assert.That(rpc.GetCounts(), Is.EqualTo(new TxPoolCounts(0, 0)));
+            }
         }
 
         private Transaction GetTransaction(PrivateKey privateKey, Address to = null, UInt256? nonce = null)
