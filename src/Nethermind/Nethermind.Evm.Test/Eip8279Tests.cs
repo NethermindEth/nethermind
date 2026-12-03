@@ -62,6 +62,37 @@ public class Eip8279Tests : VirtualMachineTestsBase
     private static Prepare EcRecover() => Prepare.EvmCode
         .DynamicCallWithInput(Instruction.STATICCALL, PrecompiledAddresses.ECRecover, 50_000, Eip8151Tests.CreateInput(EcRecoverSigner));
 
+    [Test]
+    public void Slot_meter_charges_each_account_and_full_index_once([Range(1, 3)] int mappingCount)
+    {
+        BalDataMeter meter = new();
+        Address alias = new(Executing.Bytes);
+        List<StorageCell> cells = [new(Executing, 63), new(alias, 63), new(Callee, 63), new(Callee, 64)];
+        for (int i = 0; i < mappingCount; i++)
+        {
+            UInt256 index = i == 0 ? 64 : new UInt256(63, 0, 0, (ulong)i);
+            cells.Add(new StorageCell(Executing, index));
+            cells.Add(new StorageCell(alias, index));
+        }
+
+        ulong expected = (ulong)(3 + mappingCount) * Eip8279Constants.StorageKeyBytes;
+        for (int transaction = 0; transaction < 2; transaction++)
+        {
+            meter.Reset(0, expected * Eip8131Constants.FloorGasPerByte);
+            foreach (StorageCell cell in cells)
+                Assert.That(meter.TryMeterStorageKey(in cell), Is.True);
+
+            foreach (StorageCell unaffordable in new StorageCell[] { new(Executing, 0), new(Executing, 65), new(Callee, 0) })
+            {
+                Assert.That(meter.TryMeterStorageKey(in unaffordable), Is.False);
+                Assert.That(meter.TryMeterStorageKey(in unaffordable), Is.False);
+            }
+            foreach (StorageCell cell in cells)
+                Assert.That(meter.TryMeterStorageKey(in cell), Is.True);
+            Assert.That(meter.BalDataBytes, Is.EqualTo(expected));
+        }
+    }
+
     private static IEnumerable<TestCaseData> MeteredBytesCases()
     {
         yield return Case("Cold BALANCE", Prepare.EvmCode.PushData(ColdAccount).Op(Instruction.BALANCE), 20);

@@ -3,8 +3,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
+using Nethermind.Int256;
 
 namespace Nethermind.Evm;
 
@@ -22,6 +24,14 @@ public sealed class BalDataMeter
     private readonly HashSet<AddressAsKey> _meteredAddresses = [with(AddressAsKey.EqualityComparer)];
     private readonly HashSet<StorageCell> _meteredStorageKeys = [with(StorageCell.EqualityComparer)];
     private Address? _lastAddress;
+    // The first storage account uses slot indexes alone. Other accounts share the full-cell set.
+    private Address? _storageAccount;
+    private OptimizedHashSet<StorageSlotKey>? _accountSlots;
+    private UInt256 _firstKey;
+    private UInt256 _secondKey;
+    // The third distinct mapping key moves both inline keys into the set for the rest of the transaction.
+    private int _keyCount;
+    private ulong _smallSlots;
     private ulong _staticFloor;
     private ulong _floorLimit;
 
@@ -45,6 +55,10 @@ public sealed class BalDataMeter
         _floorLimit = Math.Min(gasLimit, Eip7825Constants.DefaultTxGasLimitCap);
         BalDataBytes = 0;
         _lastAddress = null;
+        _storageAccount = null;
+        _accountSlots?.ClearAndTrim();
+        _keyCount = 0;
+        _smallSlots = 0;
         // Trimmed after a large transaction so later resets do not keep walking its buckets.
         _meteredAddresses.ClearAndTrim();
         _meteredStorageKeys.ClearAndTrim();
@@ -84,7 +98,53 @@ public sealed class BalDataMeter
     /// <summary>Meters a storage slot's key bytes on the transaction's first access to it.</summary>
     /// <returns><see langword="false"/> when metering the key runs out of gas.</returns>
     /// <remarks>Tracked per transaction like <see cref="TryMeterAddress"/>.</remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryMeterStorageKey(in StorageCell cell)
+    {
+        Address account = cell.Address;
+        if (!ReferenceEquals(_storageAccount, account) && !IsStorageAccount(account))
+            return TryMeterOtherSlot(in cell);
+
+        if (!cell.Index.IsUint64 || cell.Index.u0 >= 64) return TryMeterAccountSlot(in cell.Index);
+
+        ulong bit = 1UL << (int)cell.Index.u0;
+        if ((_smallSlots & bit) != 0) return true;
+        if (!TryMeter(Eip8279Constants.StorageKeyBytes)) return false;
+        _smallSlots |= bit;
+        return true;
+    }
+
+    private bool IsStorageAccount(Address account) => (_storageAccount ??= account) == account;
+
+    private bool TryMeterAccountSlot(in UInt256 index)
+    {
+        if (_keyCount <= 2)
+        {
+            if ((_keyCount >= 1 && _firstKey.Equals(in index)) || (_keyCount == 2 && _secondKey.Equals(in index))) return true;
+            if (!TryMeter(Eip8279Constants.StorageKeyBytes)) return false;
+            switch (_keyCount++)
+            {
+                case 0: _firstKey = index; break;
+                case 1: _secondKey = index; break;
+                default:
+                    OptimizedHashSet<StorageSlotKey> overflow = _accountSlots ??= [];
+                    overflow.Add(StorageSlotKey.Of(in _firstKey));
+                    overflow.Add(StorageSlotKey.Of(in _secondKey));
+                    overflow.Add(StorageSlotKey.Of(in index));
+                    break;
+            }
+
+            return true;
+        }
+
+        OptimizedHashSet<StorageSlotKey> slots = _accountSlots!;
+        if (!slots.Add(StorageSlotKey.Of(in index))) return true;
+        if (TryMeter(Eip8279Constants.StorageKeyBytes)) return true;
+        slots.Remove(StorageSlotKey.Of(in index));
+        return false;
+    }
+
+    private bool TryMeterOtherSlot(in StorageCell cell)
     {
         if (!_meteredStorageKeys.Add(cell)) return true;
         if (TryMeter(Eip8279Constants.StorageKeyBytes)) return true;
