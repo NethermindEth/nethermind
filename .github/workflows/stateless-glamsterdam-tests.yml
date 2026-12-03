@@ -81,7 +81,14 @@ jobs:
     env:
       SUMMARY_DIR: /tmp/stateless-glamsterdam
       RUN_NUMBER: ${{ github.run_number }}
+      ZKEVM_CONSTANTS: src/Nethermind/Ethereum.Blockchain.Pyspec.Test/ZkEvmFixtures/Constants.cs
     steps:
+      - name: Check out the tests-zkevm pin
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: ${{ env.ZKEVM_CONSTANTS }}
+          sparse-checkout-cone-mode: false
+
       - name: Select block batches
         id: select
         run: |
@@ -92,10 +99,12 @@ jobs:
 
           curl -fsSL "$CATALOG_ROOT/batches.jsonl" -o "$SUMMARY_DIR/batches.jsonl"
 
-          python3 - "$SUMMARY_DIR/batches.jsonl" "$SUMMARY_DIR/chunks.json" "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$SUMMARY_DIR/batches.jsonl" "$SUMMARY_DIR/chunks.json" "$GITHUB_OUTPUT" "$ZKEVM_CONSTANTS" <<'PY'
+          import collections
           import json
           import math
           import os
+          import re
           import sys
 
           # A GitHub Actions matrix generates at most 256 jobs, so split them between
@@ -119,12 +128,31 @@ jobs:
           ]
           MAX_TIMEOUT_MINUTES = 360
 
-          batches_path, chunks_path, output_path = sys.argv[1:]
+          batches_path, chunks_path, output_path, constants_path = sys.argv[1:]
           with open(batches_path, encoding="utf-8") as file:
               batches = [json.loads(line) for line in file if line.strip()]
 
           if not batches:
               sys.exit("No block batches found in the catalog")
+
+          # A batch's statelessOutputBytes starts with new_payload_request_root as defined by
+          # the tests-zkevm release that generated it, so only batches of the release the
+          # guest follows can match its output.
+          with open(constants_path, encoding="utf-8") as file:
+              pin = re.search(r'ArchiveVersion = "tests-zkevm@(v[^"]+)"', file.read())
+          if pin is None:
+              sys.exit(f"No tests-zkevm ArchiveVersion found in {constants_path}")
+          version = pin[1]
+
+          skipped = collections.Counter(batch.get("testsZkevmVersion") for batch in batches if batch.get("testsZkevmVersion") != version)
+          batches = [batch for batch in batches if batch.get("testsZkevmVersion") == version]
+          for other, count in skipped.items():
+              origin = f"carry tests-zkevm {other}" if other else "have no testsZkevmVersion"
+              print(f"::warning title=Batches skipped::{count} batch(es) {origin}; the guest follows {version}")
+
+          if not batches:
+              print(f"::error title=No batches selected::No block batches carry tests-zkevm {version}, which the guest follows")
+              sys.exit(1)
 
           run_number = int(os.environ["RUN_NUMBER"])
           include = []
@@ -251,12 +279,14 @@ jobs:
           network="$(jq -r '.network' "$SUMMARY_DIR/manifest.json")"
           artifact_count="$(jq -r '.batches.artifactCount' "$SUMMARY_DIR/manifest.json")"
           batch_total="$(jq -r '.batches.count' "$SUMMARY_DIR/manifest.json")"
+          tests_zkevm_version="$(jq -r '.testsZkevmVersion // "unknown"' "$SUMMARY_DIR/manifest.json")"
 
           {
             echo "# Stateless tests"
             echo
             echo "- Catalog: $CATALOG_ROOT"
             echo "- Network: $network"
+            echo "- tests-zkevm: $tests_zkevm_version"
             echo "- Available batches: $batch_total"
             echo "- Available block artifacts: $artifact_count"
             echo "- Guest: $GUEST_VM"
