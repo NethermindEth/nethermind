@@ -1169,12 +1169,18 @@ public class EvmExecutorTests
         // Reverts when slot 0 is zero, which the placeholder reads; the authenticated slot holds 42.
         FakeSource source = new([0x60, 0x00, 0x54, 0x80, 0x60, 0x0c, 0x57, 0x60, 0x00, 0x80, 0xfd, 0x00,
             0x5b, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3]);
-        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
+        ConcurrentQueue<string> entries = new();
+        using EvmExecutor call = new(source, MainnetSpecProvider.Instance, DiagnosticLogs(true, entries));
 
         string result = await call.ExecuteAsync(source.Head,
             JsonSerializer.SerializeToElement(new { to = Contract.ToString() }), false, CancellationToken.None);
 
-        Assert.That(result, Is.EqualTo("0x" + new string('0', 62) + "2a"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo("0x" + new string('0', 62) + "2a"));
+            Assert.That(entries.Any(entry => entry.Contains("outcome=missing") && entry.Contains($"discarded={nameof(RpcException)}")), Is.True,
+                "The discarded failure of a speculative pass must still be logged.");
+        }
     }
 
     /// <summary>Code that applies <paramref name="opcode"/> to each of the keys 1..<paramref name="count"/> and discards the result.</summary>

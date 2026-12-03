@@ -294,6 +294,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
             {
                 token.ThrowIfCancellationRequested();
                 MissingCallState? missingState = null;
+                Exception? discarded = null;
                 misses.Clear();
                 await EnterExecutionAsync(trace, token);
                 try
@@ -339,14 +340,15 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                             filling = true;
                             missingState = missing;
                         }
-                        catch (Exception) when (misses.Count > 0 && !token.IsCancellationRequested)
+                        catch (Exception exception) when (misses.Count > 0 && !token.IsCancellationRequested)
                         {
                             filling = true;
+                            discarded = exception;
                         }
                         finally
                         {
                             if (trace && filling)
-                                _logger.Debug($"LC call id={Activity.Current?.Id} phase=execution attempt={attempt + 1} outcome=missing kind={misses.FirstKind ?? missingState?.Kind} accounts={misses.Accounts.Count} slots={misses.Slots.Count} codes={misses.Codes.Count} elapsedMs={Stopwatch.GetElapsedTime(executionStart).TotalMilliseconds:F3}");
+                                _logger.Debug($"LC call id={Activity.Current?.Id} phase=execution attempt={attempt + 1} outcome=missing kind={misses.FirstKind ?? missingState?.Kind} accounts={misses.Accounts.Count} slots={misses.Slots.Count} codes={misses.Codes.Count} elapsedMs={Stopwatch.GetElapsedTime(executionStart).TotalMilliseconds:F3}{(discarded is null ? "" : $" discarded={discarded.GetType().Name}: {discarded.Message}")}");
                             else if (trace)
                                 _logger.Debug($"LC call id={Activity.Current?.Id} phase=execution attempt={attempt + 1} outcome={(completed ? "completed" : "failed")} elapsedMs={Stopwatch.GetElapsedTime(executionStart).TotalMilliseconds:F3}");
                         }
