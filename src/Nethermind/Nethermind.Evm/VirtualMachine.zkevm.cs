@@ -370,6 +370,90 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         return true;
     }
 
+    /// <summary>
+    /// Runs a CALL or CALLCODE that moves <paramref name="callValue"/> from <paramref name="caller"/> to <paramref name="precompile"/>
+    /// at <paramref name="target"/> in the calling frame, with no child frame, environment or snapshot.
+    /// </summary>
+    /// <returns>Whether the call ran here, with its status pushed; if not, nothing was charged or changed and it takes the frame path.</returns>
+    /// <remarks>
+    /// The precompile reads no state, so it runs first, and the transfer, its EIP-7708 log and the credit of the target are
+    /// made only once it succeeds. That is the state the frame path leaves, which makes them first and reverts them all
+    /// when the precompile fails. A failed call gives back the new-account state gas the call charged for the target
+    /// (EIP-8037). A CALLCODE moves the value from the executing account to itself, which the log leaves out as the
+    /// frame path does. The precompiles <see cref="CanExecutePrecompileCallDirectly"/> excludes, swizzled memory and
+    /// traced runs take the frame path.
+    /// </remarks>
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal bool TryRunValuePrecompileInCaller<TTracingInst>(
+        IPrecompile precompile,
+        Address caller,
+        Address target,
+        in UInt256 callValue,
+        ref TGasPolicy gas,
+        ulong childGasLimit,
+        in UInt256 dataOffset,
+        in UInt256 dataLength,
+        in UInt256 outputOffset,
+        in UInt256 outputLength,
+        bool newAccountCharged,
+        ref EvmStack stack,
+        out EvmExceptionType result)
+        where TTracingInst : struct, IFlag
+    {
+        IReleaseSpec spec = Spec;
+        if (TTracingInst.IsActive || EvmPooledMemory.IsSwizzled || IsTracingActions || !CanExecutePrecompileCallDirectly(precompile, target))
+        {
+            result = default;
+            return false;
+        }
+
+        ref EvmPooledMemory memory = ref VmState.Memory;
+        ReadOnlyMemory<byte> callData = memory.LoadAfterGas(in dataOffset, in dataLength);
+        TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, childGasLimit);
+        ReadOnlyMemory<byte> outputData;
+        if (!TGasPolicy.TryConsumePrecompileGas(ref childGas, precompile, callData, spec))
+            goto Failed;
+
+        if (precompile is IdentityPrecompile)
+        {
+            outputData = CopyToPrecompileScratch(callData.Span);
+        }
+        else
+        {
+            if (!(TryRunPrecompileDirectly(precompile, callData, spec, out Result<byte[]> output) && output))
+            {
+                TGasPolicy.ClearExecutionGas(ref childGas);
+                goto Failed;
+            }
+
+            outputData = output.Data;
+        }
+
+        _worldState.SubtractFromBalance(caller, in callValue, spec);
+        if (spec.IsEip7708Enabled) AddTransferLog<OnFlag>(caller, target, in callValue);
+        _worldState.AddToBalanceAndCreateIfNotExists(target, in callValue, spec);
+
+        TGasPolicy.Refund(ref gas, in childGas);
+        TGasPolicy.RepayStateGasSpill(ref gas);
+        ReturnDataBuffer = outputData;
+        int copyLength = outputData.Length;
+        if (outputLength < (UInt256)copyLength)
+            copyLength = (int)outputLength.u0;
+        result = stack.PushBytes<TTracingInst>(StatusCode.SuccessBytes.Span);
+        if (result == EvmExceptionType.None && copyLength > 0)
+            memory.SaveAfterGas(in outputOffset, outputData.Span[..copyLength]);
+        return true;
+
+    Failed:
+        TGasPolicy.RestoreChildStateGasOnHalt(ref gas, in childGas);
+        if (newAccountCharged)
+            CreditStateGasRefund(ref gas, TGasPolicy.GetNewAccountStateCost());
+        ReturnDataBuffer = default;
+        result = stack.PushZero<TTracingInst, OnFlag>();
+        return true;
+    }
+
     /// <summary>The deepest frame <see cref="TryRunStagedFrameNested"/> runs; a deeper one goes through the frame loop.</summary>
     /// <remarks>Each nested frame holds a few native frames of its caller, so the depth bounds the native stack.</remarks>
     private const int MaxNestedCallDepth = 16;

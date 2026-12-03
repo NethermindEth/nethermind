@@ -1788,6 +1788,55 @@ namespace Nethermind.TxPool.Test
             Assert.That((UInt256)5, Is.EqualTo(latestNonce));
         }
 
+        // A nonce read before a head update evicted the sender must not be cached after it: the next bucket update
+        // would judge the sender's next transaction against it and drop it as a nonce gap.
+        [Test]
+        public async Task Nonce_read_that_overlaps_a_head_update_does_not_drop_the_next_tx()
+        {
+            Address sender = TestItem.AddressA;
+            ISpecProvider specProvider = GetCancunSpecProvider();
+            using PausingReadOnlyStateProvider state = new(_stateProvider);
+            _txPool = CreatePool(
+                specProvider: specProvider,
+                chainHeadInfoProvider: new ChainHeadInfoProvider(new ChainHeadSpecProvider(specProvider, _blockTree), _blockTree, state, _blockProcessing));
+            EnsureSenderBalance(sender, UInt256.MaxValue);
+            Block first = Build.A.Block.WithNumber(1).TestObject;
+            await RaiseCanonicalHeadAndWait(first);
+
+            // The lookup reads nonce 0 and waits while the next head moves the sender to nonce 1 and evicts it.
+            Task<ulong> racing = state.StartPausedRead(sender, () => _txPool.GetLatestPendingNonce(sender));
+            _stateProvider.IncrementNonce(sender);
+            Block second = Build.A.Block.WithParent(first).TestObject;
+            second.AccountChanges = new ArrayPoolList<AddressAsKey>(1) { sender };
+            await RaiseCanonicalHeadAndWait(second);
+            ulong racedNonce = state.ResumeAndJoin(racing);
+            ulong nextNonce = _txPool.GetLatestPendingNonce(sender);
+
+            Transaction tx = Build.A.Transaction
+                .WithNonce(1)
+                .WithType(TxType.EIP1559)
+                .WithMaxFeePerGas(1.GWei)
+                .WithMaxPriorityFeePerGas(1.GWei)
+                .SignedAndResolved(_ethereumEcdsa, TestItem.PrivateKeyA).TestObject;
+            List<Transaction> evicted = [];
+            _txPool.EvictedPending += (_, e) => evicted.Add(e.Transaction);
+            AcceptTxResult submitted = _txPool.SubmitTx(tx, TxHandlingOptions.None);
+
+            Block third = Build.A.Block.WithParent(second).TestObject;
+            third.AccountChanges = new ArrayPoolList<AddressAsKey>(0);
+            await RaiseCanonicalHeadAndWait(third);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(racedNonce, Is.Zero, "racing lookup");
+                Assert.That(nextNonce, Is.EqualTo(1), "lookup after the head update");
+                Assert.That(submitted, Is.EqualTo(AcceptTxResult.Accepted), "submission");
+                Assert.That(_txPool.TryGetPendingTransaction(tx.Hash!, out _), Is.True, "tx pending after the next head");
+                Assert.That(_txPool.GetPendingTransactionsCount(), Is.EqualTo(1), "pending count");
+                Assert.That(evicted, Is.Empty, "evicted");
+            }
+        }
+
         [TestCase(false, TestName = "should_ignore_overflow_transactions")]
         [TestCase(true, TestName = "should_ignore_overflow_transactions_gas_premium_and_fee_cap")]
         public void should_ignore_overflow_transactions(bool eip1559)
