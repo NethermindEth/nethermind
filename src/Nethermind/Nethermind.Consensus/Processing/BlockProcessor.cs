@@ -228,11 +228,7 @@ public partial class BlockProcessor(
 
         _balManager.Setup(block);
 
-        // EIP-8253: the fork-block nonce bump precedes every pre-execution system call.
-        _balManager.ApplyZeroNonceStorageAccountsTransition(header, spec);
-        _systemContractHandler.StoreBeaconRoot(block, spec, NullTxTracer.Instance);
-        _systemContractHandler.ApplyBlockhashStateChanges(header, spec);
-        CommitState(spec);
+        ApplyPreExecutionChanges(block, spec, blockTracer);
 
         TxReceipt[] receipts = _blockTransactionsExecutor.ProcessTransactions(block, options, ReceiptsTracer, token);
 
@@ -241,6 +237,15 @@ public partial class BlockProcessor(
         TransactionsExecuted?.Invoke(block);
 
         return FinalizeBlock(block, blockTracer, options, spec, receipts);
+    }
+
+    private protected virtual void ApplyPreExecutionChanges(Block block, IReleaseSpec spec, IBlockTracer blockTracer)
+    {
+        // EIP-8253: the fork-block nonce bump precedes every pre-execution system call.
+        _balManager.ApplyZeroNonceStorageAccountsTransition(block.Header, spec);
+        _systemContractHandler.StoreBeaconRoot(block, spec, NullTxTracer.Instance);
+        _systemContractHandler.ApplyBlockhashStateChanges(block.Header, spec);
+        CommitState(spec);
     }
 
     protected virtual TxReceipt[] FinalizeBlock(Block block, IBlockTracer blockTracer, ProcessingOptions options,

@@ -32,7 +32,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     {
         try
         {
-            return TracerRuntime.CreateValidated(options.Tracer);
+            return options.JavaScriptBatch?.Get(options.Tracer) ?? TracerRuntime.CreateValidated(options.Tracer);
         }
         catch (Exception exception) when (options.CaptureJavaScriptErrors && exception is ArgumentException or InvalidDataException)
         {
@@ -130,7 +130,7 @@ public class GethLikeBlockJavaScriptTracer(IWorldState worldState, IReleaseSpec 
     {
         _currentTxTracer?.Dispose();
         _currentTxTracer = null;
-        _runtime?.Dispose();
+        if (options.JavaScriptBatch is null) _runtime?.Dispose();
         _runtime = null;
     }
 }
