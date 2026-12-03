@@ -157,8 +157,20 @@ namespace Nethermind.Network.Rlpx
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void AllocateFrameBuffer(IChannelHandlerContext context)
         {
-            _innerBuffer = context.Allocator.Buffer(Frame.HeaderSize + _frameSize);
+            _innerBuffer = context.Allocator.Buffer(Math.Min(Frame.HeaderSize + _frameSize, Frame.InitialPartialFrameBufferSize));
             _innerBuffer.WriteBytes(_decryptedBytes, 0, Frame.HeaderSize);
+        }
+
+        /// <summary>Grows <see cref="_innerBuffer"/> to take <paramref name="length"/> more bytes, up to the frame size in the header.</summary>
+        /// <remarks>Doubling keeps the bytes copied to less than twice the frame size in total.</remarks>
+        private void EnsureFrameCapacity(int length)
+        {
+            IByteBuffer frame = _innerBuffer!;
+            int needed = frame.WriterIndex + length;
+            if (needed > frame.Capacity)
+            {
+                frame.AdjustCapacity(Math.Min(Frame.HeaderSize + _frameSize, Math.Max(needed, frame.Capacity * 2)));
+            }
         }
 
         /// <remarks>
@@ -177,6 +189,8 @@ namespace Nethermind.Network.Rlpx
 
             int blocks = Math.Min(_remainingPayloadBlocks, input.ReadableBytes / Frame.BlockSize);
             int length = blocks * Frame.BlockSize;
+            // Growth can move the buffer to another array, so the array is read after it.
+            EnsureFrameCapacity(length);
             ReadOnlySpan<byte> ciphertext = input.Array.AsSpan(input.ArrayOffset + input.ReaderIndex, length);
             int writerIndex = _innerBuffer.WriterIndex;
             _decoder.AbsorbPayload(ciphertext);
@@ -192,6 +206,7 @@ namespace Nethermind.Network.Rlpx
             input.ReadBytes(_frameBlockBytes);
             _decoder.AbsorbPayload(_frameBlockBytes);
             _decoder.DecryptPayload(_frameBlockBytes, _decryptedBytes);
+            EnsureFrameCapacity(Frame.BlockSize);
             _innerBuffer.WriteBytes(_decryptedBytes);
             _remainingPayloadBlocks--;
         }

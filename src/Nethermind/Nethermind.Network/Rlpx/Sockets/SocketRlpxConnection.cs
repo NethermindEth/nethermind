@@ -610,12 +610,15 @@ internal sealed class SocketRlpxConnection(
                         }
 
                         _frameSize = frameSize;
-                        _frame = _pool.Rent(Frame.HeaderSize + frameSize);
+                        ReadOnlySpan<byte> whole = input.UnreadSpan;
+                        bool isWhole = whole.Length >= frameSize + Frame.MacSize;
+                        _frame = _pool.Rent(isWhole
+                            ? Frame.HeaderSize + frameSize
+                            : Math.Min(Frame.HeaderSize + frameSize, Frame.InitialPartialFrameBufferSize));
                         plaintext.CopyTo(_frame);
                         _frameFilled = Frame.HeaderSize;
 
-                        ReadOnlySpan<byte> whole = input.UnreadSpan;
-                        if (whole.Length >= frameSize + Frame.MacSize)
+                        if (isWhole)
                         {
                             // The frame is whole in one segment: authenticate before decrypting.
                             ReadOnlySpan<byte> payload = whole[..frameSize];
@@ -653,6 +656,7 @@ internal sealed class SocketRlpxConnection(
                             ciphertext = block[..length];
                         }
 
+                        EnsureFrameCapacity(_frameFilled + length);
                         _decoder!.AbsorbPayload(ciphertext);
                         _decoder.DecryptPayload(ciphertext, _frame.AsSpan(_frameFilled, length));
                         input.Advance(length);
@@ -682,6 +686,22 @@ internal sealed class SocketRlpxConnection(
         }
 
         return input.Position;
+    }
+
+    /// <summary>Replaces the frame buffer with a larger one that keeps the bytes filled so far, when it is too small.</summary>
+    /// <remarks>Doubling keeps the bytes copied to less than twice the frame size in total.</remarks>
+    private void EnsureFrameCapacity(int needed)
+    {
+        byte[] frame = _frame!;
+        if (needed <= frame.Length)
+        {
+            return;
+        }
+
+        byte[] grown = _pool.Rent(Math.Min(Frame.HeaderSize + _frameSize, Math.Max(needed, frame.Length * 2)));
+        frame.AsSpan(0, _frameFilled).CopyTo(grown);
+        _frame = grown;
+        _pool.Return(frame);
     }
 
     private bool TryReadHeader(ReadOnlySpan<byte> header, ReadOnlySpan<byte> mac, Span<byte> plaintext, out int frameSize)

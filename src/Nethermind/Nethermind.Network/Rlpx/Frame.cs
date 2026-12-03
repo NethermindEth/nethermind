@@ -15,6 +15,13 @@ namespace Nethermind.Network.Rlpx
 
         public const int DefaultMaxFrameSize = BlockSize * 64;
 
+        /// <summary>The size a frame buffer starts at when the frame does not arrive in one read.</summary>
+        /// <remarks>
+        /// The buffer grows with the payload received, up to the frame size in the header. An authenticated header alone
+        /// therefore cannot hold a buffer of the frame size limit.
+        /// </remarks>
+        internal const int InitialPartialFrameBufferSize = 64 * 1024;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int CalculatePadding(int size) => size % BlockSize == 0 ? 0 : BlockSize - size % BlockSize;
     }

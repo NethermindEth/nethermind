@@ -195,6 +195,65 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    public async Task Grows_the_buffer_of_a_frame_that_arrives_in_pieces([Values] PartialFrameEnd end)
+    {
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        // One doubling from the initial size, then the cap at a frame size that is not a power of two.
+        byte[] content = Content(3 * Frame.InitialPartialFrameBufferSize + 1000, 1);
+        byte[] frame = EncryptSingleFrame(test.Peer, 0x10, content);
+        if (end == PartialFrameEnd.CorruptedMac)
+        {
+            frame[^1] ^= 0xFF;
+        }
+
+        const int headerLength = Frame.HeaderSize + Frame.MacSize;
+        int frameBufferLength = frame.Length - Frame.MacSize - Frame.MacSize;
+        int rentals = test.Pool.Rented.Length;
+        await test.Peer.SendAsync(frame[..headerLength]);
+        Assert.That(() => test.Pool.Rented[rentals..], Is.EqualTo(new[] { Frame.InitialPartialFrameBufferSize }).After(5000, 10),
+            "an authenticated header alone does not reserve the frame size");
+
+        int split = headerLength + Frame.InitialPartialFrameBufferSize;
+        await test.Peer.SendAsync(frame[headerLength..split]);
+        Assert.That(() => test.Pool.Rented[rentals..], Is.EqualTo(new[] { Frame.InitialPartialFrameBufferSize, 2 * Frame.InitialPartialFrameBufferSize }).After(5000, 10),
+            "the buffer doubles with the payload rather than jumping to the frame size");
+        if (end == PartialFrameEnd.Truncated)
+        {
+            test.Peer.Socket.Close();
+            await test.Connection.Completion.WaitAsync(Timeout);
+            await test.StopAsync();
+            Assert.That(test.Events, Is.Empty, "the end of the stream is not an error");
+        }
+        else
+        {
+            await test.Peer.SendAsync(frame[split..]);
+            await test.WaitForEventsAsync(1);
+            if (end == PartialFrameEnd.Complete)
+            {
+                Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x10, content) }));
+            }
+            else
+            {
+                Assert.That(test.Events, Is.EqualTo(new[] { "disconnect Exception" }));
+                Assert.That(() => test.Pool.Outstanding, Is.Empty.After(5000, 10), "the grown buffer is released while the connection stays open");
+            }
+        }
+
+        int[] frameRentals = test.Pool.Rented[rentals..];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(frameRentals, Is.Ordered.Ascending);
+            Assert.That(frameRentals[^1], Is.LessThanOrEqualTo(frameBufferLength), "the buffer grows no larger than the frame");
+            if (end == PartialFrameEnd.Complete)
+            {
+                Assert.That(frameRentals[^1], Is.EqualTo(frameBufferLength));
+            }
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
     public async Task Reports_a_merger_error_and_keeps_decoding([Values] bool privileged)
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(privileged: privileged);
@@ -819,11 +878,28 @@ public class SocketRlpxConnectionTests
         return peer.EncryptFrame(header, new byte[Frame.BlockSize]);
     }
 
+    /// <summary>Encrypts a packet as one frame of any size, where <see cref="ScriptedRlpxPeer.Encode"/> would split it into chunks.</summary>
+    private static byte[] EncryptSingleFrame(ScriptedRlpxPeer peer, byte packetType, byte[] content)
+    {
+        int length = 1 + content.Length;
+        byte[] payload = new byte[length + Frame.CalculatePadding(length)];
+        payload[0] = packetType;
+        content.CopyTo(payload, 1);
+        return peer.EncryptFrame(ScriptedRlpxPeer.CreateSinglePacketHeader(length), payload);
+    }
+
     private static byte[] Content(int length, int seed)
     {
         byte[] content = new byte[length];
         new Random(seed).NextBytes(content);
         return content;
+    }
+
+    public enum PartialFrameEnd
+    {
+        Complete,
+        CorruptedMac,
+        Truncated,
     }
 
     public enum FrameCorruption
