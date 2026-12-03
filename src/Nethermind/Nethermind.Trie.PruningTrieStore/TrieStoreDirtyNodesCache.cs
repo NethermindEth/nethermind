@@ -204,14 +204,32 @@ internal class TrieStoreDirtyNodesCache
         }
     }
 
-    public NodeRecord GetOrAdd(in Key key, NodeRecord record) => GetOrAdd(in key, record, out _);
+    public enum DirtyNodesCacheAddResult : byte
+    {
+        Inserted = 0,
+        Substituted = 1,
+        Unchanged = 2,
+    }
 
-    /// <param name="replaced">The persisted node that the node of <paramref name="record"/> took the place of, or null.</param>
-    public NodeRecord GetOrAdd(in Key key, NodeRecord record, out TrieNode? replaced) => _storeByHash
-            ? GetOrAdd(ByHashObjectCache, key.Keccak, record, out replaced)
-            : GetOrAdd(ByKeyObjectCache, key, record, out replaced);
+    public NodeRecord GetOrAdd(in Key key, NodeRecord record) => GetOrAdd(in key, record, out _, out _);
 
-    private static NodeRecord GetOrAdd<TKey>(ConcurrentDictionary<TKey, NodeRecord> dictionary, TKey key, NodeRecord record, out TrieNode? replaced)
+    /// <param name="replaced">The node that the node of <paramref name="record"/> took the place of, or null.</param>
+    public NodeRecord GetOrAdd(in Key key, NodeRecord record, out TrieNode? replaced) =>
+        GetOrAdd(in key, record, out replaced, out _);
+
+    /// <param name="replaced">The node that the node of <paramref name="record"/> took the place of, or null.</param>
+    /// <param name="result">Whether the call inserted, substituted, or left the entry unchanged.</param>
+    public NodeRecord GetOrAdd(in Key key, NodeRecord record, out TrieNode? replaced, out DirtyNodesCacheAddResult result) =>
+        _storeByHash
+            ? GetOrAdd(ByHashObjectCache, key.Keccak, record, out replaced, out result)
+            : GetOrAdd(ByKeyObjectCache, key, record, out replaced, out result);
+
+    private static NodeRecord GetOrAdd<TKey>(
+        ConcurrentDictionary<TKey, NodeRecord> dictionary,
+        TKey key,
+        NodeRecord record,
+        out TrieNode? replaced,
+        out DirtyNodesCacheAddResult result)
         where TKey : notnull
     {
         // Avoid AddOrUpdate here: an existing key often merges to the same logical NodeRecord,
@@ -221,10 +239,27 @@ internal class TrieStoreDirtyNodesCache
             if (dictionary.TryGetValue(key, out NodeRecord current))
             {
                 NodeRecord merged = MergeRecords(current, record);
-                if (merged.Equals(current) || dictionary.TryUpdate(key, merged, current))
+                if (merged.Equals(current))
+                {
+                    replaced = null;
+                    result = DirtyNodesCacheAddResult.Unchanged;
+                    return merged;
+                }
+
+                if (dictionary.TryUpdate(key, merged, current))
                 {
                     // Only the operation that succeeded reports the node it swapped out; a failed update retries.
-                    replaced = ReferenceEquals(merged.Node, current.Node) ? null : current.Node;
+                    if (ReferenceEquals(merged.Node, current.Node))
+                    {
+                        replaced = null;
+                        result = DirtyNodesCacheAddResult.Unchanged;
+                    }
+                    else
+                    {
+                        replaced = current.Node;
+                        result = DirtyNodesCacheAddResult.Substituted;
+                    }
+
                     return merged;
                 }
 
@@ -234,6 +269,7 @@ internal class TrieStoreDirtyNodesCache
             if (dictionary.TryAdd(key, record))
             {
                 replaced = null;
+                result = DirtyNodesCacheAddResult.Inserted;
                 return record;
             }
         }
@@ -512,6 +548,9 @@ internal class TrieStoreDirtyNodesCache
         _byHashObjectCache.NoResizeClear();
         _byKeyObjectCache.NoResizeClear();
         Interlocked.Exchange(ref _count, 0);
+        Interlocked.Exchange(ref _dirtyCount, 0);
+        Interlocked.Exchange(ref _totalMemory, 0);
+        Interlocked.Exchange(ref _totalDirtyMemory, 0);
     }
 
     internal readonly struct Key(Hash256? address, in TreePath path, Hash256 keccak) : IEquatable<Key>
@@ -544,8 +583,45 @@ internal class TrieStoreDirtyNodesCache
         foreach (KeyValuePair<Key, NodeRecord> kv in AllNodes)
         {
             kv.Value.Node.PrunePersistedRecursively(1);
-            otherCache.GetOrAdd(kv.Key, kv.Value);
+            // Update only the destination shard counters here. Buffered SaveOrReplace calls may
+            // already have counted toward the shared store totals; FlushToDirtyNodes recalculates
+            // those from the main shards after every shard has copied (#16169).
+            otherCache.GetOrAdd(kv.Key, kv.Value, out TrieNode? replaced, out DirtyNodesCacheAddResult result);
+            otherCache.ApplyAddResultToLocalMemory(kv.Value.Node, replaced, result);
         }
         Clear();
+    }
+
+    /// <summary>Adjusts this shard's local memory counters for a <see cref="GetOrAdd"/> outcome without touching the store totals.</summary>
+    private void ApplyAddResultToLocalMemory(TrieNode node, TrieNode? replaced, DirtyNodesCacheAddResult result)
+    {
+        switch (result)
+        {
+            case DirtyNodesCacheAddResult.Unchanged:
+                return;
+            case DirtyNodesCacheAddResult.Substituted:
+                AdjustLocalMemory(replaced!, decrement: true);
+                AdjustLocalMemory(node, decrement: false);
+                return;
+            case DirtyNodesCacheAddResult.Inserted:
+                AdjustLocalMemory(node, decrement: false);
+                return;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(result), result, null);
+        }
+    }
+
+    private void AdjustLocalMemory(TrieNode node, bool decrement)
+    {
+        long memoryUsage = node.GetMemorySize(false) + KeyMemoryUsage;
+        long delta = decrement ? -memoryUsage : memoryUsage;
+        int countDelta = decrement ? -1 : 1;
+        Interlocked.Add(ref _count, countDelta);
+        Interlocked.Add(ref _totalMemory, delta);
+        if (!node.IsPersisted)
+        {
+            Interlocked.Add(ref _dirtyCount, countDelta);
+            Interlocked.Add(ref _totalDirtyMemory, delta);
+        }
     }
 }

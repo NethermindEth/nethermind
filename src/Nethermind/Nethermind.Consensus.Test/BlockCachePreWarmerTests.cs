@@ -3682,6 +3682,59 @@ public class BlockCachePreWarmerTests
         }
     }
 
+    /// <summary>
+    /// The main execution hands a transaction whose sender has not landed to the block's in-flight recovery, which
+    /// recovers unclaimed senders on this thread meanwhile, instead of recovering a sender a worker already holds.
+    /// A transaction with its sender goes straight to execution.
+    /// </summary>
+    [Test]
+    public void PrewarmerTxAdapter_MainExecution_HelpsTheRecoveryOnlyForAMissingSender([Values] bool senderKnown)
+    {
+        PrewarmerEnvFactory envFactory = _processingScope.Resolve<PrewarmerEnvFactory>();
+        PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
+        FakeSenderRecovery recovery = new();
+        using BlockCachePreWarmer preWarmer = new(
+            new DisposalTrackingPolicy(envFactory, preBlockCaches, [], []),
+            minPoolSize: 1,
+            concurrency: 2,
+            parallelExecutionBatchRead: true,
+            _processingScope.Resolve<NodeStorageCache>(),
+            preBlockCaches,
+            LimboLogs.Instance,
+            senderRecovery: recovery);
+        IWorldState mainWorldState = _processingScope.Resolve<IWorldState>();
+        BlockHeader parent = BuildParentHeader();
+        Transaction tx = Build.A.Transaction.SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        if (!senderKnown) tx.SenderAddress = null;
+
+        using (mainWorldState.BeginScope(parent))
+        {
+            using CancellationTokenSource warming = new();
+            // The prewarmer takes the block's recovery when warming starts, before this returns.
+            Task warm = StartPrewarming(preWarmer, BuildReactiveWarmBlock(), parent, Osaka.Instance, warming.Token);
+            try
+            {
+                PrewarmerTxAdapter adapter = new(
+                    new NoopTxProcessorAdapter(),
+                    preWarmer,
+                    new PrewarmerState(preBlockCaches, false),
+                    mainWorldState,
+                    _processingScope.Resolve<ICodeInfoRepository>(),
+                    LimboLogs.Instance);
+
+                adapter.Execute(tx, NullTxTracer.Instance);
+
+                Assert.That(recovery.HelpedWith, senderKnown ? Is.Empty : Is.EqualTo(new[] { tx }));
+            }
+            finally
+            {
+                warming.Cancel();
+                recovery.Complete();
+                Assert.That(warm.Wait(TimeSpan.FromSeconds(10)), Is.True, "warming must end once cancelled");
+            }
+        }
+    }
+
     private sealed class NoopTxProcessorAdapter : ITransactionProcessorAdapter
     {
         public TransactionResult Execute(Transaction transaction, ITxTracer txTracer) => TransactionResult.Ok;
@@ -3777,6 +3830,10 @@ public class BlockCachePreWarmerTests
         public bool IsCompleted => _completed;
 
         public Action? OnWait { get; set; }
+
+        public ConcurrentQueue<Transaction> HelpedWith { get; } = new();
+
+        void ISenderRecoveryProgress.HelpUntilRecovered(Transaction tx) => HelpedWith.Enqueue(tx);
 
         public bool WaitForCompletion(int millisecondsTimeout)
         {

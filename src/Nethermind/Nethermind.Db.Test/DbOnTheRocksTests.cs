@@ -2881,6 +2881,37 @@ namespace Nethermind.Db.Test
         }
 
         [Test]
+        public void SeekBefore_MidIteration_LandsOnTheLastKeyAtOrBeforeTheTargetWithinTheViewBounds()
+        {
+            foreach (byte b in new byte[] { 0, 1, 2, 3, 5, 7 })
+            {
+                _db[[b]] = [b];
+            }
+
+            using IBackwardSeekableSortedView view = (IBackwardSeekableSortedView)((ISortedKeyValueStore)_db).GetViewBetween([1], [7]);
+
+#pragma warning disable NUnit2045 // Positioning and seeking must succeed before CurrentKey is accessed.
+            Assert.That(view.MoveNext(), Is.True, "precondition: the view starts on its first key");
+            Assert.That(view.SeekBefore([4]), Is.True, "3 is the last key at or before 4 within the view");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 3 }));
+            Assert.That(view.MoveNext(), Is.True, "MoveNext continues from the seeked key");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 5 }));
+            Assert.That(view.MoveNext(), Is.False, "7 is the exclusive upper bound");
+
+            Assert.That(view.SeekBefore([3]), Is.True, "exact match lands on the key itself");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 3 }));
+            Assert.That(view.SeekBefore([7]), Is.True, "target at or above the exclusive upper bound lands on the last key in bounds");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 5 }));
+            Assert.That(view.MoveNext(), Is.False);
+            Assert.That(view.SeekBefore([1]), Is.True, "exact lower bound matches");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 1 }));
+            Assert.That(view.SeekBefore([0]), Is.False, "no key at or before 0 exists within the view bounds");
+            Assert.That(view.MoveNext(), Is.True, "MoveNext after a below-bound SeekBefore starts at the first key in bounds");
+            Assert.That(view.CurrentKey.ToArray(), Is.EqualTo(new byte[] { 1 }));
+#pragma warning restore NUnit2045
+        }
+
+        [Test]
         public void ResetBounds_WhenReused_PreservesSnapshotAndBounds(
             [Values] bool snapshot,
             [Values(ReadFlags.None, ReadFlags.HintCacheMiss, ReadFlags.HintReadAhead,

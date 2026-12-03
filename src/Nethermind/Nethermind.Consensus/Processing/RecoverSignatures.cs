@@ -176,23 +176,25 @@ namespace Nethermind.Consensus.Processing
         /// <inheritdoc/>
         /// <remarks>
         /// A <see cref="Block"/> may hold a copy of the transaction array, so only the shared transaction objects
-        /// can identify the recovery. The test is a heuristic, not an identity: a payload-improvement build reuses
-        /// pooled transaction objects, so a different array of the same length starting with the same transaction
-        /// matches. A false positive costs <see cref="RecoverDataForQueuedProcessing"/> no more than the inline
-        /// fallbacks it already relies on — <c>TransactionProcessor</c> for the senders, <c>ProcessDelegations</c>
-        /// for the authorities. The prewarmer's waits then key off a foreign recovery: its completion ends them for
-        /// the block, and a sender of this block that lands afterwards is not warmed. What is lost is speculative
-        /// warming for the rest of that block, nothing else.
+        /// can identify the recovery, and every one of them must match: the processing thread helps the recovery it
+        /// finds (see <see cref="ISenderRecoveryProgress.HelpUntilRecovered"/>), so a recovery of another block would
+        /// cost it that block's work. An array holding the same objects in the same order, as a payload-improvement
+        /// build that reuses pooled transactions produces, is the same work and matches.
         /// </remarks>
         public ISenderRecoveryProgress? GetInFlight(Transaction[] txs)
         {
             Recovery? current = Volatile.Read(ref _current);
-            return current is not null
-                && !current.IsCompleted
-                && current.Transactions.Length == txs.Length
-                && ReferenceEquals(current.Transactions[0], txs[0])
-                ? current
-                : null;
+            if (current is null || current.IsCompleted || current.Transactions.Length != txs.Length)
+                return null;
+
+            Transaction[] recovering = current.Transactions;
+            for (int i = 0; i < txs.Length; i++)
+            {
+                if (!ReferenceEquals(recovering[i], txs[i]))
+                    return null;
+            }
+
+            return current;
         }
 
         /// <summary>Recovers senders and EIP-7702 authorities for transactions not yet attached to a <see cref="Block"/>.</summary>
@@ -308,11 +310,20 @@ namespace Nethermind.Consensus.Processing
         /// touched a few times per worker rather than once per transaction; completion is pulsed under the gate the
         /// waiters wait on.
         /// </summary>
+        /// <remarks>
+        /// Workers claim transactions from one ascending cursor, so the processing thread can claim from it too (see
+        /// <see cref="ISenderRecoveryProgress.HelpUntilRecovered"/>) instead of recovering a transaction a worker holds.
+        /// The recovery completes once its workers have finished and no helper is active.
+        /// </remarks>
         private sealed class Recovery(RecoverSignatures owner, Hash256 blockHash, Transaction[] txs, byte[][]? encodedTransactions, IReleaseSpec releaseSpec, IPrecompile? p256Precompile, int concurrency, CancellationToken cancellationToken) : IThreadPoolWorkItem, ISenderRecoveryProgress
         {
             private readonly object _gate = new();
             private readonly int _progressBatch = Math.Max(1, txs.Length / (concurrency * ProgressPublicationsPerWorker));
             private int _recovered;
+            private int _nextIndex;
+            private int _helpers;
+            private int _completing;
+            private int _workersDone;
             private volatile bool _completed;
 
             public Hash256 BlockHash => blockHash;
@@ -328,6 +339,30 @@ namespace Nethermind.Consensus.Processing
                 }
             }
 
+            void ISenderRecoveryProgress.HelpUntilRecovered(Transaction tx)
+            {
+                // Counted, so the recovery cannot complete while a sender this thread claimed is still missing.
+                Interlocked.Increment(ref _helpers);
+                try
+                {
+                    // Paired with the workers publishing that they are done before they read the helper count: either
+                    // they see this helper, or this helper sees them done. Done with work left means a worker failed,
+                    // and the recovery may already have completed, so nothing is claimed after that.
+                    if (Volatile.Read(ref _workersDone) == 0) Work(until: tx);
+                }
+                catch (Exception e)
+                {
+                    // Helping is best effort: the caller still recovers its own sender, so a failure on another
+                    // transaction must not reach the block the caller is processing.
+                    if (owner._logger.IsError) owner._logger.Error("Sender recovery on the processing thread failed.", e);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _helpers);
+                    CompleteIfLast();
+                }
+            }
+
             void IThreadPoolWorkItem.Execute()
             {
                 try
@@ -337,17 +372,16 @@ namespace Nethermind.Consensus.Processing
                     // later sender to the processing thread. A null sender still rejects the block.
                     if (txs.Length > 3)
                     {
-                        ParallelUnbalancedWork.For(0, txs.Length, ParallelUnbalancedWork.DefaultOptions, StartWorker, RecoverOne, FinishWorker);
+                        // One claim loop per worker, never more than there are transactions to claim.
+                        ParallelUnbalancedWork.For(0, Math.Min(concurrency, txs.Length), this, static (_, recovery) =>
+                        {
+                            recovery.Work(until: null);
+                            return recovery;
+                        });
                     }
                     else
                     {
-                        int recovered = 0;
-                        for (; recovered < txs.Length && !cancellationToken.IsCancellationRequested; recovered++)
-                        {
-                            Recover(recovered);
-                        }
-
-                        Interlocked.Add(ref _recovered, recovered);
+                        Work(until: null);
                     }
                 }
                 catch (Exception e)
@@ -359,46 +393,68 @@ namespace Nethermind.Consensus.Processing
                 }
                 finally
                 {
-                    lock (_gate)
-                    {
-                        _completed = true;
-                        Monitor.PulseAll(_gate);
-                    }
-
-                    Interlocked.CompareExchange(ref owner._current, null, this);
+                    Interlocked.Exchange(ref _workersDone, 1);
+                    CompleteIfLast();
                 }
             }
-
-            private Worker StartWorker() => new(this);
 
             private bool IsCancellationRequested => cancellationToken.IsCancellationRequested;
 
             private void Recover(int i) => owner.TryRecover(txs[i], EncodingAt(encodedTransactions, i), releaseSpec, p256Precompile);
 
-            private static Worker RecoverOne(int i, Worker worker)
+            /// <summary>Claims and recovers transactions until none is left or <paramref name="until"/> has its sender.</summary>
+            /// <remarks>
+            /// A helper stops claiming once its own sender lands; with none left to claim, a worker holds it and the
+            /// helper's caller recovers it inline, as it did before helpers existed.
+            /// </remarks>
+            private void Work(Transaction? until)
             {
-                Recovery recovery = worker.Recovery;
-                // Cancellation skips the remaining indices instead of passing the token to For, which throws.
-                if (recovery.IsCancellationRequested) return worker;
-                recovery.Recover(i);
-                if (++worker.Pending == recovery._progressBatch)
+                int pending = 0;
+                try
                 {
-                    Interlocked.Add(ref recovery._recovered, worker.Pending);
-                    worker.Pending = 0;
+                    while (until?.SenderAddress is null && TryRecoverNext())
+                    {
+                        if (++pending == _progressBatch)
+                        {
+                            Interlocked.Add(ref _recovered, pending);
+                            pending = 0;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (pending > 0) Interlocked.Add(ref _recovered, pending);
+                }
+            }
+
+            /// <summary>Recovers the next unclaimed transaction; <c>false</c> once none is left or the recovery is cancelled.</summary>
+            private bool TryRecoverNext()
+            {
+                // Cancellation stops claiming instead of passing the token to For, which throws.
+                if (IsCancellationRequested || Volatile.Read(ref _nextIndex) >= txs.Length) return false;
+
+                int i = Interlocked.Increment(ref _nextIndex) - 1;
+                if (i >= txs.Length) return false;
+
+                Recover(i);
+                return true;
+            }
+
+            /// <remarks>
+            /// Once the workers are done and no helper is active, every claimed sender has landed and the count is exact.
+            /// </remarks>
+            private void CompleteIfLast()
+            {
+                // Both sides publish with a full fence before reading the other: the workers finishing and the last helper leaving.
+                if (Volatile.Read(ref _workersDone) == 0 || Volatile.Read(ref _helpers) != 0 || Interlocked.Exchange(ref _completing, 1) != 0) return;
+
+                lock (_gate)
+                {
+                    _completed = true;
+                    Monitor.PulseAll(_gate);
                 }
 
-                return worker;
-            }
-
-            private static void FinishWorker(Worker worker)
-            {
-                if (worker.Pending > 0) Interlocked.Add(ref worker.Recovery._recovered, worker.Pending);
-            }
-
-            private struct Worker(Recovery recovery)
-            {
-                public readonly Recovery Recovery = recovery;
-                public int Pending;
+                Interlocked.CompareExchange(ref owner._current, null, this);
             }
         }
     }

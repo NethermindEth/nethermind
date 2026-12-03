@@ -255,14 +255,14 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         static void ThrowUnknownHash(TrieNode node) => throw new TrieStoreException($"The hash of {node} should be known at the time of committing.");
     }
 
-    private int GetNodeShardIdx(in TreePath path, Hash256 hash) =>
+    internal int GetNodeShardIdx(in TreePath path, Hash256 hash) =>
         // When enabled, the shard have dictionaries for tracking past path hash also.
         // So the same path need to be in the same shard for the remove logic to work.
         _pastKeyTrackingEnabled ? GetPathShardIdx(path) : (int)((uint)hash.GetHashCode() & _shardMask);
 
     private int GetPathShardIdx(in TreePath path) => (int)((uint)path.GetHashCode() & _shardMask);
 
-    private TrieStoreDirtyNodesCache GetDirtyNodeShard(in TrieStoreDirtyNodesCache.Key key) => _dirtyNodes[GetNodeShardIdx(key.Path, key.Keccak)];
+    internal TrieStoreDirtyNodesCache GetDirtyNodeShard(in TrieStoreDirtyNodesCache.Key key) => _dirtyNodes[GetNodeShardIdx(key.Path, key.Keccak)];
 
     private long NodesCount()
     {
@@ -317,16 +317,30 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
     {
         Hash256 keccak = node.Keccak ?? ThrowUnknownHash(node);
         TrieStoreDirtyNodesCache.Key key = new(address, path, keccak);
-        TrieNode cachedNodeCopy = shard.GetOrAdd(in key, new TrieStoreDirtyNodesCache.NodeRecord(node, blockNumber), out TrieNode? replaced).Node;
+        TrieNode cachedNodeCopy = shard.GetOrAdd(
+            in key,
+            new TrieStoreDirtyNodesCache.NodeRecord(node, blockNumber),
+            out TrieNode? replaced,
+            out TrieStoreDirtyNodesCache.DirtyNodesCacheAddResult result).Node;
         if (!ReferenceEquals(cachedNodeCopy, node))
         {
             Metrics.ReplacedNodesCount++;
         }
-        else
+
+        switch (result)
         {
-            // The persisted node this one took the place of has left the cache, so it stops being counted.
-            if (replaced is not null) shard.DecrementMemory(replaced);
-            shard.IncrementMemory(node);
+            case TrieStoreDirtyNodesCache.DirtyNodesCacheAddResult.Unchanged:
+                break;
+            case TrieStoreDirtyNodesCache.DirtyNodesCacheAddResult.Substituted:
+                // The persisted node this one took the place of has left the cache, so it stops being counted.
+                shard.DecrementMemory(replaced!);
+                shard.IncrementMemory(node);
+                break;
+            case TrieStoreDirtyNodesCache.DirtyNodesCacheAddResult.Inserted:
+                shard.IncrementMemory(node);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(result), result, null);
         }
 
         return cachedNodeCopy;
@@ -1003,7 +1017,7 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         }
     }
 
-    private void RecalculateTotalMemoryUsage()
+    internal void RecalculateTotalMemoryUsage()
     {
         long memory = 0;
         long dirtyMemory = 0;
@@ -1024,6 +1038,21 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         Metrics.CachedNodesCount = totalNodes;
         _dirtyNodesCount = totalDirtyNodes;
         Metrics.DirtyNodesCount = totalDirtyNodes;
+    }
+
+    /// <summary>
+    /// Copies each commit-buffer shard into the matching main shard, then rebuilds shared store totals.
+    /// Used by <see cref="CommitBuffer.FlushToDirtyNodes"/> and covered by Trie.Test.
+    /// </summary>
+    internal void FlushCommitBufferShards(TrieStoreDirtyNodesCache[] bufferShards)
+    {
+        Parallel.For(0, _shardedDirtyNodeCount, (i) =>
+        {
+            bufferShards[i].CopyTo(_dirtyNodes[i]);
+        });
+        // CopyTo updates shard locals only. Buffered SaveOrReplace may already have moved the
+        // shared totals; rebuild them from the main shards so they stay a single sum (#16169).
+        RecalculateTotalMemoryUsage();
     }
 
     public void Dispose()
@@ -1667,10 +1696,7 @@ public sealed class TrieStore : ITrieStore, IPruningTrieStore
         {
             if (_logger.IsDebug) _logger.Debug("Flushing commit buffer");
             long startTime = Stopwatch.GetTimestamp();
-            Parallel.For(0, _trieStore._shardedDirtyNodeCount, (i) =>
-            {
-                _dirtyNodesBuffer[i].CopyTo(_trieStore._dirtyNodes[i]);
-            });
+            _trieStore.FlushCommitBufferShards(_dirtyNodesBuffer);
 
             int count = 0;
             while (_commitSetQueueBuffer.TryDequeue(out BlockCommitSet? commitSet))
