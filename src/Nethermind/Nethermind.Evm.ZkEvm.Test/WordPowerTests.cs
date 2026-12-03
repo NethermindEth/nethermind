@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using Nethermind.Int256;
+using Nethermind.Zkvm.Abstractions;
+using NUnit.Framework;
+
+namespace Nethermind.Evm.ZkEvm.Test;
+
+/// <summary>
+/// <see cref="WordPower"/> against a <see cref="BigInteger"/> oracle, with its product step in software: the ZisK guest
+/// runs the same steps on its <c>arith256</c> precompile, which the host does not have.
+/// </summary>
+public unsafe class WordPowerTests
+{
+    private static readonly BigInteger Modulus = BigInteger.One << 256;
+    private static readonly UInt256 Max = UInt256.MaxValue;
+
+    [ThreadStatic]
+    private static int _products;
+
+    private static IEnumerable<TestCaseData> Cases()
+    {
+        UInt256 high = UInt256.One << 255;
+        // A short exponent: square-and-multiply.
+        yield return new TestCaseData((UInt256)3, (UInt256)5).SetName("3 ^ 5");
+        yield return new TestCaseData((UInt256)3, UInt256.One).SetName("3 ^ 1");
+        yield return new TestCaseData(Max - 2, (UInt256)0xffff).SetName("a wide base to a short exponent");
+        yield return new TestCaseData((UInt256)7, (UInt256)(1UL << 40)).SetName("7 ^ 2^40");
+        // An even base: zero from an exponent of 256 on.
+        yield return new TestCaseData((UInt256)2, (UInt256)255).SetName("2 ^ 255");
+        yield return new TestCaseData((UInt256)2, (UInt256)256).SetName("2 ^ 256");
+        yield return new TestCaseData((UInt256)6, (UInt256)255).SetName("6 ^ 255");
+        yield return new TestCaseData(high, (UInt256)2).SetName("2^255 squared");
+        yield return new TestCaseData((UInt256)6, Max).SetName("an even base to the largest exponent");
+        // Minus one.
+        yield return new TestCaseData(Max, Max).SetName("-1 to an odd exponent");
+        yield return new TestCaseData(Max, Max - 1).SetName("-1 to an even exponent");
+        // An odd base and a long exponent: the squares and then the series.
+        yield return new TestCaseData((UInt256)3, Max).SetName("3 to the largest exponent");
+        yield return new TestCaseData((UInt256)7, UInt256.One << 64).SetName("7 ^ 2^64");
+        yield return new TestCaseData(Max - 2, Max - 4).SetName("-3 ^ -5");
+        yield return new TestCaseData(high + 1, high + 12345).SetName("2^255 + 1 to a long exponent");
+        // A base near one or minus one: few squares, and a series with few terms.
+        yield return new TestCaseData((UInt256.One << 32) + 1, (UInt256.One << 200) + 3).SetName("1 + 2^32 to a long exponent");
+        yield return new TestCaseData((UInt256.One << 128) + 1, Max - 4).SetName("1 + 2^128 to a long exponent");
+        yield return new TestCaseData((UInt256.One << 224) + 1, Max - 6).SetName("1 + 2^224 to a long exponent");
+        yield return new TestCaseData(Max - (UInt256.One << 200) + 2, Max - 8).SetName("1 - 2^200 to a long exponent");
+        yield return new TestCaseData((UInt256.One << 64) - 1, (UInt256.One << 100) + 1).SetName("2^64 - 1 to a long exponent");
+        yield return new TestCaseData((UInt256.One << 160) - 1, (UInt256.One << 250) + 77).SetName("2^160 - 1 to a long exponent");
+    }
+
+    [TestCaseSource(nameof(Cases))]
+    public void Exp_matches_the_oracle(UInt256 power, UInt256 exponent) =>
+        Assert.That(Exp(power, exponent), Is.EqualTo(Expected(power, exponent)));
+
+    [Test]
+    public void Exp_matches_the_oracle_on_random_operands()
+    {
+        Random random = new(8128);
+        Span<byte> bytes = stackalloc byte[32];
+        int[] widths = [1, 8, 16, 32];
+        for (int i = 0; i < 2000; i++)
+        {
+            UInt256 power = Next(random, bytes, widths[i % 4]);
+            UInt256 exponent = Next(random, bytes, widths[(i / 4) % 4]);
+            if (power <= UInt256.One || exponent.IsZero) continue;
+
+            Assert.That(Exp(power, exponent), Is.EqualTo(Expected(power, exponent)), $"{power} ^ {exponent}");
+        }
+    }
+
+    [Test]
+    public void A_long_exponent_takes_a_bounded_number_of_products()
+    {
+        Exp(3, Max);
+        // At most 30 squares, a product for each of the exponent's low bits, three for a term and one at the end.
+        Assert.That(_products, Is.LessThanOrEqualTo(30 + 30 + 3 * 7 + 1));
+    }
+
+    private static UInt256 Next(Random random, Span<byte> bytes, int width)
+    {
+        bytes.Clear();
+        random.NextBytes(bytes[..width]);
+        return new UInt256(bytes, isBigEndian: false);
+    }
+
+    private static UInt256 Exp(UInt256 power, UInt256 exponent)
+    {
+        _products = 0;
+        UInt256 result;
+        WordPower.Exp<SoftwareProduct>((ulong*)&power, (ulong*)&exponent, (ulong*)&result);
+        return result;
+    }
+
+    private static UInt256 Expected(UInt256 power, UInt256 exponent) =>
+        (UInt256)BigInteger.ModPow((BigInteger)power, (BigInteger)exponent, Modulus);
+
+    private readonly struct SoftwareProduct : IWordProduct
+    {
+        public static void MultiplyAdd(Accelerators.Arith256Parameters* block)
+        {
+            _products++;
+            BigInteger value = (BigInteger)(*(UInt256*)block->A) * (BigInteger)(*(UInt256*)block->B) + (BigInteger)(*(UInt256*)block->C);
+            *(UInt256*)block->Low = (UInt256)(value % Modulus);
+            *(UInt256*)block->High = (UInt256)(value >> 256);
+        }
+    }
+}

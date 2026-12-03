@@ -448,7 +448,7 @@ public static partial class EvmInstructions
         }
         else
         {
-            UInt256.Exp(in a, in exponent, out expResult);
+            Exp256(in a, in exponent, out expResult);
         }
         EvmStack.WriteUInt256ToSlot(ref topRef, in expResult);
         if (TTracingInst.IsActive) stack.ReportPushWord(ref topRef);
