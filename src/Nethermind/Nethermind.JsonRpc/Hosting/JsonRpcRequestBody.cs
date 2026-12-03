@@ -6,6 +6,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Threading;
 using System.Threading.Tasks;
@@ -184,12 +185,54 @@ public sealed class JsonRpcRequestBody : IDisposable
         {
             await bodyReader.CompleteAsync();
         }
-
-        [DoesNotReturn, StackTraceHidden]
-        static void ThrowRequestBodyTooLarge(long maxRequestBodySize) =>
-            throw new Microsoft.AspNetCore.Http.BadHttpRequestException(
-                $"Request body too large. The max request body size is {maxRequestBodySize} bytes.",
-                StatusCodes.Status413PayloadTooLarge);
     }
 
+    /// <summary>
+    /// Collects a request body that <paramref name="decoder"/> decompresses, checking the limit against the
+    /// decompressed size so that a small compressed body cannot expand past it.
+    /// </summary>
+    public async ValueTask ReadDecodedAsync(Stream decoder, long? maxRequestBodySize, CancellationToken cancellationToken)
+    {
+        const int ReadSize = 16 * 1024;
+
+        // Keeps BytesRead + ReadSize within an array's length when no smaller limit is configured.
+        long limit = Math.Min(maxRequestBodySize ?? long.MaxValue, Array.MaxLength - ReadSize - 1);
+        SetInitialCapacity(ReadSize);
+        while (true)
+        {
+            EnsureCapacity(BytesRead + ReadSize);
+            // Read at most one byte past the limit, which is enough to know that the body exceeds it.
+            int toRead = (int)Math.Min(_buffer!.Length - BytesRead, limit + 1 - BytesRead);
+            int read;
+            try
+            {
+                read = await decoder.ReadAsync(_buffer.AsMemory(BytesRead, toRead), cancellationToken);
+            }
+            catch (Exception e) when (e is InvalidDataException
+                                      || (e is InvalidOperationException && decoder is BrotliStream)
+                                      || e.GetType() == typeof(IOException))
+            {
+                // Corrupt compressed data: GZipStream and ZLibStream throw InvalidDataException, BrotliStream throws
+                // InvalidOperationException. A bare IOException is a malformed body, as in ReadAsync.
+                throw new Microsoft.AspNetCore.Http.BadHttpRequestException(MalformedRequestBodyMessage, StatusCodes.Status400BadRequest, e);
+            }
+
+            if (read == 0)
+            {
+                break;
+            }
+
+            BytesRead += read;
+            if (BytesRead > limit)
+            {
+                ThrowRequestBodyTooLarge(limit);
+            }
+        }
+    }
+
+    [DoesNotReturn, StackTraceHidden]
+    private static void ThrowRequestBodyTooLarge(long maxRequestBodySize) =>
+        throw new Microsoft.AspNetCore.Http.BadHttpRequestException(
+            $"Request body too large. The max request body size is {maxRequestBodySize} bytes.",
+            StatusCodes.Status413PayloadTooLarge);
 }

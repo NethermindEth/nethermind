@@ -111,4 +111,6 @@ public class JsonRpcConfig : IJsonRpcConfig
     public int? FeeHistoryMaxConcurrentRequests { get; set; } = null;
     public string[] AdditionalTrustedNetworks { get; set; } = [];
     public string[] TrustedProxyNetworks { get; set; } = [];
+    public bool RequestDecompressionEnabled { get; set; }
+    public bool CompressTrustedResponses { get; set; }
 };

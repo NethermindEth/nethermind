@@ -874,6 +874,196 @@ public class StartupTests
         Assert.That(usesFastLane, Is.EqualTo(expected));
     }
 
+    [TestCase("gzip")]
+    [TestCase("x-gzip")]
+    [TestCase("deflate")]
+    [TestCase("br")]
+    [TestCase("GZIP")]
+    public async Task ProcessJsonRpcRequest_DecompressesBodyWhenEnabled(string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        byte[] compressed = Compress(CreateJsonRpcRequest(), contentEncoding);
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(compressed), compressed.Length, startup: startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
+        AssertArrayResultResponse(response);
+    }
+
+    [TestCase(false, "identity")]
+    [TestCase(true, "identity")]
+    [TestCase(false, "")]
+    [TestCase(true, "")]
+    public async Task ProcessJsonRpcRequest_IdentityContentEncoding_IsNotDecoded(bool decompressionEnabled, string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = decompressionEnabled });
+        byte[] request = Encoding.UTF8.GetBytes(CreateJsonRpcRequest());
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(request), request.Length, startup: startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
+        AssertArrayResultResponse(response);
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_CompressedBodyWhenDisabled_ReturnsUnsupportedMediaType()
+    {
+        byte[] compressed = Compress(CreateJsonRpcRequest(), "gzip");
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(compressed), compressed.Length,
+            configureContext: static ctx => ctx.Request.Headers.ContentEncoding = "gzip");
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status415UnsupportedMediaType));
+        AssertErrorCodeResponse(response, ErrorCodes.InvalidRequest);
+    }
+
+    [TestCase("zstd")]
+    [TestCase("compress")]
+    [TestCase("gzip, br")]
+    public async Task ProcessJsonRpcRequest_UnsupportedContentEncoding_ReturnsUnsupportedMediaType(string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        byte[] request = Encoding.UTF8.GetBytes(CreateJsonRpcRequest());
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(request), request.Length, startup: startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status415UnsupportedMediaType));
+        AssertErrorCodeResponse(response, ErrorCodes.InvalidRequest);
+    }
+
+    [TestCase("gzip")]
+    [TestCase("deflate")]
+    [TestCase("br")]
+    public async Task ProcessJsonRpcRequest_DecompressedBodyOverMaxRequestBodySize_ReturnsPayloadTooLarge(string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        // Whitespace compresses to almost nothing, so the compressed body is well under the limit that the decompressed one exceeds.
+        string request = CreateJsonRpcRequest() + new string(' ', 64 * 1024);
+        byte[] compressed = Compress(request, contentEncoding);
+        const long maxRequestBodySize = 16 * 1024;
+        Assert.That(compressed.Length, Is.LessThan(maxRequestBodySize));
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(compressed), compressed.Length, maxRequestBodySize, startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status413PayloadTooLarge));
+        AssertErrorCodeResponse(response, ErrorCodes.LimitExceeded);
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_DecompressedBodyAtMaxRequestBodySize_IsAccepted()
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        string request = CreateJsonRpcRequest();
+        byte[] compressed = Compress(request, "gzip");
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(compressed), compressed.Length, Encoding.UTF8.GetByteCount(request), startup,
+            configureContext: static ctx => ctx.Request.Headers.ContentEncoding = "gzip");
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
+        AssertArrayResultResponse(response);
+    }
+
+    [TestCase("gzip")]
+    [TestCase("deflate")]
+    [TestCase("br")]
+    public async Task ProcessJsonRpcRequest_CorruptCompressedBody_ReturnsBadRequest(string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        byte[] corrupt = Compress(CreateJsonRpcRequest(), contentEncoding);
+        for (int i = 2; i < corrupt.Length; i++) corrupt[i] ^= 0x5A;
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(corrupt), corrupt.Length, startup: startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status400BadRequest));
+        AssertErrorCodeResponse(response, ErrorCodes.InvalidRequest);
+    }
+
+    [Test]
+    public async Task Kestrel_GzipRequestBody_IsDecompressed()
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
+        JsonRpcUrl url = new("http", "127.0.0.1", 0, RpcEndpoint.Http, false, [ModuleType.Engine]);
+        await using KestrelJsonRpcHost host = await KestrelJsonRpcHost.StartAsync(startup, url);
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(30));
+
+        (int statusCode, string body) = await host.PostCompressedAsync(Compress(CreateJsonRpcRequest(), "gzip"), "gzip", cts.Token);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
+        AssertArrayResultResponse(body);
+    }
+
+    [TestCase(null, false)]
+    [TestCase("", false)]
+    [TestCase("identity", false)]
+    [TestCase("gzip", true)]
+    [TestCase("br", true)]
+    [TestCase("GZip", true)]
+    [TestCase("deflate", false)]
+    [TestCase("*", true)]
+    [TestCase("gzip;q=0", false)]
+    [TestCase("gzip;q=0, br;q=0.5", true)]
+    [TestCase("gzip, deflate, br, zstd", true)]
+    public void AcceptsCompressedResponse_RecognizesProvidedCodings(string? acceptEncoding, bool expected) =>
+        Assert.That(Startup.AcceptsCompressedResponse(acceptEncoding), Is.EqualTo(expected));
+
+    [TestCase(false, false, "gzip", true, TestName = "Without the option, trusted clients keep the fast lane")]
+    [TestCase(true, false, "gzip", false, TestName = "With the option, a client accepting gzip leaves the fast lane")]
+    [TestCase(true, false, null, true, TestName = "With the option, a client not accepting compression keeps the fast lane")]
+    [TestCase(true, true, "gzip", true, TestName = "With the option, authenticated URLs keep the fast lane")]
+    public void TrustedHttpFastLane_LeavesCompressibleRequestsToThePipeline(bool compressTrustedResponses, bool isAuthenticated, string? acceptEncoding, bool expected)
+    {
+        JsonRpcUrl jsonRpcUrl = CreateUrl(isAuthenticated: isAuthenticated);
+        DefaultHttpContext ctx = CreateFastLaneContext(jsonRpcUrl.Port, remoteIp: IPAddress.Parse("10.1.2.3"));
+        ctx.Request.Headers.AcceptEncoding = acceptEncoding;
+
+        bool usesFastLane = Startup.TryGetTrustedHttpJsonRpcUrl(ctx, new TestJsonRpcUrlCollection(jsonRpcUrl), [], out _, compressTrustedResponses);
+
+        Assert.That(usesFastLane, Is.EqualTo(expected));
+    }
+
+    [TestCase("127.0.0.1", false, false, false)]
+    [TestCase("127.0.0.1", false, true, true)]
+    [TestCase("127.0.0.6", false, true, true)]
+    [TestCase("8.8.8.8", false, false, true)]
+    [TestCase("8.8.8.8", true, false, false)]
+    [TestCase("127.0.0.1", true, true, false)]
+    public void ShouldCompressResponse_SkipsLoopbackUnlessEnabledAndAlwaysAuthenticatedUrls(string remoteIp, bool isAuthenticated, bool compressTrustedResponses, bool expected)
+    {
+        JsonRpcUrl jsonRpcUrl = CreateUrl(isAuthenticated: isAuthenticated);
+        DefaultHttpContext ctx = CreateFastLaneContext(jsonRpcUrl.Port, remoteIp: IPAddress.Parse(remoteIp));
+
+        Assert.That(Startup.ShouldCompressResponse(ctx, new TestJsonRpcUrlCollection(jsonRpcUrl), compressTrustedResponses), Is.EqualTo(expected));
+    }
+
+    private static byte[] Compress(string request, string contentEncoding)
+    {
+        MemoryStream output = new();
+        using (Stream compressor = contentEncoding.ToLowerInvariant() switch
+        {
+            "gzip" or "x-gzip" => new System.IO.Compression.GZipStream(output, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true),
+            "deflate" => new System.IO.Compression.ZLibStream(output, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true),
+            "br" => new System.IO.Compression.BrotliStream(output, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true),
+            _ => throw new ArgumentOutOfRangeException(nameof(contentEncoding), contentEncoding, null)
+        })
+        {
+            compressor.Write(Encoding.UTF8.GetBytes(request));
+        }
+
+        return output.ToArray();
+    }
+
     [Test]
     public async Task JsonRpcHttpMiddleware_PassesThroughSelectedEndpoint()
     {
@@ -1966,6 +2156,16 @@ public class StartupTests
 
         public async Task<string> PostAsync(string request, CancellationToken cancellationToken) =>
             (await PostWithStatusAsync(request, cancellationToken)).Body;
+
+        public async Task<(int StatusCode, string Body)> PostCompressedAsync(byte[] body, string contentEncoding, CancellationToken cancellationToken)
+        {
+            using HttpClient client = new() { Timeout = ResponseTimeout };
+            using ByteArrayContent content = new(body);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            content.Headers.ContentEncoding.Add(contentEncoding);
+            using HttpResponseMessage response = await client.PostAsync($"http://127.0.0.1:{port}/", content, cancellationToken);
+            return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(cancellationToken));
+        }
 
         public async Task<(int StatusCode, string Body)> PostWithStatusAsync(string request, CancellationToken cancellationToken)
         {

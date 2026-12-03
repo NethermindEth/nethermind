@@ -30,6 +30,7 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Primitives;
+using Microsoft.Net.Http.Headers;
 using Nethermind.Api;
 using Nethermind.Config;
 using Nethermind.Core.Authentication;
@@ -56,6 +57,8 @@ public class Startup : IStartup
     // Kestrel's own 408 names MinRequestBodyDataRate. AddServerHeader is false for the same reason, so the server
     // stack must not be re-advertised through an error this endpoint serves unauthenticated.
     private const string RequestBodyTimeoutMessage = "Request body read timed out.";
+    private const string UnsupportedContentEncodingMessage = "Unsupported request body content encoding. Supported: gzip, deflate, br.";
+    private const string RequestDecompressionDisabledMessage = "Compressed request bodies are not accepted.";
 
     private IJsonRpcProcessor _jsonRpcProcessor = null!;
     private IJsonRpcService _jsonRpcService = null!;
@@ -208,12 +211,14 @@ public class Startup : IStartup
 
         TrustedCidr[] additionalTrustedNetworks = ParseTrustedNetworks(jsonRpcConfig.AdditionalTrustedNetworks, nameof(IJsonRpcConfig.AdditionalTrustedNetworks), logger);
 
+        bool compressTrustedResponses = jsonRpcConfig.CompressTrustedResponses;
+
         // Trusted non-browser JSON-RPC HTTP POSTs dispatch directly, skipping routing,
         // CORS, compression, and WebSocket middleware. Authentication is still enforced
         // inside the handler for authenticated endpoints.
         app.Use((ctx, next) =>
         {
-            if (!TryGetTrustedHttpJsonRpcUrl(ctx, jsonRpcUrlCollection, additionalTrustedNetworks, out JsonRpcUrl? jsonRpcUrl))
+            if (!TryGetTrustedHttpJsonRpcUrl(ctx, jsonRpcUrlCollection, additionalTrustedNetworks, out JsonRpcUrl? jsonRpcUrl, compressTrustedResponses))
             {
                 return next(ctx);
             }
@@ -224,11 +229,8 @@ public class Startup : IStartup
         app.UseRouting();
         app.UseCors();
 
-        // Skip response compression for localhost (low benefit, high allocation cost)
-        // and for Engine API requests (latency-sensitive consensus path)
-        app.UseWhen(ctx =>
-            !IsLocalhost(ctx.Connection.RemoteIpAddress!) &&
-            !(jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl url) && url.IsAuthenticated),
+        app.UseWhen(
+            ctx => ShouldCompressResponse(ctx, jsonRpcUrlCollection, compressTrustedResponses),
             builder => builder.UseResponseCompression());
 
         app.Use((ctx, next) => HandleJsonRpcHttpRequestAsync(ctx, next, jsonRpcUrlCollection));
@@ -304,25 +306,65 @@ public class Startup : IStartup
     private static bool IsLocalhost(IPAddress remoteIp)
         => IPAddress.IsLoopback(remoteIp);
 
+    /// <summary>
+    /// Skips response compression for localhost (low benefit, high allocation cost) unless
+    /// <see cref="IJsonRpcConfig.CompressTrustedResponses"/> is set, and always for authenticated
+    /// URLs such as the Engine API (latency-sensitive consensus path).
+    /// </summary>
+    internal static bool ShouldCompressResponse(HttpContext ctx, IJsonRpcUrlCollection jsonRpcUrlCollection, bool compressTrustedResponses) =>
+        (compressTrustedResponses || !IsLocalhost(ctx.Connection.RemoteIpAddress!)) &&
+        !(jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out JsonRpcUrl url) && url.IsAuthenticated);
+
     internal static bool TryGetTrustedHttpJsonRpcUrl(
         HttpContext ctx,
         IJsonRpcUrlCollection jsonRpcUrlCollection,
         TrustedCidr[] additionalTrustedNetworks,
-        [NotNullWhen(true)] out JsonRpcUrl? jsonRpcUrl)
+        [NotNullWhen(true)] out JsonRpcUrl? jsonRpcUrl,
+        bool compressTrustedResponses = false)
     {
         // Browser requests carry an Origin header and must take the regular pipeline
         // so the CORS middleware can emit Access-Control-Allow-Origin on the response.
+        // So must a request whose response is to be compressed, as compression is middleware too.
         if (ctx.Request.Method == "POST" &&
             jsonRpcUrlCollection.TryGetValue(ctx.Connection.LocalPort, out jsonRpcUrl) &&
             jsonRpcUrl.RpcEndpoint.HasFlag(RpcEndpoint.Http) &&
             StringValues.IsNullOrEmpty(ctx.Request.Headers.Origin) &&
             IsTrustedSource(ctx.Connection.RemoteIpAddress, additionalTrustedNetworks) &&
-            IsJsonContentType(ctx.Request.ContentType))
+            IsJsonContentType(ctx.Request.ContentType) &&
+            !(compressTrustedResponses && !jsonRpcUrl.IsAuthenticated && AcceptsCompressedResponse(ctx.Request.Headers.AcceptEncoding)))
         {
             return true;
         }
 
         jsonRpcUrl = null;
+        return false;
+    }
+
+    /// <summary>Whether <c>Accept-Encoding</c> allows a coding the response compression middleware provides.</summary>
+    internal static bool AcceptsCompressedResponse(StringValues acceptEncoding)
+    {
+        if (StringValues.IsNullOrEmpty(acceptEncoding) ||
+            !StringWithQualityHeaderValue.TryParseList(acceptEncoding, out IList<StringWithQualityHeaderValue>? codings))
+        {
+            return false;
+        }
+
+        foreach (StringWithQualityHeaderValue coding in codings)
+        {
+            if (coding.Quality is 0)
+            {
+                continue;
+            }
+
+            StringSegment value = coding.Value;
+            if (value.Equals("gzip", StringComparison.OrdinalIgnoreCase) ||
+                value.Equals("br", StringComparison.OrdinalIgnoreCase) ||
+                value.Equals("*", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -499,13 +541,32 @@ public class Startup : IStartup
             }
         }
 
+        RequestContentEncoding contentEncoding = RequestContentEncodings.Parse(ctx.Request.Headers.ContentEncoding);
+        if (contentEncoding != RequestContentEncoding.Identity &&
+            (contentEncoding == RequestContentEncoding.Unsupported || !_jsonRpcConfig.RequestDecompressionEnabled))
+        {
+            await PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest,
+                contentEncoding == RequestContentEncoding.Unsupported ? UnsupportedContentEncodingMessage : RequestDecompressionDisabledMessage);
+            return;
+        }
+
         long? contentLength = ctx.Request.ContentLength;
         long? effectiveMaxRequestBodySize = jsonRpcUrl.MaxRequestBodySize ?? _jsonRpcConfig.MaxRequestBodySize;
         JsonRpcRequestBody collectedBody = new();
         HttpJsonRpcResponseSink? responseSink = null;
         try
         {
-            await collectedBody.ReadAsync(ctx, contentLength, effectiveMaxRequestBodySize, ctx.RequestAborted);
+            if (contentEncoding == RequestContentEncoding.Identity)
+            {
+                await collectedBody.ReadAsync(ctx, contentLength, effectiveMaxRequestBodySize, ctx.RequestAborted);
+            }
+            else
+            {
+                // The server limit already bounds the compressed bytes read from the wire; this one bounds what they expand to.
+                await using Stream decoder = RequestContentEncodings.CreateDecoder(contentEncoding, ctx.Request.Body);
+                await collectedBody.ReadDecodedAsync(decoder, effectiveMaxRequestBodySize, ctx.RequestAborted);
+            }
+
             JsonRpcContext jsonRpcContext = new(RpcEndpoint.Http, url: jsonRpcUrl)
             {
                 RemoteAddress = ctx.Connection.RemoteIpAddress,
