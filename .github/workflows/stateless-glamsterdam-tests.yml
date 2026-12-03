@@ -70,8 +70,7 @@ jobs:
           name: nethermind-${{ matrix.vm }}
           path: src/Nethermind/${{ matrix.project }}/bin/nethermind
           if-no-files-found: error
-          # A run takes longer than a day, and its last test jobs still need this
-          retention-days: 3
+          retention-days: 1
 
   select-batches:
     name: Select block batches
@@ -108,9 +107,10 @@ jobs:
           import re
           import sys
 
-          # A GitHub Actions matrix generates at most 256 jobs, so split them between
-          # the guests, pack each guest's batches into at most its share of chunks and
-          # let each job process a chunk.
+          # The guests share the 32 jobs the test matrix runs at once (its max-parallel),
+          # so a run is a single wave of jobs, well within the 12-hour schedule. Each
+          # guest packs its batches into at most its share of chunks and each job
+          # processes a chunk.
           #
           # minutes_per_block is a guest's time per block on a hosted runner, with some
           # headroom. Each job gets at most the batches that fit in JOB_MINUTES, so it
@@ -122,9 +122,9 @@ jobs:
           #
           # Jobs start in matrix order, so the guests with the longest jobs come first.
           GUESTS = [
-              {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 48, "minutes_per_block": 1.5, "block_timeout": "15m"},
-              {"vm": "openvm", "project": "Nethermind.Stateless.OpenVMGuest", "max_jobs": 48, "minutes_per_block": 0.12, "block_timeout": "5m"},
-              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 160, "minutes_per_block": 0.12, "block_timeout": "5m"},
+              {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 8, "minutes_per_block": 1.5, "block_timeout": "15m"},
+              {"vm": "openvm", "project": "Nethermind.Stateless.OpenVMGuest", "max_jobs": 8, "minutes_per_block": 0.12, "block_timeout": "5m"},
+              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 16, "minutes_per_block": 0.12, "block_timeout": "5m"},
           ]
           JOB_MINUTES = 300
           MAX_TIMEOUT_MINUTES = 360
@@ -199,8 +199,7 @@ jobs:
           name: stateless-glamsterdam-batches
           path: ${{ env.SUMMARY_DIR }}/chunks.json
           if-no-files-found: error
-          # A run takes longer than a day, and its last test jobs still need this
-          retention-days: 3
+          retention-days: 1
 
   test:
     name: Run ${{ matrix.vm }} blocks ${{ matrix.range }}
