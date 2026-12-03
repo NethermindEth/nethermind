@@ -22,6 +22,7 @@ internal sealed class InMemoryRlpxSocket : IStreamSocket
     private Exception? _receiveError;
     private volatile bool _closed;
     private long _received;
+    private long _receivedBeforeLastReceive;
     private int _zeroByteReceives;
 
     private InMemoryRlpxSocket(Pipe incoming, Pipe outgoing)
@@ -59,6 +60,10 @@ internal sealed class InMemoryRlpxSocket : IStreamSocket
     /// <summary>Gets the number of zero-byte receives that have returned.</summary>
     public int ZeroByteReceives => Volatile.Read(ref _zeroByteReceives);
 
+    /// <summary>Gets the bytes received before the latest receive started.</summary>
+    /// <remarks>An owner that receives again has handled what it received before, for example written it to its pipe.</remarks>
+    public long ReceivedBeforeLastReceive => Interlocked.Read(ref _receivedBeforeLastReceive);
+
     public bool IsClosed => _closed;
 
     public IPEndPoint? RemoteEndpoint => null;
@@ -75,6 +80,7 @@ internal sealed class InMemoryRlpxSocket : IStreamSocket
 
     public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken)
     {
+        Interlocked.Exchange(ref _receivedBeforeLastReceive, Interlocked.Read(ref _received));
         while (true)
         {
             ObjectDisposedException.ThrowIf(_closed, this);

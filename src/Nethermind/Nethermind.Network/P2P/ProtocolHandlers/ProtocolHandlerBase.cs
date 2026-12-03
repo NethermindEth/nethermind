@@ -14,6 +14,7 @@ using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Utils;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -253,6 +254,30 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         /// <inheritdoc cref="HandleInBackground{TReq, TRes}(ZeroPacket, Func{TReq, CancellationToken, Task{TRes}})"/>
         protected void HandleInBackground<TReq>(ZeroPacket message, Func<TReq, CancellationToken, ValueTask> handle) where TReq : P2PMessage =>
             BackgroundTaskScheduler.TryScheduleBackgroundTask(DeserializeAndReport<TReq>(message), handle);
+
+        /// <summary>
+        /// Deserializes <paramref name="message"/> into a request that leases the packet's buffer, and schedules
+        /// <paramref name="handle"/> on the background task scheduler.
+        /// </summary>
+        /// <remarks>
+        /// The leased buffer counts against the handler's retained-byte budget for sync-serve requests until the request finishes,
+        /// so a peer cannot hold more than that budget in queued requests. Ownership is as for
+        /// <see cref="HandleInBackground{TReq, TRes}(ZeroPacket, Func{TReq, CancellationToken, ValueTask{TRes}})"/>.
+        /// </remarks>
+        private protected void HandleLeasingRequestInBackground<TReq, TRes>(ZeroPacket message, Func<TReq, CancellationToken, ValueTask<TRes>> handle)
+            where TReq : P2PMessage
+            where TRes : P2PMessage
+        {
+            int leasedBytes = GetLeasedBytes(message);
+            BackgroundTaskScheduler.TryScheduleSyncServe(DeserializeAndReport<TReq>(message), handle, leasedBytes);
+        }
+
+        /// <summary>Gets the size of the buffer that a lease on the packet's content keeps from being reused.</summary>
+        private static int GetLeasedBytes(ZeroPacket packet) => packet switch
+        {
+            PooledPacket pooled => pooled.Buffer.Length,
+            _ => packet.Content.Length
+        };
 
         private TReq DeserializeAndReport<TReq>(ZeroPacket message) where TReq : P2PMessage
         {

@@ -436,8 +436,11 @@ Nethermind SendPolicy plugin. Without the option, submissions are relayed as bef
 | `eth_sendRawTransaction` | Local envelope, signature, fork and authenticated state checks, followed by execution P2P relay; blob sidecars are KZG verified |
 | `eth_sendRawTransactionSync` | Local readiness checks and execution P2P relay, followed by a bounded wait for an authenticated receipt |
 
-State methods default to `"latest"` when their block parameter is omitted. They accept an explicit `"finalized"` or `"latest"` selector,
-an authenticated block number, or an EIP-1898 object naming its hash/number.
+State methods default to `"latest"` when their block parameter is omitted. They
+accept `"latest"`, `"safe"`, and `"finalized"` tags, an authenticated block number,
+or an EIP-1898 object naming its hash/number. The beacon light-client protocol
+supplies optimistic and finalized heads. In RPC methods that accept `"finalized"`,
+`"safe"` selects the same authenticated head and can lag a full node's `"safe"` head.
 Wallets and dapps can use `"latest"` for the recent sync-committee-authenticated
 head. Gossip advances it between recovery polls; it is not restricted to the
 older finalized block. Use `"finalized"` explicitly when finality is required.
@@ -447,9 +450,10 @@ or 24 Gnosis slots). While it is unavailable or stale, these requests trigger
 coalesced recovery and wait up to two seconds before returning `-32001`; stale data is never
 served as `latest`. Explicit block
 numbers and hashes are outside these time-based freshness gates and retain their
-separate authenticated-history bounds. Explicit `"finalized"` selectors require
-finality within one hour, otherwise they return `-32001`; an older authenticated finalized anchor can still
-authenticate explicit historical selectors and ancestry.
+separate authenticated-history bounds. Explicit `"finalized"` and `"safe"`
+selectors require finality within one hour and return `-32001` if it is stale.
+An older authenticated finalized anchor can still authenticate explicit
+historical selectors and ancestry.
 `eth_blockNumber` reports the last known height and is not a freshness check.
 `eth_syncing` takes no parameters and reports `startingBlock`, `currentBlock`,
 and `highestBlock` as hex quantities while waiting for a fresh head. The starting
@@ -528,8 +532,7 @@ the requested target, backfill activity and errors. A cold old-history request
 can exceed the HTTP deadline while backfill continues; retry after coverage
 reaches the requested range. Shutdown cancels and joins the worker before
 closing its database.
-`safe` and `earliest` return `-32001`. The beacon light-client protocol supplies
-optimistic and finalized heads. Genesis falls outside the bounded history.
+`earliest` returns `-32001` because genesis falls outside the bounded history.
 `eth_call`, `eth_estimateGas`, `eth_createAccessList`, and `eth_simulateV1` use
 the same fresh authenticated optimistic head for `"pending"` and `"latest"`.
 `debug_traceCall` rejects `"pending"` as full Nethermind does. The light client
@@ -840,8 +843,9 @@ This has the checkpoint and sync-committee security assumptions of an Ethereum
 light client, rather than independent validation of every execution block.
 Peers can withhold data, but forged proof results fail verification.
 Synchronization retries with bounded per-request deadlines and retains the last verified head on
-failure. Explicit `"finalized"` reads fail once verified finality is over one hour old;
-optimistic `"latest"` reads require a signed head within ten current beacon slots. Local time must be accurate.
+failure. Explicit `"finalized"` and `"safe"` reads fail once verified finality is
+over one hour old. Optimistic `"latest"` reads require a signed head within ten
+current beacon slots. Local time must be accurate.
 The verified committee chain and latest finalized head are persisted with
 atomic writes and revalidated from the original checkpoint on restart.
 The in-memory execution proof cache is not persisted. Availability depends on a

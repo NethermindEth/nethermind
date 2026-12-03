@@ -35,6 +35,7 @@ public sealed class TransactionTraceBoundary : IBlockTracer
     internal IBlockTracer Inner => _inner;
 
     internal IPrefixStateSeedSource? Seeds => _seeds;
+    internal Block? SeedBlock { get; private init; }
     internal bool IsExecutionRequired { get; set; }
     internal bool HasExecuted { get; set; }
     private bool CompletesBeforeTransactions { get; init; }
@@ -58,9 +59,10 @@ public sealed class TransactionTraceBoundary : IBlockTracer
     /// <param name="index">The target's index in the block. An index that does not hold the target falls back to the
     /// lookup by hash.</param>
     /// <param name="seeds">Where the state before the target may come from instead of replaying the prefix.</param>
+    /// <param name="seedBlock">The original block when the replay replaces its body with a synthetic call.</param>
     /// <returns>The original tracer for a null hash or reward tracing; otherwise a completion boundary.</returns>
-    internal static IBlockTracer WrapAt(IBlockTracer tracer, Hash256? transactionHash, int index, IPrefixStateSeedSource? seeds = null) =>
-        transactionHash is null || tracer.IsTracingRewards ? tracer : new TransactionTraceBoundary(tracer, transactionHash, seeds) { KnownIndex = index };
+    internal static IBlockTracer WrapAt(IBlockTracer tracer, Hash256? transactionHash, int index, IPrefixStateSeedSource? seeds = null, Block? seedBlock = null) =>
+        transactionHash is null || tracer.IsTracingRewards ? tracer : new TransactionTraceBoundary(tracer, transactionHash, seeds) { KnownIndex = index, SeedBlock = seedBlock };
 
     /// <summary>The index of the target for <see cref="WrapAt"/> from the stored receipts of <paramref name="block"/>,
     /// when <paramref name="seeds"/> may skip the prefix of that block that would otherwise be hashed to find it.</summary>

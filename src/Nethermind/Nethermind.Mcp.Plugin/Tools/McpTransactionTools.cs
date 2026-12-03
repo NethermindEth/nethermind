@@ -2061,7 +2061,6 @@ internal sealed class McpTransactionTools(
         TxType.EIP1559 => "EIP-1559",
         TxType.Blob => "blob (EIP-4844)",
         TxType.SetCode => "set-code (EIP-7702)",
-        TxType.DepositTx => "deposit (OP Stack)",
         _ => $"type 0x{(int)type:x}"
     };
 

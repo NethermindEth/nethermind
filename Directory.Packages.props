@@ -69,7 +69,6 @@
     <PackageVersion Include="Nethermind.Libp2p.Protocols.Noise" Version="1.2.0" />
     <PackageVersion Include="Nethermind.Libp2p.Protocols.Ping" Version="1.2.0" />
     <PackageVersion Include="Nethermind.Libp2p.Protocols.Pubsub" Version="1.2.0" />
-    <PackageVersion Include="Nethermind.Libp2p.Protocols.PubsubPeerDiscovery" Version="1.2.0" />
     <PackageVersion Include="Nethermind.Libp2p.Protocols.Quic" Version="1.2.0" />
     <PackageVersion Include="Nethermind.Libp2p.Protocols.Yamux" Version="1.2.0" />
     <PackageVersion Include="Nethermind.MclBindings" Version="4.30.0.124" />

@@ -568,7 +568,7 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
     }
 
     private static bool IsFinalizedTag(JsonElement selector) =>
-        selector.ValueKind == JsonValueKind.String && selector.ValueEquals("finalized"u8);
+        selector.ValueKind == JsonValueKind.String && (selector.ValueEquals("finalized"u8) || selector.ValueEquals("safe"u8));
 
     private static bool IsPendingTag(JsonElement selector) =>
         selector.ValueKind == JsonValueKind.String && selector.ValueEquals("pending"u8);
@@ -770,7 +770,6 @@ internal sealed partial class RpcBackend(IExecutionStateSource execution, Func<V
     private static void RejectUnavailableTag(JsonElement selector)
     {
         if (IsPendingTag(selector)) throw new RpcException(-32001, "Pending state cannot be authenticated from execution peers.");
-        if (selector.ValueEquals("safe"u8)) throw new RpcException(-32001, "A distinct authenticated safe execution head is unavailable; select finalized or latest explicitly.");
         if (selector.ValueEquals("earliest"u8)) throw new RpcException(-32001, "Genesis is outside the bounded authenticated history; use a recent block selector.");
     }
 
