@@ -189,7 +189,10 @@ internal class EpochSwitchManager(
 
         if (epochSwitchInCache.Count == 1)
         {
-            return epochSwitchInCache[0];
+            // A replay of a noncanonical block, such as a trace, caches it too, so a lone match is checked against
+            // the canonical chain; on a mismatch the caller falls back to searching the chain.
+            BlockRoundInfo cached = epochSwitchInCache[0];
+            return Tree.FindHeader(cached.BlockNumber) is { } canonical && canonical.Hash != cached.Hash ? null : cached;
         }
 
         if (epochSwitchInCache.Count == 0)
