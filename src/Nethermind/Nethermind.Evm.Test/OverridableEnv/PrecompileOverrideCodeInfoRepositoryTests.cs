@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using Nethermind.Blockchain;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
@@ -377,5 +378,203 @@ public class PrecompileOverrideCodeInfoRepositoryTests
             Assert.That(codeInfo.CodeSpan, Is.SequenceEqualTo(eip7702Enabled ? targetCode : designator));
             Assert.That(delegation, Is.EqualTo(eip7702Enabled ? target : null));
         }
+    }
+
+    private static readonly IReleaseSpec SetCodeFromSpec = new Amsterdam { IsEip8298Enabled = true };
+    private static readonly Address Precompile = IdentityPrecompile.Address;
+    private static readonly Address Destination = Address.FromNumber(0x123456);
+    private static readonly byte[] CodeA = [0x60, 0x0a, 0x00];
+    private static readonly byte[] CodeB = [0x60, 0x0b, 0x00];
+
+    /// <summary>
+    /// Code at an overridden precompile address can replace itself, with SETCODEFROM (EIP-8298) for example: a block
+    /// access list worker serves the current code, the override's code again after a revert to its hash, and leaves the
+    /// env's store as it is.
+    /// </summary>
+    [Test]
+    public void GetCachedCodeInfo_at_overridden_precompile_address_follows_its_code_hash()
+    {
+        IWorldState state = TestWorldStateFactory.CreateForTest();
+        using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
+        CodeOverrideStore store = new();
+        MovedPrecompileCodeInfoRepository repository = CreateWorkerRepository(state, store,
+            new() { [Precompile] = new() { Code = CodeA } }, out TracedAccessWorldState worker, out _);
+        (CodeInfo overrideCode, _, ValueHash256 overrideHash) = store.Code[Precompile];
+
+        Assert.That(Lookup(), Is.SameAs(overrideCode), "override");
+        Snapshot beforeAdoption = worker.TakeSnapshot();
+        worker.AdoptCode(Precompile, ValueKeccak.Compute(CodeB), CodeB, SetCodeFromSpec);
+        Assert.That(Lookup().Code.ToArray(), Is.EqualTo(CodeB), "adopted");
+        Snapshot afterAdoption = worker.TakeSnapshot();
+        worker.InsertCode(Precompile, ValueKeccak.OfAnEmptyString, ReadOnlyMemory<byte>.Empty, SetCodeFromSpec);
+        Assert.That(Lookup(), Is.SameAs(CodeInfo.Empty), "emptied");
+        worker.Restore(afterAdoption);
+        Assert.That(Lookup().Code.ToArray(), Is.EqualTo(CodeB), "restored adoption");
+        worker.Restore(beforeAdoption);
+        Assert.That(Lookup(), Is.SameAs(overrideCode), "restored override");
+
+        (CodeInfo storedCode, _, ValueHash256 storedHash) = store.Code[Precompile];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(storedCode, Is.SameAs(overrideCode), "store entry: code");
+            Assert.That(storedHash, Is.EqualTo(overrideHash), "store entry: hash");
+        }
+
+        CodeInfo Lookup() => repository.GetCachedCodeInfo(Precompile, followDelegation: true, SetCodeFromSpec, out _);
+    }
+
+    [Test]
+    public void GetPrecompile_at_overridden_precompile_address_and_move_destination_records_no_access()
+    {
+        IWorldState state = TestWorldStateFactory.CreateForTest();
+        using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
+        CodeOverrideStore store = new();
+        MovedPrecompileCodeInfoRepository repository = CreateWorkerRepository(state, store,
+            new() { [Precompile] = new() { Code = CodeA, MovePrecompileToAddress = Destination } }, out _, out BlockAccessListAtIndex slice);
+
+        AssertProbes("override");
+        state.InsertCode(Precompile, CodeB, SetCodeFromSpec);
+        AssertProbes("changed");
+
+        repository.GetCachedCodeInfo(Precompile, followDelegation: true, SetCodeFromSpec, out _);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(slice.AccountCount, Is.EqualTo(1), "after a code lookup");
+            Assert.That(slice.HasAccount(Precompile), Is.True, "after a code lookup");
+        }
+
+        void AssertProbes(string step)
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(repository.GetPrecompile(Precompile, SetCodeFromSpec), Is.Null, $"{step}: overridden address");
+                Assert.That(repository.GetPrecompile(Destination, SetCodeFromSpec), Is.SameAs(IdentityPrecompile.Instance), $"{step}: destination");
+                Assert.That(slice.AccountCount, Is.Zero, $"{step}: recorded accounts");
+            }
+        }
+    }
+
+    /// <summary>
+    /// With retained native dispatch the lookup records no access either: an overridden address that keeps its env's
+    /// precompile answers with it, even when the worker's own repository has none there, and a code override at an
+    /// ordinary address leaves the answer to the worker's repository.
+    /// </summary>
+    [Test]
+    public void GetPrecompile_with_retained_native_dispatch_records_no_access()
+    {
+        Address dynamic = TestItem.AddressB;
+        Address ordinary = TestItem.AddressC;
+        IPrecompile workerPrecompile = Sha256Precompile.Instance;
+        IWorldState state = TestWorldStateFactory.CreateForTest();
+        using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
+        ICodeInfoRepository envInner = Substitute.For<ICodeInfoRepository>();
+        envInner.GetPrecompile(dynamic, SetCodeFromSpec).Returns(IdentityPrecompile.Instance);
+        envInner.GetPrecompile(ordinary, SetCodeFromSpec).Returns((IPrecompile?)null);
+        ICodeInfoRepository workerInner = Substitute.For<ICodeInfoRepository>();
+        workerInner.GetPrecompile(dynamic, SetCodeFromSpec).Returns((IPrecompile?)null);
+        workerInner.GetPrecompile(ordinary, SetCodeFromSpec).Returns(workerPrecompile);
+        CodeOverrideStore store = new();
+        state.ApplyStateOverridesNoCommit(new OverridableCodeInfoRepository(envInner, state, store, new(disableOnAccountOverride: false)),
+            new() { [dynamic] = new() { Code = CodeA }, [ordinary] = new() { Code = CodeA } }, SetCodeFromSpec);
+        // Written to the backing state, not through the worker, so the worker's slice starts empty.
+        state.InsertCode(dynamic, CodeB, SetCodeFromSpec);
+        TracedAccessWorldState worker = new(state, false);
+        BlockAccessListAtIndex slice = new();
+        worker.SetGeneratingBlockAccessList(slice);
+        MovedPrecompileCodeInfoRepository repository = new(workerInner, worker, store);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(repository.GetPrecompile(dynamic, SetCodeFromSpec), Is.SameAs(IdentityPrecompile.Instance), "retained native dispatch");
+            Assert.That(repository.GetPrecompile(ordinary, SetCodeFromSpec), Is.SameAs(workerPrecompile), "ordinary address");
+            Assert.That(slice.AccountCount, Is.Zero, "recorded accounts");
+        }
+    }
+
+    /// <summary>
+    /// Under a policy that retains native dispatch, a worker that rebuilt a view at an overridden precompile address
+    /// answers each later override's dispatch in both lookups, though it sees the same code hash at each lookup.
+    /// </summary>
+    [Test]
+    public void Worker_lookups_follow_each_override_dispatch_at_the_same_code_hash()
+    {
+        Address moveTarget = Sha256Precompile.Address;
+        IWorldState state = TestWorldStateFactory.CreateForTest();
+        using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
+        CodeOverrideStore store = new();
+        OverridableCodeInfoRepository env = new(new EthereumCodeInfoRepository(state), state, store, new(disableOnAccountOverride: false));
+        TracedAccessWorldState worker = new(state, false);
+        worker.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
+        MovedPrecompileCodeInfoRepository repository = new(new EthereumCodeInfoRepository(worker), worker, store);
+
+        // The move target keeps its own native dispatch, so the move must win over its entry.
+        Apply("retained", IdentityPrecompile.Instance, new() { [Precompile] = new() { Code = CodeA }, [moveTarget] = new() { Code = CodeA } });
+        Apply("moved away", null, new() { [Precompile] = new() { Code = CodeA, MovePrecompileToAddress = moveTarget } });
+        Assert.That(repository.GetPrecompile(moveTarget, SetCodeFromSpec), Is.SameAs(IdentityPrecompile.Instance), "move target");
+        Apply("retained again", IdentityPrecompile.Instance, new() { [Precompile] = new() { Code = CodeA } });
+
+        // Each application is followed by the same code write, so the worker sees the same code hash at each lookup.
+        void Apply(string step, IPrecompile? expected, Dictionary<Address, AccountOverride> overrides)
+        {
+            state.ApplyStateOverridesNoCommit(env, overrides, SetCodeFromSpec);
+            state.InsertCode(Precompile, CodeB, SetCodeFromSpec);
+            CodeInfo codeInfo = repository.GetCachedCodeInfo(Precompile, followDelegation: false, SetCodeFromSpec, out _);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(repository.GetPrecompile(Precompile, SetCodeFromSpec), Is.SameAs(expected), $"{step}: lookup");
+                Assert.That(codeInfo.Precompile, Is.SameAs(expected), $"{step}: code lookup");
+                Assert.That(codeInfo.Code.ToArray(), Is.EqualTo(CodeB), $"{step}: code");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A reset that gives a retained override another precompile of the same type changes both lookups to it, though
+    /// the worker had rebuilt a view at the same code hash with the first one.
+    /// </summary>
+    [Test]
+    public void Worker_lookups_follow_a_reset_to_another_precompile_of_the_same_type()
+    {
+        IPrecompile first = Substitute.For<IPrecompile>();
+        IPrecompile second = Substitute.For<IPrecompile>();
+        IPrecompile active = first;
+        IWorldState state = TestWorldStateFactory.CreateForTest();
+        using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
+        ICodeInfoRepository envInner = Substitute.For<ICodeInfoRepository>();
+        envInner.GetPrecompile(Precompile, SetCodeFromSpec).Returns(_ => active);
+        CodeOverrideStore store = new();
+        OverridableCodeInfoRepository env = new(envInner, state, store, new(disableOnAccountOverride: false));
+        TracedAccessWorldState worker = new(state, false);
+        worker.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
+        MovedPrecompileCodeInfoRepository repository = new(new EthereumCodeInfoRepository(worker), worker, store);
+
+        state.ApplyStateOverridesNoCommit(env, new() { [Precompile] = new() { Code = CodeA } }, SetCodeFromSpec);
+        state.InsertCode(Precompile, CodeB, SetCodeFromSpec);
+        Assert.That(Lookup().Precompile, Is.SameAs(first), "first");
+
+        // The reset sees the installed code hash, so only the new precompile rebuilds the entry.
+        state.InsertCode(Precompile, CodeA, SetCodeFromSpec);
+        active = second;
+        state.ApplyStateOverridesNoCommit(env, null, SetCodeFromSpec);
+        state.InsertCode(Precompile, CodeB, SetCodeFromSpec);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second.GetType(), Is.SameAs(first.GetType()), "same runtime type");
+            Assert.That(repository.GetPrecompile(Precompile, SetCodeFromSpec), Is.SameAs(second), "lookup");
+            Assert.That(Lookup().Precompile, Is.SameAs(second), "code lookup");
+        }
+
+        CodeInfo Lookup() => repository.GetCachedCodeInfo(Precompile, followDelegation: false, SetCodeFromSpec, out _);
+    }
+
+    /// <summary>Applies <paramref name="overrides"/> as the RPC routes do and wraps a block access list worker over <paramref name="state"/>.</summary>
+    private static MovedPrecompileCodeInfoRepository CreateWorkerRepository(IWorldState state, CodeOverrideStore store,
+        Dictionary<Address, AccountOverride> overrides, out TracedAccessWorldState worker, out BlockAccessListAtIndex slice)
+    {
+        state.ApplyStateOverridesNoCommit(new OverridableCodeInfoRepository(new EthereumCodeInfoRepository(state), state, store), overrides, SetCodeFromSpec);
+        worker = new TracedAccessWorldState(state, false);
+        slice = new BlockAccessListAtIndex();
+        worker.SetGeneratingBlockAccessList(slice);
+        return new MovedPrecompileCodeInfoRepository(new EthereumCodeInfoRepository(worker), worker, store);
     }
 }
