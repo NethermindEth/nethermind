@@ -317,7 +317,7 @@ public class RlpxHostIntegrationTests
         return node!;
     }
 
-    internal static IContainer CreateFilterContainer(bool filterEnabled, bool subnetBucketing,
+    internal static IContainer CreateFilterContainer(bool filterEnabled, bool subnetBucketing, string? externalIp = null,
         IPrivilegedIpProvider? privilegedIpProvider = null, int connectTimeoutMs = 2000)
     {
         NetworkConfig networkConfig = new()
@@ -326,13 +326,14 @@ public class RlpxHostIntegrationTests
             P2PPort = GetAvailablePort(),
             FilterPeersByRecentIp = filterEnabled,
             FilterPeersBySameSubnet = subnetBucketing,
+            ExternalIp = externalIp,
             MaxActivePeers = 50,
             ConnectTimeoutMs = connectTimeoutMs
         };
 
         IIPResolver ipResolver = Substitute.For<IIPResolver>();
         ipResolver.Resolve(Arg.Any<CancellationToken>())
-            .Returns(new ValueTask<IIPResolver.NethermindIp>(new IIPResolver.NethermindIp(IPAddress.Loopback, IPAddress.None)));
+            .Returns(new ValueTask<IIPResolver.NethermindIp>(new IIPResolver.NethermindIp(IPAddress.Loopback, externalIp is null ? IPAddress.None : IPAddress.Parse(externalIp))));
 
         return CreateContainer(networkConfig, ipResolver, privilegedIpProvider: privilegedIpProvider);
     }
@@ -343,7 +344,8 @@ public class RlpxHostIntegrationTests
         int port,
         NetworkListenerState? listenerState = null,
         IChannelFactory? channelFactory = null,
-        IPrivilegedIpProvider? privilegedIpProvider = null)
+        IPrivilegedIpProvider? privilegedIpProvider = null,
+        ILogManager? logManager = null)
     {
         NetworkConfig networkConfig = new()
         {
@@ -356,7 +358,7 @@ public class RlpxHostIntegrationTests
         IIPResolver ipResolver = Substitute.For<IIPResolver>();
         ipResolver.Resolve(Arg.Any<CancellationToken>()).Returns(
             new ValueTask<IIPResolver.NethermindIp>(new IIPResolver.NethermindIp(resolvedLocalIp, IPAddress.Loopback)));
-        return CreateContainer(networkConfig, ipResolver, listenerState, channelFactory, privilegedIpProvider);
+        return CreateContainer(networkConfig, ipResolver, listenerState, channelFactory, privilegedIpProvider, logManager);
     }
 
     private static IContainer CreateContainer(
@@ -364,13 +366,14 @@ public class RlpxHostIntegrationTests
         IIPResolver ipResolver,
         NetworkListenerState? listenerState = null,
         IChannelFactory? channelFactory = null,
-        IPrivilegedIpProvider? privilegedIpProvider = null)
+        IPrivilegedIpProvider? privilegedIpProvider = null,
+        ILogManager? logManager = null)
     {
         ContainerBuilder builder = new();
         builder.RegisterModule(new NetworkModule(new ConfigProvider(networkConfig)));
         builder.RegisterInstance(networkConfig);
         builder.RegisterInstance(ipResolver);
-        builder.RegisterInstance(LimboLogs.Instance).As<ILogManager>();
+        builder.RegisterInstance(logManager ?? LimboLogs.Instance).As<ILogManager>();
         builder.RegisterInstance(Substitute.For<IMessageSerializationService>());
         builder.RegisterInstance<IHandshakeService>(new StubHandshakeService());
         builder.RegisterInstance(Substitute.For<ISessionMonitor>());

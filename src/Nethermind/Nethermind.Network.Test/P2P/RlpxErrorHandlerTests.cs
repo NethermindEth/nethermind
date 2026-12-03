@@ -5,10 +5,12 @@ using System;
 using System.Collections.Generic;
 using System.Net.Sockets;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Logging;
 using Nethermind.Network.P2P;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Stats.Model;
 using NSubstitute;
@@ -64,6 +66,23 @@ public class RlpxErrorHandlerTests
                 yield return new TestCaseData(exception, privilege, reason).SetArgDisplayNames(name, privilege.ToString());
             }
         }
+    }
+
+    [TestCaseSource(nameof(ExpectedCommunicationExceptions))]
+    public void Expected_communication_exception_is_logged_at_trace(Exception exception)
+    {
+        TestLogger logger = new() { IsDebug = false, IsInfo = false, IsWarn = false, IsError = false };
+
+        RlpxErrorHandler.TryHandle(Substitute.For<ISession>(), exception, new ILogger(logger));
+
+        Assert.That(logger.LogList, Has.Some.Contains(exception.GetType().Name));
+    }
+
+    private static IEnumerable<TestCaseData> ExpectedCommunicationExceptions()
+    {
+        yield return new TestCaseData(new RlpReaderException("malformed message")).SetArgDisplayNames("RLP");
+        yield return new TestCaseData(new SocketException((int)SocketError.ConnectionReset)).SetArgDisplayNames("Socket");
+        yield return new TestCaseData(new RlpxReadTimeoutException()).SetArgDisplayNames("Read_timeout");
     }
 
     private class TestInternalNethermindException : Exception, IInternalNethermindException;

@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Core;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Logging;
@@ -123,17 +124,31 @@ public class RlpxHostTests
     }
 
     [Test]
-    public async Task Falls_back_to_ipv4_when_the_widened_bind_fails()
+    public async Task Falls_back_to_ipv4_when_the_widened_bind_fails([Values] bool portInUse)
     {
         if (!Socket.OSSupportsIPv6)
         {
             Assert.Ignore("IPv6 is not supported on this host.");
         }
 
-        using Socket ipv6Blocker = CreateTcpListenerSocket(IPAddress.IPv6Any, 0);
-        int port = ((IPEndPoint)ipv6Blocker.LocalEndPoint!).Port;
+        using Socket? ipv6Blocker = portInUse ? CreateTcpListenerSocket(IPAddress.IPv6Any, 0) : null;
+        int port = ipv6Blocker is null ? GetAvailablePort() : ((IPEndPoint)ipv6Blocker.LocalEndPoint!).Port;
+        IStreamListener? failedListener = null;
+        IChannelFactory? channelFactory = null;
+        if (!portInUse)
+        {
+            // Fails the IPv6 bind for another reason than the port being taken.
+            failedListener = Substitute.For<IStreamListener>();
+            failedListener.When(static l => l.Listen(Arg.Any<IPEndPoint>(), Arg.Any<int>()))
+                .Do(static _ => throw new SocketException((int)SocketError.AddressFamilyNotSupported));
+            channelFactory = Substitute.For<IChannelFactory>();
+            channelFactory.CreateStreamListener().Returns(failedListener, new TcpStreamListener(RlpxListener.CreateSocket(IPAddress.Any)));
+        }
+
+        TestLogger logger = new() { IsTrace = false, IsDebug = false, IsInfo = false, IsError = false };
         NetworkListenerState listenerState = new(IPAddress.Any, IPAddress.IPv6Any, LimboLogs.Instance);
-        await using IContainer container = CreateListenerContainer(null, IPAddress.Any, port, listenerState);
+        await using IContainer container = CreateListenerContainer(null, IPAddress.Any, port, listenerState, channelFactory,
+            logManager: new OneLoggerLogManager(new ILogger(logger)));
         IRlpxHost host = container.Resolve<IRlpxHost>();
         try
         {
@@ -142,6 +157,8 @@ public class RlpxHostTests
             {
                 Assert.That(listenerState.RlpxAddress, Is.EqualTo(IPAddress.Any));
                 Assert.That(await CanConnect(AddressFamily.InterNetwork, port), Is.True);
+                Assert.That(logger.GetSnapshot(), Has.Some.StartsWith($"Failed to bind {nameof(RlpxHost)} on"), "the failed bind is logged as a warning");
+                failedListener?.Received(1).Dispose();
             }
         }
         finally
@@ -427,7 +444,7 @@ public class RlpxHostTests
     }
 
     [Test]
-    public async Task Shutdown_closes_the_connections_and_waits_for_them()
+    public async Task Shutdown_closes_the_connections_and_waits_for_them([Values] bool outbound)
     {
         await using IContainer container = CreateFilterContainer(filterEnabled: false, subnetBucketing: false);
         RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
@@ -435,8 +452,7 @@ public class RlpxHostTests
         host.SessionDisconnected += (_, _, args) => disconnected.TrySetResult(args);
         await host.Init();
 
-        using Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, host.ListenerEndPoint!.Port));
+        using Socket peer = await ConnectPeerAsync(host, outbound);
         Assert.That(() => host.ConnectionCount, Is.EqualTo(1).After(5000, 10));
         await host.Shutdown();
 
@@ -446,8 +462,153 @@ public class RlpxHostTests
             Assert.That(host.ConnectionCount, Is.Zero);
             // The closed connection or the final sweep of shutdown reports it, whichever comes first.
             Assert.That(await disconnected.Task.WaitAsync(timeout.Token), Is.Not.Null, "the session is reported disconnected");
-            Assert.That(await ReceiveAsync(client, timeout.Token), Is.Zero, "the client sees the connection close");
+            Assert.That(await ReceiveAsync(peer, timeout.Token), Is.Zero, "the peer sees the connection close");
         }
+    }
+
+    [Test]
+    public async Task Closes_a_connection_accepted_while_shutting_down_without_publishing_a_session()
+    {
+        IStreamSocket accepted = Substitute.For<IStreamSocket>();
+        accepted.RemoteEndpoint.Returns(new IPEndPoint(IPAddress.Loopback, 30303));
+        ScriptedListener listener = new(acceptedOnShutdown: accepted);
+        await using IContainer container = CreateScriptedContainer(listener);
+        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
+        int sessions = 0;
+        host.SessionCreated += (_, _) => Interlocked.Increment(ref sessions);
+        await host.Init();
+        await listener.Accepting.Task.WaitAsync(Timeout);
+
+        await host.Shutdown();
+
+        using (Assert.EnterMultipleScope())
+        {
+            accepted.Received().Dispose();
+            Assert.That(sessions, Is.Zero);
+            Assert.That(host.ConnectionCount, Is.Zero);
+        }
+    }
+
+    [Test]
+    public async Task Clears_the_listener_address_when_the_listener_fails_while_running()
+    {
+        ScriptedListener listener = new();
+        await using IContainer container = CreateScriptedContainer(listener);
+        IRlpxHost host = container.Resolve<IRlpxHost>();
+        NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
+        try
+        {
+            await host.Init();
+            Assert.That(listenerState.RlpxAddress, Is.EqualTo(IPAddress.Loopback));
+
+            listener.Fail(new ObjectDisposedException("listener"));
+
+            Assert.That(() => listenerState.RlpxAddress, Is.Null.After(5000, 10));
+        }
+        finally
+        {
+            await host.Shutdown();
+        }
+    }
+
+    [TestCase(true, false, null, "203.0.113.1", "203.0.113.1", false, Description = "Exact match: blocks same IP")]
+    [TestCase(true, true, null, "203.0.113.1", "203.0.113.50", false, Description = "Subnet bucketing: blocks same subnet")]
+    [TestCase(false, false, null, "203.0.113.1", "203.0.113.1", true, Description = "Filtering disabled: always accepts")]
+    [TestCase(true, true, "::1", "::2", "::3", true, Description = "Subnet bucketing: exact matching in the external IP's local subnet")]
+    public async Task Filters_peers_as_configured(bool filterEnabled, bool subnetBucketing, string? externalIp, string first, string second, bool secondAccepted)
+    {
+        await using IContainer container = CreateFilterContainer(filterEnabled, subnetBucketing, externalIp);
+        IRlpxHost host = container.Resolve<IRlpxHost>();
+        try
+        {
+            bool firstContacted = host.ShouldContact(IPAddress.Parse(first));
+            bool secondContacted = host.ShouldContact(IPAddress.Parse(second));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(firstContacted, Is.True);
+                Assert.That(secondContacted, Is.EqualTo(secondAccepted));
+            }
+        }
+        finally
+        {
+            await host.Shutdown();
+        }
+    }
+
+    [Test]
+    public async Task Does_not_dial_after_shutdown()
+    {
+        IStreamSocket dialed = Substitute.For<IStreamSocket>();
+        await using IContainer container = CreateScriptedContainer(new ScriptedListener(), dialed);
+        IRlpxHost host = container.Resolve<IRlpxHost>();
+        await host.Init();
+        await host.Shutdown();
+
+        bool connected = await host.ConnectAsync(new Node(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Loopback, 30303)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(connected, Is.False);
+            await dialed.DidNotReceiveWithAnyArgs().ConnectAsync(default!, default);
+        }
+    }
+
+    [Test]
+    public async Task Releases_the_socket_of_a_dial_that_fails_to_connect()
+    {
+        IStreamSocket dialed = Substitute.For<IStreamSocket>();
+        dialed.ConnectAsync(Arg.Any<IPEndPoint>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromException(new SocketException((int)SocketError.ConnectionRefused)));
+        await using IContainer container = CreateScriptedContainer(new ScriptedListener(), dialed);
+        RlpxHost host = (RlpxHost)container.Resolve<IRlpxHost>();
+        try
+        {
+            await host.Init();
+
+            bool connected = await host.ConnectAsync(new Node(TestItem.PublicKeyA, new IPEndPoint(IPAddress.Loopback, 30303)));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(connected, Is.False);
+                dialed.Received(1).Dispose();
+                Assert.That(host.ConnectionCount, Is.Zero);
+            }
+        }
+        finally
+        {
+            await host.Shutdown();
+        }
+    }
+
+    /// <summary>Connects a socket to the host's listener, or has the host dial one.</summary>
+    /// <returns>The peer's end of the connection.</returns>
+    private static async Task<Socket> ConnectPeerAsync(RlpxHost host, bool outbound)
+    {
+        if (outbound)
+        {
+            using TcpListener listener = new(IPAddress.Loopback, 0);
+            listener.Start();
+            Assert.That(await host.ConnectAsync(new Node(TestItem.PublicKeyA, (IPEndPoint)listener.LocalEndpoint)), Is.True);
+            return await listener.AcceptSocketAsync().WaitAsync(Timeout);
+        }
+
+        Socket client = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, host.ListenerEndPoint!.Port));
+        return client;
+    }
+
+    /// <summary>Creates a host that listens with <paramref name="listener"/> and dials with <paramref name="dialed"/>.</summary>
+    private static IContainer CreateScriptedContainer(IStreamListener listener, IStreamSocket? dialed = null)
+    {
+        IChannelFactory channelFactory = Substitute.For<IChannelFactory>();
+        channelFactory.CreateStreamListener().Returns(listener);
+        if (dialed is not null)
+        {
+            channelFactory.CreateStreamSocket().Returns(dialed);
+        }
+
+        return CreateListenerContainer("127.0.0.1", IPAddress.Loopback, GetAvailablePort(), channelFactory: channelFactory);
     }
 
     /// <returns>The bytes received, or zero once the remote end closed or reset the connection.</returns>
@@ -461,5 +622,37 @@ public class RlpxHostTests
         {
             return 0;
         }
+    }
+
+    /// <summary>A listener whose one pending accept ends when the test fails it or the host shuts down.</summary>
+    /// <param name="acceptedOnShutdown">The connection that the accept returns when the host shuts down, if any.</param>
+    private sealed class ScriptedListener(IStreamSocket? acceptedOnShutdown = null) : IStreamListener
+    {
+        private readonly TaskCompletionSource<IStreamSocket> _accept = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Completes once the host waits for a connection.</summary>
+        public TaskCompletionSource Accepting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IPEndPoint? LocalEndpoint { get; private set; }
+
+        public void Listen(IPEndPoint localEndpoint, int backlog) => LocalEndpoint = localEndpoint;
+
+        public async ValueTask<IStreamSocket> AcceptAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // The shutdown cancels the accept after the host is marked as shutting down, so the connection arrives then.
+            using CancellationTokenRegistration registration = cancellationToken.Register(() =>
+            {
+                if (acceptedOnShutdown is null) _accept.TrySetCanceled(cancellationToken);
+                else _accept.TrySetResult(acceptedOnShutdown);
+            });
+            Accepting.TrySetResult();
+            return await _accept.Task;
+        }
+
+        /// <summary>Ends the pending accept with an error, as a listener that fails while the host runs.</summary>
+        public void Fail(Exception exception) => _accept.TrySetException(exception);
+
+        public void Dispose() => _accept.TrySetException(new ObjectDisposedException(nameof(ScriptedListener)));
     }
 }

@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
@@ -127,11 +128,13 @@ public class SocketRlpxConnectionTests
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
-    [TestCase(SocketRlpxConnection.MaxHandshakeLength, true)]
-    [TestCase(SocketRlpxConnection.MaxHandshakeLength + 1, false)]
-    public async Task Takes_a_handshake_message_up_to_the_size_limit(int length, bool accepted)
+    [Test]
+    public async Task Takes_a_handshake_message_up_to_the_size_limit(
+        [Values(SocketRlpxConnection.MaxHandshakeLength, SocketRlpxConnection.MaxHandshakeLength + 1)] int length,
+        [Values] HandshakeRole role)
     {
-        await using ConnectionUnderTest test = ConnectionUnderTest.Create();
+        await using ConnectionUnderTest test = ConnectionUnderTest.Create(role);
+        bool accepted = length <= SocketRlpxConnection.MaxHandshakeLength;
         int bodyLength = length - sizeof(ushort);
         byte[] prefix = [(byte)(bodyLength >> 8), (byte)bodyLength];
         test.Start();
@@ -389,13 +392,14 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
-    public async Task Handles_an_error_raised_by_a_packet_before_the_next_packet()
+    public async Task Handles_an_error_raised_by_a_packet_before_the_next_packet([Values] bool raisedByConsumer)
     {
         TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(onReceive: packet =>
         {
             // Holds the processing thread, so that the next two packets wait in its queue.
             if (packet.PacketType == 0x20) held.Task.Wait();
+            if (packet.PacketType == 0x21) throw new InvalidOperationException("consumer failure");
         });
         test.Connection.EnableSnappy();
         // Declares 5 bytes, then copies from before the start of the output.
@@ -408,7 +412,7 @@ public class SocketRlpxConnectionTests
 
         await test.Peer.SendAsync([
             .. test.Peer.Encode(0x20, first, EncodingMode.Snappy),
-            .. test.Peer.Encode(0x21, invalidSnappy, EncodingMode.Framed),
+            .. (raisedByConsumer ? test.Peer.Encode(0x21, Content(10, 3), EncodingMode.Snappy) : test.Peer.Encode(0x21, invalidSnappy, EncodingMode.Framed)),
             .. test.Peer.Encode(0x22, last, EncodingMode.Snappy)]);
         Assert.That(() => test.Connection.QueuedReceiveBytes, Is.EqualTo(queuedBytes).After(5000, 10), "the next two packets are queued");
         held.SetResult();
@@ -564,7 +568,8 @@ public class SocketRlpxConnectionTests
     [Test]
     public async Task Closes_without_a_session_handshake_when_the_handshake_service_fails([Values] HandshakeRole role)
     {
-        await using ConnectionUnderTest test = ConnectionUnderTest.Create(role);
+        TestLogger logger = new() { IsTrace = false, IsInfo = false, IsWarn = false, IsError = false };
+        await using ConnectionUnderTest test = ConnectionUnderTest.Create(role, logManager: new OneLoggerLogManager(new ILogger(logger)));
         test.Handshake.Failure = new InvalidOperationException("malformed handshake message");
         test.Start();
 
@@ -581,6 +586,7 @@ public class SocketRlpxConnectionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(sentAfterFailure, Is.Zero, "nothing is sent after the failure");
+            Assert.That(logger.GetSnapshot(), Has.Some.StartsWith("Handshake failure"), "a malformed handshake message is logged at debug");
             test.Session.DidNotReceive().Handshake(Arg.Any<PublicKey>());
         }
 
@@ -681,6 +687,44 @@ public class SocketRlpxConnectionTests
         {
             if (decoded is not null) TxDecoder.TxObjectPool.Return(decoded);
         }
+    }
+
+    [Test]
+    public async Task Reuses_the_snappy_output_up_to_64_KiB_and_resets_it([Values(0, 1, 65536, 65537)] int length)
+    {
+        byte[]? firstBuffer = null;
+        byte[]? nextBuffer = null;
+        string? nextProtocol = null;
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(onReceive: packet =>
+        {
+            if (firstBuffer is null)
+            {
+                firstBuffer = ((PooledPacket)packet).Buffer;
+                packet.Protocol = "eth";
+            }
+            else
+            {
+                nextBuffer = ((PooledPacket)packet).Buffer;
+                nextProtocol = packet.Protocol;
+            }
+        });
+        test.Connection.EnableSnappy();
+        byte[] first = Content(length, 1);
+        byte[] next = [9, 8, 7];
+        // The test pool rents exact sizes, so a smaller retained buffer is replaced rather than reused.
+        bool reused = length >= next.Length && length <= 64 * 1024;
+
+        await test.Peer.SendAsync([.. test.Peer.Encode(0x10, first, EncodingMode.Snappy), .. test.Peer.Encode(0x11, next, EncodingMode.Snappy)]);
+        await test.WaitForEventsAsync(2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(test.Packets, Is.EqualTo(new (byte, byte[])[] { (0x10, first), (0x11, next) }));
+            Assert.That(ReferenceEquals(nextBuffer, firstBuffer), Is.EqualTo(reused), "the next packet is decompressed into the retained buffer");
+            Assert.That(nextProtocol, Is.Null, "the protocol resolved for the previous packet is cleared");
+        }
+
+        await test.StopAndAssertBuffersReturnedAsync();
     }
 
     [Test]
@@ -831,6 +875,28 @@ public class SocketRlpxConnectionTests
         }
 
         Assert.That(await test.Peer.ReceiveHandshakeAsync(quickly.Token), Is.EqualTo(FakeHandshakeService.Message));
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
+    public async Task Sends_a_packet_once_the_simulated_latency_has_passed()
+    {
+        TimeSpan latency = TimeSpan.FromMilliseconds(500);
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync(sendLatency: latency);
+        byte[] content = Content(100, 1);
+        Stopwatch sending = Stopwatch.StartNew();
+
+        test.Enqueue(content);
+        (_, byte[] received) = await test.Peer.ReceivePacketAsync(test.Cancellation);
+        TimeSpan elapsed = sending.Elapsed;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(received, Is.EqualTo(content));
+            // Half, as the latency is timed with the coarser Environment.TickCount64.
+            Assert.That(elapsed, Is.GreaterThan(latency / 2), "not sent before the latency");
+        }
+
         await test.StopAndAssertBuffersReturnedAsync();
     }
 
@@ -1011,6 +1077,20 @@ public class SocketRlpxConnectionTests
     }
 
     [Test]
+    public async Task Releases_the_buffer_of_a_message_that_fails_to_serialize()
+    {
+        await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
+        PayloadMessage failing = new(Content(100, 1), static () => throw new InvalidOperationException("serialization failure")) { AdaptivePacketType = 0x10 };
+        byte[] next = Content(100, 2);
+
+        Assert.That(() => test.Connection.Enqueue(failing), Throws.InvalidOperationException);
+        test.Enqueue(next);
+
+        Assert.That((await test.Peer.ReceivePacketAsync(test.Cancellation)).Content, Is.EqualTo(next), "nothing of the failed message is sent");
+        await test.StopAndAssertBuffersReturnedAsync();
+    }
+
+    [Test]
     public async Task Closes_without_reporting_a_failed_send()
     {
         await using ConnectionUnderTest test = await ConnectionUnderTest.StartAsync();
@@ -1065,6 +1145,22 @@ public class SocketRlpxConnectionTests
                 serializer => SocketRlpxConnection.Serialize(serializer, message, ArrayPool<byte>.Shared);
             return new TestCaseData(serialize, expected).SetArgDisplayNames(name);
         }
+    }
+
+    [Test]
+    public void Gives_a_non_empty_span_when_no_size_is_requested()
+    {
+        IMessageSerializationService serializer = Substitute.For<IMessageSerializationService>();
+        serializer.When(static s => s.Serialize(Arg.Any<PayloadMessage>(), Arg.Any<IBufferWriter<byte>>())).Do(static call =>
+        {
+            IBufferWriter<byte> writer = call.Arg<IBufferWriter<byte>>();
+            writer.GetSpan()[0] = 0xc0;
+            writer.Advance(1);
+        });
+
+        (byte[] buffer, int length) = SocketRlpxConnection.Serialize(serializer, new PayloadMessage([]) { AdaptivePacketType = 0x10 }, new TrackingArrayPool());
+
+        Assert.That(Convert.ToHexStringLower(buffer, 0, length), Is.EqualTo("10c0"));
     }
 
     /// <summary>Encrypts an authenticated frame whose header body is not a well formed RLP list.</summary>
@@ -1195,7 +1291,8 @@ public class SocketRlpxConnectionTests
             Action? afterDecoding,
             Action<ZeroPacket>? onReceive,
             int overclaimedLength,
-            Func<SocketRlpxConnection, ISession>? createSession)
+            Func<SocketRlpxConnection, ISession>? createSession,
+            ILogManager logManager)
         {
             _role = role;
             (EncryptionSecrets initiator, EncryptionSecrets recipient) = NetTestVectors.GetSecretsPair();
@@ -1212,7 +1309,7 @@ public class SocketRlpxConnectionTests
                 Handshake,
                 overclaimedLength > 0 ? new OverclaimingSerializationService(serializationService, overclaimedLength) : serializationService,
                 Threads.Next(),
-                LimboLogs.Instance,
+                logManager,
                 sendLatency,
                 Frame.DefaultMaxInboundFrameSize,
                 Pool,
@@ -1277,8 +1374,9 @@ public class SocketRlpxConnectionTests
             TimeSpan sendLatency = default,
             TimeSpan? readTimeout = null,
             Func<ValueTask>? beforeDecoding = null,
-            Action<ZeroPacket>? onReceive = null)
-            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, afterDecoding: null, onReceive, overclaimedLength: 0, createSession: null);
+            Action<ZeroPacket>? onReceive = null,
+            ILogManager? logManager = null)
+            => new(role, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes: null, beforeDecoding, afterDecoding: null, onReceive, overclaimedLength: 0, createSession: null, logManager ?? LimboLogs.Instance);
 
         /// <summary>Starts the connection and completes the handshake as the peer.</summary>
         /// <param name="createSession">Creates the session instead of one that records what it is given.</param>
@@ -1294,7 +1392,7 @@ public class SocketRlpxConnectionTests
             int overclaimedLength = 0,
             Func<SocketRlpxConnection, ISession>? createSession = null)
         {
-            ConnectionUnderTest test = new(HandshakeRole.Recipient, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding, onReceive, overclaimedLength, createSession);
+            ConnectionUnderTest test = new(HandshakeRole.Recipient, privileged, maxReceiveLength, sendLatency, readTimeout, maxQueuedReceiveBytes, beforeDecoding, afterDecoding, onReceive, overclaimedLength, createSession, LimboLogs.Instance);
             test.Start();
             await test.Peer.SendAsync(FakeHandshakeService.Message);
             await test.Peer.ReceiveHandshakeAsync(test.Cancellation);
