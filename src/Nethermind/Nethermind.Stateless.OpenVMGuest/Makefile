@@ -24,7 +24,7 @@ GUEST_OBJECTS := mul.o
 # and checks them against the symbols in the linker's map of the stripped image.
 GUEST_LINK_FLAGS = --ldflags=--Map=$(SRC_DIR)/Program.ld.map
 GUEST_POST_LINK = cd "$(MAKEFILE_DIR)/../../.." && \
-	dotnet run --file scripts/ci/add-openvm-jump-targets.cs -- "$(GUEST_DIR)/bin/$(GUEST_NAME)" "$(GUEST_DIR)/Program.ld.map" && \
+	dotnet run --file scripts/ci/add-openvm-jump-targets.cs -- "$(GUEST_DIR)/Program" "$(GUEST_DIR)/Program.ld.map" && \
 	mv -f "$(GUEST_DIR)/Program.ld.map" "$(GUEST_DIR)/bin/link-$(GUEST_NAME).map"
 
 # BIN_DIR must be set before the include - BFLAT_REFS expands it.

@@ -19,12 +19,16 @@ foreach (var (length, header) in new[] { (0, "0a00"), (127, "0a7f"), (128, "0a80
 var digest = Convert.FromHexString("941ae43ceb9c3dc1a447e3ab5534fdb7e0cc6f8544bc2bb543c4797ee91fab3f");
 var values = EreServer.OpenVMPublicValues(digest);
 var real = Response(values, Convert.FromHexString("10b5bdc2ad01"));
+var error = Convert.FromHexString("12056572726f72");
 Assert(Convert.ToHexStringLower(real.AsSpan(0, 6)) == "0a89020a8002", "the response layout of ere-server");
 foreach (var (name, response, expected) in new (string, byte[], byte[]?)[]
 {
     ("response", real, values),
     ("fields of every wire type", Response(values, Convert.FromHexString("10011900000000000000002d00000000")), values),
-    ("an error", Convert.FromHexString("12056572726f72"), null),
+    ("an error", error, null),
+    ("ok, then an error", [.. real, .. error], null),
+    ("an error, then ok", [.. error, .. real], values),
+    ("ok merged with a later ok", [.. real, .. Delimited(1, Convert.FromHexString("1001"))], values),
     ("a response cut short", real[..200], null),
     ("a field longer than the message", Convert.FromHexString("0a05aabb"), null),
     ("an unfinished varint", Convert.FromHexString("0a89"), null),

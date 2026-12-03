@@ -63,7 +63,7 @@ TRIM_FLAGS ?= --no-stacktrace-data --ldflags=--strip-all
 GUEST_OBJECTS ?=
 
 # Flags a guest adds to bflat's, and a command that finishes the linked image,
-# bin/$(GUEST_NAME).
+# Program, before it replaces bin/$(GUEST_NAME).
 GUEST_LINK_FLAGS ?=
 GUEST_POST_LINK ?=
 
@@ -187,9 +187,9 @@ build: dotnet-build $(addprefix $(GUEST_DIR)/,$(GUEST_OBJECTS))
 	if [ -z "$$len" ]; then echo "error: could not read __embedded_resourcedata from the ILC map" >&2; exit 1; fi; \
 	if [ "$$len" != "0" ]; then echo "error: the guest image embeds $$len bytes of manifest resources; the guest reads none, find the assembly that added them" >&2; exit 1; fi; \
 	echo "Resource verification: OK - no manifest resources in the guest image"
-	mkdir -p $(GUEST_DIR)/bin && \
-		mv -f $(GUEST_DIR)/Program $(GUEST_DIR)/bin/$(GUEST_NAME)
+	mkdir -p $(GUEST_DIR)/bin
 	$(GUEST_POST_LINK)
+	mv -f $(GUEST_DIR)/Program $(GUEST_DIR)/bin/$(GUEST_NAME)
 	@# The flat ROM image and instruction section bflat writes beside an Airbender ELF.
 	@for ext in bin text; do \
 		if [ -f $(GUEST_DIR)/Program.$$ext ]; then mv -f $(GUEST_DIR)/Program.$$ext $(GUEST_DIR)/bin/$(GUEST_NAME).$$ext; fi; \

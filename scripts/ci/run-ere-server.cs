@@ -46,8 +46,12 @@ try
     container = run.Output.Trim();
 
     using var http = new HttpClient { Timeout = TimeSpan.FromHours(2) };
+    var startup = Stopwatch.StartNew();
     while (!await Healthy(http))
     {
+        if (startup.Elapsed > TimeSpan.FromMinutes(15))
+            return Fail("ere-server was not healthy after 15 minutes");
+
         var inspect = await ScriptProcess.Run("docker", ["inspect", "-f", "{{.State.Running}}", container], CancellationToken.None);
         if (inspect.Output.Trim() != "true")
             return Fail("ere-server stopped before it was healthy");

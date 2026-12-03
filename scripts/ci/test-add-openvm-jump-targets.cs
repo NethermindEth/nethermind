@@ -1,6 +1,7 @@
 #!/usr/bin/env dotnet
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
+#:property PublishAot=false
 #:include script-process.helpers.cs
 
 using System.Buffers.Binary;
@@ -90,6 +91,19 @@ try
     unreadSwitch[33] = Jr(T3);
     File.WriteAllText(map, Map(0x10));
     await Refused(elf, Elf(243, 0x800, Table1, Data, unreadSwitch), "a switch whose table is not read", map);
+
+    // clang's switch with 4097 cases, the last of them 0x14, over the table of RyuJIT's, whose jump is cut. The others
+    // are 0x84, the last instruction, so that no entry read as a relative pointer refers to 0x14.
+    var longSwitch = code.ToArray();
+    longSwitch[26] = Nop();
+    var longTable = new byte[4097 * 4];
+    for (var k = 0; k < 4097; k++)
+        BinaryPrimitives.WriteInt32LittleEndian(longTable.AsSpan(k * 4), (int)(Text + (k < 4096 ? 0x84u : 0x14u) - Table1));
+    File.WriteAllText(map, Map(0x14));
+    File.WriteAllBytes(elf, Elf(243, 0x800, Table1, Data, longSwitch, longTable));
+    result = await Run(elf, map);
+    Assert(result.Code == 0 && JumpTable(File.ReadAllBytes(elf)).Contains(Text + 0x14), $"exit {result.Code}: {result.Output}{result.Error}");
+    Pass("a switch of 4097 cases");
     Console.WriteLine($"Passed {count} tests.");
 }
 finally
@@ -130,10 +144,12 @@ void Pass(string name)
 }
 
 // Three PT_LOADs: text (R+X), rodata (R) and data (R+W)
-byte[] Elf(ushort machine, int textOffset, uint rodataAddress, uint dataAddress, uint[]? instructions = null)
+byte[] Elf(ushort machine, int textOffset, uint rodataAddress, uint dataAddress, uint[]? instructions = null, byte[]? tables = null)
 {
     instructions ??= code;
-    var elf = new byte[0x3000];
+    tables ??= rodata;
+    var dataOffset = 0x1000 + ((tables.Length + 0xfff) & ~0xfff);
+    var elf = new byte[dataOffset + 0x1000];
     BinaryPrimitives.WriteUInt32LittleEndian(elf, 0x464C457F);
     elf[4] = 2;
     elf[5] = 1;
@@ -148,11 +164,11 @@ byte[] Elf(ushort machine, int textOffset, uint rodataAddress, uint dataAddress,
     BinaryPrimitives.WriteUInt16LittleEndian(elf.AsSpan(0x38), 3);
     for (var i = 0; i < instructions.Length; i++)
         BinaryPrimitives.WriteUInt32LittleEndian(elf.AsSpan(textOffset + i * 4), instructions[i]);
-    rodata.CopyTo(elf, 0x1000);
-    data.CopyTo(elf, 0x2000);
+    tables.CopyTo(elf, 0x1000);
+    data.CopyTo(elf, dataOffset);
     Header(0, 5, textOffset, Text, code.Length * 4);
-    Header(1, 4, 0x1000, rodataAddress, rodata.Length);
-    Header(2, 6, 0x2000, dataAddress, data.Length);
+    Header(1, 4, 0x1000, rodataAddress, tables.Length);
+    Header(2, 6, dataOffset, dataAddress, data.Length);
     return elf;
 
     void Header(int index, uint flags, int offset, uint address, int size)

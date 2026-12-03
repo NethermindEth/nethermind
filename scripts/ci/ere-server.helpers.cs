@@ -28,9 +28,16 @@ static class EreServer
         return request;
     }
 
-    // ExecuteResponse { ExecuteOk ok = 1 { bytes public_values = 1; ... } }, null for any other response
-    internal static byte[]? PublicValues(byte[] response) =>
-        Field(response, 1) is { } ok ? Field(ok, 1) : null;
+    // ExecuteResponse { oneof result { ExecuteOk ok = 1 { bytes public_values = 1; ... }; string err = 2; } }, null
+    // for any other response. Protobuf keeps the last member of a oneof, and merges a repeated ok as if concatenated.
+    internal static byte[]? PublicValues(byte[] response)
+    {
+        byte[]? ok = null;
+        foreach (var (number, payload) in Delimited(response) ?? [])
+            ok = number switch { 1 => [.. ok ?? [], .. payload], 2 => null, _ => ok };
+
+        return ok is null ? null : Delimited(ok)?.LastOrDefault(field => field.Number == 1).Payload;
+    }
 
     // OpenVM publishes 32 bytes, the digest, in public values of a fixed size
     internal static byte[] OpenVMPublicValues(byte[] digest)
@@ -40,11 +47,10 @@ static class EreServer
         return values;
     }
 
-    // The last length-delimited field of the number, as protobuf merges them; null if there is none or the message is
-    // malformed
-    private static byte[]? Field(byte[] message, int number)
+    // The length-delimited fields of a message in order, null if the message is malformed
+    private static List<(ulong Number, byte[] Payload)>? Delimited(byte[] message)
     {
-        byte[]? found = null;
+        var fields = new List<(ulong Number, byte[] Payload)>();
         var at = 0;
         while (at < message.Length)
         {
@@ -63,8 +69,7 @@ static class EreServer
                 case 2:
                     if (Varint(message, ref at) is not { } size || size > (ulong)(message.Length - at))
                         return null;
-                    if (key >> 3 == (ulong)number)
-                        found = message[at..(at + (int)size)];
+                    fields.Add((key >> 3, message[at..(at + (int)size)]));
                     at += (int)size;
                     break;
                 case 5:
@@ -75,7 +80,7 @@ static class EreServer
             }
         }
 
-        return at == message.Length ? found : null;
+        return at == message.Length ? fields : null;
     }
 
     private static ulong? Varint(byte[] message, ref int at)

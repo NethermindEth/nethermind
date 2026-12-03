@@ -201,7 +201,7 @@ int AddSwitchCases(long? @base, uint[] instructions, int add, ulong start)
     }
 
     var k = 0;
-    for (; table is { } t && k < 4096; k++)
+    for (; table is { } t; k++)
     {
         var segment = loads.FirstOrDefault(s => (ulong)t + (ulong)k * 4 >= s.Address && (ulong)t + (ulong)k * 4 + 4 <= s.Address + s.FileSize);
         if (segment.Type != PtLoad)
