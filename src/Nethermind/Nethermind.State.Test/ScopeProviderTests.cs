@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Autofac;
@@ -613,6 +614,61 @@ public class ScopeProviderTests(bool useFlat)
         {
             Assert.DoesNotThrow(() => scope.HintBal(bal));
             // Dispose exits the using — must not throw either (covers the Cancel path).
+        }
+    }
+
+    [Test]
+    public async Task Test_Commit_CancelsAndDrainsActiveHintBal()
+    {
+        Assume.That(!Core.Cpu.RuntimeInformation.IsSingleProcessor, "HintBal runs inline on single-processor hosts");
+
+        using Context ctx = new(useFlat, UnavailableStateHeaderProvider.Instance);
+        Hash256 stateRoot = CommitBaseState(ctx);
+
+        int accountCount = Math.Max(64, Environment.ProcessorCount * 4);
+        ReadOnlyAccountChanges[] accounts = new ReadOnlyAccountChanges[accountCount];
+        for (int i = 0; i < accountCount; i++)
+        {
+            accounts[i] = Build.An.AccountChanges.WithAddress(Address.FromNumber((UInt256)(i + 1))).TestObject;
+        }
+
+        ReadOnlyBlockAccessList bal = Build.A.BlockAccessList.WithAccountChanges(accounts).TestObject;
+        using ManualResetEventSlim hintEntered = new(false);
+        using ManualResetEventSlim releaseHint = new(false);
+        using ManualResetEventSlim commitStarted = new(false);
+        BlockingBalSink sink = new(hintEntered, releaseHint);
+
+        using IWorldStateScopeProvider.IScope scope = ctx.ScopeProvider.BeginScope(HeaderAt(stateRoot, 1));
+        Task hintTask = scope.HintBal(bal, sink);
+        try
+        {
+            Assert.That(hintEntered.Wait(TimeSpan.FromSeconds(10)), Is.True, "HintBal should enter the sink before Commit");
+
+            Task commitTask = Task.Run(() =>
+            {
+                commitStarted.Set();
+                scope.Commit(2);
+            });
+            Assert.That(commitStarted.Wait(TimeSpan.FromSeconds(10)), Is.True, "Commit task should start");
+
+            Task completed = await Task.WhenAny(commitTask, Task.Delay(50));
+            Assert.That(completed, Is.Not.SameAs(commitTask),
+                "Commit must wait for the in-flight HintBal task to drain");
+
+            releaseHint.Set();
+            await commitTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(hintTask.IsCompleted, Is.True, "HintBal task must be drained before Commit returns");
+                Assert.That(sink.ActiveWorkers, Is.Zero, "no HintBal worker may remain active after Commit");
+                Assert.That(sink.Calls, Is.LessThan(accountCount), "Commit should cancel remaining HintBal work");
+            }
+        }
+        finally
+        {
+            releaseHint.Set();
+            await hintTask.WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
 
@@ -1693,6 +1749,7 @@ public class ScopeProviderTests(bool useFlat)
     {
         PreBlockCaches caches = NewCaches();
         caches.PrepareFor(TestItem.KeccakA);
+        caches.StateCache.Set(TestItem.AddressA, new Account(200));
         using ManualResetEventSlim writing = new();
         using ManualResetEventSlim release = new();
         TestSnapshot snapshot = new(writeBack =>
@@ -1708,6 +1765,7 @@ public class ScopeProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(caches.ValidFor, Is.EqualTo(TestItem.KeccakA), "the commit thread returns before the write-back lands");
+            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakA, TestItem.AddressA, out _), Is.False);
             Assert.That(snapshot.WriteThreadId, Is.Not.EqualTo(Environment.CurrentManagedThreadId));
         }
 
@@ -1716,7 +1774,9 @@ public class ScopeProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(caches.PrepareFor(TestItem.KeccakB), Is.True, "preparing for the next block joins the write-back and keeps what it brought");
-            Assert.That(CachedAccount(caches, TestItem.AddressA).Balance, Is.EqualTo((UInt256)400));
+            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakA, TestItem.AddressA, out _), Is.False);
+            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakB, TestItem.AddressA, out Account account), Is.True);
+            Assert.That(account.Balance, Is.EqualTo((UInt256)400));
             Assert.That(snapshot.Disposed, Is.True, "the block's collections go back once written");
         }
     }
@@ -2436,6 +2496,35 @@ public class ScopeProviderTests(bool useFlat)
 
         public void OnStorageRead(in StorageCell storageCell, in UInt256 value)
             => Storage[storageCell] = value.ToMinimalBigEndian();
+    }
+
+    private sealed class BlockingBalSink(ManualResetEventSlim entered, ManualResetEventSlim release) : IWorldStateScopeProvider.IAsyncBalReaderSink
+    {
+        private int _activeWorkers;
+        private int _calls;
+
+        public int ActiveWorkers => Volatile.Read(ref _activeWorkers);
+        public int Calls => Volatile.Read(ref _calls);
+
+        public bool StillNeeded(Address address, out Account? account)
+        {
+            Interlocked.Increment(ref _activeWorkers);
+            Interlocked.Increment(ref _calls);
+            try
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+                account = null;
+                return false;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeWorkers);
+            }
+        }
+
+        public void OnAccountRead(Address address, Account? account) { }
+        public void OnStorageRead(in StorageCell storageCell, in UInt256 value) { }
     }
 #nullable disable
 }

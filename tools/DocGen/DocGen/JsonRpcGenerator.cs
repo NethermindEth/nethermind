@@ -258,6 +258,7 @@ internal static class JsonRpcGenerator
         [nameof(IDebugRpcModule.debug_traceBlock)] = typeof(GethLikeTxTraceCollection),
         [nameof(IDebugRpcModule.debug_traceBlockByHash)] = typeof(GethLikeTxTraceCollection),
         [nameof(IDebugRpcModule.debug_traceBlockByNumber)] = typeof(GethLikeTxTraceCollection),
+        [nameof(IDebugRpcModule.debug_traceBlockFromFile)] = typeof(GethLikeTxTraceCollection),
         [nameof(IEthRpcModule.eth_config)] = typeof(ForkConfigSummary),
     };
 

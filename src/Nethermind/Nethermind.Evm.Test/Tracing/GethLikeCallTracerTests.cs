@@ -649,10 +649,18 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Call_trace_decodes_non_ascii_and_padded_offset_revert_reasons(
-        [Values("réverted ✓", "a\nb\tc")] string reason, [Values(32, 64)] int offset, [Values] bool nested)
+    public void Call_trace_decodes_revert_reasons_from_revert_data(
+        [Values("réverted ✓", "a\nb\tc", "0xdead", TransactionSubstate.Revert)] string reason,
+        [Values(32, 64)] int offset, [Values] bool nested) =>
+        Assert.That(TraceRevertReason(TransactionSubstateTests.ErrorStringPayload(reason, offset), nested), Is.EqualTo(reason));
+
+    // Undecodable data also leaves the error text "revert", but sets no reason.
+    [Test]
+    public void Call_trace_sets_no_revert_reason_for_undecodable_revert_data([Values] bool nested) =>
+        Assert.That(TraceRevertReason(Bytes.FromHexString("deadbeef" + new string('0', 64)), nested), Is.Null);
+
+    private string? TraceRevertReason(byte[] payload, bool nested)
     {
-        byte[] payload = TransactionSubstateTests.ErrorStringPayload(reason, offset);
         byte[] revertCode = Prepare.EvmCode.StoreDataInMemory(0, payload).Revert(payload.Length, 0).Done;
         byte[] code = revertCode;
         if (nested)
@@ -664,7 +672,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
         using JsonDocument trace = JsonDocument.Parse(ExecuteCallTrace(code));
         JsonElement frame = nested ? trace.RootElement.GetProperty("calls")[0] : trace.RootElement;
-        Assert.That(frame.GetProperty("revertReason").GetString(), Is.EqualTo(reason));
+        return frame.TryGetProperty("revertReason", out JsonElement decoded) ? decoded.GetString() : null;
     }
 
     private static TestCaseData[] ActionDiagnosticCompositionCases =>
@@ -753,7 +761,12 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         public bool HaltsLeftNoGas { get; private set; } = true;
         public int Errors { get; private set; }
         public int CodeDepositDetails { get; private set; }
-        public override void ReportActionRemainingGas(ulong gas) => _actionGas = gas;
+        public List<ulong> RemainingGasReports { get; } = [];
+        public override void ReportActionRemainingGas(ulong gas)
+        {
+            RemainingGasReports.Add(gas);
+            _actionGas = gas;
+        }
 
         public override void ReportActionErrorDetails(string error)
         {
@@ -2095,6 +2108,38 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
         {
             Assert.That(checkpoints.Errors, Is.EqualTo(1), "action errors");
             Assert.That(checkpoints.HaltsLeftNoGas, Is.True, "every action error follows a report of no gas left");
+        }
+    }
+
+    [Test]
+    public void Invalid_code_frame_reports_zero_gas_once_before_error()
+    {
+        if (!TestState.AccountExists(Recipient)) TestState.CreateAccount(Recipient, UInt256.Zero);
+        using ExecutionEnvironment environment = ExecutionEnvironment.Rent(
+            null!, Recipient, Sender, Recipient, 0, UInt256.Zero, ReadOnlyMemory<byte>.Empty);
+        using StackAccessTracker accessTracker = new();
+        Snapshot snapshot = TestState.TakeSnapshot();
+        using VmState<EthereumGasPolicy> state = VmState<EthereumGasPolicy>.RentTopLevel(
+            EthereumGasPolicy.FromULong(100_000), ExecutionType.TRANSACTION, environment, in accessTracker, in snapshot);
+        Machine.SetBlockExecutionContext(new BlockExecutionContext(
+            Build.A.BlockHeader.WithNumber(BlockNumber).WithTimestamp(Timestamp).TestObject, Spec));
+        Machine.SetTxExecutionContext(new TxExecutionContext(Sender, CodeInfoRepository, null, UInt256.Zero));
+        GasCheckpointTracer checkpoints = new();
+
+        try
+        {
+            TransactionSubstate result = Machine.ExecuteTransaction<OnFlag>(state, TestState, checkpoints);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.EvmExceptionType, Is.EqualTo(EvmExceptionType.InvalidCode));
+                Assert.That(checkpoints.Errors, Is.EqualTo(1), "action errors");
+                Assert.That(checkpoints.RemainingGasReports, Is.EqualTo([0UL]), "invalid code reports no gas exactly once");
+            }
+        }
+        finally
+        {
+            TestState.Restore(snapshot);
         }
     }
 

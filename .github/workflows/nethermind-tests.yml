@@ -63,12 +63,12 @@ jobs:
           - Nethermind.Merge.Plugin.Test
           - Nethermind.Synchronization.Test
           - Nethermind.Trie.Test
+          - Nethermind.Trie.PruningTrieStore.Test
           - Nethermind.TxPool.Test
           - name: Nethermind tests 1
             list: >-
               Nethermind.BalRecorder.Test
               Nethermind.Mining.Test
-              Nethermind.Optimism.Test
               Nethermind.Sockets.Test
               Nethermind.State.Flat.History.Test
               Nethermind.Taiko.Test

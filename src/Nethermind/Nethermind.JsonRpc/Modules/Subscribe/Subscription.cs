@@ -113,23 +113,9 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
         /// A delegate cached by the subscription plus the event's payload as <paramref name="state"/> queues an event
         /// without allocating a closure, and keeps alive only that payload until it is sent.
         /// </remarks>
-        protected void ScheduleAction<TState>(Func<TState, Task> send, TState state) where TState : class? =>
-            Enqueue(new QueuedSend(send, state, 0, TypedSend<TState>.Invoke));
-
-        /// <summary>
-        /// Queues <paramref name="send"/> to be invoked with <paramref name="state"/> and <paramref name="argument"/> in
-        /// order with the other queued sends.
-        /// </summary>
-        /// <remarks>
-        /// Like <see cref="ScheduleAction{TState}(Func{TState, Task}, TState)"/>, plus a value found while queuing that
-        /// the send would otherwise compute again, carried without allocating.
-        /// </remarks>
-        protected void ScheduleAction<TState>(Func<TState, long, Task> send, TState state, long argument) where TState : class? =>
-            Enqueue(new QueuedSend(send, state, argument, TypedSendWithArgument<TState>.Invoke));
-
-        private void Enqueue(QueuedSend queued)
+        protected void ScheduleAction<TState>(Func<TState, Task> send, TState state) where TState : class?
         {
-            if (SendChannel.Writer.TryWrite(queued))
+            if (SendChannel.Writer.TryWrite(new QueuedSend(send, state, TypedSend<TState>.Invoke)))
             {
                 if (Interlocked.Increment(ref _connectionQueue.Count) > MaxQueuedPerConnection)
                 {
@@ -144,6 +130,10 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
             Disconnect($"Client fell {_maxQueuedMessages} sends behind and is disconnected.");
         }
+
+        /// <summary>Queues <paramref name="send"/> with its state and argument in subscription send order.</summary>
+        protected void ScheduleAction<TState>(Func<TState, long, Task> send, TState state, long argument) where TState : class? =>
+            ScheduleAction(() => send(state, argument));
 
         private void Disconnect(string reason)
         {
@@ -173,7 +163,7 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
 
                         try
                         {
-                            await queued.Invoke(queued.Send, queued.State, queued.Argument);
+                            await queued.Invoke(queued.Send, queued.State);
                         }
                         catch (Exception e)
                         {
@@ -188,27 +178,21 @@ namespace Nethermind.JsonRpc.Modules.Subscribe
             }
         }
 
-        /// <remarks>
-        /// One channel holds sends of every state type, so the typed pair is stored untyped and restored by
-        /// <see cref="TypedSend{TState}.Invoke"/> or <see cref="TypedSendWithArgument{TState}.Invoke"/>, which only the
-        /// matching <c>ScheduleAction</c> overload pairs with it.
-        /// </remarks>
         private sealed class ConnectionQueue
         {
             public int Count;
             public int Disconnected;
         }
 
-        private readonly record struct QueuedSend(Delegate Send, object? State, long Argument, Func<Delegate, object?, long, Task> Invoke);
+        /// <remarks>
+        /// One channel holds sends of every state type. Each entry carries the matching
+        /// <see cref="TypedSend{TState}.Invoke"/> to restore its delegate and state when read.
+        /// </remarks>
+        private readonly record struct QueuedSend(Delegate Send, object? State, Func<Delegate, object?, Task> Invoke);
 
         private static class TypedSend<TState> where TState : class?
         {
-            public static readonly Func<Delegate, object?, long, Task> Invoke = static (send, state, _) => ((Func<TState, Task>)send)((TState)state);
-        }
-
-        private static class TypedSendWithArgument<TState> where TState : class?
-        {
-            public static readonly Func<Delegate, object?, long, Task> Invoke = static (send, state, argument) => ((Func<TState, long, Task>)send)((TState)state, argument);
+            public static readonly Func<Delegate, object?, Task> Invoke = static (send, state) => ((Func<TState, Task>)send)((TState)state);
         }
     }
 }
