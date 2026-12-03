@@ -802,7 +802,7 @@ public class ArkivChainTests
             }
         }
 
-        public override IWriteBatch StartWriteBatch() => new FaultingWriteBatch(base.StartWriteBatch(), TakeHeadBatchFailure);
+        public override IWriteBatch StartWriteBatch() => new FaultingWriteBatch(new InMemoryWriteBatch(this), TakeHeadBatchFailure);
 
         private bool TakeHeadBatchFailure()
         {
