@@ -4,6 +4,7 @@
 using System.Buffers.Binary;
 using Nethermind.Core.Test.IO;
 using Nethermind.EraE.Exceptions;
+using EraException = Nethermind.Era1.Exceptions.EraException;
 using NUnit.Framework;
 using E2StoreReader = Nethermind.EraE.E2Store.E2StoreReader;
 using EntryTypes = Nethermind.EraE.E2Store.EntryTypes;
@@ -105,6 +106,65 @@ internal class E2StoreReaderTests
                     0, static buffer => buffer.Length, EntryTypes.CompressedHeader);
             },
             Throws.TypeOf<EraFormatException>());
+    }
+
+    [TestCase(new[] { EntryTypes.CompressedSlimReceipts, EntryTypes.TotalDifficulty }, 2, 3)]
+    [TestCase(new[] { EntryTypes.CompressedSlimReceipts, EntryTypes.Proof }, 2, -1)]
+    [TestCase(new[] { EntryTypes.CompressedSlimReceipts, EntryTypes.TotalDifficulty, EntryTypes.Proof }, 2, 3)]
+    [TestCase(new[] { EntryTypes.TotalDifficulty }, -1, 2)]
+    public void ComponentOffsets_FollowEntryTypes(ushort[] optionalTypes, int receiptsComponent, int tdComponent)
+    {
+        ushort[] types = [EntryTypes.CompressedHeader, EntryTypes.CompressedBody, .. optionalTypes];
+        using TempPath tmpFile = WriteSingleBlockFile(types, out long[] positions);
+
+        using E2StoreReader sut = new(tmpFile.Path);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sut.HeaderOffset(0), Is.EqualTo(positions[0]));
+            Assert.That(sut.BodyOffset(0), Is.EqualTo(positions[1]));
+            Assert.That(sut.HasTotalDifficulty, Is.EqualTo(tdComponent >= 0));
+            if (receiptsComponent >= 0)
+                Assert.That(sut.SlimReceiptsOffset(0), Is.EqualTo(positions[receiptsComponent]));
+            else
+                Assert.That(() => sut.SlimReceiptsOffset(0), Throws.TypeOf<EraException>());
+            if (tdComponent >= 0)
+                Assert.That(sut.TotalDifficultyOffset(0), Is.EqualTo(positions[tdComponent]));
+            else
+                Assert.That(sut.AccumulatorRootOffset, Is.EqualTo(-1));
+        }
+    }
+
+    private static TempPath WriteSingleBlockFile(ushort[] types, out long[] positions)
+    {
+        using MemoryStream stream = new();
+        WriteRawEntry(stream, EntryTypes.Version, []);
+        positions = new long[types.Length];
+        for (int i = 0; i < types.Length; i++)
+        {
+            positions[i] = stream.Position;
+            WriteRawEntry(stream, types[i], [0x00]);
+        }
+
+        long indexStart = stream.Position;
+        byte[] index = new byte[8 * (types.Length + 3)];
+        for (int i = 0; i < types.Length; i++)
+            BinaryPrimitives.WriteInt64LittleEndian(index.AsSpan(8 * (i + 1)), positions[i] - indexStart);
+        BinaryPrimitives.WriteInt64LittleEndian(index.AsSpan(index.Length - 16), types.Length);
+        BinaryPrimitives.WriteInt64LittleEndian(index.AsSpan(index.Length - 8), 1);
+        WriteRawEntry(stream, EntryTypes.ComponentIndex, index);
+
+        TempPath tmpFile = TempPath.GetTempFile();
+        File.WriteAllBytes(tmpFile.Path, stream.ToArray());
+        return tmpFile;
+    }
+
+    private static void WriteRawEntry(Stream stream, ushort type, byte[] payload)
+    {
+        byte[] header = new byte[EntryHeaderSize];
+        BinaryPrimitives.WriteUInt16LittleEndian(header, type);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(2), (uint)payload.Length);
+        stream.Write(header);
+        stream.Write(payload);
     }
 
     private static TempPath WriteEntry(ushort type, byte[] payload, int missingBytes)

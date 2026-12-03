@@ -25,7 +25,6 @@ public sealed class E2StoreReader : IDisposable
     private const int AccumulatorRootSize = 32; // Bytes32 hash
     private const int MinComponentCount = 3; // post-merge: header, body, receipts
     private const int MaxComponentCount = 5; // future: transition with both TD and proof
-    private const int ComponentsWithTotalDifficulty = 4; // pre-merge or transition epoch
     private const int ValueSizeLimit = 50 * MemorySizes.MiB;
 
     private readonly SafeFileHandle _file;
@@ -33,7 +32,9 @@ public sealed class E2StoreReader : IDisposable
 
     private ulong _startBlock;
     private ulong _blockCount;
-    private int _componentCount; // 3 (post-merge) or 4 (pre-merge/transition)
+    private int _componentCount;
+    private int _slimReceiptsComponent = -1;
+    private int _totalDifficultyComponent = -1;
     private bool _indexLoaded;
     private long _componentIndexTlvStart; // absolute position of ComponentIndex entry header
 
@@ -68,7 +69,7 @@ public sealed class E2StoreReader : IDisposable
         get
         {
             EnsureIndexLoaded();
-            return _componentCount >= ComponentsWithTotalDifficulty;
+            return _totalDifficultyComponent >= 0;
         }
     }
 
@@ -76,14 +77,20 @@ public sealed class E2StoreReader : IDisposable
 
     public long BodyOffset(ulong blockNumber) => ComponentOffset(blockNumber, 1);
 
-    public long SlimReceiptsOffset(ulong blockNumber) => ComponentOffset(blockNumber, 2);
+    public long SlimReceiptsOffset(ulong blockNumber)
+    {
+        EnsureIndexLoaded();
+        if (_slimReceiptsComponent < 0)
+            throw new EraException("This EraE file does not contain CompressedSlimReceipts entries.");
+        return ComponentOffset(blockNumber, _slimReceiptsComponent);
+    }
 
     public long TotalDifficultyOffset(ulong blockNumber)
     {
         EnsureIndexLoaded();
-        if (_componentCount < ComponentsWithTotalDifficulty)
+        if (_totalDifficultyComponent < 0)
             throw new EraException("This EraE file does not contain TotalDifficulty entries (post-merge epoch).");
-        return ComponentOffset(blockNumber, 3);
+        return ComponentOffset(blockNumber, _totalDifficultyComponent);
     }
 
     public long AccumulatorRootOffset
@@ -91,7 +98,7 @@ public sealed class E2StoreReader : IDisposable
         get
         {
             EnsureIndexLoaded();
-            if (_componentCount < ComponentsWithTotalDifficulty)
+            if (_totalDifficultyComponent < 0)
                 return -1;
 
             // AccumulatorRoot is the entry immediately before ComponentIndex.
@@ -170,9 +177,6 @@ public sealed class E2StoreReader : IDisposable
 
         // Read component_count from the 8 bytes before block_count
         _componentCount = (int)ReadInt64(_fileLength - IndexFieldSize * 2);
-        // 3 = post-merge (header, body, receipts)
-        // 4 = pre-merge or transition (+ total-difficulty), or post-merge with proof
-        // 5 = transition with both total-difficulty and proof (future)
         if (_componentCount < MinComponentCount || _componentCount > MaxComponentCount)
             throw new EraFormatException($"Invalid component count {_componentCount} in EraE ComponentIndex.");
 
@@ -193,6 +197,18 @@ public sealed class E2StoreReader : IDisposable
             throw new EraFormatException($"Invalid starting block number {startBlock} in EraE ComponentIndex.");
         _startBlock = (ulong)startBlock;
 
+        // The index lists the header and the body, then whichever of the optional receipts, total difficulty and
+        // proof the file holds, so a component count alone does not tell them apart. Identify each by the entry
+        // type it points at for the first block.
+        for (int componentIdx = 2; componentIdx < _componentCount; componentIdx++)
+        {
+            ushort type = ReadEntry(ReadComponentOffset(0, componentIdx), null).Type;
+            if (type == EntryTypes.CompressedSlimReceipts)
+                _slimReceiptsComponent = componentIdx;
+            else if (type == EntryTypes.TotalDifficulty)
+                _totalDifficultyComponent = componentIdx;
+        }
+
         _indexLoaded = true;
     }
 
@@ -204,7 +220,11 @@ public sealed class E2StoreReader : IDisposable
             throw new ArgumentOutOfRangeException(nameof(blockNumber), $"Block {blockNumber} is outside range [{_startBlock}, {_startBlock + _blockCount - 1}].");
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(componentIdx, _componentCount);
 
-        long blockIdx = (long)(blockNumber - _startBlock);
+        return ReadComponentOffset((long)(blockNumber - _startBlock), componentIdx);
+    }
+
+    private long ReadComponentOffset(long blockIdx, int componentIdx)
+    {
         // Offset table starts at: indexEntryStart + EntryHeaderSize + IndexFieldSize (starting_number)
         long offsetFieldPos = _componentIndexTlvStart + EntryHeaderSize + IndexFieldSize
             + blockIdx * _componentCount * IndexFieldSize
