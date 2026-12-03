@@ -566,6 +566,17 @@ namespace Nethermind.TxPool
             Dictionary<AddressAsKey, MempoolTransaction[]> ready = [with(bySender.Count)];
             foreach ((AddressAsKey sender, MempoolTransaction[] bucket) in bySender)
             {
+                if (bucket.Length == 1)
+                {
+                    Transaction tx = bucket[0].Transaction;
+                    if (tx.CanPayBaseFee(baseFee) && (KeyedNonceManager.UsesKeyedNonce(tx)
+                            ? IsKeyedNonceCurrent(tx, state)
+                            : tx.Nonce == accounts.GetNonce(sender)))
+                    {
+                        ready.Add(sender, bucket);
+                    }
+                    continue;
+                }
                 if (bucket.Length == 0) continue;
                 ulong accountNonce = accounts.GetNonce(sender);
                 if (HasReadyTransaction(bucket, accountNonce, baseFee, state))
@@ -2130,7 +2141,7 @@ namespace Nethermind.TxPool
                 MempoolTransaction pooledTx = fullBlobTx is null
                     ? tx
                     : fullBlobTx with { Transaction = CreateLightBlobTransaction(fullBlobTx), NetworkWrapper = null };
-                bool inserted = relevantPool.TryInsert(tx.Hash!, pooledTx, out MempoolTransaction? removed);
+                bool inserted = relevantPool.TryInsert(tx.Hash!, pooledTx, out MempoolTransaction? removed, out MempoolTransaction? previousTail);
                 // The reservation is now the pool's, or was already released by a self-eviction Removed.
                 reservationSettled = true;
 
@@ -2182,7 +2193,7 @@ namespace Nethermind.TxPool
 
                 if (removed is not null)
                 {
-                    EvictedPending?.Invoke(this, new TxEventArgs(removed.Transaction));
+                    EvictedPending?.Invoke(this, new TxEventArgs(removed.Transaction) { ChangesOnlySenderTail = !removed.CarriesBlobs });
                     // transaction which was on last position in sorted TxPool and was deleted to give
                     // a place for a newly added tx (with higher priority) is now removed from hashCache
                     // to give it opportunity to come back to TxPool in the future, when fees drops
@@ -2193,7 +2204,10 @@ namespace Nethermind.TxPool
                 _broadcaster.Broadcast(pooledTx, isPersistentBroadcast);
 
                 _hashCache.SetLongTerm(tx.Hash!);
-                NewPending?.Invoke(this, new TxEventArgs(tx.Transaction, state.NetworkWrapper));
+                NewPending?.Invoke(this, new TxEventArgs(tx.Transaction, state.NetworkWrapper)
+                {
+                    ChangesOnlySenderTail = previousTail is null || (!headSpec.IsEip8250Enabled && previousTail.Nonce < tx.Nonce)
+                });
                 Metrics.TransactionCount = _transactions.Count;
                 Metrics.BlobTransactionCount = _blobTransactions.Count;
                 return AcceptTxResult.Accepted;
@@ -3301,6 +3315,7 @@ namespace Nethermind.TxPool
         public bool IsKnown(in ValueHash256 hash) => _hashCache.Get(in hash) && !_hashCache.HasInvalidBlobProofs(in hash);
 
         public event EventHandler<TxEventArgs>? NewPending;
+        public event EventHandler<TxEventArgs>? BlobDataReady;
         public event EventHandler<TxEventArgs>? RemovedPending;
         public event EventHandler<TxEventArgs>? EvictedPending;
 

@@ -293,6 +293,41 @@ public partial class BlockAccessListManager(
         return slice is null ? 0 : _currentGeneratedBlockAccessList.CountNewItems(slice);
     }
 
+    internal bool TryMergeProductionSlice(long remaining, out int added)
+    {
+        BlockAccessListAtIndex slice = _txProcessorWithWorldStateManager!.Get(null).WorldState.GetGeneratingBlockAccessList()!;
+        return GeneratedBlockAccessList.TryMergeWithinBudget(slice, remaining, out added);
+    }
+
+    internal void AdvanceMergedProductionSlice() => _txProcessorWithWorldStateManager!.NextTransaction();
+
+    internal int CountRetainedProductionItems(int remainingCapacity)
+    {
+        BlockAccessListAtIndex slice = _txProcessorWithWorldStateManager!.Get(null).WorldState.GetGeneratingBlockAccessList()!;
+        int retainedItems = slice.ChangeCapacity + slice.AccountCount;
+        foreach (AccountChangesAtIndex account in slice.AccountChanges)
+        {
+            retainedItems += account.StorageReads.Count + account.StorageChangeCount;
+            if (retainedItems > remainingCapacity) break;
+        }
+        return retainedItems;
+    }
+
+    internal BlockAccessListAtIndex RetainProductionSlice(bool advance = true, bool merged = false)
+    {
+        TracedAccessWorldState state = _txProcessorWithWorldStateManager!.Get(null).WorldState;
+        BlockAccessListAtIndex slice = state.GetGeneratingBlockAccessList()!;
+        if (!merged) GeneratedBlockAccessList.Merge(slice);
+        state.SetGeneratingBlockAccessList(new(8, 4) { Index = advance ? slice.Index + 1 : slice.Index });
+        return slice;
+    }
+
+    internal void ApplyProductionSlice(BlockAccessListAtIndex slice)
+    {
+        GeneratedBlockAccessList.Merge(slice);
+        _txProcessorWithWorldStateManager!.NextTransaction();
+    }
+
     public void Rollback()
     {
         if (Enabled)

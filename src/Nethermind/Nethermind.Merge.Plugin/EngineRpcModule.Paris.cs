@@ -131,6 +131,12 @@ public partial class EngineRpcModule : IEngineRpcModule
 
         // Keep recovery serialized with the handler that owns it. A contended call still validates before waiting.
         NewPayloadHandler? handler = _newPayloadV1Handler as NewPayloadHandler;
+        PayloadTransactions? committed = null;
+        if (handler is not null && executionPayload is ExecutionPayloadV4 amsterdam)
+        {
+            committed = handler.GetCommittedTransactions(executionPayload.BlockHash);
+            amsterdam.PreparedAccessList = committed?.AccessList;
+        }
         bool prepareTogether = handler is not null && executionPayload.BlockAccessList is { Length: >= BlockAccessListDecoder.MinParallelPayloadBytes }
             && Environment.ProcessorCount > 1 && _locker.Wait(0);
         if (!prepareTogether && ValidateParams() is { } invalid) return invalid;
@@ -140,7 +146,7 @@ public partial class EngineRpcModule : IEngineRpcModule
             long? startTime = null;
             try
             {
-                using ExecutionPayloadPreparation? preparation = prepareTogether ? new(executionPayload, deferRoot: true) : null;
+                using ExecutionPayloadPreparation? preparation = prepareTogether ? new(executionPayload, committed, deferRoot: true) : null;
                 if (preparation is not null &&
                     ValidateParams(preparation, () => handler!.StartSenderRecovery(executionPayload, preparation.SenderRecoveryToken)) is { } rejected)
                     return rejected;

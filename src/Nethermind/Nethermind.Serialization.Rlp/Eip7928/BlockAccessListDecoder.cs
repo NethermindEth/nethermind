@@ -29,7 +29,22 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
     protected override ReadOnlyBlockAccessList DecodeInternal(ref RlpReader reader, RlpBehaviors rlpBehaviors)
         => rlpBehaviors.IsTrustedInput() ? Decode<OffFlag>(ref reader) : Decode<OnFlag>(ref reader);
 
-    private static ReadOnlyBlockAccessList Decode<TCanonicalChecks>(ref RlpReader reader) where TCanonicalChecks : struct, IFlag
+    internal static ReadOnlyBlockAccessList DecodeCommitted(ReadOnlySpan<byte> encoded, Hash256 hash)
+    {
+        try
+        {
+            RlpReader reader = new(encoded);
+            ReadOnlyBlockAccessList result = Decode<OnFlag>(ref reader, hash);
+            reader.CheckEnd();
+            return result;
+        }
+        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentOutOfRangeException)
+        {
+            throw new RlpReaderException($"Cannot decode stream of {nameof(ReadOnlyBlockAccessList)}", e);
+        }
+    }
+
+    private static ReadOnlyBlockAccessList Decode<TCanonicalChecks>(ref RlpReader reader, Hash256? committedHash = null) where TCanonicalChecks : struct, IFlag
     {
         // Capture the BAL's RLP slice so the wire hash can be cached on the returned instance;
         // BlockValidator would otherwise recompute the same keccak per block.
@@ -39,7 +54,7 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
         ReadOnlyAccountChanges[] accountChanges = DecodeAccountChanges<TCanonicalChecks>(ref reader);
 
         int itemCount = ValidateAccountsAndCountItems(accountChanges);
-        return new ReadOnlyBlockAccessList(accountChanges, itemCount, new Hash256(ValueKeccak.Compute(wireRlp)), decoded: true);
+        return new ReadOnlyBlockAccessList(accountChanges, itemCount, committedHash ?? new Hash256(ValueKeccak.Compute(wireRlp)), decoded: true);
     }
 
     /// <summary>Decodes a complete engine payload BAL, sharing the worker budget with other payload preparation.</summary>
