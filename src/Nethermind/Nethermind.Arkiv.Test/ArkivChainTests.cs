@@ -230,7 +230,7 @@ public class ArkivChainTests
 
         using (ArkivChain reopened = Open(checkpointInterval: 50))
         {
-            Hash256 restoredNativeTag = new Hash256(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
+            Hash256 restoredNativeTag = new(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(reopened.Head, Is.EqualTo((120UL, B(120).Hash!)));
@@ -304,16 +304,14 @@ public class ArkivChainTests
         Directory.Move(live, backup);
         Directory.Move(staging, live);
 
-        using (ArkivChain reopened = Open(checkpointInterval: 50))
+        using ArkivChain reopened = Open(checkpointInterval: 50);
+        Hash256 restoredNativeTag = new(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
+        using (Assert.EnterMultipleScope())
         {
-            Hash256 restoredNativeTag = new Hash256(ArkivNative.Head(reopened.Handle).AsSpan(sizeof(ulong), Hash256.Size));
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(reopened.Head, Is.EqualTo((publishedHeader.Number, publishedTag)));
-                Assert.That(restoredNativeTag, Is.EqualTo(publishedTag));
-                Assert.That(Directory.Exists(backup), Is.False);
-                Assert.That(_db[RestoreJournalKey], Is.Null);
-            }
+            Assert.That(reopened.Head, Is.EqualTo((publishedHeader.Number, publishedTag)));
+            Assert.That(restoredNativeTag, Is.EqualTo(publishedTag));
+            Assert.That(Directory.Exists(backup), Is.False);
+            Assert.That(_db[RestoreJournalKey], Is.Null);
         }
     }
 

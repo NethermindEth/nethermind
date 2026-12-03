@@ -316,12 +316,8 @@ public sealed class ArkivChain : IDisposable
 
     private static string NormalizeStoreDirectory(string storeDirectory)
     {
-        string? normalized = NormalizeStoreDirectoryIfSafe(storeDirectory);
-        if (normalized is null)
-        {
-            throw new InvalidDataException($"Arkiv: store directory '{storeDirectory}' has no parent for restore staging");
-        }
-        return normalized;
+        return NormalizeStoreDirectoryIfSafe(storeDirectory)
+            ?? throw new InvalidDataException($"Arkiv: store directory '{storeDirectory}' has no parent for restore staging");
     }
 
     private static string? NormalizeStoreDirectoryIfSafe(string storeDirectory)
