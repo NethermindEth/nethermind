@@ -108,6 +108,7 @@ public class MergePluginModule : Module
             .AddDecorator<IGossipPolicy, MergeGossipPolicy>()
 
             .AddLast<IP2PCapabilityResolver, MergeP2PCapabilityResolver>()
+            .AddLast<IP2PCapabilityResolver, DependencyProofP2PCapabilityResolver>()
 
             .AddModule(new BaseMergePluginModule())
 
@@ -182,6 +183,7 @@ public class BaseMergePluginModule : Module
                 .AddSingleton<IAsyncHandler<byte[], GetPayloadV4Result?>, GetPayloadV4Handler>()
                 .AddSingleton<IAsyncHandler<byte[], GetPayloadV5Result?>, GetPayloadV5Handler>()
                 .AddSingleton<IAsyncHandler<byte[], GetPayloadV6Result?>, GetPayloadV6Handler>()
+                .AddSingleton<IAsyncHandler<byte[], GetPayloadV8Result?>, GetPayloadV8Handler>()
                 .AddSingleton<NewPayloadHandler>()
                 .Bind<IAsyncHandler<ExecutionPayload, PayloadStatusV1>, NewPayloadHandler>()
                 .Bind<IInclusionListComplianceEvaluator, NewPayloadHandler>()
@@ -197,6 +199,8 @@ public class BaseMergePluginModule : Module
                 .AddSingleton<IAsyncHandler<GetBlobsHandlerV4Request, IReadOnlyList<BlobCellsAndProofs?>?>, GetBlobsHandlerV4>()
                 .AddSingleton<IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV2Result?>>, GetPayloadBodiesByHashV2Handler>()
                 .AddSingleton<IGetPayloadBodiesByRangeV2Handler, GetPayloadBodiesByRangeV2Handler>()
+                .AddSingleton<IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV3Result?>>, GetPayloadBodiesByHashV3Handler>()
+                .AddSingleton<IGetPayloadBodiesByRangeV3Handler, GetPayloadBodiesByRangeV3Handler>()
                 .AddSingleton<BlockWitnessGenerator>()
                 .AddSingleton<NewPayloadWithWitnessHandler>()
                 .Bind<IAsyncHandler<ExecutionPayloadParams<ExecutionPayloadV3>, NewPayloadWithWitnessV1Result>, NewPayloadWithWitnessHandler>()

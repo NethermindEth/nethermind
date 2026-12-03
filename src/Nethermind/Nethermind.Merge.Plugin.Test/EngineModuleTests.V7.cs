@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Blocks;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus;
 using Nethermind.Consensus.ExecutionRequests;
@@ -372,6 +373,114 @@ public partial class EngineModuleTests
             inner.ProcessExecutionRequests(block, state, receipts, spec);
             if (block.Number > 0) change(state, spec);
         }
+    }
+
+    [Test]
+    public async Task Eip8141_payload_round_trips_its_dependency_proof_through_getPayloadV8_and_newPayloadV7()
+    {
+        IReleaseSpec spec = new OverridableReleaseSpec(Amsterdam.Instance) { IsDependencyProofEnabled = true };
+        using MergeTestBlockchain chain = await CreateBlockchain(spec, new MergeConfig { TerminalTotalDifficulty = "0" });
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 head = chain.BlockTree.HeadHash;
+
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV4(
+            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildAmsterdamPayloadAttributes());
+        byte[] payloadId = Bytes.FromHexString(fcu.Data.PayloadId!);
+        ResultWrapper<GetPayloadV6Result?> v6 = await rpc.engine_getPayloadV6(payloadId);
+        ResultWrapper<GetPayloadV8Result?> v8 = await rpc.engine_getPayloadV8(payloadId);
+        ExecutionPayloadV5 executionPayload = v8.Data!.ExecutionPayload;
+        ResultWrapper<PayloadStatusV1> newPayload = await rpc.engine_newPayloadV7(
+            executionPayload, [], Keccak.Zero, v8.Data.ExecutionRequests);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(v6.ErrorCode, Is.EqualTo(MergeErrorCodes.UnsupportedFork));
+            Assert.That(executionPayload.DependencyProof, Is.EqualTo(Array.Empty<byte>()));
+            Assert.That(newPayload.Data.Status, Is.EqualTo(PayloadStatus.Valid), newPayload.Data.ValidationError);
+        }
+    }
+
+    /// <summary>execution-apis#1028: an oversized proof is INVALID on the bound of the handler active for the payload's fork,
+    /// before it is hashed; an inactive handler's bound does not apply.</summary>
+    [Test]
+    public async Task NewPayloadV7_refuses_a_proof_past_the_active_handler_bound_before_hashing([Values] bool active)
+    {
+        IReleaseSpec spec = new OverridableReleaseSpec(Amsterdam.Instance) { IsDependencyProofEnabled = true };
+        BoundedProofHandler handler = new(active);
+        using MergeTestBlockchain chain = await CreateBlockchain(spec, new MergeConfig { TerminalTotalDifficulty = "0" },
+            configurer: builder => builder.AddSingleton<IDependencyProofHandler>(handler));
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 head = chain.BlockTree.HeadHash;
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV4(
+            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildAmsterdamPayloadAttributes());
+        ResultWrapper<GetPayloadV8Result?> built = await rpc.engine_getPayloadV8(Bytes.FromHexString(fcu.Data.PayloadId!));
+        ExecutionPayloadV5 payload = built.Data!.ExecutionPayload;
+        payload.DependencyProof = new byte[handler.MaxBytes + 1];
+
+        ResultWrapper<PayloadStatusV1> result = await rpc.engine_newPayloadV7(payload, [], Keccak.Zero, built.Data.ExecutionRequests);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Data.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(result.Data.ValidationError, active
+                ? Does.Contain(BlockDependencyProof.TooLarge)
+                : Does.Contain("Invalid block hash"));
+        }
+    }
+
+    private sealed class BoundedProofHandler(bool active) : IDependencyProofHandler
+    {
+        public bool IsActive(IReleaseSpec spec) => active;
+        public int MaxBytes => 64;
+        public IDisposable? Attach(Block block, byte[]? proof, bool trusted) => null;
+        public byte[] Build(Block block) => [];
+    }
+
+    [Test]
+    public async Task GetPayloadBodiesV3_returns_the_dependency_proof_of_each_body([Values] bool byHash)
+    {
+        IReleaseSpec spec = new OverridableReleaseSpec(Amsterdam.Instance) { IsDependencyProofEnabled = true };
+        using MergeTestBlockchain chain = await CreateBlockchain(spec, new MergeConfig { TerminalTotalDifficulty = "0" });
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 head = chain.BlockTree.HeadHash;
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV4(
+            new ForkchoiceStateV1(head, Keccak.Zero, head), BuildAmsterdamPayloadAttributes());
+        ResultWrapper<GetPayloadV8Result?> built = await rpc.engine_getPayloadV8(Bytes.FromHexString(fcu.Data.PayloadId!));
+        ExecutionPayloadV5 payload = built.Data!.ExecutionPayload;
+        await rpc.engine_newPayloadV7(payload, [], Keccak.Zero, built.Data.ExecutionRequests);
+        await rpc.engine_forkchoiceUpdatedV4(new ForkchoiceStateV1(payload.BlockHash, payload.BlockHash, payload.BlockHash), null);
+        IDependencyProofStore proofStore = chain.Container.Resolve<IDependencyProofStore>();
+
+        proofStore.Insert(payload.BlockNumber, payload.BlockHash, [0x01, 0xab]);
+        string[] stored = await StreamedDependencyProofs(rpc, byHash, [payload.BlockHash]);
+        proofStore.Delete(payload.BlockNumber, payload.BlockHash);
+        string[] derived = await StreamedDependencyProofs(rpc, byHash, [payload.BlockHash]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(stored, Is.EqualTo(new[] { "\"0x01ab\"" }));
+            Assert.That(derived, Is.EqualTo(new[] { "\"0x\"" }), "the empty proof the header commits to needs no storing");
+        }
+    }
+
+    [Test]
+    public async Task GetPayloadBodiesV3_returns_null_dependency_proof_for_blocks_before_the_fork([Values] bool byHash)
+    {
+        using MergeTestBlockchain chain = await CreateBlockchain(Amsterdam.Instance);
+        ExecutionPayloadV4 payload = await AddNewBlockV6(chain.EngineRpcModule, chain, 1);
+
+        Assert.That(await StreamedDependencyProofs(chain.EngineRpcModule, byHash, [payload.BlockHash]), Is.EqualTo(new[] { "null" }));
+    }
+
+    /// <summary>Returns the JSON text of each body's <c>dependencyProof</c> for blocks 1 onwards, or for <paramref name="hashes"/>.</summary>
+    private static async Task<string[]> StreamedDependencyProofs(IEngineRpcModule rpc, bool byHash, Hash256[] hashes)
+    {
+        ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV3Result?>> response = byHash
+            ? await rpc.engine_getPayloadBodiesByHashV3(hashes)
+            : await rpc.engine_getPayloadBodiesByRangeV3(1, (ulong)hashes.Length);
+        return JsonNode.Parse(await AssertStreamedJsonMatchesSerializer((PayloadBodiesV3DirectResponse)response.Data))!.AsArray()
+            .Select(static b => b!.AsObject().TryGetPropertyValue("dependencyProof", out JsonNode? proof) ? proof?.ToJsonString() ?? "null" : "missing")
+            .ToArray();
     }
 
     [Test]
@@ -2506,6 +2615,17 @@ public partial class EngineModuleTests
             Assert.That(validator.StateReader.GetCodeHash(block, tcreated), Is.EqualTo(Keccak.OfAnEmptyString.ValueHash256));
         }
     }
+
+    private PayloadAttributes BuildAmsterdamPayloadAttributes() => new()
+    {
+        Timestamp = Timestamper.UnixTime.Seconds,
+        PrevRandao = Keccak.Zero,
+        SuggestedFeeRecipient = TestItem.AddressC,
+        Withdrawals = [],
+        ParentBeaconBlockRoot = Keccak.Zero,
+        SlotNumber = 1,
+        TargetGasLimit = 30_000_000UL,
+    };
 
     private PayloadAttributes BuildBogotaPayloadAttributes(byte[][] inclusionList, ulong targetGasLimit = 30_000_000UL, ulong? timestamp = null, ulong slotNumber = 1) => new()
     {

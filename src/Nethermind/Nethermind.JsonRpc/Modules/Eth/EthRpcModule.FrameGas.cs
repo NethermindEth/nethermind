@@ -89,7 +89,7 @@ public partial class EthRpcModule
             if (fillExecution[i] && frame.IsProof && FrameTxProofVerifier.GetProtocolVerifier(verifier) is { } protocolVerifier)
             {
                 ulong gas = Eip8038Constants.WarmAccess + protocolVerifier.BaseGasCost(spec) + protocolVerifier.DataGasCost(frame.Data, spec);
-                tx.Frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, gas, 0, frame.Value, frame.Data);
+                tx.Frames[i] = frame.WithGasLimits(gas, 0);
                 fillExecution[i] = false;
             }
         }

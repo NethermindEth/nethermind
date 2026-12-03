@@ -1077,6 +1077,8 @@ public abstract partial class BlockchainTestBase
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_EXECUTION", fragment);
         foreach (string fragment in FrameExceptionFragments.Decode)
             yield return ("TransactionException.TYPE_6_INVALID_FRAME_FORMAT", fragment);
+        yield return ("BlockException.INVALID_DEPENDENCY_PROOF", BlockDependencyProof.TooLarge);
+        yield return ("BlockException.INVALID_DEPENDENCY_PROOF_HASH", BlockDependencyProof.HashMismatch);
         foreach (string fragment in FrameExceptionFragments.FeeOverflow)
         {
             yield return ("TransactionException.GASPRICE_OVERFLOW", fragment);
@@ -1098,6 +1100,9 @@ public abstract partial class BlockchainTestBase
         ("BlockException.INCORRECT_EXCESS_BLOB_GAS", ValidationErrorRegex(@"HeaderExcessBlobGasMismatch: Excess blob gas in header does not match calculated|Overflow in excess blob gas")),
         ("BlockException.INVALID_BLOCK_HASH", ValidationErrorRegex(@"Invalid block hash 0x[0-9a-f]+ does not match calculated hash 0x[0-9a-f]+")),
         ("BlockException.INCORRECT_BLOCK_FORMAT", ValidationErrorRegex(@"Invalid block hash 0x[0-9a-f]+ does not match calculated hash 0x[0-9a-f]+")),
+        // The Engine API derives dependency_proof_hash from the payload's dependencyProof, so a header committing to
+        // another proof surfaces as a block hash mismatch.
+        ("BlockException.INVALID_DEPENDENCY_PROOF_HASH", ValidationErrorRegex(@"Invalid block hash 0x[0-9a-f]+ does not match calculated hash 0x[0-9a-f]+")),
         ("BlockException.SYSTEM_CONTRACT_EMPTY", ValidationErrorRegex(@"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits)Empty: Contract is not deployed\.")),
         ("BlockException.SYSTEM_CONTRACT_CALL_FAILED", ValidationErrorRegex(@"(Withdrawals|Consolidations|BuilderDeposits|BuilderExits)Failed: Contract execution failed\.")),
         ("BlockException.INVALID_BAL_HASH", ValidationErrorRegex(@"InvalidBlockLevelAccessListHash:")),
@@ -1184,6 +1189,7 @@ public abstract partial class BlockchainTestBase
                 RlpReader blockReader = new(rlpBytes);
                 suggestedBlock = blockDecoder.DecodeComplete(ref blockReader);
                 rejectionRecorder.Register(suggestedBlock.Hash!, i);
+                if (testBlockJson.DependencyProof is { } dependencyProof) suggestedBlock.DependencyProof = Bytes.FromHexString(dependencyProof);
                 // The list travels beside the block, as it does over the network, so a list that does not match
                 // the header is dropped as the client's sync drops a peer's. One the header commits to but the
                 // decoder rejects throws here, and the block is invalid.

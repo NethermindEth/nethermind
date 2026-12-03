@@ -461,7 +461,9 @@ public partial class BlockDownloaderTests
         Assert.That(async () => await act(), Throws.Nothing);
     }
 
+    // Asserts the peer in clear, so it must not overlap a test that turns on SensitiveLogMasking.
     [Test]
+    [NonParallelizable]
     public async Task Defers_downloaded_blocks_without_blaming_peer_when_tree_is_unavailable()
     {
         InterfaceLogger logger = Substitute.For<InterfaceLogger>();

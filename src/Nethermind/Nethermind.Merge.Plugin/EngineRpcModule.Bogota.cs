@@ -43,6 +43,9 @@ public partial class EngineRpcModule : IEngineRpcModule
     private readonly IInclusionListComplianceEvaluator _inclusionListComplianceEvaluator = inclusionListComplianceEvaluator;
 
     private readonly IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> _newPayloadWithWitnessHandlerV6 = newPayloadWithWitnessHandlerV6;
+    private readonly IAsyncHandler<byte[], GetPayloadV8Result?> _getPayloadHandlerV8 = getPayloadHandlerV8;
+    private readonly IHandler<IReadOnlyList<Hash256>, IReadOnlyList<ExecutionPayloadBodyV3Result?>> _getPayloadBodiesByHashV3Handler = getPayloadBodiesByHashV3Handler;
+    private readonly IGetPayloadBodiesByRangeV3Handler _getPayloadBodiesByRangeV3Handler = getPayloadBodiesByRangeV3Handler;
 
     public Task<ResultWrapper<InclusionListBytes>> engine_getInclusionListV1(Hash256? parentBlockHash = null)
         => getInclusionListTransactionsHandler.Handle(parentBlockHash);
@@ -51,6 +54,18 @@ public partial class EngineRpcModule : IEngineRpcModule
         => NewPayloadWithInclusionList(
             new ExecutionPayloadParams<ExecutionPayloadV4>(executionPayload, blobVersionedHashes, parentBeaconBlockRoot, executionRequests, inclusionListTransactions),
             EngineApiVersions.NewPayload.V6);
+
+    public Task<ResultWrapper<PayloadStatusV1>> engine_newPayloadV7(ExecutionPayloadV5 executionPayload, Hash256?[] blobVersionedHashes, Hash256? parentBeaconBlockRoot, byte[][]? executionRequests)
+        => NewPayload(new ExecutionPayloadParams<ExecutionPayloadV5>(executionPayload, blobVersionedHashes, parentBeaconBlockRoot, executionRequests), EngineApiVersions.NewPayload.V7);
+
+    public Task<ResultWrapper<GetPayloadV8Result?>> engine_getPayloadV8(byte[] payloadId)
+        => _getPayloadHandlerV8.HandleAsync(payloadId);
+
+    public Task<ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV3Result?>>> engine_getPayloadBodiesByHashV3(IReadOnlyList<Hash256> blockHashes)
+        => _getPayloadBodiesByHashV3Handler.Handle(blockHashes);
+
+    public Task<ResultWrapper<IReadOnlyList<ExecutionPayloadBodyV3Result?>>> engine_getPayloadBodiesByRangeV3(ulong start, ulong count)
+        => _getPayloadBodiesByRangeV3Handler.Handle(start, count);
 
     public Task<ResultWrapper<NewPayloadWithWitnessV1Result>> engine_newPayloadWithWitnessV6(
         ExecutionPayloadV4 executionPayload,

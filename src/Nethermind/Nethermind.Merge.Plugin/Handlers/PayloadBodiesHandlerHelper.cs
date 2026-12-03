@@ -118,7 +118,14 @@ internal static class PayloadBodiesHandlerHelper
     }
 
     /// <summary>Creates the V2 response, which takes the stored encodings and returns them when disposed.</summary>
-    public static PayloadBodiesV2DirectResponse CreateResponseV2(IBlockAccessListStore balStore, StoredBlocks stored)
+    public static PayloadBodiesV2DirectResponse CreateResponseV2(IBlockAccessListStore balStore, StoredBlocks stored) =>
+        CreateResponse(balStore, null, stored);
+
+    /// <summary>Creates the V3 response, which takes the stored encodings and returns them when disposed.</summary>
+    public static PayloadBodiesV3DirectResponse CreateResponseV3(IBlockAccessListStore balStore, DependencyProofs proofs, StoredBlocks stored) =>
+        new(CreateResponse(balStore, proofs, stored));
+
+    private static PayloadBodiesV2DirectResponse CreateResponse(IBlockAccessListStore balStore, DependencyProofs? proofs, StoredBlocks stored)
     {
         using ArrayPoolList<StoredBlock?> blocks = stored.Blocks;
         using ArrayPoolListRef<ulong> numbers = new(blocks.Count);
@@ -144,9 +151,22 @@ internal static class PayloadBodiesHandlerHelper
         }
 
         ArrayPoolList<PayloadBodyV2?> results = new(blocks.Count, blocks.Count);
-        for (int i = 0, j = 0; i < results.Count; i++)
+        try
         {
-            if (blocks[i] is { } block) results[i] = new PayloadBodyV2(block.Rlp, bals[j++]);
+            for (int i = 0, j = 0; i < results.Count; i++)
+            {
+                if (blocks[i] is not { } block) continue;
+
+                results[i] = proofs is { } p
+                    ? new PayloadBodyV2(block.Rlp, bals[j++], p.Read(block.Number, block.Hash, stored.Rlps))
+                    : new PayloadBodyV2(block.Rlp, bals[j++]);
+            }
+        }
+        catch
+        {
+            results.Dispose();
+            stored.Rlps.Dispose();
+            throw;
         }
 
         return new PayloadBodiesV2DirectResponse(results.AsMemory(), new Owner(results, stored.Rlps));
@@ -171,6 +191,22 @@ internal static class PayloadBodiesHandlerHelper
             {
                 rlps[start + i] = ranges[i] is { } range ? destination.Add(lists.AsSpan()[range]) : (ReadOnlyMemory<byte>?)null;
             }
+        }
+    }
+
+    /// <summary>Reads the EIP-8141 dependency proofs of stored blocks.</summary>
+    public readonly struct DependencyProofs(IDependencyProofStore proofStore, IHeaderStore headerStore)
+    {
+        /// <param name="destination">The pooled buffer a stored proof is copied to, which the response returns once written.</param>
+        /// <returns>The block's proof; <see langword="null"/> before the fork or when its proof is not stored.</returns>
+        /// <remarks>The empty proof is returned whenever the header commits to it, since it needs no storing.</remarks>
+        public ReadOnlyMemory<byte>? Read(ulong number, ValueHash256 hash, PooledSegmentedBuffer destination)
+        {
+            Hash256 blockHash = new(hash);
+            if (proofStore.Get(number, blockHash) is { } proof) return destination.Add(proof);
+
+            if (headerStore.Get(blockHash, shouldCache: false, number)?.DependencyProofHash == Keccak.OfAnEmptyString) return ReadOnlyMemory<byte>.Empty;
+            return null;
         }
     }
 

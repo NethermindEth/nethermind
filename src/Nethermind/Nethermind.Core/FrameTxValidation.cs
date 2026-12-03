@@ -241,6 +241,17 @@ public static class FrameTxValidation
         return error is null;
     }
 
+    /// <summary>Whether a proof frame of <paramref name="transaction"/> is stripped, see <see cref="TxFrame.IsProofStripped"/>.</summary>
+    public static bool HasStrippedProof(Transaction transaction)
+    {
+        foreach (TxFrame frame in transaction.Frames ?? [])
+        {
+            if (frame.IsProofStripped) return true;
+        }
+
+        return false;
+    }
+
     /// <summary>The number of leading proof frames of <paramref name="frames"/>.</summary>
     public static int ProofFrameCount(TxFrame[] frames)
     {
@@ -692,9 +703,9 @@ public static class FrameTxValidation
             // as if every byte were non-zero.
             tokens += frame.IsProof
                 ? CountCalldataTokens(frame.Data.Span[..Math.Min(frame.Data.Length, TxFrame.ClaimLength)], spec)
-                  + (ulong)frame.Proof.Length * spec.GasCosts.TxDataNonZeroMultiplier
+                  + (ulong)frame.ProofLength * spec.GasCosts.TxDataNonZeroMultiplier
                 : CountCalldataTokens(frame.Data.Span, spec);
-            dataLength += (ulong)frame.Data.Length;
+            dataLength += (ulong)frame.DataLength;
 
             ulong frameGas = frame.ExecutionGasLimit + frame.StateGasLimit;
             ulong accumulated = totalFrameGas + frameGas;
