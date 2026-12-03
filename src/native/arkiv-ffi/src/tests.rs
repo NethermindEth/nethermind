@@ -43,6 +43,42 @@ fn a_block_off_the_head_is_refused() {
 }
 
 #[test]
+fn ffi_rejects_malformed_blocks_as_invalid_but_bad_handles_as_bad_input() {
+    let handle = register(&NODES, Node::open(RABDI_GENESIS, None).unwrap());
+
+    let malformed_block = [0xc0];
+    let execute = |handle, senders: &[u8], apply: i32| {
+        let mut output_ptr = std::ptr::null_mut();
+        let mut output_len = 0;
+        let status = unsafe {
+            arkiv_execute_block(
+                handle,
+                malformed_block.as_ptr(),
+                malformed_block.len(),
+                senders.as_ptr(),
+                senders.len(),
+                apply,
+                &mut output_ptr,
+                &mut output_len,
+            )
+        };
+        unsafe { arkiv_free(output_ptr, output_len) };
+        status
+    };
+
+    let malformed_status = execute(handle, &[], 0);
+    let sender_metadata_status = execute(handle, &[0], 0);
+    let apply_status = execute(handle, &[], 3);
+    let invalid_handle_status = execute(0, &[], 0);
+    arkiv_close(handle);
+
+    assert_eq!(malformed_status, Status::InvalidBlock as i32);
+    assert_eq!(sender_metadata_status, Status::BadInput as i32);
+    assert_eq!(apply_status, Status::BadInput as i32);
+    assert_eq!(invalid_handle_status, Status::BadInput as i32);
+}
+
+#[test]
 fn execution_errors_keep_validation_and_internal_statuses() {
     let (status, message) = super::block_execution_error(BlockExecutionError::Validation(BlockValidationError::msg("validation")));
     assert_eq!(status, Status::InvalidBlock);

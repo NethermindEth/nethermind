@@ -651,7 +651,6 @@ pub unsafe extern "C" fn arkiv_execute_block(
     let senders = unsafe { slice(senders, senders_len) };
     guarded(out_ptr, out_len, || {
         let node = lookup(&NODES, handle)?;
-        let block = Block::decode(&mut &block_rlp[..]).map_err(|e| (Status::BadInput, format!("block rlp: {e}")))?;
         if senders.len() % 20 != 0 {
             return Err((Status::BadInput, "senders are 20 bytes each".into()));
         }
@@ -662,6 +661,7 @@ pub unsafe extern "C" fn arkiv_execute_block(
             2 => Apply::Hold,
             other => return Err((Status::BadInput, format!("apply {other}: 0, 1 or 2"))),
         };
+        let block = Block::decode(&mut &block_rlp[..]).map_err(|e| (Status::InvalidBlock, format!("block rlp: {e}")))?;
         node.execute_block(block, senders, apply).map(|result| result.encode())
     })
 }
