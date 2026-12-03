@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -303,6 +304,8 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
 
         ref byte baseRef = ref MemoryMarshal.GetReference(block);
         using ArrayPoolListRef<(int Start, int Length)> ranges = new(count, count);
+        // A frame transaction's hash is not that of its encoding, so it is left out of the batch.
+        List<(int Index, int Start, int Length)>? frameTxs = null;
         Span<(int Start, int Length)> rangesSpan = ranges.AsSpan();
         for (int i = 0; i < count; i++)
         {
@@ -319,7 +322,16 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
                 if (envelope.IsEmpty || envelope[0] is (byte)TxType.Legacy or > 0x7f)
                     throw new RlpReaderException($"Transaction {i} is not an EIP-2718 typed transaction");
 
-                rangesSpan[i] = ((int)Unsafe.ByteOffset(ref baseRef, ref MemoryMarshal.GetReference(envelope)), envelope.Length);
+                int start = (int)Unsafe.ByteOffset(ref baseRef, ref MemoryMarshal.GetReference(envelope));
+                if (envelope[0] == (byte)TxType.FrameTx)
+                {
+                    (frameTxs ??= []).Add((i, start, envelope.Length));
+                    rangesSpan[i] = (start, 0);
+                }
+                else
+                {
+                    rangesSpan[i] = (start, envelope.Length);
+                }
             }
         }
 
@@ -328,11 +340,9 @@ public sealed class BlockBodyDecoder(IHeaderDecoder? headerDecoder = null) : Rlp
         try
         {
             KeccakBatch.Hash(block, rangesSpan, hashes);
-            // A frame transaction's hash is not that of its encoding.
-            for (int i = 0; i < count; i++)
+            foreach ((int index, int start, int length) in frameTxs ?? [])
             {
-                ReadOnlySpan<byte> encoded = block.Slice(rangesSpan[i].Start, rangesSpan[i].Length);
-                if (encoded[0] == (byte)TxType.FrameTx) hashes[i] = FrameTxHash.ComputeValue(encoded);
+                hashes[index] = FrameTxHash.ComputeValue(block.Slice(start, length));
             }
 
             return hashes;

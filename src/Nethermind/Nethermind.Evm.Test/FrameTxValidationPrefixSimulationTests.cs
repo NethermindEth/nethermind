@@ -1582,7 +1582,7 @@ public class FrameTxValidationPrefixSimulationTests
     }
 
     [Test]
-    public void Simulate_CallerAssertsProofsPreVerified_SkipsTheVerifierPrecompileProofAndResolvesThePayer()
+    public void Simulate_CallerAssertsProofsPreVerified_SkipsTheProtocolVerifierProofAndResolvesThePayer()
     {
         DeployContract(Sender, ApproveCode(FrameFlags.ApproveExecutionAndPayment), 1.Ether);
         Transaction tx = FrameTx(nonce: 0, MismatchedSignerProof(), SelfVerifyFrame());
