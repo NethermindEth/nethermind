@@ -690,8 +690,8 @@ public sealed class ArkivChain : IDisposable
         ulong? previousUnknown = UnknownEntityHistoryFrom();
         if (previousManaged.Number == 0)
         {
-            ulong? unknown = incoming.Number > 0 ? 1 : previousUnknown is 0 ? 0 : null;
-            return new EntityHistoryRepair(0, [], unknown);
+            ulong? unknownFromGenesis = incoming.Number > 0 ? 1 : previousUnknown is 0 ? 0 : null;
+            return new EntityHistoryRepair(0, [], unknownFromGenesis);
         }
 
         IBlockTree tree = _blockTree.Value;
