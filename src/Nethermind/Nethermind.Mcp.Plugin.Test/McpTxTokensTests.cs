@@ -873,7 +873,7 @@ public class McpTxTokensTests
         IEthRpcModule worker = SlowToken(out _, () => seen.Add(ExternalRequest.Current));
         McpDetachedEth detached;
         using (ExternalRequest.Enter(request))
-            detached = new(() => Task.FromResult<(IEthRpcModule?, IDisposable?)>((worker, null)), static _ => Assert.Fail("nothing is abandoned"));
+            detached = new(_ => Task.FromResult<(IEthRpcModule?, IDisposable?)>((worker, null)), static _ => Assert.Fail("nothing is abandoned"));
 
         McpTxTokens.LookUp(new McpTokenMetadata(), Substitute.For<IEthRpcModule>(), [TestItem.AddressA, TestItem.AddressB], BlockParameter.Latest, 10,
             CancellationToken.None, static () => false, detached);

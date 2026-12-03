@@ -425,7 +425,11 @@ public class McpLimitsTests
             }, CancellationToken.None));
         }
 
-        Assert.That(requests, Has.None.EqualTo(ExternalRequest.None).And.Unique);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(requests, Has.None.EqualTo(ExternalRequest.None));
+            Assert.That(requests, Is.Unique);
+        }
     }
 
     [Test]
