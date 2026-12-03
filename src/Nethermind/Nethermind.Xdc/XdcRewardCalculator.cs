@@ -107,6 +107,7 @@ public class XdcRewardCalculator(IEpochSwitchManager epochSwitchManager,
             _mintedRecordContract.UpdateAccounting(
                 _transactionProcessor,
                 xdcHeader,
+                _blockTree.FindHeader(xdcHeader.ParentHash!, number - 1) as XdcBlockHeader,
                 spec,
                 totalMintedInEpoch,
                 burnedInOneEpoch);

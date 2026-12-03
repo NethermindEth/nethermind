@@ -678,7 +678,7 @@ public class RewardTests
 
         Assert.That(rewardsFirstPass, Is.Empty);
         mintedRecordContract.Received(1).UpdateAccounting(
-            Arg.Any<ITransactionProcessor>(), checkpointHeader, xdcSpec, Arg.Any<UInt256>(), Arg.Any<UInt256>());
+            Arg.Any<ITransactionProcessor>(), checkpointHeader, Arg.Any<XdcBlockHeader?>(), xdcSpec, Arg.Any<UInt256>(), Arg.Any<UInt256>());
         mintedRecordContract.ClearReceivedCalls();
 
         // Simulate a stale cached result left over from an earlier processing pass.
@@ -690,7 +690,7 @@ public class RewardTests
 
         Assert.That(rewardsSecondPass, Is.Empty, "the stale cached reward must not be returned - CalculateRewards must always recalculate");
         mintedRecordContract.Received(1).UpdateAccounting(
-            Arg.Any<ITransactionProcessor>(), checkpointHeader, xdcSpec, Arg.Any<UInt256>(), Arg.Any<UInt256>());
+            Arg.Any<ITransactionProcessor>(), checkpointHeader, Arg.Any<XdcBlockHeader?>(), xdcSpec, Arg.Any<UInt256>(), Arg.Any<UInt256>());
     }
 
     [Test]
@@ -789,6 +789,37 @@ public class RewardTests
         return isSubnet
             ? new XdcSubnetRewardCalculator(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, transactionProcessor)
             : new XdcRewardCalculator(epochSwitchManager, specProvider, blockTree, masternodeVotingContract, mintedRecordContract, signingTxCache, transactionProcessor);
+    }
+
+    [Test]
+    public void UpdateAccounting_CarriesTotalsFromParentEpoch_WhenRoundIsFarAhead()
+    {
+        const ulong epochLength = 900;
+        IXdcReleaseSpec spec = Substitute.For<IXdcReleaseSpec>();
+        spec.EpochLength.Returns(epochLength);
+        IWorldState worldState = TestWorldStateFactory.CreateForTest(TestMemDbProvider.Init(), LimboLogs.Instance);
+        using IDisposable _ = worldState.BeginScope(IWorldState.PreGenesis);
+        XdcTransactionProcessor transactionProcessor = CreateXdcTransactionProcessor(
+            Substitute.For<ISpecProvider>(), Substitute.For<IMasternodeVotingContract>(), worldState);
+        MintedRecordContract contract = new();
+        XdcBlockHeader onset = HeaderAtRound(1, 3 * epochLength);
+        contract.UpdateAccounting(transactionProcessor, onset, null, spec, 100, 10);
+
+        // A block replayed without header validation can claim any round; its real parent is the onset block.
+        const ulong craftedRound = ulong.MaxValue - 1;
+        contract.UpdateAccounting(transactionProcessor, HeaderAtRound(2, craftedRound), onset, spec, 5, 1);
+
+        MintedRecordAccounting accounting = contract.GetEpochAccounting(worldState, craftedRound / epochLength);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(accounting.Minted, Is.EqualTo((UInt256)105));
+            Assert.That(accounting.Burned, Is.EqualTo((UInt256)11));
+        }
+
+        static XdcBlockHeader HeaderAtRound(ulong number, ulong round) => Build.A.XdcBlockHeader()
+            .WithNumber(number)
+            .WithExtraConsensusData(new ExtraFieldsV2(round, Build.A.QuorumCertificate().TestObject))
+            .TestObject;
     }
 
     private static XdcTransactionProcessor CreateXdcTransactionProcessor(
