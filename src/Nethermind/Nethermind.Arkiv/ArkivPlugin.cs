@@ -14,6 +14,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Core.Exceptions;
@@ -98,6 +99,7 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
 
             // Execution: the block runs natively, transactions take its outcomes, system calls stay on the EVM.
             .AddScoped<ArkivBlockContext>()
+            .AddSingleton<IBlockValidator, ArkivBlockValidator>()
             .AddScoped<IBlockProcessor, ArkivBlockProcessor>()
             .AddDecorator<ITransactionProcessor, ArkivTransactionProcessor>()
             // Building: the protocol purge first, candidates taken or refused by Arkiv's executor, not by the trie.

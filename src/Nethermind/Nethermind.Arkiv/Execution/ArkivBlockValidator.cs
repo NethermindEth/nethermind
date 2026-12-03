@@ -1,0 +1,167 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using Nethermind.Consensus.Validators;
+using Nethermind.Core;
+using Nethermind.Core.Messages;
+using Nethermind.Core.Specs;
+using Nethermind.Logging;
+using Nethermind.TxPool;
+
+namespace Nethermind.Arkiv.Execution;
+
+/// <summary>Validates Arkiv blocks with the intrinsic-gas policy used by the Arkiv executor.</summary>
+public sealed class ArkivBlockValidator(
+    ISpecProvider specProvider,
+    IHeaderValidator headerValidator,
+    IUnclesValidator unclesValidator,
+    ILogManager logManager)
+    : BlockValidator(
+        new ArkivTransactionValidator(specProvider.ChainId),
+        headerValidator,
+        unclesValidator,
+        specProvider,
+        logManager);
+
+/// <summary>Applies the normal transaction checks while replacing only Arkiv's envelope gas rules.</summary>
+internal sealed class ArkivTransactionValidator : ITxValidator
+{
+    private readonly TxValidator _validator;
+
+    public ArkivTransactionValidator(ulong chainId)
+    {
+        _validator = new(chainId);
+        ExpectedChainIdTxValidator expectedChainId = new(chainId);
+
+        _validator.RegisterValidator(TxType.AccessList, new CompositeTxValidator([
+            new ReleaseSpecTxValidator(static spec => spec.IsEip2930Enabled),
+            NonceCapTxValidator.Instance,
+            SignatureTxValidator.Instance,
+            expectedChainId,
+            ContractSizeTxValidator.Instance,
+            NonBlobFieldsTxValidator.Instance,
+            NonSetCodeFieldsTxValidator.Instance,
+            GasLimitCapTxValidator.Instance,
+            ArkivIntrinsicGasTxValidator.Instance
+        ]));
+
+        _validator.RegisterValidator(TxType.EIP1559, new CompositeTxValidator([
+            new ReleaseSpecTxValidator(static spec => spec.IsEip1559Enabled),
+            NonceCapTxValidator.Instance,
+            SignatureTxValidator.Instance,
+            expectedChainId,
+            GasFieldsTxValidator.Instance,
+            ContractSizeTxValidator.Instance,
+            NonBlobFieldsTxValidator.Instance,
+            NonSetCodeFieldsTxValidator.Instance,
+            GasLimitCapTxValidator.Instance,
+            ArkivIntrinsicGasTxValidator.Instance
+        ]));
+
+        _validator.RegisterValidator(TxType.SetCode, new CompositeTxValidator([
+            new ReleaseSpecTxValidator(static spec => spec.IsEip7702Enabled),
+            NonceCapTxValidator.Instance,
+            SignatureTxValidator.Instance,
+            expectedChainId,
+            GasFieldsTxValidator.Instance,
+            ContractSizeTxValidator.Instance,
+            NonBlobFieldsTxValidator.Instance,
+            NoContractCreationTxValidator.Instance,
+            ArkivAuthorizationListTxValidator.Instance,
+            GasLimitCapTxValidator.Instance,
+            ArkivIntrinsicGasTxValidator.Instance
+        ]));
+    }
+
+    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
+        _validator.IsWellFormed(transaction, releaseSpec);
+
+    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec, ulong blockGasLimit) =>
+        _validator.IsWellFormed(transaction, releaseSpec, blockGasLimit);
+
+    public ValidationResult IsWellFormed(
+        Transaction transaction,
+        IReleaseSpec releaseSpec,
+        ulong blockGasLimit,
+        TxValidationOptions options) =>
+        _validator.IsWellFormed(transaction, releaseSpec, blockGasLimit, options);
+}
+
+/// <summary>Uses the Arkiv executor's byte-based transfer gas and excludes access/auth-list surcharges.</summary>
+internal sealed class ArkivIntrinsicGasTxValidator : ITxValidator
+{
+    private const ulong DataZeroTokens = 1;
+    private const ulong DataNonZeroTokens = 4;
+    private const ulong GasPerDataToken = 4;
+    private const ulong FloorGasPerDataToken = 10;
+
+    public static readonly ArkivIntrinsicGasTxValidator Instance = new();
+
+    private ArkivIntrinsicGasTxValidator() { }
+
+    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
+        IsWellFormed(transaction, releaseSpec, blockGasLimit: 0);
+
+    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec, ulong blockGasLimit) =>
+        IsWellFormed(transaction, releaseSpec, blockGasLimit, TxValidationOptions.None);
+
+    public ValidationResult IsWellFormed(
+        Transaction transaction,
+        IReleaseSpec releaseSpec,
+        ulong blockGasLimit,
+        TxValidationOptions options)
+    {
+        if (transaction is LightTransaction)
+        {
+            return TxErrorMessages.InvalidTransactionForm;
+        }
+
+        (ulong execution, ulong floor) = CalculateIntrinsicGas(transaction);
+        if (releaseSpec.IsEip8037Enabled && (execution > Eip7825Constants.DefaultTxGasLimitCap || floor > Eip7825Constants.DefaultTxGasLimitCap))
+        {
+            return (options & TxValidationOptions.SkipErrorDetails) != 0
+                ? TxErrorMessages.IntrinsicGasTooLow
+                : TxErrorMessages.TxIntrinsicGasExceedsCap(execution, floor, Eip7825Constants.DefaultTxGasLimitCap);
+        }
+
+        return transaction.GasLimit < Math.Max(execution, floor)
+            ? TxErrorMessages.IntrinsicGasTooLow
+            : ValidationResult.Success;
+    }
+
+    private static (ulong Execution, ulong Floor) CalculateIntrinsicGas(Transaction transaction)
+    {
+        ReadOnlySpan<byte> data = transaction.Data.Span;
+        ulong zeroBytes = 0;
+        foreach (byte value in data)
+        {
+            if (value == 0) zeroBytes++;
+        }
+
+        ulong nonZeroBytes = (ulong)data.Length - zeroBytes;
+        ulong dataTokens = zeroBytes * DataZeroTokens + nonZeroBytes * DataNonZeroTokens;
+        ulong execution = GasCostOf.Transaction + dataTokens * GasPerDataToken;
+        ulong floor = GasCostOf.Transaction + dataTokens * FloorGasPerDataToken;
+
+        return (execution, floor);
+    }
+}
+
+/// <summary>Preserves the SetCode shape check while allowing Arkiv's empty authorization list.</summary>
+internal sealed class ArkivAuthorizationListTxValidator : ITxValidator
+{
+    public static readonly ArkivAuthorizationListTxValidator Instance = new();
+
+    private ArkivAuthorizationListTxValidator() { }
+
+    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec, ulong blockGasLimit, TxValidationOptions options) =>
+        transaction.AuthorizationList is null
+            ? TxErrorMessages.MissingAuthorizationList
+            : ValidationResult.Success;
+
+    public ValidationResult IsWellFormed(Transaction transaction, IReleaseSpec releaseSpec) =>
+        transaction.AuthorizationList is null
+            ? TxErrorMessages.MissingAuthorizationList
+            : ValidationResult.Success;
+}
