@@ -327,7 +327,9 @@ public class HostMemoryFastPathTests
     {
         // MLOAD is a host fast path on either side of SSTORE's state-charging slow body.
         byte[] code = [PUSH0, MLOAD, PUSH1, 1, PUSH0, SSTORE, PUSH0, MLOAD, STOP];
-        EthereumGasPolicy initial = SentinelPolicy(ulong.MaxValue, outOfGas: false);
+        // This direct table harness exercises the signed deferred-gas table at long.MaxValue; the full-width fallback
+        // is selected by the VM driver.
+        EthereumGasPolicy initial = SentinelPolicy((ulong)long.MaxValue, outOfGas: false);
 
         (Outcome fast, Outcome plain) = RunFastAndPlain(code, initial, withWorldState: true);
 
@@ -345,7 +347,7 @@ public class HostMemoryFastPathTests
     }
 
     [Test]
-    public void Fast_dispatch_preserves_full_policy_at_execution_gas_boundaries([Values(0UL, 1UL, ulong.MaxValue)] ulong value)
+    public void Fast_dispatch_preserves_full_policy_at_execution_gas_boundaries([Values(0UL, 1UL, (ulong)long.MaxValue)] ulong value)
     {
         byte[] code = [PUSH0, MLOAD, PUSH0, MLOAD, STOP];
         EthereumGasPolicy initial = SentinelPolicy(value, outOfGas: true);
