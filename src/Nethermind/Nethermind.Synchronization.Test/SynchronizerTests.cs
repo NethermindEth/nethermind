@@ -179,7 +179,7 @@ public class SynchronizerTests(SynchronizerType synchronizerType)
             return header;
         }
 
-        public override void NotifyOfNewBlock(Block block, SendBlockMode mode)
+        public override void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode)
         {
             if (mode == SendBlockMode.FullBlock)
                 ReceivedBlocks.Push(block);

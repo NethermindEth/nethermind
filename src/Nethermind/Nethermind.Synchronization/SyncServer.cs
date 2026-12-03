@@ -255,7 +255,8 @@ namespace Nethermind.Synchronization
                         ThrowOnInvalidBlock(block, nodeWhoSentTheBlock);
                     }
 
-                    BroadcastBlock(block, false, nodeWhoSentTheBlock);
+                    // The block tree calculates its own total difficulty; the announced one is broadcast as received.
+                    BroadcastBlock(block, totalDifficulty, false, nodeWhoSentTheBlock);
 
                     SyncMode syncMode = _syncModeSelector.Current;
                     bool notInFastSyncNorStateSync = (syncMode & (SyncMode.FastSync | SyncMode.StateNodes)) == SyncMode.None;
@@ -319,7 +320,7 @@ namespace Nethermind.Synchronization
             if (_logger.IsTrace) _logger.Trace($"SyncServer block {block.ToString(Block.Format.FullHashAndNumber)}, SuggestBlock result: {result}.");
         }
 
-        private void BroadcastBlock(Block block, bool allowHashes, ISyncPeer? nodeWhoSentTheBlock = null)
+        private void BroadcastBlock(Block block, UInt256 totalDifficulty, bool allowHashes, ISyncPeer? nodeWhoSentTheBlock = null)
         {
             if (!_gossipPolicy.CanGossipBlocks) return;
 
@@ -337,13 +338,13 @@ namespace Nethermind.Synchronization
                         {
                             if (_broadcastRandomizer.NextDouble() < broadcastRatio)
                             {
-                                NotifyOfNewBlock(peerInfo, peerInfo.SyncPeer, block, SendBlockMode.FullBlock);
+                                NotifyOfNewBlock(peerInfo, peerInfo.SyncPeer, block, totalDifficulty, SendBlockMode.FullBlock);
                                 counter++;
                                 minPeers--;
                             }
                             else if (allowHashes)
                             {
-                                NotifyOfNewBlock(peerInfo, peerInfo.SyncPeer, block, SendBlockMode.HashOnly);
+                                NotifyOfNewBlock(peerInfo, peerInfo.SyncPeer, block, totalDifficulty, SendBlockMode.HashOnly);
                             }
 
                             peerCount--;
@@ -736,7 +737,7 @@ namespace Nethermind.Synchronization
             UInt256? bestSuggestedTotalDifficulty = _blockTree.BestSuggestedHeader is { } bestSuggestedHeader ? _blockTree.GetTotalDifficulty(bestSuggestedHeader) : null;
             if (_blockTree.GetTotalDifficulty(block.Header) is { } totalDifficulty && (bestSuggestedTotalDifficulty ?? 0) <= totalDifficulty)
             {
-                BroadcastBlock(block, true, _recentlySuggested.Get(block.Hash));
+                BroadcastBlock(block, totalDifficulty, true, _recentlySuggested.Get(block.Hash));
             }
         }
 
@@ -835,13 +836,13 @@ namespace Nethermind.Synchronization
                 _logger.Debug($"Broadcasting range update {earliest.Number}-{latest.Number} to {counter} peers.");
         }
 
-        private void NotifyOfNewBlock(PeerInfo? peerInfo, ISyncPeer syncPeer, Block broadcastedBlock, SendBlockMode mode)
+        private void NotifyOfNewBlock(PeerInfo? peerInfo, ISyncPeer syncPeer, Block broadcastedBlock, UInt256 totalDifficulty, SendBlockMode mode)
         {
             if (!_gossipPolicy.CanGossipBlocks) return;
 
             try
             {
-                syncPeer.NotifyOfNewBlock(broadcastedBlock, mode);
+                syncPeer.NotifyOfNewBlock(broadcastedBlock, totalDifficulty, mode);
             }
             catch (Exception e)
             {
@@ -861,7 +862,7 @@ namespace Nethermind.Synchronization
             }
         }
 
-        private void OnNotifyPeerBlock(object? sender, PeerBlockNotificationEventArgs e) => NotifyOfNewBlock(null, e.SyncPeer, e.Block, SendBlockMode.FullBlock);
+        private void OnNotifyPeerBlock(object? sender, PeerBlockNotificationEventArgs e) => NotifyOfNewBlock(null, e.SyncPeer, e.Block, e.TotalDifficulty, SendBlockMode.FullBlock);
 
         private void StopNotifyingPeersAboutNewBlocks()
         {

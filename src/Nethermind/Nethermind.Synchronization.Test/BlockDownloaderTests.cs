@@ -1911,7 +1911,7 @@ public partial class BlockDownloaderTests
         public Task<BlockHeader?> GetHeadBlockHeader(Hash256? hash, CancellationToken token) =>
             throw new NotImplementedException();
 
-        public void NotifyOfNewBlock(Block block, SendBlockMode mode) =>
+        public void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode) =>
             throw new NotImplementedException();
 
         public void SendNewTransactions(ReadOnlySpan<Transaction> txs, bool sendFullTx) =>

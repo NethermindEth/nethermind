@@ -133,9 +133,9 @@ namespace Nethermind.Core.Test
 
         private readonly BlockingCollection<Action> _sendQueue = [];
 
-        public void NotifyOfNewBlock(Block block, SendBlockMode mode)
+        public void NotifyOfNewBlock(Block block, UInt256 totalDifficulty, SendBlockMode mode)
         {
-            if (mode == SendBlockMode.FullBlock && _remoteTree.GetTotalDifficulty(block.Header) is { } totalDifficulty)
+            if (mode == SendBlockMode.FullBlock)
             {
                 SendNewBlock(block, totalDifficulty);
             }
