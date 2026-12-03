@@ -11,8 +11,6 @@ using Nethermind.Core.Threading;
 using Nethermind.Core;
 using NUnit.Framework;
 using Nethermind.Consensus.Processing;
-using Nethermind.Consensus.Validators;
-using Nethermind.Core.Collections;
 using NSubstitute;
 using Nethermind.Crypto;
 using Nethermind.Core.Specs;
@@ -26,8 +24,6 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Serialization.Rlp;
-using Nethermind.Specs;
-using Nethermind.Specs.Forks;
 using Autofac;
 
 namespace Nethermind.Consensus.Test;
