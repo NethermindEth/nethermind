@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Linq;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Eip2930;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Messages;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
@@ -158,6 +160,64 @@ public sealed class ArkivBlockValidatorTests
             Assert.That(matching.SenderAddress, Is.EqualTo(ArkivPurge.Sender));
         }
     }
+
+    /// <summary>
+    /// H2: the protocol purge's gas limit is fixed at 1 000 000, below the calldata floor of a purge naming 800 keys,
+    /// and arkiv-reth v1.0.0 accepts such a block, the purge halting out of gas inside it.
+    /// </summary>
+    [Test]
+    public void Accepts_protocol_purge_below_its_calldata_floor()
+    {
+        Transaction purge = ArkivPurge.Create(ChainId, 1, ManyKeys(800));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(purge.GasLimit, Is.LessThan(CalldataFloor(purge.Data.Span)));
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormedForBlock(purge, Spec, 30_000_000, 1).AsBool(), Is.True);
+        }
+    }
+
+    /// <summary>
+    /// H2's controls: below its calldata floor only the exact protocol purge is taken; every other call is refused, a
+    /// user's purgeExpired call to the Arkiv address included.
+    /// </summary>
+    [TestCase("0xad9e3f1c", "0x4400000000000000000000000000000000000044", TestName = "purgeExpired from a user to the Arkiv address")]
+    [TestCase("0xad9e3f1c", "0x0000000000000000000000000000000000000045", TestName = "purgeExpired to another address")]
+    [TestCase("0x12345678", "0x4400000000000000000000000000000000000044", TestName = "another call to the Arkiv address")]
+    [TestCase("0xad9e3f", "0x4400000000000000000000000000000000000044", TestName = "a truncated selector to the Arkiv address")]
+    public void Refuses_other_calls_below_their_calldata_floor(string selector, string to)
+    {
+        byte[] data = [.. Bytes.FromHexString(selector), .. ArkivPurge.Calldata(ManyKeys(800)).AsSpan(4)];
+        Transaction call = BuildCall(new Address(to), data);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(call.GasLimit, Is.LessThan(CalldataFloor(data)));
+            Assert.That(new ArkivTransactionValidator(ChainId).IsWellFormedForBlock(call, Spec, 30_000_000, 1).Error, Is.EqualTo(TxErrorMessages.IntrinsicGasTooLow));
+        }
+    }
+
+    private static Hash256[] ManyKeys(int count) => [.. Enumerable.Repeat(new Hash256(Enumerable.Repeat((byte)1, 32).ToArray()), count)];
+
+    /// <summary>EIP-7623's floor for <paramref name="data"/>: what a call carrying it must pay at least.</summary>
+    private static ulong CalldataFloor(ReadOnlySpan<byte> data)
+    {
+        ulong tokens = 0;
+        foreach (byte value in data) tokens += value == 0 ? 1UL : 4UL;
+        return GasCostOf.Transaction + tokens * 10;
+    }
+
+    /// <summary>A user's EIP-1559 call with the protocol purge's gas limit.</summary>
+    private static Transaction BuildCall(Address to, byte[] data) => Build.A.Transaction
+        .WithType(TxType.EIP1559)
+        .WithChainId(ChainId)
+        .WithTo(to)
+        .WithData(data)
+        .WithGasLimit(ArkivPurge.GasLimit)
+        .WithMaxFeePerGas(1)
+        .WithMaxPriorityFeePerGas(0)
+        .SignedAndResolved()
+        .TestObject;
 
     private static Transaction BuildTypedTransfer(TxType type)
     {

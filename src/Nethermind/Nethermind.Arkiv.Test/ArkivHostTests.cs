@@ -237,6 +237,71 @@ public sealed class ArkivHostTests
         }
     }
 
+    // H2 ---------------------------------------------------------------------------------------------------------------
+
+    private static readonly Hash256[] Keys800 = [.. Enumerable.Repeat(new Hash256(Enumerable.Repeat((byte)1, 32).ToArray()), 800)];
+
+    /// <summary>
+    /// H2: block 1 carrying the protocol purge naming 800 keys. Its calldata floor is above the purge's fixed gas
+    /// limit; arkiv-reth v1.0.0 accepts the block, the purge halting out of gas inside it (a failed receipt using no
+    /// gas, the state as after an empty purge). Before the fix the node refused it ("intrinsic gas too low").
+    /// </summary>
+    [Test]
+    public async Task Imports_the_protocol_purge_naming_800_keys_with_its_failed_receipt()
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Block template = await host.Produce();
+        Transaction purge = ArkivPurge.Create(ArkivHost.ChainId, 1, Keys800);
+        Block block = ArkivHost.Craft(template, [purge],
+            stateRoot: PurgeOnlyRoot,
+            gasUsed: 0,
+            receiptsRoot: new Hash256("0x9b8c53ea067dc3b6b92753e4cb82ac0ea9573f6807424f7f58b7a38681c56dc0"),
+            bloom: Bloom.Empty);
+
+        await host.Import(block);
+        TxReceipt receipt = host.Receipts(block).Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(purge.GasLimit, Is.LessThan(Floor(purge.Data.ToArray())));
+            Assert.That(receipt.StatusCode, Is.EqualTo(StatusCode.Failure));
+            Assert.That(receipt.GasUsedTotal, Is.Zero);
+            Assert.That(host.BlockTree.Head!.Hash, Is.EqualTo(block.Hash));
+        }
+    }
+
+    /// <summary>
+    /// H2's controls: a purgeExpired call from anyone but the protocol sender is not the protocol purge, so it pays its
+    /// calldata floor like an ordinary call below its floor, and both are refused (arkiv-reth v1.0.0's executor refuses
+    /// the first as "purgeExpired is protocol-only").
+    /// </summary>
+    [TestCase(true, TxErrorMessages.IntrinsicGasTooLow)]
+    [TestCase(false, TxErrorMessages.IntrinsicGasTooLow)]
+    public async Task Refuses_an_impostor_purge_and_an_ordinary_call_below_its_floor(bool impostor, string error)
+    {
+        await using ArkivHost host = await ArkivHost.Start();
+        Block template = await host.Produce();
+        byte[] data = ArkivPurge.Calldata(Keys800);
+        if (!impostor) data[0] ^= 0xff;
+        Transaction call = Build.A.Transaction
+            .WithType(TxType.EIP1559)
+            .WithChainId(ArkivHost.ChainId)
+            .WithTo(ArkivPurge.Arkiv)
+            .WithData(data)
+            .WithGasLimit(ArkivPurge.GasLimit)
+            .WithMaxFeePerGas(10 * Unit.GWei)
+            .WithMaxPriorityFeePerGas(0)
+            .SignedAndResolved(ArkivHost.Ecdsa, Sender)
+            .TestObject;
+        Block block = ArkivHost.Craft(template, [template.Transactions[0], call]);
+
+        PayloadStatusV1 status = await host.NewPayload(block);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(status.Status, Is.EqualTo(PayloadStatus.Invalid));
+            Assert.That(status.ValidationError, Does.Contain(error));
+        }
+    }
+
     // M11 --------------------------------------------------------------------------------------------------------------
 
     /// <summary>
