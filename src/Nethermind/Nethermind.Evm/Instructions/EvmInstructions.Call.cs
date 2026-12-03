@@ -712,6 +712,14 @@ public static partial class EvmInstructions
         where Eip8360 : struct, IFlag
     {
         IWorldState state = vm.WorldState;
+        if (InlinesPrecompileFrames && (TOpCall.ExecutionType == ExecutionType.CALL || TOpCall.ExecutionType == ExecutionType.CALLCODE) && !callValue.IsZero && codeInfo.Precompile is { } precompile
+            && (!Eip8360.IsActive || vm.VmState.AccessTracker.TransientCreates is null)
+            && TryRunValuePrecompileInCaller<TGasPolicy, TTracingInst>(vm, ref stack, ref gas, precompile, caller, target, in callValue, gasLimitUl,
+                in dataOffset, in dataLength, in outputOffset, in outputLength, newAccountCharged, out EvmExceptionType inCallerResult))
+        {
+            return inCallerResult;
+        }
+
         // Take a snapshot of the state for potential rollback.
         Snapshot snapshot = state.TakeSnapshot();
         // Subtract the transfer value from the caller's balance.
@@ -784,6 +792,27 @@ public static partial class EvmInstructions
         Address target,
         Address codeSource,
         ulong gasLimitUl,
+        out EvmExceptionType result)
+        where TGasPolicy : struct, IGasPolicy<TGasPolicy>
+        where TTracingInst : struct, IFlag;
+
+    /// <summary>Attempts to run a CALL or CALLCODE that moves value to a precompile in the calling frame, with no snapshot.</summary>
+    /// <remarks>Only builds where <c>InlinesPrecompileFrames</c> is set, the zkEVM guest's, run it; the others decline.</remarks>
+    /// <returns><c>true</c> when the call ran (with the outcome in <paramref name="result"/>); otherwise <c>false</c>, with nothing charged or changed.</returns>
+    private static partial bool TryRunValuePrecompileInCaller<TGasPolicy, TTracingInst>(
+        VirtualMachine<TGasPolicy> vm,
+        ref EvmStack stack,
+        ref TGasPolicy gas,
+        IPrecompile precompile,
+        Address caller,
+        Address target,
+        in UInt256 callValue,
+        ulong gasLimitUl,
+        in UInt256 dataOffset,
+        in UInt256 dataLength,
+        in UInt256 outputOffset,
+        in UInt256 outputLength,
+        bool newAccountCharged,
         out EvmExceptionType result)
         where TGasPolicy : struct, IGasPolicy<TGasPolicy>
         where TTracingInst : struct, IFlag;

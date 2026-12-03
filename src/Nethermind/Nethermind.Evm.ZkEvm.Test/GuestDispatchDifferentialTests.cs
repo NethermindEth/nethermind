@@ -55,6 +55,8 @@ public class GuestDispatchDifferentialTests
     private static readonly BlockHeader Header = new(Hash256.Zero, Hash256.Zero, Address.Zero, UInt256.Zero, 1, 30_000_000, 1, []);
     // Differs from the caller and the beneficiary, so a read of the wrong account fails.
     private static readonly Address BalanceOwner = new("0x00000000000000000000000000000000000000aa");
+    // Dead in a world state that holds a balance, so a call that moves value to it charges a new account (EIP-8037).
+    private static readonly Address DeadAccount = new("0x00000000000000000000000000000000000000dd");
 
     public enum Table { Untraced, Cancelable, Traced }
 
@@ -310,9 +312,13 @@ public class GuestDispatchDifferentialTests
         words.SelectMany((opcode, i) => (byte[])[(byte)opcode, (byte)Instruction.PUSH1, (byte)(offset + i * EvmStack.WordSize), (byte)Instruction.MSTORE]);
 
     /// <param name="WorldStateCalls">The world-state calls the run made, in order, with their arguments.</param>
+    /// <param name="Logs">The logs the frame holds at the end, in order.</param>
     private readonly record struct Outcome(
         EvmExceptionType Exception, ulong GasLeft, nint Pc, nint Head, string Stack, string Memory, ulong MemorySize, EthereumGasPolicy Policy, long Refund,
-        string WorldStateCalls);
+        string WorldStateCalls, string Logs);
+
+    private static string LogText(LogEntry log) =>
+        $"{log.Address} [{string.Join(", ", log.Topics.Select(static topic => topic.ToString()))}] {Convert.ToHexString(log.Data)}";
 
     [Test]
     public void Random_programs_match_the_shared_handlers([ValueSource(nameof(Forks))] IReleaseSpec spec, [Range(0, 7)] int seed)
@@ -1494,29 +1500,50 @@ public class GuestDispatchDifferentialTests
         }
     }
 
-    public enum CallTarget { NoCode, Code, Delegation, Precompile }
+    public enum CallTarget { NoCode, Code, Delegation, Precompile, FailingPrecompile, ExpensivePrecompile }
+
+    /// <summary>The call opcodes, each in a frame that is static or not, with no caller balance (-1), and the CALL and
+    /// CALLCODE outside a static frame with a caller balance of zero or one wei, and a CALLCODE in a static frame that moves one wei.</summary>
+    private static readonly (Instruction Op, bool IsStatic, int Balance)[] CallKinds =
+    [
+        .. new[] { Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL }
+            .SelectMany(static op => new[] { (op, false, -1), (op, true, -1) }),
+        (Instruction.CALL, false, 0), (Instruction.CALL, false, 1), (Instruction.CALLCODE, false, 0), (Instruction.CALLCODE, false, 1),
+        (Instruction.CALLCODE, true, 1)
+    ];
 
     /// <remarks>
     /// Two calls reach an account with no code, first cold and then warm, and a third reaches the target: an account
-    /// with no code, one with code, one that delegates to code under EIP-7702, or the identity precompile. At code its
-    /// frame runs nested in the chain; a precompile runs inline; the chain goes on either way. The calls expand memory over their input or output, or need no expansion. Every amount
+    /// with no code, one with code, one that delegates to code under EIP-7702, the identity precompile, a precompile
+    /// that fails once it runs, at a dead account that a value transfer charges as new, or a precompile that returns its
+    /// input but charges more than the call's gas and stipend. At code its frame runs nested in the chain; a precompile runs inline; the chain goes on either way. The calls expand memory over their input or output, or need no expansion. The third call copies a window of the output
+    /// into fresh memory, or copies no output into memory that holds data. Every amount
     /// of gas up to the program's need puts the end of the gas inside each charge.
-    /// The calls move no value, except in a static frame, where each CALL moves value and faults.
+    /// The calls move no value, except in a static frame, where each CALL moves value and faults, and where the caller
+    /// holds a balance: each CALL or CALLCODE then moves one wei, which a balance of zero cannot cover. Under EIP-7708
+    /// only a CALL that moves value to a precompile that succeeds logs the transfer.
     /// The reference is the cancelable table: a traced call enters a frame even at no code, so that the tracer sees it.
+    /// A call that moves value to a precompile is compared with the traced table instead, which keeps the frame, as the
+    /// cancelable one runs it in the caller too.
     /// </remarks>
     [Test]
     public void Calls_match_the_shared_handlers(
-        [Values(Instruction.CALL, Instruction.CALLCODE, Instruction.STATICCALL, Instruction.DELEGATECALL)] Instruction op,
+        [ValueSource(nameof(CallKinds))] (Instruction Op, bool IsStatic, int Balance) kind,
         [Values] CallTarget target,
         [ValueSource(nameof(StorageLoadForks))] IReleaseSpec spec,
-        [Values] bool isStatic)
+        [Values] bool copiesOutput)
     {
-        // A value transfer outside a static frame reads the balance, which the substitute world state cannot return by reference.
-        byte value = isStatic && op == Instruction.CALL ? (byte)1 : (byte)0;
-        Address noCode = new("0x00000000000000000000000000000000000000aa");
+        (Instruction op, bool isStatic, int balance) = kind;
+        UInt256? callerBalance = balance < 0 ? null : (UInt256)balance;
+        byte value = (isStatic && op == Instruction.CALL) || callerBalance is not null ? (byte)1 : (byte)0;
+        bool toPrecompile = target is CallTarget.Precompile or CallTarget.FailingPrecompile or CallTarget.ExpensivePrecompile;
+        bool movesValueToPrecompile = toPrecompile && callerBalance is not null;
+        Address noCode = new("0x00000000000000000000000000000000000000ab");
         Address withCode = new("0x00000000000000000000000000000000000000bb");
         Address delegating = new("0x00000000000000000000000000000000000000cc");
         Address identity = new("0x0000000000000000000000000000000000000004");
+        Address failing = DeadAccount;
+        Address expensive = new("0x00000000000000000000000000000000000000ef");
         CodeInfo code = new(new[] { (byte)Instruction.STOP });
         ICodeInfoRepository repository = Substitute.For<ICodeInfoRepository>();
         repository.GetCachedCodeInfo(Arg.Any<Address>(), Arg.Any<bool>(), Arg.Any<IReleaseSpec>(), out Arg.Any<Address?>())
@@ -1524,42 +1551,54 @@ public class GuestDispatchDifferentialTests
             {
                 Address account = (Address)call[0];
                 call[3] = account == delegating ? withCode : null;
-                return account == withCode ? code : account == identity ? new CodeInfo(IdentityPrecompile.Instance) : CodeInfo.Empty;
+                return account == withCode ? code
+                    : account == identity ? new CodeInfo(IdentityPrecompile.Instance)
+                    : account == failing ? new CodeInfo(FailingPrecompile.Instance)
+                    : account == expensive ? new CodeInfo(ExpensivePrecompile.Instance)
+                    : CodeInfo.Empty;
             });
         repository.GetDelegatedCodeInfo(withCode, Arg.Any<IReleaseSpec>()).Returns(code);
 
-        Address last = target switch { CallTarget.NoCode => noCode, CallTarget.Code => withCode, CallTarget.Precompile => identity, _ => delegating };
+        Address last = target switch { CallTarget.NoCode => noCode, CallTarget.Code => withCode, CallTarget.Precompile => identity, CallTarget.FailingPrecompile => failing, CallTarget.ExpensivePrecompile => expensive, _ => delegating };
         byte[] program =
         [
-            .. Call(op, noCode, 0, 0x40, 0x40, 0x20, value),
-            .. Call(op, noCode, 0x20, 0x20, 0, 0x20, value),
-            // A non-zero input byte shows where the precompile reads and writes.
-            (byte)Instruction.PUSH1, 0xff, (byte)Instruction.PUSH1, 0x10, (byte)Instruction.MSTORE,
+            // A traced call enters a frame even at no code, which the traced reference of a value transfer to a precompile cannot run.
+            .. movesValueToPrecompile ? [] : Call(op, noCode, 0, 0x40, 0x40, 0x20, value),
+            .. movesValueToPrecompile ? [] : Call(op, noCode, 0x20, 0x20, 0, 0x20, value),
+            // Non-zero input bytes show where the precompile reads and writes.
+            (byte)Instruction.PUSH0, (byte)Instruction.NOT, (byte)Instruction.PUSH1, 0x10, (byte)Instruction.MSTORE,
             // A marker in the half of the input the output window keeps; the window cuts the precompile's output.
             (byte)Instruction.PUSH1, 0xee, (byte)Instruction.PUSH1, 0x10, (byte)Instruction.MSTORE8,
-            .. Call(op, last, 0x10, 0x20, 0xe0, 0x10, value),
+            .. copiesOutput ? Call(op, last, 0x10, 0x20, 0xe0, 0x10, value) : Call(op, last, 0x10, 0x20, 0x20, 0, value),
             (byte)Instruction.RETURNDATASIZE,
             (byte)Instruction.STOP
         ];
         const ulong ample = 100_000;
-        bool onFrameGas = target == CallTarget.Precompile;
-        // A state-gas reservoir shows that a failed precompile call gives it back to the caller.
-        EthereumGasPolicy? Funded(ulong gas) => onFrameGas && spec.IsEip8037Enabled ? EthereumGasPolicy.FromULong(gas) with { StateReservoir = 1000 } : null;
-        ulong needed = ample - Run(ample, [], 0, new CodeInfo(program), Table.Cancelable, spec, returnData: [], isStatic: isStatic, initial: Funded(ample), codeInfoRepository: repository, onFrameGas: onFrameGas).GasLeft;
+        bool onFrameGas = toPrecompile;
+        // The cancelable table runs such a call in the caller too; the traced one keeps the frame.
+        Table reference = movesValueToPrecompile ? Table.Traced : Table.Cancelable;
+        // A state-gas reservoir shows that a failed precompile call gives it back to the caller, with the new-account
+        // charge of a value call to a dead account.
+        EthereumGasPolicy? Funded(ulong gas) => onFrameGas && spec.IsEip8037Enabled ? EthereumGasPolicy.FromULong(gas) with { StateReservoir = 1000 + GasCostOf.NewAccountState } : null;
+        ulong needed = ample - Run(ample, [], 0, new CodeInfo(program), Table.Cancelable, spec, returnData: [], isStatic: isStatic, initial: Funded(ample), codeInfoRepository: repository, onFrameGas: onFrameGas, balance: callerBalance).GasLeft;
 
         List<string> mismatches = [];
         // Ample gas too: only above the need does a call leave its frame gas to refund.
         foreach (ulong gas in Enumerable.Range(0, (int)needed + 1).Select(static gas => (ulong)gas).Append(ample))
         {
             if (mismatches.Count >= 5) break;
-            Outcome untraced = Run(gas, [], 0, new CodeInfo(program), Table.Untraced, spec, returnData: [], isStatic: isStatic, initial: Funded(gas), codeInfoRepository: repository, onFrameGas: onFrameGas);
-            Outcome shared = Run(gas, [], 0, new CodeInfo(program), Table.Cancelable, spec, returnData: [], isStatic: isStatic, initial: Funded(gas), codeInfoRepository: repository, onFrameGas: onFrameGas);
-            if (target == CallTarget.Precompile)
+            Outcome untraced = Run(gas, [], 0, new CodeInfo(program), Table.Untraced, spec, returnData: [], isStatic: isStatic, initial: Funded(gas), codeInfoRepository: repository, onFrameGas: onFrameGas, balance: callerBalance);
+            Outcome shared = Run(gas, [], 0, new CodeInfo(program), reference, spec, returnData: [], isStatic: isStatic, initial: Funded(gas), codeInfoRepository: repository, onFrameGas: onFrameGas, balance: callerBalance);
+            if (toPrecompile)
             {
                 // The guest handler runs a value-less precompile call in the caller, with no frame snapshot; the shared
                 // handler's snapshot frames no state change, so only the calls between them are compared. A DELEGATECALL
                 // or CALLCODE runs as the executing account, which is never dead, so the guest does not read it to see
                 // whether the call touches it.
+                // A precompile call that moves value runs in the caller untraced and makes its transfer only once the
+                // precompile succeeds; the traced frame makes it first and reverts it, so only the calls that stand compare.
+                if (movesValueToPrecompile)
+                    shared = shared with { WorldStateCalls = WithoutReverted(shared.WorldStateCalls) };
                 bool runsAsCaller = op is Instruction.DELEGATECALL or Instruction.CALLCODE;
                 untraced = untraced with { WorldStateCalls = WithoutSnapshots(untraced.WorldStateCalls, runsAsCaller) };
                 shared = shared with { WorldStateCalls = WithoutSnapshots(shared.WorldStateCalls, runsAsCaller) };
@@ -1570,13 +1609,35 @@ public class GuestDispatchDifferentialTests
                 mismatches.Add($"gas {gas}\n untraced {untraced}\n shared   {shared}");
         }
 
-        Outcome complete = Run(needed, [], 0, new CodeInfo(program), Table.Untraced, spec, returnData: [], isStatic: isStatic, initial: Funded(needed), codeInfoRepository: repository, onFrameGas: onFrameGas);
+        // A transfer's stipend comes back unspent, so a run that moves value needs more gas than it uses.
+        ulong completing = callerBalance is null ? needed : ample;
+        Outcome complete = Run(completing, [], 0, new CodeInfo(program), Table.Untraced, spec, returnData: [], isStatic: isStatic, initial: Funded(completing), codeInfoRepository: repository, onFrameGas: onFrameGas, balance: callerBalance);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(mismatches, Is.Empty);
             Assert.That(complete.Exception, Is.EqualTo(
                 isStatic && op == Instruction.CALL ? EvmExceptionType.StaticCallViolation
                 : EvmExceptionType.Stop));
+            if (movesValueToPrecompile)
+            {
+                Assert.That(complete.Logs, Is.EqualTo(
+                    spec.IsEip7708Enabled && op == Instruction.CALL && balance > 0 && target == CallTarget.Precompile
+                        ? LogText(TransferLog.CreateTransfer(BalanceOwner, identity, 1))
+                        : ""));
+            }
+        }
+
+        static string WithoutReverted(string calls)
+        {
+            List<string> standing = [];
+            Stack<int> snapshots = new();
+            foreach (string call in calls.Split("; "))
+            {
+                if (call.StartsWith("TakeSnapshot(")) snapshots.Push(standing.Count);
+                else if (call.StartsWith("Restore(") && snapshots.Count > 0) standing.RemoveRange(snapshots.Peek(), standing.Count - snapshots.Pop());
+                else standing.Add(call);
+            }
+            return string.Join("; ", standing);
         }
 
         static string WithoutSnapshots(string calls, bool runsAsCaller) =>
@@ -1931,7 +1992,8 @@ public class GuestDispatchDifferentialTests
         string worldStateCalls = string.Join("; ", stateSubstitute.ReceivedCalls().Select(static call =>
             $"{call.GetMethodInfo().Name}({string.Join(", ", call.GetArguments().Where((_, i) => !call.GetParameterInfos()[i].IsOut))})"));
         if (balanceState is not null) worldStateCalls += $"; balance reads: {balanceState.Reads}";
-        return new Outcome(exception, EthereumGasPolicy.GetRemainingGas(in chainGas), pc, finalHead, stackHex, memoryHex, size, chainGas, frame.Refund, worldStateCalls);
+        string logs = string.Join("; ", frame.AccessTracker.Logs.Select(LogText));
+        return new Outcome(exception, EthereumGasPolicy.GetRemainingGas(in chainGas), pc, finalHead, stackHex, memoryHex, size, chainGas, frame.Refund, worldStateCalls, logs);
     }
 
     /// <summary>The value every test world state holds at <paramref name="key"/> when the transaction starts.</summary>
@@ -2036,6 +2098,8 @@ public class GuestDispatchDifferentialTests
         private readonly UInt256 _balance = balance;
         public int Reads { get; private set; }
 
+        public override bool IsDeadAccount(Address address) => base.IsDeadAccount(address) || address == DeadAccount;
+
         public override ref readonly UInt256 GetBalance(Address address)
         {
             Assert.That(address, Is.EqualTo(BalanceOwner));
@@ -2045,6 +2109,30 @@ public class GuestDispatchDifferentialTests
     }
 
     private sealed class SilentTracer : TxTracer;
+
+    /// <summary>A precompile whose charge a value-less call's gas covers, and that fails once it runs.</summary>
+    private sealed class FailingPrecompile : IPrecompile<FailingPrecompile>
+    {
+        public static FailingPrecompile Instance { get; } = new();
+
+        public ulong BaseGasCost(IReleaseSpec releaseSpec) => 10;
+
+        public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0;
+
+        public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => Result<byte[]>.Fail("fails");
+    }
+
+    /// <summary>Returns its input, at a charge above any call's stipend.</summary>
+    private sealed class ExpensivePrecompile : IPrecompile<ExpensivePrecompile>
+    {
+        public static ExpensivePrecompile Instance { get; } = new();
+
+        public ulong BaseGasCost(IReleaseSpec releaseSpec) => 3000;
+
+        public ulong DataGasCost(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => 0;
+
+        public Result<byte[]> Run(ReadOnlyMemory<byte> inputData, IReleaseSpec releaseSpec) => inputData.ToArray();
+    }
 
     private sealed class FilteringTracer : TxTracer, IInstructionTracingFilter
     {
