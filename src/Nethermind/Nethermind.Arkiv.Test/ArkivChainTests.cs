@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Rpc;
@@ -70,6 +71,25 @@ public class ArkivChainTests
             Assert.That(chain.GenesisHash, Is.EqualTo(RabdiFixture.GenesisHash));
             Assert.That(chain.GenesisRoot, Is.EqualTo(RabdiFixture.GenesisRoot));
             Assert.That(chain.Head, Is.EqualTo((0UL, RabdiFixture.GenesisHash)));
+        }
+    }
+
+    [Test]
+    public void Store_copy_roots_use_the_normalized_live_store_path_with_a_trailing_separator()
+    {
+        using ArkivChain chain = RabdiFixture.OpenChain(
+            _directory,
+            _db,
+            RabdiFixture.BlockTreeOver(_tree),
+            trailingStoreDirectory: true);
+        string normalizedStoreDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(chain.StoreDirectory));
+        string checkpointRoot = (string)typeof(ArkivChain).GetProperty("CheckpointRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chain)!;
+        string servedRoot = (string)typeof(ArkivChain).GetProperty("ServedRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(chain)!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(checkpointRoot, Is.EqualTo(normalizedStoreDirectory + ".checkpoints"));
+            Assert.That(servedRoot, Is.EqualTo(normalizedStoreDirectory + ".served"));
         }
     }
 

@@ -1035,7 +1035,7 @@ public sealed class ArkivChain : IDisposable
 
     // ---- store copies ---------------------------------------------------------------------------------------------
 
-    private string CheckpointRoot => _storeDirectory + ".checkpoints";
+    private string CheckpointRoot => StoreDirectoryPath + ".checkpoints";
 
     private void MaybeCheckpoint(ulong number, Hash256 hash)
     {
@@ -1234,7 +1234,7 @@ public sealed class ArkivChain : IDisposable
 
     // ---- state sync -----------------------------------------------------------------------------------------------
 
-    private string ServedRoot => _storeDirectory + ".served";
+    private string ServedRoot => StoreDirectoryPath + ".served";
     private readonly object _servedLock = new();
     private ArkivStoreCopy? _served;
     // The copy before the newest, kept readable for peers still fetching it.

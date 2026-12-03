@@ -57,7 +57,8 @@ public static class RabdiFixture
     /// <paramref name="entityHistory"/> is false.
     /// </summary>
     /// <param name="entityHistory">Whether to retain entity snapshots for historical RPC reads.</param>
-    public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true)
+    /// <param name="trailingStoreDirectory">Whether to configure the store path with a trailing directory separator.</param>
+    public static ArkivChain OpenChain(string baseDbPath, IDb db, IBlockTree blockTree, ulong checkpointInterval = 0, bool holdHeadBlock = false, bool entityHistory = true, bool trailingStoreDirectory = false)
     {
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "libarkiv_ffi.so")))
         {
@@ -65,11 +66,13 @@ public static class RabdiFixture
             if (Environment.GetEnvironmentVariable("ARKIV_REQUIRE_NATIVE") is not null) Assert.Fail(Missing);
             Assert.Ignore(Missing);
         }
+        string storeDirectory = Path.Combine(baseDbPath, "store");
+        if (trailingStoreDirectory) storeDirectory += Path.DirectorySeparatorChar;
         ArkivConfig config = new()
         {
             Enabled = true,
             GenesisFile = GenesisFile,
-            StoreDirectory = Path.Combine(baseDbPath, "store"),
+            StoreDirectory = storeDirectory,
             CheckpointInterval = checkpointInterval,
             HoldHeadBlock = holdHeadBlock,
             EntityHistory = entityHistory,
