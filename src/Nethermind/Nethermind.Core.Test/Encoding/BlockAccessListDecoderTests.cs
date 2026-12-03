@@ -104,6 +104,25 @@ public class BlockAccessListDecoderTests
         return true;
     }
 
+    // An account with no change and no read takes a short path of its own; one read takes the general path.
+    [Test]
+    public void Generated_account_encodes_as_its_decoded_form([Values] bool onlyTouched)
+    {
+        GeneratedAccountChanges generated = new(TestItem.AddressA);
+        AccountChangesBuilder expected = Build.An.AccountChanges.WithAddress(TestItem.AddressA);
+        if (!onlyTouched)
+        {
+            generated.AddStorageRead(7);
+            expected = expected.WithStorageReads(7);
+        }
+
+        byte[] bytes = new byte[AccountChangesDecoder.Instance.GetLength(generated, RlpBehaviors.None)];
+        RlpWriter writer = RlpWriter.ContentWriter(bytes);
+        AccountChangesDecoder.Instance.Encode(ref writer, generated);
+
+        Assert.That(bytes, Is.EqualTo(Rlp.Encode(expected.TestObject)));
+    }
+
     [Test]
     public void Decode_handles_envelope_with_trailing_bytes_and_hashes_only_the_bal_slice()
     {
