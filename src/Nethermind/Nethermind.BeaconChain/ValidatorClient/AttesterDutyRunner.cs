@@ -9,6 +9,7 @@ using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorApi;
 using Nethermind.Config;
 using Nethermind.Core.Attributes;
+using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Exceptions;
 using Nethermind.Core.ServiceStopper;
@@ -95,12 +96,13 @@ public sealed class AttesterDutyRunner(
         {
             for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
             {
-                await PrepareAsync(slot, cancellationToken);
+                ulong[] validatorIndices = await GetValidatorIndicesAsync(spec.GetEpoch(slot), cancellationToken);
+                using ArrayPoolList<AttesterDuty> duties = await PrepareAsync(slot, validatorIndices, cancellationToken);
                 await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _attestationDueMilliseconds, cancellationToken);
-                AttestationData? data = await AttestAsync(slot, cancellationToken);
+                AttestationData? data = await AttestAsync(slot, duties, cancellationToken);
 
                 List<(AttesterDuty Duty, BlsSignature SelectionProof)> aggregations = [];
-                foreach (AttesterDuty duty in DutiesAt(slot))
+                foreach (AttesterDuty duty in duties)
                 {
                     if (_subscribedDuties.GetValueOrDefault(duty) is { } selectionProof) aggregations.Add((duty, selectionProof));
                 }
@@ -124,19 +126,8 @@ public sealed class AttesterDutyRunner(
             await Delay(TimeSpan.FromMilliseconds(remaining), cancellationToken);
     }
 
-    private async Task PrepareAsync(ulong slot, CancellationToken cancellationToken)
+    private async Task<ulong[]> GetValidatorIndicesAsync(ulong epoch, CancellationToken cancellationToken)
     {
-        ulong epoch = spec.GetEpoch(slot);
-        foreach (ulong knownEpoch in _dutiesByEpoch.Keys)
-        {
-            if (knownEpoch < epoch) _dutiesByEpoch.Remove(knownEpoch);
-        }
-
-        foreach (AttesterDuty subscribed in _subscribedDuties.Keys)
-        {
-            if (subscribed.Slot < slot) _subscribedDuties.Remove(subscribed);
-        }
-
         if (_unresolvedKeys.Length > 0 && _keysLookedUpInEpoch != epoch)
         {
             try
@@ -150,7 +141,23 @@ public sealed class AttesterDutyRunner(
             }
         }
 
-        if (_validatorIndices.Length == 0) return;
+        return _validatorIndices;
+    }
+
+    private async Task<ArrayPoolList<AttesterDuty>> PrepareAsync(ulong slot, ulong[] validatorIndices, CancellationToken cancellationToken)
+    {
+        ulong epoch = spec.GetEpoch(slot);
+        foreach (ulong knownEpoch in _dutiesByEpoch.Keys)
+        {
+            if (knownEpoch < epoch) _dutiesByEpoch.Remove(knownEpoch);
+        }
+
+        foreach (AttesterDuty subscribed in _subscribedDuties.Keys)
+        {
+            if (subscribed.Slot < slot) _subscribedDuties.Remove(subscribed);
+        }
+
+        if (validatorIndices.Length == 0) return new ArrayPoolList<AttesterDuty>(0);
         // An epoch's first slot is prepared during the previous epoch, when the node still refuses the duties of the epoch after it.
         ulong lastDutyEpoch = Math.Min(epoch + 1, slotClock.CurrentEpoch + 1);
         for (ulong dutyEpoch = epoch; dutyEpoch <= lastDutyEpoch; dutyEpoch++)
@@ -159,10 +166,10 @@ public sealed class AttesterDutyRunner(
             if (dutyEpoch >= spec.GloasForkEpoch) break;
             try
             {
-                DutiesResult<AttesterDuty> duties = await node.GetAttesterDuties(dutyEpoch, _validatorIndices, cancellationToken);
-                if (_dutiesByEpoch.TryGetValue(dutyEpoch, out DutiesResult<AttesterDuty>? known) && known.DependentRoot != duties.DependentRoot && _logger.IsInfo)
-                    _logger.Info($"Attester duties of epoch {dutyEpoch} changed with their dependent root, from {known.DependentRoot} to {duties.DependentRoot}");
-                _dutiesByEpoch[dutyEpoch] = duties;
+                DutiesResult<AttesterDuty> epochDuties = await node.GetAttesterDuties(dutyEpoch, validatorIndices, cancellationToken);
+                if (_dutiesByEpoch.TryGetValue(dutyEpoch, out DutiesResult<AttesterDuty>? known) && known.DependentRoot != epochDuties.DependentRoot && _logger.IsInfo)
+                    _logger.Info($"Attester duties of epoch {dutyEpoch} changed with their dependent root, from {known.DependentRoot} to {epochDuties.DependentRoot}");
+                _dutiesByEpoch[dutyEpoch] = epochDuties;
             }
             catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -171,6 +178,17 @@ public sealed class AttesterDutyRunner(
         }
 
         await SubscribeAsync(slot, cancellationToken);
+
+        ArrayPoolList<AttesterDuty> duties = new(0);
+        if (_dutiesByEpoch.TryGetValue(epoch, out DutiesResult<AttesterDuty>? slotEpochDuties))
+        {
+            foreach (AttesterDuty duty in slotEpochDuties.Duties)
+            {
+                if (duty.Slot == slot) duties.Add(duty);
+            }
+        }
+
+        return duties;
     }
 
     private async Task LookUpKeysAsync(CancellationToken cancellationToken)
@@ -235,24 +253,9 @@ public sealed class AttesterDutyRunner(
         }
     }
 
-    private List<AttesterDuty> DutiesAt(ulong slot)
-    {
-        List<AttesterDuty> duties = [];
-        if (_dutiesByEpoch.TryGetValue(spec.GetEpoch(slot), out DutiesResult<AttesterDuty>? epochDuties))
-        {
-            foreach (AttesterDuty duty in epochDuties.Duties)
-            {
-                if (duty.Slot == slot) duties.Add(duty);
-            }
-        }
-
-        return duties;
-    }
-
     /// <returns>The attestation data of the slot, or <c>null</c> when none was produced.</returns>
-    private async Task<AttestationData?> AttestAsync(ulong slot, CancellationToken cancellationToken)
+    private async Task<AttestationData?> AttestAsync(ulong slot, IReadOnlyList<AttesterDuty> duties, CancellationToken cancellationToken)
     {
-        List<AttesterDuty> duties = DutiesAt(slot);
         if (duties.Count == 0) return null;
         try
         {
@@ -264,7 +267,7 @@ public sealed class AttesterDutyRunner(
 
             AttestationData data = await node.ProduceAttestationData(slot, 0, cancellationToken);
             ulong targetEpoch = data.Target!.Epoch;
-            List<AttesterDuty> signing = [];
+            using ArrayPoolList<AttesterDuty> signing = new(duties.Count);
             foreach (AttesterDuty duty in duties)
             {
                 if (_lastSignedTargetEpochs.TryGetValue(duty.ValidatorIndex, out ulong signedTargetEpoch) && signedTargetEpoch >= targetEpoch)
@@ -287,7 +290,7 @@ public sealed class AttesterDutyRunner(
 
             BlsSignature?[] signatures = await Task.WhenAll(signingTasks);
 
-            List<SingleAttestation> attestations = [];
+            using ArrayPoolList<SingleAttestation> attestations = new(signing.Count);
             for (int i = 0; i < signatures.Length; i++)
             {
                 if (signatures[i] is { } signature)
