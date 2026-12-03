@@ -115,14 +115,28 @@ Local account-trie roots are now indexed by block hash rather than by GolemDB ro
 
 ### Joining by state sync
 
-Peer-supplied native database files are not verified record by record against the state root. State sync is therefore disabled by default; enable `Arkiv.AllowUnverifiedStateSync=true` only with peers whose authenticated public keys are listed in `Init.TrustedNodesPath` (a static peer or matching IP alone is not trusted). Otherwise the plugin disables fast/snap sync and executes from genesis. Serving a copy also requires `Arkiv.ServeState=true`. `Arkiv.MaxStateSyncBytes` bounds the total accepted manifest size (64 GiB by default), and downloads require enough free disk space.
+State sync installs GolemDB files that a peer supplies, so **enabling it trusts that peer with the node's state**:
+
+- The plugin's native code opens and parses the downloaded files before anything is checked. The files must be safe
+  to parse.
+- After that open, the node checks only that the copy was made from this network's genesis, that its head commit is
+  tagged with the expected block's hash and carries the GolemDB root of that block's header, and that each account
+  record it lists has the expected length.
+- These checks do not authenticate the records, and executing later blocks cannot either: a record no later block
+  reads is never checked, and the balances and nonces that seed the local account trie are taken from the copy before
+  any block runs. The records must be accurate.
+
+State sync is therefore off by default. Enable `Arkiv.AllowUnverifiedStateSync=true` only for peers you trust this
+far, and list their authenticated public keys in `Init.TrustedNodesPath`: the node downloads only from peers whose
+keys are listed (a static peer or a matching IP alone is not trusted). Otherwise the plugin disables fast/snap sync and
+executes from genesis. Serving a copy also requires `Arkiv.ServeState=true`. `Arkiv.MaxStateSyncBytes` bounds the
+total accepted manifest size (64 GiB by default), and downloads require enough free disk space.
 
 With trusted peers, `--config rabdi --Arkiv.AllowUnverifiedStateSync=true --Sync.FastSync=true --Sync.SnapSync=true --Init.TrustedNodesPath=/path/to/trusted-nodes.json` fetches headers, and in place of snap's state phase fetches a
-GolemDB store copy from a peer running this plugin, over the `arkiv/1` devp2p capability. It checks the copy's head against the header of its
-block (block hash and GolemDB root) and builds its local account trie from the store's accounts. Then it executes blocks
-from there on, as after any state sync. Entity history before the sync point (and the post-sync range for which no
-entity baseline was imported) is unknown, so past entity lookups in that range return `-32006`. Later imports do not
-retroactively fill it. arkiv-reth
+GolemDB store copy from a trusted peer running this plugin, over the `arkiv/1` devp2p capability. It makes the checks
+above and builds its local account trie from the store's accounts. Then it executes blocks from there on, as after any
+state sync. The node has no entity history for the blocks it did not execute (from block 1 on a new node), so past
+entity lookups from there on return `-32006`; later imports do not fill it (see [Prototype limits](#prototype-limits)). arkiv-reth
 watchers do not speak `arkiv/1`, so at least one peer must run Nethermind with this plugin; a synced node serves only when `Arkiv.ServeState=true`, and the node uses whichever of its trusted peers does.
 
 Finding such a peer: Rabdi's own nodes run with discovery off and are reached through the enodes the network publishes

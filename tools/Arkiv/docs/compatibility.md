@@ -65,6 +65,9 @@ Arkiv node, from Nethermind or from arkiv-reth. The plugin replaces the state ph
 - It builds its local account trie from the store's accounts, taken from GolemDB's `#recordKeys` binding record, so
   every account is listed.
 - It then executes the blocks from the next one on.
+- Only that head commit (and the genesis and record lengths) is checked, after native code has opened the files; the
+  records themselves are not. The peer is therefore trusted with the node's state, and the copy is taken only from
+  peers whose authenticated keys the operator lists ([Joining by state sync](../README.md#joining-by-state-sync)).
 
 arkiv-reth has no equivalent: its nodes restore a published snapshot over HTTPS, unchecked.
 
@@ -87,7 +90,7 @@ Notes:
 
 | | arkiv-reth | Nethermind + plugin |
 | --- | --- | --- |
-| Joining | published snapshot (or `FROM_GENESIS=1`) | from genesis, every block executed; or state sync from a peer's store (`arkiv/1`), verified against the header |
+| Joining | published snapshot (or `FROM_GENESIS=1`) | from genesis, every block executed; or, opt-in, state sync from the store of a peer the operator trusts (`arkiv/1`): only the copy's head commit is checked against the header, so that peer is trusted for the records and for files safe to parse ([Joining by state sync](../README.md#joining-by-state-sync)) |
 | Reorg below the committed head | cannot rewind: the node stops ("the arkiv store cannot rewind") | restores a periodic GolemDB copy on the new branch and replays forward |
 | Restart after a crash | store is the only record | store and Nethermind reconciled: blocks the store already holds are replayed from their recorded results |
 | History | head only | archive: blocks, receipts, logs, accounts at every block, entities at every block |

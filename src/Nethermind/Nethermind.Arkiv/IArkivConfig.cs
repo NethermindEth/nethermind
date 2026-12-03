@@ -31,7 +31,7 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "Serve a copy of the GolemDB store to peers that state-sync (`arkiv/1`). The copy is made at the head when a peer asks and the last one is stale.", DefaultValue = "false")]
     bool ServeState { get; set; }
 
-    [ConfigItem(Description = "Allow state sync from peer-supplied native database files whose records are not verified against the state root. Enable only when the supplying peer's authenticated public key is listed in the operator's --Init.TrustedNodesPath; otherwise the chain syncs from genesis.", DefaultValue = "false")]
+    [ConfigItem(Description = "Allow state sync from peer-supplied native database files whose records are not verified against the state root. Native code parses the files before any check, and only the copy's head commit is checked, so this trusts the supplying peers with the node's state. Enable only when their authenticated public keys are listed in the operator's --Init.TrustedNodesPath; otherwise the chain syncs from genesis.", DefaultValue = "false")]
     bool AllowUnverifiedStateSync { get; set; }
 
     [ConfigItem(Description = "Maximum total size in bytes accepted in a peer's state-sync manifest.", DefaultValue = "68719476736")]

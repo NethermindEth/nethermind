@@ -89,7 +89,7 @@ schemas — all part of the root), identical operation order, identical metering
 | Opening state by header | `IWorldStateManager` and `IStateHeaderProvider` decorators translate GolemDB root → local trie root | no |
 | Base-fee floor | `Eip1559BaseFeeMinValue` (existing Nethermind feature), set from the genesis base fee when the chain spec (Rabdi's genesis file) leaves it out | no |
 | Arkiv RPC | `IArkivRpcModule` (`arkiv` namespace) | no |
-| State sync | `IStateSyncRunner` → `ArkivStateSyncRunner`: a peer's GolemDB store over the `arkiv/1` satellite capability (`ArkivProtocolHandler`, `IP2PCapabilityResolver`), checked against the header, account trie rebuilt from it | no |
+| State sync | `IStateSyncRunner` → `ArkivStateSyncRunner`: a peer's GolemDB store over the `arkiv/1` satellite capability (`ArkivProtocolHandler`, `IP2PCapabilityResolver`) from a trusted peer, its head commit checked against the header, account trie rebuilt from it | no |
 | Block production | `ArkivBlockProcessor` on a `BlockToProduce` (purge prepended, native build session); `IBlockProductionTransactionPicker` → `ArkivTransactionPicker` (nonce, balance and fees left to Arkiv's executor) | no |
 | Storage | `arkiv` RocksDB (keyed DB via `AddDatabase`) + the GolemDB store directory | no |
 | Consensus, sync, peers | Nethermind's merge sync, devp2p, Engine API as they are | no |
