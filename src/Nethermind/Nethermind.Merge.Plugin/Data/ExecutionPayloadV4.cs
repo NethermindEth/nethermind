@@ -190,16 +190,10 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
             error = null;
             return true;
         }
-        catch (Exception e) when (e is not OutOfMemoryException)
+        catch (RlpReaderException e)
         {
             blockAccessList = null;
-            string reason = e switch
-            {
-                RlpReaderException => e.Message,
-                IndexOutOfRangeException or ArgumentOutOfRangeException => $"Truncated or out-of-bounds RLP while decoding {nameof(ReadOnlyBlockAccessList)}.",
-                _ => $"Error decoding {nameof(ReadOnlyBlockAccessList)}.",
-            };
-            error = $"Error decoding block access list: {reason}";
+            error = $"Error decoding block access list: {e.Message}";
             return false;
         }
     }

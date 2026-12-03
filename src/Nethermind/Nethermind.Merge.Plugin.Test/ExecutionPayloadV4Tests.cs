@@ -22,6 +22,10 @@ namespace Nethermind.Merge.Plugin.Test;
 [TestFixture]
 public class ExecutionPayloadV4Tests
 {
+    [Test]
+    public void TryDecodeBlockAccessList_propagates_a_missing_decoder_buffer() =>
+        Assert.Throws<ArgumentNullException>(() => ExecutionPayloadV4.TryDecodeBlockAccessList(null!, out _, out _));
+
     [TestCaseSource(nameof(MalformedBlockAccessLists))]
     public void TryGetBlock_returns_decoding_error_for_malformed_block_access_list(byte[] blockAccessList)
     {

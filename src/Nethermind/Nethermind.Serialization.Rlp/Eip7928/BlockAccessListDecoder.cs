@@ -46,6 +46,7 @@ public class BlockAccessListDecoder : RlpDecoder<ReadOnlyBlockAccessList>
     /// <summary>Decodes a complete engine payload BAL, sharing the worker budget with other payload preparation.</summary>
     internal static ReadOnlyBlockAccessList DecodePayload(byte[] encoded)
     {
+        ArgumentNullException.ThrowIfNull(encoded);
         if (encoded.Length < MinParallelPayloadBytes || RuntimeInformation.IsSingleProcessor)
             return Rlp.Decode<ReadOnlyBlockAccessList>(encoded) ?? throw new RlpReaderException("Block access list decoded as null.");
 

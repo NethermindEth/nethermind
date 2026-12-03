@@ -586,6 +586,7 @@ public partial class BlockProcessor
             private ulong _executionGas;
             private ulong _stateGas;
             private volatile bool _exceedsLimit;
+            private readonly Lock _failureLock = new();
             private FailedTransaction? _failure;
             private bool? _hasFrames;
             private CancellationTokenSource? _rejection;
@@ -608,7 +609,7 @@ public partial class BlockProcessor
 
             public void Fail(InvalidBlockException exception, Block block, int txIndex)
             {
-                lock (this)
+                lock (_failureLock)
                 {
                     // A preceding frame may still have an execution-time rejection of its own.
                     int stopAt = (_hasFrames ??= HasFrameTransaction(block)) ? txIndex : 0;
