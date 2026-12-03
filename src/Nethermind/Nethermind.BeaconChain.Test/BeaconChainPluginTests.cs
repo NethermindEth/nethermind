@@ -39,8 +39,10 @@ public class BeaconChainPluginTests
         Assert.That(spec.GenesisValidatorsRoot, Is.EqualTo(BeaconChainSpec.Mainnet.GenesisValidatorsRoot));
         Assert.That(spec.Forks.Select(static fork => fork.Epoch), Is.EqualTo(BeaconChainSpec.Mainnet.Forks.Select(static fork => fork.Epoch)));
         Assert.That(container.Resolve<PubkeyCache>().SignatureVerifier, Is.SameAs(spec.SignatureVerifier));
-        Assert.That(new BeaconChainPlugin(new BeaconChainConfig()).Enabled, Is.False);
-        Assert.That(new BeaconChainPlugin(new BeaconChainConfig { Enabled = true }).Enabled, Is.True);
+        Assert.That(new BeaconChainPlugin(new BeaconChainConfig(), new ValidatorClientConfig()).Enabled, Is.False);
+        Assert.That(new BeaconChainPlugin(new BeaconChainConfig { Enabled = true }, new ValidatorClientConfig { Enabled = true }).Enabled, Is.True);
+        Assert.That(() => new BeaconChainPlugin(new BeaconChainConfig(), new ValidatorClientConfig { Enabled = true }).Enabled,
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("BeaconChain.Enabled"));
     }
 
     [Test]

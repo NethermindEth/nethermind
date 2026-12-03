@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Nethermind.BeaconChain.Api.Common;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.Config;
 using Nethermind.Core.Crypto;
@@ -22,21 +23,22 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// <remarks>
 /// The request carries the object, its <c>fork_info</c> and the signing root computed here, which the signer checks against its own.
 /// A slashing-protection refusal (412) or an unknown key (404) is a refused <see cref="ValidatorSignerException"/>; any other
-/// failure, including a request that outlasts <see cref="RequestTimeout"/>, is not.
+/// failure, including a request still running at <see cref="SigningDueBps"/> of the attestation's slot, is not.
 /// </remarks>
-public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainSpec spec) : IValidatorSigner, IDisposable
+public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainSpec spec, SlotClock slotClock) : IValidatorSigner, IDisposable
 {
+    /// <summary>
+    /// How far into the attestation's slot a signing request may run: halfway, so the node verifies and publishes what was signed
+    /// by then before aggregators collect at two thirds of the slot (phase0/validator.md).
+    /// </summary>
+    private const ulong SigningDueBps = 5_000;
+
+    private readonly long _signingDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * SigningDueBps / Presets.BasisPoints);
     private readonly string _signUrl = SignUrl(config.RemoteSignerUrl);
     private readonly string _genesisValidatorsRoot = spec.GenesisValidatorsRoot.ToString();
 
     /// <summary>Sends the signing requests; tests replace it with a client over a scripted handler.</summary>
     internal HttpClient Http { private get; init; } = new();
-
-    /// <summary>
-    /// The longest a signing request may take: a third of a slot, so an attestation signed at the attestation deadline
-    /// is still published before aggregators collect at two thirds of the slot (phase0/validator.md).
-    /// </summary>
-    internal TimeSpan RequestTimeout { get; init; } = TimeSpan.FromMilliseconds(spec.SecondsPerSlot * 1000 * GloasTiming.AttestationDueBps / Presets.BasisPoints);
 
     /// <inheritdoc/>
     public async ValueTask<BlsSignature> SignAttestation(BlsPublicKey publicKey, AttestationData data, CancellationToken cancellationToken)
@@ -45,7 +47,7 @@ public sealed class Web3SignerClient(IValidatorClientConfig config, BeaconChainS
         Hash256 domain = Domains.ComputeDomain(DomainType.BeaconAttester, spec.VersionForEpoch(targetEpoch), spec.GenesisValidatorsRoot);
         SigningRequest request = new("ATTESTATION", ForkInfoAt(targetEpoch), Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(data), domain).ToString(), ToDto(data));
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(RequestTimeout);
+        timeout.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(slotClock.SlotStartMilliseconds(data.Slot) + _signingDueMilliseconds - slotClock.UnixMilliseconds, 0)));
         try
         {
             using HttpRequestMessage message = new(HttpMethod.Post, _signUrl + publicKey)

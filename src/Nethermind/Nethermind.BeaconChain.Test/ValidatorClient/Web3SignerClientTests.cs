@@ -4,9 +4,12 @@
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using Nethermind.BeaconChain.Spec;
+using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.Types;
 using Nethermind.BeaconChain.ValidatorClient;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 
@@ -26,7 +29,7 @@ public class Web3SignerClientTests
     private static readonly BeaconChainSpec Spec = BeaconChainSpec.Mainnet with
     {
         GenesisValidatorsRoot = new Hash256("0x04700007fabc8282644aed6d1c7c9e21d38a03a0c4ba193f3afe428824b3a673"),
-        Forks = [new ForkScheduleEntry(Bytes.FromHexString("0x00000001"), 0)],
+        Forks = [new ForkScheduleEntry(Bytes.FromHexString("0x00000001"), 0), new ForkScheduleEntry(Bytes.FromHexString("0x00000002"), 2)],
     };
 
     private static readonly AttestationData Data = new()
@@ -48,7 +51,7 @@ public class Web3SignerClientTests
         {
             (url, accept, body) = (request.RequestUri!.ToString(), request.Headers.Accept.ToString(), await request.Content!.ReadAsStringAsync(cancellationToken));
             return Respond(HttpStatusCode.OK, $$"""{"signature":"{{Signature}}"}""");
-        }, TimeSpan.FromMinutes(1));
+        }, pastSigningDeadline: false);
 
         BlsSignature signature = await signer.SignAttestation(new BlsPublicKey(Bytes.FromHexString(PublicKey)), Data, CancellationToken.None);
 
@@ -57,6 +60,30 @@ public class Web3SignerClientTests
         Assert.That(accept, Is.EqualTo("application/json"));
         Assert.That(body, Is.EqualTo("""{"type":"ATTESTATION","fork_info":{"fork":{"previous_version":"0x00000001","current_version":"0x00000001","epoch":"0"},"genesis_validators_root":"0x04700007fabc8282644aed6d1c7c9e21d38a03a0c4ba193f3afe428824b3a673"},"signingRoot":"0x548c9a015f4c96cb8b1ddbbdfca85846f85bf9f344a434c140f378cdfb5341f0","attestation":{"slot":"32","index":"0","beacon_block_root":"0xb2eedb01adbd02c828d5eec09b4c70cbba12ffffba525ebf48aca33028e8ad89","source":{"epoch":"0","root":"0x0000000000000000000000000000000000000000000000000000000000000000"},"target":{"epoch":"0","root":"0xb2eedb01adbd02c828d5eec09b4c70cbba12ffffba525ebf48aca33028e8ad89"}}}"""));
         Assert.That(signature, Is.EqualTo(new BlsSignature(Bytes.FromHexString(Signature))));
+    }
+
+    [TestCase(1UL, "0x00000001", "0")]
+    [TestCase(2UL, "0x00000002", "2")]
+    public async Task Signs_under_the_fork_of_the_target_epoch(ulong targetEpoch, string currentVersion, string forkEpoch)
+    {
+        AttestationData data = new() { Slot = targetEpoch * Spec.SlotsPerEpoch, Index = 0, BeaconBlockRoot = BlockRoot, Source = new Checkpoint { Epoch = 0, Root = Hash256.Zero }, Target = new Checkpoint { Epoch = targetEpoch, Root = BlockRoot } };
+        string? body = null;
+        using Web3SignerClient signer = Signer(async (request, cancellationToken) =>
+        {
+            body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            return Respond(HttpStatusCode.OK, $$"""{"signature":"{{Signature}}"}""");
+        }, pastSigningDeadline: false);
+
+        await signer.SignAttestation(new BlsPublicKey(Bytes.FromHexString(PublicKey)), data, CancellationToken.None);
+
+        using JsonDocument request = JsonDocument.Parse(body!);
+        JsonElement fork = request.RootElement.GetProperty("fork_info").GetProperty("fork");
+        Hash256 domain = Domains.ComputeDomain(DomainType.BeaconAttester, Bytes.FromHexString(currentVersion), Spec.GenesisValidatorsRoot);
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(fork.GetProperty("previous_version").GetString(), Is.EqualTo("0x00000001"));
+        Assert.That(fork.GetProperty("current_version").GetString(), Is.EqualTo(currentVersion));
+        Assert.That(fork.GetProperty("epoch").GetString(), Is.EqualTo(forkEpoch));
+        Assert.That(request.RootElement.GetProperty("signingRoot").GetString(), Is.EqualTo(Domains.ComputeSigningRoot(SszRoots.HashTreeRoot(data), domain).ToString()));
     }
 
     /// <param name="refused">Whether the signer declined, or <c>null</c> when the caller's cancellation propagates instead of a signer failure.</param>
@@ -91,19 +118,20 @@ public class Web3SignerClientTests
                 Answer.ServerError => Respond(HttpStatusCode.InternalServerError, ""),
                 _ => Respond(HttpStatusCode.OK, "{}"),
             };
-        }, requestTimeout: answer is Answer.Timeout ? TimeSpan.FromMilliseconds(10) : TimeSpan.FromMinutes(1));
+        }, pastSigningDeadline: answer is Answer.Timeout);
 
         Assert.That(async () => await signer.SignAttestation(new BlsPublicKey(Bytes.FromHexString(PublicKey)), Data, caller.Token), refused is null
             ? Throws.InstanceOf<OperationCanceledException>()
             : Throws.TypeOf<ValidatorSignerException>().With.Property(nameof(ValidatorSignerException.Refused)).EqualTo(refused));
     }
 
-    private static Web3SignerClient Signer(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond, TimeSpan requestTimeout) =>
-        new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, Spec)
-        {
-            Http = new HttpClient(new ScriptedHandler(respond)),
-            RequestTimeout = requestTimeout,
-        };
+    /// <param name="pastSigningDeadline">Whether the clock is past the signing deadline of every slot signed here, rather than at genesis.</param>
+    private static Web3SignerClient Signer(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond, bool pastSigningDeadline)
+    {
+        ManualTimestamper time = new(DateTimeOffset.FromUnixTimeSeconds((long)Spec.GenesisTime).UtcDateTime);
+        if (pastSigningDeadline) time.Add(TimeSpan.FromDays(1));
+        return new(new ValidatorClientConfig { RemoteSignerUrl = "http://signer.test:9000/" }, Spec, new SlotClock(Spec, time)) { Http = new HttpClient(new ScriptedHandler(respond)) };
+    }
 
     private static HttpResponseMessage Respond(HttpStatusCode status, string json) => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
