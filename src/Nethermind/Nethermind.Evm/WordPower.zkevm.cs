@@ -12,7 +12,7 @@ namespace Nethermind.Evm;
 internal unsafe interface IWordProduct
 {
     /// <summary>Computes <c>A * B + C</c> of <paramref name="block"/> into its <c>Low</c> and <c>High</c> words.</summary>
-    /// <remarks>Reads the three operands before it writes, so a result word may be an operand.</remarks>
+    /// <remarks>A result word must not be an operand, as the zkVM may assume that they do not overlap.</remarks>
     static abstract void MultiplyAdd(Accelerators.Arith256Parameters* block);
 }
 
@@ -24,9 +24,9 @@ internal static unsafe class WordPower
     /// <param name="exponent">The exponent, not zero.</param>
     /// <param name="result">The word to receive the power.</param>
     /// <remarks>
-    /// Every product is one <typeparamref name="TProduct"/> step, which reads its operands before it writes, so a
-    /// product overwrites its own factor. A short exponent takes square-and-multiply from its top bit. An even base with an exponent of 256
-    /// or more gives zero. An odd base <c>b</c> with a long exponent is squared until <c>p = b^(2^s)</c> is
+    /// Every product is one <typeparamref name="TProduct"/> step. A word that a product changes is a pair of words, and
+    /// the product writes the spare one, so no result overlaps an operand. A short exponent takes square-and-multiply
+    /// from its top bit. An even base gives zero when its low zero bits times the exponent are 256 or more. An odd base <c>b</c> with a long exponent is squared until <c>p = b^(2^s)</c> is
     /// <c>1 + x * 2^32</c>, at most 30 times, as each square of an odd number adds one low bit to its distance from
     /// one; the low <c>s</c> bits of the exponent take their products on the way. For <c>n</c>, the rest of the
     /// exponent, <c>p^n</c> is the binomial series, whose terms from <c>k = 8</c> on are multiples of 2^256:
@@ -40,8 +40,8 @@ internal static unsafe class WordPower
     public static void Exp<TProduct>(ulong* power, ulong* exponent, ulong* result)
         where TProduct : struct, IWordProduct
     {
-        const int Zero = 0, High = 4, Square = 8, Value = 12, Count = 16, Product = 20, Sum = 24;
-        ulong* words = stackalloc ulong[28];
+        const int Zero = 0, High = 4, Square = 8, Value = 16, Count = 24, Product = 28, Sum = 36;
+        ulong* words = stackalloc ulong[44];
         Accelerators.Arith256Parameters first, second;
         words[Zero] = 0;
         words[Zero + 1] = 0;
@@ -52,7 +52,7 @@ internal static unsafe class WordPower
         int top = exponent[3] != 0 ? 3 : exponent[2] != 0 ? 2 : exponent[1] != 0 ? 1 : 0;
         int bits = top * 64 + 64 - BitOperations.LeadingZeroCount(exponent[top]);
         bool odd = (power[0] & 1) != 0;
-        if (!odd && (top != 0 || exponent0 >= 256))
+        if (!odd && (top != 0 || exponent0 >= 256 || (ulong)TrailingZeroCount(power) * exponent0 >= 256))
         {
             Unsafe.CopyBlock(result, words + Zero, 32);
             return;
@@ -75,31 +75,33 @@ internal static unsafe class WordPower
         second.High = words + High;
         if (!odd || (top == 0 && bits + BitOperations.PopCount(exponent0) <= ShortExponentLimit))
         {
-            Unsafe.CopyBlock(result, power, 32);
-            first.A = result;
-            first.B = result;
-            first.Low = result;
-            second.A = result;
+            ulong* current = result, spare = words + Square;
+            Unsafe.CopyBlock(current, power, 32);
             second.B = power;
-            second.Low = result;
             for (int i = bits - 2; i >= 0; i--)
             {
+                first.A = current;
+                first.B = current;
+                first.Low = spare;
                 TProduct.MultiplyAdd(&first);
+                Swap(ref current, ref spare);
                 if ((exponent0 >> i & 1) != 0)
+                {
+                    second.A = current;
+                    second.Low = spare;
                     TProduct.MultiplyAdd(&second);
+                    Swap(ref current, ref spare);
+                }
             }
 
+            if (current != result)
+                Unsafe.CopyBlock(result, current, 32);
             return;
         }
 
-        ulong* square = words + Square;
+        ulong* square = words + Square, nextSquare = square + 4;
+        ulong* value = words + Value, nextValue = value + 4;
         Unsafe.CopyBlock(square, power, 32);
-        first.A = square;
-        first.B = square;
-        first.Low = square;
-        second.A = words + Value;
-        second.B = square;
-        second.Low = words + Value;
         bool hasValue = false;
         int squares = 0;
         while ((uint)square[0] != 1)
@@ -108,16 +110,24 @@ internal static unsafe class WordPower
             {
                 if (hasValue)
                 {
+                    second.A = value;
+                    second.B = square;
+                    second.Low = nextValue;
                     TProduct.MultiplyAdd(&second);
+                    Swap(ref value, ref nextValue);
                 }
                 else
                 {
-                    Unsafe.CopyBlock(words + Value, square, 32);
+                    Unsafe.CopyBlock(value, square, 32);
                     hasValue = true;
                 }
             }
 
+            first.A = square;
+            first.B = square;
+            first.Low = nextSquare;
             TProduct.MultiplyAdd(&first);
+            Swap(ref square, ref nextSquare);
             squares++;
         }
 
@@ -144,44 +154,47 @@ internal static unsafe class WordPower
             : x3 != 0 ? 192 + BitOperations.TrailingZeroCount(x3) : 224);
         int terms = 255 / low;
 
-        ulong* product = words + Product;
-        ulong* sum = words + Sum;
+        ulong* product = words + Product, nextProduct = product + 4;
+        ulong* sum = words + Sum, nextSum = sum + 4;
         sum[0] = 1;
         sum[1] = 0;
         sum[2] = 0;
         sum[3] = 0;
         // The first block multiplies the product by the count and the second by x; the third adds the term to the sum.
         Accelerators.Arith256Parameters term;
-        first.A = product;
         first.B = count;
-        first.Low = product;
-        second.A = product;
         second.B = square;
-        second.Low = product;
-        term.A = product;
-        term.C = sum;
-        term.Low = sum;
         term.High = words + High;
         fixed (ulong* factors = SeriesFactors)
         {
             Unsafe.CopyBlock(product, count, 32);
             for (int k = 0; k < terms; k++)
             {
+                second.A = product;
+                second.Low = nextProduct;
                 TProduct.MultiplyAdd(&second);
+                Swap(ref product, ref nextProduct);
+                term.A = product;
                 term.B = factors + 4 * k;
+                term.C = sum;
+                term.Low = nextSum;
                 TProduct.MultiplyAdd(&term);
+                Swap(ref sum, ref nextSum);
                 if (k == terms - 1)
                     break;
 
                 if (count[0]-- == 0 && count[1]-- == 0 && count[2]-- == 0)
                     count[3]--;
+                first.A = product;
+                first.Low = nextProduct;
                 TProduct.MultiplyAdd(&first);
+                Swap(ref product, ref nextProduct);
             }
         }
 
         if (hasValue)
         {
-            second.A = words + Value;
+            second.A = value;
             second.B = sum;
             second.Low = result;
             TProduct.MultiplyAdd(&second);
@@ -191,6 +204,21 @@ internal static unsafe class WordPower
             Unsafe.CopyBlock(result, sum, 32);
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Swap(ref ulong* word, ref ulong* spare)
+    {
+        ulong* swapped = word;
+        word = spare;
+        spare = swapped;
+    }
+
+    /// <summary>The low zero bits of a word that is not zero.</summary>
+    private static int TrailingZeroCount(ulong* word) =>
+        word[0] != 0 ? BitOperations.TrailingZeroCount(word[0])
+        : word[1] != 0 ? 64 + BitOperations.TrailingZeroCount(word[1])
+        : word[2] != 0 ? 128 + BitOperations.TrailingZeroCount(word[2])
+        : 192 + BitOperations.TrailingZeroCount(word[3]);
 
     /// <summary>The most bits and set bits together of an exponent whose square-and-multiply costs no more than the series of <see cref="Exp{TProduct}"/>.</summary>
     private const int ShortExponentLimit = 62;

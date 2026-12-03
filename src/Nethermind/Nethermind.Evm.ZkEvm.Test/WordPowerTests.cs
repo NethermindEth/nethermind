@@ -36,6 +36,8 @@ public unsafe class WordPowerTests
         yield return new TestCaseData((UInt256)6, (UInt256)255).SetName("6 ^ 255");
         yield return new TestCaseData(high, (UInt256)2).SetName("2^255 squared");
         yield return new TestCaseData((UInt256)6, Max).SetName("an even base to the largest exponent");
+        yield return new TestCaseData((UInt256.One << 200) + (UInt256.One << 100), (UInt256)3).SetName("2^200 + 2^100 cubed");
+        yield return new TestCaseData((UInt256.One << 64) + (UInt256.One << 63), (UInt256)4).SetName("2^64 + 2^63 to the fourth");
         // Minus one.
         yield return new TestCaseData(Max, Max).SetName("-1 to an odd exponent");
         yield return new TestCaseData(Max, Max - 1).SetName("-1 to an even exponent");
@@ -81,6 +83,20 @@ public unsafe class WordPowerTests
         Assert.That(_products, Is.LessThanOrEqualTo(30 + 30 + 3 * 7 + 1));
     }
 
+    [Test]
+    public void An_even_base_whose_power_is_zero_takes_no_product(
+        [Values(2, 63, 100, 200)] int zeros)
+    {
+        UInt256 power = (UInt256.One << zeros) * 3;
+        UInt256 exponent = (UInt256)((255 + zeros) / zeros);
+        UInt256 result = Exp(power, exponent);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(UInt256.Zero));
+            Assert.That(_products, Is.Zero);
+        }
+    }
+
     private static UInt256 Next(Random random, Span<byte> bytes, int width)
     {
         bytes.Clear();
@@ -104,6 +120,8 @@ public unsafe class WordPowerTests
         public static void MultiplyAdd(Accelerators.Arith256Parameters* block)
         {
             _products++;
+            Assert.That(new[] { (nint)block->Low, (nint)block->High }, Has.None.AnyOf((nint)block->A, (nint)block->B, (nint)block->C),
+                "a result word overlaps an operand");
             BigInteger value = (BigInteger)(*(UInt256*)block->A) * (BigInteger)(*(UInt256*)block->B) + (BigInteger)(*(UInt256*)block->C);
             *(UInt256*)block->Low = (UInt256)(value % Modulus);
             *(UInt256*)block->High = (UInt256)(value >> 256);
