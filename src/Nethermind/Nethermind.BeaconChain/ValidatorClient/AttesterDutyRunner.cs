@@ -20,13 +20,13 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// <summary>Runs the attester and aggregation duties of the configured validators slot by slot, through <see cref="Attester"/> and <see cref="Aggregator"/>.</summary>
 /// <remarks>
 /// <para>
-/// Each slot it first looks up keys not yet in the registry (once an epoch) and polls the duties of the slot's epoch and the
-/// next, replacing them whenever the node answers, which is how a re-org that changes their dependent root is picked up.
-/// The <see cref="Attester"/> attests at the attestation deadline, a third into the slot.
+/// Each slot it first looks up keys not yet in the registry (once an epoch). At the attestation deadline, a third into the slot,
+/// it polls the duties of the slot's epoch and the next, replacing them whenever the node answers, which is how a re-org that
+/// changes their dependent root is picked up, and the <see cref="Attester"/> attests.
 /// </para>
 /// <para>
-/// Aggregation rides on the same duties, so they are fetched in one place and handed to the <see cref="Aggregator"/> as soon as
-/// they are known, usually an epoch ahead. It aggregates at the aggregation deadline, two thirds into the slot, for the data attested to.
+/// Aggregation rides on the same duties, so they are fetched in one place and handed to the <see cref="Aggregator"/> once the slot is
+/// attested to, usually an epoch ahead of their slot. It aggregates at the aggregation deadline, two thirds into the slot, for the data attested to.
 /// </para>
 /// <para>A duty that fails, for whatever reason, is skipped, logged and counted; the next slot runs regardless.</para>
 /// </remarks>
@@ -45,6 +45,7 @@ public sealed class AttesterDutyRunner(
     private readonly long _aggregateDueMilliseconds = (long)(spec.SecondsPerSlot * 1000 * GloasTiming.AggregateDueBps / Presets.BasisPoints);
     private readonly CancellationTokenSource _stopping = new();
     private readonly Dictionary<ulong, DutiesResult<AttesterDuty>> _dutiesByEpoch = [];
+    private readonly Dictionary<ulong, BlsPublicKey> _keysByIndex = [];
     private BlsPublicKey[] _unresolvedKeys = ParsePublicKeys(config.PublicKeys);
     private ulong[] _validatorIndices = [];
     private ulong? _keysLookedUpInEpoch;
@@ -88,9 +89,10 @@ public sealed class AttesterDutyRunner(
             for (ulong slot = slotClock.CurrentSlot; ; slot = Math.Max(slot + 1, slotClock.CurrentSlot))
             {
                 ulong[] validatorIndices = await GetValidatorIndicesAsync(spec.GetEpoch(slot), cancellationToken);
-                using ArrayPoolList<AttesterDuty> duties = await PrepareAsync(slot, validatorIndices, cancellationToken);
                 await WaitUntil(slotClock.SlotStartMilliseconds(slot) + _attestationDueMilliseconds, cancellationToken);
+                using ArrayPoolList<AttesterDuty> duties = await PrepareAsync(slot, validatorIndices, cancellationToken);
                 AttestationData? data = await attester.AttestAsync(slot, duties, cancellationToken);
+                await aggregator.SubscribeAsync(slot, _dutiesByEpoch.Values, cancellationToken);
 
                 List<(AttesterDuty Duty, BlsSignature SelectionProof)> aggregations = aggregator.AggregationsOf(duties);
                 if (aggregations.Count == 0) continue;
@@ -150,15 +152,13 @@ public sealed class AttesterDutyRunner(
                 DutiesResult<AttesterDuty> epochDuties = await attesterApi.GetAttesterDuties(dutyEpoch, validatorIndices, cancellationToken);
                 if (_dutiesByEpoch.TryGetValue(dutyEpoch, out DutiesResult<AttesterDuty>? known) && known.DependentRoot != epochDuties.DependentRoot && _logger.IsInfo)
                     _logger.Info($"Attester duties of epoch {dutyEpoch} changed with their dependent root, from {known.DependentRoot} to {epochDuties.DependentRoot}");
-                _dutiesByEpoch[dutyEpoch] = epochDuties;
+                _dutiesByEpoch[dutyEpoch] = epochDuties with { Duties = OwnDuties(slot, epochDuties.Duties) };
             }
             catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 ValidatorDuty.LogFailure(_logger, $"Fetching the attester duties of epoch {dutyEpoch}", e);
             }
         }
-
-        await aggregator.SubscribeAsync(slot, _dutiesByEpoch.Values, cancellationToken);
 
         ArrayPoolList<AttesterDuty> duties = new(0);
         if (_dutiesByEpoch.TryGetValue(epoch, out DutiesResult<AttesterDuty>? slotEpochDuties))
@@ -178,12 +178,48 @@ public sealed class AttesterDutyRunner(
         foreach (ValidatorSummary validator in await node.GetValidators(_unresolvedKeys, cancellationToken))
         {
             if (!found.Add(validator.PublicKey)) continue;
-            _validatorIndices = [.. _validatorIndices, validator.ValidatorIndex];
+            _keysByIndex[validator.ValidatorIndex] = validator.PublicKey;
             if (_logger.IsInfo) _logger.Info($"Validator {validator.PublicKey} is index {validator.ValidatorIndex}");
         }
 
+        _validatorIndices = [.. _keysByIndex.Keys];
         _unresolvedKeys = Array.FindAll(_unresolvedKeys, key => !found.Contains(key));
         if (_unresolvedKeys.Length > 0 && _logger.IsInfo) _logger.Info($"{_unresolvedKeys.Length} validator keys are not in the registry yet; looking them up again next epoch");
+    }
+
+    /// <returns>The <paramref name="duties"/> from <paramref name="slot"/> on whose validator index still holds the key it was looked up for.</returns>
+    /// <remarks>
+    /// A re-org can give a pending validator's index to another deposit after the lookup. Such a duty is dropped, and once its slot
+    /// comes it is counted as skipped and its key looked up again.
+    /// </remarks>
+    private List<AttesterDuty> OwnDuties(ulong slot, IReadOnlyList<AttesterDuty> duties)
+    {
+        List<AttesterDuty> own = [with(duties.Count)];
+        foreach (AttesterDuty duty in duties)
+        {
+            // An index forgotten earlier in this poll has no key left to check against.
+            if (duty.Slot < slot || !_keysByIndex.TryGetValue(duty.ValidatorIndex, out BlsPublicKey key)) continue;
+            if (duty.PublicKey == key)
+            {
+                own.Add(duty);
+            }
+            else if (duty.Slot == slot)
+            {
+                attester.Skip("IndexReassigned", 1, $"validator {duty.ValidatorIndex} is now {duty.PublicKey}, not {key}; looking {key} up again");
+                ForgetIndex(duty.ValidatorIndex);
+            }
+        }
+
+        return own;
+    }
+
+    /// <summary>Drops <paramref name="validatorIndex"/> and looks its key up again at the next slot.</summary>
+    private void ForgetIndex(ulong validatorIndex)
+    {
+        _keysByIndex.Remove(validatorIndex, out BlsPublicKey key);
+        _validatorIndices = [.. _keysByIndex.Keys];
+        _unresolvedKeys = [.. _unresolvedKeys, key];
+        _keysLookedUpInEpoch = null;
     }
 
     private static BlsPublicKey[] ParsePublicKeys(string[] publicKeys)

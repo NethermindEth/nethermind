@@ -74,23 +74,91 @@ public class AttesterDutyRunnerTests
         Assert.That(Metrics.BeaconChainValidatorAttestationsSubmitted - submittedBefore, Is.EqualTo(4UL));
     }
 
+    /// <param name="firstSigningFails">Whether validator 1's first request fails in transit, when the signer may still have signed it.</param>
     [Test]
-    public async Task A_reorg_that_moves_duties_within_their_epoch_is_followed_without_signing_a_target_twice()
+    public async Task A_reorg_that_moves_duties_within_their_epoch_is_followed_without_signing_a_target_twice([Values] bool firstSigningFails)
     {
         Harness harness = new(Spec, [(1, FailingSlot), (2, FailingSlot + 2)]);
-        harness.AfterSubmit = () =>
+        // The duties move while the next slot waits for its attestation deadline.
+        harness.AfterDelay = () =>
         {
+            if (harness.Clock.CurrentSlot == FailingSlot) return;
             harness.Duties = [(1, FailingSlot + 1), (2, FailingSlot + 1)];
             harness.DependentRoot = FilledHash(0x02);
         };
+        if (firstSigningFails)
+            harness.Signer.Configure().SignAttestation(Key(1), Arg.Any<AttestationData>(), Arg.Any<CancellationToken>()).Throws(new ValidatorSignerException("timed out", refused: false, innerException: null));
         long alreadySignedBefore = Skipped("AlreadySigned");
 
         await harness.RunFrom(FailingSlot, until: FailingSlot + 3);
 
         using IDisposable scope = Assert.EnterMultipleScope();
-        Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Attestation(FailingSlot, 1) }, [Attestation(FailingSlot + 1, 2)] }));
+        Assert.That(harness.Submitted, Is.EqualTo(firstSigningFails
+            ? new[] { new[] { Attestation(FailingSlot + 1, 2) } }
+            : [[Attestation(FailingSlot, 1)], [Attestation(FailingSlot + 1, 2)]]));
         Assert.That(harness.Signer.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IValidatorSigner.SignAttestation)), Is.EqualTo(2));
         Assert.That(Skipped("AlreadySigned") - alreadySignedBefore, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task A_slot_that_passes_while_preparing_is_skipped_as_late_and_the_runner_resumes_at_the_current_slot()
+    {
+        Harness harness = new(Spec, [(1, FailingSlot), (2, FailingSlot + 1), (3, FailingSlot + 2)]);
+        int dutyFetches = 0;
+        harness.Node.When(static node => node.GetAttesterDuties(Arg.Any<ulong>(), Arg.Any<IReadOnlyList<ulong>>(), Arg.Any<CancellationToken>()))
+            .Do(_ => { if (++dutyFetches == 1) harness.Time.Add(TimeSpan.FromSeconds(2 * Spec.SecondsPerSlot)); });
+        long lateBefore = Skipped("Late");
+
+        await harness.RunFrom(FailingSlot, until: FailingSlot + 3);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Attestation(FailingSlot + 2, 3) } }));
+        Assert.That(harness.Produced.Select(static produced => produced.Slot), Is.EqualTo(new[] { FailingSlot + 2 }));
+        Assert.That(Skipped("Late") - lateBefore, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Submits_in_bounded_calls_retrying_a_busy_node_and_counts_each_lost_duty_under_one_reason()
+    {
+        Harness harness = new(Spec, [(1, FailingSlot), (2, FailingSlot), (3, FailingSlot)]) { MaxAttestationsPerSubmission = 1 };
+        harness.Signer.Configure().SignAttestation(Key(3), Arg.Any<AttestationData>(), Arg.Any<CancellationToken>()).Throws(new ValidatorSignerException("slashable", refused: true, innerException: null));
+        List<int> submissionSizes = [];
+        harness.Node.When(static node => node.SubmitAttestations(Arg.Any<IReadOnlyList<SingleAttestation>>(), Arg.Any<CancellationToken>())).Do(call =>
+        {
+            submissionSizes.Add(call.ArgAt<IReadOnlyList<SingleAttestation>>(0).Count);
+            if (submissionSizes.Count == 1) throw new BeaconNodeApiException(BeaconNodeApiError.NotReady, "The node is already verifying an attestation submission. Retry later.");
+        });
+        harness.Node.Configure().SubmitAttestations(Arg.Is<IReadOnlyList<SingleAttestation>>(static batch => batch[0].AttesterIndex == 2), Arg.Any<CancellationToken>())
+            .Throws(new InvalidOperationException("a bug"));
+        (long notReadyBefore, long signerRefusedBefore, long failedBefore, ulong submittedBefore) = (Skipped("NotReady"), Skipped("SignerRefused"), Skipped("Failed"), Metrics.BeaconChainValidatorAttestationsSubmitted);
+
+        await harness.RunFrom(FailingSlot, until: FailingSlot + 1);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(submissionSizes, Is.EqualTo(new[] { 1, 1, 1 }));
+        Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Attestation(FailingSlot, 1) } }));
+        Assert.That(Skipped("NotReady") - notReadyBefore, Is.Zero);
+        Assert.That(Skipped("SignerRefused") - signerRefusedBefore, Is.EqualTo(1));
+        Assert.That(Skipped("Failed") - failedBefore, Is.EqualTo(1));
+        Assert.That(Metrics.BeaconChainValidatorAttestationsSubmitted - submittedBefore, Is.EqualTo(1UL));
+    }
+
+    [Test]
+    public async Task A_duty_whose_index_now_holds_another_key_is_skipped_and_the_key_looked_up_again()
+    {
+        Harness harness = new(Spec, [(1, FailingSlot), (2, FailingSlot)]) { KeyAt = static index => index == 2 ? FilledPubkey(0xee) : Key(index) };
+        List<BlsPublicKey[]> lookedUp = [];
+        harness.Node.When(static node => node.GetValidators(Arg.Any<IReadOnlyList<BlsPublicKey>>(), Arg.Any<CancellationToken>()))
+            .Do(call => lookedUp.Add([.. call.ArgAt<IReadOnlyList<BlsPublicKey>>(0)]));
+        long reassignedBefore = Skipped("IndexReassigned");
+
+        await harness.RunFrom(FailingSlot, until: FailingSlot + 2);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { Attestation(FailingSlot, 1) } }));
+        Assert.That(lookedUp, Is.EqualTo(new[] { new[] { Key(1), Key(2), Key(3) }, [Key(2)] }));
+        Assert.That(Skipped("IndexReassigned") - reassignedBefore, Is.EqualTo(1));
+        Assert.That(harness.Signer.ReceivedCalls().Count(static call => call.GetMethodInfo().Name == nameof(IValidatorSigner.SignAttestation)), Is.EqualTo(1));
     }
 
     private static IEnumerable<TestCaseData> FailedDuties()
@@ -269,7 +337,6 @@ public class AttesterDutyRunnerTests
             Node.SubmitAttestations(default!, default).ReturnsForAnyArgs(call =>
             {
                 Submitted.Add([.. call.ArgAt<IReadOnlyList<SingleAttestation>>(0).Select(static attestation => (attestation.Data!.Slot, attestation.AttesterIndex, attestation.CommitteeIndex, attestation.Signature))]);
-                AfterSubmit?.Invoke();
                 return new ValueTask<IReadOnlyList<SubmissionFailure>>([]);
             });
             Signer.SignAttestation(default, default!, default).ReturnsForAnyArgs(call => new ValueTask<BlsSignature>(SignatureOf(call.ArgAt<BlsPublicKey>(0).Bytes[0] - 0xa0UL)));
@@ -300,7 +367,10 @@ public class AttesterDutyRunnerTests
         public IValidatorSigner Signer { get; } = Substitute.For<IValidatorSigner>();
         public (ulong Validator, ulong Slot)[] Duties { get; set; }
         public Hash256 DependentRoot { get; set; } = FilledHash(0x01);
-        public Action? AfterSubmit { get; set; }
+        public Action? AfterDelay { get; set; }
+        /// <summary>The key the duties name for a validator index, which the registry lookup does not see.</summary>
+        public Func<ulong, BlsPublicKey> KeyAt { get; set; } = Key;
+        public int MaxAttestationsPerSubmission { get; init; } = AttesterApi.MaxAttestationsPerRequest;
         public bool AskedBeyondNextEpoch { get; private set; }
         public List<(ulong Slot, ulong CommitteeIndex, long AtMs)> Produced { get; } = [];
         public List<(ulong Slot, ulong Validator, ulong Committee, BlsSignature Signature)[]> Submitted { get; } = [];
@@ -319,7 +389,8 @@ public class AttesterDutyRunnerTests
 
         public AttesterDutyRunner Runner(Func<TimeSpan, CancellationToken, Task> delay) =>
             new(new ValidatorClientConfig { Enabled = true, PublicKeys = [Key(1).ToString(), Key(2).ToString(), Key(3).ToString()] }, Node, Node,
-                new Attester(Node, Node, Signer, Clock, LimboLogs.Instance), new Aggregator(Node, Node, Signer, Clock, LimboLogs.Instance), _spec, Clock, LimboLogs.Instance)
+                new Attester(Node, Node, Signer, _spec, Clock, LimboLogs.Instance) { Delay = delay, MaxAttestationsPerSubmission = MaxAttestationsPerSubmission },
+                new Aggregator(Node, Node, Signer, Clock, LimboLogs.Instance), _spec, Clock, LimboLogs.Instance)
             {
                 Delay = delay,
             };
@@ -333,6 +404,7 @@ public class AttesterDutyRunnerTests
             using AttesterDutyRunner runner = Runner((delay, cancellationToken) =>
             {
                 Time.Add(delay);
+                AfterDelay?.Invoke();
                 if (Time.UtcNowOffset.ToUnixTimeMilliseconds() >= _endMs) driverStopping.Cancel();
                 return cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : Task.CompletedTask;
             });
@@ -345,7 +417,7 @@ public class AttesterDutyRunnerTests
             foreach ((ulong validator, ulong slot) in Duties)
             {
                 if (_spec.GetEpoch(slot) == epoch && validatorIndices.Contains(validator))
-                    duties.Add(new AttesterDuty(Key(validator), validator, validator, CommitteeLength, 64, 0, slot));
+                    duties.Add(new AttesterDuty(KeyAt(validator), validator, validator, CommitteeLength, 64, 0, slot));
             }
 
             return new DutiesResult<AttesterDuty>(DependentRoot, ExecutionOptimistic: false, duties);
