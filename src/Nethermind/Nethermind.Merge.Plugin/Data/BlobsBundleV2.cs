@@ -18,7 +18,7 @@ namespace Nethermind.Merge.Plugin.Data;
 /// </summary>
 public class BlobsBundleV2
 {
-    private readonly byte[][]? _proofsByBlob;
+    private byte[][]? _proofsByBlob;
     private byte[][]? _proofs;
 
     public BlobsBundleV2(Block block)
@@ -57,7 +57,11 @@ public class BlobsBundleV2
             }
         }
 
-        if (blockIndex != blobsCount) _proofs = MaterializeProofs();
+        if (blockIndex != blobsCount || blobsCount == 0)
+        {
+            _proofs = MaterializeProofs(_proofsByBlob);
+            _proofsByBlob = null;
+        }
     }
 
     [JsonConstructor]
@@ -75,20 +79,26 @@ public class BlobsBundleV2
     {
         get
         {
-            byte[][]? proofs = Volatile.Read(ref _proofs);
-            if (proofs is not null || _proofsByBlob is null) return proofs!;
+            byte[][]? groups = Volatile.Read(ref _proofsByBlob);
+            if (groups is null) return _proofs!;
 
-            byte[][] cells = MaterializeProofs();
-            return Interlocked.CompareExchange(ref _proofs, cells, null) ?? cells;
+            lock (groups)
+            {
+                if (_proofs is null)
+                {
+                    _proofs = MaterializeProofs(groups);
+                    Volatile.Write(ref _proofsByBlob, null);
+                }
+                return _proofs;
+            }
         }
     }
 
     // Once exposed, the mutable public arrays are the source for subsequent responses.
-    internal byte[][]? PackedProofs => Volatile.Read(ref _proofs) is null ? _proofsByBlob : null;
+    internal byte[][]? PackedProofs => Volatile.Read(ref _proofsByBlob);
 
-    private byte[][] MaterializeProofs()
+    private static byte[][] MaterializeProofs(byte[][] groups)
     {
-        byte[][] groups = _proofsByBlob!;
         if (groups.Length == 0) return [];
         byte[][] result = new byte[groups.Length * Ckzg.CellsPerExtBlob][];
         for (int i = 0; i < groups.Length; i++)

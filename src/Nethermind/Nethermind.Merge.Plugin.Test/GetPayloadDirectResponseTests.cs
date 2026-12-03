@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipelines;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -124,6 +125,44 @@ public class GetPayloadDirectResponseTests
         SszCodec.EncodeGetPayloadV5Response(actual, actualSsz);
         SszCodec.EncodeGetPayloadV5Response(original, expectedSsz);
         Assert.That(actualSsz.WrittenSpan, Is.SequenceEqualTo(expectedSsz.WrittenSpan));
+    }
+
+    [Test]
+    public void Concurrent_proof_readers_share_one_expansion_and_release_the_packed_groups()
+    {
+        Block block = CreateBlockWithBlobs(6, out _);
+        BlobsBundleV2 singleReader = new(block);
+        long before = System.GC.GetAllocatedBytesForCurrentThread();
+        _ = singleReader.Proofs;
+        long singleBytes = System.GC.GetAllocatedBytesForCurrentThread() - before;
+
+        BlobsBundleV2 bundle = new(block);
+        WeakReference retained = ObservePackedGroups(bundle);
+        using Barrier start = new(2);
+        (byte[][] Proofs, long Bytes) Read()
+        {
+            start.SignalAndWait();
+            long before = System.GC.GetAllocatedBytesForCurrentThread();
+            byte[][] proofs = bundle.Proofs;
+            return (proofs, System.GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+
+        Task<(byte[][] Proofs, long Bytes)> other = Task.Factory.StartNew(Read, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        (byte[][] first, long firstBytes) = Read();
+        (byte[][] second, long secondBytes) = other.GetAwaiter().GetResult();
+        long totalBytes = firstBytes + secondBytes;
+        System.GC.Collect();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(retained.IsAlive, Is.False);
+            Assert.That(first, Is.SameAs(second));
+            Assert.That(totalBytes, Is.LessThan(singleBytes + 1024));
+        }
+        TestContext.Out.WriteLine($"Six blobs: {singleBytes} B for one reader, {totalBytes} B for two readers.");
+        System.GC.KeepAlive(bundle);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference ObservePackedGroups(BlobsBundleV2 bundle) => new(bundle.PackedProofs!);
     }
 
     [Test, NonParallelizable, Explicit("Measures capture and serialization of a produced blob bundle")]

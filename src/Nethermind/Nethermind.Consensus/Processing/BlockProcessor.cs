@@ -175,7 +175,9 @@ public partial class BlockProcessor(
             return;
         }
 
-        int itemCount = blockAccessList.ItemCount;
+        int itemCount = block is BlockToProduce { CommittedTransactions.AccessList: { } retained }
+            ? retained.ItemCount
+            : blockAccessList.ItemCount;
         if (!Eip7928Constants.ExceedsItemLimit(itemCount, block.Header.GasLimit)) return;
 
         ulong maxItems = block.Header.GasLimit / Eip7928Constants.ItemCost;

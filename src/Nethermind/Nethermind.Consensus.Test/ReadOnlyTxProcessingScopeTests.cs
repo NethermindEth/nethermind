@@ -131,6 +131,28 @@ public class ReadOnlyTxProcessingScopeTests
         parent.Received(clear && hadStorage ? 1 : 0).Dispose();
     }
 
+    [Test]
+    public void Finalization_captures_prefetch_keys_only_when_the_prewarmer_can_use_them([Values] bool prefetchEnabled, [Values] bool hasBlockAccessList)
+    {
+        IWorldStateScopeProvider.IScope parent = Substitute.For<IWorldStateScopeProvider.IScope>();
+        parent.StorageRootsAreAuthoritative.Returns(true);
+        parent.SupportsPrefetch.Returns(true);
+        parent.RootHash.Returns(Keccak.EmptyTreeHash);
+        using PayloadFinalizationScopeProvider provider = new(() => CreateBackend(parent), prefetchEnabled: prefetchEnabled);
+        using CancellationTokenSource round = new();
+        BlockToProduce block = new(Build.A.BlockHeader.TestObject) { PayloadRound = new(round), CommittedTransactions = new([]) };
+        using IWorldStateScopeProvider.IScope candidate = provider.BeginScopeAtTarget(block.Header, new LocalMetrics());
+        provider.BeginFinalization(block, hasBlockAccessList: hasBlockAccessList);
+        using (IWorldStateScopeProvider.IWorldStateWriteBatch batch = candidate.StartWriteBatch(1))
+            batch.Set(TestItem.AddressA, Account.TotallyEmpty);
+        candidate.UpdateRootHash();
+
+        if (prefetchEnabled && !hasBlockAccessList)
+            Assert.That(block.CommittedTransactions.StatePrefetch?.Accounts, Is.EqualTo(new[] { TestItem.AddressA }));
+        else
+            Assert.That(block.CommittedTransactions.StatePrefetch, Is.Null);
+    }
+
     private static PayloadFinalizationScopeProvider CreateProvider(IWorldStateScopeProvider.IScope parent) => new(() => CreateBackend(parent));
 
     private static IWorldStateScopeProvider CreateBackend(IWorldStateScopeProvider.IScope parent)

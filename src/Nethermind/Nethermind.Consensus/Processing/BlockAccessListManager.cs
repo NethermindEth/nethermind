@@ -295,17 +295,22 @@ public partial class BlockAccessListManager(
 
     internal void AdvanceMergedProductionSlice() => _txProcessorWithWorldStateManager!.NextTransaction();
 
-    internal BlockAccessListAtIndex? RetainProductionSlice(int remainingCapacity, out int retainedItems, bool advance = true, bool merged = false)
+    internal int CountRetainedProductionItems(int remainingCapacity)
     {
-        TracedAccessWorldState state = _txProcessorWithWorldStateManager!.Get(null).WorldState;
-        BlockAccessListAtIndex slice = state.GetGeneratingBlockAccessList()!;
-        retainedItems = slice.ChangeCapacity + slice.AccountCount;
+        BlockAccessListAtIndex slice = _txProcessorWithWorldStateManager!.Get(null).WorldState.GetGeneratingBlockAccessList()!;
+        int retainedItems = slice.ChangeCapacity + slice.AccountCount;
         foreach (AccountChangesAtIndex account in slice.AccountChanges)
         {
             retainedItems += account.StorageReads.Count + account.StorageChangeCount;
-            if (retainedItems > remainingCapacity) return null;
+            if (retainedItems > remainingCapacity) break;
         }
-        if (retainedItems > remainingCapacity) return null;
+        return retainedItems;
+    }
+
+    internal BlockAccessListAtIndex RetainProductionSlice(bool advance = true, bool merged = false)
+    {
+        TracedAccessWorldState state = _txProcessorWithWorldStateManager!.Get(null).WorldState;
+        BlockAccessListAtIndex slice = state.GetGeneratingBlockAccessList()!;
         if (!merged) GeneratedBlockAccessList.Merge(slice);
         state.SetGeneratingBlockAccessList(new(8, 4) { Index = advance ? slice.Index + 1 : slice.Index });
         return slice;

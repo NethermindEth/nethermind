@@ -139,6 +139,48 @@ public class BlockAccessListItemBudgetTests(bool parallel) : BaseEngineModuleTes
     }
 
     [Test]
+    public async Task Storage_heavy_payload_reexecutes_the_suffix_beyond_the_checkpoint_budget()
+    {
+        const int count = 16, slots = 1024;
+        IReleaseSpec spec = Amsterdam.Instance;
+        using MergeTestBlockchain chain = await CreateLowGasLimitChain(spec, 240_000_000, state =>
+        {
+            // Increment the same slots in every transaction. Each checkpoint retains its own journal and BAL slice.
+            state.InsertCode(SloadContract, Bytes.FromHexString("6020355f355b8115601e57805460010181556001019060019003906005565b00"), spec);
+            for (int i = 0; i < slots; i++) state.Set(new StorageCell(SloadContract, (UInt256)i), UInt256.One);
+        }, builder => UseStableSpec(builder, spec));
+        Submit(chain, Enumerable.Range(0, count).Select(i => SloadTx(TestItem.PrivateKeyB, 30, 15_000_000, 0, slots, (ulong)i)).ToArray());
+        BlockHeader parent = chain.BlockTree.Head!.Header;
+        PayloadAttributes attributes = Attributes(chain, []);
+        SharedCancellationTokenSource round = new(new());
+        try
+        {
+            PayloadImprovementTracer first = new(new(null, 0), round);
+            Block initial = (await chain.BlockProducer!.BuildBlock(parent, first, attributes))!;
+            GeneratedAccountChanges? changes = initial.GeneratedBlockAccessList?.GetAccountChanges(SloadContract);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(initial.Transactions, Has.Length.EqualTo(count));
+                Assert.That(changes?.StorageChanges, Has.Count.EqualTo(slots));
+            }
+            PayloadImprovementTracer next = new(new(null, 0), round);
+            BlockToProduce improved = (BlockToProduce)(await chain.BlockProducer.BuildBlock(parent, next, attributes))!;
+            Block reference = (await chain.BlockProducer.BuildBlock(parent, new FeesTracer(), attributes))!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(((Block)improved).Transactions, Has.Length.EqualTo(count));
+                Assert.That(improved.ReusedReceiptCount, Is.EqualTo(count - 1));
+                Assert.That(improved.Hash, Is.EqualTo(reference.Hash));
+                Assert.That(improved.EncodedBlockAccessList, Is.EqualTo(reference.EncodedBlockAccessList));
+            }
+        }
+        finally
+        {
+            round.CancelAndDispose();
+        }
+    }
+
+    [Test]
     public async Task Improving_a_discarded_payload_reexecutes_a_contract_deployment()
     {
         IReleaseSpec spec = Osaka.Instance;

@@ -40,8 +40,9 @@ public partial class BlockProcessor
         if (changes is null) return;
         if (_balManager.Enabled)
         {
-            session.PreExecutionBal = ((BlockAccessListManager)_balManager).RetainProductionSlice(maxSystemEntries, out _, advance: false);
-            if (session.PreExecutionBal is null) return;
+            BlockAccessListManager manager = (BlockAccessListManager)_balManager;
+            if (manager.CountRetainedProductionItems(maxSystemEntries) > maxSystemEntries) return;
+            session.PreExecutionBal = manager.RetainProductionSlice(advance: false);
         }
         session.PreExecution = changes;
     }

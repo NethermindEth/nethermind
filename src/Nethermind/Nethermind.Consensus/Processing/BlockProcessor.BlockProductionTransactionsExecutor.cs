@@ -389,16 +389,18 @@ namespace Nethermind.Consensus.Processing
                     {
                         _transactionProcessed?.Invoke(this,
                             new TxProcessedEventArgs(index, currentTx, block.Header, receiptsTracer.TxReceipts[index]));
-                        WorldState.TransactionChanges? changes = capacity > balItems && currentTx.Hash is not null && currentTx.SenderAddress is not null
-                            ? ((WorldState)stateProvider).CaptureTransactionChanges(snapshot, capacity - balItems)
-                            : null;
+                        WorldState.TransactionChanges? changes = null;
                         BlockAccessListAtIndex? slice = null;
                         int retainedItems = 0;
-                        if (changes is not null && balManager.Enabled)
+                        if (capacity > balItems && currentTx.Hash is not null && currentTx.SenderAddress is not null)
                         {
-                            slice = ((BlockAccessListManager)balManager).RetainProductionSlice(
-                                capacity - changes.Accounts.Length - changes.Slots.Length, out retainedItems, merged: merged is not null);
-                            if (slice is null) changes = null;
+                            BlockAccessListManager? manager = balManager.Enabled ? (BlockAccessListManager)balManager : null;
+                            retainedItems = manager?.CountRetainedProductionItems(capacity) ?? 0;
+                            if (retainedItems <= capacity)
+                            {
+                                changes = ((WorldState)stateProvider).CaptureTransactionChanges(snapshot, capacity - Math.Max(balItems, retainedItems));
+                                if (changes is not null) slice = manager?.RetainProductionSlice(merged: merged is not null);
+                            }
                         }
                         if (slice is null)
                         {

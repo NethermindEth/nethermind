@@ -58,7 +58,8 @@ namespace Nethermind.Consensus.Producers
         protected override IWorldStateScopeProvider CreateWorldState() =>
             _blocksConfig.BuildPayloadsIncrementally
                 ? new PayloadFinalizationScopeProvider(WorldStateManager.CreateResettableWorldState,
-                    _blocksConfig.PreWarming == PreWarmMode.BlockAndMempool ? GetWarmedAccounts : null)
+                    _blocksConfig.PreWarming == PreWarmMode.BlockAndMempool ? GetWarmedAccounts : null,
+                    prefetchEnabled: _blocksConfig.PreWarming != PreWarmMode.None)
                 : WorldStateManager.CreateResettableWorldState();
     }
 }

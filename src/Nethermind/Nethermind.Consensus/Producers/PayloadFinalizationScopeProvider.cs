@@ -16,7 +16,8 @@ using static Nethermind.Evm.State.IWorldStateScopeProvider;
 namespace Nethermind.Consensus.Producers;
 
 /// <summary>Runs each candidate against fresh parent state and retains the last candidate's trie for finalization.</summary>
-internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProvider> createProvider, Func<Hash256?, PreBlockCaches?>? getWarmedAccounts = null) : IWorldStateScopeProvider, IDisposable
+internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProvider> createProvider,
+    Func<Hash256?, PreBlockCaches?>? getWarmedAccounts = null, bool prefetchEnabled = true) : IWorldStateScopeProvider, IDisposable
 {
     private readonly Lazy<IWorldStateScopeProvider> _reader = new(createProvider);
     private IWorldStateScopeProvider? _executionProvider;
@@ -66,7 +67,7 @@ internal sealed class PayloadFinalizationScopeProvider(Func<IWorldStateScopeProv
             _round?.Dispose();
             _round = new Round(identity, identity.Token);
         }
-        candidate.BeginFinalization(_round, hasBlockAccessList ? null : block.CommittedTransactions, executionState);
+        candidate.BeginFinalization(_round, prefetchEnabled && !hasBlockAccessList ? block.CommittedTransactions : null, executionState);
     }
 
     public void Dispose()
