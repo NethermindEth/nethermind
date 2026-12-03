@@ -24,7 +24,7 @@ the [sync report](sync-report.md) (27 474 comparisons, 0 mismatches).
 | `eth_getBalance`, `eth_getTransactionCount` at the head | ✓ | identical |
 | … at a past block | refused: "arkiv serves state at the chain head only" | answered (archive account trie), checked against values the reference reported when that block was its head |
 | `eth_getProof` | method not available | answered, against the **local account trie** (its root is not in the header; GolemDB proofs have no RPC yet in either client) |
-| `eth_call`, `eth_estimateGas` | Arkiv executor at the head. A past or same-height different-hash block is refused: "arkiv serves state at the chain head only" | The same executor runs at the committed head. With `HoldHeadBlock=true`, the exact canonical child that is still held is also accepted and runs over its committed parent state; past, same-height sibling and unsupported descendant requests are refused with "Arkiv serves state at the chain head only". "No state available" can occur first when local trie state is absent. |
+| `eth_call`, `eth_estimateGas` | Arkiv executor at the head. A past or same-height different-hash block is refused: "arkiv serves state at the chain head only" | The same executor runs at the committed head. With `HoldHeadBlock=true`, the exact canonical child that is still held is also accepted and runs over its committed parent state; past, same-height sibling and unsupported descendant requests are refused with "Arkiv serves state at the chain head only". The block is identified by its hash: a block override (number, timestamp, …) changes the block fields the call runs under, never its state. "No state available" can occur first when local trie state is absent. |
 | `eth_getCode`, `eth_getStorageAt` | `0x` / zero for every address (the reference's state provider holds no code or storage) | user accounts: identical. The six genesis predeploys (deposit contract, EIP-4788/2935/7002/7251 contracts, CREATE2 factory) return their genesis code, and EIP-4788/2935 storage carries the system calls' writes: Nethermind keeps the state system calls run on, reth discards it. Not consensus on Arkiv. |
 | `eth_sendRawTransaction` | ✓ | a replayed user transaction is refused (`already known`; the reference says `nonce too low`), the protocol purge too (zero balance; the reference: fee cap). New transactions (entity creates, transfers, a contract creation) accepted into the pool on the devnet below |
 | `debug_trace*` | method not available | refused with "Arkiv transactions run no EVM and cannot be traced": a tracer re-runs transactions one at a time, off their block, which an Arkiv transaction is not |
@@ -41,7 +41,8 @@ the [sync report](sync-report.md) (27 474 comparisons, 0 mismatches).
 Nethermind builds Arkiv blocks as `arkiv-reth`'s payload builder does. First comes the protocol purge: the published key
 signs it, `nonce` is the block number, and it names the entities expired by the block (oldest expiry first, then by
 key), at most `MAX_PURGE_KEYS` within `PURGE_GAS_LIMIT`. Then the pool's transactions follow, each taken or refused by
-Arkiv's executor (a refused one, e.g. a contract creation, is skipped). The root is that of the sealed but uncommitted
+Arkiv's executor (a refused one, e.g. a contract creation or one over the block's remaining gas, is skipped; any other
+failure ends the build). The root is that of the sealed but uncommitted
 GolemDB branch. Checked three ways:
 
 | Check | Result |

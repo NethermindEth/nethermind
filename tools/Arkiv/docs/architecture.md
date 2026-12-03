@@ -121,6 +121,7 @@ GolemDB has no rewind and opens a block only over its head. `ArkivChain` handles
 | Store behind (parent is a descendant of the head) | execute the missing blocks from Nethermind's block tree |
 | Reorg below the head | copy the newest store copy on the new branch's ancestry to same-filesystem staging, validate its persisted native tag/root against that checkpoint's ancestry, then journal a live→backup and staging→live swap; publish the managed head/entity history and record the published phase in one batch, remove the backup, clear the journal, and replay forward |
 | Wrong state root | `InvalidBlockException`; nothing committed |
+| A transaction Arkiv's executor refuses, or a block it cannot decode | `InvalidBlockException`; nothing committed. A failure of the node's own (the store, the native library) is reported as an error, not as an invalid block |
 | Read-only processing (tracing, simulation) | executed on a branch that is discarded |
 
 Checkpoint replacement is process-crash safe after its restore journal is WAL-synced: startup handles every rename phase
