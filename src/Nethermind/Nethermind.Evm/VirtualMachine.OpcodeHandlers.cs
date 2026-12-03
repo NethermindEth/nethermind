@@ -43,10 +43,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         static virtual bool TryConsumeGas(ref TGasPolicy gas) => false;
         /// <summary>
         /// The fixed gas <see cref="TryConsumeGas"/> charges for a checked body, or <see cref="ulong.MaxValue"/> when
-        /// its charge cannot be checked by subtracting it from the carried gas.
+        /// dispatch needs <see cref="TryConsumeGas"/> to determine the charge.
         /// </summary>
         /// <remarks>
-        /// The scalar checked path subtracts this cost before checking the body so an unaffordable opcode cannot run.
+        /// For a known cost, dispatch compares it against available gas and deducts it only after the gas and stack
+        /// checks pass.
         /// </remarks>
         static virtual ulong FixedGasCost => ulong.MaxValue;
         static virtual int StackInputs => 0;
@@ -104,12 +105,11 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     internal const int FallbackHandlersOffset = byte.MaxValue + 1;
 
     /// <summary>
-    /// Whether the ordinary untraced dispatch table for <typeparamref name="TTracingInst"/> holds fast paths and so carries the fallback half.
-    /// The cold full-width table deliberately keeps only checked handlers, even under <see cref="GasPolicy.EthereumGasPolicy"/>.
+    /// Whether the dispatch tables for <typeparamref name="TTracingInst"/> hold fast paths and so carry the fallback half:
+    /// untraced tables under <see cref="GasPolicy.EthereumGasPolicy"/>, where <see cref="IOpcodeBody.HasUntracedFastPath"/> can be true.
     /// </summary>
     private static bool TablesHaveFastPaths<TTracingInst>() where TTracingInst : struct, IFlag =>
-        typeof(TTracingInst) == typeof(OffFlag)
-            && DispatchFlags.UntracedFastPaths && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        !TTracingInst.IsActive && DispatchFlags.UntracedFastPaths && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
 
     internal static delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]
         GenerateOpcodeHandlers<TTracingInst, TCancelable>(IReleaseSpec spec, bool opcodeHooks = false)
