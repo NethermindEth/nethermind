@@ -590,9 +590,9 @@ public class ArkivChainTests
         using ArkivChain reopened = Open(checkpointInterval: block.Number, holdHeadBlock: true);
         bool resultFound = reopened.TryGetResult(block.Hash!, out ArkivBlockResult result);
         Assert.That(resultFound, Is.True);
-        Assert.That(Directory.GetDirectories(checkpointRoot), Is.EqualTo(new[] { checkpoint }));
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(Directory.GetDirectories(checkpointRoot), Is.EqualTo(new[] { checkpoint }));
             Assert.That(reopened.Head, Is.EqualTo((block.Number, block.Hash!)));
             Assert.That(result.StateRoot, Is.EqualTo(block.StateRoot!));
         }
