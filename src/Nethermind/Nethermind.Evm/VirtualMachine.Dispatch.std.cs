@@ -56,17 +56,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag =>
         typeof(TTracingInst) == typeof(OffFlag) && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
 
-    /// <summary>Whether an externally derived Ethereum machine needs exact gas at the first failing opcode.</summary>
-    /// <remarks>Derived machines may override <see cref="VirtualMachine{TGasPolicy}.OnChildFrameCompleted"/> without opcode hooks.</remarks>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool UsesFullGasDispatch()
-    {
-        Type machineType = GetType();
-        return machineType != typeof(EthereumVirtualMachine)
-            && machineType != typeof(global::Nethermind.Evm.VirtualMachine)
-            && machineType != typeof(VirtualMachine<GasPolicy.EthereumGasPolicy>);
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SetExecutionGas(ref TGasPolicy gas, ulong value) =>
         Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value = value;
@@ -125,10 +114,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         where TTracingInst : struct, IFlag
         where TCancelable : struct, IFlag
     {
-        // Deferred gas charges detect an overdraw by the sign of the carried gas. Frames above the signed range and
-        // externally derived Ethereum VMs use the cold full-width table below.
-        if (CarriesExecutionGas<TTracingInst>()
-            && (GetExecutionGas(ref gas) > long.MaxValue || UsesFullGasDispatch()))
+        // Frames above the signed range use the cold full-width table below.
+        if (CarriesExecutionGas<TTracingInst>() && GetExecutionGas(ref gas) > long.MaxValue)
             return RunDispatchLoopWithFullGas<TCancelable>(ref stack, ref gas, ref programCounter, opCodesSincePoll);
 
         return RunDispatchLoopCore<TTracingInst, TCancelable>(ref stack, ref gas, ref programCounter, opCodesSincePoll);
@@ -349,12 +336,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
             nint traceStackHead = DispatchFlags.ConstTracing && !TOpcode.HasCheckedBody && TOpcode.StackInputs > 0 ? stack.Head : 0;
 
-            // A run of deferred-gas bodies charges without checks, so the first opcode after it checks for them, before it
-            // reads the gas or changes anything. Exceptional halts consume all the frame's gas, so where in the run the
-            // gas ran out is not observable.
-            if (carriesExecutionGas && TOpcode.DeferredGasCost == ulong.MaxValue && (long)gas < 0)
-                return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, EvmExceptionType.OutOfGas);
-
             // Only a traced run reads the opcode out of the bytecode. The read costs two dependent loads.
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))
             {
@@ -444,8 +425,27 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             {
                 if (carriesExecutionGas)
                 {
-                    LoadFixedGas(out TGasPolicy localGas, gas);
-                    if ((TOpcode.DeferredGasCost == ulong.MaxValue && !TOpcode.TryConsumeGas(ref localGas)) || !CheckedStackFits<TOpcode>(in stack))
+                    Unsafe.SkipInit(out TGasPolicy localGas);
+                    bool failed;
+                    ulong gasAfterCharge = gas;
+                    bool fixedGas = TOpcode.FixedGasCost != ulong.MaxValue;
+                    if (fixedGas)
+                    {
+                        gasAfterCharge -= TOpcode.FixedGasCost;
+                        long stackBounds = 0;
+                        if (TOpcode.StackInputs > 0)
+                            stackBounds = (long)stack.Head - TOpcode.StackInputs;
+                        if (TOpcode.StackGrowth > 0)
+                            stackBounds |= EvmStack.MaxStackSize - (long)TOpcode.StackGrowth - 1L - (long)stack.Head;
+                        failed = ((long)gasAfterCharge | stackBounds) < 0;
+                    }
+                    else
+                    {
+                        LoadFixedGas(out localGas, gas);
+                        failed = !TOpcode.TryConsumeGas(ref localGas) || !CheckedStackFits<TOpcode>(in stack);
+                    }
+
+                    if (failed)
                     {
                         // A failed check leaves through a tail call. Reporting it here would put a call into the
                         // handler, and RyuJIT then saves callee-saved registers on every path, including the one
@@ -472,8 +472,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
                         throw IL.Unreachable();
                     }
 
-                    if (TOpcode.DeferredGasCost != ulong.MaxValue)
-                        LoadFixedGas(out localGas, gas - TOpcode.DeferredGasCost);
+                    if (fixedGas)
+                        LoadFixedGas(out localGas, gasAfterCharge);
                     ExecuteCheckedBodyAfterChecks<TOpcode>(ref stack, ref localGas, ref state, ref pc);
                     gas = GetExecutionGas(ref localGas);
                     exceptionType = EvmExceptionType.None;
@@ -631,11 +631,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TOpcode : struct, IOpcodeBody
         {
             LoadFixedGas(out TGasPolicy localGas, gas);
-            // A deferred charge earlier in the run already ran out of gas, so that opcode failed first.
-            if ((long)gas < 0)
-            {
-                return ExitOpcode(ref state, carriesExecutionGas: true, GetExecutionGas(ref localGas), pc, opCodeCount, EvmExceptionType.OutOfGas);
-            }
             if (!TOpcode.TryConsumeGas(ref localGas))
             {
                 ReportFixedGasHalt(ref state.Gas, gas, EvmExceptionType.OutOfGas);
@@ -651,13 +646,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static EvmExceptionType ExitOpcode(ref DispatchState state, bool carriesExecutionGas, ulong gas, nint pc, nint opCodeCount, EvmExceptionType exceptionType)
         {
-            if (carriesExecutionGas && (long)gas < 0)
-            {
-                // A deferred charge ran out of gas: the frame halts exceptionally with none left.
-                gas = 0;
-                if (exceptionType is EvmExceptionType.None or EvmExceptionType.Stop or EvmExceptionType.Revert)
-                    exceptionType = EvmExceptionType.OutOfGas;
-            }
             if (carriesExecutionGas)
                 SetExecutionGas(ref state.Gas, gas);
             state.OpCodeCount = opCodeCount;
@@ -677,10 +665,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             where TCancelable : struct, IFlag
         {
             bool carriesExecutionGas = CarriesExecutionGas<TTracingInst>();
-            // The check that a run of deferred-gas bodies before the jump left gas (see ExecuteOpcode).
-            if (carriesExecutionGas && (long)gas < 0)
-                return ExitOpcode(ref state, carriesExecutionGas, gas, pc, opCodeCount, EvmExceptionType.OutOfGas);
-
             VirtualMachine<TGasPolicy> vm = state.Vm;
 
             if (TTracingInst.IsActive && typeof(TTracingInst) != typeof(SilentInstructionFlag))

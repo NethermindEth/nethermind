@@ -306,7 +306,7 @@ public class HostMemoryFastPathTests
     {
         // MLOAD is a host fast path on either side of SSTORE's state-charging slow body.
         byte[] code = [PUSH0, MLOAD, PUSH1, 1, PUSH0, SSTORE, PUSH0, MLOAD, STOP];
-        // This direct table harness exercises the signed deferred-gas table at long.MaxValue; the full-width fallback
+        // This direct table harness exercises the scalar checked table at long.MaxValue; the full-width fallback
         // is selected by the VM driver.
         EthereumGasPolicy initial = SentinelPolicy((ulong)long.MaxValue, outOfGas: false);
 
@@ -337,13 +337,46 @@ public class HostMemoryFastPathTests
         {
             Assert.That(fast, Is.EqualTo(plain));
             Assert.That(fast.Exception, Is.EqualTo(value <= 1 ? EvmExceptionType.OutOfGas : EvmExceptionType.Stop));
-            // Direct deferred dispatch leaves the halt-only observation untouched; precise first-halt gas is covered
-            // through traced and derived checked VM paths in HaltGasObservationTests.
             Assert.That(fast.Policy, Is.EqualTo(initial with
             {
                 Value = value <= 1 ? 0UL : value - BoundaryGasCost,
-                UnspentGasBeforeHalt = 0UL,
+                UnspentGasBeforeHalt = value <= 1 ? value : 0UL,
             }));
+        }
+    }
+
+    [Test]
+    public void Fixed_dispatch_stops_at_the_first_unaffordable_opcode()
+    {
+        Harness harness = new();
+        byte[] code = [PUSH1, 1, PUSH1, 2, ADD, PUSH1, 3, STOP];
+        Outcome outcome = harness.Run(code, 10, Table.NoTrace, Setup.Fresh);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(EvmExceptionType.OutOfGas));
+            Assert.That(outcome.GasLeft, Is.Zero);
+            Assert.That(outcome.Pc, Is.EqualTo((nint)6));
+            Assert.That(outcome.OpCodeCount, Is.EqualTo((nint)4));
+            Assert.That(outcome.Head, Is.EqualTo((nint)1));
+            Assert.That(outcome.Stack, Is.EqualTo("03" + new string('0', EvmStack.WordSize * 2 - 2)));
+            Assert.That(outcome.Policy.UnspentGasBeforeHalt, Is.EqualTo(1UL));
+        }
+    }
+
+    [TestCase(EvmStack.MaxStackSize - 2, EvmExceptionType.Stop, EvmStack.MaxStackSize - 1, 2)]
+    [TestCase(EvmStack.MaxStackSize - 1, EvmExceptionType.StackOverflow, EvmStack.MaxStackSize - 1, 1)]
+    public void Fixed_stack_growth_checks_the_strict_upper_boundary(int depth, EvmExceptionType exception, int head, int opCodeCount)
+    {
+        byte[] stack = new byte[depth * EvmStack.WordSize];
+        Outcome outcome = new Harness().Run([PUSH0, STOP], AmpleGas, Table.NoTrace, Setup.Fresh, stack: stack);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(outcome.Exception, Is.EqualTo(exception));
+            Assert.That(outcome.GasLeft, Is.EqualTo(AmpleGas - GasCostOf.Base));
+            Assert.That(outcome.Head, Is.EqualTo((nint)head));
+            Assert.That(outcome.OpCodeCount, Is.EqualTo((nint)opCodeCount));
         }
     }
 
@@ -649,15 +682,6 @@ public class HostMemoryFastPathTests
                     outcome = outcome with { OpCodeCount = plain.OpCodeCount };
                     if (outcome.Pc >= code.Length || IsFault(outcome.Exception))
                         outcome = outcome with { Pc = IsFault(outcome.Exception) || plain.Pc >= code.Length ? plain.Pc : outcome.Pc, Head = plain.Head, Stack = plain.Stack };
-
-                    if (outcome.Exception == EvmExceptionType.OutOfGas && plain.Exception == EvmExceptionType.OutOfGas &&
-                        plain.Policy.UnspentGasBeforeHalt == 0)
-                    {
-                        // Direct dispatch bypasses RunDispatchLoop, so deferred scalar handlers may not record the
-                        // first failing charge. Precise first-halt gas is covered through traced and derived checked
-                        // VM paths in HaltGasObservationTests; preserve every other policy field here.
-                        outcome = outcome with { Policy = outcome.Policy with { UnspentGasBeforeHalt = plain.Policy.UnspentGasBeforeHalt } };
-                    }
                 }
 
                 if (outcome != plain)
