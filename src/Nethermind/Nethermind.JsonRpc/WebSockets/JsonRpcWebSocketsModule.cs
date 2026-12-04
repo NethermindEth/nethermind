@@ -26,7 +26,8 @@ public class JsonRpcWebSocketsModule(IJsonRpcProcessor jsonRpcProcessor,
     int processingConcurrency,
     long? maxRequestBodySize = null,
     long maxUnsentResponseSize = 0,
-    int sendTimeout = 0) : IWebSocketsModule
+    int sendTimeout = 0,
+    ClientAddressResolver? clientResolver = null) : IWebSocketsModule
 {
     private readonly ConcurrentDictionary<string, ISocketsClient> _clients = new();
 
@@ -71,7 +72,8 @@ public class JsonRpcWebSocketsModule(IJsonRpcProcessor jsonRpcProcessor,
             context.Connection.RemoteIpAddress,
             context.Request.Headers["X-Forwarded-For"],
             maxUnsentResponseSize,
-            sendTimeout);
+            sendTimeout,
+            clientResolver);
 
         _clients.TryAdd(socketsClient.Id, socketsClient);
 
