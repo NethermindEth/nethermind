@@ -1040,6 +1040,52 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Restoring_an_inner_storage_clear_preserves_the_outer_accounts_originals()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell first = new(ctx.Address1, 1);
+        StorageCell second = new(ctx.Address1, 200);
+        StorageCell other = new(ctx.Address2, 1);
+        provider.Set(first, 7);
+        provider.Set(second, 8);
+        provider.Set(other, 9);
+        provider.Commit(Frontier.Instance);
+        provider.Get(first, out _);
+        provider.Get(second, out _);
+        provider.Get(other, out _);
+
+        Snapshot beforeOuter = provider.TakeSnapshot();
+        provider.ClearStorage(ctx.Address1);
+        Snapshot beforeInner = provider.TakeSnapshot();
+        for (int i = 0; i < 2; i++)
+        {
+            provider.ClearStorage(ctx.Address2);
+            provider.Restore(beforeInner);
+            provider.GetOriginal(other, out UInt256 original);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(original, Is.EqualTo((UInt256)9));
+                Assert.That(ReadSlot(provider, other), Is.EqualTo((UInt256)9));
+                Assert.That(ReadSlot(provider, first), Is.EqualTo(UInt256.Zero));
+            }
+        }
+
+        provider.Restore(beforeOuter);
+        // An active clear makes GetOriginal consult the restored originals instead of the per-contract read cache.
+        provider.ClearStorage(ctx.Address2);
+        provider.GetOriginal(first, out UInt256 firstOriginal);
+        provider.GetOriginal(second, out UInt256 secondOriginal);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(firstOriginal, Is.EqualTo((UInt256)7));
+            Assert.That(secondOriginal, Is.EqualTo((UInt256)8));
+            Assert.That(ReadSlot(provider, first), Is.EqualTo((UInt256)7));
+            Assert.That(ReadSlot(provider, second), Is.EqualTo((UInt256)8));
+        }
+    }
+
+    [Test]
     public void Restoring_empty_journals_reverses_nested_storage_clears_and_transient_writes()
     {
         using Context ctx = new(useFlat);
