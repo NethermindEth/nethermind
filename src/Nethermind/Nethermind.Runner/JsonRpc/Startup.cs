@@ -64,6 +64,7 @@ public class Startup : IStartup
     private IJsonRpcLocalStats _jsonRpcLocalStats = null!;
     private EthereumJsonSerializer _jsonSerializer = null!;
     private IJsonRpcConfig _jsonRpcConfig = null!;
+    private RequestDelegate? _jsonRpcRequestPipeline;
     private MinDataRate? _minResponseDataRate;
     private IRpcAuthentication? _rpcAuthentication;
     private ILogger _logger = default;
@@ -137,6 +138,11 @@ public class Startup : IStartup
         });
         Bootstrap.Instance.RegisterJsonRpcServices(services);
 
+        if (jsonRpcConfig.RequestDecompressionEnabled)
+        {
+            AddJsonRpcRequestDecompression(services);
+        }
+
         services.AddSingleton<MatcherPolicy, LocalPortMatcherPolicy>();
 
         services.AddCors(options => options.AddDefaultPolicy(CreateCorsPolicy(jsonRpcConfig)));
@@ -147,6 +153,15 @@ public class Startup : IStartup
             options.Providers.Add<GzipCompressionProvider>();
             options.MimeTypes = ResponseCompressionDefaults.MimeTypes;
             options.EnableForHttps = true;
+        });
+    }
+
+    internal static void AddJsonRpcRequestDecompression(IServiceCollection services)
+    {
+        services.AddRequestDecompression(options =>
+        {
+            options.DecompressionProviders.Remove("zstd");
+            options.DecompressionProviders["x-gzip"] = options.DecompressionProviders["gzip"];
         });
     }
 
@@ -207,6 +222,8 @@ public class Startup : IStartup
         _rpcAuthentication = rpcAuthentication;
         _logger = logger;
         _unsentResponses = CreateUnsentResponseCounter(jsonRpcConfig, logger);
+
+        ConfigureRequestDecompression(app);
 
         TrustedCidr[] additionalTrustedNetworks = ParseTrustedNetworks(jsonRpcConfig.AdditionalTrustedNetworks, nameof(IJsonRpcConfig.AdditionalTrustedNetworks), logger);
 
@@ -281,6 +298,29 @@ public class Startup : IStartup
                     builder.UseStaticFiles(new StaticFileOptions { FileProvider = fileProvider });
                 });
         }
+    }
+
+    internal void ConfigureRequestDecompression(IApplicationBuilder app)
+    {
+        if (!_jsonRpcConfig.RequestDecompressionEnabled)
+        {
+            return;
+        }
+
+        IApplicationBuilder jsonRpcRequestPipeline = app.New();
+        jsonRpcRequestPipeline.UseRequestDecompression();
+        jsonRpcRequestPipeline.Run(ctx =>
+        {
+            JsonRpcRequestFeature request = ctx.Features.Get<JsonRpcRequestFeature>()
+                ?? throw new InvalidOperationException("JSON-RPC request state was not initialized.");
+            if (StringValues.IsNullOrEmpty(ctx.Request.Headers.ContentEncoding) is false)
+            {
+                return PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest, UnsupportedContentEncodingMessage);
+            }
+
+            return ProcessJsonRpcRequestBodyAsync(ctx, request.JsonRpcUrl, request.StartTime, isDecompressed: true, isBrotli: request.IsBrotli);
+        });
+        _jsonRpcRequestPipeline = jsonRpcRequestPipeline.Build();
     }
 
     /// <summary>
@@ -540,32 +580,53 @@ public class Startup : IStartup
             }
         }
 
-        RequestContentEncoding contentEncoding = RequestContentEncoding.Identity;
-        if (_jsonRpcConfig.RequestDecompressionEnabled)
+        if (_jsonRpcRequestPipeline is not null)
         {
-            contentEncoding = RequestContentEncodings.Parse(ctx.Request.Headers.ContentEncoding);
-            if (contentEncoding == RequestContentEncoding.Unsupported)
+            StringValues contentEncoding = ctx.Request.Headers.ContentEncoding;
+            if (contentEncoding.Count == 1)
             {
-                await PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest, UnsupportedContentEncodingMessage);
+                string normalizedContentEncoding = contentEncoding[0].AsSpan().Trim().ToString();
+                ctx.Request.Headers.ContentEncoding = normalizedContentEncoding;
+                contentEncoding = normalizedContentEncoding;
+            }
+
+            if (!IsIdentityContentEncoding(contentEncoding))
+            {
+                JsonRpcRequestFeature request = new(jsonRpcUrl, startTime, IsBrotliContentEncoding(contentEncoding));
+                ctx.Features.Set(request);
+                try
+                {
+                    await _jsonRpcRequestPipeline(ctx);
+                }
+                finally
+                {
+                    ctx.Features.Set<JsonRpcRequestFeature>(null!);
+                }
+
                 return;
             }
         }
 
-        long? contentLength = ctx.Request.ContentLength;
+        await ProcessJsonRpcRequestBodyAsync(ctx, jsonRpcUrl, startTime, isDecompressed: false, isBrotli: false);
+    }
+
+    private async Task ProcessJsonRpcRequestBodyAsync(HttpContext ctx, JsonRpcUrl jsonRpcUrl, long startTime, bool isDecompressed, bool isBrotli)
+    {
+        long? contentLength = isDecompressed ? null : ctx.Request.ContentLength;
         long? effectiveMaxRequestBodySize = jsonRpcUrl.MaxRequestBodySize ?? _jsonRpcConfig.MaxRequestBodySize;
         JsonRpcRequestBody collectedBody = new();
         HttpJsonRpcResponseSink? responseSink = null;
         try
         {
-            if (contentEncoding == RequestContentEncoding.Identity)
+            try
             {
                 await collectedBody.ReadAsync(ctx, contentLength, effectiveMaxRequestBodySize, ctx.RequestAborted);
             }
-            else
+            catch (Exception e) when (isDecompressed &&
+                                      (e is InvalidDataException ||
+                                       (e is InvalidOperationException && isBrotli)))
             {
-                // The server limit already bounds the compressed bytes read from the wire; this one bounds what they expand to.
-                await using Stream decoder = RequestContentEncodings.CreateDecoder(contentEncoding, ctx.Request.Body);
-                await collectedBody.ReadDecodedAsync(decoder, effectiveMaxRequestBodySize, ctx.RequestAborted);
+                throw new Microsoft.AspNetCore.Http.BadHttpRequestException(MalformedRequestBodyMessage, StatusCodes.Status400BadRequest, e);
             }
 
             JsonRpcContext jsonRpcContext = new(RpcEndpoint.Http, url: jsonRpcUrl)
@@ -638,6 +699,22 @@ public class Startup : IStartup
                 collectedBody.Dispose();
             }
         }
+    }
+
+    private static bool IsBrotliContentEncoding(StringValues contentEncoding) =>
+        contentEncoding.Count == 1 && string.Equals(contentEncoding[0], "br", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsIdentityContentEncoding(StringValues contentEncoding) =>
+        contentEncoding.Count == 0 ||
+        (contentEncoding.Count == 1 &&
+         (contentEncoding[0].AsSpan().Trim().IsEmpty ||
+          contentEncoding[0].AsSpan().Trim().Equals("identity", StringComparison.OrdinalIgnoreCase)));
+
+    private sealed class JsonRpcRequestFeature(JsonRpcUrl jsonRpcUrl, long startTime, bool isBrotli)
+    {
+        public JsonRpcUrl JsonRpcUrl { get; } = jsonRpcUrl;
+        public long StartTime { get; } = startTime;
+        public bool IsBrotli { get; } = isBrotli;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
