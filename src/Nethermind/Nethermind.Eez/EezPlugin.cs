@@ -145,7 +145,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         string? violation = config switch
         {
             { FollowerEnabled: false } => "requires an L1 follower",
-            _ when rules.IsRollupX || rules.SystemTransactionType != EezConstants.SystemTxType => "requires the Rollup0 0x76 peer profile",
+            _ when !rules.UsesRollup0NativeTransactions => "requires the Rollup0 0x45 peer profile",
             { SequencerEnabled: true } => "cannot run as a sequencer",
             { SnapBootstrapEnabled: true } => "cannot run during static SNAP bootstrap",
             { SequencerRpcUrl: { Length: > 0 } } => "excludes sequencer RPC",

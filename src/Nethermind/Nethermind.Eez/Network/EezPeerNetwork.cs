@@ -19,6 +19,7 @@ using Nethermind.Core.ServiceStopper;
 using Nethermind.Core.Specs;
 using Nethermind.Crypto;
 using Nethermind.Eez.Config;
+using Nethermind.Eez.Execution;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Exceptions;
@@ -74,7 +75,7 @@ public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable
 
     public EezPeerNetwork(IEezConfig config, ISpecProvider specProvider,
         [KeyFilter(IProtectedPrivateKey.NodeKey)] IProtectedPrivateKey nodeKey,
-        IForkInfo forks, IBlockTree tree, ITimestamper clock, ILogManager logManager)
+        IForkInfo forks, IBlockTree tree, ITimestamper clock, EezChainRules rules, ILogManager logManager)
     {
         _config = config;
         _nodeKey = nodeKey;
@@ -82,7 +83,7 @@ public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable
         _tree = tree;
         _logger = logManager.GetClassLogger<EezPeerNetwork>();
         Codec = new SequencerHeadCodec(specProvider.ChainId, new Address(config.RegistryAddress!), config.RollupId,
-            new Address(config.SequencerP2PSigner!));
+            new Address(config.SequencerP2PSigner!), rules.TransactionDecoder, rules.SystemTransactionType);
         _validator = new SequencerGossipValidator(Codec, Tracker, clock);
         _validator.HeadAccepted += OnHead;
         _services = new ServiceCollection()

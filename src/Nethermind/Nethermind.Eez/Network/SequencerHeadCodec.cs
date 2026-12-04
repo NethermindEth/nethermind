@@ -12,7 +12,6 @@ using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
-using Nethermind.Eez.Execution;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -47,11 +46,18 @@ internal sealed class SequencerHeadCodec
     private readonly ulong _rollupId;
     private readonly Address _sequencer;
     private readonly byte[] _topic;
+    private readonly TxDecoder _transactions;
+    private readonly TxType _systemTransactionType;
 
-    internal SequencerHeadCodec(ulong chainId, Address registry, ulong rollupId, Address sequencer)
+    /// <param name="transactions">The chain's transaction decoder, which fixes its system transactions' destination.</param>
+    /// <param name="systemTransactionType">The one non-Ethereum transaction type a block may hold.</param>
+    internal SequencerHeadCodec(ulong chainId, Address registry, ulong rollupId, Address sequencer, TxDecoder transactions,
+        TxType systemTransactionType)
     {
         _rollupId = rollupId;
         _sequencer = sequencer;
+        _transactions = transactions;
+        _systemTransactionType = systemTransactionType;
         Topic = FormattableString.Invariant($"/eez/{chainId}/{rollupId}/heads/0");
         _topic = Encoding.ASCII.GetBytes(Topic);
 
@@ -165,7 +171,7 @@ internal sealed class SequencerHeadCodec
             && PublicKey.ComputeAddress(publicKey[1..]) == _sequencer;
     }
 
-    private static bool ValidateBlock(Block block, ReadOnlySpan<byte> bytes, in SequencerHeadClaim claim)
+    private bool ValidateBlock(Block block, ReadOnlySpan<byte> bytes, in SequencerHeadClaim claim)
     {
         if (block.Number != claim.Number || block.ParentHash != claim.ParentHash || block.Hash != claim.BlockHash) return false;
         RlpReader outer = new(bytes);
@@ -182,17 +188,13 @@ internal sealed class SequencerHeadCodec
         }
         uncleList.ExitSequence(in uncleReader, unclesLength);
         uncleList.CheckEnd();
-        if (!IsCanonical(block.Transactions, transactions, TxDecoder.Instance)) return false;
+        if (!IsCanonical(block.Transactions, transactions, _transactions)) return false;
         if (block.Withdrawals is { } withdrawals && !IsCanonical(withdrawals, ReadItem(ref reader), WithdrawalDecoder)) return false;
         outer.ExitSequence(in reader, end);
         outer.CheckEnd();
         foreach (Transaction transaction in block.Transactions)
         {
-            if (transaction.Type == EezConstants.SystemTxType)
-            {
-                if (transaction.To != EezConstants.Eezl2Address) return false;
-            }
-            else if ((byte)transaction.Type > 4) return false;
+            if (transaction.Type > TxType.SetCode && transaction.Type != _systemTransactionType) return false;
         }
         RlpReader transactionList = new(transactions);
         RlpReader transactionReader = transactionList.EnterSequence(out int transactionLength);
@@ -272,13 +274,13 @@ internal sealed class SequencerHeadCodec
         return bytes.Slice(start, item.Length);
     }
 
-    private static Block DecodeBlock(ReadOnlySpan<byte> bytes, BlockHeader header)
+    private Block DecodeBlock(ReadOnlySpan<byte> bytes, BlockHeader header)
     {
         RlpReader outer = new(bytes);
         RlpReader reader = outer.EnterSequence(out int end);
         if (end != bytes.Length) throw new RlpReaderException("Signed block has trailing bytes.");
         reader.SkipItem();
-        Transaction[] transactions = TxDecoder.Instance.DecodeNonNullArray(ref reader, RlpBehaviors.SkipPooledTransactions | RlpBehaviors.ExcludeHashes,
+        Transaction[] transactions = _transactions.DecodeNonNullArray(ref reader, RlpBehaviors.SkipPooledTransactions | RlpBehaviors.ExcludeHashes,
             new RlpLimit(bytes.Length / MinTransactionSize + 1));
         BlockHeader[] uncles = reader.DecodeNonNullArray(HeaderDecoder, limit: new RlpLimit(bytes.Length / MinHeaderSize + 1));
         Withdrawal[]? withdrawals = reader.HasNext

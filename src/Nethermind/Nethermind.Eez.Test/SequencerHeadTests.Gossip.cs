@@ -19,7 +19,6 @@ using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Eez.Config;
-using Nethermind.Eez.Execution;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Crypto;
@@ -444,7 +443,7 @@ public partial class SequencerHeadTests
         .AddSingleton<IEezConfig>(config)
         .AddSingleton<ISpecProvider>(new TestSpecProvider(London.Instance) { ChainId = 1337 })
         .AddSingleton<ITimestamper>(new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)Claim.EpochMs).UtcDateTime))
-        .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0))
+        .AddModule(EezTestProfiles.CreateModule(config, Rules))
         .Build();
 
     private static MemoryGossipChannel EncodeRpc(GossipRpc rpc)

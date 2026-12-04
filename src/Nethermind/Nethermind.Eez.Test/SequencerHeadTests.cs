@@ -34,7 +34,8 @@ public partial class SequencerHeadTests
     private static readonly SequencerHeadClaim Claim = new(1, 7, BlockHash, ParentHash, 1700000000000, 1);
     private static readonly byte[] Envelope = LoadEnvelope();
     private static readonly byte[] Compressed = Snappy.CompressToArray(Envelope);
-    private readonly SequencerHeadCodec _codec = new(1337, Registry, 1, Signer);
+    private static readonly EezChainRules Rules = EezChainRules.Rollup0.WithRollup0NativeTransactions();
+    private readonly SequencerHeadCodec _codec = Codec(1337, Registry, 1, Signer);
 
     [Test]
     public void Published_vector_matches_hashes_signature_block_and_message_id()
@@ -113,8 +114,8 @@ public partial class SequencerHeadTests
     public void Rejects_foreign_rollup_registry_chain_and_signer()
     {
         SequencerHeadCodec[] codecs = [
-            new(1337, Registry, 2, Signer), new(1337, TestItem.AddressA, 1, Signer),
-            new(1338, Registry, 1, Signer), new(1337, Registry, 1, TestItem.AddressB),
+            Codec(1337, Registry, 2, Signer), Codec(1337, TestItem.AddressA, 1, Signer),
+            Codec(1338, Registry, 1, Signer), Codec(1337, Registry, 1, TestItem.AddressB),
         ];
         using (Assert.EnterMultipleScope())
         {
@@ -271,17 +272,30 @@ public partial class SequencerHeadTests
         }
     }
 
-    [Test]
-    public void Rejects_a_system_transaction_to_the_other_profile_destination()
+    [TestCase(0x45, "0x4200000000000000000000000000000000000007", true, TestName = "Accepts a 0x45 system transaction to EEZL2")]
+    [TestCase(0x45, "0x4B2760F84B83d6b3829E30A7573B0172B6d6402C", false, TestName = "Rejects a 0x45 system transaction to the other profile destination")]
+    [TestCase(0x76, "0x4200000000000000000000000000000000000007", false, TestName = "Rejects a 0x76 system transaction")]
+    public void Takes_only_the_native_system_transaction_to_EEZL2(byte type, string destination, bool accepted)
     {
-        Transaction transaction = SystemTransactions.Create(chainId: 1337, data: [1]);
+        Address to = new(destination);
+        Transaction transaction = type == (byte)EezConstants.NativeSystemTxType
+            ? new Transaction
+            {
+                Type = EezConstants.NativeSystemTxType,
+                ChainId = 1337,
+                ExtensionData = TestItem.KeccakA,
+                SenderAddress = Address.SystemUser,
+                To = to,
+                GasLimit = 100_000,
+                Data = new byte[] { 1 },
+            }
+            : SystemTransactions.Create(chainId: 1337, data: [1]);
+        TxDecoder encoder = TxDecoder.Create();
+        encoder.RegisterDecoder(new EezNativeSystemTxDecoder(to));
+        encoder.RegisterDecoder(EezTxType.CreateDecoder());
         byte[][] header = HeaderFields();
-        header[4] = Rlp.Encode(TxTrie.CalculateRoot([transaction]));
-        Assert.That(_codec.TryDecode(EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([TxDecoder.Instance.Encode(transaction)])), out _), Is.True);
-        transaction.To = EezConstants.RollupXEezl2Address;
-        transaction.Hash = null;
-        header[4] = Rlp.Encode(TxTrie.CalculateRoot([transaction]));
-        Assert.That(_codec.TryDecode(EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([TxDecoder.Instance.Encode(transaction)])), out _), Is.False);
+        header[4] = Rlp.Encode(TxTrie.CalculateRoot([transaction], encoder));
+        Assert.That(_codec.TryDecode(EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([encoder.Encode(transaction)])), out _), Is.EqualTo(accepted));
     }
 
     [Test]
@@ -473,6 +487,9 @@ public partial class SequencerHeadTests
         byte[] bytes = [.. signature.Bytes, (byte)signature.V];
         return RlpTestHelper.EncodeSequence(EncodeClaim(claim), Rlp.Encode(bytes), Rlp.Encode(block));
     }
+
+    private static SequencerHeadCodec Codec(ulong chainId, Address registry, ulong rollupId, Address signer) =>
+        new(chainId, registry, rollupId, signer, Rules.TransactionDecoder, Rules.SystemTransactionType);
 
     private static byte[] InvalidMessageId(byte[] data)
     {

@@ -93,7 +93,7 @@ public class EezPluginTests
 
     [Test]
     public void EnsurePeerSyncConfig_ValidFollower_Starts() =>
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(PeerSyncConfig(), EezChainRules.Rollup0), Throws.Nothing);
+        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(PeerSyncConfig(), EezChainRules.Rollup0.WithRollup0NativeTransactions()), Throws.Nothing);
 
     [Test]
     public void EnsurePeerSyncConfig_Disabled_DoesNotChangeOtherProfiles() =>
@@ -103,6 +103,11 @@ public class EezPluginTests
     public void EnsurePeerSyncConfig_RollupX_RefusesRollup0PeerRules() =>
         Assert.That(() => EezPlugin.EnsurePeerSyncConfig(PeerSyncConfig(), RollupX),
             Throws.TypeOf<InvalidConfigurationException>());
+
+    [Test]
+    public void EnsurePeerSyncConfig_Rollup0Without0x45_RefusesToStart() =>
+        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(PeerSyncConfig(), EezChainRules.Rollup0),
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("0x45"));
 
     [Test]
     public void EnsurePeerSyncConfig_InvalidCombination_RefusesToStart(
@@ -122,7 +127,7 @@ public class EezPluginTests
             case "nullPeers": config.SequencerP2PStaticPeers = null!; break;
             case "peerId": config.SequencerP2PStaticPeers = ["/ip4/127.0.0.1/tcp/30304"]; break;
         }
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config, EezChainRules.Rollup0),
+        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config, EezChainRules.Rollup0.WithRollup0NativeTransactions()),
             Throws.TypeOf<InvalidConfigurationException>());
     }
 
