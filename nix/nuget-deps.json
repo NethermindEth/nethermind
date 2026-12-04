@@ -586,8 +586,8 @@
   },
   {
     "pname": "Nethermind.RocksDbBindings",
-    "version": "11.13.2.218",
-    "hash": "sha256-gBP/LA+wqSwuSCGxg1oLEyRsyXRYLVJ8j6jZj+8xuFQ="
+    "version": "11.14.0.227",
+    "hash": "sha256-wZUziIhVrVt6smJs5tIhcIK6ELlyZfNH0JyzwG0xTa0="
   },
   {
     "pname": "Nethermind.TurboPForBindings",
