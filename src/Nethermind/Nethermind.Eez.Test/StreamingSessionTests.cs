@@ -86,7 +86,7 @@ public class StreamingSessionTests
     public void Duplicate_AtFullQuota_ReexecutesAndKeepsTheRetainedBudget(bool byteQuota)
     {
         BlockWitness block = Block(11, AnchorHash);
-        StreamingSession session = new("composer", Anchor(), new StreamingSessionLimits(2,
+        StreamingSession session = new("composer", Anchor(), new WindowLimits(2,
             byteQuota ? block.CalculateSize() : 10000, byteQuota ? 16 : 1));
         Add(session, 11, AnchorHash);
         Assert.That(session.Ready(session.Binding, 1).Ready.ValidatedThrough, Is.EqualTo(11), "precondition: the retained window fills its configured quota");
@@ -97,13 +97,12 @@ public class StreamingSessionTests
     }
 
     [Test]
-    public void Duplicate_WithOversizedReplacementWitness_IsStillRejected([Values] bool byteQuota, [Values] bool conditional)
+    public void Duplicate_WithOversizedReplacementWitness_IsStillRejected([Values] bool byteQuota)
     {
         BlockWitness block = Block(11, AnchorHash);
         long maxBytes = byteQuota ? block.CalculateSize() : 10000;
         long maxWitnessItems = byteQuota ? 16 : 1;
-        StreamingSession session = new("composer", Anchor(), new StreamingSessionLimits(2, maxBytes, maxWitnessItems),
-            new StreamingProtocolRules(conditional ? StreamingSettlementProfile.Rollup0Conditional : StreamingSettlementProfile.Rollup0Calldata));
+        StreamingSession session = new("composer", Anchor(), new WindowLimits(2, maxBytes, maxWitnessItems));
         Add(session, 11, AnchorHash);
         block.Witness.Codes.Add(Hash(90));
         long items = (long)block.Witness.State.Count + block.Witness.Codes.Count + block.Witness.Keys.Count + block.Witness.Headers.Count;
@@ -132,17 +131,17 @@ public class StreamingSessionTests
         StreamingSession session = Session();
         Add(session, 11, AnchorHash);
         SessionBinding binding = session.Binding;
-        AssertCode(() => session.Rewind(binding, 2, ByteString.CopyFrom(new byte[size])), StatusCode.InvalidArgument);
+        AssertCode(() => session.RewindAttachment(binding, 2, ByteString.CopyFrom(new byte[size])), StatusCode.InvalidArgument);
         Assert.That((session.Binding, session.Ready(binding, 3).Ready.ValidatedThrough), Is.EqualTo((binding, 11UL)), "malformed controls do not fence valid work or change the cursor");
     }
 
-    [TestCase(0UL, TestName = "Finalize_ZeroStart_RejectsMalformedRange")]
-    [TestCase(10UL, TestName = "Finalize_InitialAnchorStart_RejectsMalformedRange")]
-    public void Finalize_BeforeInitialExecutableRange_RejectsWithoutConsumingAdmission(ulong from)
+    [TestCase(0UL, StatusCode.InvalidArgument, TestName = "Finalize_ZeroStart_RejectsMalformedRange")]
+    [TestCase(10UL, StatusCode.OutOfRange, TestName = "Finalize_InitialAnchorStart_RejectsMalformedRange")]
+    public void Finalize_BeforeInitialExecutableRange_RejectsWithoutConsumingAdmission(ulong from, StatusCode code)
     {
         StreamingSession session = Session();
         Add(session, 11, AnchorHash);
-        AssertCode(() => session.AdmitFinalize(session.Binding, 2, FinalizeRange(from, 11)), StatusCode.InvalidArgument);
+        AssertCode(() => session.AdmitFinalize(session.Binding, 2, FinalizeRange(from, 11)), code);
         using SessionOperation retry = session.AdmitFinalize(session.Binding, 3, FinalizeRange(11, 11));
         Assert.That(retry.CopyBlocks()[0].Number, Is.EqualTo(11), "an invalid range does not prevent a valid proof attempt");
     }
@@ -152,9 +151,9 @@ public class StreamingSessionTests
     {
         StreamingSession session = Session();
         SessionBinding old = session.Binding;
-        SessionBinding current = session.Resume("composer");
+        SessionBinding current = session.ResumeAttachment("composer").Binding;
         AssertCode(() => session.Ready(old with { Epoch = current.Epoch }, 1), StatusCode.Aborted);
-        AssertCode(() => session.Resume("other"), StatusCode.NotFound);
+        AssertCode(() => session.ResumeAttachment("other"), StatusCode.NotFound);
         Assert.That(session.Ready(current, 1).Epoch, Is.EqualTo(2));
     }
 
@@ -164,7 +163,7 @@ public class StreamingSessionTests
         StreamingSession session = Session();
         Add(session, 11, AnchorHash);
         using SessionOperation pending = session.AdmitBlock(session.Binding, 2, Block(12, Hash(11)));
-        ServerFrame ready = session.Rewind(session.Binding, 3, AnchorHash);
+        ServerFrame ready = session.RewindAttachment(session.Binding, 3, AnchorHash).Response;
         Assert.That((ready.Ready.ValidatedThrough, ready.Epoch), Is.EqualTo((10UL, 2UL)));
         AssertCode(() => session.CommitBlock(pending, Executed(pending)), StatusCode.Aborted);
         AssertCode(() => session.AdmitBlock(session.Binding, 4, Block(11, AnchorHash)), StatusCode.ResourceExhausted);
@@ -178,7 +177,7 @@ public class StreamingSessionTests
         StreamingSession session = Session();
         Add(session, 11, AnchorHash);
         SessionBinding binding = session.Binding;
-        AssertCode(() => session.Rewind(binding, 9, Hash(88)), StatusCode.FailedPrecondition);
+        AssertCode(() => session.RewindAttachment(binding, 9, Hash(88)), StatusCode.FailedPrecondition);
         Assert.That((session.Binding, session.Ready(binding, 10).Ready.ValidatedThrough), Is.EqualTo((binding, 11UL)));
     }
 
@@ -225,16 +224,16 @@ public class StreamingSessionTests
         Add(session, 13, Hash(12));
         using (SessionOperation operation = session.AdmitFinalize(session.Binding, 4, FinalizeRange(12, 12)))
         {
-            ServerFrame proof = session.CompleteProof(operation, new Proof { PublicInputsHash = Hash(80), Proof_ = Hash(81) });
+            ServerFrame proof = session.CompleteProofAndFence(operation, new Proof { PublicInputsHash = Hash(80), Proof_ = Hash(81) }).Response;
             Assert.That((proof.Epoch, proof.RequestId), Is.EqualTo((1UL, 4UL)));
         }
-        SessionBinding resumed = session.Resume("composer");
+        SessionBinding resumed = session.ResumeAttachment("composer").Binding;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(session.Ready(resumed, 5).Ready.ValidatedThrough, Is.EqualTo(13));
-            Assert.That(session.Rewind(resumed, 6, Hash(11)).Ready.ValidatedThrough, Is.EqualTo(11));
+            Assert.That(session.RewindAttachment(resumed, 6, Hash(11)).Response.Ready.ValidatedThrough, Is.EqualTo(11));
         }
-        AssertCode(() => session.Rewind(session.Binding, 7, AnchorHash), StatusCode.FailedPrecondition);
+        AssertCode(() => session.RewindAttachment(session.Binding, 7, AnchorHash), StatusCode.FailedPrecondition);
     }
 
     [Test]
@@ -245,8 +244,8 @@ public class StreamingSessionTests
         using SessionOperation operation = session.AdmitFinalize(session.Binding, 2, FinalizeRange(11, 11));
         ServerFrame cancelled = session.Cancel(session.Binding, 3);
         Assert.That((cancelled.Epoch, cancelled.RequestId, cancelled.KindCase), Is.EqualTo((1UL, 3UL, ServerFrame.KindOneofCase.Cancelled)));
-        AssertCode(() => session.CompleteProof(operation, new Proof { PublicInputsHash = Hash(80), Proof_ = Hash(81) }), StatusCode.Aborted);
-        AssertCode(() => session.Resume("composer"), StatusCode.NotFound);
+        AssertCode(() => session.CompleteProofAndFence(operation, new Proof { PublicInputsHash = Hash(80), Proof_ = Hash(81) }), StatusCode.Aborted);
+        AssertCode(() => session.ResumeAttachment("composer"), StatusCode.NotFound);
     }
 
     [Test]
@@ -256,7 +255,7 @@ public class StreamingSessionTests
         using (SessionOperation operation = session.AdmitBlock(session.Binding, 1, Block(11, AnchorHash))) { }
         Add(session, 11, AnchorHash);
         using (SessionOperation operation = session.AdmitFinalize(session.Binding, 2, FinalizeRange(11, 11)))
-            AssertCode(() => session.CompleteProof(operation, new Proof()), StatusCode.Internal);
+            AssertCode(() => session.CompleteProofAndFence(operation, new Proof()), StatusCode.Internal);
         using SessionOperation retry = session.AdmitFinalize(session.Binding, 3, FinalizeRange(11, 11));
         Assert.That(retry.CopyBlocks()[0].Number, Is.EqualTo(11));
     }
@@ -264,10 +263,10 @@ public class StreamingSessionTests
     [Test]
     public void Quota_RejectionDoesNotAdvance_AndRewindReleasesCapacity()
     {
-        StreamingSession session = new("composer", Anchor(), new StreamingSessionLimits(1, 1000, 16));
+        StreamingSession session = new("composer", Anchor(), new WindowLimits(1, 1000, 16));
         Add(session, 11, AnchorHash);
         AssertCode(() => session.AdmitBlock(session.Binding, 2, Block(12, Hash(11))), StatusCode.ResourceExhausted);
-        session.Rewind(session.Binding, 3, AnchorHash);
+        session.RewindAttachment(session.Binding, 3, AnchorHash);
         Add(session, 11, AnchorHash);
         Assert.That(session.Ready(session.Binding, 4).Ready.ValidatedThrough, Is.EqualTo(11));
     }
@@ -323,9 +322,9 @@ public class StreamingSessionTests
     public void ByteQuota_AtLimitSucceeds_OneOverIsRejected()
     {
         BlockWitness block = Block(11, AnchorHash);
-        StreamingSession exact = new("composer", Anchor(), new StreamingSessionLimits(8, block.CalculateSize(), 16));
+        StreamingSession exact = new("composer", Anchor(), new WindowLimits(8, block.CalculateSize(), 16));
         Add(exact, 11, AnchorHash);
-        StreamingSession small = new("composer", Anchor(), new StreamingSessionLimits(8, block.CalculateSize() - 1, 16));
+        StreamingSession small = new("composer", Anchor(), new WindowLimits(8, block.CalculateSize() - 1, 16));
         AssertCode(() => small.AdmitBlock(small.Binding, 1, block), StatusCode.ResourceExhausted);
         Assert.That(small.Ready(small.Binding, 2).Ready.ValidatedThrough, Is.EqualTo(10));
     }
@@ -333,7 +332,7 @@ public class StreamingSessionTests
     [Test]
     public void WitnessQuota_AtLimitSucceeds_OneOverIsRejected()
     {
-        StreamingSession session = new("composer", Anchor(), new StreamingSessionLimits(8, 10000, 1));
+        StreamingSession session = new("composer", Anchor(), new WindowLimits(8, 10000, 1));
         BlockWitness oversized = Block(11, AnchorHash);
         oversized.Witness.Codes.Add(Hash(90));
         AssertCode(() => session.AdmitBlock(session.Binding, 1, oversized), StatusCode.ResourceExhausted);
@@ -348,7 +347,7 @@ public class StreamingSessionTests
         BlockWitness block = Block(11, AnchorHash);
         Finalize finalize = FinalizeRange(11, 11);
         Assert.That(finalize.CalculateSize(), Is.LessThanOrEqualTo(block.CalculateSize()), "settlement fits its independent byte limit");
-        StreamingSession session = new("composer", Anchor(), new StreamingSessionLimits(8, block.CalculateSize(), 16));
+        StreamingSession session = new("composer", Anchor(), new WindowLimits(8, block.CalculateSize(), 16));
         Add(session, 11, AnchorHash);
         using SessionOperation operation = session.AdmitFinalize(session.Binding, 2, finalize);
         Assert.That(operation.CopyBlocks()[0].Number, Is.EqualTo(11), "a full retained window remains finalizable");
@@ -359,7 +358,7 @@ public class StreamingSessionTests
     {
         Finalize finalize = FinalizeRange(11, 11);
         finalize.Settlement.AbiCalldata = ByteString.CopyFrom(new byte[512]);
-        StreamingSession session = new("composer", Anchor(), new StreamingSessionLimits(8, finalize.CalculateSize(), 16));
+        StreamingSession session = new("composer", Anchor(), new WindowLimits(8, finalize.CalculateSize(), 16));
         Add(session, 11, AnchorHash);
         using (SessionOperation admitted = session.AdmitFinalize(session.Binding, 2, finalize)) { }
         finalize.Settlement.AbiCalldata = ByteString.CopyFrom(new byte[513]);
@@ -373,10 +372,10 @@ public class StreamingSessionTests
         StreamingSession session = Session();
         Add(session, 11, AnchorHash);
         SessionBinding old = session.Binding;
-        SessionBinding current = session.Resume("composer");
+        SessionBinding current = session.ResumeAttachment("composer").Binding;
         AssertCode(() => session.AdmitBlock(old, 2, Block(12, Hash(11))), StatusCode.Aborted);
         AssertCode(() => session.AdmitFinalize(old, 3, FinalizeRange(11, 11)), StatusCode.Aborted);
-        AssertCode(() => session.Rewind(old, 4, AnchorHash), StatusCode.Aborted);
+        AssertCode(() => session.RewindAttachment(old, 4, AnchorHash), StatusCode.Aborted);
         AssertCode(() => session.Cancel(old, 5), StatusCode.Aborted);
         Assert.That(session.Ready(current, 6).Ready.ValidatedThrough, Is.EqualTo(11));
     }
@@ -433,7 +432,7 @@ public class StreamingSessionTests
     [TestCase("headers")]
     public void WitnessQuota_CountsKeysAndHeaders(string collection)
     {
-        StreamingSession session = new("composer", Anchor(), new StreamingSessionLimits(8, 10000, 1));
+        StreamingSession session = new("composer", Anchor(), new WindowLimits(8, 10000, 1));
         BlockWitness oversized = Block(11, AnchorHash);
         if (collection == "keys") oversized.Witness.Keys.Add(Hash(90));
         else oversized.Witness.Headers.Add(Hash(90));
@@ -469,7 +468,7 @@ public class StreamingSessionTests
         Proof proof = new() { PublicInputsHash = Hash(80), Proof_ = Hash(81) };
         if (invalid == "hash") proof.PublicInputsHash = ByteString.Empty;
         else proof.Proof_ = ByteString.Empty;
-        AssertCode(() => session.CompleteProof(operation, proof), StatusCode.Internal);
+        AssertCode(() => session.CompleteProofAndFence(operation, proof), StatusCode.Internal);
         Assert.That(session.Ready(session.Binding, 3).Ready.ValidatedThrough, Is.EqualTo(11));
     }
 
@@ -486,32 +485,13 @@ public class StreamingSessionTests
         Assert.That((cancelled.RequestId, cancelled.Epoch, cancelled.KindCase), Is.EqualTo((9UL, 2UL, ServerFrame.KindOneofCase.Cancelled)));
     }
 
-    [Test]
-    public void Finalize_RollupXAggregateWireQuota_AcceptsExactLimitAndRejectsOneByteOver()
-    {
-        ClientFrame begin = new() { RequestId = 1, Begin = Anchor() };
-        ClientFrame block = new() { SessionId = Hash(90), Epoch = 1, RequestId = 2, Block = new Nethermind.Eez.Prove.V2.Block { Data = Block(11, AnchorHash) } };
-        ClientFrame finalization = new() { SessionId = Hash(90), Epoch = 1, RequestId = 3, Finalize = FinalizeRange(11, 11) };
-        long limit = begin.CalculateSize() + block.CalculateSize() + finalization.CalculateSize();
-        StreamingSession session = new("composer", begin.Begin, new StreamingSessionLimits(8, limit, 16),
-            new StreamingProtocolRules(StreamingSettlementProfile.RollupXNative), begin.CalculateSize());
-        using (SessionOperation append = session.AdmitBlock(session.Binding, 2, block.Block.Data, block.CalculateSize()))
-            session.CommitBlock(append, Executed(append));
-        using (SessionOperation exact = session.AdmitFinalize(session.Binding, 3, finalization.Finalize, finalization.CalculateSize()))
-            Assert.That(exact.CopyBlocks()[0].Number, Is.EqualTo(11));
-        finalization.Finalize.Settlement.AbiCalldata = ByteString.CopyFrom([.. finalization.Finalize.Settlement.AbiCalldata.Span, 1]);
-        AssertCode(() => session.AdmitFinalize(session.Binding, 4, finalization.Finalize, finalization.CalculateSize()), StatusCode.ResourceExhausted);
-        Assert.That(session.Ready(session.Binding, 5).Ready.ValidatedThrough, Is.EqualTo(11));
-    }
-
-    [TestCase((int)StreamingSettlementProfile.Rollup0Calldata, StatusCode.InvalidArgument, TestName = "Rewind_Rollup0MalformedAncestor_IsInvalidArgument")]
-    [TestCase((int)StreamingSettlementProfile.RollupXNative, StatusCode.FailedPrecondition, TestName = "Rewind_RollupXMalformedAncestor_IsFailedPrecondition")]
+    [TestCase((int)StreamingSettlementProfile.Rollup0Conditional, StatusCode.InvalidArgument, TestName = "Rewind_Rollup0MalformedAncestor_IsInvalidArgument")]
     public void Rewind_MalformedAncestor_UsesSelectedRulesWithoutChangingPrefix(int profileValue, StatusCode expected)
     {
         StreamingSettlementProfile profile = (StreamingSettlementProfile)profileValue;
         StreamingSession session = new("composer", Anchor(), Limits(), new StreamingProtocolRules(profile), 74);
         SessionBinding binding = session.Binding;
-        AssertCode(() => session.Rewind(binding, 2, ByteString.Empty), expected);
+        AssertCode(() => session.RewindAttachment(binding, 2, ByteString.Empty), expected);
         Assert.That((session.Binding, session.Ready(binding, 3).Ready.ValidatedThrough), Is.EqualTo((binding, 10UL)));
     }
 
@@ -519,7 +499,7 @@ public class StreamingSessionTests
     public void ConditionalQuota_ConsecutiveFullWindows_KeepSessionAndBoundEachProof([Values("blocks", "bytes", "items")] string quota)
     {
         long pairBytes = Block(11, AnchorHash).CalculateSize() + Block(12, Hash(11)).CalculateSize();
-        StreamingSessionLimits limits = new(quota == "blocks" ? 2 : 8, quota == "bytes" ? pairBytes : 10000, quota == "items" ? 2 : 16);
+        WindowLimits limits = new(quota == "blocks" ? 2 : 8, quota == "bytes" ? pairBytes : 10000, quota == "items" ? 2 : 16);
         StreamingSession session = new("composer", Anchor(), limits, new StreamingProtocolRules(StreamingSettlementProfile.Rollup0Conditional));
         for (ulong first = 11; first < 17; first += 2)
         {
@@ -537,7 +517,7 @@ public class StreamingSessionTests
     [Test]
     public void ConditionalQuota_ProofRetryAndRewind_DoNotGrantAnotherWindow()
     {
-        StreamingSession session = new("composer", Anchor(), new StreamingSessionLimits(2, 10000, 16),
+        StreamingSession session = new("composer", Anchor(), new WindowLimits(2, 10000, 16),
             new StreamingProtocolRules(StreamingSettlementProfile.Rollup0Conditional));
         Add(session, 11, AnchorHash);
         Add(session, 12, Hash(11));
@@ -550,11 +530,11 @@ public class StreamingSessionTests
             session.CommitBlock(duplicate, Executed(duplicate));
         AssertCode(() => session.AdmitBlock(session.Binding, 3, Block(15, Hash(14))), StatusCode.ResourceExhausted);
 
-        session.Rewind(session.Binding, 4, Hash(11));
+        session.RewindAttachment(session.Binding, 4, Hash(11));
         Add(session, 12, Hash(11));
         Add(session, 13, Hash(12));
         AssertCode(() => session.AdmitBlock(session.Binding, 5, Block(14, Hash(13))), StatusCode.ResourceExhausted);
-        session.Rewind(session.Binding, 6, AnchorHash);
+        session.RewindAttachment(session.Binding, 6, AnchorHash);
         Add(session, 11, AnchorHash);
         Add(session, 12, Hash(11));
         AssertCode(() => session.AdmitBlock(session.Binding, 7, Block(13, Hash(12))), StatusCode.ResourceExhausted);
@@ -563,13 +543,13 @@ public class StreamingSessionTests
     [Test]
     public void ConditionalQuota_FailedProofAndStaleProof_DoNotReleaseActiveBudget([Values] bool stale)
     {
-        StreamingSession session = new("composer", Anchor(), new StreamingSessionLimits(1, 10000, 16),
+        StreamingSession session = new("composer", Anchor(), new WindowLimits(1, 10000, 16),
             new StreamingProtocolRules(StreamingSettlementProfile.Rollup0Conditional));
         Add(session, 11, AnchorHash);
         using (SessionOperation operation = session.AdmitFinalize(session.Binding, 1, FinalizeRange(11, 11)))
         {
-            if (stale) session.Resume("composer");
-            AssertCode(() => session.CompleteProof(operation, stale ? ValidProof() : new Proof()), stale ? StatusCode.Aborted : StatusCode.Internal);
+            if (stale) session.ResumeAttachment("composer");
+            AssertCode(() => session.CompleteProofAndFence(operation, stale ? ValidProof() : new Proof()), stale ? StatusCode.Aborted : StatusCode.Internal);
         }
         AssertCode(() => session.AdmitBlock(session.Binding, 2, Block(12, Hash(11))), StatusCode.ResourceExhausted);
         Complete(session, 11, 11);
@@ -596,11 +576,11 @@ public class StreamingSessionTests
     private static void Complete(StreamingSession session, ulong from, ulong to)
     {
         using SessionOperation operation = session.AdmitFinalize(session.Binding, 1, FinalizeRange(from, to));
-        session.CompleteProof(operation, ValidProof());
+        session.CompleteProofAndFence(operation, ValidProof());
     }
 
     private static StreamingSession Session() => new("composer", Anchor(), Limits());
-    private static StreamingSessionLimits Limits() => new(8, 10000, 16);
+    private static WindowLimits Limits() => new(8, 10000, 16);
     private static Begin Anchor() => new() { RollupId = 1, AnchorNumber = 10, AnchorHash = AnchorHash, AnchorStateRoot = AnchorRoot };
     private static ByteString Hash(byte value)
     {

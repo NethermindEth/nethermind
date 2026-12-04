@@ -102,7 +102,7 @@ public class RollupXRecordedExecutionTests(string recording)
                 {
                     BlockWitness block = request.Block.Data;
                     _terminal = block;
-                    blocks.Add(new EezStatelessBlock(block.Rlp.ToByteArray(), WindowAssembler.ToWitness(block.Witness)));
+                    blocks.Add(new EezStatelessBlock(block.Rlp.ToByteArray(), StreamingBlockExecutor.ToWitness(block.Witness)));
                 }
                 if (request.Finalize is not null)
                 {
@@ -247,7 +247,7 @@ public class RollupXRecordedExecutionTests(string recording)
     internal void ReplayObservations(IReadOnlyList<RollupXObservationClaim> claims, EezStatelessBlockResult? validated = null,
         CancellationToken cancellationToken = default)
     {
-        EezStatelessBlock input = new(_terminal.Rlp.ToByteArray(), WindowAssembler.ToWitness(_terminal.Witness));
+        EezStatelessBlock input = new(_terminal.Rlp.ToByteArray(), StreamingBlockExecutor.ToWitness(_terminal.Witness));
         try
         {
             new RollupXObservationReplay(_specs, _rules, LimboLogs.Instance).Verify(input, validated ?? _executed[^1], claims, cancellationToken);
@@ -262,11 +262,11 @@ public class RollupXRecordedExecutionTests(string recording)
 
     private string InputDirectory() => _selectedDirectory ?? StatelessFixtures.PathOf(DirectoryName, "");
 
-    internal static string SelectDirectory(string? selected, bool required)
+    internal static string SelectDirectory(string? selected, bool required, string bundled = DirectoryName)
     {
         if (!string.IsNullOrEmpty(selected)) return selected;
         if (required) throw new InvalidOperationException("the streaming CI job requires selected RollupX execution data");
-        return StatelessFixtures.PathOf(DirectoryName, "");
+        return StatelessFixtures.PathOf(bundled, "");
     }
 
     internal static int SelectedBlockCount(Begin anchor, Finalize selection)

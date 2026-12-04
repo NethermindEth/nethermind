@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Net.Http;
+using System.IO;
 using Google.Protobuf;
+using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Specs;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 
@@ -17,52 +17,32 @@ internal sealed class RollupXProvingProfile : StreamingProfile
 
     private RollupXProvingProfile() { }
 
-    internal override NativeStreamingProfile? ReadOfflineConfig(in Inputs inputs)
+    internal override StreamingSettlementProfile Settlement => StreamingSettlementProfile.RollupXNative;
+
+    internal override int MaxSessions => 8;
+
+    internal override int MaxStreams => 8;
+
+    internal override Binding Bind(in Inputs inputs)
     {
-        NativeSystemTxFormat format = inputs.ChainRules!.NativeFormat;
-        if (format is not (NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7))
-            return null;
+        EezChainRules rules = inputs.Rules;
+        AttesterOptions options = inputs.Options;
+        if (rules.NativeFormat is not (NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7) ||
+            options.L1ChainConfigPath is not { } l1Path || options.Registry is not { } registry || options.Manager is not { } manager ||
+            registry == Address.Zero || manager == Address.Zero)
+            throw new FormatException("RollupX attestation requires the native profile, --l1-chain-config, --registry-address and --manager-address");
 
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(
-            StreamingOptions.ReadFile(inputs.Options.ChainConfigPath, 8 * 1024 * 1024), format);
-        NativeL1Rules l1Rules = NativeL1Rules.Load(inputs.Settings.L1ChainConfigPath!);
-        NativeStreamingProfile offline = new(genesis, l1Rules);
-        if (genesis.Specs.ChainId != inputs.Specs.ChainId || l1Rules.Specs.ChainId != inputs.Settings.L1ChainId ||
-            inputs.Settings.L2GenesisHash?.ValueHash256 != genesis.GenesisHash)
-            throw StreamingOptions.Invalid();
-
-        return offline;
-    }
-
-    internal override bool NeedsSettlementRpc(StreamingOptions options, NativeStreamingProfile? offline) => offline is null;
-
-    internal override Binding Bind(in Inputs inputs, NativeStreamingProfile? offline, HttpClient? l1, HttpClient? l2)
-    {
-        EezChainRules rules = inputs.ChainRules!;
-        StreamingOptions settings = inputs.Settings;
-        if (offline is not null)
-        {
-            NativeOfflineFinalizer finalizer = new(offline, inputs.Pipeline.Context, settings.Registry!, settings.Manager!, inputs.Signer, inputs.Logs);
-            NativeOfflineProfile.Inputs network = offline.Offline;
-            RollupXValidationIdentity.Inputs identity = new(inputs.Pipeline.Context.RollupId, inputs.Specs.ChainId,
-                rules.SystemAddress, rules.Eezl2Address, new Hash256(offline.Genesis.SourceDigest),
-                new Hash256(NativeOfflineProfile.Compute(in network, offline.L1.RuleTimes)), settings.Registry!, settings.Manager!,
-                network.ValidationVersion == 7 ? RollupXValidationIdentity.CurrentRuntimeVersion : network.ValidationVersion);
-            NativeProver prover = new(ByteString.CopyFrom(RollupXValidationIdentity.Compute(in identity).Bytes));
-            return new(new StreamingBlockExecutor(offline, inputs.Logs), finalizer.Finalize, prover,
-                new StreamingCapabilities(prover.Identity, inputs.Options, rules.NativeFormat == NativeSystemTxFormat.ContractV7));
-        }
-
-        ISpecProvider l1Specs = ChainConfigLoader.LoadL1(settings.L1ChainConfigPath!);
-        if (l1Specs.ChainId != settings.L1ChainId || rules.Schedule!.L1Reference.ChainId != settings.L1ChainId)
-            throw StreamingOptions.Invalid();
-
-        RollupXParentAuthorizer authorizer = new(new SettlementRpcReader(l1!, TimeSpan.FromSeconds(5)),
-            new SettlementRpcReader(l2!, TimeSpan.FromSeconds(5)), settings.Registry!, settings.Manager!,
-            inputs.Pipeline.Context, inputs.Signer.Address, rules.Schedule, settings.L2GenesisHash!);
-        RollupXStreamingFinalizer online = new(l1Specs, inputs.Specs, rules, inputs.Pipeline.Context, inputs.Signer, authorizer, inputs.Logs);
-        NativeProver native = new(online, NativeProver.ValidationIdentity(inputs.Options, settings, inputs.Pipeline.Context), inputs.Options);
-        return new(new StreamingBlockExecutor(inputs.Specs, rules, inputs.Logs), online.Finalize, native,
-            new StreamingCapabilities(null, inputs.Options, false));
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(options.ChainConfigPath), rules.NativeFormat);
+        if (genesis.Specs.ChainId != inputs.Specs.ChainId) throw new FormatException("L2 chain id differs from the chain config");
+        NativeStreamingProfile native = new(genesis, NativeL1Rules.Load(l1Path));
+        NativeOfflineFinalizer finalizer = new(native, inputs.Pipeline.Context, registry, manager, inputs.Signer, inputs.Logs);
+        NativeOfflineProfile.Inputs network = native.Offline;
+        RollupXValidationIdentity.Inputs identity = new(inputs.Pipeline.Context.RollupId, inputs.Specs.ChainId,
+            rules.SystemAddress, rules.Eezl2Address, new Hash256(genesis.SourceDigest),
+            new Hash256(NativeOfflineProfile.Compute(in network, native.L1.RuleTimes)), registry, manager,
+            network.ValidationVersion == 7 ? RollupXValidationIdentity.CurrentRuntimeVersion : network.ValidationVersion);
+        ByteString validationIdentity = ByteString.CopyFrom(RollupXValidationIdentity.Compute(in identity).Bytes);
+        return new(new StreamingBlockExecutor(native, inputs.Logs), finalizer.Finalize,
+            new StreamingCapabilities(validationIdentity, options, rules.NativeFormat == NativeSystemTxFormat.ContractV7), native);
     }
 }

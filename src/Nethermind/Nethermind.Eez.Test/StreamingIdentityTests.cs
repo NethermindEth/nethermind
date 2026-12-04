@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.IO;
+using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Google.Protobuf;
@@ -15,7 +17,23 @@ namespace Nethermind.Eez.Test;
 public class StreamingIdentityTests
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 14, 0, 0, 0, TimeSpan.Zero);
-    private X509Certificate2 _trusted = null!;
+    private TestTls _tls = null!;
+    private StreamingIdentity _identity = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _tls = new TestTls();
+        _identity = StreamingIdentity.Load(_tls.DirectoryPath, IPEndPoint.Parse("0.0.0.0:50062"));
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        _identity.Dispose();
+        _tls.Dispose();
+    }
+
     [TestCase(0, false, StatusCode.FailedPrecondition)]
     [TestCase(31, false, StatusCode.FailedPrecondition)]
     [TestCase(32, false, StatusCode.FailedPrecondition)]
@@ -39,71 +57,96 @@ public class StreamingIdentityTests
     public void Historical_profile_accepts_streams_without_validation_identity_metadata() =>
         Assert.That(() => StreamingIdentity.RequireMatchingValidationIdentity([], null), Throws.Nothing);
 
-    private StreamingIdentity _identity = null!;
-
-    [SetUp]
-    public void SetUp()
-    {
-        _trusted = Certificate("trusted");
-        _identity = new StreamingIdentity([_trusted]);
-    }
-
-    [TearDown]
-    public void TearDown() => _trusted.Dispose();
-
     [Test]
-    public void Authenticate_PinnedTlsCertificate_UsesStableCertificateOwner()
+    public void Authenticate_GrantedLeafOfTheClientCa_UsesItsFingerprintAsOwner([Values] bool second)
     {
-        using X509Certificate2 copy = X509CertificateLoader.LoadCertificate(_trusted.RawData);
-        Assert.That(_identity.Authenticate(true, copy, Now), Is.EqualTo(_trusted.GetCertHashString(HashAlgorithmName.SHA256)),
-            "session ownership depends on the authenticated certificate bytes");
+        X509Certificate2 client = second ? _tls.ClientB : _tls.ClientA;
+        using X509Certificate2 copy = X509CertificateLoader.LoadCertificate(client.RawData);
+        Assert.That(_identity.Authenticate(true, copy, Now), Is.EqualTo(TestTls.Fingerprint(client)),
+            "grants accept upper or lower case, with or without 0x, and blank lines");
     }
 
     [TestCase("plaintext", TestName = "Authenticate_Plaintext_IsRejected")]
     [TestCase("missing", TestName = "Authenticate_MissingCertificate_IsRejected")]
-    [TestCase("unknown", TestName = "Authenticate_UnpinnedCertificate_IsRejected")]
+    [TestCase("ungranted", TestName = "Authenticate_UngrantedLeafOfTheCa_IsRejected")]
+    [TestCase("foreign", TestName = "Authenticate_GrantedFingerprintOutsideTheCa_IsRejected")]
     [TestCase("expired", TestName = "Authenticate_ExpiredCertificate_IsRejected")]
     [TestCase("future", TestName = "Authenticate_NotYetValidCertificate_IsRejected")]
     public void Authenticate_UnverifiedTransport_RejectsWithoutOwner(string mutation)
     {
-        using X509Certificate2 other = Certificate("other");
-        X509Certificate2? certificate = mutation switch { "missing" => null, "unknown" => other, _ => _trusted };
-        DateTimeOffset now = mutation switch { "expired" => new DateTimeOffset(_trusted.NotAfter.ToUniversalTime()).AddDays(1), "future" => new DateTimeOffset(_trusted.NotBefore.ToUniversalTime()).AddDays(-1), _ => Now };
-        RpcException exception = Assert.Throws<RpcException>(() => _identity.Authenticate(mutation != "plaintext", certificate, now))!;
-        Assert.That(exception.StatusCode, Is.EqualTo(StatusCode.Unauthenticated), "wire metadata cannot grant an authenticated owner");
+        using X509Certificate2 ungranted = TestTls.Create("other", _tls.Authority);
+        using X509Certificate2 foreign = TestTls.Create("foreign", null);
+        using StreamingIdentity identity = mutation == "foreign"
+            ? new StreamingIdentity(X509CertificateLoader.LoadCertificate(_tls.Server.RawData), [X509CertificateLoader.LoadCertificate(_tls.Authority.RawData)], [TestTls.Fingerprint(foreign)])
+            : new StreamingIdentity();
+        X509Certificate2? certificate = mutation switch { "missing" => null, "ungranted" => ungranted, "foreign" => foreign, _ => _tls.ClientA };
+        DateTimeOffset now = mutation switch
+        {
+            "expired" => new DateTimeOffset(_tls.ClientA.NotAfter.ToUniversalTime()).AddDays(1),
+            "future" => new DateTimeOffset(_tls.ClientA.NotBefore.ToUniversalTime()).AddDays(-1),
+            _ => Now,
+        };
+        StreamingIdentity selected = mutation == "foreign" ? identity : _identity;
+        RpcException exception = Assert.Throws<RpcException>(() => selected.Authenticate(mutation != "plaintext", certificate, now))!;
+        Assert.That(exception.StatusCode, Is.EqualTo(StatusCode.Unauthenticated), "only a granted leaf that chains to the client CA is an owner");
     }
 
-    [Test]
-    public void Authenticate_AuthenticatedCallContext_ReturnsPinnedOwner()
-    {
-        DefaultHttpContext http = new();
-        http.Request.Scheme = "https";
-        http.Connection.ClientCertificate = _trusted;
-        Assert.That(_identity.Authenticate(new AttesterCallContext(http: http, authenticated: true)),
-            Is.EqualTo(_trusted.GetCertHashString(HashAlgorithmName.SHA256)), "the actual transport caller accepts the configured authenticated certificate");
-    }
-
-    [TestCase(false, true, TestName = "Authenticate_ContextOverPlaintext_IsRejected")]
-    [TestCase(true, false, TestName = "Authenticate_ContextWithoutPeerAuthentication_IsRejected")]
-    public void Authenticate_CallContextChecks_RejectUnverifiedPeer(bool https, bool authenticated)
+    [TestCase(true, true, true, TestName = "Authenticate_AuthenticatedCallContext_ReturnsGrantedOwner")]
+    [TestCase(false, true, false, TestName = "Authenticate_ContextOverPlaintext_IsRejected")]
+    [TestCase(true, false, false, TestName = "Authenticate_ContextWithoutPeerAuthentication_IsRejected")]
+    public void Authenticate_CallContext_RequiresVerifiedPeer(bool https, bool authenticated, bool accepted)
     {
         DefaultHttpContext http = new();
         http.Request.Scheme = https ? "https" : "http";
-        http.Connection.ClientCertificate = _trusted;
+        http.Connection.ClientCertificate = _tls.ClientA;
         AttesterCallContext context = new(http: http, authenticated: authenticated);
-        context.RequestHeaders.Add("owner", _trusted.GetCertHashString(HashAlgorithmName.SHA256));
-        RpcException exception = Assert.Throws<RpcException>(() => _identity.Authenticate(context))!;
-        Assert.That(exception.StatusCode, Is.EqualTo(StatusCode.Unauthenticated), "a pinned certificate and spoofed metadata cannot bypass either transport authentication check");
+        context.RequestHeaders.Add("owner", TestTls.Fingerprint(_tls.ClientA));
+        if (accepted)
+            Assert.That(_identity.Authenticate(context), Is.EqualTo(TestTls.Fingerprint(_tls.ClientA)));
+        else
+            Assert.That(() => _identity.Authenticate(context), Throws.TypeOf<RpcException>().With.Property(nameof(RpcException.StatusCode)).EqualTo(StatusCode.Unauthenticated),
+                "spoofed metadata cannot bypass either transport authentication check");
     }
 
     [Test]
-    public void Constructor_EmptyCertificatePins_RejectsConfiguration() =>
-        Assert.That(() => new StreamingIdentity([]), Throws.ArgumentException, "authentication cannot run with an empty trust set");
-
-    private static X509Certificate2 Certificate(string name)
+    public void Authenticate_LoopbackWithoutTls_UsesTheLoopbackOwner()
     {
-        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        CertificateRequest request = new($"CN={name}", key, HashAlgorithmName.SHA256);
-        return request.CreateSelfSigned(new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        using StreamingIdentity loopback = StreamingIdentity.Load(null, IPEndPoint.Parse("127.0.0.1:50062"));
+        Assert.That((loopback.Certificate, loopback.Authenticate(new AttesterCallContext())), Is.EqualTo(((X509Certificate2?)null, StreamingIdentity.LoopbackOwner)));
+    }
+
+    [TestCase("0.0.0.0:50062", true, false, TestName = "Load_NonLoopbackWithoutTls_Rejects")]
+    [TestCase("0.0.0.0:50062", false, true, TestName = "Load_NonLoopbackWithoutTlsWhenSpecAllows_Accepts")]
+    [TestCase("[::1]:50062", true, true, TestName = "Load_Ipv6LoopbackWithoutTls_Accepts")]
+    public void Load_WithoutTlsDirectory_FollowsListenerAndSpec(string listen, bool requiresTls, bool accepted)
+    {
+        Action load = () => StreamingIdentity.Load(null, IPEndPoint.Parse(listen), requiresTls).Dispose();
+        if (accepted) Assert.That(load, Throws.Nothing);
+        else Assert.That(load, Throws.TypeOf<FormatException>());
+    }
+
+    [TestCase("relative", TestName = "Load_RelativeTlsDirectory_Rejects")]
+    [TestCase("no-grants", TestName = "Load_EmptyGrantFile_Rejects")]
+    [TestCase("bad-grant", TestName = "Load_MalformedGrant_Rejects")]
+    [TestCase("short-grant", TestName = "Load_ShortGrant_Rejects")]
+    [TestCase("duplicate-grant", TestName = "Load_DuplicateGrant_Rejects")]
+    [TestCase("no-ca", TestName = "Load_MissingClientCa_Rejects")]
+    [TestCase("no-key", TestName = "Load_MissingServerKey_Rejects")]
+    public void Load_InvalidTlsDirectory_RejectsBeforeListening(string mutation)
+    {
+        string grants = Path.Combine(_tls.DirectoryPath, "allowed-clients.sha256");
+        string fingerprint = TestTls.Fingerprint(_tls.ClientA);
+        switch (mutation)
+        {
+            case "no-grants": File.WriteAllText(grants, "\n"); break;
+            case "bad-grant": File.WriteAllText(grants, new string('z', 64)); break;
+            case "short-grant": File.WriteAllText(grants, fingerprint[..62]); break;
+            case "duplicate-grant": File.WriteAllLines(grants, [fingerprint, "0x" + fingerprint.ToLowerInvariant()]); break;
+            case "no-ca": File.Delete(Path.Combine(_tls.DirectoryPath, "ca.pem")); break;
+            case "no-key": File.Delete(Path.Combine(_tls.DirectoryPath, "key.pem")); break;
+        }
+        string directory = mutation == "relative" ? Path.GetFileName(_tls.DirectoryPath) : _tls.DirectoryPath;
+        Assert.That(() => StreamingIdentity.Load(directory, IPEndPoint.Parse("0.0.0.0:50062")).Dispose(),
+            Throws.InstanceOf<FormatException>().Or.InstanceOf<IOException>().Or.InstanceOf<CryptographicException>());
     }
 }

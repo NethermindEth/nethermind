@@ -233,19 +233,19 @@ public partial class RollupXGenesisTests
         return source;
     }
 
-    [Test]
-    public void StreamingRuntime_ChiadoPreset_StartsOnlyForTheSelectedNetworkAndSigner([Values] bool wrongKey)
+    [TestCase("valid", TestName = "StreamingRuntime_ChiadoPreset_StartsForTheSelectedNetworkAndSigner")]
+    [TestCase("wrong-key", TestName = "StreamingRuntime_ChiadoPresetWithOtherKey_Rejects")]
+    [TestCase("no-l1", TestName = "StreamingRuntime_RollupXWithoutL1ChainConfig_Rejects")]
+    [TestCase("zero-registry", TestName = "StreamingRuntime_RollupXZeroRegistry_Rejects")]
+    [TestCase("no-manager", TestName = "StreamingRuntime_RollupXWithoutManager_Rejects")]
+    [TestCase("public-plaintext", TestName = "StreamingRuntime_RollupXPublicListenerWithoutTls_Rejects")]
+    public void StreamingRuntime_ChiadoPreset_StartsOnlyForTheSelectedNetworkAndSigner(string mutation)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(directory.Path);
         string chainPath = Path.Combine(directory.Path, "l2.json");
         File.Copy(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json"), chainPath);
         (ISpecProvider specs, EezChainRules rules) = ChainConfigLoader.LoadProfile(chainPath);
-        using X509Certificate2 server = StreamingEndpointTests.EndpointServer.Certificate("server", true);
-        using X509Certificate2 composer = StreamingEndpointTests.EndpointServer.Certificate("composer", false);
-        File.WriteAllBytes(Path.Combine(directory.Path, "server.pfx"), server.Export(X509ContentType.Pkcs12, "test"));
-        File.WriteAllBytes(Path.Combine(directory.Path, "composer.cer"), composer.RawData);
-        File.WriteAllText(Path.Combine(directory.Path, "password"), "test");
         using JsonDocument expected = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "profile.json")));
         ValueHash256 network = new(expected.RootElement.GetProperty("networkProfileHash").GetString()!);
         Address registry = new("0x6258189d3a04eb31a196a8931077dfe001a9f6fd");
@@ -253,38 +253,30 @@ public partial class RollupXGenesisTests
         Address proofSystem = new("0x1fb73b0954026b91d9771a378ccd6b0c71100d4c");
         EezAttestationSigner signer = new(TestItem.PrivateKeyA);
         ValueHash256 verificationKey = NativeNetworkProfile.VerificationKey(in network, registry, proofSystem, signer.Address);
-        if (wrongKey)
+        if (mutation == "wrong-key")
         {
             byte[] changed = verificationKey.Bytes.ToArray();
             changed[0] ^= 1;
             verificationKey = new ValueHash256(changed);
         }
         EezSettlementContext context = new(2, specs.ChainId, proofSystem, verificationKey, 1);
-        string settings = Path.Combine(directory.Path, "streaming.json");
-        File.WriteAllText(settings, JsonSerializer.Serialize(new
-        {
-            profile = "rollupx-native",
-            listenAddress = "127.0.0.1:0",
-            l1ChainId = BlockchainIds.Chiado,
-            l1ChainConfigPath = "chiado",
-            l2GenesisHash = "0x283b471b65276c23867b5351fe1973fc9438310d865b6f833d1cd6666478ccb0",
-            registry = registry.ToString(),
-            manager = manager.ToString(),
-            serverCertificate = "server.pfx",
-            serverPasswordFile = "password",
-            composerCertificates = new[] { "composer.cer" },
-        }));
         WindowLimits limits = new(64, 64 * 1024 * 1024, 1_000_000);
-        AttesterOptions options = new(new IPEndPoint(IPAddress.Loopback, 0), chainPath, context.RollupId, context.VerificationKey,
-            signer.Address, proofSystem, "", "", 1, context.GasLimit, limits, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1), settings);
-        AttestationPipeline pipeline = new(specs, context, signer, LimboLogs.Instance);
-        if (wrongKey)
-            Assert.That(() => StreamingRuntime.Load(options, specs, pipeline, signer, LimboLogs.Instance, rules), Throws.TypeOf<FormatException>(),
-                "the prover must reject a key that differs from the independently selected network and local signer");
+        AttesterOptions options = new(mutation == "public-plaintext" ? new IPEndPoint(IPAddress.Any, 0) : new IPEndPoint(IPAddress.Loopback, 0), chainPath,
+            context.RollupId, context.VerificationKey, signer.Address, proofSystem, "", "", 1, context.GasLimit, limits, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1))
+        {
+            L1ChainConfigPath = mutation == "no-l1" ? null : "chiado",
+            Registry = mutation == "zero-registry" ? Address.Zero : registry,
+            Manager = mutation == "no-manager" ? null : manager,
+        };
+        AttestationPipeline pipeline = new(specs, context, LimboLogs.Instance, rules);
+        if (mutation != "valid")
+            Assert.That(() => StreamingRuntime.Load(options, specs, pipeline, signer, LimboLogs.Instance, rules), Throws.TypeOf<FormatException>().Or.TypeOf<ArgumentException>(),
+                "the prover must reject missing trust inputs and a key that differs from the selected network and local signer");
         else
         {
             using StreamingRuntime runtime = StreamingRuntime.Load(options, specs, pipeline, signer, LimboLogs.Instance, rules);
-            Assert.That(runtime.Options.L1ChainConfigPath, Is.EqualTo("chiado"), "the production prover loads the preset without treating it as a file");
+            Assert.That((runtime.Capabilities.Read().ValidationIdentity.Length == 32, runtime.Identity.Certificate), Is.EqualTo((true, (X509Certificate2?)null)),
+                "the production prover loads the preset without treating it as a file and serves loopback in plaintext");
         }
     }
 

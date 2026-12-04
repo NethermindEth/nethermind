@@ -198,7 +198,7 @@ public partial class EezStatelessExecutorTests
                 history.Append(segment, l1.Headers);
                 Block decoded = Rlp.Decode<Block>(input.Rlp.ToByteArray())!;
                 int[] positions = input.Number == frames[^1].Finalize.ToBlock ? RollupXCheckpointPlan.Create(decoded).Positions.ToArray() : [];
-                using Witness witness = WindowAssembler.ToL2Witness(input.Witness);
+                using Witness witness = StreamingBlockExecutor.ToL2Witness(input.Witness);
                 window.Add(executor.Execute([new EezStatelessBlock(input.Rlp.ToByteArray(), witness)], positions)[0]);
             }
             SettlementInput settlement = frames[^1].Finalize.Settlement;
@@ -265,7 +265,7 @@ public partial class EezStatelessExecutorTests
         NativeTransactions groups = NativeTransactions.Parse(stream.Messages, context);
         NativeLiveSource source = new(context.ChainId, new ValueHash256(settlement.PostingContext.ParentHash.Span));
         using (new NativeDecoderScope(genesis.Rules))
-        using (Witness witness = WindowAssembler.ToL2Witness(terminal.Witness))
+        using (Witness witness = StreamingBlockExecutor.ToL2Witness(terminal.Witness))
         {
             EezStatelessBlockResult execution = new EezStatelessExecutor(genesis, evidence, LimboLogs.Instance)
                 .Execute([new EezStatelessBlock(terminal.Rlp.ToByteArray(), witness)], [])[0];

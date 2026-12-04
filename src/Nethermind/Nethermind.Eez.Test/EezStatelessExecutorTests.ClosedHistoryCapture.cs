@@ -63,7 +63,7 @@ public partial class EezStatelessExecutorTests
                         Assert.That(decoded.Transactions[1].ValueRef, Is.EqualTo((UInt256)7));
                     }
                 }
-                using Witness witness = WindowAssembler.ToL2Witness(input.Witness);
+                using Witness witness = StreamingBlockExecutor.ToL2Witness(input.Witness);
                 EezStatelessBlockResult result = executor.Execute([new EezStatelessBlock(input.Rlp.ToByteArray(), witness)], terminal ? [0, 1] : [])[0];
                 using (Assert.EnterMultipleScope())
                 {

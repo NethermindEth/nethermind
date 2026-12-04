@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Net.Http;
 using Nethermind.Eez.Execution;
 
 namespace Nethermind.Eez.Attester;
@@ -13,23 +12,20 @@ internal sealed class Rollup0ProvingProfile : StreamingProfile
 
     private Rollup0ProvingProfile() { }
 
-    internal override bool NeedsSettlementRpc(StreamingOptions options, NativeStreamingProfile? offline) =>
-        options.Profile != StreamingSettlementProfile.Rollup0Conditional;
+    internal override StreamingSettlementProfile Settlement => StreamingSettlementProfile.Rollup0Conditional;
 
-    internal override Binding Bind(in Inputs inputs, NativeStreamingProfile? offline, HttpClient? l1, HttpClient? l2)
+    internal override int MaxSessions => 64;
+
+    internal override int MaxStreams => 128;
+
+    internal override bool RequiresTlsOffLoopback => false;
+
+    internal override Binding Bind(in Inputs inputs)
     {
         EezChainRules rules = inputs.Pipeline.Rules;
-        if (inputs.Options.SkipConsensusLayerCalls != !rules.CallsBeaconRootsContract) throw StreamingOptions.Invalid();
-
-        StreamingBlockExecutor executor = new(inputs.Specs, rules, inputs.Logs);
-        StreamingCapabilities capabilities = new(null, inputs.Options, false);
-        StreamingOptions settings = inputs.Settings;
-        if (settings.Profile == StreamingSettlementProfile.Rollup0Conditional)
-            return new(executor, new Rollup0ConditionalFinalizer(inputs.Pipeline, inputs.Signer).Finalize, null, capabilities);
-
-        Rollup0ParentAuthorizer authorizer = new(new SettlementRpcReader(l1!, TimeSpan.FromSeconds(5)),
-            new SettlementRpcReader(l2!, TimeSpan.FromSeconds(5)), settings.L1ChainId, settings.Registry!, settings.Manager!,
-            inputs.Pipeline.Context, inputs.Signer.Address);
-        return new(executor, new StreamingFinalizer(inputs.Pipeline, inputs.Signer, authorizer).Finalize, null, capabilities);
+        if (inputs.Options.SkipConsensusLayerCalls != !rules.CallsBeaconRootsContract)
+            throw new FormatException("consensus layer call mode differs from the chain rules");
+        return new(new StreamingBlockExecutor(inputs.Specs, rules, inputs.Logs),
+            new Rollup0ConditionalFinalizer(inputs.Pipeline, inputs.Signer).Finalize, new StreamingCapabilities(null, inputs.Options, false));
     }
 }

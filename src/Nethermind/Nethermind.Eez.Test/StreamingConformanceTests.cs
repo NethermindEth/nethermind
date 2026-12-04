@@ -23,9 +23,8 @@ namespace Nethermind.Eez.Test;
 
 public class StreamingConformanceTests
 {
-    private static string DirectoryPath(bool prooflessRequests)
+    private static string DirectoryPath()
     {
-        if (prooflessRequests) return StatelessFixtures.PathOf("streaming-conformance", "");
         string? path = Environment.GetEnvironmentVariable("EEZ_CONFORMANCE_VECTOR_DIR");
         if (!string.IsNullOrEmpty(path)) return path;
         if (Environment.GetEnvironmentVariable("EEZ_REQUIRE_UPSTREAM_VECTORS") == "true")
@@ -33,13 +32,11 @@ public class StreamingConformanceTests
         return StatelessFixtures.PathOf("streaming-conformance", "rollup0-conditional");
     }
 
-    private static IEnumerable<TestCaseData> Cases() => ReadCases(false);
-
-    private static IEnumerable<TestCaseData> ReadCases(bool prooflessRequests)
+    private static IEnumerable<TestCaseData> Cases()
     {
         foreach (string file in new[] { "rollup0-transcripts.json", "rollup0-limits-transcripts.json" })
         {
-            JsonElement document = Read(file, prooflessRequests);
+            JsonElement document = Read(file);
             foreach (JsonElement item in document.GetProperty("cases").EnumerateArray())
             {
                 string name = item.GetProperty("name").GetString()!;
@@ -48,87 +45,21 @@ public class StreamingConformanceTests
         }
     }
 
-    private static IEnumerable<TestCaseData> ProoflessCases()
-    {
-        foreach (TestCaseData test in ReadCases(true))
-        {
-            string file = (string)test.Arguments[0]!;
-            string name = (string)test.Arguments[1]!;
-            yield return new TestCaseData(file, name).SetName($"ProveStream_ProoflessRequests_{name}");
-        }
-    }
-
     [TestCaseSource(nameof(Cases))]
-    public async Task ProveStream_UpstreamTranscript_ReturnsExpectedFrames(string file, string name) =>
-        await ReplayScenario(file, name, prooflessRequests: false);
-
-    [TestCaseSource(nameof(ProoflessCases))]
-    public async Task ProveStream_ProoflessRequests_ReturnExpectedFrames(string file, string name) =>
-        await ReplayScenario(file, name, prooflessRequests: true);
-
-    private static async Task ReplayScenario(string file, string name, bool prooflessRequests)
+    public async Task ProveStream_UpstreamTranscript_ReturnsExpectedFrames(string file, string name)
     {
-        JsonElement document = Read(file, prooflessRequests);
+        JsonElement document = Read(file);
         JsonElement scenario = document.GetProperty("cases").EnumerateArray().Single(item => item.GetProperty("name").GetString() == name);
-        ulong parent = name switch
-        {
-            "finalize-subrange" => 80,
-            "finalize-last-block" => 83,
-            "block-quota" or "payload-quota" or "witness-quota" => 79,
-            _ => 78,
-        };
-        await using StreamingEndpointTests.EndpointServer server = await StreamingEndpointTests.EndpointServer.Start(
-            StatelessFixtures.Window84, 79, 84, Limits(scenario), parent, profile: prooflessRequests ? StreamingSettlementProfile.Rollup0Calldata : StreamingSettlementProfile.Rollup0Conditional);
-        using GrpcChannel channel = server.Channel(server.ClientA);
+        await using StreamingEndpointTests.EndpointServer server = await StreamingEndpointTests.EndpointServer.Start(StatelessFixtures.Window84, 79, 84, Limits(scenario));
+        using GrpcChannel channel = server.Channel(server.Tls.ClientA);
         Address attester = new(document.GetProperty("oracle").GetProperty("attester").GetString()!);
-        await Replay(channel, WireProtocol(prooflessRequests), scenario, attester, prooflessRequests);
+        await Replay(channel, WireProtocol(), scenario, attester);
         await server.Admission.WaitUntilIdle();
     }
 
-    [TestCase("finalize-subrange", TestName = "ProveStream_UnsettledSubrange_RejectsProof")]
-    [TestCase("finalize-last-block", TestName = "ProveStream_UnsettledLastBlock_RejectsProof")]
-    public async Task ProveStream_ParentNotRegistered_RejectsBeforeSigning(string name)
+    private static JsonElement Read(string file)
     {
-        JsonElement scenario = Read("rollup0-transcripts.json", true).GetProperty("cases").EnumerateArray()
-            .Single(item => item.GetProperty("name").GetString() == name);
-        await using StreamingEndpointTests.EndpointServer server = await StreamingEndpointTests.EndpointServer.Start(
-            StatelessFixtures.Window84, 79, 84, new WindowLimits(8, 16 * 1024 * 1024, 100_000), 78);
-        using GrpcChannel channel = server.Channel(server.ClientA);
-        using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = new Prover.ProverClient(channel).ProveStream(Options());
-        ServerFrame? current = null;
-        foreach (JsonElement step in scenario.GetProperty("steps").EnumerateArray())
-        {
-            if (step.GetProperty("action").GetString() != "send") continue;
-            ClientFrame frame = ClientFrame.Parser.ParseFrom(Convert.FromHexString(step.GetProperty("protobuf_hex").GetString()!));
-            if (current is not null) { frame.SessionId = current.SessionId; frame.Epoch = current.Epoch; }
-            if (frame.Finalize is not null)
-            {
-                PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(frame.Finalize.Settlement.AbiCalldata.Span);
-                frame.Finalize.Settlement.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch with { Proofs = [[]] }));
-            }
-            await call.RequestStream.WriteAsync(frame);
-            Assert.That(await call.ResponseStream.MoveNext(), Is.True, "every request returns a correlated response");
-            current = call.ResponseStream.Current;
-            if (frame.Finalize is not null)
-            {
-                using (Assert.EnterMultipleScope())
-                {
-                    Assert.That(current.Proof, Is.Null, "a fixture transition does not establish L1 acceptance of its selected predecessor");
-                    Assert.That(current.Rejected?.Code, Is.EqualTo((int)StatusCode.FailedPrecondition), "production canonical authorization remains enabled");
-                    Assert.That(current.RequestId, Is.EqualTo(frame.RequestId), "authorization rejection preserves request correlation");
-                }
-                await call.RequestStream.CompleteAsync();
-                Assert.That(await call.ResponseStream.MoveNext(), Is.False, "rejected finalization does not produce a later proof");
-                return;
-            }
-            Assert.That(current.Rejected, Is.Null, "the recorded prefix executes before its selected parent is checked");
-        }
-        Assert.Fail("the selected upstream scenario has no Finalize");
-    }
-
-    private static JsonElement Read(string file, bool prooflessRequests)
-    {
-        string path = Path.Combine(DirectoryPath(prooflessRequests), file);
+        string path = Path.Combine(DirectoryPath(), file);
         Assert.That(new FileInfo(path).Length, Is.InRange(1L, 8L * 1024 * 1024), "vector data must have a bounded size");
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
         using (Assert.EnterMultipleScope())
@@ -154,12 +85,12 @@ public class StreamingConformanceTests
         return document.RootElement.Clone();
     }
 
-    private static string WireProtocol(bool prooflessRequests)
+    private static string WireProtocol()
     {
-        string path = Path.Combine(DirectoryPath(prooflessRequests), "upstream.json");
+        string path = Path.Combine(DirectoryPath(), "upstream.json");
         if (!File.Exists(path))
         {
-            if (!prooflessRequests && Environment.GetEnvironmentVariable("EEZ_REQUIRE_UPSTREAM_VECTORS") == "true")
+            if (Environment.GetEnvironmentVariable("EEZ_REQUIRE_UPSTREAM_VECTORS") == "true")
                 throw new InvalidOperationException("selected upstream vectors require their wire protocol manifest");
             return "prove.v2";
         }
@@ -183,17 +114,7 @@ public class StreamingConformanceTests
         };
     }
 
-    private static byte[]? ProoflessCalldata(ByteString calldata)
-    {
-        PostBatch batch;
-        try { batch = EezCalldata.DecodePostAndVerifyBatch(calldata.Span); }
-        catch (EezAbiException) { return null; }
-        byte[][] proofs = new byte[batch.Proofs.Length][];
-        Array.Fill(proofs, Array.Empty<byte>());
-        return EezCalldata.EncodePostAndVerifyBatch(batch with { Proofs = proofs });
-    }
-
-    private static async Task Replay(GrpcChannel channel, string wire, JsonElement scenario, Address attester, bool prooflessRequests)
+    private static async Task Replay(GrpcChannel channel, string wire, JsonElement scenario, Address attester)
     {
         Dictionary<string, AsyncDuplexStreamingCall<ClientFrame, ServerFrame>> streams = [];
         Dictionary<ByteString, ByteString> sessions = [];
@@ -218,8 +139,6 @@ public class StreamingConformanceTests
                             if (epochs.TryGetValue((request.SessionId, request.Epoch), out ulong epoch)) request.Epoch = epoch;
                             if (sessions.TryGetValue(request.SessionId, out ByteString? id)) request.SessionId = id;
                         }
-                        if (prooflessRequests && request.Finalize?.Settlement is { } settlement && ProoflessCalldata(settlement.AbiCalldata) is { } calldata)
-                            settlement.AbiCalldata = ByteString.CopyFrom(calldata);
                         await streams[name].RequestStream.WriteAsync(request);
                         break;
                     case "receive":

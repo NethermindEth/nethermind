@@ -38,8 +38,7 @@ public class StreamingTransportTests
     [SetUp]
     public void SetUp()
     {
-        _registry = new StreamingSessionRegistry(new StreamingRegistryLimits(4, 4, 16000, TimeSpan.FromMinutes(10)),
-            new StreamingSessionLimits(8, 1000, 16), TimeProvider.System);
+        _registry = new StreamingSessionRegistry(4, new WindowLimits(8, 1000, 16));
         _admission = new BackendAdmission(NullLogger<BackendAdmission>.Instance);
         _input = new Reader();
         _output = new Writer();
@@ -56,12 +55,13 @@ public class StreamingTransportTests
     [TestCase((int)StreamingSettlementProfile.RollupXNative, "Received message exceeds the maximum configured message size.", StatusCode.OutOfRange, TestName = "Run_RollupXReaderSizeLimit_IsOutOfRange")]
     [TestCase((int)StreamingSettlementProfile.RollupXNative, "other capacity", StatusCode.ResourceExhausted, TestName = "Run_RollupXReaderOtherCapacity_RemainsResourceExhausted")]
     [TestCase((int)StreamingSettlementProfile.RollupXNative, "Received message exceeds the maximum configured message size. suffix", StatusCode.ResourceExhausted, TestName = "Run_RollupXReaderNonexactSizeError_RemainsResourceExhausted")]
-    [TestCase((int)StreamingSettlementProfile.Rollup0Calldata, "Received message exceeds the maximum configured message size.", StatusCode.ResourceExhausted, TestName = "Run_Rollup0ReaderSizeLimit_RemainsResourceExhausted")]
+    [TestCase((int)StreamingSettlementProfile.Rollup0Conditional, "Received message exceeds the maximum configured message size.", StatusCode.ResourceExhausted, TestName = "Run_Rollup0ReaderSizeLimit_RemainsResourceExhausted")]
     public async Task Run_ReaderCapacityException_MapsOnlyExactSdkMessageSizeInSelectedProfile(int profile, string detail, StatusCode expected)
     {
         _registry.Dispose();
-        _registry = new StreamingSessionRegistry(new StreamingRegistryLimits(4, 4, 16000, TimeSpan.FromMinutes(10)),
-            new StreamingSessionLimits(8, 1000, 16), TimeProvider.System, (StreamingSettlementProfile)profile);
+        StreamingSettlementProfile selected = (StreamingSettlementProfile)profile;
+        _registry = new StreamingSessionRegistry(4, new WindowLimits(8, 1000, 16), selected,
+            selected == StreamingSettlementProfile.RollupXNative ? NativeStreamingSessionTests.CurrentProfile() : null);
         _transport = Transport(Execute);
         _input = new Reader();
         _input.AddAsync(() => Task.FromException<ClientFrame?>(new RpcException(new Status(StatusCode.ResourceExhausted, detail))));
@@ -82,8 +82,7 @@ public class StreamingTransportTests
         Block block = Rlp.Decode<Block>(encoded)!;
         BlockHeader parent = Rlp.Decode<BlockHeader>(witness.Headers.Single())!;
         _registry.Dispose();
-        _registry = new StreamingSessionRegistry(new StreamingRegistryLimits(4, 4, 128 * 1024 * 1024, TimeSpan.FromMinutes(10)),
-            new StreamingSessionLimits(8, 16 * 1024 * 1024, 100_000), TimeProvider.System);
+        _registry = new StreamingSessionRegistry(4, new WindowLimits(8, 16 * 1024 * 1024, 100_000));
         StreamingBlockExecutor executor = new(StatelessFixtures.ReadSpecProvider(fixture, "chain-config.json"), EezChainRules.Rollup0, LimboLogs.Instance);
         _transport = new StreamingTransport(_registry, _admission, executor,
             new StreamingTransportLimits(2, 16 * 1024 * 1024, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)),
@@ -526,7 +525,7 @@ public class StreamingTransportTests
         }
     }
 
-    [TestCase(false, StatusCode.Unimplemented, TestName = "Run_UnsupportedBlobs_DoNotWaitForBusyBackend")]
+    [TestCase(false, StatusCode.InvalidArgument, TestName = "Run_UnsupportedBlobs_DoNotWaitForBusyBackend")]
     [TestCase(true, StatusCode.InvalidArgument, TestName = "Run_MalformedPostingContext_DoesNotWaitForBusyBackend")]
     public async Task Run_UnsupportedSettlement_RejectsBeforeWaitingForAdmission(bool context, StatusCode code)
     {
@@ -788,38 +787,6 @@ public class StreamingTransportTests
         await drain;
         lease.Dispose();
         Assert.That((cleanups, _admission.WaitUntilIdle().IsCompleted), Is.EqualTo((1, true)), "cleanup and release finish once after failure");
-    }
-
-    [TestCase(false, TestName = "RejectUnstarted_BusyBlockResumed_ReleasesAdmission")]
-    [TestCase(true, TestName = "RejectUnstarted_UnsupportedFinalizeResumed_ReleasesAdmission")]
-    public void RejectUnstarted_AttachmentChanges_ReleasesAdmittedOperation(bool finalize)
-    {
-        StreamingConnection original = new(_registry, "composer", 1);
-        ServerFrame ready = original.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        ClientFrame frame = new()
-        {
-            SessionId = ready.SessionId,
-            Epoch = ready.Epoch,
-            RequestId = 2,
-            Block = new StreamBlock { Data = new BlockWitness { Number = 11, Hash = Hash(11), ParentHash = Hash(1), Rlp = Hash(11), Witness = new ExecutionWitness() } }
-        };
-        SessionOperation operation = original.Dispatch(frame).Operation!;
-        if (finalize)
-        {
-            original.CommitBlock(operation, Executed());
-            original.FinishOperation(operation);
-            frame.Finalize = new Finalize { FromBlock = 11, ToBlock = 11, TerminalHash = Hash(11), Settlement = new SettlementInput() };
-            operation = original.Dispatch(frame).Operation!;
-        }
-        StreamingConnection resumed = new(_registry, "composer", 1);
-        ServerFrame newer = resumed.Dispatch(new ClientFrame { SessionId = ready.SessionId, Resume = new Resume() }).Response!;
-        RpcException exception = Assert.Throws<RpcException>(() => StreamingTransport.RejectUnstarted(original, operation,
-            new Status(finalize ? StatusCode.Unimplemented : StatusCode.ResourceExhausted, "rejected")))!;
-        Assert.That((exception.StatusCode, operation.IsDisposed), Is.EqualTo((StatusCode.Aborted, true)), "a failed stale rejection must release the admitted operation");
-        frame.Epoch = newer.Epoch;
-        SessionOperation retry = resumed.Dispatch(frame).Operation!;
-        Assert.That(retry, Is.Not.Null, "the new attachment is not blocked by an orphaned operation");
-        resumed.FinishOperation(retry);
     }
 
     [TestCase(false, TestName = "Run_ResumeDuringBlockedWrite_CancelsOldWrite")]

@@ -81,7 +81,7 @@ internal sealed class NativeOfflineFinalizer
             ValidateRange(predecessor.AnchorNumber, selection.ToBlock, eligibility, false, offline);
             RollupXSettlementInput input = RollupXSettlementInput.Decode(settlement, _context, _profile.L1.Specs, cancellation,
                 offline, eligibility, batch, _profile.L1, _profile.Genesis.Rules.TransactionDecoder);
-            using Witness witness = WindowAssembler.ToL2Witness(terminalInput.Witness);
+            using Witness witness = StreamingBlockExecutor.ToL2Witness(terminalInput.Witness);
             EezStatelessBlockResult terminal = ReplayTerminal(terminalInput.Rlp.Span, witness, in terminalBlock, history, cancellation);
             ValidateRange(predecessor.AnchorNumber, terminal.Block.Number, eligibility, input.Stream.Messages.Length != 0, offline);
             RollupXObservationClaim[] observations = RollupXSettlementVerifier.VerifyNative(input.Batch, input.Stream, blocks[..^1], terminal,

@@ -20,7 +20,7 @@ namespace Nethermind.Eez.Attester;
 /// Re-executes an admitted window, checks every settlement claim against it and signs the public inputs hash.
 /// Failures surface as the gRPC statuses the reference signer returns, so a composer handles either signer alike.
 /// </summary>
-internal sealed class AttestationPipeline(ISpecProvider specProvider, EezSettlementContext context, EezAttestationSigner signer, ILogManager logManager, EezChainRules? rules = null)
+internal sealed class AttestationPipeline(ISpecProvider specProvider, EezSettlementContext context, ILogManager logManager, EezChainRules? rules = null)
 {
     public const string WindowRejected = "window validation rejected";
     public const string SettlementRejected = "settlement validation rejected";
@@ -30,19 +30,6 @@ internal sealed class AttestationPipeline(ISpecProvider specProvider, EezSettlem
     internal EezChainRules Rules { get; } = rules ?? EezChainRules.Rollup0;
 
     public EezSettlementContext Context => context;
-
-    /// <exception cref="RpcException">The window or its batch cannot be attested.</exception>
-    /// <exception cref="System.OperationCanceledException"><paramref name="cancellation"/> fired between stages.</exception>
-    public ProveResponse Run(AdmittedWindow window, CancellationToken cancellation)
-    {
-        ValueHash256 publicInputsHash = Validate(window, cancellation);
-        cancellation.ThrowIfCancellationRequested();
-        return new ProveResponse
-        {
-            PublicInputsHash = ByteString.CopyFrom(publicInputsHash.Bytes),
-            Signature = ByteString.CopyFrom(signer.Sign(publicInputsHash)),
-        };
-    }
 
     internal ValueHash256 Validate(AdmittedWindow window, CancellationToken cancellation)
     {

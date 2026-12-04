@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core.Specs;
@@ -14,23 +13,22 @@ namespace Nethermind.Eez.Attester;
 
 internal abstract class StreamingProfile
 {
-    internal static StreamingProfile Select(StreamingSettlementProfile profile, EezChainRules? chainRules) =>
-        (profile, chainRules?.IsRollupX == true) switch
-        {
-            (StreamingSettlementProfile.RollupXNative, true) => RollupXProvingProfile.Instance,
-            (StreamingSettlementProfile.Rollup0Calldata or StreamingSettlementProfile.Rollup0Conditional, false) => Rollup0ProvingProfile.Instance,
-            _ => throw StreamingOptions.Invalid(),
-        };
+    internal static StreamingProfile Select(EezChainRules rules) =>
+        rules.IsRollupX ? RollupXProvingProfile.Instance : Rollup0ProvingProfile.Instance;
 
-    internal virtual NativeStreamingProfile? ReadOfflineConfig(in Inputs inputs) => null;
+    internal abstract StreamingSettlementProfile Settlement { get; }
 
-    internal abstract bool NeedsSettlementRpc(StreamingOptions options, NativeStreamingProfile? offline);
+    internal abstract int MaxSessions { get; }
 
-    internal abstract Binding Bind(in Inputs inputs, NativeStreamingProfile? offline, HttpClient? l1, HttpClient? l2);
+    internal abstract int MaxStreams { get; }
 
-    internal readonly record struct Inputs(AttesterOptions Options, StreamingOptions Settings, ISpecProvider Specs,
-        AttestationPipeline Pipeline, EezAttestationSigner Signer, ILogManager Logs, EezChainRules? ChainRules);
+    internal virtual bool RequiresTlsOffLoopback => true;
+
+    internal abstract Binding Bind(in Inputs inputs);
+
+    internal readonly record struct Inputs(AttesterOptions Options, ISpecProvider Specs, AttestationPipeline Pipeline,
+        EezAttestationSigner Signer, ILogManager Logs, EezChainRules Rules);
 
     internal readonly record struct Binding(StreamingBlockExecutor Executor, Func<SessionOperation, CancellationToken, Task<Proof>> Finalize,
-        NativeProver? Prover, StreamingCapabilities Capabilities);
+        StreamingCapabilities Capabilities, NativeStreamingProfile? Native = null);
 }

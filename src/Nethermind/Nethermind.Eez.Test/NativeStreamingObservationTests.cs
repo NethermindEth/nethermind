@@ -57,13 +57,12 @@ public sealed class NativeStreamingObservationTests(int version)
             new Address(metadata.GetProperty("registry").GetString()!), new Address(metadata.GetProperty("manager").GetString()!),
             signer, LimboLogs.Instance);
         StreamingBlockExecutor executor = new(profile, LimboLogs.Instance);
-        StreamingRegistryLimits limits = new(2, 2, 128 * 1024 * 1024, TimeSpan.FromMinutes(10));
-        using StreamingSessionRegistry sessions = new(limits, new StreamingSessionLimits(64, 8 * 1024 * 1024, 100_000),
-            TimeProvider.System, StreamingSettlementProfile.RollupXNative, profile);
+        using StreamingSessionRegistry sessions = new(2, new WindowLimits(64, 8 * 1024 * 1024, 100_000), StreamingSettlementProfile.RollupXNative, profile);
         StreamingConnection connection = new(sessions, "composer", context.RollupId);
         try
         {
-            await Program.InitializeExecution(genesis.Rules, TxDecoder.Instance);
+            EezTxType.RegisterDecoders(genesis.Rules, TxDecoder.Instance);
+            await Program.InitializeExecution(genesis.Rules);
             using MemoryStream input = new(request, writable: false);
             ServerFrame previous = connection.Dispatch(ClientFrame.Parser.ParseDelimitedFrom(input)).Response!;
             int finalized = 0;

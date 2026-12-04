@@ -18,7 +18,7 @@ namespace Nethermind.Eez.Attester;
 internal static class AttesterCommandLine
 {
     public static readonly Option<string?> ListenAddress = Flag("--listen-addr", "EEZ_PROOF_SIGNER_ADDR", "Address the Prove service listens on", "127.0.0.1:50061");
-    public static readonly Option<string?> ChainConfig = Flag("--chain-config", "EEZ_CHAIN_CONFIG", "L2 genesis or bare chain configuration JSON");
+    public static readonly Option<string?> ChainConfig = Flag("--chain-config", "EEZ_CHAIN_CONFIG", "Complete L2 genesis JSON");
     public static readonly Option<string?> RollupId = Flag("--rollup-id", "EEZ_ROLLUP_ID", "Rollup id registered on L1");
     public static readonly Option<string?> VerificationKey = Flag("--vkey", "EEZ_VKEY", "Proof system verification key, 32 bytes");
     public static readonly Option<string?> AttesterAddress = Flag("--attester-address", "EEZ_ATTESTER_ADDRESS", "Address of the attestation key");
@@ -39,7 +39,10 @@ internal static class AttesterCommandLine
     public static readonly Option<string?> Rollup0NativeSystemTransactions = Flag("--rollup0-native-system-transactions", "EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS",
         "Use source-identified 0x45 system transactions on Rollup0", "false");
 
-    public static readonly Option<string?> StreamingConfig = Flag("--streaming-config", "EEZ_STREAMING_CONFIG", "Trusted configuration for the optional mutual-TLS streaming endpoint");
+    public static readonly Option<string?> TlsDirectory = Flag("--tls-dir", "EEZ_PROOF_SIGNER_TLS_DIR", "Mutual TLS identity, client CA and allowed composer fingerprints");
+    public static readonly Option<string?> L1ChainConfig = Flag("--l1-chain-config", "EEZ_L1_CHAIN_CONFIG", "RollupX: trusted L1 genesis");
+    public static readonly Option<string?> RegistryAddress = Flag("--registry-address", "EEZ_REGISTRY_ADDRESS", "RollupX: L1 EEZ registry");
+    public static readonly Option<string?> ManagerAddress = Flag("--manager-address", "EEZ_ROLLUP_MANAGER_ADDRESS", "RollupX: L1 rollup manager");
 
     /// <exception cref="FormatException">A setting is missing or invalid.</exception>
     public static AttesterOptions Parse(ParseResult result, EezChainRules? rules = null)
@@ -77,17 +80,20 @@ internal static class AttesterCommandLine
             new WindowLimits(checked((int)NonZero(result, MaxBlocks)), checked((long)NonZero(result, MaxBytes)), checked((long)NonZero(result, MaxWitnessItems))),
             TimeSpan.FromSeconds(NonZero(result, IdleTimeout)),
             TimeSpan.FromSeconds(NonZero(result, RequestTimeout)),
-            result.GetValue(StreamingConfig))
+            result.GetValue(TlsDirectory))
         {
             SkipConsensusLayerCalls = Boolean(result, SkipConsensusLayerCalls),
+            L1ChainConfigPath = result.GetValue(L1ChainConfig),
+            Registry = result.GetValue(RegistryAddress) is { } registry ? new Address(registry) : null,
+            Manager = result.GetValue(ManagerAddress) is { } manager ? new Address(manager) : null,
         };
     }
 
     public static void AddTo(Command command)
     {
         foreach (Option option in (Option[])[ListenAddress, ChainConfig, RollupId, VerificationKey, AttesterAddress, SystemAddress, ProofSystem, KeyStoreDirectory,
-                     PasswordFile, BlockTime, GasLimit, MaxBlocks, MaxBytes, MaxWitnessItems, IdleTimeout, RequestTimeout, StreamingConfig, SkipConsensusLayerCalls,
-                     Rollup0NativeSystemTransactions])
+                     PasswordFile, BlockTime, GasLimit, MaxBlocks, MaxBytes, MaxWitnessItems, IdleTimeout, RequestTimeout, TlsDirectory, L1ChainConfig, RegistryAddress, ManagerAddress,
+                     SkipConsensusLayerCalls, Rollup0NativeSystemTransactions])
         {
             command.Options.Add(option);
         }

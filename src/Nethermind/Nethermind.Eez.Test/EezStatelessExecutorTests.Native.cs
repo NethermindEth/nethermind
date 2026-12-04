@@ -60,7 +60,7 @@ public partial class EezStatelessExecutorTests
                 ReadOnlyMemory<byte>[] segment = new ReadOnlyMemory<byte>[input.Witness.L1HeadersRlp.Count];
                 for (int index = 0; index < segment.Length; index++) segment[index] = input.Witness.L1HeadersRlp[index].Memory;
                 evidence.Append(segment, in headerRules);
-                using Witness witness = WindowAssembler.ToL2Witness(input.Witness);
+                using Witness witness = StreamingBlockExecutor.ToL2Witness(input.Witness);
                 EezStatelessBlockResult result = executor.Execute([new EezStatelessBlock(input.Rlp.ToByteArray(), witness)], [])[0];
                 using (Assert.EnterMultipleScope())
                 {
@@ -103,7 +103,7 @@ public partial class EezStatelessExecutorTests
         using (new NativeDecoderScope(profile.Rules))
         {
             EezStatelessExecutor executor = new(profile, new NativeL1HeaderChain(), LimboLogs.Instance);
-            using Witness witness = WindowAssembler.ToL2Witness(input.Witness);
+            using Witness witness = StreamingBlockExecutor.ToL2Witness(input.Witness);
             Assert.Throws<EezSettlementException>(() => executor.Execute([new EezStatelessBlock(input.Rlp.ToByteArray(), witness)], []));
         }
     }
@@ -152,7 +152,7 @@ public partial class EezStatelessExecutorTests
                     Transaction tx = decoded.Transactions[index];
                     if (tx.Type != EezConstants.NativeSystemTxType || tx.Data.Length < 4 ||
                         BinaryPrimitives.ReadUInt32BigEndian(tx.Data.Span) != EezCalldata.LoadExecutionTableSelector) continue;
-                    using Witness witness = WindowAssembler.ToL2Witness(input.Witness);
+                    using Witness witness = StreamingBlockExecutor.ToL2Witness(input.Witness);
                     EezStatelessBlock[] window = [new(input.Rlp.ToByteArray(), witness)];
                     int loadIndex = index;
                     Assert.That(() => executor.Execute(window, [loadIndex]), Throws.TypeOf<EezSettlementException>(),
@@ -199,7 +199,7 @@ public partial class EezStatelessExecutorTests
                 bool changed = block.Header.MixHash!.ValueHash256 != previousMix;
                 previousMix = block.Header.MixHash.ValueHash256;
                 if (changed != changedOrigin) continue;
-                using Witness witness = WindowAssembler.ToL2Witness(input.Witness);
+                using Witness witness = StreamingBlockExecutor.ToL2Witness(input.Witness);
                 EezStatelessBlock[] window = [new(input.Rlp.ToByteArray(), witness)];
                 if (changed)
                 {

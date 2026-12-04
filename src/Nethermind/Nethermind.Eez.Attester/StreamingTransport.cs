@@ -291,12 +291,6 @@ internal sealed class StreamingTransport
             throw Error(_registry.Rules.MessageSize, "stream message exceeds decoding limit");
     }
 
-    internal static ServerFrame RejectUnstarted(StreamingConnection connection, SessionOperation operation, Status status)
-    {
-        try { return connection.RejectOperation(operation, status); }
-        finally { connection.FinishOperation(operation); }
-    }
-
     private async Task<StreamingResult> Execute(SessionOperation operation, CancellationToken cancellation) =>
         !operation.IsFinalization
             ? new StreamingResult(await _execute(operation, cancellation).ConfigureAwait(false), null)

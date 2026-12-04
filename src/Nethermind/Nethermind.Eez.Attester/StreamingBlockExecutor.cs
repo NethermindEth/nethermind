@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Google.Protobuf;
 using Grpc.Core;
@@ -53,15 +54,10 @@ internal sealed class StreamingBlockExecutor
             {
                 history = (operation.NativeHistory ?? throw new InvalidOperationException("native L1 checkpoint is missing"))
                     .Stage(operation.NativeHistoryLength, block.Witness, _nativeProfile.Headers);
-                if (operation.ReplayBlock(block, history) is { } replay)
-                {
-                    cancellation.ThrowIfCancellationRequested();
-                    return replay;
-                }
                 executor = history.CreateExecutor(_nativeProfile.Genesis, _logs);
             }
             else executor = _executor!;
-            using Witness witness = _nativeProfile is null ? WindowAssembler.ToWitness(block.Witness) : WindowAssembler.ToL2Witness(block.Witness);
+            using Witness witness = _nativeProfile is null ? ToWitness(block.Witness) : ToL2Witness(block.Witness);
             result = executor.ExecuteBlock(block.Rlp.Span, witness);
         }
         catch (EezStatelessException e)
@@ -90,6 +86,33 @@ internal sealed class StreamingBlockExecutor
             NativeBlock = history is null ? null : ValidatedRollupXBlock.Capture(result, block.Rlp.Memory, _nativeProfile!.Genesis.Rules,
                 history.Count, history.Count == 0 ? default : history.Endpoint.Hash),
         };
+    }
+
+    internal static Witness ToWitness(ExecutionWitness witness)
+    {
+        RejectL1Evidence(witness);
+        return ToL2Witness(witness);
+    }
+
+    internal static void RejectL1Evidence(ExecutionWitness witness)
+    {
+        if (witness.L1HeadersRlp.Count != 0)
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "window: L1 header evidence is not supported by this profile"));
+    }
+
+    internal static Witness ToL2Witness(ExecutionWitness witness) => new()
+    {
+        State = ToList(witness.State),
+        Codes = ToList(witness.Codes),
+        Keys = ToList(witness.Keys),
+        Headers = ToList(witness.Headers),
+    };
+
+    private static ArrayPoolList<byte[]> ToList(IReadOnlyList<ByteString> items)
+    {
+        ArrayPoolList<byte[]> list = [with(items.Count)];
+        foreach (ByteString item in items) list.Add(item.ToByteArray());
+        return list;
     }
 
     internal static bool MatchesEncoding(BlockDecoder decoder, Block block, ReadOnlySpan<byte> expected)

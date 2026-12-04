@@ -159,7 +159,7 @@ public class StreamingBlockExecutorTests
         StreamingSession session = Session(_block);
         using SessionOperation operation = session.AdmitBlock(session.Binding, 1, _block);
         ExecutedStreamingBlock executed = _executor.Execute(operation, CancellationToken.None);
-        session.Rewind(session.Binding, 2, _parent.Hash);
+        session.RewindAttachment(session.Binding, 2, _parent.Hash);
         AssertCode(() => session.CommitBlock(operation, executed), StatusCode.Aborted);
         Assert.That(session.Ready(session.Binding, 3).Ready.ValidatedThrough, Is.EqualTo(_parent.Number), "a stale execution cannot reinsert rewound progress");
     }
@@ -185,7 +185,7 @@ public class StreamingBlockExecutorTests
             AnchorNumber = expected.Parent.Number,
             AnchorHash = block.ParentHash,
             AnchorStateRoot = ByteString.CopyFrom(expected.PreStateRoot.Bytes),
-        }, new StreamingSessionLimits(8, 16 * 1024 * 1024, 100_000));
+        }, new WindowLimits(8, 16 * 1024 * 1024, 100_000));
         StreamingBlockExecutor executor = new(specProvider, rules, LimboLogs.Instance);
         using SessionOperation operation = session.AdmitBlock(session.Binding, 1, block);
         Assert.That(session.CommitBlock(operation, executor.Execute(operation, CancellationToken.None)).Validated.Hash,
@@ -194,7 +194,7 @@ public class StreamingBlockExecutorTests
 
     private StreamingSession Session(BlockWitness block, ByteString? root = null) => new("composer",
         new Begin { RollupId = 1, AnchorNumber = block.Number - 1, AnchorHash = block.ParentHash, AnchorStateRoot = root ?? _parent.StateRoot },
-        new StreamingSessionLimits(8, 16 * 1024 * 1024, 100_000));
+        new WindowLimits(8, 16 * 1024 * 1024, 100_000));
 
     private static ByteString Hash(string value) => ByteString.CopyFrom(new Hash256(value).Bytes);
 

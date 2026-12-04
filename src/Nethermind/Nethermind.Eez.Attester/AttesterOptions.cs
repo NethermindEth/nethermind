@@ -8,9 +8,10 @@ using Nethermind.Core.Crypto;
 
 namespace Nethermind.Eez.Attester;
 
-/// <param name="ChainConfigPath">The L2 genesis, or its bare chain configuration.</param>
+/// <param name="ChainConfigPath">The complete L2 genesis document.</param>
 /// <param name="VerificationKey">The proof system's verification key for this attester.</param>
 /// <param name="BlockTimeSeconds">The L2 cadence derivation adds to each parent's timestamp.</param>
+/// <param name="TlsDirectory">Mutual TLS material: <c>ca.pem</c>, <c>cert.pem</c>, <c>key.pem</c> and <c>allowed-clients.sha256</c>.</param>
 public sealed record AttesterOptions(
     IPEndPoint ListenAddress,
     string ChainConfigPath,
@@ -25,7 +26,10 @@ public sealed record AttesterOptions(
     WindowLimits Limits,
     TimeSpan StreamIdleTimeout,
     TimeSpan RequestTimeout,
-    string? StreamingConfigPath = null)
+    string? TlsDirectory = null)
 {
     public bool SkipConsensusLayerCalls { get; init; }
+    public string? L1ChainConfigPath { get; init; }
+    public Address? Registry { get; init; }
+    public Address? Manager { get; init; }
 }

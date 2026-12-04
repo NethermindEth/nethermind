@@ -13,7 +13,7 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
 {
     private static readonly Task Unbound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
     private readonly object _lock = new();
-    private readonly string _owner = ValidateOwner(authenticatedOwner);
+    private readonly string _owner = authenticatedOwner;
     private readonly ulong _rollupId = rollupId != 0 ? rollupId : throw new ArgumentOutOfRangeException(nameof(rollupId));
     private StreamingSession? _session;
     private SessionBinding _binding;
@@ -32,13 +32,7 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
                 throw Error(StatusCode.InvalidArgument, "native settlement input missing");
             return;
         }
-        switch (registry.Rules.Profile)
-        {
-            case StreamingSettlementProfile.Rollup0Calldata:
-            case StreamingSettlementProfile.Rollup0Conditional: StreamingFinalizer.ValidateSupportedSettlement(settlement, registry.Rules.Profile); break;
-            case StreamingSettlementProfile.RollupXNative: RollupXStreamingFinalizer.ValidateSupportedSettlement(settlement); break;
-            default: throw new InvalidOperationException("unknown settlement profile");
-        }
+        Rollup0ConditionalFinalizer.ValidateSupportedSettlement(settlement);
     }
 
     internal StreamingDispatch Dispatch(ClientFrame frame)
@@ -77,7 +71,7 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
             return StreamingDispatch.Reply(RejectUnbound(frame.RequestId, new Status(StatusCode.InvalidArgument, "session id must be 32 bytes")));
         if (frame.SessionId != _session!.Id || frame.Epoch != _binding.Epoch)
             return StreamingDispatch.Reply(RejectUnbound(frame.RequestId, new Status(StatusCode.PermissionDenied, "frame outside attachment")));
-        registry.Touch(_session, _binding);
+        _session.CheckCurrent(_binding);
         if (_pending is not null && _pending.RequestId == frame.RequestId)
             return StreamingDispatch.Reply(Reject(frame.RequestId, new Status(StatusCode.InvalidArgument, "request id already outstanding")));
         return null;
@@ -308,13 +302,6 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
     }
 
     private int WireSize(ClientFrame frame) => registry.Rules.ChargesWireFrames ? frame.CalculateSize() : 0;
-
-    private static string ValidateOwner(string owner)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(owner);
-        if (owner.Length > 256) throw new ArgumentOutOfRangeException(nameof(owner));
-        return owner;
-    }
 
     private static RpcException Error(StatusCode code, string message) => new(new Status(code, message));
 }

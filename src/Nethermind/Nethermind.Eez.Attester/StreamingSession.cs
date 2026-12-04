@@ -20,10 +20,9 @@ internal sealed class StreamingSession
 {
     private readonly object _lock = new();
     private readonly string _owner;
-    private readonly StreamingSessionLimits _limits;
+    private readonly WindowLimits _limits;
     private readonly StreamingProtocolRules _rules;
     private readonly NativeStreamingProfile? _nativeProfile;
-    private StreamingSession? _replaySource;
     private NativeStreamingEvidence? _nativeHistory;
     private int _nativeHistoryLength;
     private int _anchorHistoryLength;
@@ -42,11 +41,10 @@ internal sealed class StreamingSession
     internal ulong RollupId { get; }
     internal ByteString Id { get; } = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(32));
 
-    internal StreamingSession(string authenticatedOwner, Begin begin, StreamingSessionLimits limits, StreamingProtocolRules rules = default,
-        int frameBytes = 0, NativeStreamingProfile? nativeProfile = null, StreamingSession? replaySource = null)
+    internal StreamingSession(string authenticatedOwner, Begin begin, WindowLimits limits, StreamingProtocolRules rules = default,
+        int frameBytes = 0, NativeStreamingProfile? nativeProfile = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(authenticatedOwner);
-        limits.Validate();
         if (begin.RollupId == 0 || begin.AnchorNumber == ulong.MaxValue ||
             begin.AnchorHash.Length != 32 || begin.AnchorStateRoot.Length != 32)
         {
@@ -64,9 +62,8 @@ internal sealed class StreamingSession
             AnchorStateRoot = begin.AnchorStateRoot,
         };
         _rules = rules;
-        if (rules.HasNativeHistory != (nativeProfile is not null) || nativeProfile is not null && rules.Profile != StreamingSettlementProfile.RollupXNative) throw new ArgumentException("Native session profile does not match its execution configuration.", nameof(nativeProfile));
+        if (rules.HasNativeHistory != (nativeProfile is not null)) throw new ArgumentException("Native session profile does not match its execution configuration.", nameof(nativeProfile));
         _nativeProfile = nativeProfile;
-        _replaySource = replaySource;
         _nativeHistory = nativeProfile is null ? null : new NativeStreamingEvidence(limits.MaxWitnessItems);
         if (rules.ChargesWireFrames && (frameBytes <= 0 || frameBytes > limits.MaxBytes))
             throw Error(StatusCode.ResourceExhausted, "session anchor limit exceeded");
@@ -132,7 +129,6 @@ internal sealed class StreamingSession
             _revoked.TrySetResult();
             RemoveSuffix(0);
             _nativeHistory = null;
-            _replaySource = null;
         }
     }
 
@@ -145,8 +141,6 @@ internal sealed class StreamingSession
         }
     }
 
-    internal SessionBinding Resume(string authenticatedOwner) => ResumeAttachment(authenticatedOwner).Binding;
-
     internal (SessionBinding Binding, Task Revoked) ResumeAttachment(string authenticatedOwner)
     {
         lock (_lock)
@@ -158,9 +152,6 @@ internal sealed class StreamingSession
             return (_binding, _revoked.Task);
         }
     }
-
-    internal ServerFrame Rewind(SessionBinding binding, ulong requestId, ByteString ancestorHash) =>
-        RewindAttachment(binding, requestId, ancestorHash).Response;
 
     internal (ServerFrame Response, SessionBinding Binding, Task Revoked) RewindAttachment(SessionBinding binding, ulong requestId, ByteString ancestorHash)
     {
@@ -184,47 +175,9 @@ internal sealed class StreamingSession
         {
             CheckBinding(binding);
             ServerFrame response = new() { SessionId = Id, RequestId = requestId, Epoch = binding.Epoch, Cancelled = new Cancelled() };
-            _cancelled = true;
-            _revoked.TrySetResult();
-            RemoveSuffix(0);
-            _nativeHistory = null;
-            _replaySource = null;
+            Retire();
             return response;
         }
-    }
-
-    internal ulong? ReplayTip(Begin begin)
-    {
-        lock (_lock)
-        {
-            return !_cancelled && _anchor.RollupId == begin.RollupId && _anchor.AnchorNumber == begin.AnchorNumber &&
-                _anchor.AnchorHash == begin.AnchorHash && _anchor.AnchorStateRoot == begin.AnchorStateRoot ? TipNumber : null;
-        }
-    }
-
-    internal ExecutedStreamingBlock? ReplayBlock(BlockWitness input, ByteString preStateRoot, NativeStreamingEvidence history) =>
-        Volatile.Read(ref _replaySource)?.FindExecutedBlock(input, preStateRoot, history);
-
-    private ExecutedStreamingBlock? FindExecutedBlock(BlockWitness input, ByteString preStateRoot, NativeStreamingEvidence history)
-    {
-        RetainedBlock retained;
-        lock (_lock)
-        {
-            if (_cancelled) return null;
-            int index = FindBlock(input.Number);
-            if (index < 0 || PreStateRoot(index) != preStateRoot) return null;
-            retained = _blocks[index];
-        }
-        if (retained.NativeBlock is not { } block || history.Count == 0 || block.L1CheckpointLength != history.Count ||
-            block.L1CheckpointHash != history.Endpoint.Hash || retained.Data.Hash != input.Hash ||
-            retained.Data.ParentHash != input.ParentHash || retained.Data.Rlp != input.Rlp ||
-            !SameWitness(retained.Data.Witness, input.Witness)) return null;
-        return new ExecutedStreamingBlock(input.Number, input.Hash, input.ParentHash, preStateRoot, retained.PostStateRoot, history)
-        {
-            Timestamp = retained.Timestamp,
-            NativeBlock = block with { Rlp = input.Rlp.Memory },
-            ReusedExecution = true,
-        };
     }
 
     internal SessionOperation AdmitBlock(SessionBinding binding, ulong requestId, BlockWitness block, int frameBytes = 0)
@@ -235,7 +188,7 @@ internal sealed class StreamingSession
             CheckIdle();
             if (block.Witness is null || block.Hash.Length != 32 || block.ParentHash.Length != 32)
                 throw Error(StatusCode.InvalidArgument, "invalid block witness");
-            if (!_rules.HasNativeHistory) WindowAssembler.RejectL1Evidence(block.Witness);
+            if (!_rules.HasNativeHistory) StreamingBlockExecutor.RejectL1Evidence(block.Witness);
             if (block.Rlp.IsEmpty) throw Error(StatusCode.FailedPrecondition, "consensus block encoding is empty");
             int duplicate = FindBlock(block.Number);
             if (duplicate >= 0)
@@ -381,7 +334,6 @@ internal sealed class StreamingSession
                     Number = block.Number,
                     Hash = block.Hash,
                     PostStateRoot = executed.PostStateRoot,
-                    Reused = _rules.HasNativeHistory && (operation.Duplicate >= 0 || executed.ReusedExecution),
                 },
             };
         }
@@ -397,8 +349,6 @@ internal sealed class StreamingSession
         }
     }
 
-    internal ServerFrame CompleteProof(SessionOperation operation, Proof proof) => CompleteProofAndFence(operation, proof).Response;
-
     internal (ServerFrame Response, SessionBinding Binding, Task Revoked) CompleteProofAndFence(SessionOperation operation, Proof proof)
     {
         lock (_lock)
@@ -412,8 +362,6 @@ internal sealed class StreamingSession
             AdvanceEpoch();
             _anchor = operation.Predecessor!;
             if (_rules.HasNativeHistory && first > 0) _anchorHistoryLength = _blocks[first - 1].NativeHistoryLength;
-            if (!_rules.RetainsProvedWindow && !_rules.HasNativeHistory)
-                for (int i = 0; i < first; i++) Release(_blocks[i]);
             _blocks.RemoveRange(0, first);
             if (_rules.RetainsProvedWindow) _provedThrough = Math.Max(_provedThrough, to);
             operation.Completed = true;
@@ -519,12 +467,4 @@ internal sealed record ExecutedStreamingBlock(ulong Number, ByteString Hash, Byt
 {
     internal ulong Timestamp { get; init; }
     internal ValidatedRollupXBlock? NativeBlock { get; init; }
-    internal bool ReusedExecution { get; init; }
-}
-internal sealed record StreamingSessionLimits(int MaxBlocks, long MaxBytes, long MaxWitnessItems)
-{
-    internal void Validate()
-    {
-        if (MaxBlocks <= 0 || MaxBytes <= 0 || MaxWitnessItems <= 0) throw new ArgumentOutOfRangeException(nameof(MaxBlocks));
-    }
 }
