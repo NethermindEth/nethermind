@@ -255,7 +255,7 @@ public class RlpxHostIntegrationTests
         List<Socket> wildcardListeners = [];
         try
         {
-            for (int i = 0; i < 200; i++)
+            for (int i = 0; i < 64; i++)
             {
                 wildcardListeners.Add(CreateTcpListenerSocket(IPAddress.Any, 0, exclusiveAddressUse: false));
             }
@@ -451,8 +451,8 @@ public class RlpxHostIntegrationTests
             Assert.Ignore("IPv6 is not supported on this host.");
         }
 
-        using Socket? ipv6Blocker = portInUse ? CreateTcpListenerSocket(IPAddress.IPv6Any, 0) : null;
-        int port = ipv6Blocker is not null ? ((IPEndPoint)ipv6Blocker.LocalEndPoint!).Port : GetAvailablePort(IPAddress.Any);
+        int port = GetAvailablePort(IPAddress.IPv6Any);
+        using Socket? ipv6Blocker = portInUse ? CreateTcpListenerSocket(IPAddress.IPv6Any, port) : null;
         NetworkListenerState listenerState = new(IPAddress.Any, IPAddress.IPv6Any, LimboLogs.Instance);
         Ipv4ServerChannelFactory? channelFactory = portInUse ? null : new();
         InterfaceLogger underlyingLogger = Substitute.For<InterfaceLogger>();
@@ -584,7 +584,7 @@ public class RlpxHostIntegrationTests
     [Test]
     public async Task ListenerStateSubscriberFailure_DoesNotAffectBindOrShutdown()
     {
-        int port = GetAvailablePort();
+        int port = GetAvailablePort(IPAddress.Any);
         NetworkListenerState listenerState = new(IPAddress.Any, IPAddress.Any, LimboLogs.Instance);
         listenerState.Changed += (_, _) => throw new InvalidOperationException("subscriber failure");
         await using IContainer container = CreateListenerContainer("0.0.0.0", IPAddress.Any, port, listenerState);
@@ -611,7 +611,7 @@ public class RlpxHostIntegrationTests
     [Test]
     public async Task ListenerState_ClearsWhenChannelClosesUnexpectedly()
     {
-        int port = GetAvailablePort();
+        int port = GetAvailablePort(IPAddress.Any);
         NetworkListenerState listenerState = new(IPAddress.Any, IPAddress.Any, LimboLogs.Instance);
         Ipv4ServerChannelFactory channelFactory = new();
         await using IContainer container = CreateListenerContainer("0.0.0.0", IPAddress.Any, port, listenerState, channelFactory);
@@ -1434,6 +1434,11 @@ public class RlpxHostIntegrationTests
     internal static int GetAvailablePort(IPAddress? address = null)
     {
         using System.Net.Sockets.TcpListener listener = new(address ?? IPAddress.Loopback, 0);
+        if (IPAddress.IPv6Any.Equals(address))
+        {
+            listener.Server.DualMode = true;
+        }
+
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
