@@ -41,6 +41,15 @@ public partial struct EvmPooledMemory
             : ExecutableCodeMemory.Copy(GetInlineSpan().Slice(offset, count));
     }
 
+    /// <summary>
+    /// Returns the first of the <paramref name="length"/> bytes at <paramref name="offset"/> when all of them lie inside both
+    /// the active and the initialized memory, or a null reference when they do not.
+    /// </summary>
+    /// <param name="offset">The start, which the caller must keep at most <see cref="uint.MaxValue"/>, as for <see cref="GetActiveInitializedByte"/>.</param>
+    /// <param name="length">The length, which the caller must keep at most <see cref="uint.MaxValue"/> as well.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte GetActiveInitializedRange(ulong offset, ulong length) => ref GetActiveInitialized(offset, length);
+
     private static byte[] RentLarge(int minLength, out ulong initializedSize)
     {
         if (minLength > MaxLargePooledArrayLength)

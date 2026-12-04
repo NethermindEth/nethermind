@@ -74,6 +74,9 @@ public abstract class VirtualMachineTestsBase
     /// <summary>The frame code runner this fixture's machine is constructed with; none by default.</summary>
     protected virtual FrameCodeRunner<EthereumGasPolicy>? CreateFrameCodeRunner() => null;
 
+    /// <summary>Storage-read registrations this fixture's machine is constructed with; none by default.</summary>
+    protected virtual StorageReadCallRegistry? CreateStorageReadCallRegistry() => null;
+
     [SetUp]
     public virtual void Setup()
     {
@@ -86,7 +89,7 @@ public abstract class VirtualMachineTestsBase
         _ethereumEcdsa = new EthereumEcdsa(SpecProvider.ChainId);
         IBlockhashProvider blockhashProvider = new TestBlockhashProvider(SpecProvider);
         CodeInfoRepository = new EthereumCodeInfoRepository(TestState);
-        Machine = new EthereumVirtualMachine(blockhashProvider, SpecProvider, logManager, CreateFrameCodeRunner());
+        Machine = new EthereumVirtualMachine(blockhashProvider, SpecProvider, logManager, CreateFrameCodeRunner(), CreateStorageReadCallRegistry());
         _processor = new EthereumTransactionProcessor(BlobBaseFeeCalculator.Instance, SpecProvider, TestState, Machine, CodeInfoRepository, logManager);
     }
 
