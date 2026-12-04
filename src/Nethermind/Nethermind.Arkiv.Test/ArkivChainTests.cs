@@ -984,6 +984,8 @@ public class ArkivChainTests
             Assert.That(rpc.arkiv_debugEntityExists(key, atParent).ErrorCode, Is.EqualTo(-32006));
             Assert.That(rpc.arkiv_query("*", queryAtParent).ErrorCode, Is.EqualTo(-32006), "the store holds the child, not the parent");
             Assert.That(() => chain.Call(view.Header, new { }), Throws.TypeOf<ArkivNativeException>().With.Message.Contains("native store head does not match"));
+            Assert.That(chain.Rpc("arkiv_debugEntityExists", $"[\"{key}\"]").GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(-32006),
+                "a raw read refuses as the module does: the store holds the child, which created the entity");
             Assert.That(db[PendingKey], Is.Not.Null, "reads leave the staged adoption to recovery");
         }
 
@@ -995,6 +997,46 @@ public class ArkivChainTests
             Assert.That(chain.Head, Is.EqualTo((child.Number, child.Hash!)));
             Assert.That(db[PendingKey], Is.Null);
             Assert.That(rpc.arkiv_debugEntityExists(key, atParent).Data?.GetBoolean(), Is.False);
+            Assert.That(chain.Rpc("arkiv_debugEntityExists", $"[\"{key}\"]").GetProperty("result").GetBoolean(), Is.True, "the recorded child is read at the head");
+        }
+    }
+
+    [Test]
+    public void No_store_copy_is_served_while_an_adoption_is_unrecorded()
+    {
+        FaultingMemDb db = new();
+        _db = db;
+        int firstEntity = RabdiFixture.EntityBlockIndexes.First();
+        Block parent = RabdiFixture.Blocks[firstEntity - 1], child = RabdiFixture.Blocks[firstEntity];
+        BlockHeader next = RabdiFixture.Blocks[firstEntity + 1].Header;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(child);
+        SpaceProbe probe = new();
+        LevelLogger logger = new();
+        ArkivConfig config = RabdiFixture.Config(_directory, holdHeadBlock: true);
+        config.ServedCopyAge = 0;
+        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager, probe.Probe);
+        for (int i = 0; i <= firstEntity; i++) chain.Execute(RabdiFixture.Blocks[i], commit: true);
+        // The native store adopts the child; the batch recording it fails, so the arkiv database still records the parent.
+        db.FailNextHeadBatch = true;
+        Assert.Throws<IOException>(() => chain.PrepareBuild(next));
+
+        Assert.That(chain.ServedCopy(parent.Number), Is.Null);
+        Assert.That(() => logger.Containing("not copying the store to serve").Length, Is.EqualTo(1).After(10_000, 10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(probe.Calls, Is.Zero, "no copy was started");
+            Assert.That(ServedEntries(), Is.Empty);
+            Assert.That(db[PendingKey], Is.Not.Null, "serving leaves the staged adoption to recovery");
+        }
+
+        chain.PrepareBuild(next);
+        ArkivStoreCopy? copy = null;
+        Assert.That(() => copy = chain.ServedCopy(child.Number), Is.Not.Null.After(60_000, 50));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((copy!.Number, copy.Hash), Is.EqualTo((child.Number, child.Hash)));
+            Assert.That(CheckpointNativeTag(copy.Directory), Is.EqualTo(child.Hash), "the copy holds the block it is named after");
         }
     }
 
@@ -1589,6 +1631,78 @@ public class ArkivChainTests
         Assert.That(() => copy = chain.ServedCopy(6), Is.Not.Null.After(60_000, 50), "the request is served once the head reaches it");
         Assert.That((copy!.Number, probe.Calls), Is.EqualTo((6UL, 1)));
     }
+
+    [Test]
+    public void A_failed_copy_is_charged_at_the_block_it_tried_to_copy()
+    {
+        SpaceProbe probe = new() { Available = 0 };
+        LevelLogger logger = new();
+        using ArkivChain chain = OpenServing(probe, servedCopyAge: 5, logger.Manager);
+        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
+
+        // Queued at 5; the head reaches 8 before the copy takes the execution lock, and the copy at 8 fails.
+        object executionLock = ExecutionLock(chain);
+        Monitor.Enter(executionLock);
+        try
+        {
+            Assert.That(chain.ServedCopy(5), Is.Null);
+            for (int n = 6; n <= 8; n++) chain.Execute(B(n), commit: true);
+        }
+        finally
+        {
+            Monitor.Exit(executionLock);
+        }
+        Assert.That(() => logger.Containing("making a store copy to serve at block 8 failed").Length, Is.EqualTo(1).After(10_000, 10));
+
+        for (int n = 9; n <= 10; n++) chain.Execute(B(n), commit: true);
+        Assert.That(RequestsStartNoCopy(chain, 10, probe, 1), Is.True, "two blocks past the failed attempt, within the interval");
+
+        for (int n = 11; n <= 13; n++) chain.Execute(B(n), commit: true);
+        probe.Available = long.MaxValue;
+        ArkivStoreCopy? copy = null;
+        Assert.That(() => copy = chain.ServedCopy(13), Is.Not.Null.After(60_000, 50));
+        Assert.That((copy!.Number, probe.Calls), Is.EqualTo((13UL, 2)));
+    }
+
+    [Test]
+    public void A_copy_queued_for_a_block_a_reorg_then_takes_the_head_below_is_not_made()
+    {
+        SpaceProbe probe = new();
+        LevelLogger logger = new();
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.ServedCopyAge = 0;
+        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree), logger.Manager, probe.Probe);
+        for (int n = 1; n <= 12; n++) chain.Execute(B(n), commit: true);
+        Block fork7 = RabdiFixture.Sibling(B(7));
+        _tree[fork7.Hash!] = fork7;
+
+        // Queued at 12; a reorg to a sibling of 7 lands before the copy takes the execution lock.
+        object executionLock = ExecutionLock(chain);
+        int callsAfterReorg;
+        Monitor.Enter(executionLock);
+        try
+        {
+            Assert.That(chain.ServedCopy(12), Is.Null);
+            chain.Execute(fork7, commit: true);
+            callsAfterReorg = probe.Calls;
+        }
+        finally
+        {
+            Monitor.Exit(executionLock);
+        }
+
+        Assert.That(() => logger.Containing("its head 7 is below the requested block 12").Length, Is.EqualTo(1).After(10_000, 10));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Head, Is.EqualTo((7UL, fork7.Hash!)));
+            Assert.That(probe.Calls, Is.EqualTo(callsAfterReorg), "no copy was started");
+            Assert.That(ServedEntries(), Is.Empty);
+        }
+    }
+
+    /// <summary>The lock every store operation takes; a test holding it keeps a queued copy from starting.</summary>
+    private static object ExecutionLock(ArkivChain chain) =>
+        typeof(ArkivChain).GetField("_lock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
 
     private ArkivChain OpenServing(SpaceProbe probe, ulong servedCopyAge, ILogManager? logManager = null)
     {

@@ -1197,12 +1197,17 @@ public sealed class ArkivChain : IDisposable
             Block? canonical = _blockTree.Value.Head;
             bool matchesCanonical = canonical?.Hash is { } canonicalHash &&
                 ((canonical.Number == committedNumber && canonicalHash == committedHash) || IsHeldChild(canonical, committedNumber, committedHash));
-            if (!matchesCanonical) return (false, committedNumber, default!);
-            // Native adoption can precede managed publication; never read a view marked pending until recovery commits it.
-            if (_db.Get(PendingKey) is not null) return (false, committedNumber, default!);
+            if (!matchesCanonical || AdoptionUnrecorded()) return (false, committedNumber, default!);
             return (true, committedNumber, read(committedNumber));
         }
     }
+
+    /// <summary>
+    /// Whether the native store may hold a block whose adoption the arkiv database has not recorded yet: native adoption
+    /// can precede managed publication. The store's state is then not the managed head's, so nothing reads it, or copies
+    /// it under the managed head's label, until recovery records the adoption. The caller holds the execution lock.
+    /// </summary>
+    private bool AdoptionUnrecorded() => _db.Get(PendingKey) is not null;
 
     private bool IsHeldChild(Block canonical, ulong committedNumber, Hash256 committedHash) =>
         _config.HoldHeadBlock && canonical.Number > committedNumber && canonical.Number - committedNumber == 1 && canonical.ParentHash == committedHash;
@@ -1212,11 +1217,22 @@ public sealed class ArkivChain : IDisposable
     /// Reads and calls take the execution lock: a commit invalidates every view over the head it replaces, so a read
     /// racing one fails with <c>HandleInvalid</c> (and a call's speculative branch with it). A call at the exact
     /// canonical child held over the head carries that child's hash and still reads the preserved committed state.
+    /// While an adoption is unrecorded the store holds a block the managed head does not name, so every method is
+    /// refused with <c>-32006</c> until recovery records it, as the registered <c>arkiv_*</c> methods are.
     /// </remarks>
     public JsonElement Rpc(string method, string parametersJson)
     {
         byte[] response;
-        lock (_lock) response = ArkivNative.Rpc(_handle, method, parametersJson, Head.Number);
+        lock (_lock)
+        {
+            ulong committed = Head.Number;
+            if (AdoptionUnrecorded())
+            {
+                string message = $"block {committed} is unavailable: state for this block is not retained";
+                return JsonSerializer.SerializeToElement(new { error = new { code = -32006, message, data = new { requested = committed, latest = committed, message } } });
+            }
+            response = ArkivNative.Rpc(_handle, method, parametersJson, committed);
+        }
         return JsonDocument.Parse(response).RootElement.Clone();
     }
 
@@ -1788,7 +1804,9 @@ public sealed class ArkivChain : IDisposable
     /// A copy older than an asker can use is replaced by one made at the head in the background, and the asker asks again.
     /// A copy is several gigabytes, so a new one is started at most once every <see cref="IArkivConfig.ServedCopyAge"/>
     /// blocks, whether the last one succeeded or failed, and only one runs at a time: peers asking for ever newer ones, or
-    /// asking again after a failure, cannot keep the node copying.
+    /// asking again after a failure, cannot keep the node copying. An attempt is charged at the head when it is queued
+    /// and, as it ends, at the block it copied or tried to copy. That gate lives as long as the process: after a restart
+    /// it is rebuilt from the newest completed copy alone, so a failed attempt before the restart does not delay the next.
     /// </remarks>
     public ArkivStoreCopy? ServedCopy(ulong minNumber)
     {
@@ -1809,21 +1827,37 @@ public sealed class ArkivChain : IDisposable
             if (couldServe && intervalPassed && _copying.IsCompleted)
             {
                 _lastCopyAttempt = head;
-                _copying = Task.Run(CopyForServing);
+                _copying = Task.Run(() => CopyForServing(minNumber));
             }
             return null;
         }
     }
 
-    private void CopyForServing()
+    private void CopyForServing(ulong minNumber)
     {
+        ulong? attempted = null;
         try
         {
             string target;
             lock (_lock)
             {
-                // Under the execution lock no commit runs, so the store's files are those of this head commit.
+                // The execution lock keeps native writes out while the files are copied; the checks below make sure
+                // they are the recorded head's before the copy is labelled with it.
                 (ulong number, Hash256 hash) = Head;
+                if (number < minNumber)
+                {
+                    // A reorg took the head below the request since it was queued: a copy here could not serve it.
+                    if (_logger.IsDebug) _logger.Debug($"Arkiv: not copying the store to serve: its head {number} is below the requested block {minNumber}");
+                    return;
+                }
+                // The files must be the managed head's: not while an adoption is unrecorded, nor while the native head
+                // lags the managed one after a restart over blocks that changed nothing.
+                if (AdoptionUnrecorded() || NativeHeadHash(ArkivNative.Head(_handle)) != hash)
+                {
+                    if (_logger.IsInfo) _logger.Info($"Arkiv: not copying the store to serve: its files are not those of the recorded head {number} ({hash}) yet");
+                    return;
+                }
+                attempted = number;
                 target = Path.Combine(ServedRoot, $"{number:D12}-{hash}");
                 if (!Directory.Exists(target)) CopyStore(ServedRoot, target);
             }
@@ -1842,7 +1876,13 @@ public sealed class ArkivChain : IDisposable
         }
         catch (Exception e)
         {
-            if (_logger.IsError) _logger.Error("Arkiv: making a store copy to serve failed", e);
+            // Charged at the block it tried to copy, which can be past the head it was queued at: the next attempt waits
+            // ServedCopyAge blocks from there. Set before this attempt ends, so no request in between starts another.
+            if (attempted is { } height)
+            {
+                lock (_servedLock) _lastCopyAttempt = Math.Max(_lastCopyAttempt ?? 0, height);
+            }
+            if (_logger.IsError) _logger.Error($"Arkiv: making a store copy to serve{(attempted is { } at ? $" at block {at}" : string.Empty)} failed", e);
         }
     }
 
