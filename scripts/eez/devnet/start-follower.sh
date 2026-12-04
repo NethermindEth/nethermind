@@ -9,17 +9,16 @@ set +a
 : "${EEZ_REGISTRY_ADDRESS:?}"
 : "${EEZ_REGISTRY_DEPLOY_BLOCK:?}"
 : "${EEZ_ROLLUP_ID:?}"
-set --
-if [ "${EEZ_PROFILE:-rollup0}" = rollupx ]; then
-    set -- --Eez.L1BeaconUrl "${NETHERMIND_L1_BEACON:?}" --Eez.L1ChainConfigPath /genesis/genesis.json
+set -- --Eez.Rollup0NativeSystemTransactions true
+if [ "${EEZ_PROFILE:?}" = rollupx ]; then
+    set -- --Eez.Rollup0NativeSystemTransactions false --Eez.L1BeaconUrl "${NETHERMIND_L1_BEACON:?}" --Eez.L1ChainConfigPath /genesis/genesis.json
 fi
 exec /nethermind/entrypoint.sh \
     --Init.ChainSpecPath /out/l2-genesis.json \
     --Init.BaseDbPath /data \
     --Init.LogDirectory /logs \
     --Eez.Enabled true \
-    --Eez.SkipConsensusLayerCalls "${EEZ_SKIP_CONSENSUS_LAYER_CALLS:-true}" \
-    --Eez.Rollup0NativeSystemTransactions "${EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS:-false}" \
+    --Eez.SkipConsensusLayerCalls true \
     --Eez.FollowerEnabled true \
     --Eez.L1RpcUrl "$NETHERMIND_L1_RPC" \
     --Eez.L1ChainId "$NETHERMIND_L1_CHAIN_ID" \

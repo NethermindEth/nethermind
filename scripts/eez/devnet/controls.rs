@@ -2,12 +2,9 @@ use std::{env, fs, path::PathBuf, time::Duration};
 
 use alloy_primitives::hex;
 use anyhow::{Context, Result, bail, ensure};
-use eez_control_rpc::{
-    v1::{BlockWitness, ExecutionWitness},
-    v2::{
-        Begin, Block, Cancel, ClientFrame, Resume, Rewind, ServerFrame, client_frame,
-        prover_client::ProverClient, server_frame,
-    },
+use eez_control_rpc::v1::{
+    Begin, Block, BlockWitness, Cancel, ClientFrame, ExecutionWitness, Resume, Rewind, ServerFrame,
+    client_frame, prover_client::ProverClient, server_frame,
 };
 use serde_json::{Value, json};
 use tokio::{sync::mpsc, time::timeout};

@@ -34,8 +34,6 @@ verify() {
     done
     (( ready == 1 )) || { echo "Nethermind genesis RPC did not become ready" >&2; return 1; }
     local genesis_args=() observation_phase="$name"
-    local profile="${EEZ_PROFILE:-rollup0}"
-    if [[ "${EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS:-false}" == true ]]; then profile=rollup0-native; fi
     if [[ "$name" == initial-genesis ]]; then
         genesis_args=(--genesis-only)
         observation_phase=verify-eezl2-deployment
@@ -49,7 +47,7 @@ verify() {
         --registry "$EEZ_REGISTRY_ADDRESS" --registry-call "$(cast calldata 'rollups(uint64)' "$EEZ_ROLLUP_ID")" \
         --genesis "$EEZ_INITIAL_BLOCK_HASH" --l1-chain-id "$(cat "$connection/l1-chain-id")" \
         --l2-chain-id "$(cast chain-id --rpc-url "$EEZ_DEVNET_L2_RPC")" \
-        --profile "$profile" --phase "$observation_phase" --minimum-native "$minimum" --minimum-height "$height" \
+        --profile "$EEZ_PROFILE" --phase "$observation_phase" --minimum-native "$minimum" --minimum-height "$height" \
         --output "$EEZ_CI_RESULT_DIR/$name.json" "${genesis_args[@]}"
 }
 if [[ "$phase" == genesis ]]; then
@@ -72,13 +70,12 @@ elif [[ "$phase" == recovery ]]; then
         if [[ "$EEZ_CONTROL_ENDPOINT" != http://* && "$EEZ_CONTROL_ENDPOINT" != https://* ]]; then
             EEZ_CONTROL_ENDPOINT="http://$EEZ_CONTROL_ENDPOINT"
         fi
-        python3 "$HERE/controls.py" capture
+        python3 "$HERE/controls.py"
         (
             cd "$EEZ_UPSTREAM"
             control_binary="$(jq -er '.nethermind_streaming_controls' "$EEZ_CI_RESULT_DIR/test-binaries.json")"
             timeout 5m "$EEZ_UPSTREAM/$control_binary" --nocapture
         )
-        python3 "$HERE/controls.py" report
     fi
 else
     minimum=1

@@ -20,30 +20,6 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    pub async fn start_cross_chain(
-        case: &str,
-        world: &eez_testkit::CrossChainWorld,
-    ) -> Result<Self> {
-        let mut env = world.follower_env();
-        let (_, deploy_block) = env
-            .iter_mut()
-            .find(|(key, _)| *key == "EEZ_REGISTRY_DEPLOY_BLOCK")
-            .context("missing registry deployment block")?;
-        *deploy_block = world.dep.deploy_block.to_string();
-        Self::start(case, &world.cfg.l2_genesis.0, &env).await
-    }
-
-    pub async fn start_native(case: &str, world: &eez_testkit::CrossChainWorld) -> Result<Self> {
-        let mut env = world.partial_follower_env();
-        let (_, block) = env
-            .iter_mut()
-            .find(|(name, _)| *name == "EEZ_REGISTRY_DEPLOY_BLOCK")
-            .context("missing registry deployment block")?;
-        *block = world.dep.deploy_block.to_string();
-        env.push(("EEZ_CANDIDATE_SEQUENCER_RPC", world.l2_rpc()));
-        Self::start(case, &world.cfg.l2_genesis.0, &env).await
-    }
-
     pub async fn start(case: &str, genesis: &Path, env: &[(&str, String)]) -> Result<Self> {
         let required = |name| {
             env.iter()
@@ -57,19 +33,16 @@ impl Candidate {
         let image = std::env::var("EEZ_CANDIDATE_IMAGE")?;
         let user = std::env::var("EEZ_CANDIDATE_USER")?;
         let run = std::env::var("EEZ_CANDIDATE_RUN")?;
-        let skip = std::env::var("EEZ_CANDIDATE_SKIP_CONSENSUS_CALLS")?;
         let interval: u64 = required("EEZ_L2_BLOCK_TIME_MS")?.parse()?;
-        if interval == 0 || interval % 1000 != 0 || !matches!(skip.as_str(), "true" | "false") {
-            bail!("unsupported execution timing/profile");
+        if interval == 0 || interval % 1000 != 0 {
+            bail!("unsupported execution timing");
         }
         fs::write(directory.path().join("static-nodes.json"), "[]")?;
         fs::write(directory.path().join("trusted-nodes.json"), "[]")?;
         let profile = std::env::var("EEZ_PROFILE")?;
         let native = profile == "rollupx";
-        let native_rollup0 = std::env::var("EEZ_ROLLUP0_NATIVE_SYSTEM_TRANSACTIONS").as_deref() == Ok("true");
-        let execution_profile = if native_rollup0 { "rollup0-native" } else { profile.as_str() };
         let settings = json!({
-            "profile": execution_profile, "case": case, "l1": required("EEZ_L1_RPC_URL")?,
+            "profile": profile, "case": case, "l1": required("EEZ_L1_RPC_URL")?,
             "database_id": directory.path().file_name().unwrap().to_string_lossy(),
             "l1_chain_id": required("EEZ_L1_CHAIN_ID")?,
             "registry": required("EEZ_REGISTRY_ADDRESS")?, "rollup_id": required("EEZ_ROLLUP_ID")?,
@@ -107,9 +80,9 @@ impl Candidate {
             "--Eez.Enabled".into(),
             "true".into(),
             "--Eez.SkipConsensusLayerCalls".into(),
-            skip,
+            (!native).to_string(),
             "--Eez.Rollup0NativeSystemTransactions".into(),
-            native_rollup0.to_string(),
+            (!native).to_string(),
             "--Eez.FollowerEnabled".into(),
             "true".into(),
             "--Eez.L1RpcUrl".into(),
@@ -305,11 +278,6 @@ impl Candidate {
     ) -> Result<()> {
         self.observe(reference, minimum, phase, json!({"native_state": expected}))
             .await
-    }
-
-    pub fn system_nonce(&self, native_calls: u64) -> String {
-        let nonce = if self.settings["profile"] == "rollup0-native" { 0 } else { native_calls };
-        format!("{nonce:#x}")
     }
 
     pub async fn verify_unsettled(

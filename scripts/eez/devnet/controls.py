@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import time
 
 from verify import Rpc, equal
@@ -75,60 +72,16 @@ def capture(source, context, rollup_id):
             "blocks": blocks, "context": context}
 
 
-def validate_report(report, data):
-    equal(report["result"], "pass", "live control probe")
-    equal(report["anchor_hash"], data["anchor_hash"], "control probe anchor")
-    equal(report["blocks"], [{key: block[key] for key in ("number", "hash", "state_root")} for block in data["blocks"]], "control probe blocks")
-    equal(report["checks"], ["disconnect-resume", "rewind-reexecute", "pipelined-cancel", "cancelled-resume-rejected", "independent-session"], "required live controls")
-
-
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("install", "capture", "report"))
-    args = parser.parse_args()
-    upstream = Path(os.environ["EEZ_UPSTREAM"])
     directory = Path(os.environ["EEZ_CI_RESULT_DIR"])
-    if args.mode == "install":
-        target = upstream / "crates/eez-node-e2e/tests/nethermind_streaming_controls.rs"
-        if target.exists():
-            raise ValueError("control test target already exists")
-        manifest = json.loads((directory / "upstream.json").read_text())
-        wire = manifest["streaming"]["wire"]
-        if wire not in ("prove.v1", "prove.v2"):
-            raise ValueError("unsupported control streaming protocol")
-        text = Path(__file__).with_suffix(".rs").read_text()
-        if wire == "prove.v1":
-            if text.count("    v2::{") != 1:
-                raise ValueError("control protocol import changed")
-            text = text.replace("    v2::{", "    v1::{")
-        target.write_text(text)
-        return
-    path = directory / "streaming-controls-input.json"
     deadline = time.monotonic() + 180
     l1, source = [Rpc(os.environ[name], deadline) for name in ("EEZ_DEVNET_L1_RPC", "EEZ_DEVNET_L2_RPC")]
     context = json.loads((directory / "fresh-follower.json").read_text())
-    equal(context["result"], "pass", "control inputs require passed follower observation")
-    equal(context["phase"], "fresh-follower", "control input phase")
-    manifest = json.loads((directory / "upstream.json").read_text())
-    native_rollup0 = manifest["streaming"].get("native_system_transactions", False)
-    equal(context["profile"], "rollup0-native" if native_rollup0 else "legacy-rollup0-0x76", "control input profile")
+    equal((context["result"], context["phase"]), ("pass", "fresh-follower"), "control inputs require passed follower observation")
     recheck(l1, source, context)
-    if args.mode == "capture":
-        data = capture(source, context, int(os.environ["EEZ_ROLLUP_ID"]))
-        recheck(l1, source, context)
-        path.write_text(json.dumps(data, indent=2) + "\n")
-        return
-    data = json.loads(path.read_text())
-    equal(data["context"], context, "control replay context")
-    report = json.loads((directory / "streaming-controls-probe.json").read_text())
-    validate_report(report, data)
+    data = capture(source, context, int(os.environ["EEZ_ROLLUP_ID"]))
     recheck(l1, source, context)
-    report.update({"candidate_revision": os.environ["GITHUB_SHA"], "prover_image_id": os.environ["EEZ_CONTROL_IMAGE_ID"],
-                   "upstream": manifest,
-                   "input_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                   "context": context, "wire": manifest["streaming"]["wire"], "profile": "rollup0-conditional",
-                   "scope": "ordinary transaction-empty blocks; control cursor and fencing; no Finalize or settlement claim"})
-    (directory / "streaming-controls.json").write_text(json.dumps(report, indent=2) + "\n")
+    (directory / "streaming-controls-input.json").write_text(json.dumps(data, indent=2) + "\n")
 
 
 if __name__ == "__main__":

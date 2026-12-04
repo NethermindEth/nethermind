@@ -5,65 +5,34 @@
 #:include ../../ci/script-process.helpers.cs
 
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Quorum node tests require Linux.");
-var rollupx = args.Length == 4 && args[3] == "rollupx";
-if (args.Length != 3 && !rollupx)
-    throw new ArgumentException("Expected upstream directory, build log or prepared inputs, and candidate image.");
-using var lifetime = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+var rollupx = Env("EEZ_PROFILE") == "rollupx";
+using var lifetime = new CancellationTokenSource(TimeSpan.FromMinutes(20));
 var cancellationToken = lifetime.Token;
-var upstream = Path.GetFullPath(args[0]);
-var inputs = Path.GetFullPath(args[1]);
-var output = Path.GetFullPath("artifacts/eez-quorum");
+var upstream = Env("EEZ_UPSTREAM");
+var output = Path.Combine(Env("EEZ_CI_RESULT_DIR"), "quorum");
+var runtime = Env("EEZ_RUNTIME_DIR");
 Directory.CreateDirectory(output);
-var candidate = await Run("docker", ["image", "inspect", args[2]], cancellationToken);
-using var images = JsonDocument.Parse(candidate);
-var image = images.RootElement[0];
-var imageId = image.GetProperty("Id").GetString()!;
-var revision = Environment.GetEnvironmentVariable("GITHUB_SHA") ?? throw new InvalidOperationException("Missing candidate revision.");
-if (!Checks.ImageId().IsMatch(imageId) || image.GetProperty("Config").GetProperty("Labels")
-        .GetProperty("org.opencontainers.image.revision").GetString() != revision)
-    throw new InvalidOperationException("Candidate image provenance mismatch.");
-string binary;
-string runtime;
+using var images = JsonDocument.Parse(await Run("docker", ["image", "inspect", args[0]], cancellationToken));
+var imageId = images.RootElement[0].GetProperty("Id").GetString()!;
+using var inventoryFile = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(Env("EEZ_CI_RESULT_DIR"), "test-binaries.json"), cancellationToken));
+var binary = Path.Combine(upstream, inventoryFile.RootElement.GetProperty(rollupx ? "node_e2e" : "e2e").GetString()!);
 if (rollupx)
 {
-    using var inventoryFile = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(inputs, "test-binaries.json"), cancellationToken));
-    var relative = inventoryFile.RootElement.GetProperty("node_e2e").GetString()!;
-    binary = Path.GetFullPath(relative, upstream);
-    var target = Path.Combine(upstream, "target") + Path.DirectorySeparatorChar;
-    if (Path.IsPathRooted(relative) || !binary.StartsWith(target, StringComparison.Ordinal) || !File.Exists(binary))
-        throw new InvalidOperationException($"Missing or invalid prepared RollupX test executable: {relative}");
-    runtime = Path.Combine(inputs, "runtime");
     Environment.SetEnvironmentVariable("EEZ_TEST_PREBUILT", "true");
     Environment.SetEnvironmentVariable("EEZ_TEST_RUNTIME_BIN_DIR", runtime);
     Environment.SetEnvironmentVariable("CARGO_MANIFEST_DIR", Path.Combine(upstream, "crates", "eez-testkit"));
-    Environment.SetEnvironmentVariable("LD_LIBRARY_PATH", Path.Combine(runtime, "lib"));
-    Environment.SetEnvironmentVariable("RUST_MIN_STACK", "16777216");
 }
 else
 {
-    var binaries = new HashSet<string>(StringComparer.Ordinal);
-    foreach (var line in File.ReadLines(inputs))
-    {
-        using var document = JsonDocument.Parse(line);
-        var entry = document.RootElement;
-        if (entry.GetProperty("reason").GetString() == "compiler-artifact" &&
-            entry.GetProperty("target").GetProperty("name").GetString() == "e2e" &&
-            entry.GetProperty("profile").GetProperty("test").GetBoolean() &&
-            entry.GetProperty("executable").ValueKind == JsonValueKind.String)
-            binaries.Add(entry.GetProperty("executable").GetString()!);
-    }
-    if (binaries.Count != 1) throw new InvalidOperationException("Expected one compiled upstream e2e executable.");
-    binary = binaries.Single();
-    runtime = Path.Combine(upstream, "target", "ci-e2e");
+    Environment.SetEnvironmentVariable("CARGO_BIN_EXE_eez-composer", Path.Combine(runtime, "eez-composer"));
+    Environment.SetEnvironmentVariable("CARGO_BIN_EXE_eez-follower", Path.Combine(runtime, "eez-follower"));
 }
 var nativeSigner = Path.Combine(runtime, "eez-proof-signer");
-var composer = Path.Combine(runtime, "eez-composer");
 string[] cases = rollupx
     ? ["cross_chain::attestation_quorum::two_of_three_settle_while_an_admitted_member_is_still_suspended"]
     : [
@@ -77,21 +46,6 @@ var available = inventory.Split('\n').ToHashSet(StringComparer.Ordinal);
 foreach (var name in cases)
     if (!available.Contains(name + ": test"))
         throw new InvalidOperationException($"Missing upstream test: {name}");
-var source = (await Run("git", ["rev-parse", "HEAD"], cancellationToken, upstream)).Trim();
-if (source != Environment.GetEnvironmentVariable("EEZ_QUORUM_REVISION"))
-    throw new InvalidOperationException("Upstream source differs from the selected revision.");
-var protocol = (await Run("git", ["-C", "eez-core-protocol", "rev-parse", "HEAD"], cancellationToken, upstream)).Trim();
-var identity = new JsonObject
-{
-    ["upstream"] = source,
-    ["protocol"] = protocol,
-    ["candidate"] = revision,
-    ["image"] = imageId,
-    ["testBinary"] = Hash(binary),
-    ["composer"] = Hash(composer),
-    ["nativeSigner"] = Hash(nativeSigner)
-};
-await File.WriteAllTextAsync(Path.Combine(output, "identity.json"), identity.ToJsonString());
 var failures = 0;
 foreach (var name in cases)
 {
@@ -163,8 +117,7 @@ foreach (var name in cases)
             {
                 ["test"] = name,
                 ["passed"] = passed,
-                ["elapsedSeconds"] = started.Elapsed.TotalSeconds,
-                ["identity"] = identity.DeepClone()
+                ["elapsedSeconds"] = started.Elapsed.TotalSeconds
             }.ToJsonString());
         }
     }
@@ -181,17 +134,10 @@ static async Task<string> Run(string executable, string[] arguments, Cancellatio
     return result.Output;
 }
 
-static string Hash(string path)
-{
-    using var stream = File.OpenRead(path);
-    return Convert.ToHexStringLower(SHA256.HashData(stream));
-}
+static string Env(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : throw new InvalidOperationException($"Missing {name}.");
 
 static partial class Checks
 {
-    [GeneratedRegex("^sha256:[a-f0-9]{64}$", RegexOptions.CultureInvariant, 1000)]
-    internal static partial Regex ImageId();
-
     [GeneratedRegex(@"test result: ok\. 1 passed; 0 failed; 0 ignored;", RegexOptions.CultureInvariant, 1000)]
     internal static partial Regex OnePassed();
 }

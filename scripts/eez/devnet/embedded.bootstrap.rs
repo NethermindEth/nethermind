@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use super::{Candidate, peer};
+use super::Candidate;
 
 pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Result<()> {
     let started = Instant::now();
@@ -25,7 +25,7 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
     );
     let until = Instant::now() + Duration::from_secs(90);
     let pivot = loop {
-        let finalized = peer::rpc(
+        let finalized = rpc(
             &client,
             l1,
             "eth_getBlockByNumber",
@@ -44,7 +44,7 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
             tokio::time::sleep(Duration::from_millis(250)).await;
             continue;
         }
-        let logs = peer::rpc(&client, l1, "eth_getLogs", json!([{
+        let logs = rpc(&client, l1, "eth_getLogs", json!([{
             "address":settings["registry"], "fromBlock":format!("0x{:x}", settings["registry_deploy_block"].as_u64().context("deployment block missing")?),
             "toBlock":finalized["number"], "topics":[topic,format!("0x{rollup_id:064x}")]
         }])).await?;
@@ -70,7 +70,7 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
                 data.len() == 130 && data.starts_with("0x"),
                 "invalid settlement data"
             );
-            let candidate = peer::rpc(
+            let candidate = rpc(
                 &client,
                 &server.url(),
                 "eth_getBlockByHash",
@@ -97,7 +97,7 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
         .as_array()
         .context("native source transactions missing")?
     {
-        let receipt = peer::rpc(
+        let receipt = rpc(
             &client,
             &server.url(),
             "eth_getTransactionReceipt",
@@ -110,7 +110,7 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
         post_pivot_transactions > 0,
         "fixture must execute known transactions after the SNAP pivot"
     );
-    let enode = peer::rpc(&client, &server.url(), "admin_nodeInfo", json!([])).await?["enode"]
+    let enode = rpc(&client, &server.url(), "admin_nodeInfo", json!([])).await?["enode"]
         .as_str()
         .context("server enode missing")?
         .to_owned();
@@ -223,7 +223,7 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
     consumer
         .observe(reference, 1, "before-reorg", details.clone())
         .await?;
-    let advanced = peer::rpc(
+    let advanced = rpc(
         &client,
         &consumer.url(),
         "eth_getBlockByNumber",
@@ -271,6 +271,26 @@ pub async fn verify(server: &Candidate, reference: &str, settings: &Value) -> Re
         serde_json::to_vec_pretty(&result)?,
     )?;
     Ok(())
+}
+
+async fn rpc(client: &reqwest::Client, url: &str, method: &str, params: Value) -> Result<Value> {
+    let response: Value = client
+        .post(url)
+        .json(&json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    ensure!(
+        response.get("error").is_none(),
+        "{method}: {}",
+        response["error"]
+    );
+    response
+        .get("result")
+        .cloned()
+        .context("RPC result missing")
 }
 
 fn option(args: &mut Vec<String>, name: &str, value: String) {

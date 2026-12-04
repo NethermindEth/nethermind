@@ -7,13 +7,8 @@ import urllib.request
 
 HEADER = ("hash", "parentHash", "sha3Uncles", "miner", "stateRoot", "transactionsRoot", "receiptsRoot", "logsBloom", "difficulty", "number", "gasLimit", "gasUsed", "timestamp", "extraData", "mixHash", "nonce", "baseFeePerGas")
 RECEIPT = ("transactionHash", "transactionIndex", "blockHash", "blockNumber", "from", "to", "cumulativeGasUsed", "gasUsed", "contractAddress", "logsBloom", "status", "type", "effectiveGasPrice", "logs")
-SYSTEM = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee0076"
-NATIVE_SYSTEM = "0xfffffffffffffffffffffffffffffffffffffffe"
-EXECUTION_PROFILES = {
-    "rollup0": (SYSTEM, (0x76,), "legacy-rollup0-0x76"),
-    "rollup0-native": (NATIVE_SYSTEM, (0x45,), "rollup0-native"),
-    "rollupx": (NATIVE_SYSTEM, (0x45, 0x46), "rollupx-native"),
-}
+SYSTEM = "0xfffffffffffffffffffffffffffffffffffffffe"
+EXECUTION_PROFILES = {"rollup0": ((0x45,), "rollup0-native"), "rollupx": ((0x45, 0x46), "rollupx-native")}
 
 
 class RpcError(RuntimeError):
@@ -69,7 +64,7 @@ def registry(l1, address, calldata, snapshot):
     return "0x" + value[32:64].hex()
 
 
-def check_receipt(reference, candidate, transaction, block_hash, index, native_types=(0x76,)):
+def check_receipt(reference, candidate, transaction, block_hash, index, native_types):
     left = reference.call("eth_getTransactionReceipt", transaction["hash"])
     right = candidate.call("eth_getTransactionReceipt", transaction["hash"])
     if not isinstance(left, dict) or not isinstance(right, dict):
@@ -86,8 +81,8 @@ def check_receipt(reference, candidate, transaction, block_hash, index, native_t
             raise AssertionError("invalid successful native receipt accounting")
 
 
-def verify_prefix(reference, candidate, commitment, genesis, maximum, profile="rollup0"):
-    system, native_types, _ = EXECUTION_PROFILES[profile]
+def verify_prefix(reference, candidate, commitment, genesis, maximum, profile):
+    native_types = EXECUTION_PROFILES[profile][0]
     end = reference.call("eth_getBlockByHash", commitment, True)
     if not isinstance(end, dict) or end["hash"].lower() != commitment.lower():
         raise AssertionError("reference lacks registered endpoint")
@@ -128,12 +123,11 @@ def verify_prefix(reference, candidate, commitment, genesis, maximum, profile="r
         current = left["parentHash"]
     state_context = {"blockHash": commitment, "requireCanonical": True}
     for method in ("eth_getBalance", "eth_getTransactionCount"):
-        equal(reference.call(method, system, state_context), candidate.call(method, system, state_context), "native account " + method)
+        equal(reference.call(method, SYSTEM, state_context), candidate.call(method, SYSTEM, state_context), "native account " + method)
     return {"endpoint": commitment, "height": height, "verified_blocks": blocks, "verified_receipts": receipts, "verified_native_transactions": native}
 
 
 def check_genesis(reference, candidate, args):
-    system, _, _ = EXECUTION_PROFILES[args.profile]
     headers = []
     for node in (reference, candidate):
         equal(node.call("eth_chainId"), hex(args.l2_chain_id), "L2 chain identity")
@@ -144,12 +138,12 @@ def check_genesis(reference, candidate, args):
         headers.append(header)
     equal(headers[0]["stateRoot"], headers[1]["stateRoot"], "genesis state root")
     state = {"hash": args.genesis, "state_root": headers[0]["stateRoot"], "chain_id": args.l2_chain_id,
-             "system_account": system, "balance": "0x0", "nonce": "0x0"}
+             "system_account": SYSTEM, "balance": "0x0", "nonce": "0x0"}
     if args.genesis_evidence is None:
         equal(args.phase, "verify-eezl2-deployment", "genesis state requires initial deployment phase")
         for node in (reference, candidate):
-            equal(node.call("eth_getBalance", system, "0x0"), "0x0", "no native genesis funding")
-            equal(node.call("eth_getTransactionCount", system, "0x0"), "0x0", "native genesis nonce")
+            equal(node.call("eth_getBalance", SYSTEM, "0x0"), "0x0", "no native genesis funding")
+            equal(node.call("eth_getTransactionCount", SYSTEM, "0x0"), "0x0", "native genesis nonce")
     else:
         evidence = json.loads(args.genesis_evidence.read_text())
         equal(evidence.get("result"), "pass", "genesis evidence must be a passed observation")
@@ -170,7 +164,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--genesis-evidence", type=Path)
     parser.add_argument("--genesis-only", action="store_true")
-    parser.add_argument("--profile", choices=EXECUTION_PROFILES, default="rollup0")
+    parser.add_argument("--profile", choices=EXECUTION_PROFILES, required=True)
     args = parser.parse_args()
     deadline = time.monotonic() + 600
     l1, reference, candidate = [Rpc(url, deadline) for url in (args.l1, args.reference, args.candidate)]
@@ -200,7 +194,7 @@ def main():
         equal(candidate.call("eth_getBlockByNumber", hex(result["height"]), False)["hash"], commitment, "candidate canonical endpoint")
         if result["verified_native_transactions"] < args.minimum_native:
             raise AssertionError("required native scenarios produced no transactions")
-        result.update({"genesis_state": genesis_state, "phase": args.phase, "canonical_l1_hash": snapshot["hash"], "canonical_l1_number": snapshot["number"], "snapshot_attempts": attempts, "result": "pass", "profile": EXECUTION_PROFILES[args.profile][2]})
+        result.update({"genesis_state": genesis_state, "phase": args.phase, "canonical_l1_hash": snapshot["hash"], "canonical_l1_number": snapshot["number"], "snapshot_attempts": attempts, "result": "pass", "profile": EXECUTION_PROFILES[args.profile][1]})
         args.output.write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
         return

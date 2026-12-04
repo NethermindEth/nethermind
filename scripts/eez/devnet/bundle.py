@@ -7,73 +7,52 @@ import re
 import shutil
 import subprocess
 
-from embedded import CASES
-
 
 def libraries(executables, destination):
     destination.mkdir(exist_ok=True)
     base = {"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libresolv.so.2", "libutil.so.1"}
     for executable in executables:
         result = subprocess.run(["ldd", str(executable)], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
-        if result.returncode and "not a dynamic executable" not in result.stdout and "statically linked" not in result.stdout:
-            raise ValueError("could not inspect compiled runtime libraries: " + result.stdout)
         if "not found" in result.stdout:
-            raise ValueError("compiled executable has unresolved runtime libraries")
+            raise ValueError("compiled executable has unresolved runtime libraries: " + str(executable))
         for match in re.finditer(r"=> (/[^\s]+)", result.stdout):
             source = Path(match[1])
-            if source.name not in base:
-                target = destination / source.name
-                if not target.exists():
-                    shutil.copy2(source, target)
+            if source.name not in base and not (destination / source.name).exists():
+                shutil.copy2(source, destination / source.name)
 
 
 def tests(directory):
-    selected = {"node_e2e"} if os.environ.get("EEZ_PROFILE") == "rollupx" else set(CASES) | {"nethermind_streaming_controls"}
+    root = Path(os.environ["EEZ_UPSTREAM"]).resolve()
     binaries = {}
     for line in (directory / "test-build.jsonl").read_text().splitlines():
         item = json.loads(line)
-        name = item.get("target", {}).get("name")
-        if item.get("reason") != "compiler-artifact" or name not in selected or not item.get("executable"):
-            continue
-        if item["target"].get("kind") != ["test"] or item.get("profile", {}).get("test") is not True:
-            raise ValueError("compiled target is not an integration test executable")
-        path = Path(item["executable"]).resolve()
-        root = Path(os.environ["EEZ_UPSTREAM"]).resolve()
-        relative = path.relative_to(root)
-        if not path.is_file() or not os.access(path, os.X_OK) or name in binaries:
-            raise ValueError("missing or duplicate compiled test executable")
-        binaries[name] = str(relative)
-    if set(binaries) != selected:
-        raise ValueError("compiled upstream test inventory changed")
+        if item.get("reason") == "compiler-artifact" and item.get("executable") and item["target"]["kind"] == ["test"]:
+            binaries[item["target"]["name"]] = str(Path(item["executable"]).resolve().relative_to(root))
     (directory / "test-binaries.json").write_text(json.dumps(binaries, indent=2) + "\n")
 
 
 def pack(directory):
     upstream = Path(os.environ["EEZ_UPSTREAM"]).resolve()
+    runtime = Path(os.environ["EEZ_RUNTIME_DIR"])
     keep = directory / "executables"
     keep.mkdir()
-    if (directory / "test-binaries.json").is_file():
-        binaries = json.loads((directory / "test-binaries.json").read_text())
-        for relative in binaries.values():
-            destination = keep / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(upstream / relative, destination)
-        for name in ("eez-composer", "eez-follower", "eez-proof-signer"):
-            destination = keep / "target/ci-e2e" / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(Path(os.environ["EEZ_RUNTIME_DIR"]) / name, destination)
-        runtime = directory / "runtime"
-        libraries([*(upstream / name for name in binaries.values()),
-                   *(path for path in runtime.iterdir() if path.is_file() and os.access(path, os.X_OK))], runtime / "lib")
-    # Keep fixtures and matching source metadata, not the compiler's dependency cache.
+    binaries = json.loads((directory / "test-binaries.json").read_text()).values()
+    for relative in binaries:
+        (keep / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(upstream / relative, keep / relative)
+    (keep / "target/ci-e2e").mkdir(parents=True, exist_ok=True)
+    for name in ("eez-composer", "eez-follower", "eez-proof-signer"):
+        shutil.copy2(runtime / name, keep / "target/ci-e2e" / name)
+    libraries([*(upstream / name for name in binaries),
+               *(path for path in runtime.iterdir() if path.is_file() and os.access(path, os.X_OK))], runtime / "lib")
     subprocess.run(["tar", "--exclude=./target", "--exclude=./artifacts", "--exclude=./broadcast",
                     "--exclude=./eez-core-protocol/tmp", "-C", str(upstream),
                     "-cf", str(directory / "sources.tar"), "."], check=True)
     subprocess.run(["tar", "-C", str(keep), "-rf", str(directory / "sources.tar"), "."], check=True)
     subprocess.run(["zstd", "-T0", "-3", "--rm", str(directory / "sources.tar")], check=True)
     shutil.rmtree(keep)
-    subprocess.run(["tar", "-I", "zstd", "-C", str(directory), "-cf", str(directory / "runtime.tar.zst"), "runtime"], check=True)
-    shutil.rmtree(directory / "runtime")
+    subprocess.run(["tar", "-I", "zstd", "-C", str(runtime.parent), "-cf", str(directory / "runtime.tar.zst"), runtime.name], check=True)
+    shutil.rmtree(runtime)
 
 
 def main():

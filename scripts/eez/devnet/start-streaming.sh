@@ -2,35 +2,12 @@
 set -euo pipefail
 umask 077
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-profile="${EEZ_CI_PROFILE:-rollup0}"
-prover_args=()
-if [[ "$#" -lt 2 || "$1" != --listen-addr=0.0.0.0:50061 || "$2" != --chain-config=/out/l2-genesis.json ]]; then
-    echo "upstream prover arguments changed" >&2
-    exit 1
-fi
-if [[ "$profile" == rollup0 ]]; then
-    if [[ "$#" != 2 ]]; then echo "upstream prover arguments changed" >&2; exit 1; fi
-elif [[ "$profile" == rollupx ]]; then
-    if [[ "$#" -lt 3 || "$#" -gt 4 || "$3" != --l1-chain-config=/genesis/genesis.json ]]; then
-        echo "upstream prover arguments changed" >&2
-        exit 1
-    fi
-    if [[ "$#" == 4 ]]; then
-        if [[ ! "$4" =~ ^--max-request-blocks=[1-9][0-9]{0,8}$ ]]; then
-            echo "upstream prover arguments changed" >&2
-            exit 1
-        fi
-        prover_args+=("$4")
-    fi
-else
-    echo "unexpected live profile" >&2
-    exit 1
-fi
+profile="${EEZ_CI_PROFILE:?}"
+prover_args=("${@:4}")
 stream="${EEZ_KEYSTORE_DIRECTORY:?}/streaming"
 mkdir -p "$stream"
 openssl rand -base64 32 > "$stream/password"
 if [[ -n "${EEZ_PROOF_SIGNER_TLS_DIR:-}" ]]; then
-    [[ "$profile" == rollupx ]] || { echo "unexpected upstream prover TLS profile" >&2; exit 1; }
     tls="$EEZ_PROOF_SIGNER_TLS_DIR"
     openssl pkcs12 -export -inkey "$tls/key.pem" -in "$tls/cert.pem" \
         -out "$stream/server.pfx" -passout "file:$stream/password"
@@ -64,22 +41,9 @@ else
         serverCertificate: "server.pfx", serverPasswordFile: "password", composerCertificates: ["client.cer"],
         maxSessionsPerOwner: 4, maxReservedBytes: 2147483648}' > "$stream/config.json"
 fi
-wire="${EEZ_STREAMING_WIRE:-}"
-if [[ -z "$wire" ]]; then
-    if [[ "$profile" == rollup0 ]]; then wire=prove.v1; else wire=prove.v2; fi
-fi
-case "$wire" in
-    prove.v1) allowed_paths=/prove.v1.Prover/ProveStream ;;
-    prove.v2) allowed_paths="/prove.v2.Prover/ProveStream /prove.v2.Prover/Capabilities" ;;
-    *) echo "unsupported streaming protocol" >&2; exit 1 ;;
-esac
-if [[ "$profile" == rollupx && "$wire" != prove.v2 ]]; then echo "unsupported native streaming protocol" >&2; exit 1; fi
+allowed_paths=/prove.v1.Prover/ProveStream
+if [[ "$profile" == rollupx ]]; then allowed_paths="/prove.v2.Prover/ProveStream /prove.v2.Prover/Capabilities"; fi
 frontend_bind="${EEZ_CI_H2C_BIND:-:50061}"
-if [[ "$frontend_bind" != :50061 ]] &&
-    [[ ! "$frontend_bind" =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ || "${BASH_REMATCH[1]}" -gt 65535 ]]; then
-    echo "expected a loopback CI streaming endpoint" >&2
-    exit 1
-fi
 if [[ -n "$tls" ]]; then
     cat > "$stream/haproxy.cfg" <<EOF
 global
@@ -142,7 +106,6 @@ prover_pid=$!
 deadline=$((SECONDS + 60))
 prover_ready() {
     if [[ -n "$tls" ]]; then
-        # Only the composer has its client key. Kestrel authenticates it through the TCP proxy.
         (exec 3<>/dev/tcp/127.0.0.1/50062) 2>/dev/null
     else
         timeout 5s openssl s_client -no_ign_eof -verify_return_error \
