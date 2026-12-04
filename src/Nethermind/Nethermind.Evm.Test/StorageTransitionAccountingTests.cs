@@ -9,7 +9,6 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
-using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
@@ -55,7 +54,7 @@ public sealed class StorageTransitionAccountingTests
             Allocations = [],
             Genesis = Build.A.Block.WithBlobGasUsed(0).TestObject,
         };
-        IConfigProvider configProvider = TestStateBackend.ApplyDefaultBackend(new ConfigProvider());
+        IConfigProvider configProvider = new ConfigProvider();
 
         _container = new ContainerBuilder()
             .AddModule(new PseudoNethermindModule(chainSpec, configProvider, LimboLogs.Instance))

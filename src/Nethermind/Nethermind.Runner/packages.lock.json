@@ -714,8 +714,7 @@
           "Nethermind.Specs": "[2.4.0-preview, )",
           "Nethermind.State.Flat": "[2.4.0-preview, )",
           "Nethermind.State.Flat.History": "[2.4.0-preview, )",
-          "Nethermind.Synchronization": "[2.4.0-preview, )",
-          "Nethermind.Trie.PruningTrieStore": "[2.4.0-preview, )"
+          "Nethermind.Synchronization": "[2.4.0-preview, )"
         }
       },
       "nethermind.init.snapshot": {
@@ -1099,18 +1098,6 @@
           "NonBlocking": "[2.1.2, )"
         }
       },
-      "nethermind.trie.pruningtriestore": {
-        "type": "Project",
-        "dependencies": {
-          "Nethermind.Api": "[2.4.0-preview, )",
-          "Nethermind.Db.Rocks": "[2.4.0-preview, )",
-          "Nethermind.JsonRpc": "[2.4.0-preview, )",
-          "Nethermind.State.Flat": "[2.4.0-preview, )",
-          "Nethermind.Synchronization": "[2.4.0-preview, )",
-          "Nethermind.Trie": "[2.4.0-preview, )",
-          "NonBlocking": "[2.1.2, )"
-        }
-      },
       "nethermind.trustedinput": {
         "type": "Project",
         "dependencies": {
@@ -1159,7 +1146,8 @@
           "Nethermind.JsonRpc": "[2.4.0-preview, )",
           "Nethermind.Network.Discovery": "[2.4.0-preview, )",
           "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
-          "Nethermind.State": "[2.4.0-preview, )"
+          "Nethermind.State": "[2.4.0-preview, )",
+          "Nethermind.State.Flat": "[2.4.0-preview, )"
         }
       },
       "AspNetCore.HealthChecks.UI": {

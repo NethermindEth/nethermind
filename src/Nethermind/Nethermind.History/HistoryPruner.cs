@@ -127,7 +127,7 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
         IHeaderStore headerStore,
         IDbProvider dbProvider,
         IHistoryConfig historyConfig,
-        IPruningConfig pruningConfig,
+        IFlatDbConfig flatDbConfig,
         IStateBoundary stateBoundary,
         IBlocksConfig blocksConfig,
         ISyncConfig syncConfig,
@@ -156,7 +156,7 @@ public class HistoryPruner : IHistoryPruner, IAsyncDisposable
         _compactBlocksOnPrune = historyConfig.CompactBlocksOnPrune && historyConfig.Pruning == PruningModes.UseAncientBarriers;
         // An archive node keeps its access lists unless given a retention.
         _balPruningOnly = !_enabled
-            && (historyConfig.BalRetentionEpochs is not null || pruningConfig.Mode != PruningMode.None)
+            && (historyConfig.BalRetentionEpochs is not null || !flatDbConfig.HistoryEnabled)
             && specProvider.GetFinalSpec().BlockLevelAccessListsEnabled;
         _stateBoundary = stateBoundary;
         _pruningInterval = historyConfig.PruningInterval * SlotsPerEpoch;

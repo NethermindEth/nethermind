@@ -43,7 +43,6 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.State;
-using Nethermind.Trie;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -334,7 +333,6 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             minPoolSize: 4,
             concurrency: 3,
             parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(),
             caches,
             LimboLogs.Instance,
             handoff: true);
@@ -588,7 +586,6 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             minPoolSize: 4,
             concurrency: 3,
             parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(),
             caches,
             LimboLogs.Instance,
             handoff: true);
@@ -1423,7 +1420,7 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
                 return reader;
             }),
             minPoolSize: 4, concurrency: 3, parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(), caches, LimboLogs.Instance);
+            preBlockCaches: caches, logManager: LimboLogs.Instance);
 
         RunPreWarmCaches(preWarmer, block);
 
@@ -2156,7 +2153,6 @@ public class PrewarmerMempoolHandoffTests() : PrewarmerHandoffTestBase(Osaka.Ins
             minPoolSize: 4,
             concurrency: 3,
             parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(),
             caches,
             LimboLogs.Instance,
             senderRecovery: new LateSender(late, TestItem.AddressB),
