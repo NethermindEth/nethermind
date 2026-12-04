@@ -13,8 +13,9 @@ namespace Nethermind.Network;
 /// A TCP listener that accepts <see cref="IStreamSocket"/> connections.
 /// </summary>
 /// <remarks>
-/// Disposing the listener stops it: pending and later accepts fail with an <see cref="ObjectDisposedException"/> or an
-/// <see cref="OperationCanceledException"/>.
+/// Disposing the listener stops it: pending and later accepts fail with an <see cref="ObjectDisposedException"/>, an
+/// <see cref="OperationCanceledException"/>, or a <see cref="SocketException"/> with
+/// <see cref="SocketError.OperationAborted"/>.
 /// </remarks>
 public interface IStreamListener : IDisposable
 {

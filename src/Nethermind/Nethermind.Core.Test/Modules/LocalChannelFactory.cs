@@ -126,9 +126,9 @@ public class LocalChannelFactory(string networkGroup, INetworkConfig networkConf
 
         public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken)
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             while (_received.IsEmpty)
             {
-                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                 if (!await _incoming.Reader.WaitToReadAsync(cancellationToken) || buffer.IsEmpty)
                 {
                     return 0;
@@ -142,7 +142,8 @@ public class LocalChannelFactory(string networkGroup, INetworkConfig networkConf
 
             int length = Math.Min(buffer.Length, _received.Length);
             _received.Span[..length].CopyTo(buffer.Span);
-            _received = _received[length..];
+            // An empty slice would still hold the peer's array.
+            _received = length == _received.Length ? default : _received[length..];
             return length;
         }
 

@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Network.Config;
+using Nethermind.Network.Rlpx.Sockets;
 using NUnit.Framework;
 
 namespace Nethermind.Network.Test;
@@ -107,15 +108,38 @@ public class LocalChannelFactoryTests
     }
 
     [Test]
-    public void Fails_a_pending_accept_when_the_listener_is_disposed()
+    public async Task Fails_a_receive_when_closed_with_bytes_left_unread()
     {
-        (LocalChannelFactory listenerFactory, _) = CreateFactories();
-        IStreamListener listener = Listen(listenerFactory);
+        await using Connection connection = await Connection.OpenAsync();
+        await connection.Dialer.SendAsync(new byte[] { 1, 2 }, CancellationToken.None);
+        Assert.That(await ReceiveAsync(connection.Accepted, 1), Is.EqualTo(new byte[] { 1 }));
+
+        connection.Accepted.Dispose();
+
+        Assert.That(async () => await connection.Accepted.ReceiveAsync(new byte[4], CancellationToken.None), Throws.InstanceOf<ObjectDisposedException>());
+    }
+
+    [Test]
+    public async Task Fails_a_pending_accept_when_the_listener_is_disposed([Values] bool tcp)
+    {
+        IStreamListener listener;
+        if (tcp)
+        {
+            listener = new TcpStreamListener(new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp));
+            listener.Listen(new IPEndPoint(IPAddress.Loopback, 0), 1);
+        }
+        else
+        {
+            listener = Listen(CreateFactories().Listener);
+        }
+
         ValueTask<IStreamSocket> accept = listener.AcceptAsync(CancellationToken.None);
 
         listener.Dispose();
 
-        Assert.That(async () => await accept.AsTask().WaitAsync(Timeout), Throws.InstanceOf<ObjectDisposedException>());
+        Exception? exception = await Assert.CatchAsync(async () => await accept.AsTask().WaitAsync(Timeout));
+        Assert.That(exception, Is.InstanceOf<ObjectDisposedException>().Or.InstanceOf<OperationCanceledException>()
+            .Or.Matches<Exception>(e => e is SocketException { SocketErrorCode: SocketError.OperationAborted }));
     }
 
     private static (LocalChannelFactory Listener, LocalChannelFactory Dialer) CreateFactories()
