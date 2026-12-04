@@ -113,7 +113,7 @@ public sealed class PostBatchPoster(
         {
             transaction.Type = TxType.Blob;
             transaction.MaxFeePerBlobGas = blobFee;
-            (transaction.BlobVersionedHashes, transaction.NetworkWrapper) = (IBlobProofsManager.For(sidecar!.Version).ComputeHashes(sidecar), sidecar);
+            transaction.BlobVersionedHashes = IBlobProofsManager.For(sidecar!.Version).ComputeHashes(sidecar);
         }
 
         if (!signer.TrySign(transaction))
@@ -121,7 +121,7 @@ public sealed class PostBatchPoster(
             throw new EezSequencerException($"The poster key {settings.Poster} did not sign the batch.");
         }
 
-        byte[] raw = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
+        byte[] raw = MempoolTxDecoder.Instance.Encode(new MempoolTransaction(transaction, sidecar), RlpBehaviors.SkipTypedWrapping);
         Hash256 hash = blobs is null ? Keccak.Compute(raw) : Keccak.Compute(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
         return new SignedPostBatch(raw, hash, nonce, tip, maxFee);
     }
