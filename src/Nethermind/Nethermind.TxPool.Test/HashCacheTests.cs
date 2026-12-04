@@ -61,13 +61,15 @@ public class HashCacheTests
         cache.SetForCurrentBlock(rejected);
         cache.SetInvalidBlobProofs(rejected);
 
-        // Hashes in the rejected hash's set of a 128-set cache, but in other sets of the 2048-set current block cache.
+        // Hashes in the rejected hash's set of the old 1024-entry marker cache, but in other sets of the
+        // 16384-entry current block cache. The cache has 8 entries per set.
+        const long OldMarkerSetMask = 1024 / 8 - 1, CurrentBlockSetMask = 1024 * 16 / 8 - 1;
         int added = 0;
         for (int i = 0; added < 32; i++)
         {
             Hash256 other = Keccak.Compute(i.ToString());
             long code = other.ValueHash256.GetHashCode64();
-            if ((code & 127) != (rejectedCode & 127) || (code & 2047) == (rejectedCode & 2047)) continue;
+            if ((code & OldMarkerSetMask) != (rejectedCode & OldMarkerSetMask) || (code & CurrentBlockSetMask) == (rejectedCode & CurrentBlockSetMask)) continue;
 
             cache.SetForCurrentBlock(other);
             cache.SetInvalidBlobProofs(other);

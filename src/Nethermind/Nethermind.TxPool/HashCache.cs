@@ -36,7 +36,8 @@ namespace Nethermind.TxPool
         // Current-block hashes rejected for their sidecar (InvalidBlobProofs, or Invalid with
         // TxFilteringState.SidecarRejected): the hash does not cover the sidecar, so only these may be
         // forgotten for another copy to be judged. Sized like the current block cache, so a hash maps to the same
-        // set in both and filling a marker set also fills the matching current block set.
+        // set in both: markers in other current block sets do not evict it. Each cache still picks its own entry
+        // to evict, so a full marker set can lose a marker whose current block entry stays.
         private readonly AssociativeKeyCache<ValueHash256> _invalidBlobProofsCache = new(
             SafeCapacity);
 
