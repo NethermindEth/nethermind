@@ -660,8 +660,6 @@ static partial class RuleBot
         if (!string.IsNullOrEmpty(githubOutput)) File.AppendAllText(githubOutput, $"solutions={solutions}\n", StrictUtf8);
     }
 
-    internal static string FixDenyTools() => string.Join(',', FixDeniedPrefixes.Select(prefix => $"Edit({prefix}**)"));
-
     private static void Hits(string logs, string root, string idList, string outPath, string? generatedLogs = null, string? generatedId = null)
     {
         if (generatedLogs is null != generatedId is null) throw new BotExit(2, "rule-bot hits: --generated-logs and --generated-id must be used together");
@@ -1150,8 +1148,7 @@ static partial class RuleBot
     private static async Task<int> Logged(string log, string[] argv, CancellationToken token) =>
         (await Exec(["bash", "-c", "log=$1; shift; exec \"$@\" > \"$log\" 2>&1", "route-b", log, .. argv], false, token)).Code;
 
-    internal static string RouteBTools(string resultPath) =>
-        $"Read,Glob,Grep,Edit(src/Nethermind/Nethermind.Analyzers/**),Edit(src/Nethermind/Nethermind.Analyzers.Test/**),Edit(/{resultPath}),Bash(dotnet build:*),Bash(dotnet test:*)";
+    internal const string RouteBTools = "Read,Edit,Write,Glob,Grep,Bash(dotnet build:*),Bash(dotnet test:*)";
 
     private static async Task<bool> RouteBAttempt(string data, string id, QueuedCluster entry, Dictionary<string, Gate> gates, RouteBState state, string statePath, CancellationToken token)
     {
@@ -1160,9 +1157,8 @@ static partial class RuleBot
         var examplesPath = Path.Combine(data, "route-b-examples.json");
         Save(examplesPath, gates.GetValueOrDefault(cluster)?.Examples ?? []);
         File.Delete(resultPath);
-        var tools = RouteBTools(resultPath);
         var generation = await Logged(Path.Combine(data, $"analyzer-llm-{cluster}.log"),
-            [Path.Combine(Home, "llm.sh"), Path.Combine(Home, "prompts", "analyzer.txt"), tools, $"ID={id}", $"CLUSTER={cluster}", $"WHY={entry.Why}", $"EXAMPLES={examplesPath}", $"RESULT={resultPath}"], token);
+            [Path.Combine(Home, "llm.sh"), Path.Combine(Home, "prompts", "analyzer.txt"), RouteBTools, $"ID={id}", $"CLUSTER={cluster}", $"WHY={entry.Why}", $"EXAMPLES={examplesPath}", $"RESULT={resultPath}"], token);
         Console.WriteLine($"route-b: {cluster} generation exit {generation}");
         if (generation == 3) throw new BotExit(1, $"route-b: {cluster} generation stopped because Claude's file writes were refused, see analyzer-llm-{cluster}.log");
 
@@ -1296,7 +1292,6 @@ static partial class RuleBot
         ["body"] = new(["data", "out"], ["head"], []),
         ["solutions"] = new([], ["workflows", "github-output"], []),
         ["package"] = new(["data"], ["github-output"], []),
-        ["deny-tools"] = new([], [], []),
         ["route-b"] = new(["data"], [], [])
     };
 
@@ -1370,8 +1365,7 @@ static partial class RuleBot
                 case "body": Body(values["data"], Opt("head"), values["out"]); return 0;
                 case "solutions": SolutionsCommand(Opt("workflows") ?? ".github/workflows", Opt("github-output")); return 0;
                 case "package": PackageCommand(values["data"], Opt("github-output")); return 0;
-                case "route-b": await RouteB(values["data"], token); return 0;
-                default: Console.WriteLine(FixDenyTools()); return 0;
+                default: await RouteB(values["data"], token); return 0;
             }
         }
         catch (BotExit exit)

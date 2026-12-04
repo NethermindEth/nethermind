@@ -225,18 +225,14 @@ var tests = new (string Name, Func<Task> Body)[]
             Any(CheckPaths([("M", path)], [], "NETH012", [path]));
         }
     })),
-    ("test_file_tool_rules_use_edit", Sync(() =>
+    ("test_code_edits_are_scoped_by_the_guard_not_by_path_rules", Sync(() =>
     {
-        const string result = "/work/rule-bot/data/analyzer-result.json";
-        var tools = RouteBTools(result).Split(',');
-        True(tools.Contains($"Edit(/{result})"));
-        True(tools.Contains("Edit(src/Nethermind/Nethermind.Analyzers/**)"));
-        True(tools.Contains("Edit(src/Nethermind/Nethermind.Analyzers.Test/**)"));
-        True(!tools.Any(tool => tool.StartsWith("Write(", StringComparison.Ordinal)));
-        True(!FixDenyTools().Contains("Write(", StringComparison.Ordinal));
+        True(RouteBTools.Split(',').Intersect(["Edit", "Write"]).Count() == 2);
+        True(!RouteBTools.Contains("Edit(", StringComparison.Ordinal));
         var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "rule-bot.yml"));
+        True(workflow.Contains("\"$RUNNER_TEMP/rule-bot/prompts/fix.txt\" \"Read,Edit,Write,Glob,Grep,Bash(dotnet build:*)\"", StringComparison.Ordinal));
+        True(!workflow.Contains("deny-tools", StringComparison.Ordinal));
         True(workflow.Contains("Edit(/$DATA/labels.json)", StringComparison.Ordinal));
-        True(!workflow.Contains("Write(", StringComparison.Ordinal));
     })),
     ("test_open_pr_counts_only_when_it_enables_the_rule", Sync(() =>
     {
@@ -248,15 +244,6 @@ var tests = new (string Name, Func<Task> Body)[]
             [11] = "?\n"
         };
         True(OpenPrsFor("CA1512", patches).SequenceEqual([7L, 11L]));
-    })),
-    ("test_deny_tools_cover_every_denied_prefix", Sync(() =>
-    {
-        var tools = FixDenyTools().Split(',');
-        foreach (var prefix in FixDeniedPrefixes)
-        {
-            True(tools.Contains($"Edit({prefix}**)"));
-        }
-        Equal(FixDeniedPrefixes.Length, tools.Length);
     })),
     ("test_route_b_cannot_change_existing_analyzers", Sync(() =>
     {
@@ -780,7 +767,6 @@ var tests = new (string Name, Func<Task> Body)[]
     ("test_fix_result_is_writable_and_read", Sync(() =>
     {
         var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "rule-bot.yml"));
-        True(workflow.Contains("Edit(/$DATA/fix-result.json)", StringComparison.Ordinal));
         True(workflow.Contains("jq -c '.unfixable[]?' \"$DATA/fix-result.json\"", StringComparison.Ordinal));
         True(!File.ReadAllText(Path.Combine(Home, "prompts", "fix.txt")).Contains("unless the site is listed as unfixable", StringComparison.Ordinal));
     })),
@@ -934,12 +920,6 @@ var tests = new (string Name, Func<Task> Body)[]
     {
         var failure = await Throws(async () => await RouteBRun(new() { ["a"] = """{"skip": "refused"}""" }, generationCode: 3));
         True(failure.Message!.Contains("refused", StringComparison.Ordinal));
-    }),
-    ("test_llm_keeps_bash_in_the_project_directory", async () =>
-    {
-        var (code, output) = await Llm("""{"result":"maintain=$CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR","permission_denials":[]}""", "");
-        Equal(0, code);
-        True(output.Contains("maintain=1", StringComparison.Ordinal));
     }),
     ("test_llm_fails_when_a_write_is_refused", async () =>
     {

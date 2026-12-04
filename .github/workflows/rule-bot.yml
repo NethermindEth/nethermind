@@ -440,9 +440,7 @@ jobs:
           SOLUTIONS: ${{ needs.propose.outputs.rebuild }}
           RULE_BOT_EXPECT_EDITS: '*.cs'
         run: |
-          RULE_BOT_DENY=$("$RUNNER_TEMP/rule-bot/rule-bot" deny-tools)
-          export RULE_BOT_DENY
-          bash "$RUNNER_TEMP/rule-bot/llm.sh" "$RUNNER_TEMP/rule-bot/prompts/fix.txt" "Read,Glob,Grep,Edit(src/**/*.cs),Edit(tools/**/*.cs),Edit(/$DATA/fix-result.json),Bash(dotnet build:*)" \
+          bash "$RUNNER_TEMP/rule-bot/llm.sh" "$RUNNER_TEMP/rule-bot/prompts/fix.txt" "Read,Edit,Write,Glob,Grep,Bash(dotnet build:*)" \
             "IDS=$IDS" "HITS=$DATA/fix-hits.txt" "SOLUTIONS=$SOLUTIONS" "RESULT=$DATA/fix-result.json" > "$DATA/fix-llm.log" 2>&1 || { tail -n 40 "$DATA/fix-llm.log"; exit 1; }
           git diff --stat
 
