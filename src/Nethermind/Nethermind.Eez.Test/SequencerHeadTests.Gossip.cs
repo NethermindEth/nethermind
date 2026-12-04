@@ -347,6 +347,66 @@ public partial class SequencerHeadTests
     }
 
     [Test]
+    public async Task Local_publish_goes_out_without_author_fields()
+    {
+        EezConfig config = new()
+        {
+            FollowerEnabled = true,
+            PeerSyncEnabled = true,
+            RegistryAddress = Registry.ToString(),
+            SequencerP2PSigner = Signer.ToString(),
+            RollupId = 1,
+            L1RpcUrl = "http://127.0.0.1:8545",
+            SequencerP2PHost = "127.0.0.1",
+            SequencerP2PPort = 0
+        };
+        await using IContainer container = GossipContainer(config);
+        EezPeerNetwork network = container.Resolve<EezPeerNetwork>();
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(20));
+        await network.Start(deadline.Token);
+        WireHeadSender wire = new();
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<PeerStore>()
+            .AddSingleton<IProtocolStackSettings, ProtocolStackSettings>()
+            .AddSingleton<MultiplexerSettings>()
+            .AddSingleton<MultistreamProtocol>()
+            .AddSingleton(wire)
+            .BuildServiceProvider();
+        await using WireHeadFactoryBuilder builder = new(services);
+        await using ILocalPeer subscriber = builder.Build().Create(new Identity());
+        ISession session = await subscriber.DialAsync(network.ListenAddresses[0], deadline.Token);
+        Task stream = session.DialAsync(wire, deadline.Token);
+        try
+        {
+            IChannel outbound = await wire.Ready.Task.WaitAsync(deadline.Token);
+            GossipRpc subscribe = new() { Subscriptions = { new GossipRpc.Types.SubOpts { Subscribe = true, Topicid = _codec.Topic } } };
+            await outbound.WriteSizeAndProtobufAsync(subscribe).AsTask().WaitAsync(deadline.Token);
+            IChannel inbound = await wire.Inbound.Task.WaitAsync(deadline.Token);
+            GossipRpc received;
+            do received = await inbound.ReadPrefixedProtobufAsync(GossipRpc.Parser, deadline.Token);
+            while (received.Control is null || !received.Control.Graft.Any(graft => graft.TopicID == _codec.Topic));
+
+            network.Publish(Compressed);
+
+            do received = await inbound.ReadPrefixedProtobufAsync(GossipRpc.Parser, deadline.Token);
+            while (received.Publish.Count == 0);
+            Message published = received.Publish[0];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That((published.Topic, published.Data.ToByteArray()), Is.EqualTo((_codec.Topic, Compressed)));
+                Assert.That((published.HasFrom, published.HasSeqno, published.HasSignature, published.HasKey), Is.EqualTo((false, false, false, false)),
+                    "StrictNoSign peers throttle a message that carries author fields");
+            }
+        }
+        finally
+        {
+            await session.DisconnectAsync();
+            try { await stream.WaitAsync(deadline.Token); }
+            catch (OperationCanceledException) when (stream.IsCanceled) { }
+        }
+    }
+
+    [Test]
     public async Task Accepted_head_wakes_the_driver_but_invalid_or_repeated_messages_do_not([Values] bool malformed)
     {
         EezConfig config = new()
@@ -494,7 +554,13 @@ public partial class SequencerHeadTests
             await channel;
         }
 
-        public async Task ListenAsync(IChannel channel, ISessionContext context) => await channel;
+        internal TaskCompletionSource<IChannel> Inbound { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task ListenAsync(IChannel channel, ISessionContext context)
+        {
+            Inbound.TrySetResult(channel);
+            await channel;
+        }
     }
 
     private sealed class MemoryGossipChannel(byte[] input) : IChannel

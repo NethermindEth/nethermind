@@ -23,6 +23,9 @@ namespace Nethermind.Eez.Network;
 /// </summary>
 public sealed class SequencerHeadPublisher : IDisposable
 {
+    private const UnixFileMode OthersAccess = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
     private readonly SequencerHeadCodec _codec;
     private readonly Action<byte[]> _publish;
     private readonly IBlockTree _blockTree;
@@ -54,6 +57,13 @@ public sealed class SequencerHeadPublisher : IDisposable
         PrivateKey key;
         try
         {
+            if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) & OthersAccess) != 0)
+            {
+                throw new InvalidConfigurationException(
+                    $"{nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} must be readable by its owner only (chmod 600).",
+                    ExitCodes.ConflictingConfigurations);
+            }
+
             key = new PrivateKey(File.ReadAllText(path).Trim());
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
@@ -83,7 +93,7 @@ public sealed class SequencerHeadPublisher : IDisposable
     private void OnHead(BlockHeader head)
     {
         if (head.Hash == _signed) return;
-        byte[] message;
+        byte[]? message;
         try
         {
             Block? block = _blockTree.FindBlock(head.Hash!, BlockTreeLookupOptions.None);
@@ -103,13 +113,19 @@ public sealed class SequencerHeadPublisher : IDisposable
 
         _counter++;
         _signed = head.Hash;
+        if (message is null)
+        {
+            if (_logger.IsWarn) _logger.Warn($"EEZ head {head.ToString(BlockHeader.Format.Short)} is not published: it exceeds {SequencerHeadCodec.MaxMessageSize} bytes.");
+            return;
+        }
+
         try
         {
             _publish(message);
         }
         catch (Exception exception)
         {
-            if (_logger.IsDebug) _logger.Debug($"EEZ head {head.ToString(BlockHeader.Format.Short)} was not published: {exception.Message}");
+            if (_logger.IsWarn) _logger.Warn($"EEZ head {head.ToString(BlockHeader.Format.Short)} was not published: {exception.Message}");
         }
     }
 

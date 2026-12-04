@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
 using Nethermind.Eez.Execution;
@@ -41,8 +42,7 @@ public class SequencerHeadPublisherTests
         _heads = new FollowerHeads(Substitute.For<IEezL2Engine>(), _chain, _chain.Genesis!);
         _clock = new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)StartMs).UtcDateTime);
         _published = [];
-        SequencerHeadCodec codec = new(1337, TestItem.AddressA, 1, TestItem.PrivateKeyB.Address, Rules.TransactionDecoder, Rules.SystemTransactionType);
-        _publisher = new SequencerHeadPublisher(codec, _published.Add, _chain, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, LimboLogs.Instance);
+        _publisher = new SequencerHeadPublisher(Codec(), _published.Add, _chain, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, LimboLogs.Instance);
     }
 
     [TearDown]
@@ -71,6 +71,51 @@ public class SequencerHeadPublisherTests
     }
 
     [Test]
+    public async Task Published_heads_decode_to_the_signed_claim_and_block()
+    {
+        await _heads.SetHead(Block(2));
+        _publisher.Enable(_heads);
+        await _heads.SetHead(Block(3));
+        SequencerHeadCodec codec = Codec();
+
+        VerifiedSequencerHead?[] decoded = [.. _published.Select(message => codec.TryDecode(message, out VerifiedSequencerHead? head) ? head : null)];
+
+        BlockHeader[] expected = [Block(2), Block(3)];
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decoded.Select(static head => head?.Claim), Is.EqualTo(expected.Select(static (header, i) =>
+                (SequencerHeadClaim?)new SequencerHeadClaim(1, header.Number, header.Hash!, header.ParentHash!, StartMs, (ulong)i + 1))),
+                "each head is signed as followers check it");
+            Assert.That(decoded.Select(static head => head?.Signer), Is.EqualTo(new[] { TestItem.PrivateKeyB.Address, TestItem.PrivateKeyB.Address }),
+                "the signature recovers the head key's address");
+            Assert.That(decoded.Select(static head => head?.Block.Hash), Is.EqualTo(expected.Select(static header => header.Hash)), "the block is the signed head");
+        }
+    }
+
+    [Test]
+    public async Task Skips_a_head_over_the_message_limit_with_a_warning_and_uses_its_counter()
+    {
+        Block oversized = Build.A.Block.WithNumber(1).WithParent(_chain.Genesis!).WithExtraData(new byte[SequencerHeadCodec.MaxMessageSize]).TestObject;
+        Block next = Build.A.Block.WithNumber(2).WithParent(oversized).TestObject;
+        IBlockTree tree = Substitute.For<IBlockTree>();
+        tree.FindBlock(oversized.Hash!, BlockTreeLookupOptions.None).Returns(oversized);
+        tree.FindBlock(next.Hash!, BlockTreeLookupOptions.None).Returns(next);
+        TestLogger logger = new();
+        FollowerHeads heads = new(Substitute.For<IEezL2Engine>(), tree, oversized.Header);
+        using SequencerHeadPublisher publisher = new(Codec(), _published.Add, tree, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock,
+            new OneLoggerLogManager(new ILogger(logger)));
+
+        publisher.Enable(heads);
+        await heads.SetHead(next.Header);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Claims().Select(static claim => (claim.Number, claim.Counter)), Is.EqualTo(new[] { (2UL, 2UL) }), "no peer accepts the oversized head");
+            Assert.That(logger.LogList, Has.One.Contains("exceeds"), "an unpublishable head is reported");
+        }
+    }
+
+    [Test]
     public async Task Signs_a_rewind_but_not_a_move_that_keeps_the_head()
     {
         _publisher.Enable(_heads);
@@ -92,22 +137,28 @@ public class SequencerHeadPublisherTests
     }
 
     [Test]
-    public async Task A_failed_publish_does_not_reach_the_forkchoice()
+    public async Task A_failed_publish_is_a_warning_and_does_not_reach_the_forkchoice()
     {
-        SequencerHeadCodec codec = new(1337, TestItem.AddressA, 1, TestItem.PrivateKeyB.Address, Rules.TransactionDecoder, Rules.SystemTransactionType);
-        using SequencerHeadPublisher publisher = new(codec, static _ => throw new InvalidOperationException("no peers"), _chain,
-            new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, LimboLogs.Instance);
+        TestLogger logger = new() { IsDebug = false };
+        using SequencerHeadPublisher publisher = new(Codec(), static _ => throw new InvalidOperationException("router stopped"), _chain,
+            new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, new OneLoggerLogManager(new ILogger(logger)));
         publisher.Enable(_heads);
 
         await _heads.SetHead(Block(4));
 
-        Assert.That(_heads.Head.Number, Is.EqualTo(4));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_heads.Head.Number, Is.EqualTo(4));
+            Assert.That(logger.LogList, Has.Exactly(2).Contains("was not published: router stopped"), "the operator sees each head that did not go out");
+        }
     }
 
     [TestCase("signer", false, TestName = "ReadKey_KeyOfTheSigner_ReturnsIt")]
     [TestCase("other", true, TestName = "ReadKey_KeyOfAnotherAccount_Refuses")]
     [TestCase("garbage", true, TestName = "ReadKey_NotAKey_RefusesWithoutEchoingIt")]
     [TestCase("missing", true, TestName = "ReadKey_MissingFile_Refuses")]
+    [TestCase("groupReadable", true, TestName = "ReadKey_GroupReadableFile_Refuses")]
+    [TestCase("worldReadable", true, TestName = "ReadKey_WorldReadableFile_Refuses")]
     public void ReadKey_ChecksTheSignerAddress(string content, bool refused)
     {
         string path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
@@ -115,11 +166,23 @@ public class SequencerHeadPublisherTests
         {
             string text = content switch
             {
-                "signer" => TestItem.PrivateKeyB.ToString() + "\n",
+                "signer" or "groupReadable" or "worldReadable" => TestItem.PrivateKeyB.ToString() + "\n",
                 "other" => TestItem.PrivateKeyC.ToString(),
                 _ => "not-a-secret-key",
             };
-            if (content != "missing") File.WriteAllText(path, text);
+            if (content != "missing")
+            {
+                File.WriteAllText(path, text);
+                if (!OperatingSystem.IsWindows())
+                {
+                    File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | content switch
+                    {
+                        "groupReadable" => UnixFileMode.GroupRead,
+                        "worldReadable" => UnixFileMode.OtherRead,
+                        _ => UnixFileMode.None,
+                    });
+                }
+            }
             if (refused)
             {
                 Assert.That(() => SequencerHeadPublisher.ReadKey(path, TestItem.PrivateKeyB.Address),
@@ -136,6 +199,9 @@ public class SequencerHeadPublisherTests
             File.Delete(path);
         }
     }
+
+    private static SequencerHeadCodec Codec() =>
+        new(1337, TestItem.AddressA, 1, TestItem.PrivateKeyB.Address, Rules.TransactionDecoder, Rules.SystemTransactionType);
 
     private BlockHeader Block(ulong number) => _chain.FindHeader(number, BlockTreeLookupOptions.None)!;
 

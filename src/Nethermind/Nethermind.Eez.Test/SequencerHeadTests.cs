@@ -60,7 +60,7 @@ public partial class SequencerHeadTests
     {
         VerifiedSequencerHead head = Decode(Compressed);
         using PrivateKey key = new(SignerKey);
-        byte[] published = _codec.Encode(Claim, key, head.Block);
+        byte[] published = _codec.Encode(Claim, key, head.Block)!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That(Snappy.DecompressToArray(published), Is.EqualTo(Envelope));
@@ -285,6 +285,21 @@ public partial class SequencerHeadTests
             Assert.That(head.Block.Transactions[0].Hash, Is.EqualTo(transaction.Hash));
             Assert.That(_codec.TryDecode(EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([unwrapped])), out _), Is.False);
         }
+    }
+
+    [Test]
+    public void Accepts_a_signed_set_code_transaction()
+    {
+        AuthorizationTuple authorization = new EthereumEcdsa(1337).Sign(TestItem.PrivateKeyB, 1337, TestItem.AddressC, 0);
+        Transaction transaction = Build.A.Transaction.WithType(TxType.SetCode).WithChainId(1337).WithTo(TestItem.AddressB)
+            .WithAuthorizationCode(authorization).SignedAndResolved(TestItem.PrivateKeyA).TestObject;
+        byte[][] header = HeaderFields();
+        header[4] = Rlp.Encode(TxTrie.CalculateRoot([transaction]));
+
+        VerifiedSequencerHead head = Decode(EncodeBlock(header, transactions: RlpTestHelper.EncodeSequence([TxDecoder.Instance.Encode(transaction)])));
+
+        Assert.That((head.Block.Transactions[0].Type, head.Block.Transactions[0].Hash), Is.EqualTo((TxType.SetCode, transaction.Hash)),
+            "the 0x04 transactions of the profile ride on the overlay");
     }
 
     [TestCase(0x45, "0x4200000000000000000000000000000000000007", true, TestName = "Accepts a 0x45 system transaction to EEZL2")]

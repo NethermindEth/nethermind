@@ -96,8 +96,11 @@ internal sealed class SequencerHeadCodec
     }
 
     /// <summary>Signs <paramref name="claim"/> for <paramref name="block"/>.</summary>
-    /// <returns>The compressed envelope to publish.</returns>
-    internal byte[] Encode(in SequencerHeadClaim claim, PrivateKey key, Block block)
+    /// <returns>
+    /// The compressed envelope to publish, or <see langword="null"/> when the envelope or its compressed form exceeds
+    /// <see cref="MaxMessageSize"/>, which no peer accepts.
+    /// </returns>
+    internal byte[]? Encode(in SequencerHeadClaim claim, PrivateKey key, Block block)
     {
         Signature signature = Signer.Sign(key, SigningHash(claim).ValueHash256);
         byte[] signatureBytes = [.. signature.Bytes, (byte)signature.V];
@@ -105,6 +108,7 @@ internal sealed class SequencerHeadCodec
         int claimLength = Rlp.LengthOf(claim.RollupId) + Rlp.LengthOf(claim.Number) + Rlp.LengthOf(claim.BlockHash)
             + Rlp.LengthOf(claim.ParentHash) + Rlp.LengthOf(claim.EpochMs) + Rlp.LengthOf(claim.Counter);
         int contentLength = Rlp.LengthOfSequence(claimLength) + Rlp.LengthOf(signatureBytes) + Rlp.LengthOf(blockBytes);
+        if (Rlp.LengthOfSequence(contentLength) > MaxMessageSize) return null;
         byte[] envelope = new byte[Rlp.LengthOfSequence(contentLength)];
         RlpWriter writer = RlpWriter.ContentWriter(envelope);
         RlpSequence outer = writer.StartSequence(contentLength);
@@ -119,7 +123,8 @@ internal sealed class SequencerHeadCodec
         writer.Encode(signatureBytes);
         writer.Encode(blockBytes);
         writer.EndSequence(outer);
-        return Snappy.CompressToArray(envelope);
+        byte[] compressed = Snappy.CompressToArray(envelope);
+        return compressed.Length > MaxMessageSize ? null : compressed;
     }
 
     internal bool TryDecode(ReadOnlySpan<byte> compressed, [NotNullWhen(true)] out VerifiedSequencerHead? head)
