@@ -2591,6 +2591,30 @@ public partial class EthRpcModuleTests
         { TestName = "Blob: blob base fee overflow reports 256-bit limit" };
     }
 
+    // #16378: unknown block override keys must surface as -32602 on the call/trace/estimate entry points.
+    [TestCase("eth_call")]
+    [TestCase("eth_estimateGas")]
+    [TestCase("debug_traceCall")]
+    [TestCase("debug_traceCallMany")]
+    public async Task Rpc_rejects_unknown_block_override_keys(string method)
+    {
+        using Context ctx = await Context.Create();
+        object transaction = JsonSerializer.Deserialize<object>("""{"to":"0xc200000000000000000000000000000000000000"}""")!;
+        object unknown = JsonSerializer.Deserialize<object>("""{"fooBar":"0x1"}""")!;
+
+        string serialized = method switch
+        {
+            "debug_traceCall" => await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method, transaction, "latest",
+                new { blockOverrides = unknown }),
+            "debug_traceCallMany" => await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method,
+                new[] { new { transactions = new[] { transaction }, blockOverride = unknown } }, "latest"),
+            _ => await ctx.Test.TestEthRpc(method, transaction, "latest", null, unknown),
+        };
+
+        // JsonRpcService reports only the index of the argument that fails to deserialize, not the converter message.
+        Assert.That(JToken.Parse(serialized)["error"]!["code"]!.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams), serialized);
+    }
+
     // EIP-1474: QUANTITY fields in BlockOverrides must not have leading zero digits.
     [TestCase("""{"number":"0x0b"}""", TestName = "leading zero in number")]
     [TestCase("""{"time":"0x0b"}""", TestName = "leading zero in time")]

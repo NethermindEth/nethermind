@@ -1707,6 +1707,7 @@ public class ScopeProviderTests(bool useFlat)
     {
         PreBlockCaches caches = NewCaches();
         caches.PrepareFor(TestItem.KeccakA);
+        caches.StateCache.Set(TestItem.AddressA, new Account(200));
         using ManualResetEventSlim writing = new();
         using ManualResetEventSlim release = new();
         TestSnapshot snapshot = new(writeBack =>
@@ -1722,6 +1723,7 @@ public class ScopeProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(caches.ValidFor, Is.EqualTo(TestItem.KeccakA), "the commit thread returns before the write-back lands");
+            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakA, TestItem.AddressA, out _), Is.False);
             Assert.That(snapshot.WriteThreadId, Is.Not.EqualTo(Environment.CurrentManagedThreadId));
         }
 
@@ -1730,7 +1732,9 @@ public class ScopeProviderTests(bool useFlat)
         using (Assert.EnterMultipleScope())
         {
             Assert.That(caches.PrepareFor(TestItem.KeccakB), Is.True, "preparing for the next block joins the write-back and keeps what it brought");
-            Assert.That(CachedAccount(caches, TestItem.AddressA).Balance, Is.EqualTo((UInt256)400));
+            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakA, TestItem.AddressA, out _), Is.False);
+            Assert.That(caches.TryReadProducerAccount(TestItem.KeccakB, TestItem.AddressA, out Account account), Is.True);
+            Assert.That(account.Balance, Is.EqualTo((UInt256)400));
             Assert.That(snapshot.Disposed, Is.True, "the block's collections go back once written");
         }
     }

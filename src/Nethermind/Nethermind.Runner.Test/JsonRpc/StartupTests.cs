@@ -822,7 +822,7 @@ public class StartupTests
     [Test]
     public void IsTrustedSource_AcceptsAdditionalTrustedNetworks()
     {
-        Startup.TrustedCidr[] networks = Startup.ParseTrustedNetworks(["100.64.0.0/10"], nameof(IJsonRpcConfig.AdditionalTrustedNetworks), LimboLogs.Instance.GetClassLogger<StartupTests>());
+        TrustedCidr[] networks = Startup.ParseTrustedNetworks(["100.64.0.0/10"], nameof(IJsonRpcConfig.AdditionalTrustedNetworks), LimboLogs.Instance.GetClassLogger<StartupTests>());
 
         using (Assert.EnterMultipleScope())
         {
@@ -1357,7 +1357,7 @@ public class StartupTests
     [Test]
     public Task ProcessJsonRpcRequest_ClientsBeyondTheParsedXForwardedForLengthAreNotUsed()
     {
-        string trustedHops = string.Join(", ", Enumerable.Repeat("10.1.2.4", UnsentResponseCounter.MaxForwardedForLength / 10 + 1));
+        string trustedHops = string.Join(", ", Enumerable.Repeat("10.1.2.4", ClientAddressResolver.MaxForwardedForLength / 10 + 1));
         return AssertAddressShareOfSecondResponse("10.1.2.3", "10.1.0.0/16", $"198.51.100.1, {trustedHops}", $"198.51.100.2, {trustedHops}", secondRefused: true);
     }
 
@@ -1369,8 +1369,23 @@ public class StartupTests
     public Task ProcessJsonRpcRequest_CountsTheSeparatorBetweenXForwardedForHeaderLines()
     {
         string trustedHops = string.Join(", ", Enumerable.Repeat("10.1.2.4", 49)) + ", 10.1.22.44";
-        Assert.That("198.51.100.1".Length + trustedHops.Length, Is.EqualTo(UnsentResponseCounter.MaxForwardedForLength), "precondition: the lines fit only without the separator");
+        Assert.That("198.51.100.1".Length + trustedHops.Length, Is.EqualTo(ClientAddressResolver.MaxForwardedForLength), "precondition: the lines fit only without the separator");
         return AssertAddressShareOfSecondResponse("10.1.2.3", "10.1.0.0/16", new StringValues(["198.51.100.1", trustedHops]), new StringValues(["198.51.100.2", trustedHops]), secondRefused: true);
+    }
+
+    [Test]
+    public async Task ProcessJsonRpcRequest_KeysTheClientBehindATrustedProxyByTheForwardedAddress()
+    {
+        IJsonRpcProcessor processor = Substitute.For<IJsonRpcProcessor>();
+        JsonRpcContext? context = null;
+        processor.ProcessAsync(default, null!, null!, default, default)
+            .ReturnsForAnyArgs(call => { context = call.Arg<JsonRpcContext>(); return ValueTask.CompletedTask; });
+        Startup startup = new(processor, Substitute.For<IJsonRpcService>(), Substitute.For<IJsonRpcLocalStats>(), new EthereumJsonSerializer(), new JsonRpcConfig());
+        (DefaultHttpContext http, _) = CreateUnreadContext(remoteAddress: IPAddress.Loopback, forwardedFor: "198.51.100.1");
+
+        await startup.ProcessJsonRpcRequestCoreAsync(http, UnauthenticatedEngineUrl);
+
+        Assert.That(context?.ClientKey, Is.EqualTo(new JsonRpcContext(RpcEndpoint.Http) { RemoteAddress = IPAddress.Parse("198.51.100.1") }.ClientKey));
     }
 
     private static async Task AssertAddressShareOfSecondResponse(string peer, string? trustedProxyNetwork, StringValues firstForwardedFor, StringValues secondForwardedFor, bool secondRefused)

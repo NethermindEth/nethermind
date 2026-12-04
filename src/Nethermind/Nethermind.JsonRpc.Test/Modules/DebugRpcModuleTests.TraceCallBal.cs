@@ -86,6 +86,24 @@ public partial class DebugRpcModuleTests
         }
     }
 
+    [Test]
+    public async Task Debug_traceCall_runs_code_adopted_at_overridden_precompile_address_on_bal_path()
+    {
+        TestSpecProvider specProvider = BalPrecompileOverrideCases.CreateSetCodeFromSpecProvider();
+        using Context ctx = await Context.Create(specProvider);
+        BalPrecompileOverrideCases.AssertSetCodeFromOnBalPath(specProvider, ctx.Blockchain.BlockTree.Head!.Header);
+
+        string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall",
+            BalPrecompileOverrideCases.DriverCall(), "latest", new { stateOverrides = BalPrecompileOverrideCases.SetCodeFromOverrides() });
+        JToken json = JToken.Parse(response);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(json["error"], Is.Null, response);
+            Assert.That((bool?)json["result"]?["failed"], Is.False, response);
+            Assert.That((string?)json["result"]?["returnValue"], Is.EqualTo(BalPrecompileOverrideCases.SetCodeFromResult), "debug_traceCall");
+        }
+    }
+
     /// <summary>The block access list worker outlives a request, so it must read each request's overrides afresh.</summary>
     [Test]
     public async Task Debug_traceCall_reads_precompile_overrides_per_request_on_bal_path()

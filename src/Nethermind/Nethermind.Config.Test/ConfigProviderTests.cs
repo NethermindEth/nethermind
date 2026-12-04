@@ -157,6 +157,13 @@ namespace Nethermind.Config.Test
         }
 
         [Test]
+        public void Incremental_payload_building_is_optional_for_plugin_configs()
+        {
+            PropertyInfo option = typeof(IBlocksConfig).GetProperty(nameof(IBlocksConfig.BuildPayloadsIncrementally))!;
+            Assert.That(option.GetAccessors(), Has.All.Property(nameof(MethodInfo.IsAbstract)).False);
+        }
+
+        [Test]
         public void Can_useExistingConfig()
         {
             BlocksConfig blocksConfig = new()

@@ -9,6 +9,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Consensus;
+using Nethermind.Consensus.Producers;
+using Nethermind.Consensus.Withdrawals;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
@@ -389,6 +391,74 @@ public class ExecutionPayloadTests
             Assert.That(resent.Data!.Header.TxRoot, Is.SameAs(block.Data.Header.TxRoot));
             Assert.That(payload.TransactionsRoot, Is.SameAs(block.Data.Header.TxRoot));
         }
+    }
+
+    [Test]
+    public void Local_transaction_root_is_reused_only_for_the_matching_order([Values] bool swap)
+    {
+        byte[][] bytes = EncodeTxs(3);
+        ExecutionPayload payload = new() { Transactions = bytes };
+        PayloadTransactions committed = new(payload.TryGetTransactions().Data!);
+        if (swap) (bytes[0], bytes[2]) = (bytes[2], bytes[0]);
+        ExecutionPayload incoming = new() { Transactions = bytes };
+        using ExecutionPayloadPreparation preparation = new(incoming, committed);
+        Block block = preparation.TryGetBlock().Data!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Equals(block.TxRoot, committed.Root), Is.EqualTo(!swap));
+            Assert.That(block.TxRoot, Is.EqualTo(TxTrie.CalculateRoot(bytes)));
+        }
+        block.Header.TxRoot!.Bytes.Clear();
+        Assert.That(committed.Root, Is.EqualTo(TxTrie.CalculateRoot(committed.Encoded)));
+    }
+
+    [Test]
+    public void Empty_withdrawal_commitment_preserves_absent_and_empty_payloads([Values] bool omitted)
+    {
+        PayloadTransactions committed = new([]) { Withdrawals = new([]) };
+        ExecutionPayload payload = new() { Withdrawals = omitted ? null : [] };
+        using ExecutionPayloadPreparation preparation = new(payload, committed);
+        Assert.That(preparation.TryGetBlock().Data!.WithdrawalsRoot, Is.SameAs(omitted ? null : Keccak.EmptyTreeHash));
+    }
+
+    [Test]
+    public void Returned_withdrawals_reuse_only_the_matching_commitment([Values] bool changeAmount, [Values] bool hasNull)
+    {
+        Withdrawal source = new() { Address = TestItem.AddressA, AmountInGwei = 1 };
+        PayloadAttributes attributes = new() { Withdrawals = hasNull ? [source, null!] : [source] };
+        attributes.GetPayloadId(Build.A.BlockHeader.TestObject);
+        PayloadTransactions committed = new([]) { Withdrawals = attributes.PreparedWithdrawalsRoot };
+        source.Address = TestItem.AddressB;
+        Withdrawal copy = new() { Address = TestItem.AddressA, AmountInGwei = 1 };
+        Withdrawal[] returned = hasNull ? [copy, null!] : [copy];
+        ExecutionPayload incoming = new() { Withdrawals = returned };
+        using ExecutionPayloadPreparation preparation = new(incoming, committed);
+        if (changeAmount) returned[0].AmountInGwei++;
+        Block block = preparation.TryGetBlock().Data!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.WithdrawalsRoot, Is.EqualTo(WithdrawalTrie.CalculateRoot(returned)));
+            Assert.That(committed.Withdrawals!.Matches(returned), Is.EqualTo(!changeAmount));
+        }
+        block.WithdrawalsRoot!.Bytes.Clear();
+        Assert.That(preparation.TryGetBlock().Data!.WithdrawalsRoot, Is.EqualTo(WithdrawalTrie.CalculateRoot(returned)));
+    }
+
+    [Test]
+    public void Withdrawal_root_tracks_the_values_in_the_produced_body([Values] bool changeAmount)
+    {
+        Withdrawal withdrawal = new() { Address = TestItem.AddressA, AmountInGwei = 1 };
+        PayloadAttributes attributes = new() { Withdrawals = [withdrawal] };
+        BlockHeader parent = Build.A.BlockHeader.TestObject;
+        attributes.GetPayloadId(parent);
+        BlockToProduce block = new(parent.Clone(), [], [], attributes.Withdrawals)
+        {
+            PreparedWithdrawalsRoot = attributes.PreparedWithdrawalsRoot
+        };
+        if (changeAmount) withdrawal.AmountInGwei++;
+
+        new BlockProductionWithdrawalProcessor(Substitute.For<IWithdrawalProcessor>()).ProcessWithdrawals(block, Shanghai.Instance);
+        Assert.That(block.WithdrawalsRoot, Is.EqualTo(WithdrawalTrie.CalculateRoot(block.Withdrawals)));
     }
 
     [Test]

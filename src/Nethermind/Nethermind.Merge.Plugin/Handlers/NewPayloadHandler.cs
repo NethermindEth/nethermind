@@ -13,6 +13,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
@@ -139,6 +140,9 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
         _lastBlockGasLimit = block.Header.GasLimit;
     }
 
+    internal PayloadTransactions? GetCommittedTransactions(Hash256 hash) =>
+        (_payloadPreparationService as PayloadPreparationService)?.GetCommittedTransactions(hash);
+
     /// <summary>A payload's <c>Received</c> line held back until its block is handed to the processing queue, or until the request first has to wait.</summary>
     /// <remarks>Written at most once: by <see cref="Write"/> at the first of those, or on dispose by a request that ends before either.</remarks>
     private sealed class ReceivedLine(NewPayloadHandler handler, string requestStr, Block block) : IDisposable
@@ -179,7 +183,7 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
     /// <returns></returns>
     public async Task<ResultWrapper<PayloadStatusV1>> HandleAsync(ExecutionPayload request)
     {
-        using ExecutionPayloadPreparation preparation = new(request);
+        using ExecutionPayloadPreparation preparation = new(request, GetCommittedTransactions(request.BlockHash));
         return await HandleAsync(request, preparation);
     }
 
@@ -292,6 +296,8 @@ public sealed class NewPayloadHandler : IAsyncHandler<ExecutionPayload, PayloadS
 
             block.BlockAccessList = blockAccessList;
         }
+
+        preparation.StatePrefetch?.Attach(block, parentHeader);
 
         if (_simulateBlockProduction)
         {

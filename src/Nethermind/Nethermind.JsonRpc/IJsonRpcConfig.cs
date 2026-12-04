@@ -291,6 +291,17 @@ public interface IJsonRpcConfig : IConfig
     [ConfigItem(Description = "The eth_filters timeout, in milliseconds.", DefaultValue = "900000")]
     int FiltersTimeout { get; set; }
 
+    [ConfigItem(
+        Description = """
+            The max number of filters a single client can have installed at once with `eth_newFilter`,
+            `eth_newBlockFilter` and `eth_newPendingTransactionFilter`. A client is the remote IP address (an IPv6 /64)
+            of HTTP and WebSocket calls. For a connection from a loopback address or from `TrustedProxyNetworks`,
+            the address is taken from the `X-Forwarded-For` header when it has one. IPC is not limited.
+            Calls beyond the limit return error `-32005`. `0` to lift the limit.
+            """,
+        DefaultValue = "1000")]
+    int MaxFiltersPerClient { get; set; }
+
     [ConfigItem(Description = "Preload rpc modules. Useful in rpc provider to reduce latency on first request.", DefaultValue = "false")]
     bool PreloadRpcModules { get; set; }
 
@@ -328,7 +339,7 @@ public interface IJsonRpcConfig : IConfig
 
     [ConfigItem(
         Description = """
-            IPv4 CIDR networks of reverse proxies whose `X-Forwarded-For` header the HTTP JSON-RPC unsent response limits per address use. Loopback addresses are always trusted.
+            IPv4 CIDR networks of reverse proxies whose `X-Forwarded-For` header the HTTP JSON-RPC unsent response limits per address and `MaxFiltersPerClient` use. Loopback addresses are always trusted.
             The header is used only from trusted proxies. The limits per address apply to the right-most address in it that is not itself a trusted proxy, so the proxy must append the address of its caller to the header. This applies to loopback proxies too. A proxy that passes its caller's header through without appending to it, or a TCP tunnel, gives no reliable client address.
             Without the header, or if it has no such address, the proxy address is used.
             Invalid entries are logged and ignored.

@@ -1739,6 +1739,22 @@ namespace Nethermind.TxPool.Test
         }
 
         [Test]
+        public void pending_admissions_distinguish_new_tails_from_replacements_and_gap_fills()
+        {
+            _txPool = CreatePool(null, GetCancunSpecProvider());
+            EnsureSenderBalance(TestItem.AddressA, UInt256.MaxValue);
+            List<bool> tailChanges = [];
+            _txPool.NewPending += (_, args) => tailChanges.Add(args.ChangesOnlySenderTail);
+            foreach ((ulong nonce, ulong price) in new (ulong, ulong)[] { (0, 2), (2, 2), (1, 2), (2, 4) })
+            {
+                Transaction tx = GetTransaction(nonce, GasCostOf.Transaction, price, TestItem.AddressB, [], TestItem.PrivateKeyA);
+                Assert.That(_txPool.SubmitTx(tx, TxHandlingOptions.PersistentBroadcast), Is.EqualTo(AcceptTxResult.Accepted));
+            }
+
+            Assert.That(tailChanges, Is.EqualTo(new[] { true, true, false, false }));
+        }
+
+        [Test]
         public void get_next_pending_nonce()
         {
             _txPool = CreatePool();

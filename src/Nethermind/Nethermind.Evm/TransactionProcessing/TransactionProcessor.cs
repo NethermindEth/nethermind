@@ -766,6 +766,11 @@ namespace Nethermind.Evm.TransactionProcessing
             {
                 if (spec.IsEip8037Enabled)
                 {
+                    if (opts == ExecutionOptions.BuildUp)
+                    {
+                        // Production can resume an executed prefix or discard a transaction over the BAL budget.
+                        (_blockCumulativeExecutionGas, _blockCumulativeStateGas) = header.GasUsedPerDimension.GetValueOrDefault();
+                    }
                     _blockCumulativeExecutionGas += spentGas.EffectiveBlockGas;
                     _blockCumulativeStateGas += spentGas.BlockStateGas;
                     header.GasUsed = TGasPolicy.CombineBlockGas(_blockCumulativeExecutionGas, _blockCumulativeStateGas);

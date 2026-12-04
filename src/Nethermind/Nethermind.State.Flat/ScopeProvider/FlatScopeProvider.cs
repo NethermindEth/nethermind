@@ -22,10 +22,12 @@ public class FlatScopeProvider(
     ILogManager logManager,
     bool isReadOnly,
     bool filterInMemorySlotReads = false)
-    : IWorldStateScopeProvider, IDisposable
+    : IWorldStateScopeProvider, IDisposable, IIndependentScopeDisposal
 {
     private readonly KeyValueWithBatchingBackedCodeDb _codeDb = new(codeDb, isPersistent: !isReadOnly);
     private readonly IStateHeaderProvider _stateHeaderProvider = stateHeaderProvider;
+
+    bool IIndependentScopeDisposal.SupportsIndependentDisposal => isReadOnly && GetType() == typeof(FlatScopeProvider);
 
     private readonly Lazy<WarmReadPool>? _warmReadPool = isReadOnly ? null : new Lazy<WarmReadPool>(() =>
     {

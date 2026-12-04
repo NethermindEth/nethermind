@@ -1083,6 +1083,7 @@ public class BlockCachePreWarmerTests
 
         if (speculative) RunSpeculativePreWarm(preWarmer, head, Osaka.Instance);
 
+        Assert.That(preWarmer.GetWarmedProducerAccounts(parent.Hash), speculative && sameParent ? Is.SameAs(preBlockCaches) : Is.Null);
         AddressAsKey sentinel = TestItem.AddressD;
         preBlockCaches.StateCache.Set(in sentinel, new Account(123));
 
@@ -1090,6 +1091,7 @@ public class BlockCachePreWarmerTests
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(preWarmer.GetWarmedProducerAccounts(head.Hash), Is.Null);
             Assert.That(preBlockCaches.StateCache.TryGetValue(in sentinel, out _), Is.EqualTo(expectHandoff),
                 "sentinel survives only on a matching-parent handoff");
         }

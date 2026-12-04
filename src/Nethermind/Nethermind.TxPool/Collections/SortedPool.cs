@@ -572,15 +572,22 @@ namespace Nethermind.TxPool.Collections
         /// <param name="removed">Element removed because of exceeding capacity</param>
         /// <returns>If element was inserted. False if element was already present in pool.</returns>
         public bool TryInsert(TKey key, TValue value, out TValue? removed)
+            => TryInsert(key, value, out removed, out _, capturePreviousTail: false);
+
+        // A producer uses the previous tail to tell a new sender nonce from a replacement or a gap fill.
+        // Read it under the insertion lock so two admissions from the same sender cannot both claim the tail.
+        internal bool TryInsert(TKey key, TValue value, out TValue? removed, out TValue? previousTail, bool capturePreviousTail = true)
         {
             using McsLock.Disposable lockRelease = Lock.Acquire();
 
+            previousTail = default;
             if (CanInsert(key, value))
             {
                 TGroupKey group = MapToGroup(value);
 
                 if (group is not null)
                 {
+                    if (capturePreviousTail && _buckets.TryGetValue(group, out EnhancedSortedSet<TValue>? bucket)) previousTail = bucket.Max;
                     bool inserted = InsertCore(key, value, group);
 
                     if (_cacheMap.Count > _capacity)

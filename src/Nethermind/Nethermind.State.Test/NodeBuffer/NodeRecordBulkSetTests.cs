@@ -91,7 +91,15 @@ internal class NodeRecordBulkSetTests
         ];
         List<(Hash256 key, byte[] value)> embeddedBranch = Items((EmbeddedBranchKeyA, OneByteValue), (EmbeddedBranchKeyB, OneByteValue), (CollapseKeyC, ExistingValue));
         List<(Hash256 key, byte[] value)> embeddedExtension = [.. embeddedBranch, (DivergingAt60Key, ExistingValue)];
+        List<(Hash256 key, byte[] value)> fullDepth = Items((Hash256.Zero, ExistingValue));
+        for (int nibble = 0; nibble < 2 * Hash256.Size; nibble++)
+        {
+            byte[] key = new byte[Hash256.Size];
+            key[nibble / 2] = (byte)((nibble & 1) == 0 ? 0x10 : 0x01);
+            fullDepth.Add((new Hash256(key), ExistingValue));
+        }
         IEnumerable<TestCaseData> cases = PatriciaTreeBulkSetterTests.BulkSetTestGen()
+            .Append(new TestCaseData(fullDepth, Items((Hash256.Zero, NewValue))).SetName("Branches at all 64 nibbles, then update the deepest leaf"))
             .Append(new TestCaseData(existing, changes).SetName("10k inserts then 2.5k updates, 2.5k deletes and 5k inserts"))
             .Append(new TestCaseData(missingNibbleExisting, missingNibbleChanges).SetName("Keys missing nibble 7 at depths 0 to 2, then updates, deletes and inserts"))
             .Append(new TestCaseData(fullRoot, Deletes(fullRoot[1..])).SetName("Full root then deletes of all but one leaf"))

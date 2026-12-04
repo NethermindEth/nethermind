@@ -3,6 +3,7 @@
 
 using System;
 using System.Threading;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Cpu;
 using Nethermind.Core.Crypto;
@@ -31,12 +32,16 @@ internal sealed class ExecutionPayloadPreparation : IDisposable
 
     public ParallelUnbalancedWork.WorkerGroup Workers { get; } = new(RuntimeInformation.ProcessorCount);
 
+    internal PayloadStatePrefetch? StatePrefetch { get; }
     internal ParallelUnbalancedWork.WorkerScope Enter() => Workers.Enter();
 
-    public ExecutionPayloadPreparation(ExecutionPayload payload, bool deferRoot = false)
+    public ExecutionPayloadPreparation(ExecutionPayload payload, PayloadTransactions? committed = null, bool deferRoot = false)
     {
         _payload = payload;
+        StatePrefetch = committed?.StatePrefetch;
+        payload.PreparedWithdrawals = committed?.Withdrawals;
         _encodedTransactions = payload.Transactions;
+        if (committed?.Matches(_encodedTransactions) == true) payload.TransactionsRoot = committed.Root;
         if (!deferRoot) StartRoot();
     }
 
