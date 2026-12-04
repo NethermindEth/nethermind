@@ -21,8 +21,18 @@ public class FlatTreeSyncStore(
     IPersistence persistence,
     IPersistenceManager persistenceManager,
     ILogManager logManager,
-    IHistoryPivotSeeder? historyPivotSeeder = null) : ITreeSyncStore
+    IHistoryPivotSeeder? historyPivotSeeder,
+    FlatTrieVerifier? trieVerifier) : ITreeSyncStore
 {
+    public FlatTreeSyncStore(
+        IPersistence persistence,
+        IPersistenceManager persistenceManager,
+        ILogManager logManager,
+        IHistoryPivotSeeder? historyPivotSeeder = null)
+        : this(persistence, persistenceManager, logManager, historyPivotSeeder, null)
+    {
+    }
+
     // For flat, one cannot continue syncing after finalization as it will corrupt existing state.
     private bool _wasFinalized = false;
 
@@ -410,6 +420,9 @@ public class FlatTreeSyncStore(
         persistenceManager.ResetPersistedStateId();
         persistence.Flush();
     }
+
+    public bool VerifyState(BlockHeader pivotHeader, CancellationToken cancellationToken) =>
+        trieVerifier?.VerifySyncedState(pivotHeader, cancellationToken) ?? false;
 
     public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) =>
         new FlatVerificationContext(persistence, rootNodeData, logManager);
