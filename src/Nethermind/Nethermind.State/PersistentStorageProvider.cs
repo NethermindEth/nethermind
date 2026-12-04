@@ -764,7 +764,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
             if (before != after)
             {
-                tracer.ReportStorageChange(address, before.IsZero ? StorageTree.ZeroBytes : before.ToMinimalBigEndian(ref beforeBuffer).ToArray(), after.IsZero ? StorageTree.ZeroBytes : after.ToMinimalBigEndian(ref afterBuffer).ToArray());
+                tracer.ReportStorageChange(address, before.IsZero ? Evm.VirtualMachineStatics.BytesZero : before.ToMinimalBigEndian(ref beforeBuffer).ToArray(), after.IsZero ? Evm.VirtualMachineStatics.BytesZero : after.ToMinimalBigEndian(ref afterBuffer).ToArray());
             }
             else if (!after.IsZero && WasCleared(address.Address))
             {
