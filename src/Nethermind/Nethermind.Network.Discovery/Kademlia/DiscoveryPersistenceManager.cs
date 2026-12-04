@@ -25,6 +25,7 @@ namespace Nethermind.Network.Discovery.Kademlia;
 /// <param name="messageSender">Protocol-specific Kademlia message sender.</param>
 /// <param name="kademlia">Kademlia table whose live nodes should be persisted.</param>
 /// <param name="discoveryConfig">Configuration for the discovery process.</param>
+/// <param name="listenerState">Shared listener state supplying the restore-time local IP.</param>
 /// <param name="logManager">Log manager for logging events.</param>
 /// <exception cref="ArgumentNullException">Thrown if any required parameter is null.</exception>
 public sealed class DiscoveryPersistenceManager(
@@ -33,12 +34,14 @@ public sealed class DiscoveryPersistenceManager(
     IKademliaMessageSender<PublicKey, Node> messageSender,
     IKademlia<PublicKey, Node> kademlia,
     IDiscoveryConfig discoveryConfig,
+    NetworkListenerState listenerState,
     ILogManager logManager)
 {
     private readonly INetworkStorage _discoveryStorage = discoveryStorage;
     private readonly INodeStatsManager _nodeStatsManager = nodeStatsManager;
     private readonly IKademliaMessageSender<PublicKey, Node> _messageSender = messageSender;
     private readonly IKademlia<PublicKey, Node> _kademlia = kademlia;
+    private readonly NetworkListenerState _listenerState = listenerState;
     private readonly ILogger _logger = logManager.GetClassLogger<DiscoveryPersistenceManager>();
     private readonly int _persistenceInterval = discoveryConfig.DiscoveryPersistenceInterval;
 
@@ -133,7 +136,7 @@ public sealed class DiscoveryPersistenceManager(
         }
     }
 
-    private static NetworkNode CreatePersistedNode(Node node, long reputation)
+    private NetworkNode CreatePersistedNode(Node node, long reputation)
     {
         NodeRecord? enr = node.Enr;
         if (enr is not null && AdvertisesAdmittedEndpoint(node, enr))
@@ -145,28 +148,31 @@ public sealed class DiscoveryPersistenceManager(
     }
 
     /// <summary>
-    /// Returns whether <paramref name="enr"/> advertises the discovery endpoint the table seated for <paramref name="node"/>.
+    /// Returns whether the restore selector would choose the seated endpoint from <paramref name="enr"/>.
     /// </summary>
     /// <remarks>
     /// Persistence must restore to the endpoint the table admitted, not to whatever a cross-version ENR merge
-    /// last wrote into the node's shared ENR state, so a record without a matching advertised endpoint, or
-    /// without a usable discovery endpoint at all, falls back to the enode form.
+    /// last wrote into the node's shared ENR state. The restore tries listener-supported families in a fixed
+    /// order and builds the node from the first extractable one, so the ENR form is persisted only when that
+    /// first choice is the seated endpoint; a record without a matching first choice, or without a usable
+    /// discovery endpoint at all, falls back to the enode form. Only the listener's family support matters here,
+    /// so resolving the local IP from the same listener state at commit time is congruent with the restore.
     /// </remarks>
-    private static bool AdvertisesAdmittedEndpoint(Node node, NodeRecord enr)
+    private bool AdvertisesAdmittedEndpoint(Node node, NodeRecord enr)
     {
         if (!node.HasDiscoveryEndpoint)
         {
             return false;
         }
 
-        IPEndPoint admittedEndpoint = node.DiscoveryAddress;
-        Span<AddressFamily> addressFamilies = [AddressFamily.InterNetwork, AddressFamily.InterNetworkV6];
-        for (int i = 0; i < addressFamilies.Length; i++)
+        IPAddress localIp = _listenerState.DiscoveryAddress ?? _listenerState.PreferredAddress;
+        Span<AddressFamily> addressFamilies = stackalloc AddressFamily[2];
+        int count = DiscoveryAddressSupport.GetSupportedFamilies(localIp, preferredEndpoint: null, addressFamilies);
+        for (int i = 0; i < count; i++)
         {
-            if (Node.TryFromDiscoveryEnr(enr, addressFamilies[i], out Node? advertised) &&
-                advertised.DiscoveryAddress.Equals(admittedEndpoint))
+            if (Node.TryFromDiscoveryEnr(enr, addressFamilies[i], out Node? advertised))
             {
-                return true;
+                return advertised.DiscoveryAddress.Equals(node.DiscoveryAddress);
             }
         }
 

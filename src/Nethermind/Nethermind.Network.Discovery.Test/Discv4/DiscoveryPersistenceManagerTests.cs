@@ -62,12 +62,13 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             _discoveryDb.Dispose();
         }
 
-        private DiscoveryPersistenceManager CreateManager(INetworkStorage storage) => new(
+        private DiscoveryPersistenceManager CreateManager(INetworkStorage storage, IPAddress? localIp = null) => new(
             storage,
             _nodeStatsManager,
             _discv4Adapter,
             _kademlia,
             _discoveryConfig,
+            new NetworkListenerState(IPAddress.IPv6Any, localIp ?? IPAddress.IPv6Any, LimboLogs.Instance),
             _logManager);
 
         private static Task PingReceived(IKademliaAdapter adapter, NetworkNode node, int times = 1) =>
@@ -309,6 +310,77 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             AssertPersistedEnodeForm(persistedNodes[0], "192.168.1.1", 30303, 30304);
         }
 
+        private static NodeRecord BuildDualStackRecord(IPAddress ipv6, int udp6Port, IPAddress ipv4, int udp4Port) =>
+            TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA,
+                ipv6,
+                tcpPort: 30303,
+                udpPort: udp6Port,
+                useUdp6: true,
+                configureExtras: (NodeRecord record) =>
+                {
+                    record.SetEntry(new IpEntry(ipv4));
+                    record.SetEntry(new UdpEntry(udp4Port));
+                });
+
+        [TestCase("2001:db8::1", 30304, false, TestName = "RestoreSelectsIpv4First_SeatedAtIpv6_PersistsEnodeForm")]
+        [TestCase("192.168.1.1", 30305, true, TestName = "RestoreSelectsIpv4First_SeatedAtIpv4_PersistsEnrForm")]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_MirrorsRestoreFamilyOrder_WhenRecordAdvertisesBothFamilies(
+            string seatedHost,
+            int seatedDiscoveryPort,
+            bool expectEnrForm,
+            CancellationToken cancellationToken)
+        {
+            // A dual-stack listener restores the first extractable family (IPv4 before IPv6), so the
+            // guard must persist the ENR form only when that first choice is the seated endpoint.
+            Node node = new(TestItem.PrivateKeyA.PublicKey, seatedHost, 30303, seatedDiscoveryPort);
+            NodeRecord record = BuildDualStackRecord(
+                IPAddress.Parse("2001:db8::1"), 30304, IPAddress.Parse("192.168.1.1"), 30305);
+            node.SetVerifiedEnr(record);
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken, IPAddress.IPv6Any);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            NetworkNode persistedNode = persistedNodes[0];
+            if (expectEnrForm)
+            {
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(persistedNode.IsEnr, Is.True);
+                    Assert.That(persistedNode.NodeId, Is.EqualTo(TestItem.PublicKeyA));
+                    Assert.That(persistedNode.Enr!.ToString(), Is.EqualTo(record.ToString()));
+                }
+            }
+            else
+            {
+                AssertPersistedEnodeForm(persistedNode, seatedHost, 30303, seatedDiscoveryPort);
+            }
+        }
+
+        [Test]
+        [CancelAfter(10000)]
+        public async Task RunDiscoveryPersistenceCommit_PersistsEnrForm_WhenOnlyAdvertisedFamilyMatchesSeatedEndpoint(
+            CancellationToken cancellationToken)
+        {
+            // A v6-only record leaves the restore selector nothing to extract for IPv4, so it falls
+            // through to IPv6 and chooses the seated endpoint.
+            Node node = new(TestItem.PrivateKeyA.PublicKey, "2001:db8::1", 30303, 30304);
+            NodeRecord record = TestEnrBuilder.BuildSigned(
+                TestItem.PrivateKeyA, IPAddress.Parse("2001:db8::1"), tcpPort: 30303, udpPort: 30304);
+            node.SetVerifiedEnr(record);
+
+            NetworkNode[] persistedNodes = await RunSinglePersistenceCommit(node, cancellationToken, IPAddress.IPv6Any);
+
+            Assert.That(persistedNodes, Has.Length.EqualTo(1));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(persistedNodes[0].IsEnr, Is.True);
+                Assert.That(persistedNodes[0].NodeId, Is.EqualTo(TestItem.PublicKeyA));
+                Assert.That(persistedNodes[0].Enr!.ToString(), Is.EqualTo(record.ToString()));
+            }
+        }
+
         [Test]
         [CancelAfter(10000)]
         public async Task RunDiscoveryPersistenceCommit_Should_Persist_Enode_Form_When_Node_Has_No_Discovery_Endpoint(
@@ -347,12 +419,12 @@ namespace Nethermind.Network.Discovery.Test.Discv4
             }
         }
 
-        private async Task<NetworkNode[]> RunSinglePersistenceCommit(Node node, CancellationToken cancellationToken)
+        private async Task<NetworkNode[]> RunSinglePersistenceCommit(Node node, CancellationToken cancellationToken, IPAddress? localIp = null)
         {
             TaskCompletionSource commitSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
             INetworkStorage storage = new SignallingNetworkStorage(_networkStorage, commitSource);
             using CancellationTokenSource cts = new();
-            DiscoveryPersistenceManager persistenceManager = CreateManager(storage);
+            DiscoveryPersistenceManager persistenceManager = CreateManager(storage, localIp);
 
             _kademlia.IterateNodes().Returns([node]);
 
