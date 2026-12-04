@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
@@ -67,6 +66,7 @@ public class Startup : IStartup
     private ILogger _logger = default;
     private static readonly TimeSpan MinResponseDataRateGracePeriod = TimeSpan.FromSeconds(10);
     private UnsentResponseCounter _unsentResponses = null!;
+    private ClientAddressResolver _clientAddressResolver = null!;
 
     public Startup() { }
 
@@ -88,7 +88,8 @@ public class Startup : IStartup
         _minResponseDataRate = CreateMinResponseDataRate(jsonRpcConfig);
         _logger = logger;
         _rpcAuthentication = rpcAuthentication;
-        _unsentResponses = CreateUnsentResponseCounter(jsonRpcConfig, logger);
+        _clientAddressResolver = CreateClientAddressResolver(jsonRpcConfig, logger);
+        _unsentResponses = new UnsentResponseCounter(_clientAddressResolver);
     }
 
     IServiceProvider IStartup.ConfigureServices(IServiceCollection services) => Build(services);
@@ -204,7 +205,8 @@ public class Startup : IStartup
         _minResponseDataRate = CreateMinResponseDataRate(jsonRpcConfig);
         _rpcAuthentication = rpcAuthentication;
         _logger = logger;
-        _unsentResponses = CreateUnsentResponseCounter(jsonRpcConfig, logger);
+        _clientAddressResolver = CreateClientAddressResolver(jsonRpcConfig, logger);
+        _unsentResponses = new UnsentResponseCounter(_clientAddressResolver);
 
         TrustedCidr[] additionalTrustedNetworks = ParseTrustedNetworks(jsonRpcConfig.AdditionalTrustedNetworks, nameof(IJsonRpcConfig.AdditionalTrustedNetworks), logger);
 
@@ -412,45 +414,6 @@ public class Startup : IStartup
         return parsed.ToArray();
     }
 
-    internal readonly struct TrustedCidr
-    {
-        private readonly uint _network;
-        private readonly uint _mask;
-
-        private TrustedCidr(uint network, uint mask)
-        {
-            _network = network & mask;
-            _mask = mask;
-        }
-
-        public bool Contains(IPAddress address)
-        {
-            Span<byte> bytes = stackalloc byte[16];
-            if (!address.TryWriteBytes(bytes, out int written)) return false;
-
-            int offset = written == 4 ? 0 : address.IsIPv4MappedToIPv6 ? 12 : -1;
-            return offset >= 0 && (BinaryPrimitives.ReadUInt32BigEndian(bytes[offset..]) & _mask) == _network;
-        }
-
-        public static bool TryParse(string cidr, out TrustedCidr network)
-        {
-            network = default;
-            int slash = cidr.IndexOf('/');
-            if (slash < 1 || slash == cidr.Length - 1) return false;
-
-            if (!IPAddress.TryParse(cidr.AsSpan(0, slash), out IPAddress? addr)) return false;
-            if (addr.AddressFamily != AddressFamily.InterNetwork) return false;
-            if (!int.TryParse(cidr.AsSpan(slash + 1), out int prefix) || prefix < 0 || prefix > 32) return false;
-
-            Span<byte> bytes = stackalloc byte[4];
-            if (!addr.TryWriteBytes(bytes, out _)) return false;
-            uint ip = BinaryPrimitives.ReadUInt32BigEndian(bytes);
-            uint mask = prefix == 0 ? 0u : ~0u << (32 - prefix);
-            network = new TrustedCidr(ip, mask);
-            return true;
-        }
-    }
-
     private async Task PushErrorResponseAsync(HttpContext ctx, int statusCode, int errorCode, string message)
     {
         ctx.Response.Headers.ContentType = JsonContentTypeHeader;
@@ -468,7 +431,7 @@ public class Startup : IStartup
         }
     }
 
-    private static UnsentResponseCounter CreateUnsentResponseCounter(IJsonRpcConfig jsonRpcConfig, ILogger logger) =>
+    internal static ClientAddressResolver CreateClientAddressResolver(IJsonRpcConfig jsonRpcConfig, ILogger logger) =>
         new(ParseTrustedNetworks(jsonRpcConfig.TrustedProxyNetworks, nameof(IJsonRpcConfig.TrustedProxyNetworks), logger));
 
     private static MinDataRate? CreateMinResponseDataRate(IJsonRpcConfig jsonRpcConfig) =>
@@ -509,6 +472,7 @@ public class Startup : IStartup
             JsonRpcContext jsonRpcContext = new(RpcEndpoint.Http, url: jsonRpcUrl)
             {
                 RemoteAddress = ctx.Connection.RemoteIpAddress,
+                ClientResolver = _clientAddressResolver,
                 ForwardedFor = ctx.Request.Headers["X-Forwarded-For"]
             };
             if (!jsonRpcUrl.IsAuthenticated) LimitUnauthenticatedResponse(ctx);

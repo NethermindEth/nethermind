@@ -2,10 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Buffers.Binary;
 using System.Net;
-using System.Net.Sockets;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using Microsoft.Extensions.Primitives;
 using Nethermind.JsonRpc.Modules;
@@ -51,37 +48,23 @@ namespace Nethermind.JsonRpc
         /// <summary>Address of the remote caller, or <see langword="null"/> when the transport has none (IPC).</summary>
         public IPAddress? RemoteAddress { get; init; }
 
-        /// <summary>Identifies the client for per-client limits by its remote address, or <see langword="null"/> when there is none (IPC).</summary>
+        /// <summary>Finds the client behind trusted reverse proxies for <see cref="ClientKey"/>, or <see langword="null"/> to use <see cref="RemoteAddress"/> as the client.</summary>
+        public ClientAddressResolver? ClientResolver { get; init; }
+
+        /// <summary>Identifies the client for per-client limits by its address, or <see langword="null"/> when there is none (IPC).</summary>
         /// <remarks>
         /// Keyed by address rather than connection, so opening more WebSocket connections does not lift a limit.
+        /// The address is the one <see cref="ClientResolver"/> finds from <see cref="RemoteAddress"/> and <see cref="ForwardedFor"/>.
         /// IPv4 addresses are keyed in their IPv4-mapped IPv6 form, so both forms of one address are one client.
         /// IPv6 addresses are grouped by /64, since one host usually controls a whole /64 and could otherwise rotate addresses to dodge a limit.
         /// </remarks>
-        public UInt128? ClientKey => RemoteAddress is { } address ? GetAddressKey(address) : null;
-
-        [SkipLocalsInit]
-        private static UInt128 GetAddressKey(IPAddress address)
-        {
-            Span<byte> bytes = stackalloc byte[16];
-            if (address.AddressFamily == AddressFamily.InterNetwork)
-            {
-                bytes[..10].Clear();
-                bytes[10] = 0xFF;
-                bytes[11] = 0xFF;
-                address.TryWriteBytes(bytes[12..], out _);
-            }
-            else
-            {
-                address.TryWriteBytes(bytes, out _);
-                if (!address.IsIPv4MappedToIPv6) bytes[8..].Clear();
-            }
-
-            return BinaryPrimitives.ReadUInt128BigEndian(bytes);
-        }
+        public UInt128? ClientKey => RemoteAddress is { } address
+            ? ClientAddressResolver.GetAddressKey(ClientResolver?.Resolve(address, ForwardedFor, out _) ?? address)
+            : null;
 
         /// <summary>Raw <c>X-Forwarded-For</c> header values of the request, empty when absent.</summary>
         /// <remarks>
-        /// Set by the client or any proxy on the way, so it is only fit for logging, never for trust decisions.
+        /// Set by the client or any proxy on the way, so beyond logging it is only used by <see cref="ClientResolver"/> behind a trusted proxy, never for trust decisions.
         /// Kept as <see cref="StringValues"/> so capturing it never builds a string; it is joined only when a debug line is formatted.
         /// </remarks>
         public StringValues ForwardedFor { get; init; }

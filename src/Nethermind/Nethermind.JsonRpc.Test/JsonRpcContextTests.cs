@@ -34,6 +34,21 @@ public class JsonRpcContextTests
         Assert.That(first.ClientKey, Is.EqualTo(second.ClientKey).And.EqualTo(HttpContext("10.0.0.1").ClientKey));
     }
 
+    [TestCase("127.0.0.1", "198.51.100.1", "198.51.100.1", TestName = "Client behind a loopback proxy is the forwarded address")]
+    [TestCase("127.0.0.1", null, "127.0.0.1", TestName = "Loopback peer without X-Forwarded-For is the client")]
+    [TestCase("203.0.113.8", "198.51.100.1", "203.0.113.8", TestName = "X-Forwarded-For from an untrusted peer is ignored")]
+    public void ClientKey_is_the_client_behind_a_trusted_proxy(string peer, string? forwardedFor, string client)
+    {
+        JsonRpcContext context = new(RpcEndpoint.Ws, Substitute.For<IJsonRpcDuplexClient>())
+        {
+            RemoteAddress = IPAddress.Parse(peer),
+            ForwardedFor = forwardedFor,
+            ClientResolver = new ClientAddressResolver([])
+        };
+
+        Assert.That(context.ClientKey, Is.EqualTo(HttpContext(client).ClientKey));
+    }
+
     [Test]
     public void ClientKey_is_null_without_remote_address() =>
         Assert.That(new JsonRpcContext(RpcEndpoint.IPC, Substitute.For<IJsonRpcDuplexClient>()).ClientKey, Is.Null);
