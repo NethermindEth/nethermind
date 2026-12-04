@@ -20,7 +20,7 @@ namespace Nethermind.BeaconChain.ValidatorClient;
 /// <summary>Runs the attester and aggregation duties of the configured validators slot by slot, through <see cref="Attester"/> and <see cref="Aggregator"/>.</summary>
 /// <remarks>
 /// <para>
-/// Each slot it first looks up keys not yet in the registry (once an epoch). At the attestation deadline, a third into the slot,
+/// Each slot it first looks up keys not yet scheduled for activation (once an epoch). At the attestation deadline, a third into the slot,
 /// it polls the duties of the slot's epoch and the next, replacing them whenever the node answers, which is how a re-org that
 /// changes their dependent root is picked up, and the <see cref="Attester"/> attests.
 /// </para>
@@ -46,7 +46,7 @@ public sealed class AttesterDutyRunner(
     private readonly CancellationTokenSource _stopping = new();
     private readonly Dictionary<ulong, DutiesResult<AttesterDuty>> _dutiesByEpoch = [];
     private readonly Dictionary<ulong, BlsPublicKey> _keysByIndex = [];
-    private BlsPublicKey[] _unresolvedKeys = ParsePublicKeys(config.PublicKeys);
+    private BlsPublicKey[] _unsettledKeys = ParsePublicKeys(config.PublicKeys);
     private ulong[] _validatorIndices = [];
     private ulong? _keysLookedUpInEpoch;
     private CancellationTokenRegistration _driverStopped;
@@ -82,7 +82,7 @@ public sealed class AttesterDutyRunner(
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
-        if (_logger.IsInfo) _logger.Info($"Performing attester duties for {_unresolvedKeys.Length} validator keys");
+        if (_logger.IsInfo) _logger.Info($"Performing attester duties for {_unsettledKeys.Length} validator keys");
         if (spec.GloasForkEpoch != Presets.FarFutureEpoch && _logger.IsWarn) _logger.Warn($"Attester duties stop at the Gloas fork epoch {spec.GloasForkEpoch}: Gloas duties are not supported yet");
         try
         {
@@ -116,7 +116,7 @@ public sealed class AttesterDutyRunner(
 
     private async Task<ulong[]> GetValidatorIndicesAsync(ulong epoch, CancellationToken cancellationToken)
     {
-        if (_unresolvedKeys.Length > 0 && _keysLookedUpInEpoch != epoch)
+        if (_unsettledKeys.Length > 0 && _keysLookedUpInEpoch != epoch)
         {
             try
             {
@@ -174,22 +174,24 @@ public sealed class AttesterDutyRunner(
 
     private async Task LookUpKeysAsync(CancellationToken cancellationToken)
     {
-        HashSet<BlsPublicKey> found = [];
-        foreach (ValidatorSummary validator in await node.GetValidators(_unresolvedKeys, cancellationToken))
+        HashSet<BlsPublicKey> settled = [];
+        foreach (ValidatorSummary validator in await node.GetValidators(_unsettledKeys, cancellationToken))
         {
-            if (!found.Add(validator.PublicKey)) continue;
+            // Until its activation is scheduled a validator has no duties, and a re-org can still give its index to another
+            // deposit; scheduling needs the deposit finalized (is_eligible_for_activation), so the index is final from then on.
+            if (validator.ActivationEpoch == Presets.FarFutureEpoch || !settled.Add(validator.PublicKey)) continue;
             _keysByIndex[validator.ValidatorIndex] = validator.PublicKey;
             if (_logger.IsInfo) _logger.Info($"Validator {validator.PublicKey} is index {validator.ValidatorIndex}");
         }
 
         _validatorIndices = [.. _keysByIndex.Keys];
-        _unresolvedKeys = Array.FindAll(_unresolvedKeys, key => !found.Contains(key));
-        if (_unresolvedKeys.Length > 0 && _logger.IsInfo) _logger.Info($"{_unresolvedKeys.Length} validator keys are not in the registry yet; looking them up again next epoch");
+        _unsettledKeys = Array.FindAll(_unsettledKeys, key => !settled.Contains(key));
+        if (_unsettledKeys.Length > 0 && _logger.IsInfo) _logger.Info($"{_unsettledKeys.Length} validator keys are not scheduled for activation yet; looking them up again next epoch");
     }
 
     /// <returns>The <paramref name="duties"/> from <paramref name="slot"/> on whose validator index still holds the key it was looked up for.</returns>
     /// <remarks>
-    /// A re-org can give a pending validator's index to another deposit after the lookup. Such a duty is dropped, and once its slot
+    /// Only final indices are kept, so a mismatch takes a node whose head contradicts the state the key was looked up in. Such a duty is dropped, and once its slot
     /// comes it is counted as skipped and its key looked up again.
     /// </remarks>
     private List<AttesterDuty> OwnDuties(ulong slot, IReadOnlyList<AttesterDuty> duties)
@@ -218,7 +220,7 @@ public sealed class AttesterDutyRunner(
     {
         _keysByIndex.Remove(validatorIndex, out BlsPublicKey key);
         _validatorIndices = [.. _keysByIndex.Keys];
-        _unresolvedKeys = [.. _unresolvedKeys, key];
+        _unsettledKeys = [.. _unsettledKeys, key];
         _keysLookedUpInEpoch = null;
     }
 
