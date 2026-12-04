@@ -1359,7 +1359,7 @@ public partial class SnapProviderTests
             Assert.That(pivot.UpdatedStorages, Does.Contain(owner.ToCommitment()), "the storage downloaded over both roots is healed");
             Assert.That(ReadColumn(db, FlatDbColumns.Storage), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.Storage)), "storage column");
             Assert.That(ReadColumn(db, FlatDbColumns.Account), Is.EqualTo(ReadColumn(atLastRootDb, FlatDbColumns.Account)), "account column");
-            Assert.That(verifier.Stats, Is.EqualTo(new FlatTrieVerifier.VerificationStats(accounts.Count, 2 * pairCount, 0, 0, 0, 0)), "flat against trie");
+            Assert.That(verifier.Stats, Is.EqualTo(new FlatTrieVerifier.VerificationStats(accounts.Count, 2 * pairCount, 0, 0, 0, 0, 0, 0)), "flat against trie");
             Assert.That(verifierErrors.Errors, Is.Empty, "trie node hashes");
             // Metadata holds the snap checkpoint and wipe state of each run, so it is left out.
             AssertSameColumns(atLastRootDb, db, "at the last root", withMetadata: false);
@@ -1896,7 +1896,7 @@ public partial class SnapProviderTests
             Assert.That(checkpointsWhileApplying, Is.Not.Empty.And.All.Null, "the checkpoint is gone while healing writes");
             Assert.That(ReadColumn(resumedDb, FlatDbColumns.Account), Is.EqualTo(ReadColumn(uninterruptedDb, FlatDbColumns.Account)), "account column");
             Assert.That(ReadColumn(resumedDb, FlatDbColumns.Storage), Is.EqualTo(ReadColumn(uninterruptedDb, FlatDbColumns.Storage)), "storage column");
-            Assert.That(verifier.Stats, Is.EqualTo(new FlatTrieVerifier.VerificationStats(accounts.Count, verifier.Stats.SlotCount, 0, 0, 0, 0)), "flat against trie");
+            Assert.That(verifier.Stats, Is.EqualTo(new FlatTrieVerifier.VerificationStats(accounts.Count, verifier.Stats.SlotCount, 0, 0, 0, 0, 0, 0)), "flat against trie");
             Assert.That(verifierErrors.Errors, Is.Empty, "trie node hashes");
         }
 

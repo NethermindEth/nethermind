@@ -136,14 +136,17 @@ namespace Nethermind.Synchronization.Test.FastSync
             local.CompareTrees(remote, _logger, "END");
         }
 
-        [Test]
-        public async Task Calls_verify_trie_on_state_sync_finished()
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task Finalizes_synced_state_only_once_verify_trie_passes(bool verified)
         {
             RemoteDbContext remote = new(_logManager);
             remote.StateTree.Set(TestItem.KeccakA, Build.An.Account.TestObject);
             remote.StateTree.Commit();
 
-            IVerifyTrieStarter verifyTrieStarter = Substitute.For<IVerifyTrieStarter>();
+            // Finalizing the patricia store records the pivot as the oldest state block.
+            IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+            List<BlockHeader> verifiedPivots = [];
 
             await using IContainer container = PrepareDownloader(remote, configureBuilder: builder =>
             {
@@ -153,13 +156,110 @@ namespace Nethermind.Synchronization.Test.FastSync
                         cfg.VerifyTrieOnStateSyncFinished = true;
                         return cfg;
                     })
-                    .AddSingleton<IVerifyTrieStarter>(verifyTrieStarter);
+                    .AddDecorator<ITreeSyncStore>((_, inner) => new VerificationTreeSyncStore(inner, (pivot, _) =>
+                    {
+                        verifiedPivots.Add(pivot);
+                        return verified;
+                    }))
+                    .AddSingleton<IStateBoundaryWriter>(stateBoundary);
             });
 
             SafeContext ctx = container.Resolve<SafeContext>();
-            await ActivateAndWait(ctx);
+            Task sync = ctx.RunFeed(ctx.CancellationToken).WaitAsync(TimeSpan.FromMilliseconds(TimeoutLength));
 
-            verifyTrieStarter.Received(1).TryStartVerifyTrie(Arg.Any<BlockHeader>());
+            if (verified)
+            {
+                await sync;
+            }
+            else
+            {
+                Assert.That(async () => await sync, Throws.InvalidOperationException.With.Message.Contains("did not pass verification"));
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(verifiedPivots, Has.Count.EqualTo(1));
+                Assert.That(verifiedPivots[0].StateRoot, Is.EqualTo(remote.StateTree.RootHash));
+            }
+            stateBoundary.Received(verified ? 1 : 0).OldestStateBlock = Arg.Any<ulong?>();
+        }
+
+        [Test]
+        public void Patricia_sync_stages_root_until_matching_finalization(
+            [Values(INodeStorage.KeyScheme.Hash, INodeStorage.KeyScheme.HalfPath)] INodeStorage.KeyScheme keyScheme)
+        {
+            (Hash256 firstRoot, byte[] firstRootData) = CreateSingleAccountRoot(1);
+            (Hash256 secondRoot, byte[] secondRootData) = CreateSingleAccountRoot(2);
+            using MemDb stateDb = new();
+            using MemDb codeDb = new();
+            INodeStorage nodeStorage = new NodeStorage(stateDb, keyScheme);
+            IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+            ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+            syncConfig.VerifyTrieOnStateSyncFinished.Returns(true);
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsInfo.Returns(true);
+            PatriciaTreeSyncStore store = new(nodeStorage, stateBoundary, new OneLoggerLogManager(new ILogger(logger)), codeDb, syncConfig);
+            BlockHeader firstPivot = Build.A.BlockHeader.WithNumber(1).WithStateRoot(firstRoot).TestObject;
+            BlockHeader secondPivot = Build.A.BlockHeader.WithNumber(2).WithStateRoot(secondRoot).TestObject;
+
+            store.SaveNode(null, TreePath.Empty, firstRoot.ValueHash256, firstRootData);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, firstRoot.ValueHash256), Is.False);
+                Assert.That(store.VerifyState(firstPivot, CancellationToken.None), Is.True);
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, firstRoot.ValueHash256), Is.False);
+            }
+            logger.Received(1).Info(Arg.Is<string>(static message => message.StartsWith("Stats after finishing state ")));
+
+            // Abandoning the first attempt must not publish its root. The next attempt stages only its own root.
+            store.SaveNode(null, TreePath.Empty, secondRoot.ValueHash256, secondRootData);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, firstRoot.ValueHash256), Is.False);
+                Assert.That(store.VerifyState(secondPivot, CancellationToken.None), Is.True);
+            }
+            store.FinalizeSync(secondPivot);
+            Assert.That(store.VerifyState(secondPivot, CancellationToken.None), Is.True);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, firstRoot.ValueHash256), Is.False);
+                Assert.That(nodeStorage.KeyExists(null, TreePath.Empty, secondRoot.ValueHash256), Is.True);
+            }
+        }
+
+        [Test]
+        public void Patricia_sync_does_not_log_stats_for_failed_verification()
+        {
+            (Hash256 root, byte[] rootData) = CreateSingleAccountRoot(1);
+            using MemDb stateDb = new();
+            using MemDb codeDb = new();
+            INodeStorage nodeStorage = new NodeStorage(stateDb);
+            IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+            ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+            syncConfig.VerifyTrieOnStateSyncFinished.Returns(true);
+            InterfaceLogger logger = Substitute.For<InterfaceLogger>();
+            logger.IsInfo.Returns(true);
+            PatriciaTreeSyncStore store = new(nodeStorage, stateBoundary, new OneLoggerLogManager(new ILogger(logger)), codeDb, syncConfig);
+            BlockHeader pivot = Build.A.BlockHeader.WithStateRoot(root).TestObject;
+
+            store.SaveNode(null, TreePath.Empty, root.ValueHash256, [.. rootData.Select(static value => (byte)(value ^ 1))]);
+
+            Assert.That(store.VerifyState(pivot, CancellationToken.None), Is.False);
+
+            using CancellationTokenSource cancellation = new();
+            cancellation.Cancel();
+            BlockHeader emptyPivot = Build.A.BlockHeader.WithStateRoot(Keccak.EmptyTreeHash).TestObject;
+            Assert.That(() => store.VerifyState(emptyPivot, cancellation.Token), Throws.TypeOf<OperationCanceledException>());
+            logger.DidNotReceive().Info(Arg.Any<string>());
+        }
+
+        private static (Hash256 Root, byte[] RootData) CreateSingleAccountRoot(ulong balance)
+        {
+            StateTree stateTree = new();
+            stateTree.Set(TestItem.KeccakA, Build.An.Account.WithBalance(balance).TestObject);
+            stateTree.UpdateRootHash();
+            return (stateTree.RootHash, stateTree.RootRef!.FullRlp.AsSpan().ToArray());
         }
 
         [Test]
