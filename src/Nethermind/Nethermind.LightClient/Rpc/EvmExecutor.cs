@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using Autofac;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Withdrawals;
@@ -321,6 +322,8 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                             if (!discovered)
                             {
                                 processor.CallAndRestore(tx, in context, new CallOutputTracer().WithCancellation(token));
+                                // The access-list search changes the access list, which the intrinsic gas memo does not track.
+                                tx.IntrinsicGasMemo = null;
                                 discovered = misses.Count == 0;
                             }
                             if (discovered)
@@ -332,6 +335,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                                     completed = true;
                                     return result;
                                 }
+                                if (result is IDisposable discardedResult) discardedResult.Dispose();
                             }
                             filling = true;
                         }
@@ -355,12 +359,16 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                     }
                 }
                 finally { _slots.Release(); }
-                requested += misses.FillableCount + (missingState is null ? 0 : 1);
+                StateItem first = misses.First ?? StateItem.Of(missingState!);
+                // Every read before a pass's first miss was authenticated, so the verified execution reads that item too:
+                // only a proof it needs can fail the call. A proof only a placeholder-driven branch read cannot.
+                if (misses.Failures.TryGetValue(first, out ExceptionDispatchInfo? failure)) failure.Throw();
+                bool fillAborted = missingState is not null && !misses.Failures.ContainsKey(StateItem.Of(missingState));
+                requested += misses.FillableCount + (fillAborted ? 1 : 0);
                 if (requested > MaxCallStateItems) break;
                 if (attempt == 0 && codeCache is null)
-                    prefetch = StartPrefetch(head, tx, spec, misses.FirstKind ?? missingState!.Kind, trace, token);
-                await FillMissesAsync(head, misses, trace, token, prefetch, retryPrefetchFailure: attempt != 0);
-                if (missingState is not null) await FillAsync(head, missingState, trace, token, prefetch, retryPrefetchFailure: attempt != 0);
+                    prefetch = StartPrefetch(head, tx, spec, first.Kind, trace, token);
+                await FillMissesAsync(head, misses, fillAborted ? missingState : null, trace, token, prefetch, retryPrefetchFailure: attempt != 0);
             }
             throw new RpcException(-32000, "Execution accessed too many distinct state items.");
         }
@@ -448,37 +456,54 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
     /// <summary>Authenticates every account, slot and code one speculative pass missed, with bounded parallelism.</summary>
     /// <remarks>
     /// A slot whose account was missed too was read under that account's last-seen storage root. It waits for a later pass,
-    /// which reads it under the authenticated account, if the call still reads it there.
+    /// which reads it under the authenticated account, if the call still reads it there. A failed proof is recorded in
+    /// <see cref="CallMisses.Failures"/> rather than thrown, since the call may not need it, and is not requested again.
     /// </remarks>
-    private async Task FillMissesAsync(VerifiedHead head, CallMisses misses, bool trace, CancellationToken token,
-        StatePrefetch? prefetch, bool retryPrefetchFailure)
+    private async Task FillMissesAsync(VerifiedHead head, CallMisses misses, MissingCallState? aborted, bool trace,
+        CancellationToken token, StatePrefetch? prefetch, bool retryPrefetchFailure)
     {
-        if (misses.Count == 0) return;
-        using SemaphoreSlim fills = new(MaxParallelFills);
-        using CancellationTokenSource failure = CancellationTokenSource.CreateLinkedTokenSource(token);
-        Task[] work = new Task[misses.FillableCount];
-        int started = 0;
-        foreach (Address address in misses.Accounts)
-            work[started++] = FillOneAsync(new MissingCallState(MissingKind.Account) { Address = address });
+        (StateItem Item, Address? Owner)[] demands = new (StateItem, Address?)[misses.FillableCount];
+        int count = 0;
+        foreach (Address address in misses.Accounts) Add(new StateItem(MissingKind.Account, address), null);
         foreach ((Address address, UInt256 slot) in misses.Slots)
         {
-            if (!misses.Accounts.Contains(address))
-                work[started++] = FillOneAsync(new MissingCallState(MissingKind.Storage) { Address = address, Slot = slot });
+            if (!misses.Accounts.Contains(address)) Add(new StateItem(MissingKind.Storage, address, slot), null);
         }
-        foreach ((ValueHash256 codeHash, Address owner) in misses.Codes)
-            work[started++] = FillOneAsync(new MissingCallState(MissingKind.Code) { CodeHash = codeHash, KnownAccounts = [owner] });
-        await Task.WhenAll(work);
+        foreach ((ValueHash256 codeHash, Address owner) in misses.Codes) Add(new StateItem(MissingKind.Code, CodeHash: codeHash), owner);
 
-        async Task FillOneAsync(MissingCallState missing)
+        int next = -1;
+        Task[] workers = new Task[Math.Min(MaxParallelFills, count)];
+        for (int i = 0; i < workers.Length; i++) workers[i] = WorkAsync();
+        await Task.WhenAll(workers);
+        if (aborted is not null) await FillOneAsync(StateItem.Of(aborted), aborted);
+
+        void Add(StateItem item, Address? owner)
         {
-            await fills.WaitAsync(failure.Token);
-            try { await FillAsync(head, missing, trace, failure.Token, prefetch, retryPrefetchFailure); }
-            catch
+            if (!misses.Failures.ContainsKey(item)) demands[count++] = (item, owner);
+        }
+
+        async Task WorkAsync()
+        {
+            int index;
+            while ((index = Interlocked.Increment(ref next)) < count)
             {
-                await failure.CancelAsync();
-                throw;
+                (StateItem item, Address? owner) = demands[index];
+                await FillOneAsync(item, item.Kind switch
+                {
+                    MissingKind.Account => new MissingCallState(MissingKind.Account) { Address = item.Address },
+                    MissingKind.Storage => new MissingCallState(MissingKind.Storage) { Address = item.Address, Slot = item.Slot },
+                    _ => new MissingCallState(MissingKind.Code) { CodeHash = item.CodeHash, KnownAccounts = [owner!] },
+                });
             }
-            finally { fills.Release(); }
+        }
+
+        async Task FillOneAsync(StateItem item, MissingCallState missing)
+        {
+            try { await FillAsync(head, missing, trace, token, prefetch, retryPrefetchFailure); }
+            catch (Exception exception) when (!token.IsCancellationRequested)
+            {
+                lock (misses.Failures) misses.Failures[item] = ExceptionDispatchInfo.Capture(exception);
+            }
         }
     }
 
@@ -584,6 +609,18 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         public IReadOnlyList<Address>? KnownAccounts { get; init; }
     }
 
+    /// <summary>An item of state a call reads: an account, a slot, code by hash, or the ancestor hashes.</summary>
+    private readonly record struct StateItem(MissingKind Kind, Address? Address = null, UInt256 Slot = default, ValueHash256 CodeHash = default)
+    {
+        public static StateItem Of(MissingCallState missing) => missing.Kind switch
+        {
+            MissingKind.Account => new(MissingKind.Account, missing.Address),
+            MissingKind.Storage => new(MissingKind.Storage, missing.Address, missing.Slot),
+            MissingKind.Code => new(MissingKind.Code, CodeHash: missing.CodeHash),
+            _ => new(missing.Kind),
+        };
+    }
+
     /// <summary>Accounts, slots and code one speculative execution pass read without an authenticated value.</summary>
     /// <remarks>
     /// The pass reads a missing account or slot as its value at the last head it was authenticated at, which most often still
@@ -604,37 +641,50 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         public HashSet<(Address Address, UInt256 Slot)> Slots { get; } = [];
         /// <summary>Missing code by hash, with an authenticated account that owns it.</summary>
         public Dictionary<ValueHash256, Address> Codes { get; } = [];
-        public MissingKind? FirstKind { get; private set; }
+        /// <summary>The first item the pass missed; see <see cref="ExecuteCoreAsync{T}"/> for why it is read on the verified path.</summary>
+        public StateItem? First { get; private set; }
+        public MissingKind? FirstKind => First?.Kind;
+        /// <summary>Items whose proof failed during this call, kept across its passes and not requested again.</summary>
+        public Dictionary<StateItem, ExceptionDispatchInfo> Failures { get; } = [];
         public int Count => Accounts.Count + Slots.Count + Codes.Count;
-        /// <summary>The items <see cref="FillMissesAsync"/> fills: all but the slots of accounts that were missed too.</summary>
+        /// <summary>The items <see cref="FillMissesAsync"/> fills: all but failed items and the slots of accounts that were missed too.</summary>
         public int FillableCount
         {
             get
             {
-                int count = Accounts.Count + Codes.Count;
-                foreach ((Address address, UInt256 _) in Slots)
+                int count = 0;
+                foreach (Address address in Accounts)
                 {
-                    if (!Accounts.Contains(address)) count++;
+                    if (!Failures.ContainsKey(new StateItem(MissingKind.Account, address))) count++;
+                }
+                foreach ((Address address, UInt256 slot) in Slots)
+                {
+                    if (!Accounts.Contains(address) && !Failures.ContainsKey(new StateItem(MissingKind.Storage, address, slot))) count++;
+                }
+                foreach (ValueHash256 codeHash in Codes.Keys)
+                {
+                    if (!Failures.ContainsKey(new StateItem(MissingKind.Code, CodeHash: codeHash))) count++;
                 }
                 return count;
             }
         }
 
-        public void AddAccount(Address address) => Record(Accounts.Add(address), MissingKind.Account);
-        public void AddSlot(Address address, in UInt256 slot) => Record(Slots.Add((address, slot)), MissingKind.Storage);
-        public void AddCode(in ValueHash256 codeHash, Address owner) => Record(Codes.TryAdd(codeHash, owner), MissingKind.Code);
+        public void AddAccount(Address address) => Record(Accounts.Add(address), new StateItem(MissingKind.Account, address));
+        public void AddSlot(Address address, in UInt256 slot) => Record(Slots.Add((address, slot)), new StateItem(MissingKind.Storage, address, slot));
+        public void AddCode(in ValueHash256 codeHash, Address owner) =>
+            Record(Codes.TryAdd(codeHash, owner), new StateItem(MissingKind.Code, CodeHash: codeHash));
 
         public void Clear()
         {
             Accounts.Clear();
             Slots.Clear();
             Codes.Clear();
-            FirstKind = null;
+            First = null;
         }
 
-        private void Record(bool added, MissingKind kind)
+        private void Record(bool added, StateItem item)
         {
-            if (added) FirstKind ??= kind;
+            if (added) First ??= item;
         }
     }
 
@@ -685,6 +735,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
         {
             private readonly Dictionary<ValueHash256, byte[]> _newCode = [];
             private readonly HashSet<Address> _accounts = [];
+            private readonly Dictionary<ValueHash256, Address> _codeOwners = [];
             private readonly Dictionary<Address, Account?> _writtenAccounts = [];
             private readonly Dictionary<Address, WrittenStorage> _writtenStorage = [];
             public Hash256 RootHash => head.StateRoot;
@@ -704,6 +755,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                     if (cache.TryGetValue(new LastSeenAccount(address), out Account? last)) return last == Account.TotallyEmpty ? null : last;
                     return address == misses.Sender ? null : CallMisses.PlaceholderContract;
                 }
+                if (misses is not null && account!.HasCode) _codeOwners.TryAdd(account.CodeHash.ValueHash256, address);
                 return account == Account.TotallyEmpty ? null : account;
             }
             public void HintGet(Address address, Account? account) { }
@@ -729,16 +781,7 @@ internal sealed partial class EvmExecutor(IExecutionStateSource execution, ISpec
                 if (misses is { Count: > 0 }) return CallMisses.PlaceholderCode;
                 throw new MissingCallState(MissingKind.Code) { CodeHash = codeHash, KnownAccounts = [.. _accounts] };
             }
-            private Address? FindCodeOwner(in ValueHash256 codeHash)
-            {
-                foreach (Address address in _accounts)
-                {
-                    if (cache.TryGetValue((head.StateRoot, address), out Account? account) && account is not null
-                        && account.CodeHash.ValueHash256 == codeHash)
-                        return address;
-                }
-                return null;
-            }
+            private Address? FindCodeOwner(in ValueHash256 codeHash) => _codeOwners.GetValueOrDefault(codeHash);
             public IWorldStateScopeProvider.ICodeSetter BeginCodeWrite() => new CodeSetter(_newCode);
             public IWorldStateScopeProvider.IWorldStateWriteBatch StartWriteBatch(int estimatedAccountNum) => new WriteBatch(this);
             public void UpdateRootHash() { }

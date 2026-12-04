@@ -952,31 +952,23 @@ public class EvmExecutorTests
     }
 
     [Test]
-    [CancelAfter(10_000)]
-    public async Task Failed_fill_does_not_wait_for_a_sibling_held_by_its_prefetch([Values] bool senderFails, CancellationToken token)
+    public async Task Unavailable_proof_fails_the_call_only_when_the_verified_path_reads_it([Values] bool slotZeroIsZero)
     {
-        FakeSource source = new([0x00]);
-        TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<Account> sender = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        source.SenderAccountResponse = cancellation => sender.Task.WaitAsync(cancellation);
-        if (senderFails) source.ContractAccountGate = held.Task;
-        else source.ContractAccountResponse = _ => throw new InvalidDataException("The contract proof is unavailable.");
+        // Returns slot 0 when it is nonzero and slot 1 otherwise. A speculative pass reads slot 0 as zero, so it reads slot 1 too.
+        FakeSource source = new([0x60, 0x00, 0x54, 0x80, 0x60, 0x0b, 0x57, 0x50, 0x60, 0x01, 0x54, 0x5b, 0x60, 0x00, 0x52,
+            0x60, 0x20, 0x60, 0x00, 0xf3]);
+        source.StorageResponse = (_, _) => source.LastStorageKey == UInt256.One
+            ? Task.FromException<UInt256>(new ExecutionDataUnavailableException("The slot 1 proof is unavailable."))
+            : Task.FromResult(slotZeroIsZero ? UInt256.Zero : (UInt256)42);
         using EvmExecutor call = new(source, MainnetSpecProvider.Instance, NullLogManager.Instance);
-        try
-        {
-            Task<string> request = call.ExecuteAsync(source.Head, StorageHintRequest(0), false, CancellationToken.None);
-            if (senderFails) sender.SetException(new ExecutionDataUnavailableException("The sender proof is unavailable."));
-            Assert.That(await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(5), token)), Is.SameAs(request),
-                "A failed proof must end the call without waiting for its sibling's proof.");
-            // Whichever fill fails, its failure surfaces rather than the cancellation of the sibling.
-            Assert.That(async () => await request,
-                senderFails ? Throws.TypeOf<ExecutionDataUnavailableException>() : Throws.TypeOf<InvalidDataException>());
-        }
-        finally
-        {
-            held.TrySetResult();
-            sender.TrySetResult(Account.TotallyEmpty);
-        }
+        JsonElement transaction = JsonSerializer.SerializeToElement(new { to = Contract.ToString() });
+
+        if (slotZeroIsZero)
+            Assert.That(async () => await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None),
+                Throws.TypeOf<ExecutionDataUnavailableException>());
+        else
+            Assert.That(await call.ExecuteAsync(source.Head, transaction, false, CancellationToken.None),
+                Is.EqualTo("0x" + new string('0', 62) + "2a"));
     }
 
     [Test]
@@ -1841,6 +1833,25 @@ public class EvmExecutorTests
             Assert.That(result.GetProperty("gasUsed").GetString(), Does.StartWith("0x"));
             Assert.That(result.TryGetProperty("error", out _), Is.False);
             Assert.That(source.StorageFetches, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
+    public async Task CreateAccessList_reports_the_gas_of_the_optimized_list([Values] bool listsRecipient)
+    {
+        FakeSource source = new([0x00]);
+        using ShanghaiBackend backend = new(source);
+        object transaction = listsRecipient
+            ? new { to = Contract.ToString(), accessList = new[] { new { address = Contract.ToString(), storageKeys = Array.Empty<string>() } } }
+            : new { to = Contract.ToString(), accessList = Array.Empty<object>() };
+        JsonElement parameters = JsonSerializer.SerializeToElement(new object?[] { transaction, "latest", null, true });
+
+        JsonElement result = (JsonElement)await backend.Rpc.InvokeAsync("eth_createAccessList", parameters, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.GetProperty("accessList").GetArrayLength(), Is.Zero);
+            Assert.That(result.GetProperty("gasUsed").GetString(), Is.EqualTo("0x5208"));
         }
     }
 
