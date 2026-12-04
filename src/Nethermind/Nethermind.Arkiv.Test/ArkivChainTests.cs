@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -268,6 +269,248 @@ public class ArkivChainTests
             Assert.That(chain.Head, Is.EqualTo((102UL, fork102.Hash!)));
         }
     }
+
+    [Test]
+    public void When_every_store_copy_fails_the_last_failure_is_thrown_and_the_chain_carries_on()
+    {
+        LevelLogger logger = new();
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, new SpaceProbe());
+        using (chain)
+        {
+            string newest = CheckpointAt(100), older = CheckpointAt(50);
+            SwapCopies(newest, older);
+
+            Exception failure = Assert.Catch(() => chain.Execute(fork101, commit: true))!;
+
+            (string Level, string Text)[] skipped = logger.Containing("could not be prepared or validated");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(failure.Message, Is.EqualTo($"Arkiv: checkpoint store at {older} could not be prepared or validated"));
+                Assert.That(failure.InnerException, Is.TypeOf<InvalidDataException>());
+                Assert.That(failure.StackTrace, Does.Contain("End of stack trace from previous location"), "rethrown with the trace of its own throw");
+                Assert.That(skipped.Select(s => s.Level), Is.EqualTo(new[] { "Warn", "Warn" }));
+                Assert.That(skipped[0].Text, Does.StartWith($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy: "));
+                Assert.That(skipped[1].Text, Does.StartWith($"Arkiv: checkpoint store at {older} could not be prepared or validated: "), "no older copy is left to try");
+                Assert.That(Directory.Exists(chain.StoreDirectory + ".restore-staging"), Is.False);
+                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
+                Assert.That(NativeTag(chain), Is.EqualTo(B(120).Hash));
+                Assert.That(_db[RestoreJournalKey], Is.Null);
+            }
+            ArkivBlockResult next = chain.Execute(B(121), commit: true);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(next.StateRoot, Is.EqualTo(B(121).StateRoot!));
+                Assert.That(chain.Head, Is.EqualTo((121UL, B(121).Hash!)));
+            }
+        }
+    }
+
+    [Test]
+    public void A_store_copy_too_large_for_the_free_space_is_skipped_for_an_older_one()
+    {
+        LevelLogger logger = new();
+        SpaceProbe probe = new();
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
+        using (chain)
+        {
+            string newest = CheckpointAt(100), older = CheckpointAt(50);
+            long olderBytes = CopyBytes(older);
+            // Larger than the older copy, whatever the sizes of the two stores.
+            File.WriteAllBytes(Path.Combine(newest, "padding"), new byte[Math.Max(0, olderBytes - CopyBytes(newest)) + 4096]);
+            long newestBytes = CopyBytes(newest);
+            probe.Available = olderBytes;
+
+            ArkivBlockResult restored = chain.Execute(fork101, commit: true);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
+                Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
+                Assert.That(logger.Containing("skipped without copying"), Is.EqualTo(new[]
+                {
+                    ("Warn", $"Arkiv: checkpoint store at {newest} needs {newestBytes} bytes, but {_directory} has {olderBytes} bytes free; skipped without copying; trying an older store copy"),
+                }));
+                Assert.That(logger.Containing("could not be prepared"), Is.Empty);
+            }
+        }
+    }
+
+    [Test]
+    public void When_no_store_copy_fits_the_restore_is_refused_and_nothing_is_copied()
+    {
+        LevelLogger logger = new();
+        SpaceProbe probe = new();
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
+        using (chain)
+        {
+            long smallest = Math.Min(CopyBytes(CheckpointAt(100)), CopyBytes(CheckpointAt(50)));
+            probe.Available = 1;
+
+            IOException refused = Assert.Throws<IOException>(() => chain.Execute(fork101, commit: true))!;
+
+            (string Level, string Text)[] skipped = logger.Containing("skipped without copying");
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(refused.Message, Is.EqualTo($"Arkiv: no store copy on the new branch's ancestry fits beside the store: the smallest needs {smallest} bytes, but {_directory} has 1 bytes free"));
+                Assert.That(skipped.Select(s => s.Level), Is.EqualTo(new[] { "Warn", "Warn" }));
+                Assert.That(skipped[0].Text, Does.EndWith("skipped without copying; trying an older store copy"));
+                Assert.That(skipped[1].Text, Does.EndWith("skipped without copying"), "no older copy is left to try");
+                Assert.That(Directory.Exists(chain.StoreDirectory + ".restore-staging"), Is.False, "nothing was copied");
+                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
+                Assert.That(_db[RestoreJournalKey], Is.Null);
+            }
+            Assert.That(chain.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
+        }
+    }
+
+    [Test]
+    [Platform(Include = "Linux")] // Unix permissions and capabilities
+    [SupportedOSPlatform("linux")]
+    public void An_unreadable_store_copy_is_skipped_for_an_older_one()
+    {
+        LevelLogger logger = new();
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, new SpaceProbe());
+        using (chain)
+        {
+            string newest = CheckpointAt(100);
+            string data = Path.Combine(newest, "mdbx.dat");
+            UnixFileMode mode = File.GetUnixFileMode(data);
+            File.SetUnixFileMode(data, UnixFileMode.None);
+            ArkivBlockResult restored;
+            try
+            {
+                using (new WithoutFileOverride()) restored = chain.Execute(fork101, commit: true);
+            }
+            finally
+            {
+                File.SetUnixFileMode(data, mode);
+            }
+
+            (string Level, string Text) skipped = logger.Containing("could not be prepared or validated").Single();
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
+                Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
+                Assert.That(skipped.Level, Is.EqualTo("Warn"));
+                Assert.That(skipped.Text, Does.StartWith($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy: System.UnauthorizedAccessException"));
+            }
+        }
+    }
+
+    [Test]
+    [Platform(Include = "Linux")] // Unix permissions and capabilities
+    [SupportedOSPlatform("linux")]
+    public void A_staging_copy_that_cannot_be_written_ends_the_restore_without_trying_older_copies()
+    {
+        LevelLogger logger = new();
+        SpaceProbe probe = new();
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
+        using (chain)
+        {
+            string newest = CheckpointAt(100);
+            string staging = chain.StoreDirectory + ".restore-staging";
+            int callsBefore = probe.Calls;
+            UnixFileMode mode = File.GetUnixFileMode(_directory);
+            // The directory the staging copy is made in takes no new entries: no store copy can avoid that.
+            File.SetUnixFileMode(_directory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            IOException failure;
+            try
+            {
+                using (new WithoutFileOverride()) failure = Assert.Throws<IOException>(() => chain.Execute(fork101, commit: true))!;
+            }
+            finally
+            {
+                File.SetUnixFileMode(_directory, mode);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(failure.Message, Does.StartWith($"Arkiv: could not write {staging} while staging the checkpoint store at {newest}: "));
+                Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
+                Assert.That(logger.Containing("could not be prepared"), Is.Empty);
+                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
+                Assert.That(_db[RestoreJournalKey], Is.Null);
+            }
+            Assert.That(chain.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
+        }
+    }
+
+    [Test]
+    [Platform(Include = "Linux")] // Unix permissions and capabilities
+    [SupportedOSPlatform("linux")]
+    public void A_staging_copy_that_cannot_be_removed_keeps_the_candidates_failure()
+    {
+        LevelLogger logger = new();
+        SpaceProbe probe = new();
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
+        using (chain)
+        {
+            string newest = CheckpointAt(100), older = CheckpointAt(50);
+            SwapCopies(newest, older);
+            string staging = chain.StoreDirectory + ".restore-staging";
+            string locked = Path.Combine(staging, "locked");
+            int callsBefore = probe.Calls;
+            // Just before the first copy is staged: a directory in the staging that its removal cannot empty.
+            probe.OnProbe = _ =>
+            {
+                if (Directory.Exists(locked)) return;
+                Directory.CreateDirectory(locked);
+                File.WriteAllText(Path.Combine(locked, "file"), "x");
+                File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            };
+            Exception failure;
+            try
+            {
+                using (new WithoutFileOverride()) failure = Assert.Catch(() => chain.Execute(fork101, commit: true))!;
+            }
+            finally
+            {
+                if (Directory.Exists(locked)) File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(failure.Message, Is.EqualTo($"Arkiv: checkpoint store at {newest} could not be prepared or validated"), "the candidate's failure, not the cleanup's");
+                Assert.That(failure.InnerException, Is.TypeOf<InvalidDataException>());
+                Assert.That(logger.LevelsOf($"could not remove the unfinished store copy {staging}"), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(logger.Containing("could not be prepared or validated").Single().Text, Does.Not.Contain("trying an older store copy"), "the staging left behind leaves no room for another copy");
+                Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
+                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
+                Assert.That(_db[RestoreJournalKey], Is.Null);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Opens over <paramref name="logger"/> and <paramref name="probe"/>, imports blocks 1-120 with store copies at 50
+    /// and 100, and adds a sibling of 101 to the block tree, whose import restores a copy.
+    /// </summary>
+    private (ArkivChain Chain, Block Fork) ImportWithTwoCopies(LevelLogger logger, SpaceProbe probe)
+    {
+        ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 50), new InitConfig { BaseDbPath = _directory }, _db,
+            RabdiFixture.BlockTreeOver(_tree), logger.Manager, probe.Probe);
+        for (int n = 1; n <= 120; n++) chain.Execute(B(n), commit: true);
+        Block fork101 = RabdiFixture.Sibling(B(101));
+        _tree[fork101.Hash!] = fork101;
+        return (chain, fork101);
+    }
+
+    private string CheckpointAt(int number) => Directory.GetDirectories(Path.Combine(_directory, "store.checkpoints"))
+        .Single(directory => Path.GetFileName(directory).StartsWith($"{number:D12}-", StringComparison.Ordinal));
+
+    /// <summary>Gives each copy the other's store, so that neither reaches the state root its block's header records.</summary>
+    private static void SwapCopies(string first, string second)
+    {
+        Directory.Move(first, first + "-swap");
+        Directory.Move(second, first);
+        Directory.Move(first + "-swap", second);
+    }
+
+    /// <summary>The bytes a restore stages for a copy: every file but the lock files.</summary>
+    private static long CopyBytes(string directory) => new DirectoryInfo(directory).EnumerateFiles("*", SearchOption.AllDirectories)
+        .Where(file => file.Name is not (".lock" or "mdbx.lck")).Sum(file => file.Length);
+
+    private static Hash256 NativeTag(ArkivChain chain) => new(ArkivNative.Head(chain.Handle).AsSpan(sizeof(ulong), Hash256.Size));
 
     [TestCase(false, TestName = "An_interrupted_checkpoint_restore_before_new_directory_rename_rolls_back_before_native_open")]
     [TestCase(true, TestName = "An_interrupted_checkpoint_restore_after_new_directory_rename_rolls_back_before_native_open")]
@@ -1222,18 +1465,23 @@ public class ArkivChainTests
         return Directory.Exists(root) ? Directory.GetFileSystemEntries(root).Select(e => Path.GetFileName(e)).ToArray() : [];
     }
 
-    /// <summary>The free-space probe a copy consults: counts its calls, and can hold a copy at its space check.</summary>
+    /// <summary>
+    /// The free-space probe a copy consults: counts its calls, can hold a copy at its space check, and can run a step
+    /// there, just before the copy starts.
+    /// </summary>
     private sealed class SpaceProbe
     {
         private int _calls;
         public long Available { get; set; } = long.MaxValue;
         public ManualResetEventSlim? Gate { get; init; }
+        public Action<string>? OnProbe { get; set; }
         public int Calls => Volatile.Read(ref _calls);
 
         public long? Probe(string directory)
         {
             Interlocked.Increment(ref _calls);
             Gate?.Wait(TimeSpan.FromMinutes(1));
+            OnProbe?.Invoke(directory);
             return Available;
         }
     }

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstractions;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
@@ -1186,45 +1188,96 @@ public sealed class ArkivChain : IDisposable
         if (_logger.IsInfo) _logger.Info($"Arkiv: store copy at block {number} ({hash.ToShortString()})");
     }
 
+    /// <summary>
+    /// Restores the newest usable store copy on the new branch's ancestry. A copy that is too large for the free space
+    /// beside the store is skipped without copying, and one that cannot be read or fails validation is skipped too: an
+    /// older copy may serve. A failure to write the staging copy is the node's own and ends the restore.
+    /// </summary>
     private BlockHeader RestoreCheckpointOnAncestry(BlockHeader forkCursor, List<BlockHeader> ancestry)
     {
         IBlockTree tree = _blockTree.Value;
-        CheckpointCandidateException? lastCandidateFailure = null;
-        if (Directory.Exists(CheckpointRoot))
+        List<(string Copy, BlockHeader Header)> candidates = CheckpointsOnAncestry(tree, forkCursor, ancestry);
+        if (candidates.Count == 0)
         {
-            foreach (string copy in Directory.GetDirectories(CheckpointRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal)).OrderByDescending(d => d))
-            {
-                string[] parts = Path.GetFileName(copy).Split('-', 2);
-                if (parts.Length != 2 || !ulong.TryParse(parts[0], out ulong number)) continue;
-                Hash256 hash;
-                try
-                {
-                    hash = new Hash256(parts[1]);
-                }
-                catch (Exception e) when (e is FormatException or ArgumentException)
-                {
-                    continue;
-                }
-                BlockHeader? onAncestry = number <= forkCursor.Number ? FindAncestor(tree, forkCursor, number) : ancestry.Find(h => h.Number == number);
-                if (onAncestry?.Hash != hash) continue;
+            throw new InvalidOperationException(
+                "Arkiv: a reorg reaches below the GolemDB store's head and no store copy lies on the new branch. GolemDB cannot rewind; " +
+                $"resync the Arkiv store, or restore a backup taken on the new branch. {nameof(IArkivConfig)}.{nameof(IArkivConfig.CheckpointInterval)} " +
+                "makes copies for later reorgs.");
+        }
 
-                try
-                {
-                    return RestoreCheckpoint(copy, onAncestry, tree);
-                }
-                catch (CheckpointCandidateException e)
-                {
-                    lastCandidateFailure = e;
-                    if (_logger.IsWarn) _logger.Warn($"Arkiv: checkpoint store at {copy} was not usable; trying an older store copy: {e}");
-                }
+        string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
+        string stagingParent = Path.GetDirectoryName(staging)!;
+        // A staging directory left by a stopped restore takes the space the copies below are checked against.
+        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+
+        CheckpointCandidateException? lastFailure = null;
+        (long Required, long Available)? smallestShortfall = null;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            (string copy, BlockHeader header) = candidates[i];
+            string next = i + 1 < candidates.Count ? "; trying an older store copy" : string.Empty;
+            long required;
+            try
+            {
+                required = StoreBytes(copy);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                lastFailure = new CheckpointCandidateException(copy, e);
+                if (_logger.IsWarn) _logger.Warn($"{lastFailure.Message}{next}: {e}");
+                continue;
+            }
+
+            if (_availableSpace(stagingParent) is { } available && available < required)
+            {
+                if (smallestShortfall is not { } shortfall || required < shortfall.Required) smallestShortfall = (required, available);
+                if (_logger.IsWarn) _logger.Warn($"Arkiv: checkpoint store at {copy} needs {required} bytes, but {stagingParent} has {available} bytes free; skipped without copying{next}");
+                continue;
+            }
+
+            try
+            {
+                return RestoreCheckpoint(copy, header, tree);
+            }
+            catch (CheckpointCandidateException e)
+            {
+                lastFailure = e;
+                // Staging that could not be removed leaves no room to stage another copy.
+                bool stagingLeft = Directory.Exists(staging);
+                if (_logger.IsWarn) _logger.Warn($"{e.Message}{(stagingLeft ? string.Empty : next)}: {e.InnerException}");
+                if (stagingLeft) break;
             }
         }
 
-        if (lastCandidateFailure is not null) throw lastCandidateFailure;
+        // Rethrown with its own stack trace and cause, not one reset here.
+        if (lastFailure is not null) ExceptionDispatchInfo.Throw(lastFailure);
+        (long smallest, long free) = smallestShortfall!.Value;
+        throw new IOException(
+            $"Arkiv: no store copy on the new branch's ancestry fits beside the store: the smallest needs {smallest} bytes, but {stagingParent} has {free} bytes free");
+    }
 
-        throw new InvalidOperationException(
-            "Arkiv: a reorg reaches below the GolemDB store's head and no store copy lies on the new branch. GolemDB cannot rewind; " +
-            $"resync the Arkiv store or set {nameof(IArkivConfig)}.{nameof(IArkivConfig.CheckpointInterval)}.");
+    /// <summary>The store copies whose block is on the new branch's ancestry, newest first.</summary>
+    private List<(string Copy, BlockHeader Header)> CheckpointsOnAncestry(IBlockTree tree, BlockHeader forkCursor, List<BlockHeader> ancestry)
+    {
+        List<(string, BlockHeader)> candidates = [];
+        if (!Directory.Exists(CheckpointRoot)) return candidates;
+        foreach (string copy in Directory.GetDirectories(CheckpointRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal)).OrderByDescending(d => d))
+        {
+            string[] parts = Path.GetFileName(copy).Split('-', 2);
+            if (parts.Length != 2 || !ulong.TryParse(parts[0], out ulong number)) continue;
+            Hash256 hash;
+            try
+            {
+                hash = new Hash256(parts[1]);
+            }
+            catch (Exception e) when (e is FormatException or ArgumentException)
+            {
+                continue;
+            }
+            BlockHeader? onAncestry = number <= forkCursor.Number ? FindAncestor(tree, forkCursor, number) : ancestry.Find(h => h.Number == number);
+            if (onAncestry is not null && onAncestry.Hash == hash) candidates.Add((copy, onAncestry));
+        }
+        return candidates;
     }
 
     private BlockHeader RestoreCheckpoint(string copy, BlockHeader header, IBlockTree tree)
@@ -1238,7 +1291,6 @@ public sealed class ArkivChain : IDisposable
         string backup = Path.GetFullPath(RestoreBackupPath(_storeDirectory));
         string staging = Path.GetFullPath(RestoreStagingPath(_storeDirectory));
         Hash256 previousManagedHash = Head.Hash;
-        if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
 
         BlockHeader actualHead = PrepareCheckpointCandidate(copy, header, tree, staging);
         try
@@ -1280,11 +1332,17 @@ public sealed class ArkivChain : IDisposable
         {
             // Failures before publication leave the live handle usable. Swap failures are recovered above; a process
             // stop after a rename leaves the journal for the next process start.
-            if (Directory.Exists(staging) && _handle != 0) Directory.Delete(staging, recursive: true);
+            if (_handle != 0) DeleteStaging(staging);
             throw;
         }
     }
 
+    /// <summary>
+    /// Copies <paramref name="copy"/> to <paramref name="staging"/> and validates it. A copy that cannot be read or
+    /// fails validation throws <see cref="CheckpointCandidateException"/>; a staging directory that cannot be written
+    /// throws the node's own <see cref="IOException"/>. Either way the staging is removed; a failure to remove it is
+    /// logged and never replaces the error that ended the attempt.
+    /// </summary>
     private BlockHeader PrepareCheckpointCandidate(string copy, BlockHeader expected, IBlockTree tree, string staging)
     {
         bool prepared = false;
@@ -1292,20 +1350,124 @@ public sealed class ArkivChain : IDisposable
         {
             // The candidate is copied beside the live directory, so each subsequent Directory.Move is a same-filesystem
             // rename. The old live directory remains open and untouched while this copy is completed and checked.
-            CopyDirectory(copy, staging);
-            BlockHeader actualHead = ValidateCheckpointStore(staging, expected, tree);
-            prepared = true;
-            return actualHead;
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException or ArkivNativeException or ArgumentException or FormatException)
-        {
-            throw new CheckpointCandidateException(copy, e);
+            CopyCandidate(copy, staging);
+            try
+            {
+                BlockHeader actualHead = ValidateCheckpointStore(staging, expected, tree);
+                prepared = true;
+                return actualHead;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArkivNativeException or ArgumentException or FormatException)
+            {
+                throw new CheckpointCandidateException(copy, e);
+            }
         }
         finally
         {
-            if (!prepared && Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            if (!prepared) DeleteStaging(staging);
         }
     }
+
+    /// <summary>
+    /// Copies the store copy <paramref name="copy"/> to <paramref name="staging"/>, telling the two sides apart: a copy
+    /// that cannot be read is the candidate's failure (<see cref="CheckpointCandidateException"/>), while a destination
+    /// that cannot be created or written, out of space or otherwise, is the node's own and no other copy avoids it.
+    /// </summary>
+    private static void CopyCandidate(string copy, string staging)
+    {
+        EnsureOutside(copy, staging);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
+        try
+        {
+            CopyCandidateTree(copy, copy, staging, buffer);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static void CopyCandidateTree(string copy, string from, string to, byte[] buffer)
+    {
+        string[] files, directories;
+        try
+        {
+            files = Directory.GetFiles(from);
+            directories = Directory.GetDirectories(from);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new CheckpointCandidateException(copy, e);
+        }
+
+        try
+        {
+            Directory.CreateDirectory(to);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw StagingWriteFailure(copy, to, e);
+        }
+
+        foreach (string file in files)
+        {
+            string name = Path.GetFileName(file);
+            if (IsLockFile(name)) continue;
+            FileStream source;
+            try
+            {
+                source = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 0, FileOptions.SequentialScan);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                throw new CheckpointCandidateException(copy, e);
+            }
+
+            using (source)
+            {
+                string target = Path.Combine(to, name);
+                FileStream destination;
+                try
+                {
+                    destination = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    throw StagingWriteFailure(copy, target, e);
+                }
+
+                using (destination)
+                {
+                    while (true)
+                    {
+                        int read;
+                        try
+                        {
+                            read = source.Read(buffer);
+                        }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                        {
+                            throw new CheckpointCandidateException(copy, e);
+                        }
+                        if (read == 0) break;
+                        try
+                        {
+                            destination.Write(buffer, 0, read);
+                        }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                        {
+                            throw StagingWriteFailure(copy, target, e);
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach (string directory in directories) CopyCandidateTree(copy, directory, Path.Combine(to, Path.GetFileName(directory)), buffer);
+    }
+
+    private static IOException StagingWriteFailure(string copy, string target, Exception e) =>
+        new($"Arkiv: could not write {target} while staging the checkpoint store at {copy}: {e.Message}", e);
 
     private BlockHeader ValidateCheckpointStore(string directory, BlockHeader expected, IBlockTree tree)
     {
