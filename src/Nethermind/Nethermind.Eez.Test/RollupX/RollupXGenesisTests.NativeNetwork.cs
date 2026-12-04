@@ -23,9 +23,9 @@ public partial class RollupXGenesisTests
     [TestCase("profile-collector-b", (byte)0x12)]
     public void NativeNetwork_IndependentVector_MatchesStaticAbiAndCommitment(string id, byte collector)
     {
-        NativeOfflineProfile.Inputs input = OfflineInput(collector);
+        NativeNetworkProfile.Inputs input = OfflineInput(collector);
         JsonElement vector = OfflineVector(id);
-        NativeOfflineProfile.Validate(in input, input.L1ChainId);
+        NativeNetworkProfile.Validate(in input, input.L1ChainId);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(NativeNetworkProfile.Encode(in input), Is.EqualTo(Bytes.FromHexString(vector.GetProperty("expectedBytes").GetString()!)));
@@ -63,29 +63,22 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public void NativeNetwork_Context_DoesNotBindUnsignedRoot([Values] bool actualParent)
+    public void NativeNetwork_Context_CustomDataIsPostingTarget([Values] bool actualParent)
     {
-        NativeOfflineProfile.Inputs profile = OfflineInput(0x11);
+        NativeNetworkProfile.Inputs profile = OfflineInput(0x11);
         NativeL1Header endpoint = ContextEndpoint();
         NativeEvidenceAnchor anchor = new(endpoint.Number, endpoint.Hash, actualParent ? 132UL : null);
-        ValueHash256 first = OfflineHash(0x66), second = OfflineHash(0x67);
-        NativeOfflineContext left = new(in profile, ContextRegistry, ContextManager, 7, in first, in anchor, endpoint);
-        NativeOfflineContext right = new(in profile, ContextRegistry, ContextManager, 7, in second, in anchor, endpoint);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(left.CustomData.ToArray(), Is.EqualTo(right.CustomData.ToArray()));
-            Assert.That(left.CustomData.ToArray(), Is.EqualTo(new L1PostingTarget(actualParent ? 132UL : 0, new Hash256(endpoint.Hash)).CustomData()));
-        }
+        NativeOfflineContext context = new(in profile, ContextRegistry, ContextManager, 7, in anchor, endpoint);
+        Assert.That(context.CustomData.ToArray(), Is.EqualTo(new L1PostingTarget(actualParent ? 132UL : 0, new Hash256(endpoint.Hash)).CustomData()));
     }
 
     [Test]
     public void NativeNetwork_HistoricalContext_AcceptsNextInclusion()
     {
-        NativeOfflineProfile.Inputs profile = OfflineInput(0x11);
+        NativeNetworkProfile.Inputs profile = OfflineInput(0x11);
         NativeL1Header endpoint = ContextEndpoint();
         NativeEvidenceAnchor anchor = new(endpoint.Number, endpoint.Hash, null);
-        ValueHash256 accepted = OfflineHash(0x66);
-        NativeOfflineContext context = new(in profile, ContextRegistry, ContextManager, 7, in accepted, in anchor, endpoint);
+        NativeOfflineContext context = new(in profile, ContextRegistry, ContextManager, 7, in anchor, endpoint);
         NativeL1Header inclusion = NativeL1Header.Decode(L1HeaderBytes(endpoint.Number + 1, 132, endpoint.Hash), LegacyHeaderRules);
         Assert.That(() => context.ValidateInclusion(inclusion), Throws.Nothing);
     }

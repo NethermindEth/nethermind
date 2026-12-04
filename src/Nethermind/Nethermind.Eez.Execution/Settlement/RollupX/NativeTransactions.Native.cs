@@ -52,7 +52,7 @@ internal sealed partial class NativeTransactions
             Data = data,
             GasLimit = EezChainRules.RollupXSystemTxGasCap
         };
-        EezNativeSystemTxDecoder decoder = new(rules.NativeFormat);
+        EezNativeSystemTxDecoder decoder = new(rules.Eezl2Address);
         byte[] encoded = new byte[decoder.GetLength(transaction, RlpBehaviors.SkipTypedWrapping)];
         RlpWriter writer = RlpWriter.ContentWriter(encoded);
         decoder.Encode(transaction, ref writer, RlpBehaviors.SkipTypedWrapping);

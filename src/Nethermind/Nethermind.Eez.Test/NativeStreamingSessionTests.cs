@@ -66,7 +66,7 @@ public sealed class NativeStreamingSessionTests
     [OneTimeTearDown]
     public void RestoreRecordedDecoder()
     {
-        TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder());
+        TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address));
         TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
     }
 
@@ -488,10 +488,12 @@ public sealed class NativeStreamingSessionTests
         Assert.That(() => { using (new StreamingSessionRegistry(2, sessionLimits, RollupXProvingProfile.Instance.Protocol)) { } }, Throws.ArgumentException);
         using StreamingSessionRegistry registry = new(2, sessionLimits, RollupXProvingProfile.Instance.Protocol, _profile);
         StreamingSession session = registry.Begin("composer", _frames[0].Begin, _frames[0].CalculateSize());
-        Assert.That(Append(session, _blocks[0]).Validated.Hash, Is.EqualTo(_blocks[0].Hash));
-        NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l1-genesis.json")));
-        Assert.That(l1.Profile(_profile.Genesis).HistoryCodeHash,
-            Is.EqualTo(new ValueHash256("0x3725e8abaa83c431d55a24c39d4327791423019e9c8a2702cc68e6201105baf7")), "the profile commits to the unchanged current upstream runtime");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Append(session, _blocks[0]).Validated.Hash, Is.EqualTo(_blocks[0].Hash));
+            Assert.That(NativeProxyHistory.RuntimeHash,
+                Is.EqualTo(new ValueHash256("0x3725e8abaa83c431d55a24c39d4327791423019e9c8a2702cc68e6201105baf7")), "the profile commits to the unchanged current upstream runtime");
+        }
     }
 
     private StreamingSession Session(WindowLimits? limits = null) => new("composer", _frames[0].Begin,

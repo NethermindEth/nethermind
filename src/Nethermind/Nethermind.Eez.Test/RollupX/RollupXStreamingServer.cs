@@ -70,7 +70,7 @@ internal sealed class RollupXStreamingServer : IAsyncDisposable
         await StreamingProfile.Select(rules).InitializeAsync();
         NativeGenesisSnapshot nativeGenesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(chainPath));
         NativeL1Rules nativeL1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(l1Path));
-        NativeOfflineProfile.Inputs network = nativeL1.Profile(nativeGenesis);
+        NativeNetworkProfile.Inputs network = nativeL1.Profile(nativeGenesis);
         Address registry = new(identity.RootElement.GetProperty("registry_address").GetString()!);
         Address manager = new(identity.RootElement.GetProperty("rollup_manager_address").GetString()!);
         byte[] preimage = RlpTestHelper.EncodeSequence(
@@ -120,7 +120,7 @@ internal sealed class RollupXStreamingServer : IAsyncDisposable
             _runtime?.Dispose();
             if (_nativeDecoder)
             {
-                TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder());
+                TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address));
                 TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
             }
             _tls.Dispose();

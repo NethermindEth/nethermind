@@ -212,7 +212,7 @@ public partial class EezSystemTxDecoderTests
     public void NativeEncode_SigningPayload_Rejects()
     {
         Transaction tx = DecodeNative(EncodeNativeFields(NativeFields()));
-        Assert.That(() => new EezNativeSystemTxDecoder().GetLength(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true),
+        Assert.That(() => new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address).GetLength(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true),
             Throws.InstanceOf<RlpReaderException>(), "the unsigned native envelope has no signing payload");
     }
 
@@ -254,7 +254,7 @@ public partial class EezSystemTxDecoderTests
     private static void EncodeNativeSigningPayload(Transaction tx)
     {
         RlpWriter writer = RlpWriter.ContentWriter(new byte[512]);
-        new EezNativeSystemTxDecoder().Encode(tx, ref writer, RlpBehaviors.SkipTypedWrapping, forSigning: true);
+        new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address).Encode(tx, ref writer, RlpBehaviors.SkipTypedWrapping, forSigning: true);
     }
 
     private static byte[][] NativeFields()
@@ -283,6 +283,6 @@ public partial class EezSystemTxDecoderTests
 
     private sealed class NativeDecoder : TxDecoder<Transaction>
     {
-        internal NativeDecoder() => RegisterDecoder(new EezNativeSystemTxDecoder());
+        internal NativeDecoder() => RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address));
     }
 }

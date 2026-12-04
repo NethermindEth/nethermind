@@ -36,7 +36,7 @@ internal sealed class RollupXExecutionProfile : EezExecutionProfile
 
         EezExecutionPolicy policy = Policy with { ProtocolBalanceAccounts = NativeBalanceAccounts, FinalizesProtocolBalances = true };
         return new(this, policy, EezConstants.RollupXEezl2Address, schedule, feeCollector,
-            EezConstants.NativeSystemTxType, NativeSystemTxFormat.ContractV7, historyOffset);
+            EezConstants.NativeSystemTxType, historyOffset);
     }
 
     protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config)

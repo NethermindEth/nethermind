@@ -37,7 +37,7 @@ internal sealed class NativeOfflineFinalizer
     {
         if (!profile.Genesis.Rules.UsesNativeContract || profile.Genesis.Specs.ChainId != context.ChainId || registry == Address.Zero || manager == Address.Zero)
             throw new ArgumentException("Offline finalization requires a matching native offline deployment.");
-        NativeOfflineProfile.Inputs network = profile.Offline;
+        NativeNetworkProfile.Inputs network = profile.Offline;
         ValueHash256 commitment = NativeNetworkProfile.Compute(in network);
         if (NativeNetworkProfile.VerificationKey(in commitment, registry, context.ProofSystem, signer.Address) != context.VerificationKey)
             throw new ArgumentException("Configured verification key differs from the local network profile and signer.");
@@ -125,9 +125,8 @@ internal sealed class NativeOfflineFinalizer
         }
         history.VerifyAnchor(in anchor);
         if (batch.ExpectedRoots is not [{ } pin] || pin.RollupId != _context.RollupId || pin.Root == default) throw Rejected();
-        NativeOfflineProfile.Inputs profile = _profile.Offline;
-        return new NativeOfflineContext(in profile, _registry, _manager,
-            _context.RollupId, pin.Root, in anchor, history.Endpoint);
+        NativeNetworkProfile.Inputs profile = _profile.Offline;
+        return new NativeOfflineContext(in profile, _registry, _manager, _context.RollupId, in anchor, history.Endpoint);
     }
 
     private static void ValidateBlocks(ReadOnlySpan<ValidatedRollupXBlock> blocks, Begin predecessor,

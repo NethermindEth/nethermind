@@ -329,7 +329,7 @@ public partial class EezL2SystemCallsTests
             GasLimit = gas,
             Data = data.IsEmpty ? Selector(EezCalldata.ExecuteIncomingCrossChainCallSelector) : data,
         };
-        EezNativeSystemTxDecoder decoder = new();
+        EezNativeSystemTxDecoder decoder = new(EezConstants.RollupXEezl2Address);
         byte[] encoded = new byte[decoder.GetLength(tx, RlpBehaviors.SkipTypedWrapping)];
         RlpWriter writer = RlpWriter.ContentWriter(encoded);
         decoder.Encode(tx, ref writer, RlpBehaviors.SkipTypedWrapping);

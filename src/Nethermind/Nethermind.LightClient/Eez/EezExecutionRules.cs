@@ -45,7 +45,7 @@ internal sealed class EezExecutionRules(EezChainRules rules, bool decorateSpecs)
         {
             if (_registeredRules is not null)
             {
-                if (_registeredRules.SystemTransactionType != rules.SystemTransactionType || _registeredRules.NativeFormat != rules.NativeFormat)
+                if (_registeredRules.SystemTransactionType != rules.SystemTransactionType || _registeredRules.Eezl2Address != rules.Eezl2Address)
                     throw new InvalidOperationException("Only one EEZ transaction format can be registered per process.");
                 return;
             }

@@ -206,10 +206,10 @@ public partial class EezStatelessExecutorTests
             for (int index = 0; index < blobs.Length; index++) blobs[index] = settlement.Blobs[index].ToByteArray();
             NativeStream stream = NativeStream.Decode(BlobStream.Unpack(blobs), context.RollupId);
             PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(settlement.AbiCalldata.Span);
-            NativeOfflineProfile.Inputs network = l1.Profile(genesis);
+            NativeNetworkProfile.Inputs network = l1.Profile(genesis);
             NativeEvidenceAnchor anchor = new(settlement.PostingContext.ParentNumber, new ValueHash256(settlement.PostingContext.ParentHash.Span), settlement.PostingContext.TargetTimestamp);
             NativeOfflineContext offline = new(in network, new Address(fields.GetProperty("registry_address").GetString()!),
-                new Address(fields.GetProperty("rollup_manager_address").GetString()!), context.RollupId, batch.ExpectedRoots[0].Root, in anchor, history.Endpoint);
+                new Address(fields.GetProperty("rollup_manager_address").GetString()!), context.RollupId, in anchor, history.Endpoint);
             Assert.That(() => RollupXSettlementVerifier.VerifyNative(batch, stream, window, context, genesis.Rules, offline, default), Throws.Nothing,
                 "precondition: the unchanged full capture passes every native semantic gate");
             Transaction native = window[^1].Block.Transactions[RollupXCheckpointPlan.Create(window[^1].Block).OrdinaryTransactions];

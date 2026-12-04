@@ -39,8 +39,7 @@ internal sealed class Rollup0ExecutionProfile : EezExecutionProfile
 
     internal EezChainRules EnableNativeTransactions(EezChainRules rules) =>
         new(this, Policy with { CallsConsensusContracts = rules.CallsBeaconRootsContract }, EezConstants.Eezl2Address,
-            feeCollector: rules.FeeCollector, systemTransactionType: EezConstants.NativeSystemTxType,
-            nativeFormat: NativeSystemTxFormat.Rollup0);
+            feeCollector: rules.FeeCollector, systemTransactionType: EezConstants.NativeSystemTxType);
 
     protected internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
         ISpecProvider specs, EezChainRules rules, ILogManager logs) =>

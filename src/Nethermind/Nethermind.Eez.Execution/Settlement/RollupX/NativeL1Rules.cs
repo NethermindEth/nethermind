@@ -82,14 +82,14 @@ internal sealed partial class NativeL1Rules
         }
     }
 
-    internal NativeOfflineProfile.Inputs Profile(NativeGenesisSnapshot l2)
+    internal NativeNetworkProfile.Inputs Profile(NativeGenesisSnapshot l2)
     {
         RollupXSchedule schedule = l2.Rules.Schedule!;
         ValidateBootstrap(schedule.L1Reference);
-        NativeOfflineProfile.Inputs result = new(Specs.ChainId, l2.Specs.ChainId, l2.GenesisHash, schedule.GenesisTimestamp,
+        NativeNetworkProfile.Inputs result = new(Specs.ChainId, l2.Specs.ChainId, l2.GenesisHash, schedule.GenesisTimestamp,
             schedule.BlockIntervalSeconds, schedule.SyncIntervalBlocks, checked((uint)(l2.History.Delay / l2.History.BlockInterval - 1)),
-            ConfigHash, NativeProxyHistory.RuntimeHash, l2.Rules.FeeCollector!);
-        NativeOfflineProfile.Validate(in result, result.L1ChainId);
+            ConfigHash, l2.Rules.FeeCollector!);
+        NativeNetworkProfile.Validate(in result, result.L1ChainId);
         return result;
     }
 

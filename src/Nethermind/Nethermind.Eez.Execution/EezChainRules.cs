@@ -27,7 +27,7 @@ public sealed class EezChainRules
 
     internal EezChainRules(EezExecutionProfile profile, EezExecutionPolicy policy, Address eezl2Address,
         RollupXSchedule? schedule = null, Address? feeCollector = null,
-        TxType systemTransactionType = EezConstants.SystemTxType, NativeSystemTxFormat nativeFormat = NativeSystemTxFormat.ContractV7, uint nativeHistoryOffset = 0)
+        TxType systemTransactionType = EezConstants.SystemTxType, uint nativeHistoryOffset = 0)
     {
         Profile = profile;
         _policy = policy;
@@ -36,7 +36,6 @@ public sealed class EezChainRules
         FeeCollector = feeCollector;
         SystemTransactionType = systemTransactionType;
         SystemAddress = systemTransactionType == EezConstants.NativeSystemTxType ? Address.SystemUser : EezConstants.SystemAddress;
-        NativeFormat = nativeFormat;
         NativeHistoryOffset = nativeHistoryOffset;
         IsRollupX = profile is RollupXExecutionProfile;
         RejectsConsensusLayerFields = policy.CheckDisabledConsensusFields && !policy.CallsConsensusContracts;
@@ -113,11 +112,10 @@ public sealed class EezChainRules
     internal TxDecoder TransactionDecoder { get; }
     internal BlockDecoder BlockDecoder { get; }
     internal TxType SystemTransactionType { get; }
-    internal NativeSystemTxFormat NativeFormat { get; }
     internal uint NativeHistoryOffset { get; }
-    internal bool UsesNativeContract => UsesNativeSystemTransactions && NativeFormat == NativeSystemTxFormat.ContractV7;
+    internal bool UsesNativeContract => UsesNativeSystemTransactions && IsRollupX;
     internal bool UsesNativeSystemTransactions => SystemTransactionType == EezConstants.NativeSystemTxType;
-    internal bool UsesRollup0NativeTransactions => NativeFormat == NativeSystemTxFormat.Rollup0;
+    internal bool UsesRollup0NativeTransactions => UsesNativeSystemTransactions && !IsRollupX;
     internal Address SystemAddress { get; }
     internal bool RejectsConsensusLayerFields { get; }
 
@@ -139,7 +137,7 @@ public sealed class EezChainRules
 
     internal EezChainRules WithoutConsensusLayerCalls() =>
         new(Profile, _policy with { CallsConsensusContracts = false }, Eezl2Address, Schedule, FeeCollector,
-            SystemTransactionType, NativeFormat, NativeHistoryOffset);
+            SystemTransactionType, NativeHistoryOffset);
 
     internal EezChainRules WithRollup0NativeTransactions() =>
         Profile is Rollup0ExecutionProfile rollup0

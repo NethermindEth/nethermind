@@ -14,11 +14,11 @@ internal static class NativeProxyHistory
         if (storedNumber == 0)
         {
             if (storedHash != default) throw NativeL1Header.Invalid("block zero cannot be stored in L1 history");
-            return new NativeHistoryState(0, schedule.L1Reference.Number, schedule.L1Reference.Hash.ValueHash256, schedule.GenesisTimestamp, false);
+            return new NativeHistoryState(schedule.L1Reference.Number, schedule.L1Reference.Hash.ValueHash256, false);
         }
         if (storedNumber < schedule.L1Reference.Number || storedHash == default)
             throw NativeL1Header.Invalid("invalid L1 history endpoint");
-        return new NativeHistoryState(0, storedNumber, storedHash, schedule.GenesisTimestamp);
+        return new NativeHistoryState(storedNumber, storedHash);
     }
 
     internal static readonly Address ImplementationAddress = new("0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee007a");

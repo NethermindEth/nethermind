@@ -54,7 +54,7 @@ public partial class RollupXGenesisTests
         ulong[] times = new ulong[80];
         for (int index = 0; index < times.Length; index++) times[index] = (ulong)index + 1;
         NativeL1HeaderChain chain = HistoryChain(times);
-        NativeHistoryState state = new(0, 99, chain.At(99).Hash, 120);
+        NativeHistoryState state = new(99, chain.At(99).Hash);
         NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(1, [new(103, chain.At(103).Hash), new(178, chain.At(178).Hash)]);
         NativeHistoryExecution execution = new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(126, in state, chain, envelope);
         using (Assert.EnterMultipleScope())
@@ -70,7 +70,7 @@ public partial class RollupXGenesisTests
         [Values("genesis", "alignment", "off-schedule", "future", "parent", "first-record", "last-record", "missing-header", "regression")] string field)
     {
         NativeL1HeaderChain chain = HistoryChain([108, 119, 121]);
-        NativeHistoryState state = new(0, 99, chain.At(99).Hash, 120, false);
+        NativeHistoryState state = new(99, chain.At(99).Hash, false);
         ulong timestamp = field switch { "genesis" => 120, "alignment" => 125, "off-schedule" => 128, _ => 126 };
         NativeHistoryBlock[] blocks = [new(99, chain.At(99).Hash), new(100, chain.At(100).Hash)];
         switch (field)

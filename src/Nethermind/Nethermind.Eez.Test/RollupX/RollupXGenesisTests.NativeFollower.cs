@@ -50,7 +50,6 @@ public partial class RollupXGenesisTests
         EezChainRules rules = EezChainRules.FromGenesisFile(StatelessFixtures.PathOf("rollupx/native-offline-v7", "l2-genesis.json"));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(rules.NativeFormat, Is.EqualTo(NativeSystemTxFormat.ContractV7));
             Assert.That(rules.UsesNativeContract, Is.True);
             Assert.That(rules.FeeCollector, Is.Not.Null);
         }
@@ -238,7 +237,7 @@ public partial class RollupXGenesisTests
             GasLimit = EezChainRules.RollupXSystemTxGasCap,
             Data = EezCalldata.EncodeExecuteIncomingCrossChainCall(new IncomingCrossChainCall([entry], [])),
         };
-        EezNativeSystemTxDecoder decoder = new(rules.NativeFormat);
+        EezNativeSystemTxDecoder decoder = new(rules.Eezl2Address);
         byte[] encoded = new byte[decoder.GetLength(expected, RlpBehaviors.SkipTypedWrapping)];
         RlpWriter writer = RlpWriter.ContentWriter(encoded);
         decoder.Encode(expected, ref writer, RlpBehaviors.SkipTypedWrapping);
@@ -427,7 +426,7 @@ public partial class RollupXGenesisTests
                     Is.EqualTo(EezChainRules.RollupXSystemTxGasCap), "the producer's template buffer remains unchanged");
             }
         }
-        finally { TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder()); }
+        finally { TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address)); }
     }
 
     [Test]

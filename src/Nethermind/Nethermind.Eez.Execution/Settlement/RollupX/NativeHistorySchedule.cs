@@ -61,13 +61,13 @@ internal sealed class NativeHistorySchedule
             }
         }
         if (source.Timestamp > cutoff) throw NativeL1Header.Invalid("origin is newer than delayed cutoff");
-        return new NativeHistoryExecution(cutoff, source.Number, source.Hash, source.PrevRandao, state.Imported || envelope is not null);
+        return new NativeHistoryExecution(source.Number, source.Hash, source.PrevRandao, state.Imported || envelope is not null);
     }
 }
 
 /// <summary>History values read from the authenticated parent state, rather than an RPC assertion.</summary>
-internal readonly record struct NativeHistoryState(ulong FirstNumber, ulong Endpoint, ValueHash256 EndpointHash, ulong ScheduleCutoff, bool Imported = true);
+internal readonly record struct NativeHistoryState(ulong Endpoint, ValueHash256 EndpointHash, bool Imported = true);
 
 /// <summary>Recorded origin; final anchor authorization remains required.</summary>
-internal readonly record struct NativeHistoryExecution(ulong Cutoff, ulong OriginNumber, ValueHash256 OriginHash,
+internal readonly record struct NativeHistoryExecution(ulong OriginNumber, ValueHash256 OriginHash,
     ValueHash256 PrevRandao, bool Imported = false);

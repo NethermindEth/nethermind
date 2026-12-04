@@ -128,12 +128,11 @@ public class RollupXSettlementInputTests
         NativeL1Header endpoint = NativeL1Header.Decode(Bytes.FromHexString(vector.GetProperty("endpointRlp").GetString()!), new(null, null, null, null, null));
         Assert.That(rules.Specs.GetSpec(endpoint.Number, endpoint.Timestamp).IsEip4844Enabled, Is.False,
             "precondition: the historical anchor precedes blob activation");
-        ValueHash256 accepted = TestItem.KeccakA.ValueHash256;
-        NativeOfflineProfile.Inputs profile = new(rules.Specs.ChainId, _context.ChainId, TestItem.KeccakB.ValueHash256, 120, 1, 5, 0,
-            rules.ConfigHash, NativeProxyHistory.RuntimeHash, TestItem.AddressC);
+        NativeNetworkProfile.Inputs profile = new(rules.Specs.ChainId, _context.ChainId, TestItem.KeccakB.ValueHash256, 120, 1, 5, 0,
+            rules.ConfigHash, TestItem.AddressC);
         NativeEvidenceAnchor anchor = new(endpoint.Number, endpoint.Hash, null);
         NativeOfflineContext offline = new(in profile, TestItem.AddressA, TestItem.AddressB,
-            _context.RollupId, in accepted, in anchor, endpoint);
+            _context.RollupId, in anchor, endpoint);
         _input.PostingContext = null;
         Rewrite(_input, batch => batch with
         {

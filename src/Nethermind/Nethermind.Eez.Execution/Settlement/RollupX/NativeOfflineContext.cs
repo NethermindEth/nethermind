@@ -11,28 +11,26 @@ namespace Nethermind.Eez.Execution.Settlement.RollupX;
 /// <remarks>Local profile/deployment authentication and on-chain context equality remain required before proof acceptance.</remarks>
 internal sealed class NativeOfflineContext
 {
-    private readonly NativeOfflineProfile.Inputs _profile;
+    private readonly NativeNetworkProfile.Inputs _profile;
     private readonly byte[] _customData;
 
     internal NativeEvidenceAnchor Anchor { get; }
     internal ulong Selector => Anchor.Selector;
     internal ulong RollupId { get; }
-    internal ValueHash256 AcceptedL2BlockHash { get; }
     internal ReadOnlySpan<byte> CustomData => _customData;
 
-    internal NativeOfflineContext(in NativeOfflineProfile.Inputs profile,
-        Address registry, Address manager, ulong rollupId, in ValueHash256 acceptedL2BlockHash,
+    internal NativeOfflineContext(in NativeNetworkProfile.Inputs profile,
+        Address registry, Address manager, ulong rollupId,
         in NativeEvidenceAnchor anchor, NativeL1Header endpoint)
     {
         _profile = profile;
-        NativeOfflineProfile.Validate(in _profile, _profile.L1ChainId);
-        if (registry == Address.Zero || manager == Address.Zero || rollupId == 0 || acceptedL2BlockHash == default ||
+        NativeNetworkProfile.Validate(in _profile, _profile.L1ChainId);
+        if (registry == Address.Zero || manager == Address.Zero || rollupId == 0 ||
             anchor.Hash == default || anchor.Number == ulong.MaxValue || endpoint.Number != anchor.Number || endpoint.Hash != anchor.Hash ||
             (anchor.TargetTimestamp is { } target ? target <= endpoint.Timestamp : anchor.Number == 0))
-            throw NativeL1Header.Invalid("invalid offline deployment, accepted block or anchor");
+            throw NativeL1Header.Invalid("invalid offline deployment or anchor");
         Anchor = anchor;
         RollupId = rollupId;
-        AcceptedL2BlockHash = acceptedL2BlockHash;
         _customData = new L1PostingTarget(anchor.TargetTimestamp ?? 0, new Hash256(anchor.Hash)).CustomData();
     }
 

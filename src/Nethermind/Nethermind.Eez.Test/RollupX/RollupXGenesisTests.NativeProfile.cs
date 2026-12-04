@@ -18,7 +18,7 @@ public partial class RollupXGenesisTests
     [Test]
     public void NativeProfile_FullWidthChainIds_RetainsAll256Bits()
     {
-        NativeOfflineProfile.Inputs input = OfflineInput(0x11) with { L1ChainId = UInt256.MaxValue, L2ChainId = UInt256.MaxValue };
+        NativeNetworkProfile.Inputs input = OfflineInput(0x11) with { L1ChainId = UInt256.MaxValue, L2ChainId = UInt256.MaxValue };
         byte[] encoded = NativeNetworkProfile.Encode(in input);
         using (Assert.EnterMultipleScope())
         {
@@ -28,26 +28,25 @@ public partial class RollupXGenesisTests
     }
 
     private static readonly string[] InvalidOfflineIdentityFields =
-        ["l1", "l2", "genesis", "config", "history", "expected-l1", "zero-collector", "system-collector", "manager-collector"];
+        ["l1", "l2", "genesis", "config", "expected-l1", "zero-collector", "system-collector", "manager-collector"];
 
     [Test]
     public void NativeProfile_InvalidLocalIdentity_Rejects([ValueSource(nameof(InvalidOfflineIdentityFields))] string field)
     {
-        NativeOfflineProfile.Inputs input = OfflineInput(0x11);
+        NativeNetworkProfile.Inputs input = OfflineInput(0x11);
         input = field switch
         {
             "l1" => input with { L1ChainId = UInt256.Zero },
             "l2" => input with { L2ChainId = UInt256.Zero },
             "genesis" => input with { GenesisHash = default },
             "config" => input with { L1ConfigHash = default },
-            "history" => input with { HistoryCodeHash = OfflineHash(0x44) },
             "zero-collector" => input with { FeeCollector = Address.Zero },
             "system-collector" => input with { FeeCollector = Address.SystemUser },
             "manager-collector" => input with { FeeCollector = EezConstants.RollupXEezl2Address },
             _ => input,
         };
         UInt256 expectedL1 = field == "expected-l1" ? 2U : 1U;
-        Assert.That(() => NativeOfflineProfile.Validate(in input, in expectedL1), Throws.TypeOf<ArgumentException>());
+        Assert.That(() => NativeNetworkProfile.Validate(in input, in expectedL1), Throws.TypeOf<ArgumentException>());
     }
 
     private static IEnumerable<TestCaseData> HistoryCutoffCases() =>
@@ -91,14 +90,14 @@ public partial class RollupXGenesisTests
     [TestCaseSource(nameof(InvalidHistorySchedules))]
     public void NativeProfile_InvalidSchedule_Rejects(ulong first, ulong interval, uint positions, uint offset)
     {
-        NativeOfflineProfile.Inputs input = OfflineInput(0x11) with
+        NativeNetworkProfile.Inputs input = OfflineInput(0x11) with
         {
             GenesisTimestamp = first,
             BlockInterval = interval,
             SyncInterval = positions,
             UpdateOffset = offset,
         };
-        Assert.That(() => NativeOfflineProfile.Validate(in input, input.L1ChainId), Throws.TypeOf<ArgumentException>());
+        Assert.That(() => NativeNetworkProfile.Validate(in input, input.L1ChainId), Throws.TypeOf<ArgumentException>());
     }
 
     [TestCase(12UL, 6U, 0UL)]
@@ -118,11 +117,11 @@ public partial class RollupXGenesisTests
     public void NativeHistorySchedule_InvalidTimestamp_Rejects([Values(119UL, 123UL, ulong.MaxValue)] ulong timestamp) =>
         Assert.That(() => new NativeHistorySchedule(120, 2, 6, 2).SourceCutoff(timestamp), Throws.TypeOf<ArgumentException>());
 
-    private static NativeOfflineProfile.Inputs OfflineInput(byte collector)
+    private static NativeNetworkProfile.Inputs OfflineInput(byte collector)
     {
         byte[] address = new byte[20];
         address.AsSpan().Fill(collector);
-        return new NativeOfflineProfile.Inputs(1, 901, OfflineHash(0x33), 120, 2, 6, 2, OfflineHash(0x55), NativeProxyHistory.RuntimeHash, new Address(address));
+        return new NativeNetworkProfile.Inputs(1, 901, OfflineHash(0x33), 120, 2, 6, 2, OfflineHash(0x55), new Address(address));
     }
 
     private static ValueHash256 OfflineHash(byte value)

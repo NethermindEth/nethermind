@@ -107,7 +107,7 @@ public partial class RollupXGenesisTests
         NativeL1Rules rules = NativeL1Rules.Load("chiado");
         NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
         NativeStreamingProfile profile = new(genesis, rules);
-        NativeOfflineProfile.Inputs network = profile.Offline;
+        NativeNetworkProfile.Inputs network = profile.Offline;
         ValueHash256 commitment = NativeNetworkProfile.Compute(in network);
         ValueHash256 key = NativeNetworkProfile.VerificationKey(in commitment,
             new Address("0x6258189d3a04eb31a196a8931077dfe001a9f6fd"),

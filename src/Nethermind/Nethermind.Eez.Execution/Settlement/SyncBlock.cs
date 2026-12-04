@@ -84,7 +84,7 @@ public static class SyncBlock
             : EncodeNative(chainId, source.Entry(next++), value, data, NativeBudget(receipts, gasLimit, transactions.Count));
     }
 
-    private static readonly EezNativeSystemTxDecoder NativeDecoder = new(NativeSystemTxFormat.Rollup0);
+    private static readonly EezNativeSystemTxDecoder NativeDecoder = new(EezConstants.Eezl2Address);
 
     private static ulong NativeBudget(TxReceipt[]? receipts, ulong gasLimit, int index)
     {

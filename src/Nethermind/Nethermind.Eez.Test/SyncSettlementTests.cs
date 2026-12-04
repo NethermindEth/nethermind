@@ -299,7 +299,7 @@ public class SyncSettlementTests
 
     private sealed class NativeRollup0Decoder : TxDecoder<Transaction>
     {
-        public NativeRollup0Decoder() => RegisterDecoder(new EezNativeSystemTxDecoder(NativeSystemTxFormat.Rollup0));
+        public NativeRollup0Decoder() => RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.Eezl2Address));
     }
 
     [TestCaseSource(nameof(BadPayloads))]

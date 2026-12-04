@@ -25,7 +25,6 @@ public partial class RollupXGenesisTests
         Hash256 genesis = EezGenesisHash.Compute(spec);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(snapshot.Rules.NativeFormat, Is.EqualTo(NativeSystemTxFormat.ContractV7));
             Assert.That(snapshot.Rules.UsesNativeContract, Is.True);
             Assert.That(spec.Genesis!.StateRoot, Is.EqualTo(new Hash256("0x688e9a795bb28a1eda48e66790feb60e4e7efffb73cc3bac981dbe6e302fcc5e")), "independent state root for the unchanged genesis fixture");
             Assert.That(snapshot.GenesisHash, Is.EqualTo(genesis.ValueHash256));
@@ -33,17 +32,12 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public void Profile_NativeSnapshot_BindsProxyRuntime()
+    public void Profile_NativeSnapshot_BindsGenesisHash()
     {
         NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v7", "l1-genesis.json")));
         NativeGenesisSnapshot l2 = NativeGenesisSnapshot.Load(
             File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v7", "l2-genesis.json")));
-        NativeOfflineProfile.Inputs profile = l1.Profile(l2);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(profile.HistoryCodeHash, Is.EqualTo(NativeProxyHistory.RuntimeHash));
-            Assert.That(profile.GenesisHash, Is.EqualTo(l2.GenesisHash));
-        }
+        Assert.That(l1.Profile(l2).GenesisHash, Is.EqualTo(l2.GenesisHash));
     }
 
     [Test]

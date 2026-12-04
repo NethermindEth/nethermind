@@ -17,7 +17,7 @@ public static class EezTxType
     public static ITxDecoder CreateDecoder() => new EezSystemTxDecoder<Transaction>();
 
     internal static ITxDecoder CreateDecoder(EezChainRules rules) =>
-        rules.UsesNativeSystemTransactions ? new EezNativeSystemTxDecoder(rules.NativeFormat) : CreateDecoder();
+        rules.UsesNativeSystemTransactions ? new EezNativeSystemTxDecoder(rules.Eezl2Address) : CreateDecoder();
 
     internal static void RegisterDecoders(EezChainRules rules, TxDecoder<Transaction> decoder)
     {

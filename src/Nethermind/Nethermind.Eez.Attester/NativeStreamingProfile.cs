@@ -12,7 +12,7 @@ internal sealed class NativeStreamingProfile
     internal NativeGenesisSnapshot Genesis { get; }
     internal NativeL1Rules L1 { get; }
     internal NativeL1HeaderRules Headers => L1.Headers;
-    internal NativeOfflineProfile.Inputs Offline { get; }
+    internal NativeNetworkProfile.Inputs Offline { get; }
 
     internal NativeStreamingProfile(NativeGenesisSnapshot genesis, NativeL1Rules l1)
     {

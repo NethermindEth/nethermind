@@ -219,7 +219,7 @@ public partial class EezStatelessExecutorTests
 
         public void Dispose()
         {
-            TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder());
+            TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address));
             TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
         }
     }

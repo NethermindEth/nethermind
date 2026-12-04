@@ -44,7 +44,7 @@ internal sealed class RollupXProvingProfile : StreamingProfile
         if (genesis.Specs.ChainId != inputs.Specs.ChainId) throw new FormatException("L2 chain id differs from the chain config");
         NativeStreamingProfile native = new(genesis, NativeL1Rules.Load(l1Path));
         NativeOfflineFinalizer finalizer = new(native, inputs.Pipeline.Context, registry, manager, inputs.Signer, inputs.Logs);
-        NativeOfflineProfile.Inputs network = native.Offline;
+        NativeNetworkProfile.Inputs network = native.Offline;
         RollupXValidationIdentity.Inputs identity = new(inputs.Pipeline.Context.RollupId, inputs.Specs.ChainId,
             rules.SystemAddress, rules.Eezl2Address, new Hash256(genesis.SourceDigest),
             new Hash256(NativeNetworkProfile.Compute(in network)), registry, manager);

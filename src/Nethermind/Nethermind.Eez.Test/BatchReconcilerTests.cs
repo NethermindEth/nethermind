@@ -241,7 +241,7 @@ public class BatchReconcilerTests
     [NonParallelizable]
     public async Task Reconcile_NativeResume_RetainsExactAcceptedPrefixAndAppendsUnresolvedSuffix()
     {
-        TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder());
+        TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address));
         try
         {
             NativeHistoryTransaction history = new(NativeHistoryEnvelope.CreateBlocks(DerivedChain.Context.ChainId, [new(1, TestItem.KeccakA.ValueHash256)]));
@@ -287,7 +287,7 @@ public class BatchReconcilerTests
                 Assert.That(executor.Recorded.NativeEffectsStart, Is.EqualTo(2), "only the appended effect is a gas template");
             }
         }
-        finally { TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder()); }
+        finally { TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder(EezConstants.RollupXEezl2Address)); }
     }
 
     [Test]
