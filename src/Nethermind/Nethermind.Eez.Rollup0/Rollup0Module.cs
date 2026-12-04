@@ -46,7 +46,7 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
     {
         ulong chainId = api.SpecProvider!.ChainId;
         if (rules.UsesRollup0NativeTransactions)
-            RegisterTransactionType<EezNativeContractTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
+            RegisterTransactionType<EezNativeSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
         else
             RegisterTransactionType<EezSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId));
     }

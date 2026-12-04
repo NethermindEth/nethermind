@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using Autofac;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
@@ -13,6 +14,7 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
@@ -30,8 +32,8 @@ public partial class EezL2SystemCallsTests
 {
     private static readonly byte[] StopCode = [(byte)Instruction.STOP];
 
-    [TestCase("success", 21_000UL, TestName = "Execute_NativeSuccess_MetersGasWithoutFeesOrNonce")]
-    [TestCase("revert", 21_004UL, TestName = "Execute_NativeRevert_RollsBackMintAndMetersGas")]
+    [TestCase("success", 21_160UL, TestName = "Execute_NativeSuccess_MetersGasWithoutFeesOrNonce")]
+    [TestCase("revert", 21_160UL, TestName = "Execute_NativeRevert_RollsBackMintAndMetersGas")]
     [TestCase("halt", 16_777_216UL, TestName = "Execute_NativeHalt_RollsBackMintAndChargesFullBudget")]
     public void Execute_NativeEnvelope_MetersGasAndPreservesNonceAndFees(string outcome, ulong expectedGas) =>
         WithProcessor(NativeRules(), (state, processor, header) =>
@@ -56,8 +58,8 @@ public partial class EezL2SystemCallsTests
                 Assert.That(result.TransactionExecuted, Is.True);
                 Assert.That(tracer.StatusCode, Is.EqualTo(outcome == "success" ? 1 : 0));
                 Assert.That(state.GetNonce(Address.SystemUser), Is.EqualTo(8UL));
-                Assert.That(state.GetBalance(Address.SystemUser), Is.EqualTo((UInt256)17));
-                Assert.That(state.GetBalance(EezConstants.RollupXEezl2Address), Is.EqualTo((UInt256)(outcome == "success" ? 12 : 5)));
+                Assert.That(state.GetBalance(Address.SystemUser), Is.EqualTo(UInt256.Zero));
+                Assert.That(state.GetBalance(EezConstants.RollupXEezl2Address), Is.EqualTo(UInt256.Zero));
                 Assert.That(state.GetBalance(TestItem.AddressC), Is.EqualTo((UInt256)13));
                 Assert.That(state.GetBalance(TestItem.AddressD), Is.EqualTo((UInt256)11));
                 Assert.That(header.GasUsed, Is.EqualTo(expectedGas));
@@ -82,13 +84,13 @@ public partial class EezL2SystemCallsTests
         });
 
     [Test]
-    public void Execute_NativeExactRemainingGas_Accepts([Values] bool history, [Values] bool reducedBudget) =>
+    public void Execute_NativeExactRemainingGas_Accepts([Values] bool reducedBudget) =>
         WithProcessor(NativeRules(), (state, processor, header) =>
         {
             ulong used = reducedBudget ? header.GasLimit - 100_000 : 0;
             header.GasUsed = used;
-            ulong budget = reducedBudget ? 100_000 : history ? EezConstants.L1HistoryTxGasCap : EezChainRules.RollupXSystemTxGasCap;
-            Transaction tx = NativeTransaction(0, budget, history ? EezConstants.L1HistoryAddress : null);
+            ulong budget = reducedBudget ? 100_000 : EezChainRules.RollupXSystemTxGasCap;
+            Transaction tx = NativeTransaction(0, budget);
             state.CreateAccount(tx.To!, 0, 1);
             state.InsertCode(tx.To!, StopCode, Osaka.Instance);
             state.Commit(Osaka.Instance);
@@ -96,7 +98,7 @@ public partial class EezL2SystemCallsTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(result.TransactionExecuted, Is.True);
-                Assert.That(header.GasUsed, Is.EqualTo(used + 21_000));
+                Assert.That(header.GasUsed, Is.EqualTo(used + 21_160));
                 Assert.That(state.GetNonce(Address.SystemUser), Is.Zero);
             }
         });
@@ -109,6 +111,7 @@ public partial class EezL2SystemCallsTests
             header.GasUsed = header.GasLimit - budget;
             byte[] data = new byte[10_000];
             data.AsSpan().Fill(1);
+            BinaryPrimitives.WriteUInt32BigEndian(data, EezCalldata.ExecuteIncomingCrossChainCallSelector);
             Transaction tx = NativeTransaction(0, budget, data: data);
             TransactionResult result = processor.Execute(tx, new CallOutputTracer());
             TransactionResult.ErrorType expected = belowIntrinsic
@@ -156,10 +159,12 @@ public partial class EezL2SystemCallsTests
                 case "type": tx.Type = EezConstants.SystemTxType; break;
                 case "blobfee": tx.MaxFeePerBlobGas = UInt256.Zero; break;
             }
-            TransactionResult result = processor.Execute(tx, new CallOutputTracer());
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(result.TransactionExecuted, Is.False);
+                if (field is "target" or "type")
+                    Assert.That(() => processor.Execute(tx, new CallOutputTracer()), Throws.TypeOf<EezSettlementException>());
+                else
+                    Assert.That(processor.Execute(tx, new CallOutputTracer()).TransactionExecuted, Is.False);
                 Assert.That(state.GetNonce(Address.SystemUser), Is.Zero);
                 Assert.That(header.GasUsed, Is.Zero);
             }
@@ -258,7 +263,8 @@ public partial class EezL2SystemCallsTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(rules.SystemTransactionType, Is.EqualTo(EezConstants.NativeSystemTxType));
-            Assert.That(rules.BurnedAtBlockStart, Is.EquivalentTo(new[] { Address.SystemUser, EezConstants.RollupXEezl2Address }));
+            Assert.That(rules.BurnedAtBlockStart, Is.Empty);
+            Assert.That(rules.ProtocolBalanceAccounts, Is.EquivalentTo(new[] { Address.SystemUser, EezConstants.RollupXEezl2Address }));
             Assert.That(rules.FeeCollector, Is.EqualTo(TestItem.AddressD));
         }
     }
@@ -303,18 +309,25 @@ public partial class EezL2SystemCallsTests
         action(scope, state, processor, header);
     }
 
-    private static Transaction NativeTransaction(UInt256 value, ulong gas, Address? to = null, ReadOnlyMemory<byte> data = default, Hash256? sourceHash = null)
+    private static byte[] Selector(uint selector)
+    {
+        byte[] input = new byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(input, selector);
+        return input;
+    }
+
+    private static Transaction NativeTransaction(UInt256 value, ulong gas, ReadOnlyMemory<byte> data = default)
     {
         Transaction tx = new()
         {
             Type = EezConstants.NativeSystemTxType,
             ChainId = 1,
-            ExtensionData = sourceHash ?? TestItem.KeccakC,
+            ExtensionData = TestItem.KeccakC,
             SenderAddress = Address.SystemUser,
-            To = to ?? EezConstants.RollupXEezl2Address,
+            To = EezConstants.RollupXEezl2Address,
             Value = value,
             GasLimit = gas,
-            Data = data,
+            Data = data.IsEmpty ? Selector(EezCalldata.ExecuteIncomingCrossChainCallSelector) : data,
         };
         EezNativeSystemTxDecoder decoder = new();
         byte[] encoded = new byte[decoder.GetLength(tx, RlpBehaviors.SkipTypedWrapping)];

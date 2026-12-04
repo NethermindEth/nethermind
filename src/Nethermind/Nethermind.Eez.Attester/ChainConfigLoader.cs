@@ -21,7 +21,7 @@ internal static class ChainConfigLoader
         if (document["config"]?["rollupX"] is JsonObject rollup &&
             (rollup.ContainsKey("feeCollector") || rollup.ContainsKey("historyUpdateOffset")))
         {
-            NativeGenesisSnapshot native = NativeGenesisSnapshot.Load(File.ReadAllBytes(path), NativeSystemTxFormat.ContractV7);
+            NativeGenesisSnapshot native = NativeGenesisSnapshot.Load(File.ReadAllBytes(path));
             return (native.Specs, native.Rules, native);
         }
         EezChainRules rules = EezChainRules.FromGenesis(JsonSerializer.SerializeToElement(document));

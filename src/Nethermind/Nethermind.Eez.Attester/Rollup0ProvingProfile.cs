@@ -31,6 +31,6 @@ internal sealed class Rollup0ProvingProfile : StreamingProfile
         if (inputs.Options.SkipConsensusLayerCalls != !rules.CallsBeaconRootsContract)
             throw new FormatException("consensus layer call mode differs from the chain rules");
         return new(new StreamingBlockExecutor(inputs.Specs, rules, inputs.Logs),
-            new Rollup0ConditionalFinalizer(inputs.Pipeline, inputs.Signer).Finalize, new StreamingCapabilities(null, inputs.Options, false));
+            new Rollup0ConditionalFinalizer(inputs.Pipeline, inputs.Signer).Finalize, new StreamingCapabilities(null, inputs.Options));
     }
 }

@@ -116,11 +116,11 @@ public partial class EezSystemTxDecoderTests
 
     private static IEnumerable<TestCaseData> NativeVectors()
     {
-        JsonElement document = StatelessFixtures.ReadJson("rollupx/native-profile-v1", "vectors.json");
+        JsonElement document = StatelessFixtures.ReadJson("rollupx/native-profile-v7", "vectors.json");
         foreach (JsonElement vector in document.GetProperty("vectors").EnumerateArray())
         {
             string id = vector.GetProperty("id").GetString()!;
-            if (id is "native-history-repeat" or "native-history-advance")
+            if (id is "native-source-base" or "native-source-next-group")
                 yield return new TestCaseData(Bytes.FromHexString(vector.GetProperty("expectedBytes").GetString()!),
                     new Hash256(vector.GetProperty("expectedKeccak256").GetString()!)).SetName($"NativeDecode_Upstream_{id}");
         }
@@ -142,9 +142,9 @@ public partial class EezSystemTxDecoderTests
     }
 
     [Test]
-    public void NativeDecode_SevenFields_RoundTripsTheCanonicalCrossChainEnvelope()
+    public void NativeDecode_SixFields_RoundTripsTheCanonicalCrossChainEnvelope()
     {
-        byte[] encoded = Bytes.FromHexString("45f8430101a042424242424242424242424242424242424242424242424242424242424242428401000000944b2760f84b83d6b3829e30a7573b0172b6d6402c808401020304");
+        byte[] encoded = Bytes.FromHexString("45f84201a042424242424242424242424242424242424242424242424242424242424242428401000000944b2760f84b83d6b3829e30a7573b0172b6d6402c808401020304");
         Transaction tx = DecodeNative(encoded);
         using (Assert.EnterMultipleScope())
         {
@@ -160,12 +160,11 @@ public partial class EezSystemTxDecoderTests
         oversized.AsSpan().Fill(1);
         foreach ((int field, byte[] value, string name) in new (int, byte[], string)[]
         {
-            (0, [], "MissingVersion"), (0, [2], "UnknownVersion"), (0, [0, 1], "PaddedVersion"),
-            (1, [0, 1], "PaddedChainId"), (1, oversized[..9], "OversizedChainId"),
-            (2, [], "MissingSource"), (2, new byte[31], "ShortSource"), (2, new byte[33], "LongSource"),
-            (3, [0, 1], "PaddedGas"), (3, oversized[..9], "OversizedGas"), (3, [1, 0, 0, 1], "GasAboveCap"),
-            (4, [], "Creation"), (4, new byte[19], "ShortTarget"), (4, new byte[21], "LongTarget"),
-            (4, Address.Zero.Bytes.ToArray(), "ForeignTarget"), (5, [0], "NonCanonicalZeroValue"), (5, oversized, "OversizedValue"),
+            (0, [0, 1], "PaddedChainId"), (0, oversized[..9], "OversizedChainId"),
+            (1, [], "MissingSource"), (1, new byte[31], "ShortSource"), (1, new byte[33], "LongSource"),
+            (2, [0, 1], "PaddedGas"), (2, oversized[..9], "OversizedGas"), (2, [1, 0, 0, 1], "GasAboveCap"),
+            (3, [], "Creation"), (3, new byte[19], "ShortTarget"), (3, new byte[21], "LongTarget"),
+            (3, Address.Zero.Bytes.ToArray(), "ForeignTarget"), (4, [0], "NonCanonicalZeroValue"), (4, oversized, "OversizedValue"),
         })
             yield return new TestCaseData(field, value).SetName($"NativeDecode_{name}_Rejects");
     }
@@ -182,7 +181,7 @@ public partial class EezSystemTxDecoderTests
     public void NativeDecode_MissingOrExtraField_Rejects([Values] bool extra)
     {
         byte[][] fields = NativeFields();
-        byte[][] invalid = extra ? [.. fields, []] : fields[..6];
+        byte[][] invalid = extra ? [.. fields, []] : fields[..5];
         Assert.That(() => DecodeNative(EncodeNativeFields(invalid)), Throws.InstanceOf<RlpReaderException>());
     }
 
@@ -203,9 +202,9 @@ public partial class EezSystemTxDecoderTests
     public void NativeDecode_InvalidHistoryImport_Rejects([Values] bool excessiveGas)
     {
         byte[][] fields = NativeFields();
-        fields[3] = excessiveGas ? [0x1e, 0x84, 0x81] : [0x1e, 0x84, 0x80];
-        fields[4] = EezConstants.L1HistoryAddress.Bytes.ToArray();
-        fields[5] = excessiveGas ? [] : [1];
+        fields[2] = excessiveGas ? [0x1e, 0x84, 0x81] : [0x1e, 0x84, 0x80];
+        fields[3] = EezConstants.L1HistoryAddress.Bytes.ToArray();
+        fields[4] = excessiveGas ? [] : [1];
         Assert.That(() => DecodeNative(EncodeNativeFields(fields)), Throws.InstanceOf<RlpReaderException>());
     }
 
@@ -221,7 +220,7 @@ public partial class EezSystemTxDecoderTests
     public void NativeDecode_NonzeroManagerValue_PreservesValue([Values((byte)0, (byte)42)] byte value)
     {
         byte[][] fields = NativeFields();
-        fields[5] = value == 0 ? [] : [value];
+        fields[4] = value == 0 ? [] : [value];
         byte[] encoded = EncodeNativeFields(fields);
         Transaction tx = DecodeNative(encoded);
         using (Assert.EnterMultipleScope())
@@ -262,7 +261,7 @@ public partial class EezSystemTxDecoderTests
     {
         byte[] source = new byte[32];
         source.AsSpan().Fill(0x42);
-        return [[1], [1], source, [1, 0, 0, 0], EezConstants.RollupXEezl2Address.Bytes.ToArray(), [], [1, 2, 3, 4]];
+        return [[1], source, [1, 0, 0, 0], EezConstants.RollupXEezl2Address.Bytes.ToArray(), [], [1, 2, 3, 4]];
     }
 
     private static byte[] EncodeNativeFields(byte[][] fields)

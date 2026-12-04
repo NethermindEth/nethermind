@@ -239,7 +239,7 @@ public class EezPluginTests
 
     /// <summary>A native chain on 12 s L1 slots of six 2 s blocks.</summary>
     private static readonly EezChainRules NativeRollupX =
-        EezChainRules.NativeRollupX(RollupX.Schedule! with { BlockIntervalSeconds = 2, SyncIntervalBlocks = 6 }, TestItem.AddressD, NativeSystemTxFormat.ContractV7);
+        EezChainRules.NativeRollupX(RollupX.Schedule! with { BlockIntervalSeconds = 2, SyncIntervalBlocks = 6 }, TestItem.AddressD);
 
     private static EezConfig ComposerConfig()
     {

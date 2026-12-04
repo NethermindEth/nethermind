@@ -20,7 +20,7 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
     private readonly DecodeEnvelope _decode;
 
     public EezNativeSystemTxDecoder(Func<Transaction>? transactionFactory = null)
-        : this(NativeSystemTxFormat.RecordedV1, transactionFactory) { }
+        : this(NativeSystemTxFormat.ContractV7, transactionFactory) { }
 
     internal EezNativeSystemTxDecoder(NativeSystemTxFormat format, Func<Transaction>? transactionFactory = null)
         : base(EezConstants.NativeSystemTxType, transactionFactory)
@@ -28,9 +28,7 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
         _decode = format switch
         {
             NativeSystemTxFormat.Rollup0 => DecodeTransaction<Rollup0Payload>,
-            NativeSystemTxFormat.RecordedV1 => DecodeTransaction<RecordedPayload>,
-            NativeSystemTxFormat.ContractV3 or NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7 =>
-                DecodeTransaction<Payload>,
+            NativeSystemTxFormat.ContractV7 => DecodeTransaction<Payload>,
             _ => throw new ArgumentOutOfRangeException(nameof(format)),
         };
         _format = format;
@@ -57,7 +55,6 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
         int contentLength = GetPayloadLength(transaction);
         StartTypedTransaction(ref writer, EezConstants.NativeSystemTxType, Rlp.LengthOfSequence(contentLength), rlpBehaviors);
         RlpSequence sequence = writer.StartSequence(contentLength);
-        if (_format == NativeSystemTxFormat.RecordedV1) writer.Encode(EezConstants.NativeSystemTxVersion);
         writer.Encode(transaction.ChainId!.Value);
         writer.Encode(transaction.GetEezSourceHash());
         writer.Encode(transaction.GasLimit);
@@ -74,9 +71,8 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
         return GetTypedTransactionLength(Rlp.LengthOfSequence(GetPayloadLength(transaction)), rlpBehaviors);
     }
 
-    private int GetPayloadLength(Transaction transaction) =>
-        (_format == NativeSystemTxFormat.RecordedV1 ? Rlp.LengthOf(EezConstants.NativeSystemTxVersion) : 0)
-        + Rlp.LengthOf(transaction.ChainId!.Value)
+    private static int GetPayloadLength(Transaction transaction) =>
+        Rlp.LengthOf(transaction.ChainId!.Value)
         + Rlp.LengthOf(transaction.GetEezSourceHash())
         + Rlp.LengthOf(transaction.GasLimit)
         + Rlp.LengthOf(transaction.To)
@@ -88,33 +84,23 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
         if (forSigning) throw new RlpReaderException("Native system transactions cannot be signed.");
         if (transaction.ChainId is null || transaction.GetEezSourceHash() is null)
             throw new RlpReaderException("Native system transaction chain ID and source hash are required.");
-        ulong cap;
-        if (transaction.To == ExecutionManager(format))
-            cap = EezChainRules.RollupXSystemTxGasCap;
-        else if (format == NativeSystemTxFormat.RecordedV1 && transaction.To == EezConstants.L1HistoryAddress && transaction.ValueRef.IsZero)
-            cap = EezConstants.L1HistoryTxGasCap;
-        else
+        if (transaction.To != ExecutionManager(format))
             throw new RlpReaderException("Native system transaction destination or value is invalid.");
-        if (transaction.GasLimit > cap)
+        if (transaction.GasLimit > EezChainRules.RollupXSystemTxGasCap)
             throw new RlpReaderException("Native system transaction exceeds its gas cap.");
     }
 
     private static void ReadPayload<TCanonicalChecks>(Transaction transaction, ref RlpReader decoderContext, Memory<byte> source, NativeSystemTxFormat format)
         where TCanonicalChecks : struct, IFlag
     {
-        if (format == NativeSystemTxFormat.RecordedV1 && decoderContext.DecodeULong<TCanonicalChecks>() != EezConstants.NativeSystemTxVersion)
-            throw new RlpReaderException("Unsupported native system transaction version.");
         transaction.ChainId = decoderContext.DecodeULong<TCanonicalChecks>();
         transaction.ExtensionData = decoderContext.DecodeKeccak();
         transaction.GasLimit = decoderContext.DecodeULong<TCanonicalChecks>();
         decoderContext.DecodeAddressStructRefNonNull(out AddressStructRef to);
         Address executionManager = ExecutionManager(format);
-        if (to == executionManager)
-            transaction.To = executionManager;
-        else if (format == NativeSystemTxFormat.RecordedV1 && to == EezConstants.L1HistoryAddress)
-            transaction.To = EezConstants.L1HistoryAddress;
-        else
+        if (to != executionManager)
             throw new RlpReaderException("Native system transaction destination is invalid.");
+        transaction.To = executionManager;
         transaction.Value = decoderContext.DecodeUInt256<TCanonicalChecks>();
         ValidateEnvelope(transaction, format);
         transaction.Data = decoderContext.DecodeByteArrayMemory<TCanonicalChecks>(source, DataRlpLimit);
@@ -143,18 +129,7 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
     {
         public static void DecodePayload<TCanonicalChecks>(Transaction transaction, ref RlpReader decoderContext, Memory<byte> source, RlpBehaviors rlpBehaviors)
             where TCanonicalChecks : struct, IFlag =>
-            ReadPayload<TCanonicalChecks>(transaction, ref decoderContext, source, NativeSystemTxFormat.ContractV3);
-
-        public static void DecodeTrailing<TCanonicalChecks>(Transaction transaction, ref RlpReader decoderContext, RlpBehaviors rlpBehaviors)
-            where TCanonicalChecks : struct, IFlag =>
-            throw new RlpReaderException("Native system transaction carries unexpected trailing fields.");
-    }
-
-    private readonly struct RecordedPayload : ITxPayloadDecoder
-    {
-        public static void DecodePayload<TCanonicalChecks>(Transaction transaction, ref RlpReader decoderContext, Memory<byte> source, RlpBehaviors rlpBehaviors)
-            where TCanonicalChecks : struct, IFlag =>
-            ReadPayload<TCanonicalChecks>(transaction, ref decoderContext, source, NativeSystemTxFormat.RecordedV1);
+            ReadPayload<TCanonicalChecks>(transaction, ref decoderContext, source, NativeSystemTxFormat.ContractV7);
 
         public static void DecodeTrailing<TCanonicalChecks>(Transaction transaction, ref RlpReader decoderContext, RlpBehaviors rlpBehaviors)
             where TCanonicalChecks : struct, IFlag =>
@@ -165,15 +140,5 @@ public sealed class EezNativeSystemTxDecoder : BaseTxDecoder
 internal enum NativeSystemTxFormat
 {
     Rollup0 = 100,
-    RecordedV1 = 1,
-    ContractV3 = 3,
-    ContractV4 = 4,
-    ContractV6 = 6,
     ContractV7 = 7,
-}
-
-internal static class NativeSystemTxFormats
-{
-    internal static bool UsesProxyHistory(this NativeSystemTxFormat format) =>
-        format is NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7;
 }

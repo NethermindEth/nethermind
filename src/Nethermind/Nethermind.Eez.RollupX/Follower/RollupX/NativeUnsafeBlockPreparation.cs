@@ -46,20 +46,8 @@ internal sealed class NativeUnsafeBlockPreparation(
             if (block.Transactions[index] is not NativeHistoryTransaction import) continue;
             if (index != 0) throw new EezFollowerException("Unsafe history import is not transaction zero.");
             historyImport = import;
-            if (import.Envelope.HasExplicitBlocks != rules.NativeFormat.UsesProxyHistory())
-                throw new EezFollowerException("Unsafe history envelope differs from the configured native profile.");
-            if (import.Envelope.HasExplicitBlocks)
-            {
-                foreach (NativeHistoryBlock item in import.Envelope.Blocks)
-                    if (item.Number > last) last = item.Number;
-            }
-            else
-            {
-                ulong count = (ulong)import.Envelope.Hashes.Length;
-                if (last > ulong.MaxValue - count)
-                    throw new EezFollowerException("Unsafe history endpoint overflows.");
-                last += count;
-            }
+            foreach (NativeHistoryBlock item in import.Envelope.Blocks)
+                if (item.Number > last) last = item.Number;
         }
 
         if (last - state.Endpoint >= NativeL1HeaderChain.MaxHeaders)
@@ -77,8 +65,7 @@ internal sealed class NativeUnsafeBlockPreparation(
             return UnsafeBlockPreparationResult.ParentReorganized;
         try
         {
-            NativeHistoryExecution execution = _schedule.VerifyContractTransaction(block.Timestamp, in state, prepared,
-                historyImport?.Envelope, rules.NativeFormat.UsesProxyHistory());
+            NativeHistoryExecution execution = _schedule.VerifyBlocks(block.Timestamp, in state, prepared, historyImport?.Envelope);
             if (block.MixHash?.ValueHash256 != execution.PrevRandao)
                 return UnsafeBlockPreparationResult.SourceNotCanonical;
             if (_lastCanonical is null || endpoint.Number > _lastCanonical.Number) _lastCanonical = endpoint;

@@ -18,9 +18,8 @@ public partial class RollupXGenesisTests
 {
     private static IEnumerable<TestCaseData> PortableIdentityVectors()
     {
-        foreach (ulong version in new ulong[] { 3, 4, 6, 9 })
-            foreach (JsonElement vector in IdentityFixture(version).GetProperty("identities").EnumerateArray())
-                yield return new TestCaseData(vector, version).SetName($"PortableIdentity_V{version}_Upstream_{vector.GetProperty("name").GetString()}");
+        foreach (JsonElement vector in IdentityFixture().GetProperty("identities").EnumerateArray())
+            yield return new TestCaseData(vector).SetName($"PortableIdentity_V9_Upstream_{vector.GetProperty("name").GetString()}");
     }
 
     private static IEnumerable<TestCaseData> CanonicalJsonVectors()
@@ -37,7 +36,7 @@ public partial class RollupXGenesisTests
     }
 
     [TestCaseSource(nameof(PortableIdentityVectors))]
-    public void PortableIdentity_IndependentVector_MatchesPreimageAndHash(JsonElement vector, ulong version)
+    public void PortableIdentity_IndependentVector_MatchesPreimageAndHash(JsonElement vector)
     {
         RollupXValidationIdentity.Inputs input = new(
             ulong.Parse(vector.GetProperty("rollup_id").GetString()!, CultureInfo.InvariantCulture),
@@ -45,9 +44,9 @@ public partial class RollupXGenesisTests
             new Address(vector.GetProperty("system_address").GetString()!),
             new Address(vector.GetProperty("eez_l2_address").GetString()!),
             new Hash256(vector.GetProperty("chain_document_digest").GetString()!),
-            new Hash256(vector.GetProperty(version == 9 ? "network_profile_hash" : "offline_profile_hash").GetString()!),
+            new Hash256(vector.GetProperty("network_profile_hash").GetString()!),
             new Address(vector.GetProperty("registry").GetString()!),
-            new Address(vector.GetProperty("manager").GetString()!), version);
+            new Address(vector.GetProperty("manager").GetString()!));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(RollupXValidationIdentity.Encode(in input), Is.EqualTo(Bytes.FromHexString(vector.GetProperty("rlp").GetString()!)));
@@ -106,5 +105,5 @@ public partial class RollupXGenesisTests
     public void CanonicalJson_InvalidUtf8_Rejects(byte[] input) =>
         Assert.That(() => RollupXCanonicalJson.Encode(input), Throws.InstanceOf<JsonException>());
 
-    private static JsonElement IdentityFixture(ulong version = 3) => StatelessFixtures.ReadJson($"rollupx/native-profile-v{version}", "validation-identity.json");
+    private static JsonElement IdentityFixture() => StatelessFixtures.ReadJson("rollupx/native-profile-v9", "validation-identity.json");
 }

@@ -57,8 +57,6 @@ public partial class RollupXGenesisTests
             Assert.That(rules.Specs.ChainId, Is.EqualTo(BlockchainIds.Chiado));
             Assert.That(rules.MaximumHistoricalBlobCount, Is.EqualTo(2));
             Assert.That(Eip4844Constants.MinBlobGasPrice, Is.EqualTo(minimum), "L1 selection must not change L2 blob fees");
-            Assert.That(rules.RuleTimes.ToArray(), Is.EqualTo(new ulong[] { 0, ChiadoSpecProvider.ShanghaiTimestamp,
-                ChiadoSpecProvider.CancunTimestamp, ChiadoSpecProvider.PragueTimestamp, ChiadoSpecProvider.OsakaTimestamp }));
         }
     }
 
@@ -107,7 +105,7 @@ public partial class RollupXGenesisTests
     public void Profile_ChiadoPublicDeployment_MatchesRegisteredVerificationKey()
     {
         NativeL1Rules rules = NativeL1Rules.Load("chiado");
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")), NativeSystemTxFormat.ContractV7);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
         NativeStreamingProfile profile = new(genesis, rules);
         NativeOfflineProfile.Inputs network = profile.Offline;
         ValueHash256 commitment = NativeNetworkProfile.Compute(in network);
@@ -130,7 +128,7 @@ public partial class RollupXGenesisTests
     {
         JsonNode document = JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")))!;
         document["config"]!["rollupX"]!["l1Reference"]!["number"] = 680_929UL;
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(JsonSerializer.SerializeToUtf8Bytes(document), NativeSystemTxFormat.ContractV7);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(JsonSerializer.SerializeToUtf8Bytes(document));
         Assert.That(() => NativeL1Rules.Load("chiado").Profile(genesis), Throws.TypeOf<InvalidDataException>(),
             "L2 bootstrap must follow the actual Chiado merge, not an assumed genesis transition");
     }
@@ -138,7 +136,7 @@ public partial class RollupXGenesisTests
     [Test]
     public void NativeFollower_ChiadoPreset_ResolvesTheProductionL1HistoryServices()
     {
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")), NativeSystemTxFormat.ContractV7);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
         EezConfig config = new()
         {
             Enabled = true,
@@ -167,7 +165,7 @@ public partial class RollupXGenesisTests
     [Test]
     public async Task NativeCanonicalHistory_ChiadoPreset_UsesTheTrustedPostMergeBootstrap()
     {
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")), NativeSystemTxFormat.ContractV7);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
         using NativeHistoryTestSource source = ChiadoHistorySource();
         using IContainer container = NativeFollowerContainer(source, genesis.Rules, "chiado");
         List<ulong> reads = [];
@@ -188,7 +186,7 @@ public partial class RollupXGenesisTests
     public async Task NativeCanonicalHistory_ChiadoBootstrapMismatch_RejectsWithoutPublishing(
         [Values("hash", "timestamp", "randao")] string field)
     {
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")), NativeSystemTxFormat.ContractV7);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
         RollupXL1Reference reference = genesis.Rules.Schedule!.L1Reference;
         reference = field switch
         {
@@ -197,7 +195,7 @@ public partial class RollupXGenesisTests
             _ => reference with { PrevRandao = TestItem.KeccakA },
         };
         EezChainRules rules = EezChainRules.NativeRollupX(genesis.Rules.Schedule with { L1Reference = reference },
-            genesis.Rules.FeeCollector!, NativeSystemTxFormat.ContractV7);
+            genesis.Rules.FeeCollector!);
         using NativeHistoryTestSource source = ChiadoHistorySource();
         using IContainer container = NativeFollowerContainer(source, rules, "chiado");
         NativeCanonicalHistory history = container.Resolve<NativeCanonicalHistory>();
@@ -209,10 +207,10 @@ public partial class RollupXGenesisTests
     [Test]
     public async Task NativeCanonicalHistory_ChiadoBootstrapBeforeMerge_RejectsBeforeRpc()
     {
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")), NativeSystemTxFormat.ContractV7);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json")));
         RollupXL1Reference reference = genesis.Rules.Schedule!.L1Reference with { Number = 680_929 };
         EezChainRules rules = EezChainRules.NativeRollupX(genesis.Rules.Schedule with { L1Reference = reference },
-            genesis.Rules.FeeCollector!, NativeSystemTxFormat.ContractV7);
+            genesis.Rules.FeeCollector!);
         using NativeHistoryTestSource source = ChiadoHistorySource();
         using IContainer container = NativeFollowerContainer(source, rules, "chiado");
         NativeCanonicalHistory history = container.Resolve<NativeCanonicalHistory>();

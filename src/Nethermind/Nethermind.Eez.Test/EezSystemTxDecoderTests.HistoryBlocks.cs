@@ -20,7 +20,7 @@ public partial class EezSystemTxDecoderTests
         if (count is 0 or 65)
             Assert.That(() => NativeHistoryEnvelope.CreateBlocks(901, blocks), Throws.InstanceOf<RlpReaderException>());
         else
-            Assert.That(NativeHistoryEnvelope.DecodeBlocks(NativeHistoryEnvelope.CreateBlocks(901, blocks).Encode()).Blocks.Length, Is.EqualTo(count));
+            Assert.That(NativeHistoryEnvelope.Decode(NativeHistoryEnvelope.CreateBlocks(901, blocks).Encode()).Blocks.Length, Is.EqualTo(count));
     }
 
     [Test]
@@ -31,32 +31,27 @@ public partial class EezSystemTxDecoderTests
         NativeHistoryEnvelope created = NativeHistoryEnvelope.CreateBlocks(chainId, supplied);
         Array.Clear(supplied);
         byte[] encoded = created.Encode();
-        NativeHistoryEnvelope decoded = NativeHistoryEnvelope.DecodeBlocks(encoded);
+        NativeHistoryEnvelope decoded = NativeHistoryEnvelope.Decode(encoded);
         Array.Clear(encoded);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(created.Blocks.ToArray(), Is.EqualTo(expected), "caller mutation cannot change owned records");
             Assert.That(decoded.Blocks.ToArray(), Is.EqualTo(expected), "decoding retains gaps and repeated hashes without inventing records");
             Assert.That(decoded.ChainId, Is.EqualTo(chainId));
-            Assert.That(() => { _ = decoded.Hashes.Length; }, Throws.InstanceOf<RlpReaderException>(), "legacy consumers cannot reinterpret explicit pairs");
         }
     }
 
     [Test]
-    public void DecodeBlocks_TruncatedOrWrongProfile_Rejects()
+    public void Decode_TruncatedOrHashList_Rejects()
     {
         byte[] encoded = NativeHistoryEnvelope.CreateBlocks(ulong.MaxValue, [new(ulong.MaxValue, RepeatedHash(1))]).Encode();
         for (int length = 0; length < encoded.Length; length++)
         {
             byte[] truncated = encoded[..length];
-            Assert.That(() => NativeHistoryEnvelope.DecodeBlocks(truncated), Throws.InstanceOf<RlpReaderException>(), $"length {length}");
+            Assert.That(() => NativeHistoryEnvelope.Decode(truncated), Throws.InstanceOf<RlpReaderException>(), $"length {length}");
         }
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(() => NativeHistoryEnvelope.Decode(encoded), Throws.InstanceOf<RlpReaderException>(), "old profile selection stays explicit");
-            byte[] old = NativeHistoryEnvelope.Create(901, [RepeatedHash(1)]).Encode();
-            Assert.That(() => NativeHistoryEnvelope.DecodeBlocks(old), Throws.InstanceOf<RlpReaderException>(), "new profile cannot accept a legacy hash list");
-        }
+        byte[] hashList = [NativeHistoryEnvelope.Type, .. RlpTestHelper.EncodeSequence(Rlp.Encode(1UL), Rlp.Encode(901UL), RlpTestHelper.EncodeSequence(Rlp.Encode(RepeatedHash(1).Bytes)))];
+        Assert.That(() => NativeHistoryEnvelope.Decode(hashList), Throws.InstanceOf<RlpReaderException>(), "a bare hash list is not a block record");
     }
 
     [Test]
@@ -123,7 +118,7 @@ public partial class EezSystemTxDecoderTests
         byte[] encoded = [field == "type" ? (byte)0x45 : (byte)0x46, .. payload];
         if (field == "trailing") encoded = [.. encoded, 0];
         if (field == "outer-long") encoded = [0x46, 0xf8, (byte)(payload.Length - 1), .. payload.AsSpan(1)];
-        Assert.That(() => NativeHistoryEnvelope.DecodeBlocks(encoded), Throws.InstanceOf<RlpReaderException>(), field);
+        Assert.That(() => NativeHistoryEnvelope.Decode(encoded), Throws.InstanceOf<RlpReaderException>(), field);
     }
 
     private static NativeHistoryBlock[] HistoryBlocks(int count)

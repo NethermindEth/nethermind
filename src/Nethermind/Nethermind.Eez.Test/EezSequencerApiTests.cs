@@ -31,7 +31,7 @@ public class EezSequencerApiTests
     [NonParallelizable]
     public async Task RawBlock_DebugOrStandardRpc_PreservesEveryHeaderAndTransactionByte([Values] bool debug, [Values] bool native)
     {
-        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder(NativeSystemTxFormat.ContractV7));
+        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
         try
         {
             Block block = Sample(native);

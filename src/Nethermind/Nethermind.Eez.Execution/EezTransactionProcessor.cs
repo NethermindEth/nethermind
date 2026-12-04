@@ -36,9 +36,6 @@ public sealed class EezTransactionProcessor(
     bool parallel = false)
     : EthereumTransactionProcessorBase(blobBaseFeeCalculator, specProvider, worldState, virtualMachine, codeInfoRepository, logManager, parallel)
 {
-    private readonly NativeHistorySchedule? _historySchedule = rules.UsesNativeContract
-        ? new(rules.Schedule!.GenesisTimestamp, rules.Schedule.BlockIntervalSeconds, rules.Schedule.SyncIntervalBlocks, rules.NativeHistoryOffset)
-        : null;
     private BlockHeader? _groupHeader;
     private NativeExecutionGroup _group;
     private IReleaseSpec? _feeSpecSource;
@@ -66,8 +63,8 @@ public sealed class EezTransactionProcessor(
         {
             if (!rules.UsesNativeContract || !tx.HasSystemTransactionFields(rules) || history.IsExecutionView)
                 return TransactionResult.ErrorType.MalformedTransaction.WithDetail("Invalid dedicated history transaction fields");
-            tx = history.ForExecution(_historySchedule!.SourceCutoff(header.Timestamp));
-            if (rules.NativeFormat.UsesProxyHistory() && !opts.HasFlag(ExecutionOptions.Warmup))
+            tx = history.ForExecution();
+            if (!opts.HasFlag(ExecutionOptions.Warmup))
             {
                 historyResult = new NativeHistoryResultTracer();
                 tracer = new CompositeTxTracer(tracer, historyResult);

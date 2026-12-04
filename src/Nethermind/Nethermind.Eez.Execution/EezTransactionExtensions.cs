@@ -34,11 +34,11 @@ public static class EezTransactionExtensions
 
     private static bool HasNativeEnvelopeFields(Transaction tx, EezChainRules rules) =>
         (tx is NativeHistoryTransaction history
-            ? rules.UsesNativeContract && (rules.NativeFormat.UsesProxyHistory()) == history.Envelope.HasExplicitBlocks
+            ? rules.UsesNativeContract
                 && tx.ExtensionData is null && tx.ChainId == history.Envelope.ChainId
                 && tx.To == EezConstants.L1HistoryAddress && tx.ValueRef.IsZero && tx.GasLimit == EezConstants.L1HistoryTxGasCap
                 && (tx.Data.IsEmpty || history.IsExecutionView)
-            : tx.GetEezSourceHash() is not null && (tx.To == rules.Eezl2Address || rules.NativeFormat == NativeSystemTxFormat.RecordedV1 && tx.To == EezConstants.L1HistoryAddress))
+            : tx.GetEezSourceHash() is not null && tx.To == rules.Eezl2Address)
         && tx.Nonce == 0 && tx.Signature is null && tx.MaxFeePerBlobGas is null
         && (tx.To == rules.Eezl2Address || tx.To == EezConstants.L1HistoryAddress && tx.ValueRef.IsZero
             && tx.GasLimit <= EezConstants.L1HistoryTxGasCap);

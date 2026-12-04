@@ -6,7 +6,6 @@ using System.Globalization;
 using System.IO;
 using Nethermind.Crypto;
 using Nethermind.Eez.Attester;
-using Nethermind.Eez.Execution;
 using Nethermind.Logging;
 using System.Text.Json;
 using Nethermind.Core;
@@ -24,14 +23,13 @@ public partial class RollupXGenesisTests
     [TestCase("profile-collector-b", (byte)0x12)]
     public void NativeNetwork_IndependentVector_MatchesStaticAbiAndCommitment(string id, byte collector)
     {
-        NativeOfflineProfile.Inputs input = NetworkInput(collector);
-        JsonElement vector = OfflineVector(id, 7);
-        NativeOfflineProfile.Validate(in input, [], input.L1ChainId, input.HistoryCodeHash);
+        NativeOfflineProfile.Inputs input = OfflineInput(collector);
+        JsonElement vector = OfflineVector(id);
+        NativeOfflineProfile.Validate(in input, input.L1ChainId);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(NativeNetworkProfile.Encode(in input), Is.EqualTo(Bytes.FromHexString(vector.GetProperty("expectedBytes").GetString()!)));
             Assert.That(NativeNetworkProfile.Compute(in input), Is.EqualTo(new ValueHash256(vector.GetProperty("expectedKeccak256").GetString()!)));
-            Assert.That(NativeOfflineProfile.Compute(in input, []), Is.EqualTo(NativeNetworkProfile.Compute(in input)));
         }
     }
 
@@ -40,7 +38,7 @@ public partial class RollupXGenesisTests
         [Values("verification-key-base", "verification-key-different-profile", "verification-key-different-registry",
             "verification-key-different-proof-system", "verification-key-different-attester")] string id)
     {
-        JsonElement vector = OfflineVector(id, 7);
+        JsonElement vector = OfflineVector(id);
         JsonElement args = vector.GetProperty("arguments");
         ValueHash256 network = new(args[1].GetString()!);
         ValueHash256 key = NativeNetworkProfile.VerificationKey(in network, new Address(args[2].GetString()!),
@@ -52,7 +50,7 @@ public partial class RollupXGenesisTests
     public void NativeNetwork_CoreContext_MatchesIndependentTwoWordEncoding(
         [Values("core-context-actual-parent", "core-context-historical")] string id)
     {
-        JsonElement vector = OfflineVector(id, 7);
+        JsonElement vector = OfflineVector(id);
         JsonElement args = vector.GetProperty("arguments");
         L1PostingTarget target = new(ulong.Parse(args[0].GetString()!, CultureInfo.InvariantCulture), new Hash256(args[1].GetString()!));
         byte[] data = target.CustomData();
@@ -65,33 +63,31 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public void NativeNetwork_Context_DoesNotBindUnsignedRootOrRuleEpoch([Values] bool actualParent)
+    public void NativeNetwork_Context_DoesNotBindUnsignedRoot([Values] bool actualParent)
     {
-        NativeOfflineProfile.Inputs profile = NetworkInput(0x11);
+        NativeOfflineProfile.Inputs profile = OfflineInput(0x11);
         NativeL1Header endpoint = ContextEndpoint();
         NativeEvidenceAnchor anchor = new(endpoint.Number, endpoint.Hash, actualParent ? 132UL : null);
         ValueHash256 first = OfflineHash(0x66), second = OfflineHash(0x67);
-        NativeOfflineContext left = new(in profile, [0, 125], ContextRegistry, ContextManager, 7, in first, in anchor, endpoint);
-        NativeOfflineContext right = new(in profile, [], ContextRegistry, ContextManager, 7, in second, in anchor, endpoint);
+        NativeOfflineContext left = new(in profile, ContextRegistry, ContextManager, 7, in first, in anchor, endpoint);
+        NativeOfflineContext right = new(in profile, ContextRegistry, ContextManager, 7, in second, in anchor, endpoint);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(left.UsesCore, Is.True);
             Assert.That(left.CustomData.ToArray(), Is.EqualTo(right.CustomData.ToArray()));
             Assert.That(left.CustomData.ToArray(), Is.EqualTo(new L1PostingTarget(actualParent ? 132UL : 0, new Hash256(endpoint.Hash)).CustomData()));
         }
     }
 
     [Test]
-    public void NativeNetwork_CompatibleForkCrossing_RetainsHistoricalAnchorChecks([Values] bool current)
+    public void NativeNetwork_HistoricalContext_AcceptsNextInclusion()
     {
-        NativeOfflineProfile.Inputs profile = current ? NetworkInput(0x11) : OfflineInput(0x11) with { ValidationVersion = 6, HistoryCodeHash = NativeProxyHistory.RuntimeHash };
+        NativeOfflineProfile.Inputs profile = OfflineInput(0x11);
         NativeL1Header endpoint = ContextEndpoint();
         NativeEvidenceAnchor anchor = new(endpoint.Number, endpoint.Hash, null);
         ValueHash256 accepted = OfflineHash(0x66);
-        NativeOfflineContext context = new(in profile, [0, 125], ContextRegistry, ContextManager, 7, in accepted, in anchor, endpoint);
+        NativeOfflineContext context = new(in profile, ContextRegistry, ContextManager, 7, in accepted, in anchor, endpoint);
         NativeL1Header inclusion = NativeL1Header.Decode(L1HeaderBytes(endpoint.Number + 1, 132, endpoint.Hash), LegacyHeaderRules);
-        if (current) Assert.That(() => context.ValidateInclusion(inclusion), Throws.Nothing);
-        else Assert.That(() => context.ValidateInclusion(inclusion), Throws.TypeOf<EezSettlementException>());
+        Assert.That(() => context.ValidateInclusion(inclusion), Throws.Nothing);
     }
 
     [Test]
@@ -99,7 +95,7 @@ public partial class RollupXGenesisTests
         [Values("matching", "key", "registry", "proof-system", "signer")] string field)
     {
         const string capture = "rollupx/native-offline-v7";
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")), NativeSystemTxFormat.ContractV7);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")));
         NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l1-genesis.json")));
         NativeStreamingProfile profile = new(genesis, l1);
         JsonElement identity = StatelessFixtures.ReadJson(capture, "identity.json");
@@ -116,10 +112,4 @@ public partial class RollupXGenesisTests
         else
             Assert.That(() => new NativeOfflineFinalizer(profile, context, registry, manager, new EezAttestationSigner(key), LimboLogs.Instance), Throws.TypeOf<ArgumentException>());
     }
-
-    private static NativeOfflineProfile.Inputs NetworkInput(byte collector) => OfflineInput(collector) with
-    {
-        ValidationVersion = 7,
-        HistoryCodeHash = NativeProxyHistory.RuntimeHash,
-    };
 }

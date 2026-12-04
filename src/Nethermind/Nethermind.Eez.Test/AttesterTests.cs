@@ -226,7 +226,7 @@ public class AttesterTests
     public void Parse_SystemIdentity_MatchesTheSelectedGenesis([Values] bool native,
         [Values("default", "matching", "other", "zero")] string selection)
     {
-        string path = native ? StatelessFixtures.PathOf("rollupx/native-offline-v6", "l2-genesis.json")
+        string path = native ? StatelessFixtures.PathOf("rollupx/native-offline-v7", "l2-genesis.json")
             : "genesis.json";
         EezChainRules rules = native ? ChainConfigLoader.LoadProfile(path).Rules : EezChainRules.Rollup0;
         System.CommandLine.RootCommand root = [];

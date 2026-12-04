@@ -26,7 +26,6 @@ public partial class RollupXGenesisTests
             Assert.That(execution.OriginNumber, Is.EqualTo(99UL));
             Assert.That(execution.OriginHash, Is.EqualTo(chain.At(99).Hash));
             Assert.That(execution.PrevRandao, Is.EqualTo(chain.At(99).PrevRandao));
-            Assert.That(execution.Import.IsEmpty, Is.True);
         }
     }
 
@@ -43,7 +42,6 @@ public partial class RollupXGenesisTests
             Assert.That(execution.OriginNumber, Is.EqualTo(selected));
             Assert.That(execution.OriginHash, Is.EqualTo(chain.At(selected).Hash));
             Assert.That(execution.PrevRandao, Is.EqualTo(chain.At(selected).PrevRandao));
-            Assert.That(execution.Import.IsEmpty, Is.True, "semantic verification does not allocate execution calldata");
         }
         NativeHistoryState imported = state with { Imported = true, Endpoint = selected, EndpointHash = execution.OriginHash };
         Assert.That(() => new NativeHistorySchedule(120, 2, 6, 2).VerifyBlocks(138, in imported, chain, envelope),
@@ -100,4 +98,11 @@ public partial class RollupXGenesisTests
 
     private static RollupXSchedule ProxyHistorySchedule(NativeL1HeaderChain chain) => new(2, 6,
         new RollupXL1Reference(1, 99, new Hash256(chain.At(99).Hash), 108, new Hash256(chain.At(99).PrevRandao)), 120);
+
+    private static NativeL1HeaderChain HistoryChain(ulong[] times)
+    {
+        NativeL1HeaderChain chain = new();
+        chain.Append(L1ChainBytes(times), LegacyHeaderRules);
+        return chain;
+    }
 }

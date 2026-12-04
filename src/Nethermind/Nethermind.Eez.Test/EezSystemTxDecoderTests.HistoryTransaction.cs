@@ -21,10 +21,10 @@ public partial class EezSystemTxDecoderTests
     private static readonly string[] ChangedHistoryFields = ["type", "chain", "source", "sender", "target", "value", "nonce", "gas", "data", "fee"];
 
     [Test]
-    public void HistoryTransaction_DecodesAndReencodesTheExactOwnedEnvelope([Values] bool wrapped, [Values] bool explicitBlocks)
+    public void HistoryTransaction_DecodesAndReencodesTheExactOwnedEnvelope([Values] bool wrapped)
     {
-        NativeHistoryEnvelope envelope = HistoryEnvelope(explicitBlocks);
-        EezNativeHistoryTxDecoder decoder = new(explicitBlocks ? NativeSystemTxFormat.ContractV6 : NativeSystemTxFormat.ContractV4);
+        NativeHistoryEnvelope envelope = HistoryEnvelope();
+        EezNativeHistoryTxDecoder decoder = new();
         Transaction? decoded = null;
         byte[] wire = envelope.Encode();
         RlpReader reader = new(wire);
@@ -47,17 +47,17 @@ public partial class EezSystemTxDecoderTests
     }
 
     [Test]
-    public void HistoryTransaction_ExecutionViewPreservesOriginalFieldsAndHash([Values] bool explicitBlocks)
+    public void HistoryTransaction_ExecutionViewPreservesOriginalFieldsAndHash()
     {
-        NativeHistoryEnvelope envelope = HistoryEnvelope(explicitBlocks);
+        NativeHistoryEnvelope envelope = HistoryEnvelope();
         NativeHistoryTransaction wire = new(envelope) { Hash = TestItem.KeccakC };
-        NativeHistoryTransaction execution = wire.ForExecution(120);
+        NativeHistoryTransaction execution = wire.ForExecution();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(wire.Data.IsEmpty, Is.True);
             Assert.That(wire.HasWireFields, Is.True);
             Assert.That(execution.Hash, Is.EqualTo(wire.Hash));
-            Assert.That(execution.Data.ToArray(), Is.EqualTo(explicitBlocks ? NativeHistoryCall.EncodeBlocks(envelope) : NativeHistoryCall.Encode(120, envelope.Hashes)));
+            Assert.That(execution.Data.ToArray(), Is.EqualTo(NativeHistoryCall.EncodeBlocks(envelope)));
             Assert.That(execution.IsExecutionView, Is.True);
             Assert.That(() => new EezNativeHistoryTxDecoder().GetLength(execution, RlpBehaviors.None), Throws.TypeOf<RlpReaderException>(),
                 "derived execution calldata must never replace the captured wire envelope");
@@ -66,9 +66,9 @@ public partial class EezSystemTxDecoderTests
 
     [Test]
     public void HistoryTransaction_ChangedImplicitFieldsCannotBeEncoded(
-        [ValueSource(nameof(ChangedHistoryFields))] string field, [Values] bool explicitBlocks)
+        [ValueSource(nameof(ChangedHistoryFields))] string field)
     {
-        NativeHistoryTransaction transaction = new(HistoryEnvelope(explicitBlocks));
+        NativeHistoryTransaction transaction = new(HistoryEnvelope());
         switch (field)
         {
             case "type": transaction.Type = EezConstants.NativeSystemTxType; break;
@@ -82,27 +82,14 @@ public partial class EezSystemTxDecoderTests
             case "data": transaction.Data = new byte[] { 1 }; break;
             case "fee": transaction.GasPrice = 1; break;
         }
-        EezNativeHistoryTxDecoder decoder = new(explicitBlocks ? NativeSystemTxFormat.ContractV6 : NativeSystemTxFormat.ContractV4);
+        EezNativeHistoryTxDecoder decoder = new();
         Assert.That(() => decoder.GetLength(transaction, RlpBehaviors.None), Throws.TypeOf<RlpReaderException>());
-    }
-
-    [Test]
-    public void HistoryTransaction_WrongProfile_RejectsBothWireAndModel([Values] bool explicitBlocks)
-    {
-        NativeHistoryEnvelope envelope = HistoryEnvelope(explicitBlocks);
-        EezNativeHistoryTxDecoder decoder = new(explicitBlocks ? NativeSystemTxFormat.ContractV4 : NativeSystemTxFormat.ContractV6);
-        NativeHistoryTransaction transaction = new(envelope);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(() => decoder.GetLength(transaction, RlpBehaviors.None), Throws.TypeOf<RlpReaderException>());
-            Assert.That(() => DecodeHistory(decoder, envelope.Encode()), Throws.TypeOf<RlpReaderException>());
-        }
     }
 
     [Test]
     public void HistoryTransaction_ExplicitBlocks_CalldataMatchesUnchangedUpstreamOracle()
     {
-        JsonElement vectors = StatelessFixtures.ReadJson("rollupx/native-profile-v6", "vectors.json").GetProperty("vectors");
+        JsonElement vectors = StatelessFixtures.ReadJson("rollupx/native-profile-v7", "vectors.json").GetProperty("vectors");
         JsonElement call = vectors.EnumerateArray().First(static v => v.GetProperty("id").GetString() == "history-advance-calldata");
         string[] pair = call.GetProperty("arguments")[0].GetString()![2..^2].Split(',');
         NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(901,
@@ -115,16 +102,6 @@ public partial class EezSystemTxDecoderTests
         }
     }
 
-    private static NativeHistoryEnvelope HistoryEnvelope(bool explicitBlocks) => explicitBlocks
-        ? NativeHistoryEnvelope.CreateBlocks(1, [new(99, TestItem.KeccakA.ValueHash256), new(107, TestItem.KeccakB.ValueHash256)])
-        : NativeHistoryEnvelope.Create(1, [TestItem.KeccakA.ValueHash256, TestItem.KeccakB.ValueHash256]);
-
-    private static Transaction DecodeHistory(EezNativeHistoryTxDecoder decoder, byte[] wire)
-    {
-        Transaction? transaction = null;
-        RlpReader reader = new(wire);
-        reader.ReadRaw(1);
-        decoder.Decode(ref transaction, wire, ref reader, default);
-        return transaction!;
-    }
+    private static NativeHistoryEnvelope HistoryEnvelope() =>
+        NativeHistoryEnvelope.CreateBlocks(1, [new(99, TestItem.KeccakA.ValueHash256), new(107, TestItem.KeccakB.ValueHash256)]);
 }

@@ -18,7 +18,7 @@ namespace Nethermind.Eez.Test.RollupX;
 
 public partial class RollupXGenesisTests
 {
-    private const string NativeGenesisFixture = "rollupx/native-profile-v1";
+    private const string NativeGenesisFixture = "rollupx/native-profile-v7";
     private static readonly string[] InvalidNativeGenesisFields =
     [
         "bare", "extension", "offset-missing", "offset-range", "offset-overflow", "offset-type", "collector-missing", "collector-zero", "collector-system",
@@ -103,10 +103,15 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public void Load_NativeGenesis_LeavesLegacyActivationClosed()
+    public void Load_NativeGenesis_SelectsNativeRules()
     {
         using JsonDocument document = JsonDocument.Parse(NativeGenesisBytes(NativeGenesisDocument()));
-        Assert.Throws<InvalidDataException>(() => EezChainRules.FromGenesis(document.RootElement));
+        EezChainRules rules = EezChainRules.FromGenesis(document.RootElement);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rules.UsesNativeContract, Is.True);
+            Assert.That(rules.SystemTransactionType, Is.EqualTo(EezConstants.NativeSystemTxType));
+        }
     }
 
     [Test]

@@ -8,9 +8,9 @@ using Nethermind.Eez.Prove.V2;
 
 namespace Nethermind.Eez.Attester;
 
-internal sealed class StreamingCapabilities(ByteString? identity, AttesterOptions options, bool requireStreamIdentity)
+internal sealed class StreamingCapabilities(ByteString? identity, AttesterOptions options)
 {
-    internal ByteString? RequiredStreamIdentity => requireStreamIdentity ? identity : null;
+    internal ByteString? RequiredStreamIdentity => identity;
 
     internal CapabilitiesResponse Read()
     {

@@ -26,10 +26,10 @@ internal sealed class NativeHistoryTransaction : Transaction
         GasLimit = EezConstants.L1HistoryTxGasCap;
     }
 
-    internal NativeHistoryTransaction ForExecution(ulong cutoff) => new(Envelope)
+    internal NativeHistoryTransaction ForExecution() => new(Envelope)
     {
         Hash = Hash,
-        Data = Envelope.HasExplicitBlocks ? NativeHistoryCall.EncodeBlocks(Envelope) : NativeHistoryCall.Encode(cutoff, Envelope.Hashes),
+        Data = NativeHistoryCall.EncodeBlocks(Envelope),
         IsExecutionView = true
     };
 }

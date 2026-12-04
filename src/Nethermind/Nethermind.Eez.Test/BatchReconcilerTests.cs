@@ -241,12 +241,12 @@ public class BatchReconcilerTests
     [NonParallelizable]
     public async Task Reconcile_NativeResume_RetainsExactAcceptedPrefixAndAppendsUnresolvedSuffix()
     {
-        TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder(NativeSystemTxFormat.ContractV4));
+        TxDecoder.Instance.RegisterDecoder(new EezNativeSystemTxDecoder());
         try
         {
-            NativeHistoryTransaction history = new(NativeHistoryEnvelope.Create(DerivedChain.Context.ChainId, [TestItem.KeccakA.ValueHash256]));
-            NativeHistoryTransaction richerHistory = new(NativeHistoryEnvelope.Create(DerivedChain.Context.ChainId,
-                [TestItem.KeccakA.ValueHash256, TestItem.KeccakB.ValueHash256]));
+            NativeHistoryTransaction history = new(NativeHistoryEnvelope.CreateBlocks(DerivedChain.Context.ChainId, [new(1, TestItem.KeccakA.ValueHash256)]));
+            NativeHistoryTransaction richerHistory = new(NativeHistoryEnvelope.CreateBlocks(DerivedChain.Context.ChainId,
+                [new(1, TestItem.KeccakA.ValueHash256), new(2, TestItem.KeccakB.ValueHash256)]));
             Transaction native = new()
             {
                 Type = EezConstants.NativeSystemTxType,

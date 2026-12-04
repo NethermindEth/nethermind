@@ -36,22 +36,20 @@ internal sealed class RollupXProvingProfile : StreamingProfile
     {
         EezChainRules rules = inputs.Rules;
         AttesterOptions options = inputs.Options;
-        if (rules.NativeFormat is not (NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7) ||
-            options.L1ChainConfigPath is not { } l1Path || options.Registry is not { } registry || options.Manager is not { } manager ||
+        if (!rules.UsesNativeContract || options.L1ChainConfigPath is not { } l1Path || options.Registry is not { } registry || options.Manager is not { } manager ||
             registry == Address.Zero || manager == Address.Zero)
             throw new FormatException("RollupX attestation requires the native profile, --l1-chain-config, --registry-address and --manager-address");
 
-        NativeGenesisSnapshot genesis = inputs.Genesis ?? NativeGenesisSnapshot.Load(File.ReadAllBytes(options.ChainConfigPath), rules.NativeFormat);
+        NativeGenesisSnapshot genesis = inputs.Genesis ?? NativeGenesisSnapshot.Load(File.ReadAllBytes(options.ChainConfigPath));
         if (genesis.Specs.ChainId != inputs.Specs.ChainId) throw new FormatException("L2 chain id differs from the chain config");
         NativeStreamingProfile native = new(genesis, NativeL1Rules.Load(l1Path));
         NativeOfflineFinalizer finalizer = new(native, inputs.Pipeline.Context, registry, manager, inputs.Signer, inputs.Logs);
         NativeOfflineProfile.Inputs network = native.Offline;
         RollupXValidationIdentity.Inputs identity = new(inputs.Pipeline.Context.RollupId, inputs.Specs.ChainId,
             rules.SystemAddress, rules.Eezl2Address, new Hash256(genesis.SourceDigest),
-            new Hash256(NativeOfflineProfile.Compute(in network, native.L1.RuleTimes)), registry, manager,
-            network.ValidationVersion == 7 ? RollupXValidationIdentity.CurrentRuntimeVersion : network.ValidationVersion);
+            new Hash256(NativeNetworkProfile.Compute(in network)), registry, manager);
         ByteString validationIdentity = ByteString.CopyFrom(RollupXValidationIdentity.Compute(in identity).Bytes);
         return new(new StreamingBlockExecutor(native, inputs.Logs), finalizer.Finalize,
-            new StreamingCapabilities(validationIdentity, options, rules.NativeFormat == NativeSystemTxFormat.ContractV7), native);
+            new StreamingCapabilities(validationIdentity, options), native);
     }
 }

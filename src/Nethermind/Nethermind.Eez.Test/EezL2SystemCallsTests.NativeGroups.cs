@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Buffers.Binary;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -20,8 +19,8 @@ namespace Nethermind.Eez.Test;
 public partial class EezL2SystemCallsTests
 {
     [Test]
-    public void Execute_ContractV3Group_ClearsResidueAfterSuccessfulOrRevertedUser([Values] bool revert, [Values] bool existingSystem, [Values] bool version6) =>
-        WithProcessor(ContractV3Rules(version6 ? NativeSystemTxFormat.ContractV6 : NativeSystemTxFormat.ContractV3), (state, processor, header) =>
+    public void Execute_NativeGroup_ClearsResidueAfterSuccessfulOrRevertedUser([Values] bool revert, [Values] bool existingSystem) =>
+        WithProcessor(GroupRules(), (state, processor, header) =>
         {
             if (existingSystem) state.CreateAccount(Address.SystemUser, 17, 8);
             state.CreateAccount(EezConstants.RollupXEezl2Address, 5, 1);
@@ -54,8 +53,8 @@ public partial class EezL2SystemCallsTests
         });
 
     [Test]
-    public void Execute_ContractV3Inbound_CleansWithinItsOwnTransaction([Values] bool revert, [Values] bool existingSystem, [Values] bool version6) =>
-        WithProcessor(ContractV3Rules(version6 ? NativeSystemTxFormat.ContractV6 : NativeSystemTxFormat.ContractV3), (state, processor, _) =>
+    public void Execute_NativeInbound_CleansWithinItsOwnTransaction([Values] bool revert, [Values] bool existingSystem) =>
+        WithProcessor(GroupRules(), (state, processor, _) =>
         {
             if (existingSystem) state.CreateAccount(Address.SystemUser, 17, 8);
             state.CreateAccount(EezConstants.RollupXEezl2Address, 5, 1);
@@ -75,8 +74,8 @@ public partial class EezL2SystemCallsTests
         });
 
     [Test]
-    public void CallAndRestore_ContractV3Load_DoesNotPublishAGroupCursor() =>
-        WithProcessor(ContractV3Rules(), (state, processor, _) =>
+    public void CallAndRestore_NativeLoad_DoesNotPublishAGroupCursor() =>
+        WithProcessor(GroupRules(), (state, processor, _) =>
         {
             state.CreateAccount(EezConstants.RollupXEezl2Address, 5, 1);
             state.InsertCode(EezConstants.RollupXEezl2Address, StopCode, Osaka.Instance);
@@ -93,8 +92,8 @@ public partial class EezL2SystemCallsTests
         });
 
     [Test]
-    public void Execute_ContractV3RejectedLoad_DoesNotPublishAGroupCursor() =>
-        WithProcessor(ContractV3Rules(), (state, processor, _) =>
+    public void Execute_NativeRejectedLoad_DoesNotPublishAGroupCursor() =>
+        WithProcessor(GroupRules(), (state, processor, _) =>
         {
             state.CreateAccount(EezConstants.RollupXEezl2Address, 5, 1);
             state.InsertCode(EezConstants.RollupXEezl2Address, StopCode, Osaka.Instance);
@@ -109,8 +108,8 @@ public partial class EezL2SystemCallsTests
         });
 
     [Test]
-    public void Execute_ContractV3RejectedUser_RetainsPendingGroupUntilAcceptedUser() =>
-        WithProcessor(ContractV3Rules(), (state, processor, _) =>
+    public void Execute_NativeRejectedUser_RetainsPendingGroupUntilAcceptedUser() =>
+        WithProcessor(GroupRules(), (state, processor, _) =>
         {
             state.CreateAccount(EezConstants.RollupXEezl2Address, 5, 1);
             state.InsertCode(EezConstants.RollupXEezl2Address, StopCode, Osaka.Instance);
@@ -134,13 +133,8 @@ public partial class EezL2SystemCallsTests
             }
         });
 
-    private static EezChainRules ContractV3Rules(NativeSystemTxFormat format = NativeSystemTxFormat.ContractV3) =>
-        EezChainRules.NativeRollupX(NativeSchedule(), TestItem.AddressD, format, 2);
+    private static EezChainRules GroupRules() => EezChainRules.NativeRollupX(NativeSchedule(), TestItem.AddressD, 2);
 
-    private static Transaction GroupTransaction(uint selector, UInt256 value)
-    {
-        byte[] input = new byte[4];
-        BinaryPrimitives.WriteUInt32BigEndian(input, selector);
-        return NativeTransaction(value, EezChainRules.RollupXSystemTxGasCap, data: input);
-    }
+    private static Transaction GroupTransaction(uint selector, UInt256 value) =>
+        NativeTransaction(value, EezChainRules.RollupXSystemTxGasCap, data: Selector(selector));
 }

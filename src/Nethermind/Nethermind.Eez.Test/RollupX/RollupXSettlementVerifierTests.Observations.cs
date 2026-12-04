@@ -149,7 +149,7 @@ public partial class RollupXSettlementVerifierTests
     private static RollupXObservationClaim[] VerifyObservation(PostBatch batch, NativeStream stream, Block block, bool native)
     {
         EezChainRules? rules = native ? EezChainRules.NativeRollupX(new(2, 6, new(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0),
-            TestItem.AddressD, NativeSystemTxFormat.ContractV7) : null;
+            TestItem.AddressD) : null;
         return RollupXSettlementVerifier.VerifyCore(batch, stream, [ObservationBlock(block)], 1, default, rules, OperationsPayload.Decode(stream.Operations));
     }
 

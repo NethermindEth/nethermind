@@ -59,9 +59,9 @@ public partial class EezStatelessExecutorTests
         {
             Assert.That(input.Execution.Block.Transactions, Has.Length.EqualTo(3), "precondition: the capture has one load/user pair and one inbound delivery");
             Assert.That(input.Execution.Block.Transactions[0].GetEezSourceHash()!.ValueHash256,
-                Is.EqualTo(new ValueHash256("0x2ebbdb9e2f6794358439b114f00b8ece8683f77ff78c27d0f42c21d381ef250a")), "unchanged upstream outbound source oracle");
+                Is.EqualTo(new ValueHash256("0xa1e7a278f7d4b4d49dcdc96383a2f4bba769000ad7d9783bc81710bcf2a1cfce")), "unchanged upstream outbound source oracle");
             Assert.That(input.Execution.Block.Transactions[2].GetEezSourceHash()!.ValueHash256,
-                Is.EqualTo(new ValueHash256("0xe026130ff47803ea657e7b52861f5381a98bc2ba7afbf1e05b5204819b8ba52b")), "unchanged upstream inbound source oracle");
+                Is.EqualTo(new ValueHash256("0x94ac0e3d51c11a40b72ace0634fc59cee9ed70237c9c0fab780c3f2d7d7e10dd")), "unchanged upstream inbound source oracle");
         }
         Assert.DoesNotThrow(() => input.Groups.VerifyNativeSuffix(input.Execution, firstTransaction, new ProducingSlice(skip, take), input.Source, input.Rules));
     }
@@ -167,18 +167,18 @@ public partial class EezStatelessExecutorTests
             input.Execution.Block.Transactions[2].ExtensionData = new Hash256(source.Entry(1).Bytes);
         }
         EezChainRules rules = otherChain ? input.Rules
-            : EezChainRules.NativeRollupX(input.Rules.Schedule!, input.Rules.FeeCollector!, NativeSystemTxFormat.RecordedV1);
+            : EezChainRules.Rollup0;
         Assert.That(() => input.Groups.VerifyNativeSuffix(input.Execution, 0, new ProducingSlice(0, 2), source, rules),
-            Throws.TypeOf<EezSettlementException>(), "reconstruction is available only for the selected native V3 chain");
+            Throws.TypeOf<EezSettlementException>(), "reconstruction is available only for the native RollupX chain");
     }
 
     [Test]
     [NonParallelizable]
     public void VerifyNative_CapturedSettlement_RequiresTheSourceReconstructionGate([Values("unchanged", "source", "gas", "chain")] string mutation)
     {
-        const string capture = "rollupx/native-offline-v4";
+        const string capture = NativeCapture;
         List<ClientFrame> frames = ReadNativeFrames(capture);
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")), NativeSystemTxFormat.ContractV4);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")));
         NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l1-genesis.json")));
         using JsonDocument identity = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "identity.json")));
         JsonElement fields = identity.RootElement;
@@ -208,7 +208,7 @@ public partial class EezStatelessExecutorTests
             PostBatch batch = EezCalldata.DecodePostAndVerifyBatch(settlement.AbiCalldata.Span);
             NativeOfflineProfile.Inputs network = l1.Profile(genesis);
             NativeEvidenceAnchor anchor = new(settlement.PostingContext.ParentNumber, new ValueHash256(settlement.PostingContext.ParentHash.Span), settlement.PostingContext.TargetTimestamp);
-            NativeOfflineContext offline = new(in network, l1.RuleTimes, new Address(fields.GetProperty("registry_address").GetString()!),
+            NativeOfflineContext offline = new(in network, new Address(fields.GetProperty("registry_address").GetString()!),
                 new Address(fields.GetProperty("rollup_manager_address").GetString()!), context.RollupId, batch.ExpectedRoots[0].Root, in anchor, history.Endpoint);
             Assert.That(() => RollupXSettlementVerifier.VerifyNative(batch, stream, window, context, genesis.Rules, offline, default), Throws.Nothing,
                 "precondition: the unchanged full capture passes every native semantic gate");
@@ -243,9 +243,9 @@ public partial class EezStatelessExecutorTests
 
     private static NativeGroupCase LoadNativeGroups()
     {
-        const string capture = "rollupx/native-offline-v3";
+        const string capture = NativeCapture;
         List<ClientFrame> frames = ReadNativeFrames(capture);
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")), NativeSystemTxFormat.ContractV3);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")));
         NativeL1HeaderRules headerRules = ReadNativeHeaderRules(capture);
         NativeL1HeaderChain evidence = new();
         BlockWitness terminal = null!;

@@ -9,7 +9,6 @@ using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Attester;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Eez.Prove;
@@ -28,7 +27,7 @@ public partial class EezStatelessExecutorTests
     [NonParallelizable]
     public void Execute_UpstreamHistoryDonationFixture_ClosedCheckpointsMatchUntouchedSealedBlocks([Values("static", "lookup")] string kind)
     {
-        const string capture = "rollupx/native-history-observations-v6";
+        const string capture = "rollupx/native-history-observations-v7";
         string request = kind + "-correct.v2.protobuf";
         byte[] bytes = File.ReadAllBytes(StatelessFixtures.PathOf(capture, request));
         JsonElement identity = StatelessFixtures.ReadJson(capture, "identity.json");
@@ -38,7 +37,7 @@ public partial class EezStatelessExecutorTests
         List<ClientFrame> frames = [];
         using (MemoryStream stream = new(bytes, writable: false))
             while (stream.Position < stream.Length) frames.Add(ClientFrame.Parser.ParseDelimitedFrom(stream));
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")), NativeSystemTxFormat.ContractV6);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")));
         NativeL1HeaderRules headers = ReadNativeHeaderRules(capture);
         NativeL1HeaderChain evidence = new();
         int blocks = 0;

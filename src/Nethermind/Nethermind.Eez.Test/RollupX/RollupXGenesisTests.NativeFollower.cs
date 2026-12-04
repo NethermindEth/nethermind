@@ -66,20 +66,16 @@ public partial class RollupXGenesisTests
 
     [Test]
     [NonParallelizable]
-    public async Task NativeFollower_RecordedHistoryChoice_DerivesAndExecutesThroughProductionScopes([Values] bool import,
-        [Values(4, 6, 7)] int version)
+    public async Task NativeFollower_RecordedHistoryChoice_DerivesAndExecutesThroughProductionScopes([Values] bool import)
     {
-        NativeSystemTxFormat format = (NativeSystemTxFormat)version;
         using NativeHistoryTestSource source = CreateHistorySource();
-        EezChainRules rules = FollowerRules(source, format);
+        EezChainRules rules = FollowerRules(source);
         using IContainer container = NativeFollowerContainer(source, rules);
         BlockHeader parent = NativeFollowerParent(container, source, rules);
-        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder(format));
+        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
         try
         {
-            NativeHistoryEnvelope envelope = format.UsesProxyHistory()
-                ? NativeHistoryEnvelope.CreateBlocks(1, [new(1, source.Headers[1].Hash!.ValueHash256)])
-                : NativeHistoryEnvelope.Create(1, [source.Headers[1].Hash!.ValueHash256]);
+            NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(1, [new(1, source.Headers[1].Hash!.ValueHash256)]);
             ReadOnlyMemory<byte>[] ordinary = import ? [envelope.Encode()] : [];
             byte[] operations = OperationsPayload.Encode([
                 new OperationsRun(1, Address.Zero, ReadOnlyMemory<byte>.Empty, ordinary),
@@ -92,11 +88,7 @@ public partial class RollupXGenesisTests
             {
                 Assert.That(derived.Length, Is.EqualTo(6));
                 foreach (DerivedBlock block in derived)
-                    if (format.UsesProxyHistory())
-                        Assert.That(block.NativeOriginFromParent, Is.True, "upgradeable history is read from each actual parent during execution");
-                    else
-                        Assert.That(block.PrevRandao, Is.EqualTo(source.Headers[import ? 1UL : 0UL].MixHash),
-                            "the follower must retain the recorded optional import instead of recomputing producer choice");
+                    Assert.That(block.NativeOriginFromParent, Is.True, "upgradeable history is read from each actual parent during execution");
                 Assert.That(container.Resolve<IDerivedBlockExecutor>(), Is.TypeOf<NativeDerivedBlockExecutor>());
             }
             using IDerivedBlockSession session = container.Resolve<IDerivedBlockExecutor>().BeginSession();
@@ -116,15 +108,13 @@ public partial class RollupXGenesisTests
 
     [Test]
     [NonParallelizable]
-    public async Task NativeFollower_UpgradedHistoryDoesNotStoreImport_NextBlockReadsActualParent(
-        [Values(6, 7)] int version)
+    public async Task NativeFollower_UpgradedHistoryDoesNotStoreImport_NextBlockReadsActualParent()
     {
-        NativeSystemTxFormat format = (NativeSystemTxFormat)version;
         using NativeHistoryTestSource source = CreateHistorySource();
-        EezChainRules rules = FollowerRules(source, format);
+        EezChainRules rules = FollowerRules(source);
         using IContainer container = NativeFollowerContainer(source, rules);
         BlockHeader parent = NativeFollowerParent(container, source, rules, implementation: "no-op", number: 6);
-        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder(format));
+        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
         try
         {
             Transaction app = Build.A.Transaction.WithChainId(1).WithTo(TestItem.AddressB).WithGasLimit(100_000).WithValue(0)
@@ -158,15 +148,13 @@ public partial class RollupXGenesisTests
 
     [Test]
     [NonParallelizable]
-    public async Task NativeFollower_UpgradeResetsHistoryBeforeRetainedRange_ExpandsEvidenceBeforeNextExecution(
-        [Values(6, 7)] int version)
+    public async Task NativeFollower_UpgradeResetsHistoryBeforeRetainedRange_ExpandsEvidenceBeforeNextExecution()
     {
-        NativeSystemTxFormat format = (NativeSystemTxFormat)version;
         using NativeHistoryTestSource source = CreateHistorySource();
-        EezChainRules rules = FollowerRules(source, format);
+        EezChainRules rules = FollowerRules(source);
         using IContainer container = NativeFollowerContainer(source, rules);
         BlockHeader parent = NativeFollowerParent(container, source, rules, implementation: "reset", importedEndpoint: 1, number: 6);
-        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder(format));
+        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
         try
         {
             Transaction reset = Build.A.Transaction.WithChainId(1).WithTo(EezConstants.L1HistoryAddress).WithNonce(0).WithValue(0)
@@ -222,7 +210,7 @@ public partial class RollupXGenesisTests
     public async Task NativeFollower_StaticReadConstruction_UsesAuthenticatedOperationsVersion([Values] OperationsVersion version)
     {
         using NativeHistoryTestSource source = CreateHistorySource();
-        EezChainRules rules = FollowerRules(source, NativeSystemTxFormat.ContractV7);
+        EezChainRules rules = FollowerRules(source);
         using IContainer container = NativeFollowerContainer(source, rules);
         BlockHeader parent = NativeFollowerParent(container, source, rules);
         StreamMessage.Call incoming = new(1, TestItem.AddressA, TestItem.AddressB, 0, 0, new byte[] { 0x11 });
@@ -294,19 +282,16 @@ public partial class RollupXGenesisTests
 
     [Test]
     [NonParallelizable]
-    public async Task NativeFollower_UnsafeBlock_PreparesHistoryBeforeRealNodeExecution([Values] bool import, [Values(4, 6, 7)] int version)
+    public async Task NativeFollower_UnsafeBlock_PreparesHistoryBeforeRealNodeExecution([Values] bool import)
     {
-        NativeSystemTxFormat format = (NativeSystemTxFormat)version;
         using NativeHistoryTestSource source = CreateHistorySource();
-        EezChainRules rules = FollowerRules(source, format);
+        EezChainRules rules = FollowerRules(source);
         using IContainer container = NativeFollowerContainer(source, rules);
         BlockHeader parent = NativeFollowerParent(container, source, rules);
-        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder(format));
+        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
         try
         {
-            NativeHistoryEnvelope envelope = format.UsesProxyHistory()
-                ? NativeHistoryEnvelope.CreateBlocks(1, [new(1, source.Headers[1].Hash!.ValueHash256)])
-                : NativeHistoryEnvelope.Create(1, [source.Headers[1].Hash!.ValueHash256]);
+            NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(1, [new(1, source.Headers[1].Hash!.ValueHash256)]);
             ReadOnlyMemory<byte>[] ordinary = import ? [envelope.Encode()] : [];
             byte[] operations = OperationsPayload.Encode([
                 new OperationsRun(1, Address.Zero, ReadOnlyMemory<byte>.Empty, ordinary),
@@ -335,10 +320,10 @@ public partial class RollupXGenesisTests
     public async Task NativeFollower_UnsafeOrphanedHistory_IsRejectedBeforeEngineReuse([Values] bool parentImported, [Values] bool previouslyChecked)
     {
         using NativeHistoryTestSource source = CreateHistorySource();
-        EezChainRules rules = FollowerRules(source, NativeSystemTxFormat.ContractV7);
+        EezChainRules rules = FollowerRules(source);
         using IContainer container = NativeFollowerContainer(source, rules);
         BlockHeader parent = NativeFollowerParent(container, source, rules, importedEndpoint: parentImported ? 1UL : null);
-        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder(NativeSystemTxFormat.ContractV7));
+        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
         try
         {
             NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(1, [new(1, source.Headers[1].Hash!.ValueHash256)]);
@@ -402,8 +387,8 @@ public partial class RollupXGenesisTests
         EezChainRules rules = FollowerRules(source);
         using IContainer container = NativeFollowerContainer(source, rules);
         BlockHeader parent = NativeFollowerParent(container, source, rules);
-        await container.Resolve<NativeCanonicalHistory>().Prepare(0,
-            source.Anchor(2) with { ParentHash = source.Headers[2].ParentHash }, CancellationToken.None);
+        L1Anchor settling = source.Anchor(2) with { ParentHash = source.Headers[2].ParentHash };
+        await container.Resolve<NativeCanonicalHistory>().Prepare(0, settling, CancellationToken.None);
         byte[] calldata = new byte[350000];
         calldata.AsSpan().Fill(1);
         Transaction ordinary = Build.A.Transaction.WithChainId(1).WithTo(Address.FromNumber(987)).WithValue(0)
@@ -423,7 +408,7 @@ public partial class RollupXGenesisTests
         {
             byte[] template = TxDecoder.Instance.Encode(native, RlpBehaviors.SkipTypedWrapping);
             DerivedBlock derived = new(Address.Zero, [], [TxDecoder.Instance.Encode(ordinary, RlpBehaviors.SkipTypedWrapping), template])
-            { PrevRandao = parent.MixHash!, NativeEffectsStart = 1 };
+            { PrevRandao = parent.MixHash!, NativeEffectsStart = 1, NativeHistoryAnchor = settling, NativeOriginFromParent = true };
             IWorldStateScopeProvider provider = container.Resolve<IWorldStateManager>().CreateResettableWorldState();
             using (ILifetimeScope raw = container.BeginLifetimeScope(b => b.AddScoped(provider)))
                 Assert.That(() => container.Resolve<DerivedBlockBuilder>().Build(parent, derived,
@@ -458,7 +443,7 @@ public partial class RollupXGenesisTests
         BlockHeader header = Build.A.BlockHeader.WithNumber(0).WithTimestamp(rules.Schedule!.GenesisTimestamp)
             .WithGasLimit(EezChainRules.RollupXBlockGasLimit).TestObject;
         Transaction[] transactions = hasTransactions
-            ? [new NativeHistoryTransaction(NativeHistoryEnvelope.Create(1, [source.Headers[1].Hash!.ValueHash256]))]
+            ? [new NativeHistoryTransaction(NativeHistoryEnvelope.CreateBlocks(1, [new(1, source.Headers[1].Hash!.ValueHash256)]))]
             : [];
         Block genesis = new(header, transactions, []);
         using BlockReceiptsTracer tracer = new();
@@ -474,12 +459,12 @@ public partial class RollupXGenesisTests
         Assert.That(source.Methods, Is.Empty, "genesis must load without network I/O or circular follower startup");
     }
 
-    private static EezChainRules FollowerRules(NativeHistoryTestSource source, NativeSystemTxFormat format = NativeSystemTxFormat.ContractV4)
+    private static EezChainRules FollowerRules(NativeHistoryTestSource source)
     {
         BlockHeaderForRpc genesis = source.Headers[0];
         RollupXSchedule schedule = new(2, 6, new RollupXL1Reference(1337, 0, genesis.Hash!, (ulong)genesis.Timestamp, genesis.MixHash!),
             (ulong)genesis.Timestamp + 12);
-        return EezChainRules.NativeRollupX(schedule, Address.FromNumber(123), format);
+        return EezChainRules.NativeRollupX(schedule, Address.FromNumber(123));
     }
 
     private static IContainer NativeFollowerContainer(NativeHistoryTestSource source, EezChainRules rules, string? l1Config = null, Action<ContainerBuilder>? configure = null)
@@ -513,26 +498,13 @@ public partial class RollupXGenesisTests
         using (state.BeginScope(IWorldState.PreGenesis))
         {
             state.CreateAccount(TestItem.PrivateKeyA.Address, 100.Ether);
-            if (rules.NativeFormat.UsesProxyHistory())
+            NativeHistoryFixtures.InstallProxy(state);
+            if (implementation is not null)
             {
-                NativeHistoryFixtures.InstallProxy(state);
-                if (implementation is not null)
-                {
-                    byte[] code = implementation == "reset" ? [0x5f, 0x60, 0x01, 0x55, 0x00] : [0x00];
-                    state.InsertCode(NativeProxyHistory.ImplementationAddress, code, Osaka.Instance);
-                    state.CreateAccount(TestItem.AddressB, 0, 1);
-                    state.InsertCode(TestItem.AddressB, new byte[] { (byte)Instruction.PREVRANDAO, (byte)Instruction.PUSH0, (byte)Instruction.SSTORE, (byte)Instruction.STOP }, Osaka.Instance);
-                }
-            }
-            else
-            {
-                state.CreateAccount(EezConstants.L1HistoryAddress, 0, 1);
-                state.InsertCode(EezConstants.L1HistoryAddress, File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-offline-v4", "history-runtime.bin")), Osaka.Instance);
-                NativeHistorySchedule schedule = new(rules.Schedule!.GenesisTimestamp, 2, 6, 0);
-                ulong[] slots = [0, 0, schedule.FirstCutoff, schedule.Interval, schedule.Delay, 64];
-                for (int index = 0; index < slots.Length; index++)
-                    state.Set(new StorageCell(EezConstants.L1HistoryAddress, (UInt256)(index + 1)), slots[index]);
-                state.Set(new StorageCell(EezConstants.L1HistoryAddress, NativeHistoryBlockExecutor.HashSlot(0)), source.Headers[0].Hash!.ValueHash256.ToUInt256());
+                byte[] code = implementation == "reset" ? [0x5f, 0x60, 0x01, 0x55, 0x00] : [0x00];
+                state.InsertCode(NativeProxyHistory.ImplementationAddress, code, Osaka.Instance);
+                state.CreateAccount(TestItem.AddressB, 0, 1);
+                state.InsertCode(TestItem.AddressB, new byte[] { (byte)Instruction.PREVRANDAO, (byte)Instruction.PUSH0, (byte)Instruction.SSTORE, (byte)Instruction.STOP }, Osaka.Instance);
             }
             if (importedEndpoint is { } endpoint)
             {

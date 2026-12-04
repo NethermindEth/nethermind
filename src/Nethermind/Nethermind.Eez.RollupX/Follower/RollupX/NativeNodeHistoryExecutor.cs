@@ -40,8 +40,7 @@ internal sealed class NativeNodeHistoryExecutor(
             if (block.Transactions.Length != 0) throw new InvalidBlockException(block, "Native genesis cannot contain transactions.");
             return inner.ProcessTransactions(block, options, tracer, token);
         }
-        NativeHistoryBlockExecutor execution = new(inner, state, specs, rules, _schedule, rules.Schedule!.L1Reference.Number,
-            null, derived?.Evidence ?? captured ?? history.Read())
+        NativeHistoryBlockExecutor execution = new(inner, state, specs, rules, _schedule, derived?.Evidence ?? captured ?? history.Read())
         { DeriveOrigin = derived?.DeriveOrigin == true };
         return execution.ProcessTransactions(block, options, tracer, token);
     }

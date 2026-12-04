@@ -21,11 +21,9 @@ using NUnit.Framework;
 namespace Nethermind.Eez.Test;
 
 [NonParallelizable]
-[TestFixture(6)]
-[TestFixture(7)]
-public sealed class NativeStreamingObservationTests(int version)
+public sealed class NativeStreamingObservationTests
 {
-    private string Capture => $"rollupx/native-history-observations-v{version}";
+    private const string Capture = "rollupx/native-history-observations-v7";
 
     [TestCase("static-before-history.v2.protobuf")]
     [TestCase("static-before-ordinary.v2.protobuf")]
@@ -36,7 +34,7 @@ public sealed class NativeStreamingObservationTests(int version)
     public async Task Finalize_UpstreamObservation_UsesItsExactTransactionPosition(string filename)
     {
         NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(
-            File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l2-genesis.json")), (NativeSystemTxFormat)version);
+            File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l2-genesis.json")));
         NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l1-genesis.json")));
         NativeStreamingProfile profile = new(genesis, l1);
         using JsonDocument identity = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "identity.json")));

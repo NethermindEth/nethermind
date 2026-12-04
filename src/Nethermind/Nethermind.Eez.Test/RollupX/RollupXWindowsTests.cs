@@ -87,13 +87,12 @@ public class RollupXWindowsTests
     public async Task Prepare_ReplyExceedsRemainingItemBudget_PreservesTheCompletePrefix()
     {
         IBlockTree tree = Build.A.BlockTree().OfChainLength(13).TestObject;
-        const NativeSystemTxFormat format = NativeSystemTxFormat.ContractV7;
         RollupXSchedule schedule = new(2, 6, new RollupXL1Reference(1337, 0, Keccak.Zero, 0, Keccak.Zero), 12);
-        EezChainRules rules = EezChainRules.NativeRollupX(schedule, Address.FromNumber(123), format);
+        EezChainRules rules = EezChainRules.NativeRollupX(schedule, Address.FromNumber(123));
         IStateReader state = Substitute.For<IStateReader>();
         state.TryGetAccount(tree.Genesis, EezConstants.L1HistoryAddress, out Arg.Any<AccountStruct>()).Returns(call =>
         {
-            call[2] = new AccountStruct(2, 0, default, NativeHistoryBlockExecutor.GetRuntimeHash(format));
+            call[2] = new AccountStruct(2, 0, default, NativeProxyHistory.RuntimeHash);
             return true;
         });
         WitnessReplies replies = new();

@@ -56,13 +56,8 @@ internal sealed partial class RollupXModule(IEezConfig config, EezChainRules rul
             RegisterTransactionType<EezSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId));
             return;
         }
-        if (rules.UsesNativeContract)
-        {
-            RegisterTransactionType<EezNativeContractTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
-            RegisterTransactionType<EezNativeHistoryTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
-            return;
-        }
         RegisterTransactionType<EezNativeSystemTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
+        RegisterTransactionType<EezNativeHistoryTransactionForRpc>(api, rules, EezTxType.CreateValidator(chainId, rules));
     }
 
     protected override void Load(ContainerBuilder builder)

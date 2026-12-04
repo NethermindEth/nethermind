@@ -29,34 +29,27 @@ using ProveBlock = Nethermind.Eez.Prove.V2.Block;
 namespace Nethermind.Eez.Test;
 
 [NonParallelizable]
-[TestFixture(3)]
-[TestFixture(4)]
-[TestFixture(6)]
-[TestFixture(7)]
-public sealed class NativeStreamingSessionTests(int version)
+public sealed class NativeStreamingSessionTests
 {
-    private string Capture => $"rollupx/native-offline-v{version}";
+    private const string Capture = "rollupx/native-offline-v7";
     private readonly List<ClientFrame> _frames = [];
     private readonly List<BlockWitness> _blocks = [];
     private NativeStreamingProfile _profile = null!;
     private StreamingBlockExecutor _executor = null!;
 
     internal static NativeStreamingProfile CurrentProfile() => new(
-        NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-offline-v7", "l2-genesis.json")), NativeSystemTxFormat.ContractV7),
+        NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-offline-v7", "l2-genesis.json"))),
         NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-offline-v7", "l1-genesis.json"))));
 
     [OneTimeSetUp]
     public async Task LoadUnchangedCapture()
     {
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l2-genesis.json")), (NativeSystemTxFormat)version);
+        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l2-genesis.json")));
         NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l1-genesis.json")));
         _profile = new NativeStreamingProfile(genesis, l1);
         _executor = new StreamingBlockExecutor(_profile, LimboLogs.Instance);
         byte[] request = File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "request.v2.protobuf"));
-        Assert.That(ValueKeccak.Compute(request), Is.EqualTo(new ValueHash256(version >= 6
-            ? "0xb2e42e07bef03c231f66973cd43afad57f3c5720d6ce7eb9e391a0e391dd3278"
-            : version == 4 ? "0x4fe2bd2df0167990164d7004a44e141768ecd70595db718dade3e18c054ff715"
-            : "0xaefdb086b271c4be7f8c09155236994a2f71cd797e9d7232373f415fdae93459")));
+        Assert.That(ValueKeccak.Compute(request), Is.EqualTo(new ValueHash256("0xb2e42e07bef03c231f66973cd43afad57f3c5720d6ce7eb9e391a0e391dd3278")));
         using MemoryStream stream = new(request, writable: false);
         while (stream.Position < stream.Length)
         {
@@ -90,12 +83,6 @@ public sealed class NativeStreamingSessionTests(int version)
         EezAttestationSigner signer = new(key);
         Address registry = new(fields.GetProperty("registry_address").GetString()!);
         Address manager = new(fields.GetProperty("rollup_manager_address").GetString()!);
-        if (version == 3)
-        {
-            Assert.That(() => new NativeOfflineFinalizer(_profile, context, registry, manager, signer, LimboLogs.Instance),
-                Throws.ArgumentException, "a previous runtime cannot enter current offline finalization");
-            return;
-        }
         NativeOfflineFinalizer finalizer = new(_profile, context, registry, manager, signer, LimboLogs.Instance);
         using StreamingSessionRegistry sessions = new(2, new WindowLimits(64, 4 * 1024 * 1024, 100_000), RollupXProvingProfile.Instance.Protocol, _profile);
         int retainedBlocks = scenario == "fresh begin" ? _blocks.Count - 5 : 0;
@@ -143,7 +130,7 @@ public sealed class NativeStreamingSessionTests(int version)
         SessionOperation operation = dispatched.Operation!;
         try
         {
-            if (scenario == "wrong L1 prefix" || scenario == "unrelated pin" && version != 7)
+            if (scenario == "wrong L1 prefix")
             {
                 RpcException? rejected = await Assert.ThrowsAsync<RpcException>(() => finalizer.Finalize(operation, CancellationToken.None));
                 Assert.That(rejected!.StatusCode, Is.EqualTo(StatusCode.FailedPrecondition));
@@ -331,7 +318,7 @@ public sealed class NativeStreamingSessionTests(int version)
     [Test]
     public void Field5Quota_RejectsOneBelowTheCapturedWitness([Values] bool completeQuota)
     {
-        long items = version >= 6 ? 38 : 49;
+        const long items = 38;
         long maxItems = completeQuota ? items : items - 1;
         using (Assert.EnterMultipleScope())
         {
@@ -504,10 +491,7 @@ public sealed class NativeStreamingSessionTests(int version)
         Assert.That(Append(session, _blocks[0]).Validated.Hash, Is.EqualTo(_blocks[0].Hash));
         NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l1-genesis.json")));
         Assert.That(l1.Profile(_profile.Genesis).HistoryCodeHash,
-            Is.EqualTo(new ValueHash256(version >= 6
-                ? "0x3725e8abaa83c431d55a24c39d4327791423019e9c8a2702cc68e6201105baf7"
-                : version == 4 ? "0xbe389fdaa7ed5833a65c0ceffacb8e04e727127f8faf6e240611272d566b6676"
-                : "0xef41c0d934734d41e8eed6c11a19015ea84cd5cce35e52f5fdd5e5fe30d8dac9")), "the profile commits to the unchanged current upstream runtime");
+            Is.EqualTo(new ValueHash256("0x3725e8abaa83c431d55a24c39d4327791423019e9c8a2702cc68e6201105baf7")), "the profile commits to the unchanged current upstream runtime");
     }
 
     private StreamingSession Session(WindowLimits? limits = null) => new("composer", _frames[0].Begin,

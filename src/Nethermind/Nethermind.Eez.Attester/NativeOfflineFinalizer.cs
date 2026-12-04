@@ -35,16 +35,12 @@ internal sealed class NativeOfflineFinalizer
     internal NativeOfflineFinalizer(NativeStreamingProfile profile, EezSettlementContext context,
         Address registry, Address manager, EezAttestationSigner signer, ILogManager logs)
     {
-        if (profile.Genesis.Rules.NativeFormat is not (NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7) ||
-            profile.Genesis.Specs.ChainId != context.ChainId || registry == Address.Zero || manager == Address.Zero)
+        if (!profile.Genesis.Rules.UsesNativeContract || profile.Genesis.Specs.ChainId != context.ChainId || registry == Address.Zero || manager == Address.Zero)
             throw new ArgumentException("Offline finalization requires a matching native offline deployment.");
         NativeOfflineProfile.Inputs network = profile.Offline;
-        if (network.ValidationVersion == 7)
-        {
-            ValueHash256 commitment = NativeNetworkProfile.Compute(in network);
-            if (NativeNetworkProfile.VerificationKey(in commitment, registry, context.ProofSystem, signer.Address) != context.VerificationKey)
-                throw new ArgumentException("Configured verification key differs from the local network profile and signer.");
-        }
+        ValueHash256 commitment = NativeNetworkProfile.Compute(in network);
+        if (NativeNetworkProfile.VerificationKey(in commitment, registry, context.ProofSystem, signer.Address) != context.VerificationKey)
+            throw new ArgumentException("Configured verification key differs from the local network profile and signer.");
         _profile = profile;
         _context = context;
         _registry = registry;
@@ -94,7 +90,6 @@ internal sealed class NativeOfflineFinalizer
                 parentHash, _context, _profile.Genesis.Rules, offline, cancellation);
             if (observations.Length != 0)
                 history.CreateObservationReplay(_profile.Genesis, _logs).Verify(new(terminalInput.Rlp.ToByteArray(), witness), terminal, observations, cancellation);
-            if (!offline.UsesCore) ValidateAcceptedRoot(parentHash, terminal, offline.AcceptedL2BlockHash);
             ValueHash256 publicInputs = RollupXPostBatchProfile.PublicInputsHash(input.Batch, _context.RollupId,
                 _context.VerificationKey, input.BlobHashes, offline.CustomData);
             cancellation.ThrowIfCancellationRequested();
@@ -131,7 +126,7 @@ internal sealed class NativeOfflineFinalizer
         history.VerifyAnchor(in anchor);
         if (batch.ExpectedRoots is not [{ } pin] || pin.RollupId != _context.RollupId || pin.Root == default) throw Rejected();
         NativeOfflineProfile.Inputs profile = _profile.Offline;
-        return new NativeOfflineContext(in profile, _profile.L1.RuleTimes, _registry, _manager,
+        return new NativeOfflineContext(in profile, _registry, _manager,
             _context.RollupId, pin.Root, in anchor, history.Endpoint);
     }
 
@@ -174,14 +169,6 @@ internal sealed class NativeOfflineFinalizer
             (terminalNumber - parentNumber) % schedule.SyncIntervalBlocks != 0 ||
             schedule.AnchorKind(terminalNumber, eligibility) is not { } kind ||
             hasActions && (kind == RollupXAnchorKind.CatchUp || offline.Anchor.TargetTimestamp is null)) throw Rejected();
-    }
-
-    private static void ValidateAcceptedRoot(ValueHash256 parentHash, EezStatelessBlockResult terminal, ValueHash256 accepted)
-    {
-        if (parentHash == accepted) return;
-        foreach (EezTransactionCheckpoint checkpoint in terminal.Checkpoints)
-            if (checkpoint.BlockHash.ValueHash256 == accepted) return;
-        throw Rejected();
     }
 
     private static RpcException Rejected() => new(new Status(StatusCode.FailedPrecondition, "RollupX settlement validation rejected"));

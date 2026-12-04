@@ -40,14 +40,14 @@ internal sealed record RollupXSettlementInput(PostBatch Batch, NativeStream Stre
             target = new(rulesTimestamp, new Hash256(offline.Anchor.Hash));
         }
         ulong maximum;
-        if (offline is { UsesCore: true })
+        if (offline is not null)
         {
             if (nativeRules is null || nativeRules.Specs.ChainId != l1Specs.ChainId) throw Invalid();
             maximum = nativeRules.PostingBlobLimit(offline.Anchor.TargetTimestamp, parentNumber);
         }
         else
         {
-            IReleaseSpec spec = l1Specs.GetSpec(offline?.Anchor.TargetTimestamp is null && offline is not null ? parentNumber : checked(parentNumber + 1), target.Timestamp);
+            IReleaseSpec spec = l1Specs.GetSpec(checked(parentNumber + 1), target.Timestamp);
             maximum = spec.IsEip4844Enabled ? Math.Min(spec.MaxBlobCount, spec.MaxBlobsPerTx) : 0;
         }
         int count = snapshot.Blobs.Count;

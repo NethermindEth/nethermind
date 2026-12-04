@@ -3126,9 +3126,9 @@ public class RpcBackendTests
     public async Task Transaction_rpc_NativeHistory_RendersTheVerifiedEnvelope()
     {
         RollupXSchedule schedule = new(2, 6, new(1, 1, Keccak.Zero, 12, Keccak.Zero), 12);
-        EezChainRules rules = EezChainRules.NativeRollupX(schedule, Address.FromNumber(1), NativeSystemTxFormat.ContractV7);
+        EezChainRules rules = EezChainRules.NativeRollupX(schedule, Address.FromNumber(1));
         EezExecutionRules.RegisterRpcTransactionTypes(rules);
-        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder(rules.NativeFormat));
+        TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
         using Provider provider = new(new Account(7, 123));
         Hash256 historyHash = Keccak.Compute("history block");
         NativeHistoryTransaction transaction = new(NativeHistoryEnvelope.CreateBlocks(901, [new(32, historyHash.ValueHash256)]));

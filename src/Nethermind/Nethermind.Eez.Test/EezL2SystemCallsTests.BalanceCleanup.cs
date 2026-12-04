@@ -20,10 +20,9 @@ namespace Nethermind.Eez.Test;
 public partial class EezL2SystemCallsTests
 {
     [Test]
-    public void Process_OrdinaryProtocolDonationsAndSpending_UsesSelectedCleanupBoundary([Values] bool blockEnd)
+    public void Process_OrdinaryProtocolDonationsAndSpending_ClearsAtBlockEnd()
     {
-        EezChainRules rules = EezChainRules.NativeRollupX(ContractV3HistoryRules(ApplicationHistoryChain()).Schedule!, TestItem.AddressD,
-            blockEnd ? NativeSystemTxFormat.ContractV6 : NativeSystemTxFormat.ContractV4, 2);
+        EezChainRules rules = HistoryRules(ApplicationHistoryChain());
         WithProcessor(rules, (scope, state, _, header) =>
         {
             Address manager = rules.Eezl2Address;
@@ -50,10 +49,10 @@ public partial class EezL2SystemCallsTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(systemSeen, Is.EqualTo((UInt256)7), "ordinary donation remains visible within its block");
-                Assert.That(managerSeen, Is.EqualTo(blockEnd ? (UInt256)5 : UInt256.Zero));
-                Assert.That(state.GetBalance(recipient), Is.EqualTo(blockEnd ? (UInt256)5 : UInt256.Zero),
+                Assert.That(managerSeen, Is.EqualTo((UInt256)5));
+                Assert.That(state.GetBalance(recipient), Is.EqualTo((UInt256)5),
                     "only block-end cleanup permits spending the existing protocol balance during the block");
-                Assert.That(state.GetBalance(Address.SystemUser), Is.EqualTo(blockEnd ? UInt256.Zero : (UInt256)7));
+                Assert.That(state.GetBalance(Address.SystemUser), Is.EqualTo(UInt256.Zero));
                 Assert.That(state.GetBalance(manager), Is.EqualTo(UInt256.Zero));
                 Assert.That(state.GetNonce(manager), Is.EqualTo(2UL));
                 Assert.That(state.GetCodeHash(manager), Is.EqualTo(ValueKeccak.Compute(spender)));
@@ -72,8 +71,7 @@ public partial class EezL2SystemCallsTests
     [Test]
     public void Process_EmptyNativeBlock_ClearsBalancesAfterGenesisOnly([Values(0UL, 1UL)] ulong number)
     {
-        EezChainRules rules = EezChainRules.NativeRollupX(ContractV3HistoryRules(ApplicationHistoryChain()).Schedule!, TestItem.AddressD,
-            NativeSystemTxFormat.ContractV6, 2);
+        EezChainRules rules = HistoryRules(ApplicationHistoryChain());
         WithProcessor(rules, (scope, state, _, header) =>
         {
             state.CreateAccount(Address.SystemUser, 7);

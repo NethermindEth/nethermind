@@ -32,7 +32,7 @@ public class EezReceiptTests
     [Test]
     public void Encode_NativeReceipt_IndependentVectorMatchesBytesAndHash()
     {
-        JsonElement vector = StatelessFixtures.ReadJson("rollupx/native-profile-v1", "vectors.json").GetProperty("vectors")
+        JsonElement vector = StatelessFixtures.ReadJson("rollupx/native-profile-v7", "vectors.json").GetProperty("vectors")
             .EnumerateArray().Single(item => item.GetProperty("id").GetString() == "native-success-receipt");
         TxReceipt receipt = new() { TxType = EezConstants.NativeSystemTxType, StatusCode = 1, GasUsedTotal = 21_000, Bloom = Bloom.Empty, Logs = [] };
         byte[] encoded = new ReceiptMessageDecoder().EncodeNew(receipt, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.Eip658Receipts);

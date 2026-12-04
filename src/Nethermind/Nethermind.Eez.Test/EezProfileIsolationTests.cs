@@ -81,7 +81,7 @@ public class EezProfileIsolationTests
     {
         EezChainRules rollup0 = EezChainRules.Rollup0.WithRollup0NativeTransactions();
         EezChainRules rollupX = EezChainRules.NativeRollupX(new(2, 6, new(1, 0, TestItem.KeccakA, 0, TestItem.KeccakB), 0),
-            TestItem.AddressA, NativeSystemTxFormat.ContractV7);
+            TestItem.AddressA);
         Transaction[] txs = [NativeTransaction(rollup0), NativeTransaction(rollupX)];
         EezChainRules[] rules = [rollup0, rollupX];
 

@@ -21,7 +21,7 @@ public class RollupXAnchorBatchTests
     private const ulong RollupId = 1;
 
     [OneTimeSetUp]
-    public void RegisterRecordedHistoryDecoder() => TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder(NativeSystemTxFormat.ContractV7));
+    public void RegisterRecordedHistoryDecoder() => TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
 
     [OneTimeTearDown]
     public void RestoreHistoryDecoder() => TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());

@@ -19,14 +19,12 @@ namespace Nethermind.Eez.Execution.Settlement.RollupX;
 /// <summary>Locally derived effective L1 rules, source identity and offline manager profile.</summary>
 internal sealed partial class NativeL1Rules
 {
-    private readonly ulong[] _ruleTimes;
     private readonly ulong _lastBlockFork;
     internal ISpecProvider Specs { get; }
     internal NativeL1HeaderRules Headers { get; }
     internal ValueHash256 GenesisHash { get; }
     internal ValueHash256 SourceDigest { get; }
     internal ValueHash256 ConfigHash { get; }
-    internal ReadOnlySpan<ulong> RuleTimes => _ruleTimes;
     internal ulong MaximumHistoricalBlobCount { get; }
 
     private NativeL1Rules(ChainSpec spec, in ValueHash256 sourceDigest, GethGenesisConfigJson config)
@@ -43,9 +41,6 @@ internal sealed partial class NativeL1Rules
         JsonObject forks = Forks(config, times, out _lastBlockFork);
         JsonObject blobs = BlobRules(config, times, spec, out ulong maximum);
         MaximumHistoricalBlobCount = maximum;
-        if (times.Count > NativeOfflineProfile.MaxRuleEpochs) throw Invalid("too many rule epochs");
-        _ruleTimes = new ulong[times.Count];
-        times.CopyTo(_ruleTimes);
         JsonObject document = new()
         {
             ["domain"] = "EEZ_ROLLUPX_EFFECTIVE_L1_RULES_V1",
@@ -91,18 +86,10 @@ internal sealed partial class NativeL1Rules
     {
         RollupXSchedule schedule = l2.Rules.Schedule!;
         ValidateBootstrap(schedule.L1Reference);
-        ValueHash256 runtimeHash = NativeHistoryBlockExecutor.GetRuntimeHash(l2.Rules.NativeFormat);
         NativeOfflineProfile.Inputs result = new(Specs.ChainId, l2.Specs.ChainId, l2.GenesisHash, schedule.GenesisTimestamp,
             schedule.BlockIntervalSeconds, schedule.SyncIntervalBlocks, checked((uint)(l2.History.Delay / l2.History.BlockInterval - 1)),
-            ConfigHash, runtimeHash, l2.Rules.FeeCollector!,
-            l2.Rules.NativeFormat switch
-            {
-                NativeSystemTxFormat.ContractV7 => 7UL,
-                NativeSystemTxFormat.ContractV6 => 6UL,
-                NativeSystemTxFormat.ContractV4 => 4UL,
-                _ => 3UL,
-            });
-        NativeOfflineProfile.Validate(in result, _ruleTimes, result.L1ChainId, runtimeHash);
+            ConfigHash, NativeProxyHistory.RuntimeHash, l2.Rules.FeeCollector!);
+        NativeOfflineProfile.Validate(in result, result.L1ChainId);
         return result;
     }
 

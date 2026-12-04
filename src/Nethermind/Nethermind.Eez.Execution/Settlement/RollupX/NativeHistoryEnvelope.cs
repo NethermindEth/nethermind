@@ -16,87 +16,52 @@ internal sealed class NativeHistoryEnvelope
     internal const ulong Version = 1;
     private const int HashRlpLength = Hash256.Size + 1;
     private const int PairRlpLength = 43;
-    private const int MaxPayloadBytes = 2 * 9 + 3 + NativeHistoryCall.MaxHashes * HashRlpLength;
-    private const int MaxPairPayloadBytes = 2 * 9 + 3 + NativeHistoryCall.MaxHashes * PairRlpLength;
-    private readonly ValueHash256[] _hashes;
-    private readonly NativeHistoryBlock[]? _blocks;
+    private const int MaxPayloadBytes = 2 * 9 + 3 + NativeHistoryCall.MaxHashes * PairRlpLength;
+    private readonly NativeHistoryBlock[] _blocks;
     private readonly int _recordsLength;
 
     internal ulong ChainId { get; }
-    internal bool HasExplicitBlocks => _blocks is not null;
-    internal ReadOnlySpan<ValueHash256> Hashes => !HasExplicitBlocks ? _hashes : throw Invalid("explicit blocks require their selected profile");
-    internal ReadOnlySpan<NativeHistoryBlock> Blocks => _blocks is not null ? _blocks : throw Invalid("legacy hashes have no explicit numbers");
+    internal ReadOnlySpan<NativeHistoryBlock> Blocks => _blocks;
 
-    private NativeHistoryEnvelope(ulong chainId, ValueHash256[] hashes, NativeHistoryBlock[]? blocks = null)
+    private NativeHistoryEnvelope(ulong chainId, NativeHistoryBlock[] blocks)
     {
         ChainId = chainId;
-        _hashes = hashes;
         _blocks = blocks;
-        if (blocks is null)
-            _recordsLength = hashes.Length * HashRlpLength;
-        else
-            foreach (NativeHistoryBlock block in blocks)
-                _recordsLength += Rlp.LengthOfSequence(Rlp.LengthOf(block.Number) + HashRlpLength);
+        foreach (NativeHistoryBlock block in blocks)
+            _recordsLength += Rlp.LengthOfSequence(Rlp.LengthOf(block.Number) + HashRlpLength);
     }
 
     internal static NativeHistoryEnvelope CreateBlocks(ulong chainId, ReadOnlySpan<NativeHistoryBlock> blocks)
     {
         ValidateBlocks(blocks);
-        return new NativeHistoryEnvelope(chainId, [], blocks.ToArray());
+        return new NativeHistoryEnvelope(chainId, blocks.ToArray());
     }
 
-    internal static NativeHistoryEnvelope Create(ulong chainId, ReadOnlySpan<ValueHash256> hashes)
+    internal static NativeHistoryEnvelope Decode(ReadOnlySpan<byte> encoded)
     {
-        ValidateHashes(hashes);
-        return new NativeHistoryEnvelope(chainId, hashes.ToArray());
-    }
-
-    internal static NativeHistoryEnvelope Decode(ReadOnlySpan<byte> encoded) => Decode(encoded, false);
-
-    internal static NativeHistoryEnvelope DecodeBlocks(ReadOnlySpan<byte> encoded) => Decode(encoded, true);
-
-    private static NativeHistoryEnvelope Decode(ReadOnlySpan<byte> encoded, bool explicitBlocks)
-    {
-        int maximum = explicitBlocks ? MaxPairPayloadBytes : MaxPayloadBytes;
-        if (encoded.Length < 3 || encoded.Length > maximum + 4 || encoded[0] != Type) throw Invalid("type or envelope length");
+        if (encoded.Length < 3 || encoded.Length > MaxPayloadBytes + 4 || encoded[0] != Type) throw Invalid("type or envelope length");
         try
         {
             RlpReader outer = new(encoded[1..]);
             RlpReader reader = outer.EnterSequence(out int payloadLength);
-            if (reader.Remaining > maximum || payloadLength != encoded.Length - 1) throw Invalid("outer list length");
+            if (reader.Remaining > MaxPayloadBytes || payloadLength != encoded.Length - 1) throw Invalid("outer list length");
             if (reader.DecodeULong() != Version) throw Invalid("unsupported version");
             ulong chainId = reader.DecodeULong();
             RlpReader records = reader.EnterSequence(out int recordsLength);
             int length = records.Remaining;
             if (length == 0) throw Invalid("record list length");
-            NativeHistoryEnvelope result;
-            if (explicitBlocks)
+            if (length > NativeHistoryCall.MaxHashes * PairRlpLength) throw Invalid("block list length");
+            int count = records.CountItems(NativeHistoryCall.MaxHashes);
+            if (count == 0) throw Invalid("block count");
+            NativeHistoryBlock[] blocks = new NativeHistoryBlock[count];
+            for (int index = 0; index < count; index++)
             {
-                if (length > NativeHistoryCall.MaxHashes * PairRlpLength) throw Invalid("block list length");
-                int count = records.CountItems(NativeHistoryCall.MaxHashes);
-                if (count == 0) throw Invalid("block count");
-                NativeHistoryBlock[] blocks = new NativeHistoryBlock[count];
-                for (int index = 0; index < count; index++)
-                {
-                    RlpReader pair = records.EnterSequence(out int pairLength);
-                    blocks[index] = new NativeHistoryBlock(pair.DecodeULong(), pair.DecodeValueKeccakNonNull());
-                    records.ExitSequence(in pair, pairLength);
-                }
-                ValidateBlocks(blocks);
-                result = new NativeHistoryEnvelope(chainId, [], blocks);
+                RlpReader pair = records.EnterSequence(out int pairLength);
+                blocks[index] = new NativeHistoryBlock(pair.DecodeULong(), pair.DecodeValueKeccakNonNull());
+                records.ExitSequence(in pair, pairLength);
             }
-            else
-            {
-                if (length > NativeHistoryCall.MaxHashes * HashRlpLength || length % HashRlpLength != 0) throw Invalid("hash list length");
-                ValueHash256[] hashes = new ValueHash256[length / HashRlpLength];
-                for (int index = 0; index < hashes.Length; index++)
-                {
-                    ValueHash256 hash = records.DecodeValueKeccakNonNull();
-                    if (hash == default) throw Invalid("zero history hash");
-                    hashes[index] = hash;
-                }
-                result = new NativeHistoryEnvelope(chainId, hashes);
-            }
+            ValidateBlocks(blocks);
+            NativeHistoryEnvelope result = new(chainId, blocks);
             reader.ExitSequence(in records, recordsLength);
             outer.ExitSequence(in reader, payloadLength);
             outer.CheckEnd();
@@ -117,16 +82,13 @@ internal sealed class NativeHistoryEnvelope
         writer.Encode(Version);
         writer.Encode(ChainId);
         RlpSequence records = writer.StartSequence(_recordsLength);
-        if (_blocks is null)
-            foreach (ValueHash256 hash in _hashes) writer.Encode(hash);
-        else
-            foreach (NativeHistoryBlock block in _blocks)
-            {
-                RlpSequence pair = writer.StartSequence(Rlp.LengthOf(block.Number) + HashRlpLength);
-                writer.Encode(block.Number);
-                writer.Encode(block.Hash);
-                writer.EndSequence(pair);
-            }
+        foreach (NativeHistoryBlock block in _blocks)
+        {
+            RlpSequence pair = writer.StartSequence(Rlp.LengthOf(block.Number) + HashRlpLength);
+            writer.Encode(block.Number);
+            writer.Encode(block.Hash);
+            writer.EndSequence(pair);
+        }
         writer.EndSequence(records);
         writer.EndSequence(envelope);
     }
@@ -138,13 +100,6 @@ internal sealed class NativeHistoryEnvelope
         RlpWriter writer = RlpWriter.ContentWriter(encoded.AsSpan(1));
         EncodePayload(ref writer);
         return encoded;
-    }
-
-    private static void ValidateHashes(ReadOnlySpan<ValueHash256> hashes)
-    {
-        if (hashes.IsEmpty || hashes.Length > NativeHistoryCall.MaxHashes) throw Invalid("hash count");
-        foreach (ValueHash256 hash in hashes)
-            if (hash == default) throw Invalid("zero history hash");
     }
 
     private static void ValidateBlocks(ReadOnlySpan<NativeHistoryBlock> blocks)

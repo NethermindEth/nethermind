@@ -27,7 +27,7 @@ public sealed class EezChainRules
 
     internal EezChainRules(EezExecutionProfile profile, EezExecutionPolicy policy, Address eezl2Address,
         RollupXSchedule? schedule = null, Address? feeCollector = null,
-        TxType systemTransactionType = EezConstants.SystemTxType, NativeSystemTxFormat nativeFormat = NativeSystemTxFormat.RecordedV1, uint nativeHistoryOffset = 0)
+        TxType systemTransactionType = EezConstants.SystemTxType, NativeSystemTxFormat nativeFormat = NativeSystemTxFormat.ContractV7, uint nativeHistoryOffset = 0)
     {
         Profile = profile;
         _policy = policy;
@@ -49,9 +49,8 @@ public sealed class EezChainRules
 
     public static EezChainRules RollupX(RollupXSchedule schedule) => RollupXExecutionProfile.Instance.Create(schedule);
 
-    internal static EezChainRules NativeRollupX(RollupXSchedule schedule, Address feeCollector,
-        NativeSystemTxFormat format = NativeSystemTxFormat.RecordedV1, uint historyOffset = 0) =>
-        RollupXExecutionProfile.Instance.CreateNative(schedule, feeCollector, format, historyOffset);
+    internal static EezChainRules NativeRollupX(RollupXSchedule schedule, Address feeCollector, uint historyOffset = 0) =>
+        RollupXExecutionProfile.Instance.CreateNative(schedule, feeCollector, historyOffset);
 
     /// <exception cref="InvalidDataException">The genesis is malformed or selects an unsupported profile.</exception>
     public static EezChainRules FromGenesis(JsonElement genesis)
@@ -116,7 +115,7 @@ public sealed class EezChainRules
     internal TxType SystemTransactionType { get; }
     internal NativeSystemTxFormat NativeFormat { get; }
     internal uint NativeHistoryOffset { get; }
-    internal bool UsesNativeContract => UsesNativeSystemTransactions && NativeFormat is NativeSystemTxFormat.ContractV3 or NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7;
+    internal bool UsesNativeContract => UsesNativeSystemTransactions && NativeFormat == NativeSystemTxFormat.ContractV7;
     internal bool UsesNativeSystemTransactions => SystemTransactionType == EezConstants.NativeSystemTxType;
     internal bool UsesRollup0NativeTransactions => NativeFormat == NativeSystemTxFormat.Rollup0;
     internal Address SystemAddress { get; }

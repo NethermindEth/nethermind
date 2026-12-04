@@ -19,9 +19,6 @@ public sealed class EezNativeHistoryTransactionForRpc : EezSystemTransactionForR
     public UInt256 YParity => UInt256.Zero;
 
     public ulong Version => NativeHistoryEnvelope.Version;
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ValueHash256[]? Hashes { get; set; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public HistoryBlock[]? Blocks { get; set; }
 
     public readonly record struct HistoryBlock(ulong Number, ValueHash256 BlockHash);
@@ -31,15 +28,10 @@ public sealed class EezNativeHistoryTransactionForRpc : EezSystemTransactionForR
 
     public EezNativeHistoryTransactionForRpc(Transaction transaction, in TransactionForRpcContext context) : base(transaction, in context)
     {
-        NativeHistoryEnvelope envelope = ((NativeHistoryTransaction)transaction).Envelope;
-        if (envelope.HasExplicitBlocks)
-        {
-            ReadOnlySpan<NativeHistoryBlock> blocks = envelope.Blocks;
-            Blocks = new HistoryBlock[blocks.Length];
-            for (int index = 0; index < blocks.Length; index++)
-                Blocks[index] = new HistoryBlock(blocks[index].Number, blocks[index].Hash);
-        }
-        else Hashes = envelope.Hashes.ToArray();
+        ReadOnlySpan<NativeHistoryBlock> blocks = ((NativeHistoryTransaction)transaction).Envelope.Blocks;
+        Blocks = new HistoryBlock[blocks.Length];
+        for (int index = 0; index < blocks.Length; index++)
+            Blocks[index] = new HistoryBlock(blocks[index].Number, blocks[index].Hash);
     }
 
     public new static EezNativeHistoryTransactionForRpc FromTransaction(Transaction transaction, in TransactionForRpcContext context) =>

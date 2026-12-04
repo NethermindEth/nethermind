@@ -16,40 +16,38 @@ namespace Nethermind.Eez.Test.RollupX;
 public partial class RollupXGenesisTests
 {
     [Test]
-    public void Load_ContractV6Genesis_BindsEmptyProxyAndIndependentStateRoot()
+    public void Load_NativeGenesis_BindsEmptyProxyAndIndependentStateRoot()
     {
-        byte[] input = File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v6", "genesis.json"));
-        NativeGenesisSnapshot snapshot = NativeGenesisSnapshot.Load(input, NativeSystemTxFormat.ContractV6);
+        byte[] input = File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v7", "genesis.json"));
+        NativeGenesisSnapshot snapshot = NativeGenesisSnapshot.Load(input);
         using MemoryStream stream = new(input, writable: false);
         ChainSpec spec = new GethGenesisLoader(new EthereumJsonSerializer()).Load(stream);
         Hash256 genesis = EezGenesisHash.Compute(spec);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(snapshot.Rules.NativeFormat, Is.EqualTo(NativeSystemTxFormat.ContractV6));
+            Assert.That(snapshot.Rules.NativeFormat, Is.EqualTo(NativeSystemTxFormat.ContractV7));
             Assert.That(snapshot.Rules.UsesNativeContract, Is.True);
             Assert.That(spec.Genesis!.StateRoot, Is.EqualTo(new Hash256("0x688e9a795bb28a1eda48e66790feb60e4e7efffb73cc3bac981dbe6e302fcc5e")), "independent state root for the unchanged genesis fixture");
             Assert.That(snapshot.GenesisHash, Is.EqualTo(genesis.ValueHash256));
-            Assert.That(NativeHistoryBlockExecutor.GetRuntimeHash(snapshot.Rules.NativeFormat), Is.EqualTo(NativeProxyHistory.RuntimeHash));
         }
     }
 
     [Test]
-    public void Profile_ContractV6Snapshot_BindsVersionAndProxyRuntime()
+    public void Profile_NativeSnapshot_BindsProxyRuntime()
     {
-        NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v6", "l1-genesis.json")));
+        NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v7", "l1-genesis.json")));
         NativeGenesisSnapshot l2 = NativeGenesisSnapshot.Load(
-            File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v6", "l2-genesis.json")), NativeSystemTxFormat.ContractV6);
+            File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v7", "l2-genesis.json")));
         NativeOfflineProfile.Inputs profile = l1.Profile(l2);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(profile.ValidationVersion, Is.EqualTo(6), "the adapter must select the same contract as its genesis snapshot");
             Assert.That(profile.HistoryCodeHash, Is.EqualTo(NativeProxyHistory.RuntimeHash));
             Assert.That(profile.GenesisHash, Is.EqualTo(l2.GenesisHash));
         }
     }
 
     [Test]
-    public void Load_ContractV6HistoryAccountMutation_Rejects(
+    public void Load_NativeHistoryAccountMutation_Rejects(
         [Values("proxy", "implementation", "admin")] string role,
         [Values("missing", "code", "nonce", "balance", "storage")] string field)
     {
@@ -64,11 +62,11 @@ public partial class RollupXGenesisTests
             case "balance": account["balance"] = "0x1"; break;
             case "storage": account["storage"] = new JsonObject { ["0x01"] = "0x01" }; break;
         }
-        Assert.That(() => NativeGenesisSnapshot.Load(NativeGenesisBytes(document), NativeSystemTxFormat.ContractV6), Throws.TypeOf<InvalidDataException>(), $"{role}/{field}");
+        Assert.That(() => NativeGenesisSnapshot.Load(NativeGenesisBytes(document)), Throws.TypeOf<InvalidDataException>(), $"{role}/{field}");
     }
 
     [Test]
-    public void Load_ContractV6ProxyPointersAndEmptyStore_RejectsMutation(
+    public void Load_NativeProxyPointersAndEmptyStore_RejectsMutation(
         [Values("implementation", "admin", "history-record", "endpoint")] string field)
     {
         JsonObject document = ProxyGenesisDocument();
@@ -81,11 +79,11 @@ public partial class RollupXGenesisTests
             _ => "0x01",
         };
         storage[key] = "0x01";
-        Assert.That(() => NativeGenesisSnapshot.Load(NativeGenesisBytes(document), NativeSystemTxFormat.ContractV6), Throws.TypeOf<InvalidDataException>());
+        Assert.That(() => NativeGenesisSnapshot.Load(NativeGenesisBytes(document)), Throws.TypeOf<InvalidDataException>());
     }
 
     [Test]
-    public void Load_ContractV6UpgradeOwner_RejectsInvalidWord([Values("zero", "wide", "system", "slot")] string field)
+    public void Load_NativeUpgradeOwner_RejectsInvalidWord([Values("zero", "wide", "system", "slot")] string field)
     {
         JsonObject document = ProxyGenesisDocument();
         JsonObject storage = ProxyGenesisAccount(document, NativeProxyHistory.AdminAddress)["storage"]!.AsObject();
@@ -97,18 +95,18 @@ public partial class RollupXGenesisTests
             "system" => Address.SystemUser.ToString(),
             _ => "0x01",
         };
-        Assert.That(() => NativeGenesisSnapshot.Load(NativeGenesisBytes(document), NativeSystemTxFormat.ContractV6), Throws.TypeOf<InvalidDataException>());
+        Assert.That(() => NativeGenesisSnapshot.Load(NativeGenesisBytes(document)), Throws.TypeOf<InvalidDataException>());
     }
 
     [Test]
-    public void Load_ContractV6ChangedUpgradeOwner_ChangesIdentity()
+    public void Load_NativeChangedUpgradeOwner_ChangesIdentity()
     {
         JsonObject document = ProxyGenesisDocument();
-        NativeGenesisSnapshot before = NativeGenesisSnapshot.Load(NativeGenesisBytes(document), NativeSystemTxFormat.ContractV6);
+        NativeGenesisSnapshot before = NativeGenesisSnapshot.Load(NativeGenesisBytes(document));
         JsonObject storage = ProxyGenesisAccount(document, NativeProxyHistory.AdminAddress)["storage"]!.AsObject();
         storage.Clear();
         storage["0x00"] = "0x1111111111111111111111111111111111111111";
-        NativeGenesisSnapshot after = NativeGenesisSnapshot.Load(NativeGenesisBytes(document), NativeSystemTxFormat.ContractV6);
+        NativeGenesisSnapshot after = NativeGenesisSnapshot.Load(NativeGenesisBytes(document));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(after.GenesisHash, Is.Not.EqualTo(before.GenesisHash), "configured upgrade authority belongs to genesis identity");
@@ -123,7 +121,7 @@ public partial class RollupXGenesisTests
         _ => EezConstants.L1HistoryAddress,
     };
 
-    private static JsonObject ProxyGenesisDocument() => JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v6", "genesis.json")))!.AsObject();
+    private static JsonObject ProxyGenesisDocument() => JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf("rollupx/native-profile-v7", "genesis.json")))!.AsObject();
 
     private static JsonObject ProxyGenesisAccount(JsonObject document, Address address) => document["alloc"]![address.ToString()]!.AsObject();
 }

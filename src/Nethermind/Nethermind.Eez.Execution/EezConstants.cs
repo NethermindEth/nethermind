@@ -13,9 +13,6 @@ public static class EezConstants
     /// <summary>The EIP-2718 type of the fresh-network native envelope.</summary>
     public const TxType NativeSystemTxType = (TxType)0x45;
 
-    /// <summary>The native envelope version for the recorded L1 history profile.</summary>
-    public const ulong NativeSystemTxVersion = 1;
-
     /// <summary>The fixed L1 history predeploy used by native history transactions.</summary>
     public static readonly Address L1HistoryAddress = new("0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee0077");
 

@@ -31,9 +31,9 @@ public partial class EezTxTypeTests
     }
 
     [Test]
-    public void CreateValidator_NativeType_IsLocalToRegisteredProfile([Values] bool history)
+    public void CreateValidator_NativeType_IsLocalToRegisteredProfile()
     {
-        Transaction tx = NativeEnvelope(history);
+        Transaction tx = NativeEnvelope();
         TxValidator native = NativeTxValidator();
         using (Assert.EnterMultipleScope())
         {
@@ -45,12 +45,12 @@ public partial class EezTxTypeTests
     }
 
     private static readonly string[] InvalidNativeEnvelopeFields =
-        ["sender", "target", "source", "nonce", "signature", "gas-price", "max-fee", "blob-fee", "access", "authorization", "blobs", "chain", "history-value", "history-cap", "intrinsic", "floor"];
+        ["sender", "target", "source", "nonce", "signature", "gas-price", "max-fee", "blob-fee", "access", "authorization", "blobs", "chain", "history-target", "intrinsic", "floor"];
 
     [Test]
     public void CreateValidator_NativeInvalidFields_RejectBeforeBlockExecution([ValueSource(nameof(InvalidNativeEnvelopeFields))] string field)
     {
-        Transaction tx = NativeEnvelope(field == "history-value");
+        Transaction tx = NativeEnvelope();
         switch (field)
         {
             case "sender": tx.SenderAddress = EezConstants.SystemAddress; break;
@@ -65,8 +65,7 @@ public partial class EezTxTypeTests
             case "authorization": tx.AuthorizationList = []; break;
             case "blobs": tx.BlobVersionedHashes = []; break;
             case "chain": tx.ChainId = ChainId + 1; break;
-            case "history-value": tx.Value = 1; break;
-            case "history-cap": tx.To = EezConstants.L1HistoryAddress; tx.GasLimit = EezConstants.L1HistoryTxGasCap + 1; break;
+            case "history-target": tx.To = EezConstants.L1HistoryAddress; tx.GasLimit = EezConstants.L1HistoryTxGasCap; break;
             case "intrinsic": tx.GasLimit = 20_999; break;
             case "floor":
                 byte[] bytes = new byte[10_000];
@@ -84,7 +83,7 @@ public partial class EezTxTypeTests
         ITxValidator validator = EezStatelessExecutor.CreateTxValidator(ChainId, native ? NativeTxRules() : EezChainRules.Rollup0);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(validator.IsWellFormed(NativeEnvelope(false), Osaka.Instance).AsBool(), Is.EqualTo(native));
+            Assert.That(validator.IsWellFormed(NativeEnvelope(), Osaka.Instance).AsBool(), Is.EqualTo(native));
             Assert.That(validator.IsWellFormed(SystemTransaction(), Osaka.Instance).AsBool(), Is.EqualTo(!native));
         }
     }
@@ -99,13 +98,13 @@ public partial class EezTxTypeTests
     private static EezChainRules NativeTxRules() => EezChainRules.NativeRollupX(
         new RollupXSchedule(2, 6, new RollupXL1Reference(1, 99, TestItem.KeccakA, 108, TestItem.KeccakB), 120), TestItem.AddressD);
 
-    private static Transaction NativeEnvelope(bool history) => new()
+    private static Transaction NativeEnvelope() => new()
     {
         Type = EezConstants.NativeSystemTxType,
         ChainId = ChainId,
         SenderAddress = Address.SystemUser,
         ExtensionData = TestItem.KeccakC,
-        To = history ? EezConstants.L1HistoryAddress : EezConstants.RollupXEezl2Address,
-        GasLimit = history ? EezConstants.L1HistoryTxGasCap : EezChainRules.RollupXSystemTxGasCap,
+        To = EezConstants.RollupXEezl2Address,
+        GasLimit = EezChainRules.RollupXSystemTxGasCap,
     };
 }

@@ -7,7 +7,6 @@ using Autofac;
 using Nethermind.Blockchain.Receipts;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Evm.State;
@@ -16,7 +15,7 @@ using Nethermind.State;
 namespace Nethermind.Eez.Follower.RollupX;
 
 internal sealed class NativeDerivedBlockExecutor(ILifetimeScope rootLifetime, IWorldStateManager worldStates,
-    DerivedBlockBuilder builder, NativeCanonicalHistory history, NativeParentHistory parents, EezChainRules rules) : IDerivedBlockExecutor
+    DerivedBlockBuilder builder, NativeCanonicalHistory history, NativeParentHistory parents) : IDerivedBlockExecutor
 {
     public IDerivedBlockSession BeginSession()
     {
@@ -30,11 +29,11 @@ internal sealed class NativeDerivedBlockExecutor(ILifetimeScope rootLifetime, IW
             .AddScoped<NativeDerivedOrigin>()
             .AddScoped<IBlockProcessor.IBlockTransactionsExecutor, NativeDerivedTransactionsExecutor>());
         IDerivedBlockSession execution = DerivedBlockExecutor.OpenSession(scope, builder);
-        return new Session(execution, history, parents, rules, scope.Resolve<NativeDerivedOrigin>(), captured);
+        return new Session(execution, history, parents, scope.Resolve<NativeDerivedOrigin>(), captured);
     }
 
     private sealed class Session(IDerivedBlockSession execution, NativeCanonicalHistory history, NativeParentHistory parents,
-        EezChainRules rules, NativeDerivedOrigin context, NativeL1HeaderChain captured) : IDerivedBlockSession
+        NativeDerivedOrigin context, NativeL1HeaderChain captured) : IDerivedBlockSession
     {
         private NativeL1HeaderChain _evidence = captured;
         private L1Anchor? _settlement;
@@ -42,23 +41,20 @@ internal sealed class NativeDerivedBlockExecutor(ILifetimeScope rootLifetime, IW
         public async ValueTask<Block> ExecuteAsync(BlockHeader parent, DerivedBlock derived, CancellationToken token = default)
         {
             token.ThrowIfCancellationRequested();
-            if (rules.NativeFormat.UsesProxyHistory())
-            {
-                L1Anchor anchor = derived.NativeHistoryAnchor ?? throw NativeL1Header.Invalid("derived native block has no settlement anchor");
-                if (_settlement is { } bound && bound != anchor)
-                    throw NativeL1Header.Invalid("derived native session changed settlement anchor");
-                NativeHistoryState state = parents.ReadParent(parent);
-                if (state.Endpoint < _evidence.FirstNumber || state.Endpoint > _evidence.Endpoint.Number ||
-                    anchor.Number < _evidence.FirstNumber || anchor.Number > _evidence.Endpoint.Number)
-                    _evidence = await history.Prepare(state.Endpoint, anchor, token);
-                NativeL1Header endpoint = _evidence.At(anchor.Number);
-                if (endpoint.Hash != anchor.Hash.ValueHash256 || endpoint.Timestamp != anchor.Timestamp ||
-                    endpoint.PrevRandao != anchor.MixHash.ValueHash256 || anchor.ParentHash is { } hash && endpoint.ParentHash != hash.ValueHash256)
-                    throw NativeL1Header.Invalid("derived native history differs from settlement anchor");
-                if (_evidence.Endpoint.Number != anchor.Number) _evidence = _evidence.Range(_evidence.FirstNumber, anchor.Number);
-                _settlement = anchor;
-                context.Evidence = _evidence;
-            }
+            L1Anchor anchor = derived.NativeHistoryAnchor ?? throw NativeL1Header.Invalid("derived native block has no settlement anchor");
+            if (_settlement is { } bound && bound != anchor)
+                throw NativeL1Header.Invalid("derived native session changed settlement anchor");
+            NativeHistoryState state = parents.ReadParent(parent);
+            if (state.Endpoint < _evidence.FirstNumber || state.Endpoint > _evidence.Endpoint.Number ||
+                anchor.Number < _evidence.FirstNumber || anchor.Number > _evidence.Endpoint.Number)
+                _evidence = await history.Prepare(state.Endpoint, anchor, token);
+            NativeL1Header endpoint = _evidence.At(anchor.Number);
+            if (endpoint.Hash != anchor.Hash.ValueHash256 || endpoint.Timestamp != anchor.Timestamp ||
+                endpoint.PrevRandao != anchor.MixHash.ValueHash256 || anchor.ParentHash is { } hash && endpoint.ParentHash != hash.ValueHash256)
+                throw NativeL1Header.Invalid("derived native history differs from settlement anchor");
+            if (_evidence.Endpoint.Number != anchor.Number) _evidence = _evidence.Range(_evidence.FirstNumber, anchor.Number);
+            _settlement = anchor;
+            context.Evidence = _evidence;
             token.ThrowIfCancellationRequested();
             context.DeriveOrigin = derived.NativeOriginFromParent;
             try { return await execution.ExecuteAsync(parent, derived, token); }

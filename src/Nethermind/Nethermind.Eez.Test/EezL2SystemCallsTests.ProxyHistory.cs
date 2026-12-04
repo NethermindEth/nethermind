@@ -13,10 +13,12 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
+using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.Forks;
 using NUnit.Framework;
 
@@ -24,6 +26,8 @@ namespace Nethermind.Eez.Test;
 
 public partial class EezL2SystemCallsTests
 {
+    private static readonly NativeHistorySchedule HistorySchedule = new(120, 2, 6, 2);
+
     [Test]
     public void Process_ProxyHistory_EmptyStoreOrRecordedImportUsesExactOrigin([Values("omitted", "bootstrap", "advanced", "sparse")] string selection) =>
         WithProxyHistory((scope, state, header, chain, rules) =>
@@ -61,7 +65,7 @@ public partial class EezL2SystemCallsTests
         WithProxyHistory((scope, state, header, chain, rules) =>
         {
             Address replacement = TestItem.AddressC;
-            JsonElement alloc = StatelessFixtures.ReadJson("rollupx/native-profile-v6", "genesis.json").GetProperty("alloc");
+            JsonElement alloc = StatelessFixtures.ReadJson("rollupx/native-profile-v7", "genesis.json").GetProperty("alloc");
             byte[] runtime = Bytes.FromHexString(alloc.GetProperty(NativeProxyHistory.ImplementationAddress.ToString()).GetProperty("code").GetString()!);
             state.CreateAccount(replacement, 0, 1);
             state.InsertCode(replacement, runtime, Osaka.Instance);
@@ -102,7 +106,7 @@ public partial class EezL2SystemCallsTests
             Block block = ProxyHistoryBlock(header, chain, [new(100, chain.At(100).Hash)]);
             header.MixHash = TestItem.KeccakD;
             NativeHistoryBlockExecutor executor = new(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), state,
-                scope.Resolve<ISpecProvider>(), rules, HistorySchedule, 99, null, chain)
+                scope.Resolve<ISpecProvider>(), rules, HistorySchedule, chain)
             { DeriveOrigin = derived };
             using BlockReceiptsTracer tracer = new();
             tracer.StartNewBlockTrace(block);
@@ -115,20 +119,6 @@ public partial class EezL2SystemCallsTests
                 Assert.That(() => executor.ProcessTransactions(block, producing ? ProcessingOptions.ProducingBlock : ProcessingOptions.None, tracer),
                     Throws.TypeOf<InvalidBlockException>());
         });
-
-    [Test]
-    public void Process_ContractV3History_DerivationMarkerCannotReplaceWrongRandomness() =>
-        WithHistory((scope, state, header, chain) =>
-        {
-            Block block = ContractV3HistoryBlock(header, chain, true);
-            header.MixHash = TestItem.KeccakD;
-            NativeHistoryBlockExecutor executor = new(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), state,
-                scope.Resolve<ISpecProvider>(), ContractV3HistoryRules(chain), HistorySchedule, 99, HistorySource, chain)
-            { DeriveOrigin = true };
-            using BlockReceiptsTracer tracer = new();
-            tracer.StartNewBlockTrace(block);
-            Assert.That(() => executor.ProcessTransactions(block, ProcessingOptions.ProducingBlock, tracer), Throws.TypeOf<InvalidBlockException>());
-        }, contractV3: true);
 
     [Test]
     public void Process_ProxyHistory_InvalidParent_RejectsBeforeApplication([Values("code", "nonce", "wide", "zero-hash", "block-zero")] string field) =>
@@ -146,9 +136,92 @@ public partial class EezL2SystemCallsTests
             AssertHistoryRejected(ProxyHistoryExecutor(scope, state, chain, rules), ProxyHistoryBlock(header, chain, null), state);
         });
 
+    [Test]
+    public void Process_ProxyHistoryInvalidEnvelope_RejectsBeforeApplication(
+        [Values("chain", "gas", "sender", "hash", "later", "duplicate", "randao", "off-schedule")] string field) =>
+        WithProxyHistory((scope, state, header, chain, rules) =>
+        {
+            NativeHistoryBlock[] records = field switch
+            {
+                "hash" => [new(100, TestItem.KeccakD.ValueHash256)],
+                _ => [new(100, chain.At(100).Hash)]
+            };
+            Block block = ProxyHistoryBlock(header, chain, records);
+            Transaction import = block.Transactions[0];
+            switch (field)
+            {
+                case "chain": import.ChainId = 2; break;
+                case "gas": import.GasLimit--; break;
+                case "sender": import.SenderAddress = TestItem.AddressC; break;
+                case "later": block = new Block(header, [block.Transactions[1], import], []); break;
+                case "duplicate": block = new Block(header, [import, import, block.Transactions[1]], []); break;
+                case "randao": header.MixHash = TestItem.KeccakC; break;
+                case "off-schedule": header.Timestamp = 128; break;
+            }
+            AssertHistoryRejected(ProxyHistoryExecutor(scope, state, chain, rules), block, state);
+        });
+
+    [Test]
+    public void Process_ProxyHistoryWrongEntryContext_RejectsBeforeApplication([Values("legacy", "genesis", "used-gas")] string field) =>
+        WithProxyHistory((scope, state, header, chain, rules) =>
+        {
+            Block block = ProxyHistoryBlock(header, chain, null);
+            if (field == "genesis") header.Number = 0;
+            if (field == "used-gas") header.GasUsed = 1;
+            NativeHistoryBlockExecutor executor = new(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), state,
+                scope.Resolve<ISpecProvider>(), field == "legacy" ? EezChainRules.Rollup0 : rules, HistorySchedule, chain);
+            Assert.That(() => ExecuteHistory(executor, block), Throws.TypeOf<InvalidBlockException>()
+                .With.Message.EqualTo("Native history requires a fresh native-profile block."));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ReadStorage(state, TestItem.AddressB), Is.EqualTo(UInt256.Zero));
+                Assert.That(state.GetNonce(TestItem.PrivateKeyA.Address), Is.Zero);
+                Assert.That(header.GasUsed, Is.EqualTo(field == "used-gas" ? 1UL : 0UL));
+            }
+        });
+
+    private static void AssertHistoryRejected(NativeHistoryBlockExecutor executor, Block block, IWorldState state)
+    {
+        Exception? error = Assert.Catch(() => ExecuteHistory(executor, block));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(error, Is.TypeOf<InvalidBlockException>().Or.TypeOf<EezSettlementException>());
+            Assert.That(ReadStorage(state, TestItem.AddressB), Is.EqualTo(UInt256.Zero));
+            Assert.That(state.GetNonce(TestItem.PrivateKeyA.Address), Is.Zero);
+            Assert.That(block.GasUsed, Is.Zero);
+        }
+    }
+
+    private static TxReceipt[] ExecuteHistory(NativeHistoryBlockExecutor executor, Block block)
+    {
+        using BlockReceiptsTracer tracer = new();
+        tracer.StartNewBlockTrace(block);
+        return executor.ProcessTransactions(block, ProcessingOptions.None, tracer);
+    }
+
+    private static EezChainRules HistoryRules(NativeL1HeaderChain chain) => EezChainRules.NativeRollupX(
+        new RollupXSchedule(2, 6, new RollupXL1Reference(1, 99, new Hash256(chain.At(99).Hash), 108, new Hash256(chain.At(99).PrevRandao)), 120),
+        TestItem.AddressD, 2);
+
+    private static NativeL1HeaderChain ApplicationHistoryChain()
+    {
+        NativeL1HeaderChain chain = new();
+        Hash256 parent = TestItem.KeccakC;
+        for (int index = 0; index < 3; index++)
+        {
+            Hash256 randao = index switch { 0 => TestItem.KeccakA, 1 => TestItem.KeccakB, _ => TestItem.KeccakC };
+            BlockHeader l1 = Build.A.BlockHeader.WithNumber(99 + index).WithTimestamp(108UL + (ulong)index * 6)
+                .WithParentHash(parent).WithMixHash(randao).TestObject;
+            byte[] raw = Rlp.Encode(l1);
+            chain.Append([raw], new NativeL1HeaderRules(null, null, null, null, null));
+            parent = new Hash256(chain.Endpoint.Hash);
+        }
+        return chain;
+    }
+
     private static NativeHistoryBlockExecutor ProxyHistoryExecutor(ILifetimeScope scope, IWorldState state, NativeL1HeaderChain chain, EezChainRules rules) =>
         new(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), state, scope.Resolve<ISpecProvider>(), rules,
-            HistorySchedule, 99, null, chain);
+            HistorySchedule, chain);
 
     private static Block ProxyHistoryBlock(BlockHeader header, NativeL1HeaderChain chain, NativeHistoryBlock[]? records)
     {
@@ -163,7 +236,7 @@ public partial class EezL2SystemCallsTests
     private static void WithProxyHistory(Action<ILifetimeScope, IWorldState, BlockHeader, NativeL1HeaderChain, EezChainRules> action)
     {
         NativeL1HeaderChain chain = ApplicationHistoryChain();
-        EezChainRules rules = EezChainRules.NativeRollupX(ContractV3HistoryRules(chain).Schedule!, TestItem.AddressD, NativeSystemTxFormat.ContractV6, 2);
+        EezChainRules rules = HistoryRules(chain);
         WithProcessor(rules, (scope, state, _, header) =>
         {
             NativeHistoryFixtures.InstallProxy(state);

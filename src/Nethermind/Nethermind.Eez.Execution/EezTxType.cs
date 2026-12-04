@@ -22,7 +22,7 @@ public static class EezTxType
     internal static void RegisterDecoders(EezChainRules rules, TxDecoder<Transaction> decoder)
     {
         decoder.RegisterDecoder(CreateDecoder(rules));
-        if (rules.UsesNativeContract) decoder.RegisterDecoder(new EezNativeHistoryTxDecoder(rules.NativeFormat));
+        if (rules.UsesNativeContract) decoder.RegisterDecoder(new EezNativeHistoryTxDecoder());
     }
 
     /// <summary>Validates chain ID, nonce, gas limit and intrinsic gas for an EEZ system transaction.</summary>

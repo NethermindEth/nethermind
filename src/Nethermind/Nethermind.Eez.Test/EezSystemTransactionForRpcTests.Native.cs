@@ -41,7 +41,7 @@ public partial class EezSystemTransactionForRpcTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(root.GetProperty("type").GetString(), Is.EqualTo("0x45"));
-            Assert.That(root.GetProperty("version").GetString(), Is.EqualTo("0x1"));
+            Assert.That(root.TryGetProperty("version", out _), Is.False);
             Assert.That(root.GetProperty("chainId").GetString(), Is.EqualTo("0x385"));
             Assert.That(root.GetProperty("hash").GetString(), Is.EqualTo(tx.Hash.ToString()));
             Assert.That(root.GetProperty("sourceHash").GetString(), Is.EqualTo(TestItem.KeccakB.ToString()));
@@ -58,9 +58,9 @@ public partial class EezSystemTransactionForRpcTests
     }
 
     [Test]
-    public void Serialize_ContractNativeRpc_MatchesDedicatedEnvelopeFields([Values] bool history)
+    public void Serialize_NativeRpc_MatchesDedicatedEnvelopeFields()
     {
-        Transaction tx = history ? new NativeHistoryTransaction(NativeHistoryEnvelope.Create(901, [TestItem.KeccakA.ValueHash256])) : new Transaction
+        Transaction tx = new()
         {
             Type = EezConstants.NativeSystemTxType,
             ChainId = 901,
@@ -70,20 +70,13 @@ public partial class EezSystemTransactionForRpcTests
             GasLimit = 123456,
             Hash = TestItem.KeccakC
         };
-        EezSystemTransactionForRpc rpc = history ? new EezNativeHistoryTransactionForRpc(tx, new TransactionForRpcContext(901))
-            : new EezNativeContractTransactionForRpc(tx, new TransactionForRpcContext(901));
+        EezSystemTransactionForRpc rpc = new EezNativeSystemTransactionForRpc(tx, new TransactionForRpcContext(901));
         using JsonDocument json = JsonDocument.Parse(new EthereumJsonSerializer().Serialize<TransactionForRpc>(rpc));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(json.RootElement.GetProperty("type").GetString(), Is.EqualTo(history ? "0x46" : "0x45"));
-            Assert.That(json.RootElement.TryGetProperty("version", out JsonElement version), Is.EqualTo(history));
-            if (history)
-            {
-                Assert.That(version.GetString(), Is.EqualTo("0x1"));
-                Assert.That(json.RootElement.GetProperty("hashes")[0].GetString(), Is.EqualTo(TestItem.KeccakA.ToString()));
-                Assert.That(json.RootElement.TryGetProperty("sourceHash", out _), Is.False);
-            }
-            else Assert.That(json.RootElement.GetProperty("sourceHash").GetString(), Is.EqualTo(TestItem.KeccakB.ToString()));
+            Assert.That(json.RootElement.GetProperty("type").GetString(), Is.EqualTo("0x45"));
+            Assert.That(json.RootElement.TryGetProperty("version", out _), Is.False);
+            Assert.That(json.RootElement.GetProperty("sourceHash").GetString(), Is.EqualTo(TestItem.KeccakB.ToString()));
             Assert.That(rpc.ToTransaction().IsError, Is.True);
         }
     }

@@ -68,16 +68,16 @@ internal sealed class RollupXStreamingServer : IAsyncDisposable
         _nativeDecoder = true;
         EezTxType.RegisterDecoders(rules, TxDecoder.Instance);
         await StreamingProfile.Select(rules).InitializeAsync();
-        NativeGenesisSnapshot nativeGenesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(chainPath), rules.NativeFormat);
+        NativeGenesisSnapshot nativeGenesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(chainPath));
         NativeL1Rules nativeL1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(l1Path));
         NativeOfflineProfile.Inputs network = nativeL1.Profile(nativeGenesis);
         Address registry = new(identity.RootElement.GetProperty("registry_address").GetString()!);
         Address manager = new(identity.RootElement.GetProperty("rollup_manager_address").GetString()!);
         byte[] preimage = RlpTestHelper.EncodeSequence(
-            Rlp.Encode("eez.validation-identity"u8), Rlp.Encode(network.ValidationVersion == 7 ? 9UL : network.ValidationVersion), Rlp.Encode(context.RollupId), Rlp.Encode(specs.ChainId),
+            Rlp.Encode("eez.validation-identity"u8), Rlp.Encode(9UL), Rlp.Encode(context.RollupId), Rlp.Encode(specs.ChainId),
             Rlp.Encode(new Address(identity.RootElement.GetProperty("l2_system_address").GetString()!).Bytes),
             Rlp.Encode(EezConstants.RollupXEezl2Address.Bytes), Rlp.Encode(nativeGenesis.SourceDigest.Bytes),
-            Rlp.Encode(NativeOfflineProfile.Compute(in network, nativeL1.RuleTimes).Bytes),
+            Rlp.Encode(NativeNetworkProfile.Compute(in network).Bytes),
             Rlp.Encode(registry.Bytes), Rlp.Encode(manager.Bytes));
         ExpectedValidationIdentity = ByteString.CopyFrom(Keccak.Compute(preimage).Bytes);
         JsonElement profile = scenario.GetProperty("server_profile");

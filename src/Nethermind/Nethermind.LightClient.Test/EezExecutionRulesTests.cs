@@ -68,30 +68,26 @@ public class EezExecutionRulesTests
     }
 
     [Test]
-    public void RegisterRpcTransactionTypes_NativeHistory_SerializesEnvelope([Values] bool explicitBlocks)
+    public void RegisterRpcTransactionTypes_NativeHistory_SerializesEnvelope()
     {
         RollupXSchedule schedule = new(2, 6, new(1, 1, Keccak.Zero, 12, Keccak.Zero), 12);
-        EezChainRules rules = EezChainRules.NativeRollupX(schedule, Address.FromNumber(1),
-            explicitBlocks ? NativeSystemTxFormat.ContractV7 : NativeSystemTxFormat.ContractV4);
+        EezChainRules rules = EezChainRules.NativeRollupX(schedule, Address.FromNumber(1));
         EezExecutionRules.RegisterRpcTransactionTypes(rules);
         Hash256 hash = Keccak.Compute("history block");
-        NativeHistoryEnvelope envelope = explicitBlocks
-            ? NativeHistoryEnvelope.CreateBlocks(901, [new(32, hash.ValueHash256)])
-            : NativeHistoryEnvelope.Create(901, [hash.ValueHash256]);
+        NativeHistoryEnvelope envelope = NativeHistoryEnvelope.CreateBlocks(901, [new(32, hash.ValueHash256)]);
 
         TransactionForRpc rpc = TransactionForRpc.FromTransaction(new NativeHistoryTransaction(envelope));
         JsonElement root = BoundedJson.ToElement(rpc);
-        JsonElement record = root.GetProperty(explicitBlocks ? "blocks" : "hashes")[0];
+        JsonElement record = root.GetProperty("blocks")[0];
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(root.GetProperty("type").GetString(), Is.EqualTo("0x46"));
             Assert.That(root.GetProperty("version").GetString(), Is.EqualTo("0x1"));
             Assert.That(root.GetProperty("from").GetString(), Is.EqualTo(Address.SystemUser.ToString()));
-            Assert.That(root.TryGetProperty(explicitBlocks ? "hashes" : "blocks", out _), Is.False);
-            Assert.That((explicitBlocks ? record.GetProperty("blockHash") : record).GetString(), Is.EqualTo(hash.ToString()));
-            if (explicitBlocks)
-                Assert.That(record.GetProperty("number").GetString(), Is.EqualTo("0x20"));
+            Assert.That(root.TryGetProperty("hashes", out _), Is.False);
+            Assert.That(record.GetProperty("blockHash").GetString(), Is.EqualTo(hash.ToString()));
+            Assert.That(record.GetProperty("number").GetString(), Is.EqualTo("0x20"));
             Assert.That(rpc.ToTransaction().IsError, Is.True);
         }
     }

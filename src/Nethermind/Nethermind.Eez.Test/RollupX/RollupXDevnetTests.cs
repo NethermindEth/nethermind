@@ -107,7 +107,7 @@ public class RollupXDevnetTests
         {
             string path = Environment.GetEnvironmentVariable("EEZ_DEVNET") ?? throw new IgnoreException("EEZ_DEVNET is not set");
             Config config = new EthereumJsonSerializer().Deserialize<Config>(await File.ReadAllTextAsync(path)) ?? throw new InvalidDataException(path);
-            TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder(NativeSystemTxFormat.ContractV7));
+            TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
             await KzgPolynomialCommitments.InitializeAsync();
             return new Devnet(config);
         }

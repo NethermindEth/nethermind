@@ -12,20 +12,12 @@ namespace Nethermind.Eez.Execution;
 
 internal sealed class EezNativeHistoryTxDecoder : BaseTxDecoder
 {
-    private readonly bool _explicitBlocks;
+    internal EezNativeHistoryTxDecoder() : base((TxType)NativeHistoryEnvelope.Type) { }
 
-    internal EezNativeHistoryTxDecoder(NativeSystemTxFormat format = NativeSystemTxFormat.ContractV4)
-        : base((TxType)NativeHistoryEnvelope.Type)
-    {
-        if (format is not (NativeSystemTxFormat.ContractV3 or NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7))
-            throw new ArgumentOutOfRangeException(nameof(format));
-        _explicitBlocks = format.UsesProxyHistory();
-    }
     public override void Decode(ref Transaction? transaction, ReadOnlySpan<byte> transactionSequence,
         ref RlpReader decoderContext, Memory<byte> source, RlpBehaviors rlpBehaviors = RlpBehaviors.None)
     {
-        NativeHistoryEnvelope envelope = _explicitBlocks ? NativeHistoryEnvelope.DecodeBlocks(transactionSequence) : NativeHistoryEnvelope.Decode(transactionSequence);
-        transaction = new NativeHistoryTransaction(envelope);
+        transaction = new NativeHistoryTransaction(NativeHistoryEnvelope.Decode(transactionSequence));
         decoderContext.SkipItem();
         decoderContext.CheckEnd();
         if ((rlpBehaviors & RlpBehaviors.ExcludeHashes) == 0)
@@ -47,8 +39,8 @@ internal sealed class EezNativeHistoryTxDecoder : BaseTxDecoder
         return GetTypedTransactionLength(Rlp.LengthOfSequence(envelope.PayloadLength), rlpBehaviors);
     }
 
-    private NativeHistoryEnvelope GetEnvelope(Transaction transaction, bool forSigning) =>
-        !forSigning && transaction is NativeHistoryTransaction history && history.HasWireFields && history.Envelope.HasExplicitBlocks == _explicitBlocks
+    private static NativeHistoryEnvelope GetEnvelope(Transaction transaction, bool forSigning) =>
+        !forSigning && transaction is NativeHistoryTransaction history && history.HasWireFields
             ? history.Envelope
             : throw new RlpReaderException("A dedicated history envelope is required and cannot be signed.");
 }

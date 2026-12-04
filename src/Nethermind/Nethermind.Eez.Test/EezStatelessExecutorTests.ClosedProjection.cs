@@ -99,7 +99,7 @@ public partial class EezStatelessExecutorTests
 
     private static EezChainRules ProjectionRules() => EezChainRules.NativeRollupX(
         new RollupXSchedule(2, 6, new RollupXL1Reference(1, 99, TestItem.KeccakA, 108, TestItem.KeccakB), 120),
-        TestItem.AddressD, NativeSystemTxFormat.ContractV6, 2);
+        TestItem.AddressD, 2);
 
     private static Witness EmptyProjectionWitness() => new()
     {

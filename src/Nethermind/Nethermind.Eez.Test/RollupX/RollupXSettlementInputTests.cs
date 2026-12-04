@@ -130,9 +130,9 @@ public class RollupXSettlementInputTests
             "precondition: the historical anchor precedes blob activation");
         ValueHash256 accepted = TestItem.KeccakA.ValueHash256;
         NativeOfflineProfile.Inputs profile = new(rules.Specs.ChainId, _context.ChainId, TestItem.KeccakB.ValueHash256, 120, 1, 5, 0,
-            rules.ConfigHash, NativeProxyHistory.RuntimeHash, TestItem.AddressC, 7);
+            rules.ConfigHash, NativeProxyHistory.RuntimeHash, TestItem.AddressC);
         NativeEvidenceAnchor anchor = new(endpoint.Number, endpoint.Hash, null);
-        NativeOfflineContext offline = new(in profile, rules.RuleTimes, TestItem.AddressA, TestItem.AddressB,
+        NativeOfflineContext offline = new(in profile, TestItem.AddressA, TestItem.AddressB,
             _context.RollupId, in accepted, in anchor, endpoint);
         _input.PostingContext = null;
         Rewrite(_input, batch => batch with

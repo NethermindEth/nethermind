@@ -1,17 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Generic;
 using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Eez.Execution.Settlement.RollupX;
-using Nethermind.Int256;
 
 namespace Nethermind.Eez.Execution;
 
 public static partial class RollupXGenesis
 {
-    internal static (EezChainRules Rules, NativeHistorySchedule History) ReadNative(JsonElement genesis, NativeSystemTxFormat format = NativeSystemTxFormat.RecordedV1)
+    internal static (EezChainRules Rules, NativeHistorySchedule History) ReadNative(JsonElement genesis)
     {
         EnsureNativeDocument(genesis);
         JsonElement config = Required(genesis, "config");
@@ -28,8 +26,8 @@ public static partial class RollupXGenesis
         NativeHistorySchedule history = new(schedule.GenesisTimestamp, schedule.BlockIntervalSeconds, schedule.SyncIntervalBlocks, (uint)offset);
         if (schedule.L1Reference.Timestamp > history.BootstrapCutoff)
             throw Invalid("the L1 reference is after the history bootstrap cutoff");
-        EezChainRules rules = EezChainRules.NativeRollupX(schedule, collector, format, (uint)offset);
-        EnsureNativeHistory(genesis, schedule, history, format);
+        EezChainRules rules = EezChainRules.NativeRollupX(schedule, collector, (uint)offset);
+        EnsureNativeProxyHistory(genesis);
         return (rules, history);
     }
 
@@ -52,26 +50,4 @@ public static partial class RollupXGenesis
                 EnsureOnly(fork.Value, "target", "max", "baseFeeUpdateFraction");
         }
     }
-
-    private static void EnsureNativeHistory(JsonElement genesis, RollupXSchedule schedule, NativeHistorySchedule history, NativeSystemTxFormat format)
-    {
-        if (format.UsesProxyHistory())
-        {
-            EnsureNativeProxyHistory(genesis);
-            return;
-        }
-        JsonElement account = NativeHistoryAccount(genesis, EezConstants.L1HistoryAddress, 1, NativeHistoryBlockExecutor.GetRuntimeHash(format));
-        Dictionary<UInt256, UInt256> expected = new(7)
-        {
-            [(UInt256)1] = schedule.L1Reference.Number,
-            [(UInt256)2] = schedule.L1Reference.Number,
-            [(UInt256)3] = schedule.GenesisTimestamp,
-            [(UInt256)4] = history.Interval,
-            [(UInt256)5] = history.Delay,
-            [(UInt256)6] = NativeHistoryCall.MaxHashes,
-            [NativeHistoryBlockExecutor.HashSlot(schedule.L1Reference.Number)] = new UInt256(schedule.L1Reference.Hash.Bytes, isBigEndian: true)
-        };
-        RequireNativeHistoryStorage(account, expected);
-    }
-
 }

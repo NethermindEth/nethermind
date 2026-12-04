@@ -17,6 +17,7 @@ namespace Nethermind.Eez.Test.RollupX;
 public partial class RollupXGenesisTests
 {
     private const string L1Capture = "rollupx/native-offline-bidirectional";
+    private const string ProfileCapture = "rollupx/native-offline-v7";
     private static readonly string[] InvalidL1Fields =
     [
         "bare", "missing-alloc", "unknown-top", "unknown-config", "rollup-extension", "chain-missing", "chain-zero", "chain-string",
@@ -28,15 +29,11 @@ public partial class RollupXGenesisTests
     public void LoadEthereum_CapturedL1_ProducesIndependentGenesisRulesAndProfileHashes()
     {
         NativeL1Rules rules = NativeL1Rules.LoadEthereum(L1Bytes(L1Document()));
-        NativeGenesisSnapshot l2 = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(L1Capture, "l2-genesis.json")));
-        NativeOfflineProfile.Inputs profile = rules.Profile(l2);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(rules.GenesisHash, Is.EqualTo(new ValueHash256("0x9aaab55cf37d924af8638f6b50b0e238554efa215a55f62304c5853ebdbfe123")));
             Assert.That(rules.ConfigHash, Is.EqualTo(new ValueHash256("0x6dad1f7d24e1d34f08fda373214f8c5c6f5b1b37db79ee7df71fc4fd2d010027")));
-            Assert.That(NativeOfflineProfile.Compute(in profile, rules.RuleTimes), Is.EqualTo(new ValueHash256("0xa674e19599d89adc3d22490dfca4183f096189b7e969c8bf35579e04788671da")));
             Assert.That(rules.Headers, Is.EqualTo(new NativeL1HeaderRules(0, 0, 0, 0, null)));
-            Assert.That(rules.RuleTimes.ToArray(), Is.EqualTo(new ulong[] { 0 }));
             Assert.That(rules.SourceDigest, Is.Not.EqualTo(rules.ConfigHash), "source identity and effective rule identity have different domains");
         }
     }
@@ -79,7 +76,6 @@ public partial class RollupXGenesisTests
             IReleaseSpec spec = rules.Specs.GetSpec(1, timestamp);
             Assert.That((spec.TargetBlobCount, spec.MaxBlobCount, spec.BlobBaseFeeUpdateFraction), Is.EqualTo((target, max, fraction)), $"at {timestamp}");
         }
-        Assert.That(rules.RuleTimes.ToArray(), Is.EqualTo(new ulong[] { 0, 100, 200, 300, 400 }));
     }
 
     [Test]
@@ -99,11 +95,11 @@ public partial class RollupXGenesisTests
     [Test]
     public void Profile_FutureBlockForkOrForeignChain_RejectsBootstrap([Values("block", "chain")] string field)
     {
-        JsonObject document = L1Document();
+        JsonObject document = JsonNode.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ProfileCapture, "l1-genesis.json")))!.AsObject();
         if (field == "block") document["config"]!["mergeNetsplitBlock"] = 10;
         else document["config"]!["chainId"] = 1338;
         NativeL1Rules rules = NativeL1Rules.LoadEthereum(L1Bytes(document));
-        NativeGenesisSnapshot l2 = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(L1Capture, "l2-genesis.json")));
+        NativeGenesisSnapshot l2 = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(ProfileCapture, "l2-genesis.json")));
         Assert.Throws<InvalidDataException>(() => rules.Profile(l2));
     }
 
@@ -117,7 +113,6 @@ public partial class RollupXGenesisTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(rules.Headers.UnsupportedTime, Is.EqualTo(2000000000));
-            Assert.That(rules.RuleTimes.ToArray(), Is.EqualTo(new ulong[] { 0, 2000000000, 2000000010 }));
             Assert.That(rules.Headers.Matches(1, 2000000000, 21), Is.False);
         }
     }
@@ -169,7 +164,6 @@ public partial class RollupXGenesisTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That((at.TargetBlobCount, at.MaxBlobCount, at.BlobBaseFeeUpdateFraction), Is.EqualTo((7UL, 11UL, 2222222UL)));
-            Assert.That(rules.RuleTimes.ToArray(), Does.Contain(2000000000UL));
         }
         config["blobSchedule"]![key]!["target"] = 8;
         Assert.That(NativeL1Rules.LoadEthereum(L1Bytes(document)).ConfigHash, Is.Not.EqualTo(rules.ConfigHash));
@@ -186,7 +180,6 @@ public partial class RollupXGenesisTests
         NativeL1Rules rules = NativeL1Rules.LoadEthereum(L1Bytes(document));
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(rules.RuleTimes.ToArray(), Is.EqualTo(new ulong[] { 0, 2000000000, 2000000010 }));
             Assert.That(rules.Specs.GetSpec(1, 2000000000).TargetBlobCount, Is.EqualTo(7));
             Assert.That(rules.Specs.GetSpec(1, 2000000010).TargetBlobCount, Is.EqualTo(8));
         }

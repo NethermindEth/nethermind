@@ -9,6 +9,7 @@ namespace Nethermind.Eez.Execution.Settlement.RollupX;
 
 internal static class NativeNetworkProfile
 {
+    internal const ulong ValidationVersion = 7;
     private const int Words = 15;
     private static readonly ValueHash256 Domain = ValueKeccak.Compute("EEZ_ROLLUPX_NETWORK_PROFILE_V1"u8);
     private static readonly ValueHash256 KeyDomain = ValueKeccak.Compute("EEZ_ROLLUPX_VERIFICATION_KEY_V1"u8);
@@ -41,10 +42,9 @@ internal static class NativeNetworkProfile
 
     private static void Write(Span<byte> encoded, in NativeOfflineProfile.Inputs input)
     {
-        if (input.ValidationVersion != 7) throw new ArgumentException("Network keys require validation version 7.");
         AbiWriter writer = new(encoded);
         writer.Write(Domain);
-        writer.Write(input.ValidationVersion);
+        writer.Write(ValidationVersion);
         writer.Write(EezConstants.L1HistoryAddress);
         writer.Write((ulong)NativeHistoryCall.MaxHashes);
         writer.Write(EezConstants.L1HistoryTxGasCap);

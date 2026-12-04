@@ -347,7 +347,7 @@ public partial class RollupXGenesisTests
         HttpClient http = new(fixture, disposeHandler: false) { BaseAddress = new Uri("http://l1.test/") };
         fixture.Http = http;
         fixture.History = new NativeCanonicalHistory(new NativeL1Rpc(http, new EthereumJsonSerializer(), l1),
-            EezChainRules.NativeRollupX(schedule, Address.FromNumber(123), NativeSystemTxFormat.ContractV4));
+            EezChainRules.NativeRollupX(schedule, Address.FromNumber(123)));
         return fixture;
     }
 

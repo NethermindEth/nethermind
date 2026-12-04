@@ -5,7 +5,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
@@ -20,8 +19,6 @@ internal sealed class NativeBatchDerivation(EezSettlementContext context, EezCha
     private readonly NativeCanonicalHistory _canonical = history;
     private readonly NativeParentHistory _parentHistory = parentHistory;
     private readonly RollupXSchedule _schedule = rules.Schedule!;
-    private readonly NativeHistorySchedule _history = new(rules.Schedule!.GenesisTimestamp, rules.Schedule.BlockIntervalSeconds,
-        rules.Schedule.SyncIntervalBlocks, rules.NativeHistoryOffset);
 
     public DecodedBatch Decode(ReadOnlyMemory<byte> daStream)
     {
@@ -69,7 +66,7 @@ internal sealed class NativeBatchDerivation(EezSettlementContext context, EezCha
                 foreach (OperationsRun run in operations.Runs()) last = run;
                 return [new DerivedBlock(last.Beneficiary, last.ExtraData.ToArray(), effects)
                     { PrevRandao = inputs.PrevRandao, NativeEffectsStart = effects.Length == 0 ? -1 : 0,
-                        NativeHistoryAnchor = owner._rules.NativeFormat.UsesProxyHistory() ? inputs.Settling : null }];
+                        NativeHistoryAnchor = inputs.Settling }];
             }
             if (operations.BlockCount > int.MaxValue) throw NativeL1Header.Invalid("native block range exceeds the supported representation");
             DerivedBlock[] blocks = new DerivedBlock[operations.BlockCount];
@@ -82,18 +79,10 @@ internal sealed class NativeBatchDerivation(EezSettlementContext context, EezCha
                     byte[][] ordinary = new byte[run.Transactions.Length][];
                     for (int index = 0; index < ordinary.Length; index++) ordinary[index] = run.Transactions[index].ToArray();
                     ulong number = parent.Number + (ulong)next + 1;
-                    ulong at = owner._schedule.Timestamp(number) ?? throw NativeL1Header.Invalid("native block timestamp overflow");
-                    if (owner._rules.NativeFormat.UsesProxyHistory())
-                    {
-                        _ = ReadImport(ordinary);
-                        blocks[next++] = new DerivedBlock(run.Beneficiary, run.ExtraData.ToArray(), ordinary)
-                        { NativeOriginFromParent = true, NativeHistoryAnchor = inputs.Settling };
-                        continue;
-                    }
-                    NativeHistoryExecution execution = Transition(ordinary, at, current, headers);
-                    current = current with { Endpoint = execution.OriginNumber, EndpointHash = execution.OriginHash };
+                    _ = owner._schedule.Timestamp(number) ?? throw NativeL1Header.Invalid("native block timestamp overflow");
+                    ReadImport(ordinary);
                     blocks[next++] = new DerivedBlock(run.Beneficiary, run.ExtraData.ToArray(), ordinary)
-                    { PrevRandao = new Hash256(execution.PrevRandao.Bytes) };
+                    { NativeOriginFromParent = true, NativeHistoryAnchor = inputs.Settling };
                 }
             }
             DerivedBlock terminal = blocks[^1];
@@ -116,9 +105,8 @@ internal sealed class NativeBatchDerivation(EezSettlementContext context, EezCha
                 throw NativeL1Header.Invalid("native batch is outside its eligible Sync range");
         }
 
-        private NativeHistoryEnvelope? ReadImport(byte[][] ordinary)
+        private void ReadImport(byte[][] ordinary)
         {
-            NativeHistoryEnvelope? import = null;
             for (int index = 0; index < ordinary.Length; index++)
             {
                 byte[] raw = ordinary[index];
@@ -127,25 +115,9 @@ internal sealed class NativeBatchDerivation(EezSettlementContext context, EezCha
                     throw NativeL1Header.Invalid("cross-chain system transaction in ordinary DA");
                 if (raw[0] != NativeHistoryEnvelope.Type) continue;
                 if (index != 0) throw NativeL1Header.Invalid("history transaction is not transaction zero");
-                import = owner._rules.NativeFormat.UsesProxyHistory()
-                    ? NativeHistoryEnvelope.DecodeBlocks(raw) : NativeHistoryEnvelope.Decode(raw);
-                if (import.ChainId != owner._context.ChainId) throw NativeL1Header.Invalid("history envelope targets another chain");
+                if (NativeHistoryEnvelope.Decode(raw).ChainId != owner._context.ChainId)
+                    throw NativeL1Header.Invalid("history envelope targets another chain");
             }
-            return import;
-        }
-
-        private NativeHistoryExecution Transition(byte[][] ordinary, ulong timestamp, NativeHistoryState current, NativeL1HeaderChain headers)
-        {
-            NativeHistoryEnvelope? import = ReadImport(ordinary);
-            if (import is not null && current.Endpoint > ulong.MaxValue - (ulong)import.Hashes.Length)
-                throw NativeL1Header.Invalid("history endpoint overflow");
-            ulong? selected = import is null ? null : current.Endpoint + (ulong)import.Hashes.Length;
-            NativeHistoryExecution execution = owner._history.VerifyContractV3(timestamp, in current, headers, selected);
-            if (import is not null)
-                for (int index = 0; index < import.Hashes.Length; index++)
-                    if (import.Hashes[index] != headers.At(current.Endpoint + (ulong)index + 1).Hash)
-                        throw NativeL1Header.Invalid("recorded history differs from canonical L1");
-            return execution;
         }
     }
 }

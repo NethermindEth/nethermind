@@ -60,7 +60,7 @@ public class EezSnapBootstrapTests
         };
         _sync = new SyncConfig { SynchronizationEnabled = false, FastSync = true };
         _rules = EezChainRules.NativeRollupX(new RollupXSchedule(1, 1,
-            new RollupXL1Reference(10200, 1, TestItem.KeccakA, 100, TestItem.KeccakB), 100), TestItem.AddressB, NativeSystemTxFormat.ContractV7);
+            new RollupXL1Reference(10200, 1, TestItem.KeccakA, 100, TestItem.KeccakB), 100), TestItem.AddressB);
         ChainSpec chainSpec = new()
         {
             Parameters = new ChainParameters(),

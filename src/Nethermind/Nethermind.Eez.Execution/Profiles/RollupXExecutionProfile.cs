@@ -29,16 +29,14 @@ internal sealed class RollupXExecutionProfile : EezExecutionProfile
     internal EezChainRules Create(RollupXSchedule schedule) =>
         new(this, Policy, EezConstants.RollupXEezl2Address, schedule);
 
-    internal EezChainRules CreateNative(RollupXSchedule schedule, Address feeCollector, NativeSystemTxFormat format, uint historyOffset)
+    internal EezChainRules CreateNative(RollupXSchedule schedule, Address feeCollector, uint historyOffset)
     {
-        if (format is not (NativeSystemTxFormat.RecordedV1 or NativeSystemTxFormat.ContractV3 or NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7))
-            throw new ArgumentOutOfRangeException(nameof(format));
         if (feeCollector == Address.Zero || feeCollector == Address.SystemUser || feeCollector == EezConstants.RollupXEezl2Address)
             throw new ArgumentException("Native fee collector uses a reserved address.", nameof(feeCollector));
 
-        EezExecutionPolicy policy = Policy with { ProtocolBalanceAccounts = NativeBalanceAccounts, FinalizesProtocolBalances = format.UsesProxyHistory() };
+        EezExecutionPolicy policy = Policy with { ProtocolBalanceAccounts = NativeBalanceAccounts, FinalizesProtocolBalances = true };
         return new(this, policy, EezConstants.RollupXEezl2Address, schedule, feeCollector,
-            EezConstants.NativeSystemTxType, format, historyOffset);
+            EezConstants.NativeSystemTxType, NativeSystemTxFormat.ContractV7, historyOffset);
     }
 
     protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config)
@@ -46,7 +44,7 @@ internal sealed class RollupXExecutionProfile : EezExecutionProfile
         JsonElement section = config.GetProperty(RollupXGenesis.SectionName);
         if (section.ValueKind == JsonValueKind.Object &&
             (section.TryGetProperty("historyUpdateOffset", out _) || section.TryGetProperty("feeCollector", out _)))
-            return NativeGenesisSnapshot.Load(JsonSerializer.SerializeToUtf8Bytes(genesis), NativeSystemTxFormat.ContractV7).Rules;
+            return NativeGenesisSnapshot.Load(JsonSerializer.SerializeToUtf8Bytes(genesis)).Rules;
 
         RollupXSchedule schedule = RollupXGenesis.Read(genesis)!;
         if (config.TryGetProperty("feeCollector", out _))

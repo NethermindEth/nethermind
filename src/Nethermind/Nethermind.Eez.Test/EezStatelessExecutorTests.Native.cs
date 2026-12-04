@@ -26,20 +26,17 @@ namespace Nethermind.Eez.Test;
 
 public partial class EezStatelessExecutorTests
 {
-    private const string NativeCapture = "rollupx/native-offline-bidirectional";
+    private const string NativeCapture = "rollupx/native-offline-v7";
 
-    [TestCase(1, 200)]
-    [TestCase(3, 30)]
-    [TestCase(4, 30)]
-    [TestCase(6, 30)]
+    [Test]
     [NonParallelizable]
-    public void Execute_NativeUpstreamCapture_ReproducesEverySealedBlockWithoutChangingInputs(int version, int expectedBlocks)
+    public void Execute_NativeUpstreamCapture_ReproducesEverySealedBlockWithoutChangingInputs()
     {
-        string capture = NativeCaptureFor(version);
+        const string capture = NativeCapture;
+        const int expectedBlocks = 30;
         List<ClientFrame> frames = ReadNativeFrames(capture);
         Begin begin = frames[0].Begin;
-        NativeGenesisSnapshot profile = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")),
-            (NativeSystemTxFormat)version);
+        NativeGenesisSnapshot profile = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")));
         using (Assert.EnterMultipleScope())
         {
             Assert.That(begin.AnchorNumber, Is.Zero, "precondition: the cold capture starts at genesis");
@@ -92,14 +89,12 @@ public partial class EezStatelessExecutorTests
 
     [Test]
     [NonParallelizable]
-    public void Execute_NativeCaptureWithoutL1Evidence_RejectsWithoutFallback([Values(1, 3, 4, 6)] int version)
+    public void Execute_NativeCaptureWithoutL1Evidence_RejectsWithoutFallback()
     {
-        string capture = NativeCaptureFor(version);
-        List<ClientFrame> frames = ReadNativeFrames(capture);
+        List<ClientFrame> frames = ReadNativeFrames(NativeCapture);
         BlockWitness input = frames[1].Block.Data;
         Assert.That(input.Witness.L1HeadersRlp.Count, Is.GreaterThan(0), "precondition: the original first block supplies its parent history endpoint");
-        NativeGenesisSnapshot profile = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")),
-            (NativeSystemTxFormat)version);
+        NativeGenesisSnapshot profile = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(NativeCapture, "l2-genesis.json")));
         using (new NativeDecoderScope(profile.Rules))
         {
             EezStatelessExecutor executor = new(profile, new NativeL1HeaderChain(), LimboLogs.Instance);
@@ -108,18 +103,10 @@ public partial class EezStatelessExecutorTests
         }
     }
 
-    private static string NativeCaptureFor(int version) => version == 1 ? NativeCapture : $"rollupx/native-offline-v{version}";
-
     private static List<ClientFrame> ReadNativeFrames(string capture)
     {
         byte[] bytes = File.ReadAllBytes(StatelessFixtures.PathOf(capture, "request.v2.protobuf"));
-        Assert.That(ValueKeccak.Compute(bytes), Is.EqualTo(new ValueHash256(capture == NativeCapture
-            ? "0xbda7e319d5b3b8bd30daea948249a8cff50c01248755be8023f0ee31faac5f83"
-            : capture == "rollupx/native-offline-v6"
-                ? "0xb2e42e07bef03c231f66973cd43afad57f3c5720d6ce7eb9e391a0e391dd3278"
-                : capture == "rollupx/native-offline-v4"
-                ? "0x4fe2bd2df0167990164d7004a44e141768ecd70595db718dade3e18c054ff715"
-                : "0xaefdb086b271c4be7f8c09155236994a2f71cd797e9d7232373f415fdae93459")),
+        Assert.That(ValueKeccak.Compute(bytes), Is.EqualTo(new ValueHash256("0xb2e42e07bef03c231f66973cd43afad57f3c5720d6ce7eb9e391a0e391dd3278")),
             "the upstream captured request remains byte-for-byte unchanged");
         using MemoryStream stream = new(bytes, writable: false);
         List<ClientFrame> frames = [];
@@ -129,11 +116,11 @@ public partial class EezStatelessExecutorTests
 
     [Test]
     [NonParallelizable]
-    public void Execute_ContractV3Checkpoints_RejectsUnpairedLoadAndAcceptsCompleteUserPrefix()
+    public void Execute_NativeCheckpoints_RejectsUnpairedLoadAndAcceptsCompleteUserPrefix()
     {
-        const string capture = "rollupx/native-offline-v3";
+        const string capture = NativeCapture;
         List<ClientFrame> frames = ReadNativeFrames(capture);
-        NativeGenesisSnapshot profile = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")), NativeSystemTxFormat.ContractV3);
+        NativeGenesisSnapshot profile = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")));
         NativeL1HeaderRules headerRules = ReadNativeHeaderRules(capture);
         NativeL1HeaderChain evidence = new();
         using (new NativeDecoderScope(profile.Rules))
@@ -177,11 +164,11 @@ public partial class EezStatelessExecutorTests
 
     [Test]
     [NonParallelizable]
-    public void Execute_ContractV3EmptyPrefix_RequiresInheritedRandomness([Values] bool changedOrigin)
+    public void Execute_NativeEmptyPrefix_RequiresInheritedRandomness([Values] bool changedOrigin)
     {
-        const string capture = "rollupx/native-offline-v3";
+        const string capture = NativeCapture;
         List<ClientFrame> frames = ReadNativeFrames(capture);
-        NativeGenesisSnapshot profile = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")), NativeSystemTxFormat.ContractV3);
+        NativeGenesisSnapshot profile = NativeGenesisSnapshot.Load(File.ReadAllBytes(StatelessFixtures.PathOf(capture, "l2-genesis.json")));
         NativeL1HeaderRules headerRules = ReadNativeHeaderRules(capture);
         NativeL1HeaderChain evidence = new();
         ValueHash256 previousMix = profile.Rules.Schedule!.L1Reference.PrevRandao.ValueHash256;
@@ -227,7 +214,7 @@ public partial class EezStatelessExecutorTests
         internal NativeDecoderScope(EezChainRules rules)
         {
             TxDecoder.Instance.RegisterDecoder(EezTxType.CreateDecoder(rules));
-            if (rules.UsesNativeContract) TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder(rules.NativeFormat));
+            if (rules.UsesNativeContract) TxDecoder.Instance.RegisterDecoder(new EezNativeHistoryTxDecoder());
         }
 
         public void Dispose()
