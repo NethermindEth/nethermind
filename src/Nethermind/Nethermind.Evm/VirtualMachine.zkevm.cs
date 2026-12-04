@@ -291,7 +291,10 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
     /// A value-less call changes no state but the touch of its target, which matters only to an existing empty account
     /// (EIP-158), and only once the precompile succeeds: a failed call would revert it. The block access list entry
     /// comes from the code lookup. Swizzled memory, which the precompile input would need converting from, and the
-    /// precompiles <see cref="CanExecutePrecompileCallDirectly"/> excludes take the frame path.
+    /// EIP-8151 ecrecover take the frame path. <see cref="CanExecutePrecompileCallDirectly"/> also excludes every RIPEMD-160
+    /// call, for the touch of an empty account at its address, which outlives a failed call (EIP-161) as the frame path
+    /// replays it; here only a call that touches such an account takes the frame path. This method does not call
+    /// <see cref="CanExecutePrecompileCallDirectly"/>, so an override of it does not apply here.
     /// </remarks>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -307,7 +310,16 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         out bool succeeded)
         where TTargetIsExecuting : struct, IFlag
     {
-        if (EvmPooledMemory.IsSwizzled || IsTracingActions || !CanExecutePrecompileCallDirectly(precompile, target))
+        if (EvmPooledMemory.IsSwizzled || IsTracingActions || IsEip8151EcRecover(precompile, Spec))
+        {
+            succeeded = false;
+            return false;
+        }
+
+        IReleaseSpec spec = Spec;
+        // Read before the precompile runs, as the frame path reads it.
+        bool touches = !spec.IsEip158Enabled || (!TTargetIsExecuting.IsActive && _worldState.AccountExists(target) && _worldState.IsDeadAccount(target));
+        if (touches && target.Equals(VirtualMachineStatics.Ripemd160Address))
         {
             succeeded = false;
             return false;
@@ -316,9 +328,6 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         ref EvmPooledMemory memory = ref VmState.Memory;
         ReadOnlyMemory<byte> callData = memory.LoadAfterGas(in dataOffset, in dataLength);
         TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, childGasLimit);
-        IReleaseSpec spec = Spec;
-        // Read before the precompile runs, as the frame path reads it.
-        bool touches = !spec.IsEip158Enabled || (!TTargetIsExecuting.IsActive && _worldState.AccountExists(target) && _worldState.IsDeadAccount(target));
         ReadOnlyMemory<byte> outputData;
         if (!TGasPolicy.TryConsumePrecompileGas(ref childGas, precompile, callData, spec))
         {
@@ -358,6 +367,90 @@ public unsafe partial class VirtualMachine<TGasPolicy> where TGasPolicy : struct
         TGasPolicy.RestoreChildStateGasOnHalt(ref gas, in childGas);
         ReturnDataBuffer = default;
         succeeded = false;
+        return true;
+    }
+
+    /// <summary>
+    /// Runs a CALL or CALLCODE that moves <paramref name="callValue"/> from <paramref name="caller"/> to <paramref name="precompile"/>
+    /// at <paramref name="target"/> in the calling frame, with no child frame, environment or snapshot.
+    /// </summary>
+    /// <returns>Whether the call ran here, with its status pushed; if not, nothing was charged or changed and it takes the frame path.</returns>
+    /// <remarks>
+    /// The precompile reads no state, so it runs first, and the transfer, its EIP-7708 log and the credit of the target are
+    /// made only once it succeeds. That is the state the frame path leaves, which makes them first and reverts them all
+    /// when the precompile fails. A failed call gives back the new-account state gas the call charged for the target
+    /// (EIP-8037). A CALLCODE moves the value from the executing account to itself, which the log leaves out as the
+    /// frame path does. The precompiles <see cref="CanExecutePrecompileCallDirectly"/> excludes, swizzled memory and
+    /// traced runs take the frame path.
+    /// </remarks>
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal bool TryRunValuePrecompileInCaller<TTracingInst>(
+        IPrecompile precompile,
+        Address caller,
+        Address target,
+        in UInt256 callValue,
+        ref TGasPolicy gas,
+        ulong childGasLimit,
+        in UInt256 dataOffset,
+        in UInt256 dataLength,
+        in UInt256 outputOffset,
+        in UInt256 outputLength,
+        bool newAccountCharged,
+        ref EvmStack stack,
+        out EvmExceptionType result)
+        where TTracingInst : struct, IFlag
+    {
+        IReleaseSpec spec = Spec;
+        if (TTracingInst.IsActive || EvmPooledMemory.IsSwizzled || IsTracingActions || !CanExecutePrecompileCallDirectly(precompile, target))
+        {
+            result = default;
+            return false;
+        }
+
+        ref EvmPooledMemory memory = ref VmState.Memory;
+        ReadOnlyMemory<byte> callData = memory.LoadAfterGas(in dataOffset, in dataLength);
+        TGasPolicy childGas = TGasPolicy.CreateChildFrameGas(ref gas, childGasLimit);
+        ReadOnlyMemory<byte> outputData;
+        if (!TGasPolicy.TryConsumePrecompileGas(ref childGas, precompile, callData, spec))
+            goto Failed;
+
+        if (precompile is IdentityPrecompile)
+        {
+            outputData = CopyToPrecompileScratch(callData.Span);
+        }
+        else
+        {
+            if (!(TryRunPrecompileDirectly(precompile, callData, spec, out Result<byte[]> output) && output))
+            {
+                TGasPolicy.ClearExecutionGas(ref childGas);
+                goto Failed;
+            }
+
+            outputData = output.Data;
+        }
+
+        _worldState.SubtractFromBalance(caller, in callValue, spec);
+        if (spec.IsEip7708Enabled) AddTransferLog<OnFlag>(caller, target, in callValue);
+        _worldState.AddToBalanceAndCreateIfNotExists(target, in callValue, spec);
+
+        TGasPolicy.Refund(ref gas, in childGas);
+        TGasPolicy.RepayStateGasSpill(ref gas);
+        ReturnDataBuffer = outputData;
+        int copyLength = outputData.Length;
+        if (outputLength < (UInt256)copyLength)
+            copyLength = (int)outputLength.u0;
+        result = stack.PushBytes<TTracingInst>(StatusCode.SuccessBytes.Span);
+        if (result == EvmExceptionType.None && copyLength > 0)
+            memory.SaveAfterGas(in outputOffset, outputData.Span[..copyLength]);
+        return true;
+
+    Failed:
+        TGasPolicy.RestoreChildStateGasOnHalt(ref gas, in childGas);
+        if (newAccountCharged)
+            CreditStateGasRefund(ref gas, TGasPolicy.GetNewAccountStateCost());
+        ReturnDataBuffer = default;
+        result = stack.PushZero<TTracingInst, OnFlag>();
         return true;
     }
 

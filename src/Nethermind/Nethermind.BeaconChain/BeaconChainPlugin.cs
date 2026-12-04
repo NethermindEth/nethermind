@@ -18,6 +18,7 @@ using Nethermind.BeaconChain.StateTransition.Shuffling;
 using Nethermind.BeaconChain.Storage;
 using Nethermind.BeaconChain.Sync;
 using Nethermind.BeaconChain.ValidatorApi;
+using Nethermind.BeaconChain.ValidatorClient;
 using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Exceptions;
@@ -33,12 +34,14 @@ namespace Nethermind.BeaconChain;
 /// processing through the engine API handlers, removing the need for an external
 /// consensus client.
 /// </summary>
-public class BeaconChainPlugin(IBeaconChainConfig config) : INethermindPlugin
+public class BeaconChainPlugin(IBeaconChainConfig config, IValidatorClientConfig validatorClientConfig) : INethermindPlugin
 {
     public string Name => "BeaconChain";
     public string Description => "Embedded Ethereum consensus-layer driver";
     public string Author => "Nethermind";
-    public bool Enabled => config.Enabled;
+    public bool Enabled => config.Enabled || (validatorClientConfig.Enabled
+        ? throw new InvalidConfigurationException("ValidatorClient.Enabled requires BeaconChain.Enabled; no attester duties are performed.", ExitCodes.ConflictingConfigurations)
+        : false);
     public IModule Module => new BeaconChainModule();
 }
 
@@ -95,6 +98,9 @@ public class BeaconChainModule : Module
             .AddSingleton<ForkChoiceSnapshotHolder>()
             .AddSingleton<ProposerLookaheadHolder>()
             .AddSingleton<IBeaconNodeValidatorApi, BeaconNodeValidatorApi>()
+            .AddSingleton<IValidatorSigner, Web3SignerClient>()
+            .AddSingleton<AttesterDutyRunner>()
+            .AddStep(typeof(StartValidatorClient))
             .AddSingleton<FailedBlockRoots>()
             .AddSingleton<IBlockImporterFactory, BlockImporterFactory>()
             .AddSingleton<INodeColumnCustodySource, BeaconDiscovery>(discovery => new DiscoveryNodeCustodySource(discovery))

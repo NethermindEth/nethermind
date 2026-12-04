@@ -15,6 +15,19 @@ namespace Nethermind.Consensus.Transactions
 
         public bool SupportsBlobs { get; }
 
+        internal TxPoolTxSource? StandardPoolWithoutInclusionList
+        {
+            get
+            {
+                if (GetType() != typeof(CompositeTxSource) || _transactionSources is not [.., TxPoolTxSource pool]) return null;
+                for (int i = 0; i < _transactionSources.Count - 1; i++)
+                {
+                    if (_transactionSources[i].GetType() != typeof(InclusionListTxSource)) return null;
+                }
+                return pool;
+            }
+        }
+
         public CompositeTxSource(params ITxSource[] transactionSources)
         {
             _transactionSources = transactionSources?.ToList() ?? throw new ArgumentNullException(nameof(transactionSources));

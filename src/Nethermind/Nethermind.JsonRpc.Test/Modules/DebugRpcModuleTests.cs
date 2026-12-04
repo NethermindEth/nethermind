@@ -1844,6 +1844,10 @@ public partial class DebugRpcModuleTests
         string response = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCall", transaction,
             "latest", new { tracer = "muxTracer", tracerConfig = children, stateOverrides });
         JToken result = JToken.Parse(response)["result"]!;
+        string batch = await RpcTest.TestSerializedRequest(ctx.DebugRpcModule, "debug_traceCallMany",
+            new[] { new { transactions = new[] { transaction, transaction } } }, "latest",
+            new { tracer = "muxTracer", tracerConfig = children, stateOverrides });
+        Assert.That(JToken.Parse(batch)["result"]?[0], Is.EqualTo(new JArray(result, result)).Using(JToken.EqualityComparer), batch);
 
         foreach ((string tracer, object tracerConfig) in children)
         {
@@ -2661,6 +2665,7 @@ public partial class DebugRpcModuleTests
         : PrecompileRepositoryProbe(inner, source), IOverridableCodeInfoRepository
     {
         public int Moves;
+        public bool DisablePrecompileOnAccountOverride => inner.DisablePrecompileOnAccountOverride;
         public void SetCodeOverride(IReleaseSpec spec, Address address, CodeInfo code) => inner.SetCodeOverride(spec, address, code);
         public void MovePrecompile(IReleaseSpec spec, Address source, Address destination)
         {

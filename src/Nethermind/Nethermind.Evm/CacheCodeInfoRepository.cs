@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -22,6 +23,7 @@ public partial class CacheCodeInfoRepository : ICodeInfoRepository
     {
         _worldState = worldState;
         _codeCache = codeCache;
+        PrecompileProvider = precompileProvider;
         _inner = new CachingCodeInfoRepository(worldState, precompileProvider, this);
     }
 
@@ -70,6 +72,9 @@ public partial class CacheCodeInfoRepository : ICodeInfoRepository
         _lastResolved = cachedCodeInfo;
         return cachedCodeInfo;
     }
+
+    internal IPrecompileProvider PrecompileProvider { get; }
+    internal FrozenDictionary<AddressAsKey, CodeInfo> Precompiles => _inner.Precompiles;
 
     public bool IsCodeOverridable => _inner.IsCodeOverridable;
 
