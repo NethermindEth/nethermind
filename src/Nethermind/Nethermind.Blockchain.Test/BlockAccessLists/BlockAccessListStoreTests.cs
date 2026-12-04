@@ -70,11 +70,13 @@ public class BlockAccessListStoreTests
         }
     }
 
-    // Without a pending list, the second list passes the byte limit and the rest are skipped.
-    [TestCase(false, 150)]
-    // The pending second list is appended first and passes the byte limit, but the first stored list is still appended.
-    [TestCase(true, 50)]
-    public async Task AppendRlps_skips_the_lists_after_the_byte_limit(bool pendingSecond, long byteLimit)
+    // The second list passes the byte limit and the rest are skipped, whether a list is pending or not.
+    [TestCase(-1, 150, 2)]
+    [TestCase(1, 150, 2)]
+    [TestCase(3, 150, 2)]
+    // The first list passes the byte limit, so the pending list after it is not appended.
+    [TestCase(1, 50, 1)]
+    public async Task AppendRlps_appends_in_order_up_to_the_byte_limit(int pendingIndex, long byteLimit, int expectedAppended)
     {
         TestMemDb db = new();
         await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
@@ -86,7 +88,7 @@ public class BlockAccessListStoreTests
         {
             bals[i] = new byte[100];
             bals[i][0] = (byte)i;
-            if (pendingSecond && i == 1)
+            if (i == pendingIndex)
             {
                 Block block = BlockWithBal(numbers[i], bals[i]);
                 store.InsertFromBlockDeferred(block);
@@ -105,10 +107,12 @@ public class BlockAccessListStoreTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(appended, Is.EqualTo(2));
-            Assert.That(lists.Count, Is.EqualTo(200));
-            Assert.That(lists.AsSpan()[ranges[0]!.Value].ToArray(), Is.EqualTo(bals[0]));
-            Assert.That(lists.AsSpan()[ranges[1]!.Value].ToArray(), Is.EqualTo(bals[1]));
+            Assert.That(appended, Is.EqualTo(expectedAppended));
+            Assert.That(lists.Count, Is.EqualTo(expectedAppended * 100), "only the appended lists are copied");
+            for (int i = 0; i < expectedAppended; i++)
+            {
+                Assert.That(lists.AsSpan()[ranges[i]!.Value].ToArray(), Is.EqualTo(bals[i]), $"block {i}");
+            }
         }
     }
 
