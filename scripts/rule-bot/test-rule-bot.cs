@@ -921,17 +921,33 @@ var tests = new (string Name, Func<Task> Body)[]
         var failure = await Throws(async () => await RouteBRun(new() { ["a"] = """{"skip": "refused"}""" }, generationCode: 3));
         True(failure.Message!.Contains("refused", StringComparison.Ordinal));
     }),
+    ("test_route_b_fails_unless_the_generator_succeeds_with_a_result_or_a_skip", async () =>
+    {
+        foreach (var code in new[] { 1, 4, 137 })
+        {
+            var failure = await Throws(async () => await RouteBRun(new() { ["a"] = """{"skip": "crashed"}""" }, generationCode: code));
+            True(failure.Message!.Contains($"generation exit {code}", StringComparison.Ordinal));
+        }
+        var silent = await Throws(async () => await RouteBRun(new() { ["a"] = "{}" }));
+        True(silent.Message!.Contains("neither an analyzer nor a skip reason", StringComparison.Ordinal));
+    }),
     ("test_llm_fails_when_a_write_is_refused", async () =>
     {
-        var (code, output) = await Llm("""{"result":"done","permission_denials":[{"tool_name":"Edit","tool_input":{"file_path":"/w/src/A.cs"}}]}""", "");
-        True(code != 0);
+        const string Refused = """{"result":"done","permission_denials":[{"tool_name":"Edit","tool_input":{"file_path":"/w/src/A.cs"}}]}""";
+        var (code, output) = await Llm(Refused, "");
+        Equal(3, code);
         True(output.Contains("llm: refused Edit /w/src/A.cs", StringComparison.Ordinal));
+        Equal(3, (await Llm(Refused, "", exitCode: 1)).Code);
+    }),
+    ("test_llm_passes_through_a_claude_failure_without_refused_writes", async () =>
+    {
+        Equal(1, (await Llm("""{"result":"boom","permission_denials":[]}""", "*.cs", exitCode: 1)).Code);
     }),
     ("test_llm_fails_when_no_expected_file_changed", async () =>
     {
         const string Done = """{"result":"done","permission_denials":[]}""";
         var (code, output) = await Llm(Done, "*.cs");
-        True(code != 0);
+        Equal(4, code);
         True(output.Contains("llm: no *.cs file changed", StringComparison.Ordinal));
         Equal(0, (await Llm(Done, "*.cs", "echo y > src/A.cs")).Code);
         Equal(0, (await Llm(Done, "*.cs", "echo y > src/New.cs")).Code);
@@ -948,6 +964,7 @@ var tests = new (string Name, Func<Task> Body)[]
         var (_, denied) = await Llm(Done, "", ShowArguments, "/tmp/runner");
         True(denied.Contains("arg:Write(//tmp/runner/**)", StringComparison.Ordinal));
         True(denied.Contains("arg:Edit(//tmp/runner/**)", StringComparison.Ordinal));
+        True(denied.Contains("arg:--output-format\narg:json\n", StringComparison.Ordinal));
         var (_, open) = await Llm(Done, "", ShowArguments);
         True(!open.Contains("--disallowedTools", StringComparison.Ordinal));
     }),
@@ -1009,14 +1026,14 @@ static class RuleBotTestSupport
         throw new InvalidOperationException("expected BotExit");
     }
 
-    internal static async Task<(int Code, string Output)> Llm(string answer, string expectEdits, string edit = ":", string runnerTemp = "")
+    internal static async Task<(int Code, string Output)> Llm(string answer, string expectEdits, string edit = ":", string runnerTemp = "", int exitCode = 0)
     {
         using var directory = new TempDirectory();
         string In(string name) => Path.Combine(directory.Path, name);
         foreach (var name in new[] { "bin", "bot", "repo/src" }) Directory.CreateDirectory(In(name));
         File.Copy(Path.Combine(Home, "llm.sh"), In("bot/llm.sh"));
         File.WriteAllText(In("bot/rule-bot"), "#!/usr/bin/env bash\necho prompt\n");
-        File.WriteAllText(In("bin/claude"), $"#!/usr/bin/env bash\n{edit}\ncat <<EOF\n{answer}\nEOF\n");
+        File.WriteAllText(In("bin/claude"), $"#!/usr/bin/env bash\n{edit}\ncat <<EOF\n{answer}\nEOF\nexit {exitCode}\n");
         File.WriteAllText(In("repo/src/A.cs"), "x\n");
         await ScriptProcess.Run("chmod", ["+x", In("bot/rule-bot"), In("bin/claude")], default);
         foreach (var git in new[] { "init -q", "add .", "-c user.name=t -c user.email=t@t commit -qm init" })

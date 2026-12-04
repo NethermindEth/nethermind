@@ -1161,6 +1161,7 @@ static partial class RuleBot
             [Path.Combine(Home, "llm.sh"), Path.Combine(Home, "prompts", "analyzer.txt"), RouteBTools, $"ID={id}", $"CLUSTER={cluster}", $"WHY={entry.Why}", $"EXAMPLES={examplesPath}", $"RESULT={resultPath}"], token);
         Console.WriteLine($"route-b: {cluster} generation exit {generation}");
         if (generation == 3) throw new BotExit(1, $"route-b: {cluster} generation stopped because Claude's file writes were refused, see analyzer-llm-{cluster}.log");
+        if (generation != 0) throw new BotExit(1, $"route-b: {cluster} generation exit {generation}, see analyzer-llm-{cluster}.log");
 
         var result = LoadResult(resultPath);
         var testClass = Given(result, "test_class") ?? "";
@@ -1168,7 +1169,7 @@ static partial class RuleBot
         const string AnalyzerPrefix = "src/Nethermind/Nethermind.Analyzers/";
         if (!TestClassName().IsMatch(testClass) || !analyzer.StartsWith(AnalyzerPrefix, StringComparison.Ordinal) || !analyzer.AsSpan(AnalyzerPrefix.Length).EndsWith(".cs", StringComparison.Ordinal) || !File.Exists(analyzer) || (await Exec(["test", "-f", analyzer], false, token)).Code != 0)
         {
-            var skip = Given(result, "skip") ?? "no analyzer produced";
+            var skip = Given(result, "skip") ?? throw new BotExit(1, $"route-b: {cluster} generation produced neither an analyzer nor a skip reason, see analyzer-llm-{cluster}.log");
             Console.WriteLine($"route-b: {cluster} skipped: {skip}");
             state.Attempts!.Add(new(cluster, $"skipped by the generator: {skip}"));
             Save(statePath, state);
