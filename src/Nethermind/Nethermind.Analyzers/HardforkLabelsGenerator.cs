@@ -16,6 +16,8 @@ namespace Nethermind.Analyzers;
 /// the single source of truth for per-fork EIP membership.
 /// </summary>
 /// <remarks>
+/// The fork sources arrive as <c>AdditionalFiles</c> (the project declaring <c>HardforkLabels</c>
+/// lists Forks/*.cs), so the registry can live outside the assembly that compiles the forks.
 /// For every concrete subclass of <c>NamedReleaseSpec&lt;TSelf&gt;</c> the generator scans the
 /// <c>Apply</c> method body for <c>spec.IsEip{N}Enabled = literal;</c> assignments, extracts the
 /// parent fork from the primary-constructor base argument
@@ -27,15 +29,12 @@ public sealed class HardforkLabelsGenerator : IIncrementalGenerator
 {
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        IncrementalValuesProvider<ForkInfo?> forks = context.SyntaxProvider
-            .CreateSyntaxProvider(
-                predicate: static (node, _) => node is ClassDeclarationSyntax { BaseList: not null },
-                transform: static (ctx, _) => TryExtractFork(ctx))
-            .Where(static f => f is not null);
+        IncrementalValuesProvider<ForkInfo> forks = context.AdditionalTextsProvider
+            .Where(static t => t.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(static (t, ct) => ExtractForks(t, ct));
 
-        context.RegisterSourceOutput(forks.Collect(), static (spc, collected) =>
+        context.RegisterSourceOutput(forks.Collect(), static (spc, all) =>
         {
-            ImmutableArray<ForkInfo> all = [.. collected.Where(f => f is not null).Select(f => f!)];
             if (all.IsEmpty) return;
 
             // Apply only records this fork's own delta — walk parents for cumulative IsPostMerge and Depth.
@@ -55,22 +54,37 @@ public sealed class HardforkLabelsGenerator : IIncrementalGenerator
         });
     }
 
-    private static ForkInfo? TryExtractFork(GeneratorSyntaxContext ctx)
+    private static IEnumerable<ForkInfo> ExtractForks(AdditionalText file, CancellationToken cancellationToken)
     {
-        ClassDeclarationSyntax cls = (ClassDeclarationSyntax)ctx.Node;
+        if (file.GetText(cancellationToken) is not { } text) yield break;
+
+        SyntaxNode root = CSharpSyntaxTree.ParseText(text, path: file.Path, cancellationToken: cancellationToken).GetRoot(cancellationToken);
+        foreach (ClassDeclarationSyntax cls in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+        {
+            if (TryExtractFork(cls) is { } fork) yield return fork;
+        }
+    }
+
+    private static ForkInfo? TryExtractFork(ClassDeclarationSyntax cls)
+    {
         // Immediate base must be NamedReleaseSpec<TSelf> (not NamedGnosisReleaseSpec or any other
         // intermediate). Only mainnet forks contribute to the public HardforkLabels list.
-        if (ctx.SemanticModel.GetDeclaredSymbol(cls) is not INamedTypeSymbol { IsAbstract: false, BaseType: { Name: "NamedReleaseSpec" } } symbol) return null;
+        if (cls.Modifiers.Any(SyntaxKind.AbstractKeyword) || !HasNamedReleaseSpecBase(cls)) return null;
         if (AnalyzeApplyMethod(cls) is not { } analysis) return null;
 
         return new ForkInfo
         {
-            Name = symbol.Name,
+            Name = cls.Identifier.ValueText,
             ParentName = ExtractParentName(cls),
             EipDelta = analysis.EipDelta,
             SetsIsPostMerge = analysis.SetsIsPostMerge,
         };
     }
+
+    /// <summary>A class's base type, if it has one, is the first entry of its base list.</summary>
+    private static bool HasNamedReleaseSpecBase(ClassDeclarationSyntax cls) =>
+        cls.BaseList?.Types.FirstOrDefault()?.Type is SimpleNameSyntax { Identifier.ValueText: "NamedReleaseSpec" }
+            or QualifiedNameSyntax { Right.Identifier.ValueText: "NamedReleaseSpec" };
 
     /// <summary>
     /// Parse the parent fork from <c>: NamedReleaseSpec&lt;TSelf&gt;(Shanghai.Instance)</c> — the
