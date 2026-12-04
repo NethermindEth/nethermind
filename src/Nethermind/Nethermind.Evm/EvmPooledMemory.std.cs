@@ -27,8 +27,9 @@ public partial struct EvmPooledMemory
     internal static partial bool IsSwizzled => false;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ReadOnlyMemory<byte> LoadInitCodeAfterGas(in UInt256 location, in UInt256 length)
+    internal ReadOnlyMemory<byte> LoadInitCodeAfterGas(in UInt256 location, in UInt256 length, out byte[]? executionBuffer)
     {
+        executionBuffer = null;
         if (length.IsZero) return default;
 
         Debug.Assert(location.IsUint64);
@@ -36,9 +37,10 @@ public partial struct EvmPooledMemory
         PrepareAccessAfterGas(location.u0 + length.u0);
         int offset = TruncateToInt32(location.u0);
         int count = TruncateToInt32(length.u0);
-        return _memory is { } pooled
-            ? new ReadOnlyMemory<byte>(pooled, offset, count)
-            : ExecutableCodeMemory.Copy(GetInlineSpan().Slice(offset, count));
+        if (_memory is { } pooled) return new ReadOnlyMemory<byte>(pooled, offset, count);
+
+        executionBuffer = CodeInfo.CreatePaddedCode(GetInlineSpan().Slice(offset, count));
+        return new ReadOnlyMemory<byte>(executionBuffer, 0, count);
     }
 
     /// <summary>

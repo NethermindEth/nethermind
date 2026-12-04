@@ -1024,20 +1024,20 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
         {
             bool saved = memory.TrySave((UInt256)offset, written);
             memory.CalculateMemoryCost((UInt256)offset, (ulong)expected.Length, out bool outOfGas);
-            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, (UInt256)offset, (UInt256)expected.Length, 1);
-            bool padded = ExecutableCodeMemory.TryGetExecutionBuffer(initCode, out byte[]? buffer);
-            CodeInfo code = CodeInfo.ForInitCode(initCode, 1);
+            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, (UInt256)offset, (UInt256)expected.Length, 1, out byte[]? buffer);
+            CodeInfo code = CodeInfo.ForInitCode(initCode, 1, buffer);
             bool overwritten = memory.TrySaveByte((UInt256)offset, (byte)~expected[0]);
+            Assert.That(MemoryMarshal.TryGetArray(code.Code, out ArraySegment<byte> ownedCode), Is.True);
+            ReadOnlySpan<byte> execution = code.ExecutionCodeSpan;
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(saved && !outOfGas && overwritten, Is.True);
-                Assert.That(padded, Is.EqualTo(offset + expected.Length <= EvmPooledMemory.InlineCapacity));
-                Assert.That(code.ExecutionCodeSpan.SequenceEqual(expected), Is.True);
+                Assert.That(buffer is not null, Is.EqualTo(offset + expected.Length <= EvmPooledMemory.InlineCapacity));
+                Assert.That(execution.SequenceEqual(expected), Is.True);
+                Assert.That(Unsafe.AreSame(ref MemoryMarshal.GetReference(execution), ref MemoryMarshal.GetReference(ownedCode.AsSpan())), Is.True);
+                Assert.That(ownedCode.Array!.AsSpan(ownedCode.Offset + ownedCode.Count, CodeInfo.ExecutionPadding).IndexOfAnyExcept((byte)0), Is.EqualTo(-1));
                 if (buffer is not null)
-                {
-                    Assert.That(Unsafe.AreSame(ref MemoryMarshal.GetReference(code.ExecutionCodeSpan), ref buffer[0]), Is.True);
-                    Assert.That(buffer.AsSpan(expected.Length, CodeInfo.ExecutionPadding).IndexOfAnyExcept((byte)0), Is.EqualTo(-1));
-                }
+                    Assert.That(ownedCode.Array, Is.SameAs(buffer));
             }
         }
         finally

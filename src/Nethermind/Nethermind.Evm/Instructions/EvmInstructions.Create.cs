@@ -249,6 +249,7 @@ public static partial class EvmInstructions
         // memory unchanged. A nonce or input change recomputes the target below. A different target is rejected with
         // zero and empty return data instead of following an address the hook did not approve.
         ReadOnlyMemory<byte> initCode;
+        byte[]? executionBuffer = null;
         bool reusedPrecheckInitCode = false;
         if (TOpCreate.HasOpcodeHooks && precheck.Snapshot is not null
             && TryReuseCreateInitCode(vm, in memoryPositionOfInitCode, in initCodeLength, precheck.Snapshot))
@@ -258,7 +259,7 @@ public static partial class EvmInstructions
         }
         else
         {
-            initCode = CodeInfo.LoadInitCode(ref vm.VmState.Memory, in memoryPositionOfInitCode, in initCodeLength, env.CallDepth + 1);
+            initCode = CodeInfo.LoadInitCode(ref vm.VmState.Memory, in memoryPositionOfInitCode, in initCodeLength, env.CallDepth + 1, out executionBuffer);
         }
 
         // Compute the contract address:
@@ -267,7 +268,7 @@ public static partial class EvmInstructions
         // - For TCREATE: as CREATE2 with the EIP-8360 0xfe prefix.
         Address contractAddress = TOpCreate.HasOpcodeHooks && reusedPrecheckInitCode && accountNonce == precheck.Nonce
             ? precheck.Address!
-            : GetContractAddress<TOpCreate>(env.ExecutingAccount, accountNonce, salt, initCode.Span);
+            : GetContractAddress<TOpCreate>(env.ExecutingAccount, accountNonce, salt, initCode);
 
         // Do not let a hook-approved value transfer follow a target changed after the hook returned.
         if (TOpCreate.HasOpcodeHooks && precheck.Address is { } approvedAddress && contractAddress != approvedAddress)
@@ -362,7 +363,7 @@ public static partial class EvmInstructions
         // This environment sets up the call frame for executing the contract's initialization code.
         ExecutionEnvironment callEnv = ExecutionEnvironment.Rent(
             vm.EnvironmentCache,
-            codeInfo: CodeInfo.ForInitCode(initCode, env.CallDepth + 1),
+            codeInfo: CodeInfo.ForInitCode(initCode, env.CallDepth + 1, executionBuffer),
             executingAccount: contractAddress,
             caller: env.ExecutingAccount,
             codeSource: null,
@@ -434,7 +435,7 @@ public static partial class EvmInstructions
         }
 
         ulong nonce = state.GetNonce(creator);
-        Address address = GetContractAddress<TOpCreate>(creator, nonce, salt, initCode.Span);
+        Address address = GetContractAddress<TOpCreate>(creator, nonce, salt, initCode);
         byte[]? snapshot = null;
         if (TOpCreate.IsSalted)
         {
@@ -550,7 +551,7 @@ public static partial class EvmInstructions
         Address creator = vm.VmState.Env.ExecutingAccount;
         // Like Geth, report the address the creation would have used; a failed precheck leaves the nonce unchanged.
         ulong nonce = TOpCreate.IsSalted ? 0 : vm.WorldState.GetNonce(creator);
-        Address contractAddress = GetContractAddress<TOpCreate>(creator, nonce, salt, initCode.Span);
+        Address contractAddress = GetContractAddress<TOpCreate>(creator, nonce, salt, initCode);
         vm.TxTracer.ReportRejectedAction(callGas, callGas, value, creator, contractAddress, initCode, TOpCreate.ExecutionType, error);
     }
 
@@ -576,11 +577,11 @@ public static partial class EvmInstructions
         vm.TxTracer.ReportActionRevert(callGas, revertData);
     }
 
-    private static Address GetContractAddress<TOpCreate>(Address creator, ulong nonce, ReadOnlySpan<byte> salt, ReadOnlySpan<byte> initCode)
+    private static Address GetContractAddress<TOpCreate>(Address creator, ulong nonce, ReadOnlySpan<byte> salt, ReadOnlyMemory<byte> initCode)
         where TOpCreate : struct, IOpCreate =>
         !TOpCreate.IsSalted
             ? ContractAddress.From(creator, nonce)
             : TOpCreate.IsTransient
-                ? ContractAddress.FromTransientCreate(creator, salt, initCode)
-                : ContractAddress.From(creator, salt, initCode);
+                ? ContractAddress.FromTransientCreate(creator, salt, initCode.Span)
+                : ContractAddress.From(creator, salt, initCode.Span);
 }

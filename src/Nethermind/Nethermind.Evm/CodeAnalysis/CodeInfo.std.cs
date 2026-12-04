@@ -22,8 +22,8 @@ public sealed partial class CodeInfo
         Empty = new CodeInfo(_emptyAnalyzer);
     }
 
-    // Until first execution, the caller's code: its array when that holds exactly the code, otherwise its
-    // memory boxed. After it, the padded copy. One reference, so replacing it cannot tear a reader's view.
+    // Holds the padded execution buffer when available, otherwise the caller's exact array or boxed memory.
+    // Publishing a single reference keeps each reader's view consistent.
     private object _code = Array.Empty<byte>();
     private int _codeLength;
 
@@ -48,20 +48,17 @@ public sealed partial class CodeInfo
         _analyzer = new JumpDestinationAnalyzer(this);
     }
 
-    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth)
+    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth, byte[]? executionBuffer)
     {
         if (initCode.IsEmpty) return new CodeInfo(initCode);
 
         // A creation frame is about to execute this code. Own the padded bytes before publishing the frame.
-        byte[] executionBuffer = ExecutableCodeMemory.TryGetExecutionBuffer(initCode, out byte[]? padded)
-            ? padded
-            : CreatePaddedCode(initCode.Span);
-        return new CodeInfo(executionBuffer, initCode.Length);
+        return new CodeInfo(executionBuffer ?? CreatePaddedCode(initCode.Span), initCode.Length);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static partial ReadOnlyMemory<byte> LoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth) =>
-        memory.LoadInitCodeAfterGas(in location, in length);
+    internal static partial ReadOnlyMemory<byte> LoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out byte[]? executionBuffer) =>
+        memory.LoadInitCodeAfterGas(in location, in length, out executionBuffer);
 
     public partial ReadOnlyMemory<byte> Code => ViewOf(_code);
 
@@ -81,8 +78,8 @@ public sealed partial class CodeInfo
     internal partial int CodeLength => _codeLength;
 
     /// <remarks>
-    /// The padded copy is built on first execution and replaces the caller's code, so the code is held once;
-    /// a view of <see cref="Code"/> taken earlier stays valid.
+    /// Non-empty creation frames start with a padded buffer. For unpadded code, first execution publishes
+    /// the padded copy. A view of <see cref="Code"/> taken earlier stays valid.
     /// </remarks>
     internal partial ReadOnlySpan<byte> ExecutionCodeSpan
     {

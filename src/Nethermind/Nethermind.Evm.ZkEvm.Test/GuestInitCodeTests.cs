@@ -96,7 +96,7 @@ public class GuestInitCodeTests
         try
         {
             bool saved = memory.TrySave(in location, code);
-            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, in location, in length, callDepth);
+            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, in location, in length, callDepth, out _);
             CodeInfo codeInfo = CodeInfo.ForInitCode(initCode, callDepth);
 
             using (Assert.EnterMultipleScope())
@@ -126,7 +126,7 @@ public class GuestInitCodeTests
             bool saved = memory.TrySave(UInt256.Zero, written);
             // Expands the memory over the init code, as the creation's charge does.
             memory.CalculateMemoryCost(UInt256.Zero, in length, out bool outOfGas);
-            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, UInt256.Zero, in length, callDepth);
+            ReadOnlyMemory<byte> initCode = CodeInfo.LoadInitCode(ref memory, UInt256.Zero, in length, callDepth, out _);
             CodeInfo codeInfo = CodeInfo.ForInitCode(initCode, callDepth);
 
             ReadOnlySpan<byte> execution = codeInfo.ExecutionCodeSpan;
