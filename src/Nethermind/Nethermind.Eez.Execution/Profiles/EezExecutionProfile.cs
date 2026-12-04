@@ -32,6 +32,17 @@ public abstract class EezExecutionProfile
         return id;
     }
 
+    /// <summary>Rejects a genesis that schedules an L2 fork after Osaka, even at a future time.</summary>
+    /// <exception cref="InvalidDataException">The genesis sets <c>amsterdamTime</c> or <c>bogotaTime</c>.</exception>
+    internal static void EnsureSupportedL2Forks(in JsonElement config)
+    {
+        if (config.ValueKind == JsonValueKind.Object && (IsScheduled(config, "amsterdamTime") || IsScheduled(config, "bogotaTime")))
+            throw new InvalidDataException("L2 execution forks after Osaka are unsupported: native budgets require receipt gas accounting.");
+    }
+
+    private static bool IsScheduled(in JsonElement config, string fork) =>
+        config.TryGetProperty(fork, out JsonElement activation) && activation.ValueKind != JsonValueKind.Null;
+
     /// <summary>Reads and validates the profile-specific genesis fields.</summary>
     protected internal abstract EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config);
 

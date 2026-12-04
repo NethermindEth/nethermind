@@ -9,6 +9,7 @@ using System.Text.Json;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
+using Nethermind.Eez.Execution.Profiles;
 
 namespace Nethermind.Eez.Execution;
 
@@ -31,7 +32,7 @@ public static partial class RollupXGenesis
         "istanbulBlock", "berlinBlock", "londonBlock", "mergeNetsplitBlock", "shanghaiTime", "cancunTime", "pragueTime", "osakaTime",
     ];
 
-    private static readonly string[] UnsupportedForks = ["amsterdamTime", "bogotaTime", "daoForkBlock"];
+    private static readonly string[] UnsupportedForks = ["daoForkBlock"];
 
     /// <summary>The schedule of a RollupX genesis, or <c>null</c> for a genesis without a <c>rollupX</c> section.</summary>
     /// <exception cref="InvalidDataException">The section or the genesis breaks a RollupX rule.</exception>
@@ -106,6 +107,7 @@ public static partial class RollupXGenesis
 
     private static void EnsureForks(JsonElement config)
     {
+        EezExecutionProfile.EnsureSupportedL2Forks(in config);
         foreach (string fork in ForksAtGenesis)
         {
             if (!config.TryGetProperty(fork, out JsonElement activation) || ParseQuantity(activation, fork) != 0)

@@ -1,17 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
+using Nethermind.Blockchain.BeaconBlockRoot;
 using Nethermind.Consensus.Stateless;
+using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Profiles;
 using Nethermind.Eez.Execution.Stateless;
+using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
+using Nethermind.TxPool;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Eez.Test;
@@ -133,10 +142,43 @@ public partial class EezStatelessExecutorTests
             Throws.TypeOf<EezStatelessException>().With.Property(nameof(EezStatelessException.Failure)).EqualTo(EezStatelessFailure.InternalInvariant),
             "the checkpoint plan is derived by the caller, so an impossible one is a caller bug, not an invalid block");
 
-    private static EezStatelessExecutor Executor(string fixture, string chainConfig)
+    [TestCase(true, TestName = "CallsBeaconRoots")]
+    [TestCase(false, TestName = "SkipsBeaconRoots")]
+    public void CreateEnvironment_BindsTheChainBeaconRootsAndEmptyRequestsHandlers(bool callsBeaconRoots)
+    {
+        EezChainRules rules = callsBeaconRoots ? EezChainRules.Rollup0 : EezChainRules.Rollup0.WithoutConsensusLayerCalls();
+        EezStatelessBlock block = StatelessFixtures.ReadBlock(Block13, "block-13.rlp", "witness-13.json");
+        StatelessBlockProcessingEnv env = Executor(Block13, "chain-config.json", rules).CreateEnvironment(block.Witness);
+        ITransactionProcessor processor = Substitute.For<ITransactionProcessor>();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(InvokeHook(env, "CreateBeaconBlockRootHandler", processor),
+                callsBeaconRoots ? Is.TypeOf<BeaconBlockRootHandler>() : Is.SameAs(NoBeaconRootsCall.Instance));
+            Assert.That(InvokeHook(env, "CreateExecutionRequestsProcessor", processor), Is.SameAs(EezEmptyExecutionRequestsProcessor.Instance));
+        }
+    }
+
+    [Test]
+    public void CreateEnvironment_ReusesTheTransactionValidator()
+    {
+        RecordingProfile profile = new();
+        EezStatelessBlock block = StatelessFixtures.ReadBlock(Block13, "block-13.rlp", "witness-13.json");
+        EezStatelessExecutor executor = Executor(Block13, "chain-config.json", profile.ReadGenesis(default, default));
+
+        _ = executor.CreateEnvironment(block.Witness).BlockValidator;
+        _ = executor.CreateEnvironment(block.Witness).BlockValidator;
+
+        Assert.That(profile.TxValidators, Has.Count.EqualTo(2).And.All.SameAs(profile.TxValidators[0]));
+    }
+
+    private static object? InvokeHook(StatelessBlockProcessingEnv env, string name, ITransactionProcessor processor) =>
+        typeof(StatelessBlockProcessingEnv).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(env, [processor]);
+
+    private static EezStatelessExecutor Executor(string fixture, string chainConfig, EezChainRules? rules = null)
     {
         ISpecProvider specProvider = StatelessFixtures.ReadSpecProvider(fixture, chainConfig);
-        return new EezStatelessExecutor(specProvider, EezChainRules.Rollup0, LimboLogs.Instance);
+        return new EezStatelessExecutor(specProvider, rules ?? EezChainRules.Rollup0, LimboLogs.Instance);
     }
 
     private static byte[] TamperStateRoot(byte[] rlp)
@@ -153,4 +195,23 @@ public partial class EezStatelessExecutorTests
         Keys = block.Witness.Keys,
         Headers = block.Witness.Headers,
     };
+
+    private sealed class RecordingProfile : EezExecutionProfile
+    {
+        public List<ITxValidator> TxValidators { get; } = [];
+
+        public override string Id => "recording";
+
+        protected internal override EezChainRules ReadGenesis(in JsonElement genesis, in JsonElement config) =>
+            CreateRules(EezConstants.Eezl2Address, null, EezConstants.SystemTxType, [], null, callsConsensusContracts: true,
+                usesPositionGas: false, finalizesProtocolBalances: false, checkDisabledConsensusFields: false);
+
+        protected internal override Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator> BindBlockValidator(
+            ISpecProvider specs, EezChainRules rules, ILogManager logs) =>
+            (tx, _, _) =>
+            {
+                TxValidators.Add(tx);
+                return Always.Valid;
+            };
+    }
 }

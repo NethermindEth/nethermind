@@ -95,6 +95,16 @@ public class EezSpecProviderTests
         Assert.Throws<InvalidDataException>(() => EezChainRules.FromGenesis(genesis.RootElement));
     }
 
+    [Test]
+    public void FromGenesis_L2ForkAfterOsaka_IsRejectedEvenWhenScheduledInTheFuture(
+        [Values("amsterdamTime", "bogotaTime")] string fork, [Values(0UL, ulong.MaxValue)] ulong time, [Values] bool rollupX)
+    {
+        string section = rollupX ? ",\"rollupX\":{}" : "";
+        using JsonDocument genesis = JsonDocument.Parse($"{{\"config\":{{\"osakaTime\":0,\"{fork}\":{time}{section}}}}}");
+        Assert.That(() => EezChainRules.FromGenesis(genesis.RootElement), Throws.TypeOf<InvalidDataException>()
+            .With.Message.EqualTo("L2 execution forks after Osaka are unsupported: native budgets require receipt gas accounting."));
+    }
+
     private static TestCaseData[] DepositContractCases() =>
     [
         new TestCaseData(new OverridableReleaseSpec(Osaka.Instance) { DepositContractAddress = Address.Zero }, Eip6110Constants.MainnetDepositContractAddress)

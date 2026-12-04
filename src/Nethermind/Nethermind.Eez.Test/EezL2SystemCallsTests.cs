@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Text.Json;
 using Autofac;
 using Nethermind.Blockchain.BeaconBlockRoot;
@@ -23,6 +24,7 @@ using Nethermind.Eez.Execution;
 using Nethermind.Evm.State;
 using Nethermind.Int256;
 using Nethermind.Specs.Forks;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Eez.Test;
@@ -34,7 +36,7 @@ public partial class EezL2SystemCallsTests
     private static readonly byte[] Counter = [0x5f, 0x54, 0x60, 1, 0x01, 0x5f, 0x55, 0x5f, 0x5f, 0xf3];
 
     [TestCase("ethereum", false, 11, 11)]
-    [TestCase("legacy", false, 11, 10)]
+    [TestCase("legacy", false, 11, 10, TestName = "Legacy_NeverReadsExecutionRequests_EvenWithPredeployCode")]
     [TestCase("l2", false, 10, 10)]
     [TestCase("l2", true, 10, 10)]
     public void Process_EmptyBlock_PreservesHistoryAndSelectedConsensusRules(string profile, bool missingProofs, int beaconRoots, int requests)
@@ -47,6 +49,29 @@ public partial class EezL2SystemCallsTests
     [Test]
     public void Process_LegacyWithoutConsensusProofs_Rejects() =>
         Assert.That(() => Process("legacy", true), Throws.TypeOf<InvalidOperationException>().With.Message.EqualTo("unwitnessed consensus account"));
+
+    private static IEnumerable<TestCaseData> EmptyRequestsCases()
+    {
+        yield return new TestCaseData(Cancun.Instance, 1UL, false).SetName("PrePragueBlock_LeavesRequestsUnchanged");
+        yield return new TestCaseData(Osaka.Instance, 0UL, false).SetName("OsakaGenesis_LeavesRequestsUnchanged");
+        yield return new TestCaseData(Osaka.Instance, 1UL, true).SetName("OsakaBlock_CommitsToNoRequests");
+    }
+
+    [TestCaseSource(nameof(EmptyRequestsCases))]
+    public void EmptyExecutionRequestsProcessor_CommitsToNoRequestsOnlyWhenRequestsAreEnabled(IReleaseSpec spec, ulong number, bool commits)
+    {
+        byte[][] original = [[1]];
+        Block block = Build.A.Block.WithNumber(number).TestObject;
+        block.ExecutionRequests = original;
+
+        EezEmptyExecutionRequestsProcessor.Instance.ProcessExecutionRequests(block, Substitute.For<IWorldState>(), [], spec);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(block.Header.RequestsHash, commits ? Is.EqualTo(ExecutionRequestExtensions.EmptyRequestsHash) : Is.Null);
+            Assert.That(block.ExecutionRequests, commits ? Is.Empty : Is.SameAs(original));
+        }
+    }
 
     [Test]
     public void Rules_CopyPreservesIdentityAndLeavesLegacyUnchanged()

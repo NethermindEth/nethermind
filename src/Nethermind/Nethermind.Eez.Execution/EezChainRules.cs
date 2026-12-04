@@ -57,6 +57,7 @@ public sealed class EezChainRules
     public static EezChainRules FromGenesis(JsonElement genesis)
     {
         JsonElement config = ReadConfig(genesis);
+        EezExecutionProfile.EnsureSupportedL2Forks(in config);
         EezExecutionProfile profile = EezExecutionProfile.ReadId(in config) switch
         {
             Rollup0ExecutionProfile.ProfileId => Rollup0ExecutionProfile.Instance,
@@ -78,6 +79,7 @@ public sealed class EezChainRules
         using JsonDocument document = ReadGenesisFile(path);
         JsonElement genesis = document.RootElement;
         JsonElement config = ReadConfig(genesis);
+        EezExecutionProfile.EnsureSupportedL2Forks(in config);
         return EezExecutionProfile.ReadId(in config) == profile.Id ? profile.ReadGenesis(in genesis, in config) : null;
     }
 
