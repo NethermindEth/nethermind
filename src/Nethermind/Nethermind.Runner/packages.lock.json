@@ -475,6 +475,7 @@
         "type": "Project",
         "dependencies": {
           "Nethermind.Core": "[2.4.0-preview, )",
+          "Nethermind.Core.Hosting": "[2.4.0-preview, )",
           "Nethermind.Network.Enr": "[2.4.0-preview, )",
           "NonBlocking": "[2.1.2, )",
           "System.Configuration.ConfigurationManager": "[11.0.0, )"
@@ -529,16 +530,22 @@
       "nethermind.core": {
         "type": "Project",
         "dependencies": {
-          "Autofac": "[9.3.4, )",
-          "Autofac.Extensions.DependencyInjection": "[11.0.2, )",
           "FastEnum": "[2.0.8, )",
           "Microsoft.IO.RecyclableMemoryStream": "[3.0.1, )",
-          "Microsoft.IdentityModel.JsonWebTokens": "[8.23.0, )",
           "Nethermind.Crypto.SecP256k1": "[0.8.0.52, )",
           "Nethermind.Logging": "[2.4.0-preview, )",
           "Nethermind.Numerics.Int256": "[1.15.0, )",
           "Nethermind.Serialization.Ssz": "[2.4.0-preview, )",
-          "NonBlocking": "[2.1.2, )",
+          "NonBlocking": "[2.1.2, )"
+        }
+      },
+      "nethermind.core.hosting": {
+        "type": "Project",
+        "dependencies": {
+          "Autofac": "[9.3.4, )",
+          "Autofac.Extensions.DependencyInjection": "[11.0.2, )",
+          "Microsoft.IdentityModel.JsonWebTokens": "[8.23.0, )",
+          "Nethermind.Core": "[2.4.0-preview, )",
           "Testably.Abstractions": "[10.4.0, )"
         }
       },

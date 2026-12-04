@@ -20,6 +20,7 @@ Microsoft.IdentityModel.JsonWebTokens.dll
 Microsoft.IdentityModel.Logging.dll
 Microsoft.IdentityModel.Tokens.dll
 Nethermind.Config.dll
+Nethermind.Core.Hosting.dll
 Nethermind.Core.dll
 Nethermind.Crypto.Bls.dll
 Nethermind.Crypto.SecP256k1.dll

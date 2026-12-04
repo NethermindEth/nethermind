@@ -10,6 +10,7 @@
     <Project Path="../../src/Nethermind/Nethermind.Consensus.Clique/Nethermind.Consensus.Clique.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Consensus.Ethash/Nethermind.Consensus.Ethash.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Consensus/Nethermind.Consensus.csproj" />
+    <Project Path="../../src/Nethermind/Nethermind.Core.Hosting/Nethermind.Core.Hosting.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Core/Nethermind.Core.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Crypto.Protection/Nethermind.Crypto.Protection.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Crypto/Nethermind.Crypto.csproj" />

@@ -144,6 +144,7 @@
   <Project Path="Nethermind.Consensus.Clique/Nethermind.Consensus.Clique.csproj" />
   <Project Path="Nethermind.Consensus.Ethash/Nethermind.Consensus.Ethash.csproj" />
   <Project Path="Nethermind.Consensus/Nethermind.Consensus.csproj" />
+  <Project Path="Nethermind.Core.Hosting/Nethermind.Core.Hosting.csproj" />
   <Project Path="Nethermind.Core/Nethermind.Core.csproj" />
   <Project Path="Nethermind.Crypto.Protection/Nethermind.Crypto.Protection.csproj" />
   <Project Path="Nethermind.Crypto/Nethermind.Crypto.csproj" />
