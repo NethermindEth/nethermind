@@ -1720,6 +1720,8 @@ public class ArkivChainTests
             Assert.That(probe.Calls, Is.EqualTo(callsAfterReorg), "no copy was started");
             Assert.That(ServedEntries(), Is.Empty);
         }
+        // The attempt still counts at 12, the head it was queued at, so a request at the new head starts nothing.
+        Assert.That(RequestsStartNoCopy(chain, 7, probe, callsAfterReorg), Is.True);
     }
 
     /// <summary>The lock every store operation takes; a test holding it keeps a queued copy from starting.</summary>
