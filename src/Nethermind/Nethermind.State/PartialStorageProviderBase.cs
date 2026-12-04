@@ -12,6 +12,11 @@ using Nethermind.Core.Resettables;
 using Nethermind.Evm.Tracing.State;
 using Nethermind.Int256;
 using Nethermind.Logging;
+#if ZK_EVM
+using JournalPosition = nint;
+#else
+using JournalPosition = byte;
+#endif
 
 namespace Nethermind.State
 {
@@ -31,7 +36,7 @@ namespace Nethermind.State
         [InlineArray(CachedPositions)]
         private struct JournalPositions
         {
-            private nint _first;
+            private JournalPosition _first;
         }
 
         private JournalPositions _positions;
@@ -289,7 +294,7 @@ namespace Nethermind.State
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void RememberPosition(in StorageCell cell, nint position)
         {
-            if (_changes.Count <= CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = position;
+            if (_changes.Count <= CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = (JournalPosition)position;
             else
             {
                 _largePosition = position;
@@ -317,7 +322,7 @@ namespace Nethermind.State
 
             int index = _changes.Count;
             head = (nint)(uint)index;
-            if (index < CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = (nint)(uint)index;
+            if (index < CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = (JournalPosition)(uint)index;
             else _largePosition = -1;
             CollectionsMarshal.SetCount(_changes, index + 1);
             CollectionsMarshal.AsSpan(_changes)[index].SetUpdate(in cell, in value, prevIdx, originalIdx);
