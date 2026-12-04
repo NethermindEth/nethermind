@@ -12,6 +12,12 @@ using Nethermind.Int256;
 
 namespace Nethermind.Consensus.Tracing;
 
+internal sealed class CallBatchPreparation
+{
+    public bool CanReuse { get; set; }
+    public bool Prepared { get; set; }
+}
+
 /// <summary>Marks completion of a requested transaction without changing the block presented to tracers.</summary>
 public sealed class TransactionTraceBoundary : IBlockTracer
 {
@@ -33,6 +39,7 @@ public sealed class TransactionTraceBoundary : IBlockTracer
     private bool _suppressed;
     internal bool IsComplete { get; private set; }
     internal IBlockTracer Inner => _inner;
+    internal CallBatchPreparation? CallBatch { get; set; }
 
     internal IPrefixStateSeedSource? Seeds => _seeds;
     internal Block? SeedBlock { get; private init; }

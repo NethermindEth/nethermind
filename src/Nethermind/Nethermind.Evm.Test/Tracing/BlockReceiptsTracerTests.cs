@@ -183,6 +183,24 @@ namespace Nethermind.Evm.Test.Tracing
         }
 
         [Test]
+        public void Fee_tracer_skips_output_unless_a_derived_tracer_may_read_it([Values] bool derived)
+        {
+            Transaction tx = Build.A.Transaction.TestObject;
+            using BlockReceiptsTracer tracer = new();
+            tracer.SetOtherTracer(derived ? new DerivedFeesTracer() : new FeesTracer());
+            tracer.StartNewBlockTrace(Build.A.Block.WithTransactions(tx).TestObject);
+            tracer.StartNewTxTrace(tx);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(tracer.IsTracingOutput, Is.EqualTo(derived));
+                Assert.That(tracer.IsTracingFees, Is.True);
+            }
+        }
+
+        private sealed class DerivedFeesTracer : FeesTracer;
+
+        [Test]
         public void Reads_the_transaction_output_for_a_composite_of_block_tracers()
         {
             Transaction tx = Build.A.Transaction.TestObject;

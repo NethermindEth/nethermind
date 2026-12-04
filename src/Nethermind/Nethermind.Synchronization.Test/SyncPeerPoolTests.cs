@@ -212,6 +212,41 @@ public class SyncPeerPoolTests
     }
 
     [Test]
+    public async Task Peer_total_difficulty_is_derived_locally_for_its_head_only([Values] bool headIsGenesis)
+    {
+        await using Context ctx = new();
+        ctx.Pool.Start();
+        BlockHeader genesis = Build.A.BlockHeader.WithNumber(0).WithDifficulty(1000).TestObject;
+        BlockHeader child = Build.A.BlockHeader.WithParent(genesis).WithDifficulty(1000).TestObject;
+        BlockHeader head = headIsGenesis ? genesis : child;
+        BlockHeader sibling = headIsGenesis
+            ? Build.A.BlockHeader.WithNumber(0).WithDifficulty(500).TestObject
+            : Build.A.BlockHeader.WithParent(genesis).WithDifficulty(500).TestObject;
+        ctx.BlockTree.Genesis.Returns(genesis);
+        ctx.BlockTree.FindHeader(genesis.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(genesis);
+        ctx.BlockTree.FindHeader(child.Hash!, Arg.Any<BlockTreeLookupOptions>(), Arg.Any<ulong?>()).Returns(child);
+        ctx.BlockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == genesis.Hash)).Returns((UInt256?)1000);
+
+        SimpleSyncPeerMock peer = new(TestItem.PublicKeyA) { HeadHash = head.Hash!, TotalDifficulty = UInt256.MaxValue };
+        ctx.Pool.AddPeer(peer);
+        ctx.Pool.UpdateSyncPeerHeadIfHeaderIsBetter(peer, sibling);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(peer.TotalDifficulty, Is.EqualTo(headIsGenesis ? (UInt256)1000 : (UInt256)2000));
+            Assert.That(peer.HeadHash, Is.EqualTo(head.Hash));
+            Assert.That(peer.HeadNumber, Is.EqualTo(head.Number));
+        }
+
+        if (headIsGenesis)
+        {
+            peer.HeadHash = sibling.Hash!;
+            ctx.Pool.UpdateSyncPeerHeadIfHeaderIsBetter(peer, sibling);
+            Assert.That(peer.TotalDifficulty, Is.EqualTo((UInt256)1000), "a foreign genesis advertised as the peer's head must not set its total difficulty");
+        }
+    }
+
+    [Test]
     public async Task Cannot_add_when_not_started()
     {
         await using Context ctx = new();

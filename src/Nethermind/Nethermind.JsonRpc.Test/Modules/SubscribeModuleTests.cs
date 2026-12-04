@@ -122,6 +122,49 @@ namespace Nethermind.JsonRpc.Test.Modules
             _filterStore.Dispose();
         }
 
+        [TestCase("logs", "ReceiptsInserted")]
+        [TestCase("transactionReceipts", "ReceiptsInserted")]
+        [TestCase("newHeads", "BlockAddedToMain")]
+        [TestCase("newPendingTransactions", "NewPending")]
+        [TestCase("droppedPendingTransactions", "EvictedPending")]
+        [TestCase("syncing", "NewBestSuggestedBlock")]
+        [TestCase("syncing", "NewHeadBlock")]
+        public void Factory_attaches_one_handler_until_the_last_subscriber_leaves(string kind, string eventName)
+        {
+            IReceiptMonitor monitor = Substitute.For<IReceiptMonitor>();
+            SubscriptionFactory factory = new();
+            factory.RegisterStandardEthSubscriptions(_blockTree, _logManager, _specProvider, monitor, _filterStore,
+                _txPool, _ethSyncingInfo, new BlockForRpcFactory(_blockTree), new BlocksConfig().SecondsPerSlot);
+            object source = kind switch
+            {
+                "logs" or "transactionReceipts" => monitor,
+                "newPendingTransactions" or "droppedPendingTransactions" => _txPool,
+                _ => _blockTree
+            };
+
+            CheckHandlers(0, 0);
+            using Subscription first = factory.CreateSubscription(_jsonRpcDuplexClient, kind, null);
+            using Subscription second = factory.CreateSubscription(_jsonRpcDuplexClient, kind, null);
+            CheckHandlers(1, 0);
+            first.Dispose();
+            first.Dispose();
+            CheckHandlers(1, 0);
+            second.Dispose();
+            CheckHandlers(1, 1);
+            using Subscription next = factory.CreateSubscription(_jsonRpcDuplexClient, kind, null);
+            CheckHandlers(2, 1);
+
+            void CheckHandlers(int added, int removed)
+            {
+                string[] calls = [.. source.ReceivedCalls().Select(c => c.GetMethodInfo().Name)];
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(calls.Count(n => n == "add_" + eventName), Is.EqualTo(added));
+                    Assert.That(calls.Count(n => n == "remove_" + eventName), Is.EqualTo(removed));
+                }
+            }
+        }
+
         private static void AssertDelivery(WaitHandle received, bool shouldReceiveResult) =>
             Assert.That(received.WaitOne(shouldReceiveResult ? DeliveryTimeout : NoDeliveryWait), Is.EqualTo(shouldReceiveResult));
 
@@ -1452,6 +1495,37 @@ namespace Nethermind.JsonRpc.Test.Modules
         }
 
         [Test]
+        public async Task SyncingSubscription_coalesces_block_events_during_a_sample_into_one_followup()
+        {
+            IEthSyncingInfo info = Substitute.For<IEthSyncingInfo>();
+            BlockEventArgs block = new(Build.A.Block.TestObject);
+            using SemaphoreSlim followups = new(0);
+            info.GetFullInfo().Returns(
+                _ =>
+                {
+                    _blockTree.NewHeadBlock += Raise.EventWith(_blockTree, block);
+                    _blockTree.NewBestSuggestedBlock += Raise.EventWith(_blockTree, block);
+                    return SyncingResult.NotSyncing;
+                },
+                _ =>
+                {
+                    followups.Release();
+                    return SyncingResult.NotSyncing;
+                });
+            using SyncingSubscription subscription = new(_jsonRpcDuplexClient, _blockTree, info, _logManager);
+
+            _blockTree.NewHeadBlock += Raise.EventWith(_blockTree, block);
+
+            bool resampled = await followups.WaitAsync(DeliveryTimeout);
+            bool sampledAgain = await followups.WaitAsync(NoDeliveryWait);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(resampled, Is.True, "events during the first sample request a follow-up");
+                Assert.That(sampledAgain, Is.False, "both events share that follow-up");
+            }
+        }
+
+        [Test]
         public async Task SyncingSubscription_creating_result()
         {
             BlockHeader blockHeader = Build.A.BlockHeader.TestObject;
@@ -1752,6 +1826,16 @@ namespace Nethermind.JsonRpc.Test.Modules
                 Assert.That(() => manager.AddSubscription(otherAnonymousClient, "newHeads"),
                     Throws.TypeOf<LimitExceededException>().With.Message.EqualTo("Too many subscriptions. The node limit is 1."));
             }
+        }
+
+        [Test]
+        public async Task Subscription_forwards_state_and_argument_to_queued_send()
+        {
+            using QueueingSubscription subscription = new(Substitute.For<IJsonRpcDuplexClient>());
+            TaskCompletionSource<long> sent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            subscription.Queue(sent, long.MaxValue);
+
+            Assert.That(await sent.Task.WaitAsync(TimeSpan.FromSeconds(10)), Is.EqualTo(long.MaxValue));
         }
 
         [Test]
@@ -2205,6 +2289,12 @@ namespace Nethermind.JsonRpc.Test.Modules
             public override string Type => "test";
 
             public void Queue() => ScheduleAction(() => JsonRpcDuplexClient.SendJsonRpcResult(new JsonRpcResult()));
+
+            public void Queue(TaskCompletionSource<long> sent, long argument) => ScheduleAction(static (completion, value) =>
+            {
+                completion.SetResult(value);
+                return Task.CompletedTask;
+            }, sent, argument);
         }
 
         private sealed class TrackingSubscription(IJsonRpcDuplexClient jsonRpcDuplexClient) : Subscription(jsonRpcDuplexClient, MaxQueuedBlocks)

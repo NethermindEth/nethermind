@@ -36,7 +36,7 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     /// <summary>Distinct chargeable declared reads recorded by worker coverage for this slice.</summary>
     public ulong CoveredStorageReads { get; set; }
 
-    private readonly Dictionary<AddressAsKey, AccountChangesAtIndex> _accountChanges = [with(GenericEqualityComparer.GetOptimized<AddressAsKey>())];
+    private readonly OptimizedDictionary<AddressAsKey, AccountChangesAtIndex> _accountChanges = [with(GenericEqualityComparer.GetOptimized<AddressAsKey>())];
     private readonly List<Change> _changes = [with(initialChangeCapacity)];
     private ulong _storageJournalEpoch;
 
@@ -57,7 +57,7 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     /// <summary>Undo-journal entries the slice holds without growing; <see cref="Clear"/> keeps it.</summary>
     public int ChangeCapacity => _changes.Capacity;
 
-    public Dictionary<AddressAsKey, AccountChangesAtIndex>.ValueCollection AccountChanges => _accountChanges.Values;
+    public OptimizedDictionary<AddressAsKey, AccountChangesAtIndex>.ValueCollection AccountChanges => _accountChanges.Values;
     public int AccountCount => _accountChanges.Count;
     public bool HasAccount(Address address) => _accountChanges.ContainsKey(address);
     public AccountChangesAtIndex? GetAccountChanges(Address address)
@@ -394,7 +394,7 @@ public class BlockAccessListAtIndex(int initialChangeCapacity, int maxPooledAcco
     {
         if (address.Equals(_previousAddress)) return PromoteToLast(address, _previousChanges!);
 
-        ref AccountChangesAtIndex? existing = ref CollectionsMarshal.GetValueRefOrAddDefault(_accountChanges, address, out _);
+        ref AccountChangesAtIndex? existing = ref _accountChanges.GetValueRefOrAddDefault(address, out _);
         // Renting touches only the pool and rented entry, never _accountChanges, so the ref stays valid.
         return PromoteToLast(address, existing ??= RentAccountChanges(address));
     }

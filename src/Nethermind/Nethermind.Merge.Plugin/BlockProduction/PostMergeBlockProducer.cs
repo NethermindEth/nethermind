@@ -41,6 +41,8 @@ namespace Nethermind.Merge.Plugin.BlockProduction
             ConstantDifficulty.Zero,
             blocksConfig)
     {
+        internal override bool SupportsIncrementalPayloads => GetType() == typeof(PostMergeBlockProducer);
+
         /// <remarks>Every prepared block records the inclusion list, so the entries still missing after the main
         /// transaction loop can be offered again. The fallback payload still has to satisfy the list, so the empty
         /// block also takes its transactions from it even though it skips mempool selection (EIP-7805).</remarks>

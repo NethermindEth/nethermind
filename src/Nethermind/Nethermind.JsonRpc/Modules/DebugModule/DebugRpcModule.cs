@@ -1449,7 +1449,7 @@ public class DebugRpcModule(
                 _logger.Trace($"{nameof(debug_traceCallMany)} completed: {bundles.Length} bundles, {totalTransactions} transactions via simple path");
             }
 
-            return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Success(StreamBundleTraces(bundleTraces, timeout));
+            return ResultWrapper<IEnumerable<IEnumerable<GethLikeTxTrace>>>.Deferred(StreamBundleTraces(bundleTraces, timeout));
         }
         catch
         {
@@ -1478,6 +1478,7 @@ public class DebugRpcModule(
                 _logger)
             {
                 // Bundles without their own block overrides run on the header with the trace options' overrides applied.
+                Header = header,
                 Spec = specProvider.GetSpec(options?.BlockOverrides?.ApplyTo(header) ?? header)
             };
         }
