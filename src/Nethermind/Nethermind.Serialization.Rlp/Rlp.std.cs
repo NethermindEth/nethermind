@@ -4,14 +4,19 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Eip2930;
 using Nethermind.Core.Extensions;
+using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Serialization.Rlp.Eip2930;
+using Nethermind.Serialization.Rlp.Eip7928;
 
 namespace Nethermind.Serialization.Rlp;
 
@@ -57,13 +62,23 @@ public partial class Rlp
         return snapshot;
     }
 
-    private static bool RegisterDefaultDecoders()
+    static partial void RegisterFlavourDecoders()
     {
-        RegisterDecoders(typeof(Rlp).Assembly);
-        RegisterDecoder(typeof(Transaction), TxDecoder.Instance);
-        return true;
+        RegisterDecoder(typeof(AccessList), AccessListDecoder.Instance);
+        RegisterDecoder(typeof(GeneratedTransaction), new GeneratedTxDecoder());
+        RegisterDecoder(typeof(SystemTransaction), new SystemTxDecoder());
+        RegisterDecoder(typeof(TxFrame), TxFrameDecoder.Instance);
+        RegisterDecoder(typeof(TxFrameSignature), TxFrameSignatureDecoder.Instance);
+        RegisterDecoder(typeof(UInt256), UInt256Decoder.Instance);
+        RegisterDecoder(typeof(byte), new ByteStreamDecoder());
+        RegisterDecoder(typeof(short), new ShortStreamDecoder());
+        RegisterDecoder(typeof(ushort), new UShortStreamDecoder());
+        RegisterDecoder(typeof(int), new IntStreamDecoder());
+        RegisterDecoder(typeof(uint), new UIntStreamDecoder());
+        RegisterDecoder(typeof(ulong), new ULongStreamDecoder());
     }
 
+    [RequiresUnreferencedCode("Discovers decoders by reflection over the exported types of the assembly, which trimming can remove.")]
     public static partial void RegisterDecoders(Assembly assembly, bool canOverrideExistingDecoders)
     {
         foreach (Type? type in assembly.GetExportedTypes())

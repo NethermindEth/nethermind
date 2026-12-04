@@ -12,6 +12,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -19,6 +20,7 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Int256;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Rlp.Eip7928;
 
 namespace Nethermind.Serialization.Rlp
 {
@@ -57,6 +59,44 @@ namespace Nethermind.Serialization.Rlp
             _decoderBuilder[key] = decoder;
             Volatile.Write(ref _decodersSnapshot, null);
         }
+
+        /// <summary>Registers the decoders this assembly provides.</summary>
+        /// <remarks>
+        /// The list is explicit rather than discovered by reflection, so trimming, NativeAOT and the zkEVM guest keep
+        /// every decoder. Flavour-specific decoders are added by <see cref="RegisterFlavourDecoders"/>.
+        /// </remarks>
+        private static bool RegisterDefaultDecoders()
+        {
+            RegisterDecoder(typeof(Account), AccountDecoder.Instance);
+            RegisterDecoder(typeof(ReadOnlyAccountChanges), AccountChangesDecoder.Instance);
+            RegisterDecoder(typeof(AuthorizationTuple), new AuthorizationTupleDecoder());
+            RegisterDecoder(typeof(BalanceChange), BalanceChangeDecoder.Instance);
+            RegisterDecoder(typeof(Block), new BlockDecoder());
+            RegisterDecoder(typeof(ReadOnlyBlockAccessList), BlockAccessListDecoder.Instance);
+            RegisterDecoder(typeof(BlockBody), BlockBodyDecoder.Instance);
+            RegisterDecoder(typeof(BlockHeader), new HeaderDecoder());
+            RegisterDecoder(typeof(BlockInfo), BlockInfoDecoder.Instance);
+            RegisterDecoder(typeof(ChainLevelInfo), new ChainLevelDecoder());
+            RegisterDecoder(typeof(CodeChange), CodeChangeDecoder.Instance);
+            RegisterDecoder(typeof(Hash256), KeccakDecoder.Instance);
+            RegisterDecoder(typeof(LogEntry), LogEntryDecoder.Instance);
+            RegisterDecoder(typeof(NonceChange), NonceChangeDecoder.Instance);
+            RegisterDecoder(typeof(ReadOnlySlotChanges), SlotChangesDecoder.Instance);
+            RegisterDecoder(typeof(StorageChange), StorageChangeDecoder.Instance);
+            RegisterDecoder(typeof(Transaction), TxDecoder.Instance);
+            RegisterDecoder(typeof(Withdrawal), new WithdrawalDecoder());
+
+            // Receipt decoders with explicit keys.
+            RegisterDecoder(new RlpDecoderKey(typeof(TxReceipt), RlpDecoderKey.Default), new ReceiptMessageDecoder());
+            RegisterDecoder(new RlpDecoderKey(typeof(TxReceipt), RlpDecoderKey.LegacyStorage), new ReceiptStorageDecoder());
+            RegisterDecoder(new RlpDecoderKey(typeof(TxReceipt), RlpDecoderKey.Storage), CompactReceiptStorageDecoder.Instance);
+            RegisterDecoder(new RlpDecoderKey(typeof(TxReceipt), RlpDecoderKey.Trie), new ReceiptMessageDecoder());
+
+            RegisterFlavourDecoders();
+            return true;
+        }
+
+        static partial void RegisterFlavourDecoders();
 
         public static partial void RegisterDecoders(Assembly assembly, bool canOverrideExistingDecoders = false);
 
