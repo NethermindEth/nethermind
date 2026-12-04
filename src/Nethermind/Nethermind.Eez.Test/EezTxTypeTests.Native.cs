@@ -2,18 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Validators;
 using Nethermind.Core;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Eip2930;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Stateless;
 using Nethermind.Int256;
-using Nethermind.Logging;
 using Nethermind.Serialization.Rlp.TxDecoders;
-using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.TxPool;
 using NUnit.Framework;
@@ -83,18 +79,9 @@ public partial class EezTxTypeTests
     }
 
     [Test]
-    public void CreateEnvironment_UsesOnlySelectedWireProfile([Values] bool native)
+    public void CreateTxValidator_UsesOnlySelectedWireProfile([Values] bool native)
     {
-        EezChainRules rules = native ? NativeTxRules() : EezChainRules.Rollup0;
-        EezStatelessExecutor executor = new(new TestSpecProvider(Osaka.Instance) { ChainId = ChainId }, rules, LimboLogs.Instance);
-        using Witness witness = new()
-        {
-            State = new ArrayPoolList<byte[]>(0),
-            Codes = new ArrayPoolList<byte[]>(0),
-            Keys = new ArrayPoolList<byte[]>(0),
-            Headers = new ArrayPoolList<byte[]>(0)
-        };
-        ITxValidator validator = executor.CreateEnvironment(witness).TxValidator!;
+        ITxValidator validator = EezStatelessExecutor.CreateTxValidator(ChainId, native ? NativeTxRules() : EezChainRules.Rollup0);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(validator.IsWellFormed(NativeEnvelope(false), Osaka.Instance).AsBool(), Is.EqualTo(native));

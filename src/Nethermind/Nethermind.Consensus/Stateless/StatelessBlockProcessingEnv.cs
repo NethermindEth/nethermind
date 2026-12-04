@@ -20,10 +20,8 @@ using Nethermind.Core.Exceptions;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
-using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
-using Nethermind.TxPool;
 
 [assembly: InternalsVisibleTo("Nethermind.Stateless.Executor")]
 
@@ -33,7 +31,8 @@ public partial class StatelessBlockProcessingEnv(
     Witness witness,
     ISpecProvider specProvider,
     ISealValidator sealValidator,
-    ILogManager logManager)
+    ILogManager logManager,
+    BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler? transactionProcessed = null)
 {
     private IBlockProcessor? _blockProcessor;
     private IBlockValidator? _blockValidator;
@@ -61,42 +60,6 @@ public partial class StatelessBlockProcessingEnv(
     // ~0.4 MB zeroed per block (LOH on the host). On the host overflow only costs a re-read; the guest's
     // map takes this as its initial size and grows past it.
     private const int CodeCacheCapacity = 512;
-
-#if ZK_EVM
-    // The guest only executes Ethereum. Constants keep the host extension points out of its AOT call graph.
-    private static ExecutionRequestsOptions ExecutionRequestsOptions =>
-        Nethermind.Consensus.ExecutionRequests.ExecutionRequestsOptions.Default;
-    private const ITransactionProcessorFactory? TransactionProcessorFactory = null;
-    private const ITxValidator? TxValidator = null;
-    private const Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator>? BlockValidatorFactory = null;
-    private const BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler? TransactionProcessedEventHandler = null;
-    private const Func<IBlockProcessor.IBlockTransactionsExecutor, IWorldState, IBlockProcessor.IBlockTransactionsExecutor>? TransactionsExecutorDecorator = null;
-    private const Func<ITransactionProcessor, IWorldState, IBeaconBlockRootHandler>? BeaconBlockRootHandlerFactory = null;
-#else
-    /// <summary>Controls how the request system calls treat an absent request predeploy.</summary>
-    public ExecutionRequestsOptions ExecutionRequestsOptions { get; init; } = ExecutionRequestsOptions.Default;
-
-    /// <summary>Builds the transaction processors; the default executes the Ethereum rules.</summary>
-    public ITransactionProcessorFactory? TransactionProcessorFactory { get; init; }
-
-    /// <summary>Validates block transactions; the default knows only the Ethereum transaction types.</summary>
-    public ITxValidator? TxValidator { get; init; }
-
-    /// <summary>Builds the block validator from the transaction, header and uncles validators.</summary>
-    public Func<ITxValidator, IHeaderValidator, IUnclesValidator, IBlockValidator>? BlockValidatorFactory { get; init; }
-
-    /// <summary>Notified after each transaction, while the world state holds exactly its prefix of the block.</summary>
-    public BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler? TransactionProcessedEventHandler { get; init; }
-
-    /// <summary>
-    /// Wraps the executor of a block's transactions, which starts once the pre-execution system calls are committed,
-    /// over the environment's world state.
-    /// </summary>
-    public Func<IBlockProcessor.IBlockTransactionsExecutor, IWorldState, IBlockProcessor.IBlockTransactionsExecutor>? TransactionsExecutorDecorator { get; init; }
-
-    /// <summary>Builds the EIP-4788 beacon roots handler; the default calls the beacon roots contract.</summary>
-    public Func<ITransactionProcessor, IWorldState, IBeaconBlockRootHandler>? BeaconBlockRootHandlerFactory { get; init; }
-#endif
 
     public IBlockValidator BlockValidator => _blockValidator ??= CreateBlockValidator();
 
@@ -132,10 +95,7 @@ public partial class StatelessBlockProcessingEnv(
     /// Validates <paramref name="suggestedBlock"/> against the witness's last header, its parent, then executes it over
     /// the witness state and validates the result.
     /// </summary>
-    public StatelessBlockProcessingResult Process(Block suggestedBlock, bool validateHashes = true) =>
-        Process(suggestedBlock, validateHashes, null);
-
-    public StatelessBlockProcessingResult Process(Block suggestedBlock, bool validateHashes, IBlockTracer? blockTracer)
+    public StatelessBlockProcessingResult Process(Block suggestedBlock, bool validateHashes = true)
     {
         _ = BlockTree;
         if (_parentHeader is null || suggestedBlock.Header.ParentHash != _parentHeader.Hash)
@@ -160,7 +120,7 @@ public partial class StatelessBlockProcessingEnv(
             try
             {
                 (processedBlock, receipts) = BlockProcessor.ProcessOne(
-                    suggestedBlock, ProcessingOptions.ReadOnlyChain, blockTracer ?? NullBlockTracer.Instance, specProvider.GetSpec(suggestedBlock.Header));
+                    suggestedBlock, ProcessingOptions.ReadOnlyChain, NullBlockTracer.Instance, specProvider.GetSpec(suggestedBlock.Header));
             }
             catch (InvalidBlockException e)
             {
@@ -176,11 +136,21 @@ public partial class StatelessBlockProcessingEnv(
     private IBlockValidator CreateBlockValidator()
     {
         HeaderValidator headerValidator = new(BlockTree, sealValidator, specProvider, logManager);
-        ITxValidator txValidator = TxValidator ?? new TxValidator(specProvider.ChainId);
-        UnclesValidator unclesValidator = new(BlockTree, headerValidator, logManager);
-        return BlockValidatorFactory?.Invoke(txValidator, headerValidator, unclesValidator)
-            ?? new BlockValidator(txValidator, headerValidator, unclesValidator, specProvider, logManager);
+        return CreateBlockValidator(headerValidator, new UnclesValidator(BlockTree, headerValidator, logManager));
     }
+
+    protected virtual IBlockValidator CreateBlockValidator(IHeaderValidator headerValidator, IUnclesValidator unclesValidator) =>
+        new BlockValidator(new TxValidator(specProvider.ChainId), headerValidator, unclesValidator, specProvider, logManager);
+
+    protected virtual ITransactionProcessorFactory? TransactionProcessorFactory => null;
+
+    protected virtual IBlockProcessor.IBlockTransactionsExecutor DecorateTransactionsExecutor(IBlockProcessor.IBlockTransactionsExecutor executor) => executor;
+
+    protected virtual IBeaconBlockRootHandler CreateBeaconBlockRootHandler(ITransactionProcessor transactionProcessor) =>
+        new BeaconBlockRootHandler(transactionProcessor, WorldState);
+
+    protected virtual IExecutionRequestsProcessor CreateExecutionRequestsProcessor(ITransactionProcessor transactionProcessor) =>
+        new ExecutionRequestsProcessor(transactionProcessor);
 
     private BlockProcessor GetProcessor()
     {
@@ -198,14 +168,13 @@ public partial class StatelessBlockProcessingEnv(
             new BalTxProcessorFactory(blockhashProvider, specProvider, logManager,
                 codeInfoRepositoryFactory: state => new CacheCodeInfoRepository(state, new EthereumPrecompileProvider(), _codeCache),
                 transactionProcessorFactory: TransactionProcessorFactory),
-            ExecutionRequestsOptions,
             zeroNonceStorageAccountsTransition: new ZeroNonceStorageAccountsTransition(specProvider, BlockTree)
         );
         BlockProcessor.ParallelBlockValidationTransactionsExecutor txExecutor = new(
             new BlockProcessor.BlockValidationTransactionsExecutor(
                 new ExecuteTransactionProcessorAdapter(txProcessor),
                 WorldState,
-                TransactionProcessedEventHandler
+                transactionProcessed
             ),
             WorldState,
             specProvider,
@@ -217,14 +186,14 @@ public partial class StatelessBlockProcessingEnv(
             specProvider,
             BlockValidator,
             NoBlockRewards.Instance,
-            TransactionsExecutorDecorator?.Invoke(txExecutor, WorldState) ?? txExecutor,
+            DecorateTransactionsExecutor(txExecutor),
             WorldState,
             NullReceiptStorage.Instance,
-            BeaconBlockRootHandlerFactory?.Invoke(txProcessor, WorldState) ?? new BeaconBlockRootHandler(txProcessor, WorldState),
+            CreateBeaconBlockRootHandler(txProcessor),
             new BlockhashStore(WorldState),
             logManager,
             new WithdrawalProcessor(WorldState, logManager),
-            new ExecutionRequestsProcessor(txProcessor, ExecutionRequestsOptions),
+            CreateExecutionRequestsProcessor(txProcessor),
             blockAccessListManager
         );
     }

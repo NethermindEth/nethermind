@@ -7,6 +7,7 @@ using Nethermind.Api.Steps;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BeaconBlockRoot;
 using Nethermind.Config;
+using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Rewards;
 using Nethermind.Consensus.Validators;
@@ -46,7 +47,7 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             .AddDecorator<ISpecProvider, EezSpecProvider>()
             .AddScoped<ITransactionProcessor, EezTransactionProcessor>()
             .AddSingleton<ITransactionProcessorFactory, EezTransactionProcessorFactory>()
-            .AddSingleton(EezExecutionRequests.For(rules))
+            .AddSingleton<IExecutionRequestsProcessor>(EezEmptyExecutionRequestsProcessor.Instance)
             .AddSingleton<IBlockValidator, EezBlockValidator>()
             .AddKeyedSingleton<ITxValidator>(ITxValidator.SpecChangeTxValidatorKey,
                 static ctx => new EezSpecChangeTxValidator(ctx.Resolve<ISpecProvider>().ChainId));

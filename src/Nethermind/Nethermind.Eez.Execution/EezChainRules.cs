@@ -136,9 +136,6 @@ public sealed class EezChainRules
     /// <summary>Whether a block calls the EIP-4788 beacon roots contract; RollupX headers carry a zero root and skip the call.</summary>
     public bool CallsBeaconRootsContract => _policy.CallsConsensusContracts;
 
-    /// <summary>Whether blocks read deposits and request contracts; RollupX blocks never carry requests.</summary>
-    public bool ReadsExecutionRequests => _policy.CallsConsensusContracts;
-
     internal EezChainRules WithoutConsensusLayerCalls() =>
         new(Profile, _policy with { CallsConsensusContracts = false }, Eezl2Address, Schedule, FeeCollector,
             SystemTransactionType, NativeFormat, NativeHistoryOffset);

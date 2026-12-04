@@ -24,18 +24,6 @@ public partial class EezStatelessExecutorTests
     private const string Window84 = "captured-devnet-window-84";
 
     [Test]
-    public void CreateEnvironment_ReusesTheTransactionValidator()
-    {
-        EezStatelessExecutor executor = Executor(Block13, "chain-config.json");
-        EezStatelessBlock block = StatelessFixtures.ReadBlock(Block13, "block-13.rlp", "witness-13.json");
-
-        StatelessBlockProcessingEnv first = executor.CreateEnvironment(block.Witness);
-        StatelessBlockProcessingEnv second = executor.CreateEnvironment(block.Witness);
-
-        Assert.That(second.TxValidator, Is.SameAs(first.TxValidator));
-    }
-
-    [Test]
     public void Execute_RecordedBlock_ReproducesItsHashAndPostStateRoot()
     {
         EezStatelessBlockResult[] results = Executor(Block13, "chain-config.json")

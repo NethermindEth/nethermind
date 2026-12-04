@@ -10,10 +10,7 @@ using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Validators;
-using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
-using Nethermind.Core.ExecutionRequest;
-using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
@@ -167,26 +164,6 @@ public class RollupXExecutionTests
     }
 
     [Test]
-    public void ProcessExecutionRequests_RollupXChain_ReadsNoRequestsEvenWithPredeployCode()
-    {
-        IReleaseSpec spec = _specProvider.GetSpec(new ForkActivation(1));
-        _state.CreateAccount(Eip7002Constants.WithdrawalRequestPredeployAddress, 0);
-        _state.InsertCode(Eip7002Constants.WithdrawalRequestPredeployAddress, InvalidCode, spec);
-        _state.Commit(spec);
-        ITransactionProcessor transactionProcessor = Substitute.For<ITransactionProcessor>();
-        Block block = Build.A.Block.WithNumber(1).TestObject;
-
-        new ExecutionRequestsProcessor(transactionProcessor, EezExecutionRequests.For(Rules)).ProcessExecutionRequests(block, _state, [], spec);
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(block.Header.RequestsHash, Is.EqualTo(ExecutionRequestExtensions.EmptyRequestsHash), "the header still commits to no requests");
-            Assert.That(block.ExecutionRequests, Is.Empty);
-        }
-        transactionProcessor.DidNotReceiveWithAnyArgs().Execute(default!, default!);
-    }
-
-    [Test]
     public void Resolve_RollupXRules_WiresEveryRollupXExecutionRule()
     {
         using IContainer container = new ContainerBuilder()
@@ -200,7 +177,7 @@ public class RollupXExecutionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(scope.Resolve<IBeaconBlockRootHandler>(), Is.SameAs(NoBeaconRootsCall.Instance), "RollupX never calls the beacon roots contract");
-            Assert.That(scope.Resolve<ExecutionRequestsOptions>().ReadsRequests, Is.False, "RollupX blocks carry no requests");
+            Assert.That(scope.Resolve<IExecutionRequestsProcessor>(), Is.SameAs(EezEmptyExecutionRequestsProcessor.Instance), "RollupX blocks carry no requests");
             Assert.That(scope.Resolve<IBlockProcessor.IBlockTransactionsExecutor>(), Is.InstanceOf<ProtocolBalanceCleanup>(), "every block starts with the burn");
             Assert.That(scope.Resolve<ISpecProvider>().GetSpec(new ForkActivation(1)).BaseFeeMaxChangeDenominator, Is.EqualTo((UInt256)50));
             Assert.That(scope.Resolve<IHeaderValidator>(), Is.InstanceOf<RollupXHeaderValidator>(), "headers are held to RollupX's fixed profile");
@@ -208,44 +185,8 @@ public class RollupXExecutionTests
     }
 
     [Test]
-    public void ProcessExecutionRequests_BlockAccessListManager_ReusesRollupXRequestRulesAcrossBlocks()
+    public void StatelessDecorate_RollupX_CapturesThePrefixAfterBurn()
     {
-        using IContainer container = new ContainerBuilder()
-            .AddModule(new TestNethermindModule())
-            .AddModule(EezTestProfiles.CreateModule(new EezConfig(), Rules))
-            .Build();
-        using ILifetimeScope scope = container.BeginLifetimeScope(processing => processing.AddSingleton(_state));
-        IBlockAccessListManager manager = scope.Resolve<IBlockAccessListManager>();
-
-        for (ulong number = 1; number <= 2; number++)
-        {
-            Block block = Build.A.Block.WithNumber(number).TestObject;
-            manager.PrepareForProcessing(block, Amsterdam.Instance, ProcessingOptions.ProducingBlock);
-            manager.SetBlockExecutionContext(new BlockExecutionContext(block.Header, Amsterdam.Instance));
-            manager.Setup(block);
-            Assert.That(manager.Enabled, Is.True, "precondition: the block uses the BAL execution path");
-
-            manager.ProcessExecutionRequests(block, [], Amsterdam.Instance);
-
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(block.Header.RequestsHash, Is.EqualTo(ExecutionRequestExtensions.EmptyRequestsHash),
-                    "RollupX does not dequeue consensus requests through the cached processor");
-                Assert.That(block.ExecutionRequests, Is.Empty, "the request policy survives processor reuse");
-            }
-        }
-    }
-
-    [Test]
-    public void CreateStatelessEnvironment_RollupX_WiresRulesAndCapturesThePrefixAfterBurn()
-    {
-        using Witness witness = new()
-        {
-            State = new ArrayPoolList<byte[]>(0),
-            Codes = new ArrayPoolList<byte[]>(0),
-            Keys = new ArrayPoolList<byte[]>(0),
-            Headers = new ArrayPoolList<byte[]>(0),
-        };
         IReleaseSpec spec = _specProvider.GetSpec(new ForkActivation(1));
         _state.CreateAccount(EezConstants.RollupXEezl2Address, 5);
         _state.InsertCode(EezConstants.RollupXEezl2Address, InvalidCode, spec);
@@ -268,14 +209,8 @@ public class RollupXExecutionTests
                 _state.RecalculateStateRoot();
                 capturedPrefix = _state.StateRoot;
             });
-        EezStatelessExecutor executor = new(_specProvider, Rules, LimboLogs.Instance);
-        StatelessBlockProcessingEnv env = executor.CreateEnvironment(witness, transactionsExecutorDecorator: (_, _) => probe);
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(env.ExecutionRequestsOptions.ReadsRequests, Is.False);
-            Assert.That(env.BeaconBlockRootHandlerFactory!(Substitute.For<ITransactionProcessor>(), _state), Is.SameAs(NoBeaconRootsCall.Instance));
-        }
-        IBlockProcessor.IBlockTransactionsExecutor decorated = env.TransactionsExecutorDecorator!(Substitute.For<IBlockProcessor.IBlockTransactionsExecutor>(), _state);
+        IBlockProcessor.IBlockTransactionsExecutor decorated = new EezStatelessExecutor(_specProvider, Rules, LimboLogs.Instance)
+            .Decorate(Substitute.For<IBlockProcessor.IBlockTransactionsExecutor>(), _state, (_, _) => probe);
         decorated.ProcessTransactions(Build.A.Block.WithNumber(1).TestObject, ProcessingOptions.None, new BlockReceiptsTracer());
         Assert.That(capturedPrefix, Is.EqualTo(expectedPrefix), "the pre-execution checkpoint decorator sees the independently constructed post-burn state");
     }

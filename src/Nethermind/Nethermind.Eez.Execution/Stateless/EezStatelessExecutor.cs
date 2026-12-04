@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using Nethermind.Blockchain.BeaconBlockRoot;
+using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Processing;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Consensus.Validators;
@@ -17,6 +19,7 @@ using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Logging;
 using Nethermind.Serialization.FluentRlp;
+using Nethermind.Trie.Pruning;
 using Nethermind.TxPool;
 
 namespace Nethermind.Eez.Execution.Stateless;
@@ -101,19 +104,10 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
         BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler? transactionProcessed,
         Func<IBlockProcessor.IBlockTransactionsExecutor, IWorldState, IBlockProcessor.IBlockTransactionsExecutor>? transactionsExecutorDecorator,
         NativeCheckpointProjection? projection = null) =>
-        new(witness, specProvider, Always.Valid, logManager)
-        {
-            TransactionProcessorFactory = processorFactory,
-            WorldStateScopeProviderFactory = projection is null ? null : projection.CreateProvider,
-            TxValidator = _txValidator,
-            BlockValidatorFactory = _blockValidatorFactory,
-            ExecutionRequestsOptions = EezExecutionRequests.For(rules),
-            TransactionProcessedEventHandler = transactionProcessed,
-            TransactionsExecutorDecorator = (inner, worldState) => Decorate(inner, worldState, transactionsExecutorDecorator),
-            BeaconBlockRootHandlerFactory = rules.CallsBeaconRootsContract ? null : static (_, _) => NoBeaconRootsCall.Instance,
-        };
+        new Environment(this, witness, specProvider, logManager, rules.CallsBeaconRootsContract, processorFactory, transactionProcessed,
+            transactionsExecutorDecorator, projection);
 
-    private IBlockProcessor.IBlockTransactionsExecutor Decorate(IBlockProcessor.IBlockTransactionsExecutor inner, IWorldState worldState,
+    internal IBlockProcessor.IBlockTransactionsExecutor Decorate(IBlockProcessor.IBlockTransactionsExecutor inner, IWorldState worldState,
         Func<IBlockProcessor.IBlockTransactionsExecutor, IWorldState, IBlockProcessor.IBlockTransactionsExecutor>? decorator)
     {
         IBlockProcessor.IBlockTransactionsExecutor decorated = decorator?.Invoke(inner, worldState) ?? inner;
@@ -182,7 +176,7 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
         }
     }
 
-    private static ITxValidator CreateTxValidator(ulong chainId, EezChainRules rules)
+    internal static ITxValidator CreateTxValidator(ulong chainId, EezChainRules rules)
     {
         TxValidator txValidator = new(chainId);
         ITxValidator systemValidator = EezTxType.CreateValidator(chainId, rules);
@@ -245,5 +239,30 @@ public sealed partial class EezStatelessExecutor(ISpecProvider specProvider, Eez
             throw new EezStatelessException(EezStatelessFailure.Rejected,
                 $"Block {next.Block.Number} does not build on block {previous.Block.Number}.");
         }
+    }
+
+    private sealed class Environment(EezStatelessExecutor executor, Witness witness, ISpecProvider specProvider, ILogManager logManager,
+        bool callsBeaconRoots, ITransactionProcessorFactory processorFactory,
+        BlockProcessor.BlockValidationTransactionsExecutor.ITransactionProcessedEventHandler? transactionProcessed,
+        Func<IBlockProcessor.IBlockTransactionsExecutor, IWorldState, IBlockProcessor.IBlockTransactionsExecutor>? decorator,
+        NativeCheckpointProjection? projection)
+        : StatelessBlockProcessingEnv(witness, specProvider, Always.Valid, logManager, transactionProcessed)
+    {
+        protected override ITransactionProcessorFactory TransactionProcessorFactory => processorFactory;
+
+        protected override IBlockValidator CreateBlockValidator(IHeaderValidator headerValidator, IUnclesValidator unclesValidator) =>
+            executor._blockValidatorFactory(executor._txValidator, headerValidator, unclesValidator);
+
+        protected override IBlockProcessor.IBlockTransactionsExecutor DecorateTransactionsExecutor(IBlockProcessor.IBlockTransactionsExecutor inner) =>
+            executor.Decorate(inner, WorldState, decorator);
+
+        protected override IBeaconBlockRootHandler CreateBeaconBlockRootHandler(ITransactionProcessor transactionProcessor) =>
+            callsBeaconRoots ? base.CreateBeaconBlockRootHandler(transactionProcessor) : NoBeaconRootsCall.Instance;
+
+        protected override IExecutionRequestsProcessor CreateExecutionRequestsProcessor(ITransactionProcessor transactionProcessor) =>
+            EezEmptyExecutionRequestsProcessor.Instance;
+
+        protected override IWorldStateScopeProvider CreateScopeProvider(ITrieStore trieStore, IKeyValueStoreWithBatching codeDb) =>
+            projection?.CreateProvider(trieStore, codeDb) ?? base.CreateScopeProvider(trieStore, codeDb);
     }
 }

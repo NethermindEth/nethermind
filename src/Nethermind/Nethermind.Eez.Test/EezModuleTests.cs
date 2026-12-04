@@ -28,7 +28,6 @@ using Nethermind.Eez.Proving;
 using Nethermind.Eez.Sequencer;
 using Nethermind.Merge.Plugin;
 using NSubstitute;
-using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.KeyStore;
@@ -271,20 +270,20 @@ public class EezModuleTests
         }
     }
 
-    [TestCase(false, TestName = "ScopedProcessor")]
-    [TestCase(true, TestName = "OptionsForBlockAccessListExecution")]
-    public void Resolve_ExecutionRequestsProcessor_SkipsCodelessRequestContracts(bool fromOptions)
+    [Test]
+    public void Resolve_ExecutionRequestsProcessor_CommitsToNoRequests()
     {
-        IExecutionRequestsProcessor processor = fromOptions
-            ? new ExecutionRequestsProcessor(_scope.Resolve<ITransactionProcessor>(), _scope.Resolve<ExecutionRequestsOptions>())
-            : _scope.Resolve<IExecutionRequestsProcessor>();
+        IExecutionRequestsProcessor processor = _scope.Resolve<IExecutionRequestsProcessor>();
         using IDisposable stateScope = _codelessState.BeginScope(IWorldState.PreGenesis);
         Block block = Build.A.Block.WithNumber(1).TestObject;
-        _scope.Resolve<ITransactionProcessor>().SetBlockExecutionContext(new BlockExecutionContext(block.Header, Osaka.Instance));
 
-        Assert.That(() => processor.ProcessExecutionRequests(block, _codelessState, [], Osaka.Instance), Throws.Nothing,
-            "every construction path receives the EEZ options");
-        Assert.That(block.Header.RequestsHash, Is.EqualTo(ExecutionRequestExtensions.EmptyRequestsHash),
-            "codeless predeploys contribute no requests");
+        processor.ProcessExecutionRequests(block, _codelessState, [], Osaka.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(processor, Is.SameAs(EezEmptyExecutionRequestsProcessor.Instance));
+            Assert.That(block.Header.RequestsHash, Is.EqualTo(ExecutionRequestExtensions.EmptyRequestsHash),
+                "codeless predeploys contribute no requests");
+        }
     }
 }

@@ -6,7 +6,6 @@ namespace Nethermind.Core;
 public static class TxTypeExtensions
 {
     // Frame transactions (EIP-8141) carry EIP-1559 fee fields but have no access list field.
-    // Allowlists, so a plugin-registered transaction type gets none of these semantics by default.
     public static bool SupportsAccessList(this TxType txType)
         => txType is TxType.AccessList or TxType.EIP1559 or TxType.Blob or TxType.SetCode;
 

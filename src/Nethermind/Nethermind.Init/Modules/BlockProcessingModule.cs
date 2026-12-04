@@ -77,9 +77,7 @@ public class BlockProcessingModule(IInitConfig initConfig, IBlocksConfig blocksC
             .AddScoped<IBlockProcessor, StandardBlockProcessor>()
             .AddScoped<IWithdrawalProcessor, WithdrawalProcessor>()
             .AddSingleton<IWithdrawalProcessorFactory, WithdrawalProcessorFactory>()
-            .AddSingleton(ExecutionRequestsOptions.Default)
-            .AddScoped<IExecutionRequestsProcessor, ITransactionProcessor, ExecutionRequestsOptions>(
-                static (transactionProcessor, options) => new ExecutionRequestsProcessor(transactionProcessor, options))
+            .AddScoped<IExecutionRequestsProcessor, ExecutionRequestsProcessor>()
 
             .AddScoped<CodeInfoRepositoryFactory, IPrecompileProvider, ICodeCache>((precompileProvider, codeCache) =>
                 worldState => new CacheCodeInfoRepository(worldState, precompileProvider, codeCache))

@@ -33,14 +33,14 @@ public partial class EezL2SystemCallsTests
         [Eip4788Constants.BeaconRootsAddress, Eip7002Constants.WithdrawalRequestPredeployAddress, Eip7251Constants.ConsolidationRequestPredeployAddress];
     private static readonly byte[] Counter = [0x5f, 0x54, 0x60, 1, 0x01, 0x5f, 0x55, 0x5f, 0x5f, 0xf3];
 
-    [TestCase("ethereum", false, 11)]
-    [TestCase("legacy", false, 11)]
-    [TestCase("l2", false, 10)]
-    [TestCase("l2", true, 10)]
-    public void Process_EmptyBlock_PreservesHistoryAndSelectedConsensusRules(string profile, bool missingProofs, int expected)
+    [TestCase("ethereum", false, 11, 11)]
+    [TestCase("legacy", false, 11, 10)]
+    [TestCase("l2", false, 10, 10)]
+    [TestCase("l2", true, 10, 10)]
+    public void Process_EmptyBlock_PreservesHistoryAndSelectedConsensusRules(string profile, bool missingProofs, int beaconRoots, int requests)
     {
         UInt256[] counters = Process(profile, missingProofs);
-        Assert.That(counters, Is.EqualTo(new UInt256[] { (uint)expected, (uint)expected, (uint)expected }),
+        Assert.That(counters, Is.EqualTo(new UInt256[] { (uint)beaconRoots, (uint)requests, (uint)requests }),
             "actual predeploy code writes in the controls but is never read or executed in the selected L2 mode");
     }
 
@@ -57,8 +57,8 @@ public partial class EezL2SystemCallsTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That((selected.Eezl2Address, selected.FeeCollector, selected.Schedule), Is.EqualTo((original.Eezl2Address, original.FeeCollector, original.Schedule)));
-            Assert.That((selected.CallsBeaconRootsContract, selected.ReadsExecutionRequests), Is.EqualTo((false, false)));
-            Assert.That((original.CallsBeaconRootsContract, original.ReadsExecutionRequests), Is.EqualTo((true, true)));
+            Assert.That(selected.CallsBeaconRootsContract, Is.False);
+            Assert.That(original.CallsBeaconRootsContract, Is.True);
         }
     }
 
