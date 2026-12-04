@@ -131,6 +131,7 @@ jobs:
               Nethermind.Network.Dns.Test
               Nethermind.PortfolioViewer.Plugin.Test
               Nethermind.Wallet.Test
+              Nevm.Test
         chunk: ['']
         exclude: # These projects are chunked on slower runners (see include block) to stay within the 15-minute job budget.
           - runner: ubuntu-24.04-arm

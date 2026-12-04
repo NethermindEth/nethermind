@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -28,8 +29,7 @@ namespace Nevm;
 /// storage, transaction or receipt roots.
 /// </para>
 /// <para>
-/// Not thread-safe: use one instance per thread. Instances do not share mutable state, so each thread may run its
-/// own instance over its own state source; a state source must not be shared between instances that run
+/// Not thread-safe: use one instance per thread, and do not share a state source between instances that run
 /// concurrently.
 /// </para>
 /// </remarks>
@@ -70,17 +70,29 @@ public sealed class NevmEngine
     /// <param name="options">The chain id, fork and precompiles; fixed for the life of the engine.</param>
     /// <param name="db">The state source, such as an <see cref="InMemoryDb"/>; <see cref="Transact"/> writes to it.</param>
     /// <remarks>
-    /// On forks with EIP-4844 this starts loading the KZG trusted setup in the background, once per process; the first
-    /// point evaluation waits for it.
+    /// When the fork has EIP-4844, or <see cref="NevmOptions.ExtraPrecompiles"/> includes the point evaluation
+    /// precompile, this starts loading the KZG trusted setup in the background, once per process; the first point
+    /// evaluation waits for it.
     /// </remarks>
     /// <exception cref="ArgumentException">An address in <see cref="NevmOptions.ExtraPrecompiles"/> cannot be a precompile.</exception>
     public static NevmEngine Create(NevmOptions options, IWorldStateScopeProvider db)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(db);
-        if (options.Spec.IsEip4844Enabled)
+        if (options.Spec.IsEip4844Enabled || HasPointEvaluation(options.ExtraPrecompiles))
             _ = KzgPolynomialCommitments.InitializeAsync();
         return new NevmEngine(options, db);
+    }
+
+    private static bool HasPointEvaluation(IReadOnlyDictionary<Address, IPrecompile>? precompiles)
+    {
+        if (precompiles is null) return false;
+        foreach (IPrecompile precompile in precompiles.Values)
+        {
+            if (precompile is KzgPointEvaluationPrecompile) return true;
+        }
+
+        return false;
     }
 
     /// <summary>The block environment of the next transactions; defaults to a <see cref="NevmBlock"/> with its defaults.</summary>

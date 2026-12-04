@@ -302,9 +302,7 @@ public class NevmEngineTests
         yield return new TestCaseData(At("09"),
             Hex("0000000c48c9bdf267e6096a3ba7ca8485ae67bb2bf894fe72f36e3cf1361d5f3af54fa5d182e6ad7f520e511f6c3e2b8c68059b6bbd41fbabd9831f79217e1319cde05b61626300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000300000000000000000000000000000001"),
             Hex("ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923")).SetName("blake2f");
-        yield return new TestCaseData(At("0a"), PointEvaluationOfTheZeroPolynomial(),
-            Hex("0000000000000000000000000000000000000000000000000000000000001000" +
-                "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001")).SetName("kzg-point-evaluation");
+        yield return new TestCaseData(At("0a"), PointEvaluationOfTheZeroPolynomial(), PointEvaluationSuccess).SetName("kzg-point-evaluation");
         yield return new TestCaseData(At("0b"),
             Hex("0000000000000000000000000000000017f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb0000000000000000000000000000000008b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e100000000000000000000000000000000112b98340eee2777cc3c14163dea3ec97977ac3dc5c70da32e6e87578f44912e902ccef9efe28d4a78b8999dfbca942600000000000000000000000000000000186b28d92356c4dfec4b5201ad099dbdede3781f8998ddf929b4cd7756192185ca7b8f4ef7088f813270ac3d48868a21"),
             Hex("000000000000000000000000000000000a40300ce2dec9888b60690e9a41d3004fda4886854573974fab73b046d3147ba5b7a5bde85279ffede1b45b3918d82d0000000000000000000000000000000006d3d887e9f53b9ec4eb6cedf5607226754b07c01ace7834f57f3e7315faefb739e59018e22c492006190fba4a870025")).SetName("bls12-g1add");
@@ -321,6 +319,32 @@ public class NevmEngineTests
         byte[] versionedHash = SHA256.HashData(infinity);
         versionedHash[0] = 0x01;
         return [.. versionedHash, .. new byte[32], .. new byte[32], .. infinity, .. infinity];
+    }
+
+    /// <summary>The field elements per blob and the BLS modulus, which a successful point evaluation returns.</summary>
+    private static readonly byte[] PointEvaluationSuccess = Hex(
+        "0000000000000000000000000000000000000000000000000000000000001000" +
+        "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
+
+    // Before Cancun, so only the extra precompile makes the engine load the KZG setup. Run alone, nothing else has
+    // loaded it in the process.
+    [Test]
+    public void Point_evaluation_added_as_an_extra_precompile_loads_the_KZG_setup()
+    {
+        NevmOptions options = new()
+        {
+            Spec = Shanghai.Instance,
+            ExtraPrecompiles = new Dictionary<Address, IPrecompile> { [At("0a")] = KzgPointEvaluationPrecompile.Instance },
+        };
+        NevmEngine engine = NevmEngine.Create(options, new InMemoryDb());
+
+        ExecutionResult result = engine.Call(CallTo(At("0a"), PointEvaluationOfTheZeroPolynomial()).Build());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Status, Is.EqualTo(ExecutionStatus.Success), result.Error);
+            Assert.That(result.Output, Is.EqualTo(PointEvaluationSuccess));
+        }
     }
 
     [TestCaseSource(nameof(PrecompileCalls))]
