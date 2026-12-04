@@ -440,11 +440,10 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           IDS: ${{ needs.propose.outputs.ids }}
-          SOLUTIONS: ${{ needs.propose.outputs.rebuild }}
           RULE_BOT_EXPECT_EDITS: '*.cs'
         run: |
-          bash "$RUNNER_TEMP/rule-bot/llm.sh" "$RUNNER_TEMP/rule-bot/prompts/fix.txt" "Read,Edit,Write,Glob,Grep,Bash(dotnet build:*)" \
-            "IDS=$IDS" "HITS=$DATA/fix-hits.txt" "SOLUTIONS=$SOLUTIONS" "RESULT=$DATA/fix-result.json" > "$DATA/fix-llm.log" 2>&1 || { tail -n 40 "$DATA/fix-llm.log"; exit 1; }
+          bash "$RUNNER_TEMP/rule-bot/llm.sh" "$RUNNER_TEMP/rule-bot/prompts/fix.txt" "Read,Edit,Write,Glob,Grep" \
+            "IDS=$IDS" "HITS=$DATA/fix-hits.txt" "RESULT=$DATA/fix-result.json" > "$DATA/fix-llm.log" 2>&1 || { tail -n 40 "$DATA/fix-llm.log"; exit 1; }
           git diff --stat
 
       - name: Check changed paths

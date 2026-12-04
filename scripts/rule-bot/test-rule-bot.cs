@@ -230,7 +230,7 @@ var tests = new (string Name, Func<Task> Body)[]
         True(RouteBTools.Split(',').Intersect(["Edit", "Write"]).Count() == 2);
         True(!RouteBTools.Contains("Edit(", StringComparison.Ordinal));
         var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "rule-bot.yml"));
-        True(workflow.Contains("\"$RUNNER_TEMP/rule-bot/prompts/fix.txt\" \"Read,Edit,Write,Glob,Grep,Bash(dotnet build:*)\"", StringComparison.Ordinal));
+        True(workflow.Contains("\"$RUNNER_TEMP/rule-bot/prompts/fix.txt\" \"Read,Edit,Write,Glob,Grep\"", StringComparison.Ordinal));
         True(!workflow.Contains("deny-tools", StringComparison.Ordinal));
         True(workflow.Contains("Edit(/$DATA/labels.json)", StringComparison.Ordinal));
     })),
@@ -764,6 +764,13 @@ var tests = new (string Name, Func<Task> Body)[]
         }
         Equal(0, (await GuardPatch(Hit, "private int x;")).Code);
     }),
+    ("test_generators_get_no_build_or_test_tools", Sync(() =>
+    {
+        True(!RouteBTools.Contains("Bash", StringComparison.Ordinal));
+        True(!File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "rule-bot.yml")).Contains("Bash(", StringComparison.Ordinal));
+        foreach (var prompt in new[] { "fix.txt", "analyzer.txt", "label.txt" })
+            True(!File.ReadAllText(Path.Combine(Home, "prompts", prompt)).Contains("dotnet ", StringComparison.Ordinal));
+    })),
     ("test_fix_result_is_writable_and_read", Sync(() =>
     {
         var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "rule-bot.yml"));

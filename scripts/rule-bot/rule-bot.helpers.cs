@@ -1148,7 +1148,7 @@ static partial class RuleBot
     private static async Task<int> Logged(string log, string[] argv, CancellationToken token) =>
         (await Exec(["bash", "-c", "log=$1; shift; exec \"$@\" > \"$log\" 2>&1", "route-b", log, .. argv], false, token)).Code;
 
-    internal const string RouteBTools = "Read,Edit,Write,Glob,Grep,Bash(dotnet build:*),Bash(dotnet test:*)";
+    internal const string RouteBTools = "Read,Edit,Write,Glob,Grep";
 
     private static async Task<bool> RouteBAttempt(string data, string id, QueuedCluster entry, Dictionary<string, Gate> gates, RouteBState state, string statePath, CancellationToken token)
     {
