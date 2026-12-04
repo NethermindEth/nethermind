@@ -128,6 +128,7 @@
     <Project Path="Nethermind.TxPool.Test/Nethermind.TxPool.Test.csproj" />
     <Project Path="Nethermind.Wallet.Test/Nethermind.Wallet.Test.csproj" />
     <Project Path="Nethermind.Xdc.Test/Nethermind.Xdc.Test.csproj" />
+    <Project Path="Nevm.Test/Nevm.Test.csproj" />
   </Folder>
   <Folder Name="/Tools/">
     <Project Path="../../tools/StatelessInputGen/StatelessInputGen.csproj" />
@@ -203,4 +204,5 @@
   <Project Path="Nethermind.Wallet/Nethermind.Wallet.csproj" />
   <Project Path="Nethermind.Xdc/Nethermind.Xdc.csproj" />
   <Project Path="Nethermind.Zkvm.Abstractions/Nethermind.Zkvm.Abstractions.csproj" />
+  <Project Path="Nevm/Nevm.csproj" />
 </Solution>
