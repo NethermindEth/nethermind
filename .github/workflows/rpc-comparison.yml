@@ -24,7 +24,7 @@ on:
         required: false
       reference_ref:
         type: string
-        description: "Git ref (branch/tag/SHA) of a second Nethermind to spawn and snap-sync as the reference node (NM-vs-NM). Leave empty to use 'reference_url' or 'spawn_geth' instead. Ignored when 'spawn_geth' is true."
+        description: "Git ref (branch/tag/SHA) of a second Nethermind to spawn as the reference node (NM-vs-NM). Leave empty to use 'reference_url' or 'spawn_geth' instead. Ignored when 'spawn_geth' is true."
         default: ""
         required: false
       spawn_geth:
@@ -87,6 +87,14 @@ on:
         description: "How long should a spawned node be kept alive (hours)"
         default: "24"
         required: false
+      sync_source:
+        type: choice
+        description: "How spawned Nethermind nodes get their state. 'auto' restores a published database snapshot where one applies (mainnet, hoodi, sepolia, gnosis) and snap-syncs otherwise; 'network' always snap-syncs."
+        default: "auto"
+        required: false
+        options:
+          - auto
+          - network
 
 jobs:
   verify_correctness_of_setup:
@@ -202,7 +210,7 @@ jobs:
           runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
 
   create_main_node:
-    name: Spawn Nethermind from current branch (snap sync)
+    name: Spawn Nethermind from current branch
     uses: ./.github/workflows/run-a-single-node-from-branch.yml
     needs: [verify_correctness_of_setup, create_rpc_runner]
     if: needs.verify_correctness_of_setup.outputs.spawn_nm == 'true' && needs.create_rpc_runner.outputs.attempt == github.run_attempt
@@ -214,7 +222,8 @@ jobs:
           "default_dockerfile": "Dockerfile",
           "default_dockerfile_build_type": "release",
           "ssh_keys": ${{ toJSON(inputs.ssh_keys) }},
-          "allowed_ips": "${{ inputs.allowed_ips }}"
+          "allowed_ips": "${{ inputs.allowed_ips }}",
+          "sync_source": "${{ inputs.sync_source }}"
         }
       non_validator_mode: true
       additional_nethermind_flags: Sync.SnapSync=true JsonRpc.EnabledModules=[Eth,Subscribe,Trace,TxPool,Web3,Personal,Proof,Net,Parity,Health,Rpc,Debug,Admin] JsonRpc.Timeout=3600000 JsonRpc.EnableEthSignTransaction=true log=INFO
@@ -255,7 +264,8 @@ jobs:
           "default_dockerfile": "Dockerfile",
           "default_dockerfile_build_type": "release",
           "ssh_keys": ${{ toJSON(inputs.ssh_keys) }},
-          "allowed_ips": "${{ inputs.allowed_ips }}"
+          "allowed_ips": "${{ inputs.allowed_ips }}",
+          "sync_source": "${{ inputs.sync_source }}"
         }
       non_validator_mode: true
       additional_nethermind_flags: Sync.SnapSync=true JsonRpc.EnabledModules=[Eth,Subscribe,Trace,TxPool,Web3,Personal,Proof,Net,Parity,Health,Rpc,Debug,Admin] JsonRpc.Timeout=3600000 JsonRpc.EnableEthSignTransaction=true log=INFO
@@ -389,7 +399,7 @@ jobs:
           set -uo pipefail
 
           # Wait only on nodes this workflow spawned; IP/url nodes are assumed synced.
-          # Nethermind gets the snap-sync-stage gate; Geth gets eth_syncing only.
+          # Nethermind gets the sync-stage gate; Geth gets eth_syncing only.
           nm_urls=()
           geth_urls=()
           [ "$SPAWN_NM" == "true" ] && [ -n "$NM_URL" ] && nm_urls+=("$NM_URL")
@@ -412,13 +422,23 @@ jobs:
                  -X POST --data "$payload" "$url"
           }
 
+          head_is_recent() {
+            local head head_hex head_ts_hex
+            head="$(rpc_post "$1" '{"jsonrpc":"2.0","method":"eth_getBlockByNumber","params":["latest",false],"id":1}')" || return 1
+            head_hex="$(echo "$head" | jq -r '.result.number // empty' 2>/dev/null)"
+            head_ts_hex="$(echo "$head" | jq -r '.result.timestamp // empty' 2>/dev/null)"
+            [ -n "$head_hex" ] && [ "$head_hex" != "0x0" ] && [[ "$head_ts_hex" =~ ^0x[0-9a-fA-F]+$ ]] \
+              && [ "$(( $(date +%s) - $(( head_ts_hex )) ))" -le 600 ]
+          }
+
           # ------------------------------------------------------------
-          # Function: wait until debug_getSyncStage shows SnapSync or StateNodes
+          # Function: wait until debug_getSyncStage shows SnapSync or StateNodes,
+          # or a node restored from a snapshot is already following the chain
           # (Option A guard on curl + extra hardening)
           # ------------------------------------------------------------
           check_sync_stage() {
             local rpc_url="$1"
-            echo "Waiting for SnapSync/StateNodes at $rpc_url ..."
+            echo "Waiting for SnapSync/StateNodes, or a restored node at head, at $rpc_url ..."
             while true; do
               response="$(rpc_post "$rpc_url" '{"jsonrpc":"2.0","method":"debug_getSyncStage","params":[],"id":0}')" \
                 || { echo "RPC unreachable at $rpc_url; retrying in 60s"; sleep 60; continue; }
@@ -440,6 +460,11 @@ jobs:
 
               if echo "$current_stage" | grep -Eq 'SnapSync|StateNodes'; then
                 echo "SnapSync/StateNodes stage reached at $rpc_url (currentStage: $current_stage)."
+                break
+              # A restored node never enters snap sync. Full or WaitingForBlock needs state, and the
+              # recent-head check keeps a node that has not started snap sync yet from passing.
+              elif echo "$current_stage" | grep -Eq 'Full|WaitingForBlock' && head_is_recent "$rpc_url"; then
+                echo "Node at $rpc_url already follows the chain without snap sync, restored from a snapshot (currentStage: $current_stage)."
                 break
               else
                 echo "Current stage at $rpc_url: $current_stage (not SnapSync/StateNodes). Retrying in 60s..."
@@ -501,7 +526,7 @@ jobs:
           sleep 60
 
           # -----------------------------
-          # Nethermind: SnapSync/StateNodes stage gate, then eth_syncing.
+          # Nethermind: sync-stage gate, then eth_syncing.
           # -----------------------------
           for url in "${nm_urls[@]}"; do
             check_sync_stage "$url"
