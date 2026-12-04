@@ -1921,7 +1921,6 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             get => TFast.IsActive && !TTracingInst.IsActive && !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
         }
 
-        /// <summary>The longest copy the fast path takes.</summary>
         private const ulong MaxFastLength = 1024;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

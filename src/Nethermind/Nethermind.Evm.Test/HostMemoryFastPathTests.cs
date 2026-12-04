@@ -23,7 +23,7 @@ using DispatchState = Nethermind.Evm.VirtualMachine<Nethermind.Evm.GasPolicy.Eth
 
 namespace Nethermind.Evm.Test;
 
-/// <summary>Runs bytecode through the host's untraced tables, whose MLOAD, MSTORE and MSTORE8 try a frameless fast path first.</summary>
+/// <summary>Runs bytecode through the host's untraced tables, whose MLOAD, MSTORE, MSTORE8 and MCOPY try a fast path first.</summary>
 /// <remarks>
 /// Each run is compared with the same table's plain handlers, which make up its fallback half and are the handlers every
 /// table held before the fast paths, and with the traced table: the fault, gas left, program counter, stack, memory, its
