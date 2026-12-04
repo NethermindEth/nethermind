@@ -82,9 +82,13 @@ public sealed class ArkivModule(ChainSpec chainSpec) : Module
                 {
                     throw new InvalidConfigurationException("Arkiv needs the patricia state backend: set FlatDb.Enabled=false.", ExitCodes.ConflictingConfigurations);
                 }
+                IArkivConfig arkiv = ctx.Resolve<IArkivConfig>();
+                IInitConfig init = ctx.Resolve<IInitConfig>();
+                // From the files alone, before the arkiv database is resolved: resolving it creates it on disk.
+                ArkivChain.RefuseFormerStoreLocations(arkiv, init);
                 return new ArkivChain(
-                    ctx.Resolve<IArkivConfig>(),
-                    ctx.Resolve<IInitConfig>(),
+                    arkiv,
+                    init,
                     ctx.ResolveKeyed<IDb>(DbName),
                     new Lazy<IBlockTree>(ctx.Resolve<IComponentContext>().Resolve<IBlockTree>),
                     ctx.Resolve<IEthereumEcdsa>(),

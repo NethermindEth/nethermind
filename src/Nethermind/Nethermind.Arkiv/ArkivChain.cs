@@ -121,12 +121,29 @@ public sealed class ArkivChain : IDisposable
         // The network's published genesis file is the chain spec too, so it is the default.
         string genesisFile = config.GenesisFile ?? initConfig.ChainSpecPath;
         _genesisJson = File.ReadAllText(ResolveGenesisFile(genesisFile));
-        string storeDirectory = config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath);
-        // One absolute form without a trailing separator, so the sibling copy roots never land inside the store.
-        _storeDirectory = NormalizeStoreDirectoryIfSafe(storeDirectory) ?? Path.GetFullPath(storeDirectory);
+        _storeDirectory = ConfiguredStoreDirectory(config, initConfig);
         _formerStoreEvidence = config.StoreDirectory is null ? FormerStoreEvidence(initConfig.BaseDbPath, _storeDirectory) : [];
         ArkivNative.Configure(config.NativeLibrary);
         Open();
+    }
+
+    /// <summary>
+    /// The refusal of the default location that opening an <see cref="ArkivChain"/> makes (see
+    /// <see cref="RefuseFormerStores"/>), decided from the files alone, for the node to make before it resolves the
+    /// arkiv database, which resolving creates on disk. Nothing is opened, created or written.
+    /// </summary>
+    internal static void RefuseFormerStoreLocations(IArkivConfig config, IInitConfig initConfig)
+    {
+        if (config.StoreDirectory is not null) return;
+        string storeDirectory = ConfiguredStoreDirectory(config, initConfig);
+        ThrowForFormerStores(FormerStoreEvidence(initConfig.BaseDbPath, storeDirectory), storeDirectory, restore: string.Empty);
+    }
+
+    /// <summary>The store directory in one absolute form without a trailing separator, so the sibling copy roots never land inside the store.</summary>
+    private static string ConfiguredStoreDirectory(IArkivConfig config, IInitConfig initConfig)
+    {
+        string storeDirectory = config.StoreDirectory ?? DefaultStoreDirectory(initConfig.BaseDbPath);
+        return NormalizeStoreDirectoryIfSafe(storeDirectory) ?? Path.GetFullPath(storeDirectory);
     }
 
     /// <summary>
@@ -220,22 +237,29 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// With the default location in use, refuses to start while a store or a restore's directories sit where earlier
     /// versions put the default store, whatever the default location holds: which store the arkiv database's progress
-    /// belongs to is for the operator to say. Decided from the files alone, before anything is opened, created,
-    /// recovered or written, the restore journal included.
+    /// belongs to is for the operator to say. Decided from the files alone, before either store location is opened,
+    /// created or recovered and before the restore journal changes; the journal is only read, to add advice. The node
+    /// makes the same decision before it resolves the arkiv database (<see cref="RefuseFormerStoreLocations"/>).
     /// </summary>
     private void RefuseFormerStores()
     {
         if (_formerStoreEvidence.Length == 0) return;
-        string setting = $"Arkiv.{nameof(IArkivConfig.StoreDirectory)}";
-        string former = string.Join(" or ", _formerStoreEvidence.Select(e => e.Store).Distinct());
-        string defaultHolds = HoldsStore(_storeDirectory) ? ", which holds a store too" : ", which holds no store";
         string restore = _db.Get(RestoreKey) is null
             ? string.Empty
             : "; the unfinished restore the arkiv database records is finished or undone at the location set";
+        ThrowForFormerStores(_formerStoreEvidence, _storeDirectory, restore);
+    }
+
+    private static void ThrowForFormerStores((string Store, string Found)[] evidence, string storeDirectory, string restore)
+    {
+        if (evidence.Length == 0) return;
+        string setting = $"Arkiv.{nameof(IArkivConfig.StoreDirectory)}";
+        string former = string.Join(" or ", evidence.Select(e => e.Store).Distinct());
+        string defaultHolds = HoldsStore(storeDirectory) ? ", which holds a store too" : ", which holds no store";
         throw new InvalidDataException(
             $"Arkiv: {setting} is not set, and earlier versions, which resolved the default store directory against the working directory, left " +
-            $"{string.Join(" and ", _formerStoreEvidence.Select(e => e.Found))}; the default store directory is now {_storeDirectory}{defaultHolds}. " +
-            $"Neither location was opened or changed. Set {setting} to {former} to keep the store an earlier version used, or to {_storeDirectory} to use the default location{restore}");
+            $"{string.Join(" and ", evidence.Select(e => e.Found))}; the default store directory is now {storeDirectory}{defaultHolds}. " +
+            $"Neither location was opened or changed. Set {setting} to {former} to keep the store an earlier version used, or to {storeDirectory} to use the default location{restore}");
     }
 
     private void OpenNative(bool recoverStartup = true)

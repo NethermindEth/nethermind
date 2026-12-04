@@ -2687,6 +2687,36 @@ public class ArkivChainTests
         }
     }
 
+    [Test]
+    public void The_node_refuses_a_former_location_from_the_files_before_it_has_the_arkiv_database()
+    {
+        DefaultLocations at = NewDefaultLocations();
+        try
+        {
+            Directory.CreateDirectory(at.Former);
+            File.WriteAllBytes(Path.Combine(at.Former, "mdbx.dat"), []);
+            ArkivConfig config = RabdiFixture.Config(at.Relative);
+            config.StoreDirectory = null;
+            InitConfig init = new() { BaseDbPath = at.Relative };
+
+            InvalidDataException refused = Assert.Throws<InvalidDataException>(() =>
+                InDirectory(at.WorkingDirectory, () => { ArkivChain.RefuseFormerStoreLocations(config, init); return 0; }))!;
+            bool defaultBaseCreated = Directory.Exists(Path.GetDirectoryName(at.Preferred));
+            config.StoreDirectory = at.Former;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(refused.Message, Does.Contain($"left a store at {at.Former}").And.Contain($"the default store directory is now {at.Preferred}, which holds no store"));
+                Assert.That(defaultBaseCreated, Is.False, "nothing is created at the default location");
+                Assert.That(() => InDirectory(at.WorkingDirectory, () => { ArkivChain.RefuseFormerStoreLocations(config, init); return 0; }), Throws.Nothing, "a store directory the operator sets is theirs");
+            }
+        }
+        finally
+        {
+            DeleteRunnerBase(at);
+        }
+    }
+
     /// <summary>
     /// Opens with the default location from <paramref name="at"/>'s working directory and expects a refusal that names
     /// <paramref name="named"/>, the default location and the setting, with nothing created or written anywhere: the
