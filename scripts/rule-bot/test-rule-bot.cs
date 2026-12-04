@@ -930,6 +930,40 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal("a: skipped by the generator: outside", state.Skip);
         True(!calls.Any(call => call.Contains("guard")));
     }),
+    ("test_route_b_fails_when_the_generator_writes_are_refused", async () =>
+    {
+        var failure = await Throws(async () => await RouteBRun(new() { ["a"] = """{"skip": "refused"}""" }, generationCode: 3));
+        True(failure.Message!.Contains("refused", StringComparison.Ordinal));
+    }),
+    ("test_llm_keeps_bash_in_the_project_directory", async () =>
+    {
+        var (code, output) = await Llm("""{"result":"maintain=$CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR","permission_denials":[]}""", "");
+        Equal(0, code);
+        True(output.Contains("maintain=1", StringComparison.Ordinal));
+    }),
+    ("test_llm_fails_when_a_write_is_refused", async () =>
+    {
+        var (code, output) = await Llm("""{"result":"done","permission_denials":[{"tool_name":"Edit","tool_input":{"file_path":"/w/src/A.cs"}}]}""", "");
+        True(code != 0);
+        True(output.Contains("llm: refused Edit /w/src/A.cs", StringComparison.Ordinal));
+    }),
+    ("test_llm_fails_when_no_expected_file_changed", async () =>
+    {
+        const string Done = """{"result":"done","permission_denials":[]}""";
+        var (code, output) = await Llm(Done, "*.cs");
+        True(code != 0);
+        True(output.Contains("llm: no *.cs file changed", StringComparison.Ordinal));
+        Equal(0, (await Llm(Done, "*.cs", "echo y > src/A.cs")).Code);
+        Equal(0, (await Llm(Done, "*.cs", "echo y > src/New.cs")).Code);
+    }),
+    ("test_fix_job_builds_ethereum_tests_with_submodules_and_stops_on_llm_failure", Sync(() =>
+    {
+        var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "rule-bot.yml"));
+        var fix = workflow[workflow.IndexOf("\n  fix:\n", StringComparison.Ordinal)..workflow.IndexOf("\n  open-pr:\n", StringComparison.Ordinal)];
+        True(fix.Contains("submodules: ${{ contains(needs.propose.outputs.rebuild, 'src/Nethermind/EthereumTests.slnx') }}", StringComparison.Ordinal));
+        True(fix.Contains("RULE_BOT_EXPECT_EDITS: '*.cs'", StringComparison.Ordinal));
+        True(!fix[fix.IndexOf("- name: Fix the hits", StringComparison.Ordinal)..].Split("- name:")[1].Contains("|| true", StringComparison.Ordinal));
+    })),
 };
 
 var failures = 0;
@@ -975,6 +1009,22 @@ static class RuleBotTestSupport
         throw new InvalidOperationException("expected BotExit");
     }
 
+    internal static async Task<(int Code, string Output)> Llm(string answer, string expectEdits, string edit = ":")
+    {
+        using var directory = new TempDirectory();
+        string In(string name) => Path.Combine(directory.Path, name);
+        foreach (var name in new[] { "bin", "bot", "repo/src" }) Directory.CreateDirectory(In(name));
+        File.Copy(Path.Combine(Home, "llm.sh"), In("bot/llm.sh"));
+        File.WriteAllText(In("bot/rule-bot"), "#!/usr/bin/env bash\necho prompt\n");
+        File.WriteAllText(In("bin/claude"), $"#!/usr/bin/env bash\n{edit}\ncat <<EOF\n{answer}\nEOF\n");
+        File.WriteAllText(In("repo/src/A.cs"), "x\n");
+        await ScriptProcess.Run("chmod", ["+x", In("bot/rule-bot"), In("bin/claude")], default);
+        foreach (var git in new[] { "init -q", "add .", "-c user.name=t -c user.email=t@t commit -qm init" })
+            await ScriptProcess.Run("bash", ["-c", $"cd \"$1\" && git {git}", "git", In("repo")], default);
+        var result = await ScriptProcess.Run("bash", ["-c", "cd \"$3\" && PATH=\"$1:$PATH\" RULE_BOT_EXPECT_EDITS=\"$4\" exec bash \"$2\" prompt.txt Read 2>&1", "llm", In("bin"), In("bot/llm.sh"), In("repo"), expectEdits], default);
+        return (result.Code, result.Output);
+    }
+
     internal static async Task<string> Quiet(Func<Task> body)
     {
         var original = Console.Out;
@@ -1005,7 +1055,7 @@ static class RuleBotTestSupport
 
     internal const string RouteBResult = """{"test_class": "FooTests", "analyzer": "src/Nethermind/Nethermind.Analyzers/Foo.cs", "summary": "ok"}""";
 
-    internal static async Task<(RouteBState State, List<string[]> Calls)> RouteBRun(Dictionary<string, string> results, string? failingGate = null)
+    internal static async Task<(RouteBState State, List<string[]> Calls)> RouteBRun(Dictionary<string, string> results, string? failingGate = null, int generationCode = 0)
     {
         using var directory = new TempDirectory();
         using var seams = new Seams();
@@ -1025,7 +1075,10 @@ static class RuleBotTestSupport
         {
             calls.Add(argv);
             if (argv.FirstOrDefault(item => item.StartsWith("CLUSTER=", StringComparison.Ordinal)) is { } cluster)
+            {
                 File.WriteAllText(Path.Combine(data, "analyzer-result.json"), results[cluster["CLUSTER=".Length..]]);
+                return Task.FromResult((generationCode, "", ""));
+            }
             else if (argv[0] == "bash") File.WriteAllText(argv[4], argv.Contains("red") ? "red: PASS\n" : "Passed! total: 1\n");
             bool RunsGate(string[] call) => failingGate is not null && call[0] != failingGate && call.Contains(failingGate);
             var gateFails = RunsGate(argv) && calls.Count(RunsGate) == 1;

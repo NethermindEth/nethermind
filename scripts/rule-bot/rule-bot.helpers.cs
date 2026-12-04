@@ -1164,6 +1164,7 @@ static partial class RuleBot
         var generation = await Logged(Path.Combine(data, $"analyzer-llm-{cluster}.log"),
             [Path.Combine(Home, "llm.sh"), Path.Combine(Home, "prompts", "analyzer.txt"), tools, $"ID={id}", $"CLUSTER={cluster}", $"WHY={entry.Why}", $"EXAMPLES={examplesPath}", $"RESULT={resultPath}"], token);
         Console.WriteLine($"route-b: {cluster} generation exit {generation}");
+        if (generation == 3) throw new BotExit(1, $"route-b: {cluster} generation stopped because Claude's file writes were refused, see analyzer-llm-{cluster}.log");
 
         var result = LoadResult(resultPath);
         var testClass = Given(result, "test_class") ?? "";
