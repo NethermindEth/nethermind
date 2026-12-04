@@ -44,6 +44,12 @@ docker build --build-arg PROFILE="$profile" --build-arg BASE_IMAGE="$EEZ_NETHERM
     -f "$HERE/Dockerfile.prover" -t "$EEZ_PROOF_SIGNER_IMAGE" "$HERE"
 docker build --build-arg PROFILE="$profile" --build-arg BASE_IMAGE="$EEZ_NETHERMIND_BASE_IMAGE" \
     -f "$HERE/Dockerfile" -t "$EEZ_NETHERMIND_IMAGE" "$HERE"
+images=("$EEZ_PROOF_SIGNER_IMAGE" "$EEZ_NETHERMIND_IMAGE")
+for image in "${images[@]}"; do
+    [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "${GITHUB_SHA:?}" ]] \
+        || { echo "candidate image $image was not built from $GITHUB_SHA" >&2; exit 1; }
+done
+image_ids="$(docker image inspect --format '{{.Id}}' "${images[@]}")"
 python3 "$HERE/prepare.py" prepare --upstream "$EEZ_UPSTREAM" --output "$EEZ_CI_RESULT_DIR/ci-args-template.yaml" \
     --node-image "$EEZ_NODE_IMAGE" --signer-image "$EEZ_PROOF_SIGNER_IMAGE" \
     --deploy-image "$EEZ_DEPLOY_IMAGE" --follower-image "$EEZ_NETHERMIND_IMAGE"
@@ -54,7 +60,17 @@ if [[ "$profile" == rollupx ]]; then
     if [[ "$EEZ_SUITE" == protocol ]]; then run_timeout=56m; fi
 fi
 timeout --kill-after=5s "$run_timeout" bash "$EEZ_UPSTREAM/testing/kurtosis/run-ci.sh"
-jq -e '.result == "pass" and .proof_flow.signed_windows > 0 and .proof_flow.remote_attestations > 0' "$EEZ_CI_RESULT_DIR/result.json" >/dev/null
+[[ "$(docker image inspect --format '{{.Id}}' "${images[@]}")" == "$image_ids" ]] \
+    || { echo "candidate images were replaced during the upstream run" >&2; exit 1; }
+python3 "$HERE/prepare.py" check --revision "${EEZ_UPSTREAM_REVISION:?}" \
+    --protocol "$(git -C "$EEZ_UPSTREAM" rev-parse HEAD:eez-core-protocol)"
+if [[ "$EEZ_SUITE" == protocol ]]; then
+    jq -e --arg commit "$(git -C "$EEZ_UPSTREAM" rev-parse HEAD:eez-core-protocol)" --arg profile "$profile" \
+        '.protocol_commit == $commit and .failed == [] and (.passed | length) > 0 and ($profile == "rollup0"
+        or (.targets | sort) == (.passed | sort) and .suite.complete and .evidence_complete and .accounting.valid
+        and .causal_coverage.complete and .semantic_blob_coverage.complete)' \
+        "$EEZ_CI_RESULT_DIR/protocol-e2e/summary.json" >/dev/null
+fi
 if [[ "$EEZ_SUITE" == composer ]]; then
     timeout --kill-after=5s 21m dotnet run --file "$HERE/composer.cs"
 fi

@@ -35,3 +35,4 @@ else
         "CARGO_BIN_EXE_eez-follower=$EEZ_RUNTIME_DIR/eez-follower" \
         "$EEZ_UPSTREAM/$(jq -er --arg suite "$suite" '.[$suite]' "$EEZ_CI_RESULT_DIR/test-binaries.json")" --test-threads=1
 fi
+python3 "$HERE/embedded.py" check

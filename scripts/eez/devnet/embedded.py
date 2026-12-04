@@ -496,16 +496,110 @@ def check_native_state(reference, candidate, commitment, expected, system=SYSTEM
         equal(node.call("eth_getBalance", expected["recipient"], context), expected["recipient_balance"], "native recipient balance")
 
 
+def different(left, right, message):
+    if left == right:
+        raise AssertionError(message)
+
+
+def check():
+    directory, suite = Path(os.environ["EEZ_EMBEDDED_RESULTS"]), os.environ["EEZ_SUITE"].removeprefix("embedded-")
+    read = lambda name: json.loads((directory / (name + ".json")).read_text())
+    for label, phases in {**CASES, **NATIVE_CASES}[suite].values():
+        if label == "finalized-restart":
+            phases += ("after-reorg",)
+        observations = [read(label + "-" + phase) for phase in phases]
+        for phase, item in zip(phases, observations):
+            equal((item["result"], item["case"], item["phase"], item["candidate_revision"], item["image_id"]),
+                  ("pass", label, phase, os.environ["GITHUB_SHA"], os.environ["EEZ_CANDIDATE_IMAGE"]), "candidate execution")
+            if item["verified_blocks"] < (1 if label == "unsettled-restart" else 2):
+                raise AssertionError("missing actual candidate execution: " + label + "-" + phase)
+            if suite == "queue_reorg" and phase != "after-settlement" and (item.get("mode") != "unsafe"
+                    or not item.get("unsafe_transactions") or item.get("unsafe_height", 0) <= item.get("safe_height", 0)):
+                raise AssertionError("missing live candidate execution before settlement")
+            if suite in ("contract_post", "partial_consumption") and (not re.fullmatch(r"0x[a-fA-F0-9]{64}",
+                    item.get("settled_hash", "")) or not 0 < item.get("settled_height", 0) <= item["height"]):
+                raise AssertionError("missing exact scenario settlement evidence")
+        if label == "native-source-reorg":
+            bootstrap = read("snap-bootstrap")
+            equal((bootstrap["result"], bootstrap["scope"], bootstrap["fresh_database"], bootstrap["candidate_revision"],
+                   bootstrap["image_id"]), ("pass", "snap-bootstrap-and-follow", True, os.environ["GITHUB_SHA"],
+                   os.environ["EEZ_CANDIDATE_IMAGE"]), "fresh SNAP consumer")
+            if bootstrap["post_pivot_height"] <= int(bootstrap["pivot"]["number"], 16) or bootstrap["post_pivot_transactions"] <= 0:
+                raise AssertionError("bootstrap must execute native blocks after the pivot")
+            first, second = bootstrap["before_restart"], bootstrap["after_restart"]
+            for item, phase in ((first, "before-reorg"), (second, "after-settled-restart")):
+                equal((item["result"], item["case"], item["phase"], item["candidate_revision"], item["image_id"]),
+                      ("pass", label, phase, os.environ["GITHUB_SHA"], os.environ["EEZ_CANDIDATE_IMAGE"]), "bootstrap observation")
+                if not item["unsafe_transactions"] or item["verified_native_transactions"] <= 0 or item["verified_receipts"] <= 0:
+                    raise AssertionError("SNAP follower must execute and verify native traffic and receipts")
+            equal(first["database_id"], second["database_id"], "SNAP consumer restart database")
+            different(first["database_id"], bootstrap["server_database"], "SNAP consumer must use its own fresh database")
+            different(first["container"], second["container"], "SNAP consumer must restart its process")
+            before, base, restarted = observations[1:]
+            equal(before["unsafe_transactions"], restarted["unsafe_transactions"], "same settled restart transactions")
+            if not 0 < before["safe_height"] <= restarted["safe_height"] or before["finalized_height"] > restarted["finalized_height"]:
+                raise AssertionError("settled or finalized head regressed during native restart")
+        elif label == "unsafe-history-reorg":
+            before, base, restarted, _ = observations
+            equal(before["unsafe_transactions"], base["unsafe_transactions"], "same recovered unsafe transactions")
+            equal(base["unsafe_transactions"], restarted["unsafe_transactions"], "same restarted unsafe transactions")
+        elif label in ("unsettled-restart", "finalized-restart", "behind-finality"):
+            before = base = observations[0]
+            restarted = observations[1]
+        elif label == "durability":
+            before, restarted, advanced, fresh = observations
+            base = before
+            equal(restarted["database_id"], advanced["database_id"], "durability database after new traffic")
+            different(fresh["database_id"], before["database_id"], "fresh recovery must use a different database")
+        elif label == "native-system":
+            before, advanced, fresh = observations
+            equal(before["database_id"], advanced["database_id"], "native follower database")
+            different(fresh["database_id"], before["database_id"], "native recovery must use a new database")
+            equal(advanced["native_state"], fresh["native_state"], "native fresh recovery state")
+            continue
+        else:
+            continue
+        equal(base["database_id"], restarted["database_id"], label + " restart must retain its database")
+        different(base["container"], restarted["container"], label + " restart must replace its container")
+        if label == "unsettled-restart":
+            equal(before["staged_transaction"], restarted["staged_transaction"], "same unsettled transaction")
+            for item in observations:
+                equal((item["height"], item["verified_blocks"], item["verified_receipts"]), (0, 1, 0), "candidate must retain only genesis")
+        elif label == "finalized-restart":
+            if not 0 < before["finalized_anchor_height"] <= before["finalized_height"] <= restarted["finalized_height"]:
+                raise AssertionError("candidate finalized head regressed across restart")
+            if not before["finalized_height"] <= before["safe_height"] <= restarted["safe_height"] <= restarted["height"]:
+                raise AssertionError("candidate safe head regressed across restart")
+            expected = restarted.get("finalized_expected", "")
+            if not re.fullmatch(r"0x[a-fA-F0-9]{64}", expected) or before["finalized_height"] >= restarted["finalized_height"]:
+                raise AssertionError("candidate did not restore a later finalized block while L1 was frozen")
+            equal((restarted["finalized_hash"], restarted["finalized_anchor_hash"], restarted["finalized_anchor_height"]),
+                  (expected, expected, restarted["finalized_height"]), "restored L1 finalized root")
+            if len(observations) == 3:
+                after = observations[2]
+                equal((after["database_id"], after["container"], after["finalized_hash"], after["safe_hash"]),
+                      (restarted["database_id"], restarted["container"], restarted["finalized_hash"], after["endpoint"]),
+                      "reorg keeps the restarted process, its database and the finalized root")
+        elif label == "behind-finality":
+            if not before["height"] < restarted["finalized_height"] <= restarted["safe_height"]:
+                raise AssertionError("restart did not catch up past the previously observed state")
+            equal((restarted["finalized_hash"], restarted["safe_hash"]), (restarted["finalized_expected"], restarted["endpoint"]),
+                  "catch-up finalized and safe match L1")
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("prepare").add_argument("--upstream", type=Path, required=True)
     commands.add_parser("verify").add_argument("settings", type=Path)
+    commands.add_parser("check")
     args = parser.parse_args()
     if args.mode == "prepare":
         prepare(args)
-    else:
+    elif args.mode == "verify":
         verify(args.settings)
+    else:
+        check()
 
 
 if __name__ == "__main__":

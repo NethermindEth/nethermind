@@ -9,6 +9,7 @@ case "${EEZ_SUITE:?}" in
             -t "$image" -f "$HERE/Dockerfile.prover" "$HERE"
         dotnet run --file "$HERE/quorum.cs" -- "$image"
         ;;
-    contracts) cd "${EEZ_UPSTREAM:?}" && timeout 10m forge test --root contracts --json > "$EEZ_CI_RESULT_DIR/contracts.json" ;;
+    contracts) cd "${EEZ_UPSTREAM:?}" && timeout 10m forge test --root contracts --json > "$EEZ_CI_RESULT_DIR/contracts.json" \
+        && test -s "$EEZ_CI_RESULT_DIR/contracts.json" ;;
     *) bash "$HERE/run.sh" ;;
 esac

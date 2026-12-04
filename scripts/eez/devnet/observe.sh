@@ -76,6 +76,10 @@ elif [[ "$phase" == recovery ]]; then
             control_binary="$(jq -er '.nethermind_streaming_controls' "$EEZ_CI_RESULT_DIR/test-binaries.json")"
             timeout 5m "$EEZ_UPSTREAM/$control_binary" --nocapture
         )
+        jq -e --slurpfile input "$EEZ_CI_RESULT_DIR/streaming-controls-input.json" '.result == "pass"
+            and .anchor_hash == $input[0].anchor_hash and .blocks == [$input[0].blocks[] | {number, hash, state_root}]
+            and .checks == ["disconnect-resume", "rewind-reexecute", "pipelined-cancel", "cancelled-resume-rejected",
+            "independent-session"]' "$EEZ_CI_RESULT_DIR/streaming-controls-probe.json" >/dev/null
     fi
 else
     minimum=1

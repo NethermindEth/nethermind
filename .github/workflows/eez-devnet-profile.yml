@@ -47,6 +47,8 @@ jobs:
     name: Build ${{ inputs.profile }} inputs once
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    outputs:
+      revision: ${{ steps.source.outputs.sha }}
     env:
       EEZ_CI_RESULT_DIR: ${{ github.workspace }}/artifacts/eez-inputs
       EEZ_RUNTIME_DIR: ${{ github.workspace }}/artifacts/eez-inputs/runtime
@@ -151,6 +153,7 @@ jobs:
       EEZ_NETHERMIND_BASE_IMAGE: nethermind:eez-${{ github.run_id }}
       EEZ_NETHERMIND_PROVER_BASE_IMAGE: nethermind-eez-attester:eez-${{ github.run_id }}
       EEZ_PROTOCOL_MAX_PARALLEL: '8'
+      EEZ_UPSTREAM_REVISION: ${{ needs.prepare.outputs.revision }}
     steps:
       - uses: actions/checkout@v6
         with:

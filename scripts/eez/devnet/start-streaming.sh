@@ -3,7 +3,14 @@ set -euo pipefail
 umask 077
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 profile="${EEZ_CI_PROFILE:?}"
-prover_args=("${@:4}")
+expected=(--listen-addr=0.0.0.0:50061 --chain-config=/out/l2-genesis.json)
+if [[ "$profile" == rollupx ]]; then expected+=(--l1-chain-config=/genesis/genesis.json); fi
+prover_args=("${@:${#expected[@]}+1}")
+if [[ "${*:1:${#expected[@]}}" != "${expected[*]}" || "${#prover_args[@]}" -gt 1 ]] ||
+    [[ "${#prover_args[@]}" == 1 && ( "$profile" != rollupx || ! "${prover_args[0]}" =~ ^--max-request-blocks=[1-9][0-9]{0,8}$ ) ]]; then
+    echo "upstream prover arguments changed" >&2
+    exit 1
+fi
 stream="${EEZ_KEYSTORE_DIRECTORY:?}/streaming"
 mkdir -p "$stream"
 openssl rand -base64 32 > "$stream/password"
@@ -44,6 +51,11 @@ fi
 allowed_paths=/prove.v1.Prover/ProveStream
 if [[ "$profile" == rollupx ]]; then allowed_paths="/prove.v2.Prover/ProveStream /prove.v2.Prover/Capabilities"; fi
 frontend_bind="${EEZ_CI_H2C_BIND:-:50061}"
+if [[ "$frontend_bind" != :50061 ]] &&
+    [[ ! "$frontend_bind" =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ || "${BASH_REMATCH[1]}" -gt 65535 ]]; then
+    echo "expected a loopback CI streaming endpoint" >&2
+    exit 1
+fi
 if [[ -n "$tls" ]]; then
     cat > "$stream/haproxy.cfg" <<EOF
 global

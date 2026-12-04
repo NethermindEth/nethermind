@@ -7,6 +7,7 @@ import re
 import shutil
 
 from partitions import adapt_driver
+from verify import EXECUTION_PROFILES, equal
 
 
 def image(value, prefix):
@@ -92,6 +93,7 @@ def prepare(args):
         '    timeout 30s kurtosis service logs --all "$KURTOSIS_ENCLAVE" "$service" ')
     commands, names = adapt_driver(commands, package, profile, os.environ["EEZ_SUITE"])
     driver.write_text(partition_observations(commands, names))
+    (args.output.parent / "scenario-hooks.json").write_text(json.dumps(names) + "\n")
 
 
 def partition_observations(commands, names):
@@ -140,6 +142,45 @@ def late(args):
         "l1_rpc": (args.connection / "l1-rpc").read_text(), "l1_chain_id": int((args.connection / "l1-chain-id").read_text()),
         "l1_beacon": (args.connection / "l1-beacon").read_text() if (args.connection / "l1-beacon").exists() else ""}) + "\n")
 
+def check(args):
+    profile, directory = os.environ["EEZ_PROFILE"], Path(os.environ["EEZ_CI_RESULT_DIR"])
+    result = json.loads((directory / "result.json").read_text())
+    counts, wire = result["proof_flow"], "prove.v2" if profile == "rollupx" else "prove.v1"
+    equal((result["result"], result["exit_code"]), ("pass", 0), "upstream partition result")
+    equal(result["commits"], {"root": args.revision, "protocol": args.protocol}, "upstream partition source")
+    equal(result["images"]["proof_signer"], os.environ["EEZ_PROOF_SIGNER_IMAGE"], "candidate prover image")
+    if not all(type(counts[name]) is int and counts[name] > 0 for name in ("signed_windows", "remote_attestations")):
+        raise ValueError("missing actual signed windows or remote attestations")
+    log = directory / "eez-proof-signer.log"
+    if log.stat().st_size > 64 * 1024 * 1024:
+        raise ValueError("prover log exceeds its limit")
+    signed, passthrough = 0, False
+    for line in log.open():
+        passthrough |= "streaming prover TLS passthrough backend is ready" in line
+        match = re.search(r'(\{"event_name":"eez\.proof_signer\.window_signed".*\})', line)
+        if match is None:
+            equal('"event_name":"eez.proof_signer.window_signed"' in line, False, "malformed signed-window evidence")
+            continue
+        event = json.loads(match[1])["fields"]
+        start, end = event["validated_from_block"], event["validated_to_block"]
+        if event.get("wire") != wire or type(start) is not int or type(end) is not int or not 0 <= start <= end \
+                or not re.fullmatch(r"0x[0-9a-fA-F]{64}", event["recomputed_public_inputs_hash"]):
+            raise ValueError("invalid or fallback signed-window evidence")
+        signed += 1
+    equal(signed, counts["signed_windows"], "signed-window evidence and upstream count")
+    equal(passthrough, profile == "rollupx", "candidate prover TLS transport")
+    phases = json.loads((directory / "scenario-hooks.json").read_text())
+    if os.environ["EEZ_SUITE"] == "recovery":
+        phases += ["before-restart", "after-restart", "fresh-follower"]
+    for phase in phases:
+        observation = json.loads((directory / (phase + ".json")).read_text())
+        equal((observation["result"], observation["phase"], observation["profile"]),
+              ("pass", phase, EXECUTION_PROFILES[profile][1]), "candidate observation")
+        if observation["verified_blocks"] <= 1 or profile == "rollupx" and phase != "verify-eezl2-deployment" and not all(
+                observation[name] > 0 for name in ("verified_receipts", "verified_native_transactions")):
+            raise ValueError("candidate observation has no verified work: " + phase)
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="mode", required=True)
@@ -152,8 +193,11 @@ def main():
     finish.add_argument("--output", type=Path, required=True)
     finish.add_argument("--connection", type=Path, required=True)
     finish.add_argument("--follower-image", required=True)
+    verify = commands.add_parser("check")
+    verify.add_argument("--revision", required=True)
+    verify.add_argument("--protocol", required=True)
     args = parser.parse_args()
-    {"prepare": prepare, "late": late}[args.mode](args)
+    {"prepare": prepare, "late": late, "check": check}[args.mode](args)
 
 if __name__ == "__main__":
     main()
