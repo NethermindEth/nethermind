@@ -12,12 +12,15 @@ namespace Nethermind.Evm;
 /// <summary>One 256-bit multiply-add, the step <see cref="WordPower"/> builds a power from.</summary>
 internal unsafe interface IWordProduct
 {
-    /// <summary>Computes <c>A * B + C</c> of <paramref name="block"/> into its <c>Low</c> and <c>High</c> words.</summary>
-    /// <remarks>A result word must not be an operand, as the zkVM may assume that they do not overlap.</remarks>
+    /// <summary>Computes <c>A * B + C</c> of <paramref name="block"/> into its <c>Low</c> word, and its <c>High</c> word if it computes one.</summary>
+    /// <remarks>
+    /// A result word must not be an operand, as the zkVM may assume that they do not overlap. <see cref="WordPower"/>
+    /// does not read <c>High</c>.
+    /// </remarks>
     static abstract void MultiplyAdd(Accelerators.Arith256Parameters* block);
 }
 
-/// <summary>EXP as a short run of 256-bit products, for a guest whose zkVM takes one product as one precompile.</summary>
+/// <summary>EXP as a short run of 256-bit products, for a guest whose zkVM computes a product in a few precompile calls.</summary>
 internal static unsafe class WordPower
 {
     /// <summary>Computes <c>power ^ exponent mod 2^256</c> into <paramref name="result"/>, which aliases neither operand.</summary>
@@ -42,8 +45,10 @@ internal static unsafe class WordPower
         where TProduct : struct, IWordProduct
     {
         Debug.Assert((exponent[0] | exponent[1] | exponent[2] | exponent[3]) != 0, "a zero exponent");
-        const int Zero = 0, High = 4, Square = 8, Value = 16, Count = 24, Product = 28, Sum = 36;
-        ulong* words = stackalloc ulong[44];
+        const int Zero = 0, High = 4, Square = 8, Value = 16, Count = 24, Product = 28, Sum = 36, Factor = 44;
+        // On a 32-byte boundary, as Airbender's delegation takes its operands.
+        byte* unaligned = stackalloc byte[48 * sizeof(ulong) + 31];
+        ulong* words = (ulong*)(((nuint)unaligned + 31) & ~(nuint)31);
         Accelerators.Arith256Parameters first, second;
         words[Zero] = 0;
         words[Zero + 1] = 0;
@@ -177,7 +182,9 @@ internal static unsafe class WordPower
                 TProduct.MultiplyAdd(&second);
                 Swap(ref product, ref nextProduct);
                 term.A = product;
-                term.B = factors + 4 * k;
+                // Out of the read-only data: Airbender's delegation takes its operands from RAM.
+                Unsafe.CopyBlock(words + Factor, factors + 4 * k, 32);
+                term.B = words + Factor;
                 term.C = sum;
                 term.Low = nextSum;
                 TProduct.MultiplyAdd(&term);
