@@ -100,7 +100,7 @@ namespace Nethermind.Consensus.Processing
             {
                 Transaction tx = il[i];
                 if (tx.SenderAddress is null)
-                    TryRecover(tx, EncodingAt(wire, i), spec, p256Precompile: null);
+                    TryRecover(tx, EncodingAt(wire, i), spec);
             }
         }
 
