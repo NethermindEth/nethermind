@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Closure probe for the nevm package: runs transactions through the production TransactionProcessor,
+    VirtualMachine and WorldState over an in-memory state source, without Nethermind.Blockchain, TrieStore,
+    RocksDb or DI. tools/Nevm/check-closure.cs diffs its publish output against closure.txt.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+    <!-- A command-line -p:PublishAot=true is global and breaks the netstandard2.0 analyzer and weaver projects
+         (NETSDK1207), so NativeAOT is opted into per project: -p:NevmAot=true. -->
+    <PublishAot Condition="'$(NevmAot)' == 'true'">true</PublishAot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Evm\Nethermind.Evm.csproj" />
+    <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Evm.Precompiles\Nethermind.Evm.Precompiles.csproj" />
+    <!-- For the WorldState journal only, which needs no Trie or Db types; the project still drags them in. -->
+    <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.State\Nethermind.State.csproj" />
+  </ItemGroup>
+
+</Project>

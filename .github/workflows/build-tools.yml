@@ -31,6 +31,7 @@ jobs:
           - HiveCompare/HiveCompare.slnx
           - JitAsm/JitAsm.slnx
           - Kute/Kute.slnx
+          - Nevm/Nevm.slnx
           # - SchemaGenerator/SchemaGenerator.slnx
           - SendBlobs/SendBlobs.slnx
           - StatelessInputGen/StatelessInputGen.slnx
@@ -62,6 +63,16 @@ jobs:
         if: matrix.project == 'Evm/Evm.slnx'
         working-directory: tools
         run: dotnet test ./Evm/Evm.Test/Evm.Test.csproj -c ${{ matrix.config }} --no-build
+
+      - name: Smoke-run Nevm.Spike
+        if: matrix.project == 'Nevm/Nevm.slnx'
+        working-directory: tools
+        run: dotnet ./artifacts/bin/Nevm.Spike/${{ matrix.config }}/Nevm.Spike.dll 1
+
+      - name: Check nevm dependency closure
+        if: matrix.project == 'Nevm/Nevm.slnx'
+        working-directory: tools
+        run: dotnet run --file ./Nevm/check-closure.cs
 
       - name: Test SendBlobs
         if: matrix.project == 'SendBlobs/SendBlobs.slnx'
