@@ -2097,7 +2097,8 @@ public class RetryCacheTests
 
         cache.Announced(resourceId, new BlockingHandler());
         state.Block();
-        Task receipt = Task.Run(() => cache.Received(resourceId));
+        // Own thread: in a parallel run a starved pool can start a pooled receipt after the Entered timeout.
+        Task receipt = Task.Factory.StartNew(() => cache.Received(resourceId), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         Task disposal = Task.CompletedTask;
         try
         {
