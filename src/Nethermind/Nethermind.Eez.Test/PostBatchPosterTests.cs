@@ -89,15 +89,17 @@ public class PostBatchPosterTests
         }
     }
 
-    [TestCase(false, false, false, true, TestName = "Sign_AgainAfterAMempoolBroadcast_PaysEnoughToReplaceIt")]
-    [TestCase(true, false, false, false, TestName = "Sign_AgainAfterAMissedBundle_PaysTheUsualFees")]
-    [TestCase(true, true, false, false, TestName = "Sign_AgainAfterTheBuilderRefusedTheBundle_PaysTheUsualFees")]
-    [TestCase(false, true, true, false, TestName = "Sign_AgainAfterABundleNothingTook_PaysTheUsualFees")]
-    public async Task Sign_AgainAtTheSameNonce_ReplacesOnlyWhatMayBePending(bool hasBuilder, bool refused, bool bundlesOnly, bool replaces)
+    [TestCase(false, 0, false, true, TestName = "Sign_AgainAfterAMempoolBroadcast_PaysEnoughToReplaceIt")]
+    [TestCase(true, -32601, false, true, TestName = "Sign_AgainAfterTheFirstFallbackToTheMempool_PaysEnoughToReplaceIt")]
+    [TestCase(true, 0, false, false, TestName = "Sign_AgainAfterAMissedBundle_PaysTheUsualFees")]
+    [TestCase(true, -32000, false, false, TestName = "Sign_AgainAfterTheBuilderRefusedTheBundle_PaysTheUsualFees")]
+    [TestCase(false, 0, true, false, TestName = "Sign_AgainAfterABundleNothingTook_PaysTheUsualFees")]
+    public async Task Sign_AgainAtTheSameNonce_ReplacesOnlyWhatMayBePending(bool hasBuilder, int bundleError, bool bundlesOnly, bool replaces)
     {
+        bool refused = bundlesOnly || bundleError == -32000;
         _posting.GetNonce(PosterKey.Address, Arg.Any<CancellationToken>()).Returns(42UL);
         _posting.SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>())
-            .Returns(refused ? new RpcAnswer<object>(null, -32000, "bundle rejected") : new RpcAnswer<object>("0x1", null, null));
+            .Returns(bundleError == 0 ? new RpcAnswer<object>("0x1", null, null) : new RpcAnswer<object>(null, bundleError, "bundle rejected"));
         _posting.SendRawTransaction(Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns(new RpcAnswer<Hash256>(PostBatch, null, null));
         PostBatchPoster poster = Poster(bundlesOnly, hasBuilder);
         SignedPostBatch submitted = await poster.Sign([0x01], null, CancellationToken.None);

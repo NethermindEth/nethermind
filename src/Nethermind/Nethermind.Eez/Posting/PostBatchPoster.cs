@@ -80,6 +80,7 @@ public sealed class PostBatchPoster(
     private readonly Hash256 _rollupTopic = L1BatchScanner.RollupTopic(settings.RollupId);
     private bool _bundlesUnsupported = !settings.HasBuilder;
     private (ulong Nonce, UInt256 Tip, UInt256 MaxFee)? _lastSigned;
+    private (ulong Nonce, UInt256 Tip, UInt256 MaxFee)? _signed;
 
     public async Task<SignedPostBatch> Sign(byte[] calldata, ShardBlobNetworkWrapper? sidecar, CancellationToken token)
     {
@@ -118,8 +119,7 @@ public sealed class PostBatchPoster(
             throw new EezSequencerException($"The poster key {settings.Poster} did not sign the batch.");
         }
 
-        // Only a batch sent to the mempool can still be pending at its nonce; a bundle is gone once its block passes.
-        if (_bundlesUnsupported && !settings.BundlesOnly) _lastSigned = (nonce, tip, maxFee);
+        _signed = (nonce, tip, maxFee);
         byte[] raw = TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm);
         Hash256 hash = blobs is null ? Keccak.Compute(raw) : Keccak.Compute(TxDecoder.Instance.Encode(transaction, RlpBehaviors.SkipTypedWrapping));
         return new SignedPostBatch(raw, hash, nonce);
@@ -203,6 +203,8 @@ public sealed class PostBatchPoster(
             throw new PostException($"No builder takes bundles, and the batch for L1 block {block} must not land unpinned.");
         }
 
+        // Only a batch sent to the mempool can still be pending at its nonce; a bundle is gone once its block passes.
+        _lastSigned = _signed;
         for (int i = 0; i < bundle.Count; i++)
         {
             RpcAnswer<Hash256> sent = await posting.SendRawTransaction(bundle[i], token);
