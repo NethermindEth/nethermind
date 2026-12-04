@@ -2,26 +2,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
-using Nethermind.Core.Specs;
-using Nethermind.Evm;
-using Nethermind.Evm.CodeAnalysis;
-using Nethermind.Evm.Precompiles;
-using Nethermind.Evm.State;
-using Nethermind.Evm.Tracing;
-using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Int256;
-using Nethermind.Logging;
-using Nethermind.Specs;
 using Nethermind.Specs.Forks;
-using Nethermind.State;
-using Nevm.Spike;
+using Nevm;
 
 // Smoke run: executes each workload [runs=1] times and checks exact gas and output; exits non-zero on mismatch.
 int runs = args.Length > 0 ? int.Parse(args[0]) : 1;
-
-IReleaseSpec spec = Osaka.Instance;
-ISpecProvider specProvider = new SingleReleaseSpecProvider(spec, networkId: 1, chainId: 1);
 
 Address sender = new("0x00000000000000000000000000000000000a11ce");
 Address loop = new("0x000000000000000000000000000000000000c0de");
@@ -32,93 +18,34 @@ byte[] loopCode = Convert.FromHexString("6207A1205B6001900380600457" + "00");
 // 200k iterations of mem[0] = i; keccak256(mem[0..32]) (79 gas each).
 byte[] hashCode = Convert.FromHexString("62030D405B806000526020600020506001900380600457" + "00");
 
-InMemoryStateDb db = new();
-IWorldState state = new WorldState(db, NullLogManager.Instance);
-if (!state.TryBeginScope(null, out IDisposable? scope)) throw new InvalidOperationException("scope");
+InMemoryDb db = new InMemoryDb()
+    .WithAccount(sender, 1_000 * Unit.Ether)
+    .WithCode(loop, loopCode)
+    .WithCode(hashes, hashCode);
+NevmEngine engine = NevmEngine.Create(new NevmOptions { Spec = Osaka.Instance }, db);
+engine.Block = new NevmBlock { Number = 1, Timestamp = 12, GasLimit = 60_000_000 };
+
 int failures = 0;
-using (scope)
+Run("compute-loop", Call(loop, []), 13_021_003, []);
+Run("keccak-loop", Call(hashes, []), 15_821_006, []);
+// BN254 ADD (0x06) of two points at infinity: exercises a native-backed precompile; gas includes the EIP-7623 floor.
+Run("bn254-add", Call(new Address("0x0000000000000000000000000000000000000006"), new byte[128]), 22_280, new byte[64]);
+return failures == 0 ? 0 : 1;
+
+void Run(string name, Transaction tx, ulong expectGas, byte[] expectOutput)
 {
-    state.CreateAccount(sender, 1_000 * Unit.Ether);
-    state.CreateAccount(loop, 0);
-    state.InsertCode(loop, loopCode, spec);
-    state.CreateAccount(hashes, 0);
-    state.InsertCode(hashes, hashCode, spec);
-    state.Commit(spec);
-    state.CommitTree(0);
-
-    BlockHeader header = new(Keccak.Zero, Keccak.OfAnEmptySequenceRlp, Address.Zero, UInt256.Zero, 1, 60_000_000, 12, [],
-        blobGasUsed: 0, excessBlobGas: 0, parentBeaconBlockRoot: Keccak.Zero)
+    for (int i = 0; i < runs; i++)
     {
-        BaseFeePerGas = 0,
-        StateRoot = Keccak.EmptyTreeHash,
-    };
-
-    ICodeInfoRepository codeRepo = new CacheCodeInfoRepository(state, new EthereumPrecompileProvider(), new StaticCodeCache(1024));
-    EthereumVirtualMachine vm = new(new ZeroBlockhashProvider(), specProvider, NullLogManager.Instance);
-    EthereumTransactionProcessor processor = new(BlobBaseFeeCalculator.Instance, specProvider, state, vm, codeRepo, NullLogManager.Instance);
-    processor.SetBlockExecutionContext(header);
-
-    Run("compute-loop", Call(loop, []), 13_021_003, []);
-    Run("keccak-loop", Call(hashes, []), 15_821_006, []);
-    // BN254 ADD (0x06) of two points at infinity: exercises a native-backed precompile; gas includes the EIP-7623 floor.
-    Run("bn254-add", Call(new Address("0x0000000000000000000000000000000000000006"), new byte[128]), 22_280, new byte[64]);
-
-    void Run(string name, Transaction tx, ulong expectGas, byte[] expectOutput)
-    {
-        for (int i = 0; i < runs; i++)
+        ExecutionResult result = engine.Call(tx);
+        bool ok = result.IsSuccess && result.GasUsed == expectGas && expectOutput.AsSpan().SequenceEqual(result.Output);
+        if (!ok || i == 0)
+            Console.WriteLine($"{name,-14} gas={result.GasUsed,10} {(ok ? "ok" : $"MISMATCH (expected gas={expectGas}, output={Convert.ToHexString(expectOutput)}; got {result.Status}, output={Convert.ToHexString(result.Output)} {result.Error})")}");
+        if (!ok)
         {
-            ResultTracer tracer = new();
-            TransactionResult result = processor.CallAndRestore(tx, tracer);
-            bool ok = result.TransactionExecuted && tracer.Success && tracer.GasSpent == expectGas && expectOutput.AsSpan().SequenceEqual(tracer.Output);
-            if (!ok || i == 0)
-                Console.WriteLine($"{name,-14} gas={tracer.GasSpent,10} {(ok ? "ok" : $"MISMATCH (expected gas={expectGas}, output={Convert.ToHexString(expectOutput)}; got output={Convert.ToHexString(tracer.Output)} {result.ErrorDescription} {tracer.Error})")}");
-            if (!ok)
-            {
-                failures++;
-                return;
-            }
+            failures++;
+            return;
         }
     }
 }
 
-return failures == 0 ? 0 : 1;
-
-static Transaction Call(Address to, byte[] data) => new()
-{
-    Type = TxType.Legacy,
-    SenderAddress = new Address("0x00000000000000000000000000000000000a11ce"),
-    To = to,
-    Data = data,
-    GasLimit = 16_000_000,
-    GasPrice = 0,
-    ChainId = 1,
-};
-
-sealed class ResultTracer : TxTracer
-{
-    public ResultTracer() => IsTracingReceipt = true;
-    public bool Success;
-    public ulong GasSpent;
-    public byte[] Output = [];
-    public string? Error;
-
-    public override void MarkAsSuccess(Address recipient, in GasConsumed gasSpent, byte[] output, LogEntry[] logs, Hash256? stateRoot = null)
-    {
-        Success = true;
-        GasSpent = gasSpent.SpentGas;
-        Output = output;
-    }
-
-    public override void MarkAsFailed(Address recipient, in GasConsumed gasSpent, byte[] output, string? error, Hash256? stateRoot = null)
-    {
-        Success = false;
-        GasSpent = gasSpent.SpentGas;
-        Error = error;
-    }
-}
-
-sealed class ZeroBlockhashProvider : IBlockhashProvider
-{
-    public Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec) => Keccak.Zero;
-    public Task Prefetch(BlockHeader currentBlock, CancellationToken token) => Task.CompletedTask;
-}
+Transaction Call(Address to, byte[] data) => new TxBuilder().WithSender(sender).WithTo(to).WithData(data).WithGasLimit(16_000_000).Build();

@@ -21,6 +21,7 @@ Nethermind.Serialization.Ssz.dll
 Nethermind.Specs.dll
 Nethermind.State.Journal.dll
 Nevm.Spike.dll
+Nevm.dll
 NonBlocking.dll
 System.IO.Hashing.dll
 ckzg.so

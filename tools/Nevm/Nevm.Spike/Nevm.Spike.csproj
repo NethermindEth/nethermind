@@ -1,20 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Closure probe for the nevm package: runs transactions through the production TransactionProcessor,
-    VirtualMachine and WorldState over an in-memory state source, without Nethermind.Blockchain, TrieStore,
-    RocksDb or DI. tools/Nevm/check-closure.cs diffs its publish output against closure.txt.
+    Closure probe for the nevm package: runs transactions through the Nevm facade, which drives the production
+    TransactionProcessor, VirtualMachine and WorldState over an in-memory state source, without
+    Nethermind.Blockchain, TrieStore, RocksDb or DI. tools/Nevm/check-closure.cs diffs its publish output against
+    closure.txt.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Evm\Nethermind.Evm.csproj" />
-    <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.Evm.Precompiles\Nethermind.Evm.Precompiles.csproj" />
-    <ProjectReference Include="..\..\..\src\Nethermind\Nethermind.State.Journal\Nethermind.State.Journal.csproj" />
+    <ProjectReference Include="..\..\..\src\Nethermind\Nevm\Nevm.csproj" />
   </ItemGroup>
 
 </Project>

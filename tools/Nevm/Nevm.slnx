@@ -16,6 +16,7 @@
     <Project Path="../../src/Nethermind/Nethermind.Serialization.Ssz/Nethermind.Serialization.Ssz.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.Specs/Nethermind.Specs.csproj" />
     <Project Path="../../src/Nethermind/Nethermind.State.Journal/Nethermind.State.Journal.csproj" />
+    <Project Path="../../src/Nethermind/Nevm/Nevm.csproj" />
   </Folder>
   <Project Path="Nevm.Spike/Nevm.Spike.csproj" />
 </Solution>
