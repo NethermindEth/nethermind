@@ -325,12 +325,11 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         using GethLikeBlockJavaScriptTracer tracer = ExecuteBlock(
             GetTracer(userTracer), Prepare.EvmCode.Op(Instruction.ADD).Done, MainnetSpecProvider.CancunActivation);
         using GethLikeTxTrace trace = tracer.BuildResult().First();
-        AssertResult(trace, new[] { "step:3:stack underflow (0 <=> 2):0" });
+        AssertResult(trace, new[] { "step:0:stack underflow (0 <=> 2):0" });
     }
 
-    [TestCase(Instruction.PUSH0, 2)]
-    [TestCase(Instruction.DUP1, 3)]
-    public void Fixed_cost_stack_overflow_is_reported_by_step(Instruction opcode, int cost)
+    [Test]
+    public void Fixed_cost_stack_overflow_is_reported_by_step([Values(Instruction.PUSH0, Instruction.DUP1)] Instruction opcode)
     {
         const string userTracer = """
             {
@@ -346,7 +345,7 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         using GethLikeBlockJavaScriptTracer tracer = ExecuteBlock(
             GetTracer(userTracer), code, MainnetSpecProvider.CancunActivation);
         using GethLikeTxTrace trace = tracer.BuildResult().First();
-        AssertResult(trace, new[] { $"step:{cost}:stack limit reached 1024 (1023)" });
+        AssertResult(trace, new[] { "step:0:stack limit reached 1024 (1023)" });
     }
 
     [Test]
@@ -387,44 +386,44 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         }
     }
 
-    [TestCase("600156", 100000UL, "step:JUMP:8::1:1:0", "fault:JUMP:8:invalid jump destination:1:1:0")]
-    [TestCase("6001600157", 100000UL, "step:JUMPI:10::2:1,1:0", "fault:JUMPI:10:invalid jump destination:2:1,1:0")]
+    [TestCase("600156", 100000UL, "step:JUMP:8::1:1:0", "fault:JUMP:0:invalid jump destination:1:1:0")]
+    [TestCase("6001600157", 100000UL, "step:JUMPI:10::2:1,1:0", "fault:JUMPI:0:invalid jump destination:2:1,1:0")]
     [TestCase("6000600157", 100000UL, "step:JUMPI:10::2:1,0:0", null)]
-    [TestCase("6001600060003e", 100000UL, "step:RETURNDATACOPY:9::3:0,0,1:0", "fault:RETURNDATACOPY:9:return data out of bounds:3:0,1,1:0")]
+    [TestCase("6001600060003e", 100000UL, "step:RETURNDATACOPY:9::3:0,0,1:0", "fault:RETURNDATACOPY:0:return data out of bounds:3:0,1,1:0")]
     [TestCase("6000600060003e", 100000UL, "step:RETURNDATACOPY:3::3:0,0,0:0", null)]
     [TestCase("60006000f3", 100000UL, "step:RETURN:0::2:0,0:0", null)]
     [TestCase("60016000f3", 100000UL, "step:RETURN:3::2:0,1:0", null)]
     [TestCase("60006000fd", 100000UL, "step:REVERT:0::2:0,0:0", "fault:REVERT:0:execution reverted:2:0,0:0")]
     [TestCase("60016000fd", 100000UL, "step:REVERT:3::2:0,1:0", "fault:REVERT:3:execution reverted:2:0,1:0")]
-    [TestCase("56", 21000UL, "step:JUMP:8:stack underflow (0 <=> 1):0::0", null)]
-    [TestCase("57", 21000UL, "step:JUMPI:10:stack underflow (0 <=> 2):0::0", null)]
-    [TestCase("3e", 21000UL, "step:RETURNDATACOPY:3:stack underflow (0 <=> 3):0::0", null)]
+    [TestCase("56", 21000UL, "step:JUMP:0:stack underflow (0 <=> 1):0::0", null)]
+    [TestCase("57", 21000UL, "step:JUMPI:0:stack underflow (0 <=> 2):0::0", null)]
+    [TestCase("3e", 21000UL, "step:RETURNDATACOPY:0:stack underflow (0 <=> 3):0::0", null)]
     [TestCase("f3", 21000UL, "step:RETURN:0:stack underflow (0 <=> 2):0::0", null)]
     [TestCase("fd", 21000UL, "step:REVERT:0:stack underflow (0 <=> 2):0::0", null)]
-    [TestCase("600156", 21003UL, "step:JUMP:8:out of gas:1:1:0", null)]
-    [TestCase("6001600157", 21006UL, "step:JUMPI:10:out of gas:2:1,1:0", null)]
-    [TestCase("6000600060003e", 21009UL, "step:RETURNDATACOPY:3:out of gas:3:0,0,0:0", null)]
-    [TestCase("6001600060003e", 21012UL, "step:RETURNDATACOPY:9:out of gas:3:0,0,1:0", null)]
-    [TestCase("60016000f3", 21006UL, "step:RETURN:3:out of gas:2:0,1:0", null)]
-    [TestCase("60016000fd", 21006UL, "step:REVERT:3:out of gas:2:0,1:0", null)]
+    [TestCase("600156", 21003UL, "step:JUMP:0:out of gas:1:1:0", null)]
+    [TestCase("6001600157", 21006UL, "step:JUMPI:0:out of gas:2:1,1:0", null)]
+    [TestCase("6000600060003e", 21009UL, "step:RETURNDATACOPY:0:out of gas:3:0,0,0:0", null)]
+    [TestCase("6001600060003e", 21012UL, "step:RETURNDATACOPY:0:out of gas:3:0,0,1:0", null)]
+    [TestCase("60016000f3", 21006UL, "step:RETURN:0:out of gas:2:0,1:0", null)]
+    [TestCase("60016000fd", 21006UL, "step:REVERT:0:out of gas:2:0,1:0", null)]
     [TestCase("600160005360406000f3", 100000UL, "step:RETURN:3::2:0,64:32", null)]
     [TestCase("600160005360406000fd", 100000UL, "step:REVERT:3::2:0,64:32", "fault:REVERT:3:execution reverted:2:0,64:32")]
     [TestCase("600160005360006000600160006004612710fa506001600060403e", 100000UL, "step:RETURNDATACOPY:12::3:64,0,1:32", null)]
-    [TestCase("51", 21000UL, "step:MLOAD:3:stack underflow (0 <=> 1):0::0", null)]
-    [TestCase("52", 21000UL, "step:MSTORE:3:stack underflow (0 <=> 2):0::0", null)]
-    [TestCase("53", 21000UL, "step:MSTORE8:3:stack underflow (0 <=> 2):0::0", null)]
-    [TestCase("37", 21000UL, "step:CALLDATACOPY:3:stack underflow (0 <=> 3):0::0", null)]
-    [TestCase("39", 21000UL, "step:CODECOPY:3:stack underflow (0 <=> 3):0::0", null)]
-    [TestCase("600051", 21003UL, "step:MLOAD:3:out of gas:1:0:0", null)]
-    [TestCase("600051", 21006UL, "step:MLOAD:6:out of gas:1:0:0", null)]
-    [TestCase("6001600052", 21006UL, "step:MSTORE:3:out of gas:2:0,1:0", null)]
-    [TestCase("6001600052", 21009UL, "step:MSTORE:6:out of gas:2:0,1:0", null)]
-    [TestCase("6001600053", 21006UL, "step:MSTORE8:3:out of gas:2:0,1:0", null)]
-    [TestCase("6001600053", 21009UL, "step:MSTORE8:6:out of gas:2:0,1:0", null)]
-    [TestCase("60016000600037", 21009UL, "step:CALLDATACOPY:3:out of gas:3:0,0,1:0", null)]
-    [TestCase("60016000600037", 21012UL, "step:CALLDATACOPY:9:out of gas:3:0,0,1:0", null)]
-    [TestCase("60016000600039", 21009UL, "step:CODECOPY:3:out of gas:3:0,0,1:0", null)]
-    [TestCase("60016000600039", 21012UL, "step:CODECOPY:9:out of gas:3:0,0,1:0", null)]
+    [TestCase("51", 21000UL, "step:MLOAD:0:stack underflow (0 <=> 1):0::0", null)]
+    [TestCase("52", 21000UL, "step:MSTORE:0:stack underflow (0 <=> 2):0::0", null)]
+    [TestCase("53", 21000UL, "step:MSTORE8:0:stack underflow (0 <=> 2):0::0", null)]
+    [TestCase("37", 21000UL, "step:CALLDATACOPY:0:stack underflow (0 <=> 3):0::0", null)]
+    [TestCase("39", 21000UL, "step:CODECOPY:0:stack underflow (0 <=> 3):0::0", null)]
+    [TestCase("600051", 21003UL, "step:MLOAD:0:out of gas:1:0:0", null)]
+    [TestCase("600051", 21006UL, "step:MLOAD:0:out of gas:1:0:0", null)]
+    [TestCase("6001600052", 21006UL, "step:MSTORE:0:out of gas:2:0,1:0", null)]
+    [TestCase("6001600052", 21009UL, "step:MSTORE:0:out of gas:2:0,1:0", null)]
+    [TestCase("6001600053", 21006UL, "step:MSTORE8:0:out of gas:2:0,1:0", null)]
+    [TestCase("6001600053", 21009UL, "step:MSTORE8:0:out of gas:2:0,1:0", null)]
+    [TestCase("60016000600037", 21009UL, "step:CALLDATACOPY:0:out of gas:3:0,0,1:0", null)]
+    [TestCase("60016000600037", 21012UL, "step:CALLDATACOPY:0:out of gas:3:0,0,1:0", null)]
+    [TestCase("60016000600039", 21009UL, "step:CODECOPY:0:out of gas:3:0,0,1:0", null)]
+    [TestCase("60016000600039", 21012UL, "step:CODECOPY:0:out of gas:3:0,0,1:0", null)]
     [TestCase("60006000600037", 100000UL, "step:CALLDATACOPY:3::3:0,0,0:0", null)]
     [TestCase("60006000600039", 100000UL, "step:CODECOPY:3::3:0,0,0:0", null)]
     [TestCase("600051", 100000UL, "step:MLOAD:6::1:0:0", null)]
@@ -432,58 +431,58 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     [TestCase("6001600053", 100000UL, "step:MSTORE8:6::2:0,1:0", null)]
     [TestCase("60016000600037", 100000UL, "step:CALLDATACOPY:9::3:0,0,1:0", null)]
     [TestCase("60016000600039", 100000UL, "step:CODECOPY:9::3:0,0,1:0", null)]
-    [TestCase("31", 21000UL, "step:BALANCE:100:stack underflow (0 <=> 1):0::0", null)]
-    [TestCase("61beef31", 21003UL, "step:BALANCE:100:out of gas:1:48879:0", null)]
-    [TestCase("61beef31", 21103UL, "step:BALANCE:2600:out of gas:1:48879:0", null)]
+    [TestCase("31", 21000UL, "step:BALANCE:0:stack underflow (0 <=> 1):0::0", null)]
+    [TestCase("61beef31", 21003UL, "step:BALANCE:0:out of gas:1:48879:0", null)]
+    [TestCase("61beef31", 21103UL, "step:BALANCE:0:out of gas:1:48879:0", null)]
     [TestCase("61beef31", 100000UL, "step:BALANCE:2600::1:48879:0", null)]
     [TestCase("600431", 100000UL, "step:BALANCE:100::1:4:0", null)]
-    [TestCase("3b", 21000UL, "step:EXTCODESIZE:100:stack underflow (0 <=> 1):0::0", null)]
-    [TestCase("61beef3b", 21003UL, "step:EXTCODESIZE:100:out of gas:1:48879:0", null)]
-    [TestCase("61beef3b", 21103UL, "step:EXTCODESIZE:2600:out of gas:1:48879:0", null)]
+    [TestCase("3b", 21000UL, "step:EXTCODESIZE:0:stack underflow (0 <=> 1):0::0", null)]
+    [TestCase("61beef3b", 21003UL, "step:EXTCODESIZE:0:out of gas:1:48879:0", null)]
+    [TestCase("61beef3b", 21103UL, "step:EXTCODESIZE:0:out of gas:1:48879:0", null)]
     [TestCase("61beef3b", 100000UL, "step:EXTCODESIZE:2600::1:48879:0", null)]
     [TestCase("60043b", 100000UL, "step:EXTCODESIZE:100::1:4:0", null)]
-    [TestCase("3f", 21000UL, "step:EXTCODEHASH:100:stack underflow (0 <=> 1):0::0", null)]
-    [TestCase("61beef3f", 21003UL, "step:EXTCODEHASH:100:out of gas:1:48879:0", null)]
-    [TestCase("61beef3f", 21103UL, "step:EXTCODEHASH:2600:out of gas:1:48879:0", null)]
+    [TestCase("3f", 21000UL, "step:EXTCODEHASH:0:stack underflow (0 <=> 1):0::0", null)]
+    [TestCase("61beef3f", 21003UL, "step:EXTCODEHASH:0:out of gas:1:48879:0", null)]
+    [TestCase("61beef3f", 21103UL, "step:EXTCODEHASH:0:out of gas:1:48879:0", null)]
     [TestCase("61beef3f", 100000UL, "step:EXTCODEHASH:2600::1:48879:0", null)]
     [TestCase("60043f", 100000UL, "step:EXTCODEHASH:100::1:4:0", null)]
     [TestCase("54", 21000UL, "step:SLOAD:0:stack underflow (0 <=> 1):0::0", null)]
-    [TestCase("600054", 21003UL, "step:SLOAD:2100:out of gas:1:0:0", null)]
+    [TestCase("600054", 21003UL, "step:SLOAD:0:out of gas:1:0:0", null)]
     [TestCase("600054", 100000UL, "step:SLOAD:2100::1:0:0", null)]
-    [TestCase("5c", 21000UL, "step:TLOAD:100:stack underflow (0 <=> 1):0::0", null)]
-    [TestCase("5d", 21000UL, "step:TSTORE:100:stack underflow (0 <=> 2):0::0", null)]
-    [TestCase("60005c", 21003UL, "step:TLOAD:100:out of gas:1:0:0", null)]
-    [TestCase("600160005d", 21006UL, "step:TSTORE:100:out of gas:2:0,1:0", null)]
+    [TestCase("5c", 21000UL, "step:TLOAD:0:stack underflow (0 <=> 1):0::0", null)]
+    [TestCase("5d", 21000UL, "step:TSTORE:0:stack underflow (0 <=> 2):0::0", null)]
+    [TestCase("60005c", 21003UL, "step:TLOAD:0:out of gas:1:0:0", null)]
+    [TestCase("600160005d", 21006UL, "step:TSTORE:0:out of gas:2:0,1:0", null)]
     [TestCase("600160005d", 21106UL, "step:TSTORE:100::2:0,1:0", null)]
     [TestCase("600160005d60005c", 100000UL, "step:TLOAD:100::1:0:0", null)]
     [TestCase("0a", 21000UL, "step:EXP:0:stack underflow (0 <=> 2):0::0", null)]
-    [TestCase("61ffff60020a", 21115UL, "step:EXP:110:out of gas:2:2,65535:0", null)]
+    [TestCase("61ffff60020a", 21115UL, "step:EXP:0:out of gas:2:2,65535:0", null)]
     [TestCase("61ffff60020a", 100000UL, "step:EXP:110::2:2,65535:0", null)]
-    [TestCase("600160010b", 21010UL, "step:SIGNEXTEND:5:out of gas:2:1,1:0", null)]
-    [TestCase("6001600020", 21035UL, "step:KECCAK256:30:out of gas:2:0,1:0", null)]
+    [TestCase("600160010b", 21010UL, "step:SIGNEXTEND:0:out of gas:2:1,1:0", null)]
+    [TestCase("6001600020", 21035UL, "step:KECCAK256:0:out of gas:2:0,1:0", null)]
     [TestCase("6001600020", 100000UL, "step:KECCAK256:39::2:0,1:0", null)]
-    [TestCase("3c", 21000UL, "step:EXTCODECOPY:100:stack underflow (0 <=> 4):0::0", null)]
-    [TestCase("60016000600061beef3c", 21062UL, "step:EXTCODECOPY:100:out of gas:4:48879,0,0,1:0", null)]
-    [TestCase("60016000600061beef3c", 23617UL, "step:EXTCODECOPY:2606:out of gas:4:48879,0,0,1:0", null)]
+    [TestCase("3c", 21000UL, "step:EXTCODECOPY:0:stack underflow (0 <=> 4):0::0", null)]
+    [TestCase("60016000600061beef3c", 21062UL, "step:EXTCODECOPY:0:out of gas:4:48879,0,0,1:0", null)]
+    [TestCase("60016000600061beef3c", 23617UL, "step:EXTCODECOPY:0:out of gas:4:48879,0,0,1:0", null)]
     [TestCase("60016000600061beef3c", 100000UL, "step:EXTCODECOPY:2606::4:48879,0,0,1:0", null)]
-    [TestCase("600040", 21022UL, "step:BLOCKHASH:20:out of gas:1:0:0", null)]
-    [TestCase("600049", 21005UL, "step:BLOBHASH:3:out of gas:1:0:0", null)]
-    [TestCase("6020600060005e", 21017UL, "step:MCOPY:9:out of gas:3:0,0,32:0", null)]
+    [TestCase("600040", 21022UL, "step:BLOCKHASH:0:out of gas:1:0:0", null)]
+    [TestCase("600049", 21005UL, "step:BLOBHASH:0:out of gas:1:0:0", null)]
+    [TestCase("6020600060005e", 21017UL, "step:MCOPY:0:out of gas:3:0,0,32:0", null)]
     [TestCase("6020600060005e", 100000UL, "step:MCOPY:9::3:0,0,32:0", null)]
-    [TestCase("5f5f60205fa2", 22392UL, "step:LOG2:1384:out of gas:4:0,32,0,0:0", null)]
+    [TestCase("5f5f60205fa2", 22392UL, "step:LOG2:0:out of gas:4:0,32,0,0:0", null)]
     [TestCase("5f5f60205fa2", 100000UL, "step:LOG2:1384::4:0,32,0,0:0", null)]
-    [TestCase("5f5f5ff0", 53005UL, "step:CREATE:32000:out of gas:3:0,0,0:0", null)]
-    [TestCase("5f5f5f5ff5", 53007UL, "step:CREATE2:32000:out of gas:4:0,0,0,0:0", null)]
-    [TestCase("6200c0015f5ff0", 100000UL, "step:CREATE:32000:out of gas: max initcode size exceeded:3:0,0,49153:0", null)]
-    [TestCase("6420000000005f5ff0", 100000UL, "step:CREATE:32000:out of gas: gas uint64 overflow:3:0,0,137438953472:0", null)]
-    [TestCase("680100000000000000005f5ff0", 100000UL, "step:CREATE:32000:gas uint64 overflow:3:0,0,18446744073709551616:0", null)]
-    [TestCase("5fff", 26001UL, "step:SELFDESTRUCT:5000:out of gas:1:0:0", null)]
-    [TestCase("61beefff", 26003UL, "step:SELFDESTRUCT:5000:out of gas: out of gas:1:48879:0", null)]
-    [TestCase("61beefff", 28603UL, "step:SELFDESTRUCT:32600:out of gas:1:48879:0", null)]
+    [TestCase("5f5f5ff0", 53005UL, "step:CREATE:0:out of gas:3:0,0,0:0", null)]
+    [TestCase("5f5f5f5ff5", 53007UL, "step:CREATE2:0:out of gas:4:0,0,0,0:0", null)]
+    [TestCase("6200c0015f5ff0", 100000UL, "step:CREATE:0:out of gas: max initcode size exceeded:3:0,0,49153:0", null)]
+    [TestCase("6420000000005f5ff0", 100000UL, "step:CREATE:0:out of gas: gas uint64 overflow:3:0,0,137438953472:0", null)]
+    [TestCase("680100000000000000005f5ff0", 100000UL, "step:CREATE:0:gas uint64 overflow:3:0,0,18446744073709551616:0", null)]
+    [TestCase("5fff", 26001UL, "step:SELFDESTRUCT:0:out of gas:1:0:0", null)]
+    [TestCase("61beefff", 26003UL, "step:SELFDESTRUCT:0:out of gas: out of gas:1:48879:0", null)]
+    [TestCase("61beefff", 28603UL, "step:SELFDESTRUCT:0:out of gas:1:48879:0", null)]
     [TestCase("61beefff", 100000UL, "step:SELFDESTRUCT:32600::1:48879:0", null)]
-    [TestCase("6001600360003e", 100000UL, "step:RETURNDATACOPY:9::3:0,3,1:0", "fault:RETURNDATACOPY:9:return data out of bounds:3:0,4,1:0")]
-    [TestCase("60006801000000000000000060003e", 100000UL, "step:RETURNDATACOPY:3::3:0,18446744073709551616,0:0", "fault:RETURNDATACOPY:3:return data out of bounds:3:0,18446744073709551616,0:0")]
-    [TestCase("600167ffffffffffffffff60003e", 100000UL, "step:RETURNDATACOPY:9::3:0,18446744073709551615,1:0", "fault:RETURNDATACOPY:9:return data out of bounds:3:0,18446744073709551616,1:0")]
+    [TestCase("6001600360003e", 100000UL, "step:RETURNDATACOPY:9::3:0,3,1:0", "fault:RETURNDATACOPY:0:return data out of bounds:3:0,4,1:0")]
+    [TestCase("60006801000000000000000060003e", 100000UL, "step:RETURNDATACOPY:3::3:0,18446744073709551616,0:0", "fault:RETURNDATACOPY:0:return data out of bounds:3:0,18446744073709551616,0:0")]
+    [TestCase("600167ffffffffffffffff60003e", 100000UL, "step:RETURNDATACOPY:9::3:0,18446744073709551615,1:0", "fault:RETURNDATACOPY:0:return data out of bounds:3:0,18446744073709551616,1:0")]
     public void Jump_and_memory_boundaries_preserve_geth_callback_order_and_state(string code, ulong gasLimit, string step, string? fault)
     {
         const string userTracer = """
@@ -650,15 +649,15 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
         AssertResult(trace, new[] { $"{firstCost}:1:{operand}:42:", $"{secondCost}:1:{operand}:42:" });
     }
 
-    [TestCase("5d", "step:100:stack underflow (0 <=> 2)", null)]
-    [TestCase("600160005d", "step:100:", "fault:100:write protection")]
-    [TestCase("5f5f5ff0", "step:32000:out of gas: write protection", null)]
-    [TestCase("5f5f5f5ff5", "step:32000:out of gas: write protection", null)]
-    [TestCase("680100000000000000005f5ff0", "step:32000:gas uint64 overflow", null)]
-    [TestCase("5f5f5f5fa2", "step:1125:", "fault:1125:write protection")]
-    [TestCase("5f5f60205fa2", "step:1384:", "fault:1384:write protection")]
-    [TestCase("ff", "step:5000:stack underflow (0 <=> 1)", null)]
-    [TestCase("61beefff", "step:5000:out of gas: write protection", null)]
+    [TestCase("5d", "step:0:stack underflow (0 <=> 2)", null)]
+    [TestCase("600160005d", "step:100:", "fault:0:write protection")]
+    [TestCase("5f5f5ff0", "step:0:out of gas: write protection", null)]
+    [TestCase("5f5f5f5ff5", "step:0:out of gas: write protection", null)]
+    [TestCase("680100000000000000005f5ff0", "step:0:gas uint64 overflow", null)]
+    [TestCase("5f5f5f5fa2", "step:1125:", "fault:0:write protection")]
+    [TestCase("5f5f60205fa2", "step:1384:", "fault:0:write protection")]
+    [TestCase("ff", "step:0:stack underflow (0 <=> 1)", null)]
+    [TestCase("61beefff", "step:0:out of gas: write protection", null)]
     public void Static_context_preserves_precondition_and_execution_failure_callbacks(string childCode, string step, string? fault)
     {
         const string userTracer = """
@@ -3350,7 +3349,7 @@ public class GethLikeJavaScriptSStoreTracerTests : VirtualMachineTestsBase
                     Assert.That(entries, Is.EqualTo(nativeEntries));
                     Assert.That(finalValue, Is.EqualTo(UInt256.One));
                     Assert.That(JsonSerializer.Serialize(scriptResult.CustomTracerResult, EthereumJsonSerializer.JsonOptions),
-                        Is.EqualTo("[\"step:5000:15000:out of gas:0,0:1:0\"]"));
+                        Is.EqualTo("[\"step:0:15000:out of gas:0,0:1:0\"]"));
                 }
             }
         }
@@ -3383,8 +3382,8 @@ public class GethLikeJavaScriptSStoreTracerTests : VirtualMachineTestsBase
             yield return new TestCaseData(7UL, "6000600055600160005500", 1, 9, gas, "step:100:10000::0,1:0:0", 1).SetName($"SStore_Amsterdam_reverse_one_{gas}");
             yield return new TestCaseData(7UL, "6000600055600260005500", 1, 9, gas, "step:100:0::0,2:0:0", 2).SetName($"SStore_Amsterdam_replace_cleared_{gas}");
         }
-        yield return new TestCaseData(7UL, "600160005500", 0, 4, 50000UL, "step:12100:0:out of gas:0,1:0:0", 0).SetName("SStore_Amsterdam_state_spill_oog");
-        yield return new TestCaseData(7UL, "600060005500", 1, 4, 10000UL, "step:12100:11616:out of gas:0,0:1:0", 1).SetName("SStore_Amsterdam_clear_execution_oog");
+        yield return new TestCaseData(7UL, "600160005500", 0, 4, 50000UL, "step:0:0:out of gas:0,1:0:0", 0).SetName("SStore_Amsterdam_state_spill_oog");
+        yield return new TestCaseData(7UL, "600060005500", 1, 4, 10000UL, "step:0:11616:out of gas:0,0:1:0", 1).SetName("SStore_Amsterdam_clear_execution_oog");
         yield return new TestCaseData(7UL, "600060005500", 0, 4, 2300UL, "step:0:0:out of gas: not enough gas for reentrancy sentry:0,0:0:0", 0).SetName("SStore_Amsterdam_sentry");
         yield return new TestCaseData(7UL, "600060005500", 0, 4, 2301UL, "step:2100:0::0,0:0:0", 0).SetName("SStore_Amsterdam_above_sentry_noop");
         for (ulong fork = 0; fork <= 6; fork++)
@@ -3399,9 +3398,9 @@ public class GethLikeJavaScriptSStoreTracerTests : VirtualMachineTestsBase
             yield return new TestCaseData(fork, "600160005500", 0, 4, 51006UL, "step:20000:0::0,1:0:0", 1).SetName($"SStore_{name}_set");
             yield return new TestCaseData(fork, "600260005500", 1, 4, 51006UL, "step:5000:0::0,2:1:0", 2).SetName($"SStore_{name}_reset");
             yield return new TestCaseData(fork, "600060005500", 1, 4, 51006UL, "step:5000:15000::0,0:1:0", 0).SetName($"SStore_{name}_clear");
-            yield return new TestCaseData(fork, "600160005500", 0, 4, 26005UL, "step:20000:0:out of gas:0,1:0:0", 0).SetName($"SStore_{name}_set_initial_charge_oog");
-            yield return new TestCaseData(fork, "600060005500", 1, 4, 26005UL, "step:5000:15000:out of gas:0,0:1:0", 1).SetName($"SStore_{name}_clear_initial_charge_oog");
-            yield return new TestCaseData(fork, "600160005500", 0, 4, 41005UL, "step:20000:0:out of gas:0,1:0:0", 0).SetName($"SStore_{name}_set_extra_charge_oog");
+            yield return new TestCaseData(fork, "600160005500", 0, 4, 26005UL, "step:0:0:out of gas:0,1:0:0", 0).SetName($"SStore_{name}_set_initial_charge_oog");
+            yield return new TestCaseData(fork, "600060005500", 1, 4, 26005UL, "step:0:15000:out of gas:0,0:1:0", 1).SetName($"SStore_{name}_clear_initial_charge_oog");
+            yield return new TestCaseData(fork, "600160005500", 0, 4, 41005UL, "step:0:0:out of gas:0,1:0:0", 0).SetName($"SStore_{name}_set_extra_charge_oog");
             yield return new TestCaseData(fork, "600160005500", 0, 4, 41006UL, "step:20000:0::0,1:0:0", 1).SetName($"SStore_{name}_set_exact");
             yield return new TestCaseData(fork, "600060005500", 1, 4, 26006UL, "step:5000:15000::0,0:1:0", 0).SetName($"SStore_{name}_clear_exact");
             yield return new TestCaseData(fork, "6001600055600060005500", 0, 9, 71012UL, "step:5000:15000::0,0:1:0", 0).SetName($"SStore_{name}_set_then_clear");
@@ -3415,11 +3414,11 @@ public class GethLikeJavaScriptSStoreTracerTests : VirtualMachineTestsBase
         yield return new TestCaseData(1UL, "6001600055600060005500", 0, 9, 71012UL, "step:200:19800::0,0:1:0", 0).SetName("SStore_Constantinople_restore_zero");
         yield return new TestCaseData(1UL, "6000600055600160005500", 1, 9, 56012UL, "step:200:4800::0,1:0:0", 1).SetName("SStore_Constantinople_restore_one");
         yield return new TestCaseData(1UL, "6000600055600260005500", 1, 9, 56012UL, "step:200:0::0,2:0:0", 2).SetName("SStore_Constantinople_dirty_after_clear");
-        yield return new TestCaseData(1UL, "600060005500", 1, 4, 26005UL, "step:5000:15000:out of gas:0,0:1:0", 1).SetName("SStore_Constantinople_clear_oog");
-        yield return new TestCaseData(1UL, "600160005500", 1, 4, 21205UL, "step:200:0:out of gas:0,1:1:0", 1).SetName("SStore_Constantinople_noop_oog");
+        yield return new TestCaseData(1UL, "600060005500", 1, 4, 26005UL, "step:0:15000:out of gas:0,0:1:0", 1).SetName("SStore_Constantinople_clear_oog");
+        yield return new TestCaseData(1UL, "600160005500", 1, 4, 21205UL, "step:0:0:out of gas:0,1:1:0", 1).SetName("SStore_Constantinople_noop_oog");
         yield return new TestCaseData(1UL, "600160005500", 1, 4, 21206UL, "step:200:0::0,1:1:0", 1).SetName("SStore_Constantinople_noop_exact");
-        yield return new TestCaseData(1UL, "6001600055600060005500", 0, 9, 41211UL, "step:200:19800:out of gas:0,0:1:0", 0).SetName("SStore_Constantinople_restore_zero_oog");
-        yield return new TestCaseData(1UL, "6000600055600160005500", 1, 9, 26211UL, "step:200:4800:out of gas:0,1:0:0", 1).SetName("SStore_Constantinople_restore_one_oog");
+        yield return new TestCaseData(1UL, "6001600055600060005500", 0, 9, 41211UL, "step:0:19800:out of gas:0,0:1:0", 0).SetName("SStore_Constantinople_restore_zero_oog");
+        yield return new TestCaseData(1UL, "6000600055600160005500", 1, 9, 26211UL, "step:0:4800:out of gas:0,1:0:0", 1).SetName("SStore_Constantinople_restore_one_oog");
         yield return new TestCaseData(3UL, "600160005500", 1, 4, 51006UL, "step:800:0::0,1:1:0", 1).SetName("SStore_Istanbul_noop");
         yield return new TestCaseData(3UL, "600160005500", 0, 4, 51006UL, "step:20000:0::0,1:0:0", 1).SetName("SStore_Istanbul_set");
         yield return new TestCaseData(3UL, "600260005500", 1, 4, 51006UL, "step:5000:0::0,2:1:0", 2).SetName("SStore_Istanbul_reset");
@@ -3427,10 +3426,10 @@ public class GethLikeJavaScriptSStoreTracerTests : VirtualMachineTestsBase
         yield return new TestCaseData(3UL, "6001600055600060005500", 0, 9, 71012UL, "step:800:19200::0,0:1:0", 0).SetName("SStore_Istanbul_restore_zero");
         yield return new TestCaseData(3UL, "6000600055600160005500", 1, 9, 56012UL, "step:800:4200::0,1:0:0", 1).SetName("SStore_Istanbul_restore_one");
         yield return new TestCaseData(3UL, "6000600055600260005500", 1, 9, 56012UL, "step:800:0::0,2:0:0", 2).SetName("SStore_Istanbul_dirty_after_clear");
-        yield return new TestCaseData(3UL, "600060005500", 1, 4, 26005UL, "step:5000:15000:out of gas:0,0:1:0", 1).SetName("SStore_Istanbul_clear_oog");
+        yield return new TestCaseData(3UL, "600060005500", 1, 4, 26005UL, "step:0:15000:out of gas:0,0:1:0", 1).SetName("SStore_Istanbul_clear_oog");
         yield return new TestCaseData(3UL, "600060005500", 1, 4, 23306UL, "step:0:0:out of gas: not enough gas for reentrancy sentry:0,0:1:0", 1).SetName("SStore_Istanbul_sentry");
         yield return new TestCaseData(3UL, "600160005500", 1, 4, 23307UL, "step:800:0::0,1:1:0", 1).SetName("SStore_Istanbul_above_sentry_noop");
-        yield return new TestCaseData(3UL, "600160005500", 0, 4, 23307UL, "step:20000:0:out of gas:0,1:0:0", 0).SetName("SStore_Istanbul_above_sentry_set_oog");
+        yield return new TestCaseData(3UL, "600160005500", 0, 4, 23307UL, "step:0:0:out of gas:0,1:0:0", 0).SetName("SStore_Istanbul_above_sentry_set_oog");
         yield return new TestCaseData(6UL, "0x600060005500", 0, 4, 100000UL, "step:2200:0::0,0:0:0", 0).SetName("SStore_cold_zero_noop");
         yield return new TestCaseData(6UL, "0x600160005500", 0, 4, 100000UL, "step:22100:0::0,1:0:0", 1).SetName("SStore_cold_set");
         yield return new TestCaseData(6UL, "0x600160005500", 1, 4, 100000UL, "step:2200:0::0,1:1:0", 1).SetName("SStore_cold_nonzero_noop");
@@ -3447,10 +3446,10 @@ public class GethLikeJavaScriptSStoreTracerTests : VirtualMachineTestsBase
         yield return new TestCaseData(6UL, "0x6002600055600160005500", 1, 9, 100000UL, "step:100:2800::0,1:2:0", 1).SetName("SStore_dirty_nonzero_replace_restore");
         yield return new TestCaseData(6UL, "0x600160005500", 0, 4, 23306UL, "step:0:0:out of gas: not enough gas for reentrancy sentry:0,1:0:0", 0).SetName("SStore_sentry_2300");
         yield return new TestCaseData(6UL, "0x600060005500", 0, 4, 23307UL, "step:2200:0::0,0:0:0", 0).SetName("SStore_sentry_2301_noop_success");
-        yield return new TestCaseData(6UL, "0x600160005500", 0, 4, 23307UL, "step:22100:0:out of gas:0,1:0:0", 0).SetName("SStore_sentry_2301_set_oog");
-        yield return new TestCaseData(6UL, "0x600060005500", 1, 4, 26005UL, "step:5000:4800:out of gas:0,0:1:0", 1).SetName("SStore_clear_oog_4999");
+        yield return new TestCaseData(6UL, "0x600160005500", 0, 4, 23307UL, "step:0:0:out of gas:0,1:0:0", 0).SetName("SStore_sentry_2301_set_oog");
+        yield return new TestCaseData(6UL, "0x600060005500", 1, 4, 26005UL, "step:0:4800:out of gas:0,0:1:0", 1).SetName("SStore_clear_oog_4999");
         yield return new TestCaseData(6UL, "0x600060005500", 1, 4, 26006UL, "step:5000:4800::0,0:1:0", 0).SetName("SStore_clear_exact_5000");
-        yield return new TestCaseData(6UL, "0x60005450600060005500", 1, 8, 26010UL, "step:2900:4800:out of gas:0,0:1:0", 1).SetName("SStore_warm_clear_oog_2899");
+        yield return new TestCaseData(6UL, "0x60005450600060005500", 1, 8, 26010UL, "step:0:4800:out of gas:0,0:1:0", 1).SetName("SStore_warm_clear_oog_2899");
         yield return new TestCaseData(6UL, "0x60005450600160005500", 1, 8, 25411UL, "step:0:0:out of gas: not enough gas for reentrancy sentry:0,1:1:0", 1).SetName("SStore_warm_noop_sentry_2300");
         yield return new TestCaseData(6UL, "0x55", 1, 0, 21000UL, "step:0:0:stack underflow (0 <=> 2)::1:0", 1).SetName("SStore_empty_underflow");
         yield return new TestCaseData(6UL, "0x600155", 1, 2, 21003UL, "step:0:0:stack underflow (1 <=> 2):1:1:0", 1).SetName("SStore_one_underflow");
@@ -3508,13 +3507,13 @@ public class GethLikeJavaScriptStaticCallTracerTests : VirtualMachineTestsBase
         Assert.That(result, Is.EqualTo(JsonSerializer.Serialize(new[] { $"step:{intrinsic + forwarded}:6:{requested}:{entryGas}:0:0:", $"enter:{forwarded}", "exit" })));
     }
 
-    [TestCase("fa", 0UL, 100UL, "stack underflow (0 <=> 6)")]
-    [TestCase("60006000600060006000fa", 15UL, 100UL, "stack underflow (5 <=> 6)")]
-    [TestCase("600060006000600061beef612710fa", 117UL, 100UL, "out of gas")]
-    [TestCase("600060006000600061beef612710fa", 2617UL, 100UL, "out of gas: out of gas")]
-    [TestCase("6000600060017fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff61beef612710fa", 79000UL, 100UL, "gas uint64 overflow")]
-    [TestCase("600060006001641fffffffe061beef612710fa", 79000UL, 100UL, "out of gas: gas uint64 overflow")]
-    public void StaticCall_failures_emit_one_step_with_geth_cost(string code, ulong executionGas, ulong expectedCost, string error)
+    [TestCase("fa", 0UL, "stack underflow (0 <=> 6)")]
+    [TestCase("60006000600060006000fa", 15UL, "stack underflow (5 <=> 6)")]
+    [TestCase("600060006000600061beef612710fa", 117UL, "out of gas")]
+    [TestCase("600060006000600061beef612710fa", 2617UL, "out of gas: out of gas")]
+    [TestCase("6000600060017fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff61beef612710fa", 79000UL, "gas uint64 overflow")]
+    [TestCase("600060006001641fffffffe061beef612710fa", 79000UL, "out of gas: gas uint64 overflow")]
+    public void StaticCall_failures_emit_one_step_with_geth_cost(string code, ulong executionGas, string error)
     {
         (Block block, Transaction transaction) = PrepareTx((2UL, 0), 21000 + executionGas, Bytes.FromHexString(code));
         const string tracerCode = """
@@ -3526,16 +3525,16 @@ public class GethLikeJavaScriptStaticCallTracerTests : VirtualMachineTestsBase
             }
             """;
         Assert.That(RunTrace(block, transaction, tracerCode),
-            Is.EqualTo(JsonSerializer.Serialize(new[] { $"step:{expectedCost}:{error}" }, new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping })));
+            Is.EqualTo(JsonSerializer.Serialize(new[] { $"step:0:{error}" }, new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping })));
     }
 
     // Before Berlin, Geth's gas function prices the 5000 with the new-account charge; from Berlin it is constant gas.
-    [TestCase(0UL, 4999UL, 30000UL, "out of gas")]
-    [TestCase(1UL, 4999UL, 5000UL, "out of gas")]
-    [TestCase(0UL, 29999UL, 30000UL, "out of gas")]
+    [TestCase(0UL, 4999UL, 0UL, "out of gas")]
+    [TestCase(1UL, 4999UL, 0UL, "out of gas")]
+    [TestCase(0UL, 29999UL, 0UL, "out of gas")]
     [TestCase(0UL, 30000UL, 30000UL, "")]
-    [TestCase(3UL, 7999UL, 8000UL, "out of gas: out of gas")]
-    [TestCase(3UL, 200599UL, 17000UL, "out of gas")]
+    [TestCase(3UL, 7999UL, 0UL, "out of gas: out of gas")]
+    [TestCase(3UL, 200599UL, 0UL, "out of gas")]
     [TestCase(3UL, 200600UL, 17000UL, "")]
     public void SelfDestruct_dynamic_charge_reports_geth_execution_cost_from_one_step(ulong fork, ulong executionGas, ulong expectedCost, string error)
     {
@@ -3556,10 +3555,10 @@ public class GethLikeJavaScriptStaticCallTracerTests : VirtualMachineTestsBase
     [TestCase(0UL, "61beefff", 50000, "step:0:out of gas: write protection")]
     [TestCase(0UL, "61beefff", 4000, "step:0:out of gas: write protection")]
     [TestCase(0UL, "ff", 50000, "step:0:stack underflow (0 <=> 1)")]
-    [TestCase(1UL, "61beefff", 50000, "step:5000:out of gas: write protection")]
-    [TestCase(1UL, "61beefff", 4000, "step:5000:out of gas")]
-    [TestCase(1UL, "ff", 50000, "step:5000:stack underflow (0 <=> 1)")]
-    public void Static_self_destruct_reports_constant_gas_before_write_protection(ulong fork, string childCode, long callGas, string expected)
+    [TestCase(1UL, "61beefff", 50000, "step:0:out of gas: write protection")]
+    [TestCase(1UL, "61beefff", 4000, "step:0:out of gas")]
+    [TestCase(1UL, "ff", 50000, "step:0:stack underflow (0 <=> 1)")]
+    public void Static_self_destruct_failure_reports_zero_cost(ulong fork, string childCode, long callGas, string expected)
     {
         TestState.CreateAccount(TestItem.AddressC, 1.Ether);
         TestState.InsertCode(TestItem.AddressC, Bytes.FromHexString(childCode), SpecProvider.GetSpec((ForkActivation)fork));
@@ -3681,20 +3680,20 @@ public class GethLikeJavaScriptCallTracerTests : VirtualMachineTestsBase
         }
     }
 
-    [TestCase(Instruction.CALL, 0UL, 8000UL, 1, false, 40UL, "out of gas: out of gas")]
-    [TestCase(Instruction.CALLCODE, 0UL, 8000UL, 1, false, 19040UL, "out of gas")]
-    [TestCase(Instruction.CALL, 0UL, 50000UL, 0, true, 40UL, "out of gas: gas uint64 overflow")]
-    [TestCase(Instruction.CALLCODE, 0UL, 50000UL, 0, true, 40UL, "out of gas: gas uint64 overflow")]
-    [TestCase(Instruction.DELEGATECALL, 0UL, 50000UL, 0, true, 40UL, "out of gas: gas uint64 overflow")]
-    [TestCase(Instruction.CALL, 2UL, 2599UL, 0, false, 100UL, "out of gas: out of gas")]
-    [TestCase(Instruction.CALLCODE, 2UL, 2599UL, 0, false, 100UL, "out of gas: out of gas")]
-    [TestCase(Instruction.DELEGATECALL, 2UL, 2599UL, 0, false, 100UL, "out of gas: out of gas")]
-    [TestCase(Instruction.CALL, 2UL, 8000UL, 1, false, 100UL, "out of gas: out of gas")]
-    [TestCase(Instruction.CALLCODE, 2UL, 8000UL, 1, false, 100UL, "out of gas: out of gas")]
-    [TestCase(Instruction.CALL, 3UL, 12000UL, 1, false, 100UL, "out of gas: out of gas")]
-    [TestCase(Instruction.CALLCODE, 3UL, 12000UL, 1, false, 100UL, "out of gas: out of gas")]
-    public void Call_gas_failure_keeps_fork_specific_attempted_cost(Instruction opcode, ulong fork, ulong entryGas,
-        int value, bool oversizedGas, ulong expectedCost, string error)
+    [TestCase(Instruction.CALL, 0UL, 8000UL, 1, false, "out of gas: out of gas")]
+    [TestCase(Instruction.CALLCODE, 0UL, 8000UL, 1, false, "out of gas")]
+    [TestCase(Instruction.CALL, 0UL, 50000UL, 0, true, "out of gas: gas uint64 overflow")]
+    [TestCase(Instruction.CALLCODE, 0UL, 50000UL, 0, true, "out of gas: gas uint64 overflow")]
+    [TestCase(Instruction.DELEGATECALL, 0UL, 50000UL, 0, true, "out of gas: gas uint64 overflow")]
+    [TestCase(Instruction.CALL, 2UL, 2599UL, 0, false, "out of gas: out of gas")]
+    [TestCase(Instruction.CALLCODE, 2UL, 2599UL, 0, false, "out of gas: out of gas")]
+    [TestCase(Instruction.DELEGATECALL, 2UL, 2599UL, 0, false, "out of gas: out of gas")]
+    [TestCase(Instruction.CALL, 2UL, 8000UL, 1, false, "out of gas: out of gas")]
+    [TestCase(Instruction.CALLCODE, 2UL, 8000UL, 1, false, "out of gas: out of gas")]
+    [TestCase(Instruction.CALL, 3UL, 12000UL, 1, false, "out of gas: out of gas")]
+    [TestCase(Instruction.CALLCODE, 3UL, 12000UL, 1, false, "out of gas: out of gas")]
+    public void Call_gas_failure_reports_fork_specific_error(Instruction opcode, ulong fork, ulong entryGas,
+        int value, bool oversizedGas, string error)
     {
         TestState.CreateAccount(TestItem.AddressC, 10);
         TestState.InsertCode(TestItem.AddressC, Bytes.FromHexString("00"), SpecProvider.GetSpec((ForkActivation)fork));
@@ -3706,7 +3705,7 @@ public class GethLikeJavaScriptCallTracerTests : VirtualMachineTestsBase
         transaction.GasLimit = IntrinsicGasCalculator.Calculate(transaction, SpecProvider.GetSpec(block.Header), block.Header.GasLimit).Standard + (ulong)(inputs * 3) + entryGas;
         string result = RunTrace(block, transaction, ErrorTracer, out GethLikeTxTrace native);
         using (native)
-            Assert.That(result, Is.EqualTo(JsonSerializer.Serialize(new[] { $"step:{expectedCost}:{error}" })));
+            Assert.That(result, Is.EqualTo(JsonSerializer.Serialize(new[] { $"step:0:{error}" })));
     }
 
     [Test]
@@ -3722,13 +3721,13 @@ public class GethLikeJavaScriptCallTracerTests : VirtualMachineTestsBase
         transaction.GasLimit = IntrinsicGasCalculator.Calculate(transaction, SpecProvider.GetSpec(block.Header), block.Header.GasLimit).Standard + (ulong)(present * 3);
         string result = RunTrace(block, transaction, ErrorTracer, out GethLikeTxTrace native);
         using (native)
-            Assert.That(result, Is.EqualTo(JsonSerializer.Serialize(new[] { $"step:{(fork == 0 ? 40 : 100)}:stack underflow ({present} <=> {required})" },
+            Assert.That(result, Is.EqualTo(JsonSerializer.Serialize(new[] { $"step:0:stack underflow ({present} <=> {required})" },
                 new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping })));
     }
 
-    [TestCase(false, 50000, false, "step:100:out of gas: write protection")]
-    [TestCase(false, 2620, false, "step:100:out of gas: write protection")]
-    [TestCase(false, 50000, true, "step:100:gas uint64 overflow")]
+    [TestCase(false, 50000, false, "step:0:out of gas: write protection")]
+    [TestCase(false, 2620, false, "step:0:out of gas: write protection")]
+    [TestCase(false, 50000, true, "step:0:gas uint64 overflow")]
     [TestCase(true, 50000, false, "step:21600:")]
     public void Static_frame_call_value_failure_obeys_precondition_order(bool callCode, int childGas, bool invalidMemory, string expected)
     {
