@@ -154,6 +154,15 @@ public class HostMemoryFastPathTests
             yield return Case("MSTORE8 then MLOAD across it", setup, [PUSH1, 0xa5, PUSH1, 40, MSTORE8, PUSH1, 9, MLOAD, PUSH1, 40, MLOAD, MSIZE, STOP]);
             yield return Case("MSTORE8 inside active memory", setup, [.. twoWords, PUSH1, 0xab, PUSH1, 0, MSTORE8, PUSH1, 0xcd, PUSH1, 31, MSTORE8, PUSH1, 0xef, PUSH1, 63, MSTORE8, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, STOP]);
 
+            // MCOPY inside active memory, overlapping either way, up to and past its end, and longer than the fast path takes.
+            yield return Case("MCOPY of 2 KiB", setup, [.. Push2(4096), MLOAD, .. Push2(2048), PUSH1, 0, .. Push2(2048), MCOPY, PUSH1, 0, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY of 1 KiB", setup, [.. Push2(4096), MLOAD, .. Push2(1024), PUSH1, 0, .. Push2(1024), MCOPY, PUSH1, 0, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY overlapping forward", setup, [.. twoWords, PUSH1, 32, PUSH1, 0, PUSH1, 7, MCOPY, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY overlapping backward", setup, [.. twoWords, PUSH1, 20, PUSH1, 9, PUSH1, 0, MCOPY, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY ending at the end of active memory", setup, [.. twoWords, PUSH1, 32, PUSH1, 32, PUSH1, 0, MCOPY, PUSH1, 0, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY reaching past active memory", setup, [.. twoWords, PUSH1, 32, PUSH1, 48, PUSH1, 0, MCOPY, PUSH1, 0, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY of nothing and of two words", setup, [.. twoWords, PUSH1, 0, PUSH1, 1, PUSH1, 2, MCOPY, PUSH1, 64, PUSH1, 0, PUSH1, 0, MCOPY, MSIZE, STOP]);
+
             // Offsets that only run out of gas: the largest addressable word, 2^32 and past it, and high limbs.
             yield return Case("MLOAD at 2^31 - 32", setup, [PUSH4, 0x7f, 0xff, 0xff, 0xe0, MLOAD, STOP]);
             yield return Case("MSTORE at 2^31 - 32", setup, [PUSH1, 1, PUSH4, 0x7f, 0xff, 0xff, 0xe0, MSTORE, STOP]);

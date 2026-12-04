@@ -242,7 +242,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.TSTORE] = OpcodeHandler<TStoreOpcode<TTracingInst>, TTracingInst, TCancelable>();
         }
         if (spec.MCopyIncluded)
-            lookup[(int)Instruction.MCOPY] = OpcodeHandler<MCopyOpcode<TTracingInst>, TTracingInst, TCancelable>();
+            lookup[(int)Instruction.MCOPY] = OpcodeHandler<MCopyOpcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
         if (spec.IncludePush0Instruction)
             lookup[(int)Instruction.PUSH0] = OpcodeHandler<Push0Opcode<TTracingInst>, TTracingInst, TCancelable>();
 
@@ -351,6 +351,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             lookup[(int)Instruction.MLOAD] = OpcodeHandler<MLoadOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.MSTORE] = OpcodeHandler<MStoreOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
             lookup[(int)Instruction.MSTORE8] = OpcodeHandler<MStore8Opcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
+            if (spec.MCopyIncluded)
+                lookup[(int)Instruction.MCOPY] = OpcodeHandler<MCopyOpcode<TTracingInst, OnFlag>, TTracingInst, TCancelable>();
         }
 
         ConfigureBuildHandlers<TTracingInst, TCancelable>(lookup, spec);
@@ -1907,13 +1909,62 @@ public unsafe partial class VirtualMachine<TGasPolicy>
     }
 
     [SkipLocalsInit]
-    private readonly struct MCopyOpcode<TTracingInst> : IOpcodeBody where TTracingInst : struct, IFlag
+    private readonly struct MCopyOpcode<TTracingInst, TFast> : IOpcodeBody
+        where TTracingInst : struct, IFlag
+        where TFast : struct, IFlag
     {
         public static ulong? TraceGasCost => GasPolicy.VeryLowGasCost.GasCost;
         public static int? TraceStackInputs => 3;
+        public static bool HasUntracedFastPath
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => TFast.IsActive && !TTracingInst.IsActive && !EvmPooledMemory.IsSwizzled && typeof(TGasPolicy) == typeof(GasPolicy.EthereumGasPolicy);
+        }
 
+        /// <summary>The longest copy the fast path takes.</summary>
+        private const ulong MaxFastLength = 1024;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryExecuteFast(ref EvmStack stack, ref TGasPolicy gas, ref DispatchState state) =>
+            TryCopyInPlace(ref stack, ref gas, ref state.Vm.VmState.Memory);
+
+        /// <summary>A copy of <see cref="MaxFastLength"/> bytes at most, within memory already active and initialized, so it needs no expansion.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryCopyInPlace(ref EvmStack stack, ref TGasPolicy gas, ref EvmPooledMemory memory)
+        {
+            ref ulong gasLeft = ref Unsafe.As<TGasPolicy, GasPolicy.EthereumGasPolicy>(ref gas).Value;
+            if (stack.Head < 3)
+                return false;
+
+            ref byte top = ref stack.PeekBytesByRefUnchecked();
+            ref ulong destination = ref Unsafe.As<byte, ulong>(ref top);
+            ref ulong source = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, EvmStack.WordSize));
+            ref ulong length = ref Unsafe.As<byte, ulong>(ref Unsafe.Subtract(ref top, 2 * EvmStack.WordSize));
+            ulong high = Unsafe.Add(ref destination, 1) | Unsafe.Add(ref destination, 2) | Unsafe.Add(ref destination, 3) | (destination >> 32)
+                | Unsafe.Add(ref source, 1) | Unsafe.Add(ref source, 2) | Unsafe.Add(ref source, 3) | (source >> 32)
+                | Unsafe.Add(ref length, 1) | Unsafe.Add(ref length, 2) | Unsafe.Add(ref length, 3);
+            ulong count = length;
+            ulong cost = GasCostOf.VeryLow + GasCostOf.VeryLow * ((count + 31) / 32);
+            if (high != 0 || count - 1 >= MaxFastLength || gasLeft < cost)
+                return false;
+
+            ref byte from = ref memory.GetActiveInitializedRange(source, count);
+            ref byte to = ref memory.GetActiveInitializedRange(destination, count);
+            if (Unsafe.IsNullRef(ref from) || Unsafe.IsNullRef(ref to))
+                return false;
+
+            // Overlapping ranges copy as MCOPY specifies: as if through an intermediate buffer.
+            MemoryMarshal.CreateReadOnlySpan(ref from, (int)count).CopyTo(MemoryMarshal.CreateSpan(ref to, (int)count));
+            gasLeft -= cost;
+            stack.Head -= 3;
+            return true;
+        }
+
+        /// <remarks>A frame code runner calls the body without the dispatch's fast probe, so the fast variant's body tries it first.</remarks>
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            EvmInstructions.InstructionMCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
+            HasUntracedFastPath && TryCopyInPlace(ref stack, ref gas, ref vm.VmState.Memory)
+                ? EvmExceptionType.None
+                : EvmInstructions.InstructionMCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
     [SkipLocalsInit]
