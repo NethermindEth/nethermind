@@ -46,7 +46,14 @@ public class FlatTreeSyncStore(
 
     internal readonly record struct DeletionRange(ValueHash256 From, ValueHash256 To);
 
-    public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => HashStoredNode(address, path) == hash;
+    public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => NodeExists(address, in path, in hash, out _);
+
+    public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash, out bool mayHaveMismatchedNode)
+    {
+        ValueHash256? storedHash = HashStoredNode(address, path);
+        mayHaveMismatchedNode = storedHash is not null && storedHash != hash;
+        return storedHash == hash;
+    }
 
     public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash)
     {
@@ -76,7 +83,7 @@ public class FlatTreeSyncStore(
         bool found = address is null
             ? reader.TryLoadStateRlp(path, ReadFlags.None, static (data, result) => result[0] = ValueKeccak.Compute(data), new Span<ValueHash256>(ref computedHash))
             : reader.TryLoadStorageRlp(address, path, ReadFlags.None, static (data, result) => result[0] = ValueKeccak.Compute(data), new Span<ValueHash256>(ref computedHash));
-        return found ? computedHash : null;
+        return found ? computedHash : (ValueHash256?)null;
     }
 
     public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data)

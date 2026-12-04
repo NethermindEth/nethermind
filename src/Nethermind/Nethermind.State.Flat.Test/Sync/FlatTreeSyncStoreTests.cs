@@ -15,6 +15,7 @@ using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.Persistence;
 using Nethermind.State.Flat.Persistence.TrieNodeLog;
 using Nethermind.State.Flat.Sync;
+using Nethermind.Synchronization.FastSync;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
 using NSubstitute;
@@ -101,6 +102,53 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         using IPersistence.IPersistenceReader reader = _persistence.CreateReader();
         UInt256 value = default;
         return reader.TryGetStorageRaw(owner, slot, ref value);
+    }
+
+    [Test]
+    public void NodeExists_reports_only_present_mismatched_nodes()
+    {
+        using FlatTestContainer container = CreateContainer(_persistence);
+        FlatTreeSyncStore store = container.Resolve<FlatTreeSyncStore>();
+        (TreePath path, byte[] data) = Leaf(TestItem.KeccakA, depth: 2, Rlp.Encode(new Account(1, 1)));
+        ValueHash256 hash = ValueKeccak.Compute(data);
+        ValueHash256 staleHash = ValueKeccak.Compute([0xc0]);
+
+        bool exists = store.NodeExists(null, path, hash, out bool mayHaveMismatchedNode);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.False);
+            Assert.That(mayHaveMismatchedNode, Is.False);
+        }
+
+        store.SaveNode(null, path, hash, data);
+
+        exists = store.NodeExists(null, path, hash, out mayHaveMismatchedNode);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.True);
+            Assert.That(mayHaveMismatchedNode, Is.False);
+        }
+
+        exists = store.NodeExists(null, path, staleHash, out mayHaveMismatchedNode);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.False);
+            Assert.That(mayHaveMismatchedNode, Is.True);
+        }
+    }
+
+    [Test]
+    public void DefaultNodeExists_overload_is_conservative_for_legacy_stores()
+    {
+        ITreeSyncStore store = new LegacyTreeSyncStore();
+
+        bool exists = store.NodeExists(null, TreePath.Empty, TestItem.KeccakA.ValueHash256, out bool mayHaveMismatchedNode);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists, Is.False);
+            Assert.That(mayHaveMismatchedNode, Is.True);
+        }
     }
 
     [Test]
@@ -665,6 +713,21 @@ public class FlatTreeSyncStoreTests(FlatLayout layout, bool carryForwardCache)
         TreePath resolvePath = path;
         leaf.ResolveKey(NullTrieNodeResolver.Instance, ref resolvePath);
         return (path, leaf.FullRlp.ToArray()!);
+    }
+
+    private sealed class LegacyTreeSyncStore : ITreeSyncStore
+    {
+        public bool NodeExists(Hash256? address, in TreePath path, in ValueHash256 hash) => false;
+
+        public void RemoveMismatchedNode(Hash256? address, in TreePath path, in ValueHash256 hash) { }
+
+        public void SaveNode(Hash256? address, in TreePath path, in ValueHash256 hash, ReadOnlySpan<byte> data) { }
+
+        public void EnsureStorageEmpty(in ValueHash256 address) { }
+
+        public void FinalizeSync(BlockHeader pivotHeader) { }
+
+        public ITreeSyncVerificationContext CreateVerificationContext(byte[] rootNodeData) => null!;
     }
 
     [Test]
