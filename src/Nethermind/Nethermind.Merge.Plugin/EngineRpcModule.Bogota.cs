@@ -131,12 +131,11 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     /// <remarks>A head whose retained inputs cannot be checked yet answers <c>SYNCING</c> and keeps them for the
     /// next call, since <c>VALID</c> must carry a completed verdict. A build, requested by payload attributes or
     /// simulated, starts only after the head verdict is known, since <c>SYNCING</c> must not begin a payload build.</remarks>
-    private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedWithHeadInclusionVerdict(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes)
+    private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedWithHeadInclusionVerdict(
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, IForkchoiceUpdatedBuildHandler buildHandler)
     {
-        IForkchoiceUpdatedBuildHandler? buildHandler = GetForkchoiceUpdatedBuildHandler();
-        ResultWrapper<ForkchoiceUpdatedV1Result> result = buildHandler is null
-            ? await ForkchoiceUpdatedV3(forkchoiceState, null, EngineApiVersions.Fcu.V5)
-            : await ForkchoiceUpdatedV3WithoutPayloadBuild(forkchoiceState, EngineApiVersions.Fcu.V5, buildHandler);
+        ResultWrapper<ForkchoiceUpdatedV1Result> result =
+            await ForkchoiceUpdatedV3WithoutPayloadBuild(forkchoiceState, EngineApiVersions.Fcu.V5, buildHandler);
         if (result.Result.ResultType != ResultType.Success) return result;
         if (result.Data.PayloadStatus.Status == PayloadStatus.Valid) RetainedInclusionInputs.ReleaseFinalized(forkchoiceState.FinalizedBlockHash);
 
@@ -146,7 +145,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
             return ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result { PayloadStatus = new PayloadStatusV2 { Status = PayloadStatus.Syncing } });
 
         if (status.Status == PayloadStatus.Valid
-            && (payloadAttributes is not null || buildHandler is { SimulatesBlockProduction: true }))
+            && (payloadAttributes is not null || buildHandler.SimulatesBlockProduction))
         {
             result = await StartBuildUnlessSuperseded(forkchoiceState, payloadAttributes, result, buildHandler);
             if (result.Result.ResultType != ResultType.Success) return result;
@@ -180,11 +179,9 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     /// <summary>Starts the build for a forkchoice already applied by this call, under the engine lock.</summary>
     /// <returns><paramref name="applied"/>, with no build, when a later forkchoice update replaced that state while
     /// the head check ran, so the earlier update is not applied over the later one.</returns>
-    /// <remarks>A handler without <see cref="IForkchoiceUpdatedBuildHandler"/> has no build-only entry, so its build
-    /// starts through a second full <see cref="IForkchoiceUpdatedHandler.Handle"/>.</remarks>
     private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> StartBuildUnlessSuperseded(
         ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes,
-        ResultWrapper<ForkchoiceUpdatedV1Result> applied, IForkchoiceUpdatedBuildHandler? buildHandler)
+        ResultWrapper<ForkchoiceUpdatedV1Result> applied, IForkchoiceUpdatedBuildHandler buildHandler)
     {
         if (!await _locker.WaitAsync(LockTimeout))
         {
@@ -200,9 +197,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
 
             if (superseded) return applied;
 
-            return buildHandler is null
-                ? await _forkchoiceUpdatedV1Handler.Handle(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5)
-                : buildHandler.StartPayloadBuild(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5);
+            return buildHandler.StartPayloadBuild(forkchoiceState, payloadAttributes, EngineApiVersions.Fcu.V5);
         }
         finally
         {
@@ -217,6 +212,9 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         PayloadAttributes? payloadAttributes = null,
         BitArray? custodyColumns = null)
     {
+        if (GetForkchoiceUpdatedBuildHandler() is not { } buildHandler)
+            return Task.FromResult(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail(MergeErrorMessages.UnsupportedFork, MergeErrorCodes.UnsupportedFork));
+
         if (ValidateAndApplyCustodyColumns(custodyColumns) is { } error)
             return Task.FromResult(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail(error, ErrorCodes.InvalidParams));
 
@@ -234,6 +232,6 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
                 inclusionListTxSource.Set(inclusionLists, spec);
         }
 
-        return ForkchoiceUpdatedWithHeadInclusionVerdict(forkchoiceState, payloadAttributes);
+        return ForkchoiceUpdatedWithHeadInclusionVerdict(forkchoiceState, payloadAttributes, buildHandler);
     }
 }

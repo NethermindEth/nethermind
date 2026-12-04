@@ -843,41 +843,50 @@ public partial class EngineModuleTests
     }
 
     [Test]
-    public async Task ForkchoiceUpdatedV5_starts_no_build_through_a_three_argument_handler_while_the_head_verdict_is_undecidable()
+    public async Task ForkchoiceUpdatedV5_rejects_a_three_argument_handler_without_applying_or_building()
     {
         HeadStateInterceptor headState = new();
         PayloadPreparationCounter preparations = new();
+        ThreeArgumentForkchoiceUpdatedHandler legacyHandler = null!;
         using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState,
-            configure: builder => builder
+            new MergeConfig { TerminalTotalDifficulty = "0", SimulateBlockProduction = true },
+            builder => builder
                 .AddDecorator<IPayloadPreparationService>((_, inner) =>
                 {
                     preparations.Inner = inner;
                     return preparations;
                 })
-                .AddDecorator<IForkchoiceUpdatedHandler>((_, inner) => new ThreeArgumentForkchoiceUpdatedHandler(inner)));
+                .AddDecorator<IForkchoiceUpdatedHandler>((_, inner) => legacyHandler = new ThreeArgumentForkchoiceUpdatedHandler(inner)));
         IEngineRpcModule rpc = chain.EngineRpcModule;
-        ExecutionPayloadV4 payload = await BuildEmptyPayload(rpc, chain.BlockTree.HeadHash);
+        Hash256 parent = chain.BlockTree.HeadHash;
+        PayloadAttributes initialAttributes = BuildBogotaPayloadAttributes(inclusionList: []);
+        ResultWrapper<ForkchoiceUpdatedV1Result> initialForkchoice = await legacyHandler.Handle(
+            new ForkchoiceStateV1(parent, Keccak.Zero, parent), initialAttributes, EngineApiVersions.Fcu.V5);
+        Assert.That(initialForkchoice.Data.PayloadId, Is.Not.Null, initialForkchoice.Result.Error);
+        ExecutionPayloadV4 payload = (await rpc.engine_getPayloadV7(Bytes.FromHexString(initialForkchoice.Data.PayloadId!))).Data!.ExecutionPayload;
         ForkchoiceStateV1 forkchoice = new(payload.BlockHash, payload.BlockHash, payload.BlockHash);
         PayloadAttributes attributes = BuildBogotaPayloadAttributes(inclusionList: [], timestamp: payload.Timestamp + 1, slotNumber: 2);
 
         await NewPayloadV6(rpc, payload, [], []);
         headState.PrunedBlock = payload.BlockHash;
         await NewPayloadV6(rpc, payload, [], [Rlp.Encode(BuildInclusionListTransfer())]);
+        int forkchoiceUpdates = 0;
+        chain.BlockTree.OnForkChoiceUpdated += (_, _) => forkchoiceUpdates++;
         int startedBefore = preparations.Started;
         ResultWrapper<ForkchoiceUpdatedV1Result> whileUndecidable = await rpc.engine_forkchoiceUpdatedV5(forkchoice, attributes);
         int startedWhileUndecidable = preparations.Started - startedBefore;
         headState.PrunedBlock = null;
-        ResultWrapper<ForkchoiceUpdatedV1Result> decided = await rpc.engine_forkchoiceUpdatedV5(forkchoice, attributes);
+        ResultWrapper<ForkchoiceUpdatedV1Result> whileDecidable = await rpc.engine_forkchoiceUpdatedV5(forkchoice, attributes);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(whileUndecidable.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Syncing));
-            Assert.That(whileUndecidable.Data.PayloadId, Is.Null);
+            Assert.That(whileUndecidable.Result.ResultType, Is.EqualTo(ResultType.Failure));
+            Assert.That(whileUndecidable.ErrorCode, Is.EqualTo(MergeErrorCodes.UnsupportedFork));
             Assert.That(startedWhileUndecidable, Is.Zero);
-            Assert.That(decided.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
-            Assert.That(HeadVerdict(decided), Is.False);
-            Assert.That(decided.Data.PayloadId, Is.Not.Null);
-            Assert.That(preparations.Started - startedBefore, Is.EqualTo(1));
+            Assert.That(whileDecidable.Result.ResultType, Is.EqualTo(ResultType.Failure));
+            Assert.That(whileDecidable.ErrorCode, Is.EqualTo(MergeErrorCodes.UnsupportedFork));
+            Assert.That(forkchoiceUpdates, Is.Zero);
+            Assert.That(preparations.Started - startedBefore, Is.Zero);
         }
     }
 
