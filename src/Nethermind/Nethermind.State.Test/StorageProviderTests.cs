@@ -1146,6 +1146,22 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Read_after_snapshot_sees_the_appended_large_journal_entry([Values] bool rememberByRead)
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        for (int i = 0; i < 128; i++) provider.Set(new StorageCell(ctx.Address2, (UInt256)(uint)i), 1);
+        StorageCell cell = new(ctx.Address1, 5);
+        provider.Set(cell, 7);
+        if (rememberByRead) provider.Get(cell, out _);
+        else provider.Set(cell, 8);
+
+        provider.TakeSnapshot();
+        provider.Set(cell, 9);
+        Assert.That(ReadSlot(provider, cell), Is.EqualTo((UInt256)9));
+    }
+
+    [Test]
     public void Reused_journal_positions_preserve_parent_and_transaction_values([Values(0, 128)] int parentSlots, [Values(0, 128)] int childSlots)
     {
         using Context ctx = new(useFlat);
