@@ -9,9 +9,6 @@
     <OutputType>Exe</OutputType>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>false</IsPackable>
-    <!-- A command-line -p:PublishAot=true is global and breaks the netstandard2.0 analyzer and weaver projects
-         (NETSDK1207), so NativeAOT is opted into per project: -p:NevmAot=true. -->
-    <PublishAot Condition="'$(NevmAot)' == 'true'">true</PublishAot>
   </PropertyGroup>
 
   <ItemGroup>
