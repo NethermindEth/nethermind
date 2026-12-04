@@ -381,11 +381,11 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
     {
         value = 0;
         // Skip optional whitespace before colon
-        while ((uint)pos < (uint)json.Length && json[pos] == ' ') pos++;
+        while ((uint)pos < (uint)json.Length && IsJsonWhitespace(json[pos])) pos++;
         if ((uint)pos >= (uint)json.Length || json[pos] != ':') return false;
         pos++;
         // Skip optional whitespace after colon
-        while ((uint)pos < (uint)json.Length && json[pos] == ' ') pos++;
+        while ((uint)pos < (uint)json.Length && IsJsonWhitespace(json[pos])) pos++;
         // Parse unsigned integer digits
         int digits = 0;
         while ((uint)pos < (uint)json.Length)
@@ -396,9 +396,15 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
             value = value * 10 + digit;
             pos++;
         }
-        // The digits must end the value: a '.', 'e' or 'E' after them makes it another number.
-        return digits > 0 && ((uint)pos >= (uint)json.Length || json[pos] is (byte)',' or (byte)'}' or (byte)' ');
+        // JSON forbids leading zeros, so let the library handle them.
+        if (digits == 0 || (digits > 1 && json[pos - digits] == '0')) return false;
+
+        while ((uint)pos < (uint)json.Length && IsJsonWhitespace(json[pos])) pos++;
+        return (uint)pos < (uint)json.Length && json[pos] is (byte)',' or (byte)'}';
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsJsonWhitespace(byte value) => value is (byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r';
 
     /// <summary>
     /// Library-based JWT validation for unrecognized header formats.

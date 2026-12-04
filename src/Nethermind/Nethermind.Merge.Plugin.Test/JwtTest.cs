@@ -227,11 +227,27 @@ public class JwtTest
     [TestCase("{\"iat\":1.644994971e9}")]
     [TestCase("{\"iat\":1644994971.9}")]
     [TestCase("{\"iat\":18446744075354546587}")]
-    public async Task Fast_path_agrees_with_library_path(string payload)
+    [TestCase("{\"iat\":01644994971}")]
+    [TestCase("{\"iat\":1644994971 x}")]
+    [TestCase("{\"iat\":1644994971")]
+    [TestCase("{\"iat\":1644994971,\"exp\":1644994972\n}", true)]
+    [TestCase("{\"iat\"\t:\r\n1644994971 \t,\r\n\"exp\": 1644994972\r\n}", true)]
+    public async Task Fast_path_agrees_with_library_path(string payload, bool expectFastPath = false)
     {
         bool library = await CreateAuth().Authenticate(CreateJwt(CreateHeader(useLibraryFallback: true), payload));
-        bool fast = await CreateAuth().Authenticate(CreateJwt(CreateHeader(useLibraryFallback: false), payload));
-        Assert.That(fast, Is.EqualTo(library), $"library: {library}, fast: {fast}");
+        TestLogger logger = new();
+        bool fast = await CreateAuth(logger: new ILogger(logger))
+            .Authenticate(CreateJwt(CreateHeader(useLibraryFallback: false), payload));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(fast, Is.EqualTo(library), $"library: {library}, fast: {fast}");
+            if (expectFastPath)
+            {
+                Assert.That(fast, Is.True);
+                Assert.That(logger.LogList, Has.Count.EqualTo(0), "Expected validation to stay on the fast path");
+            }
+        }
     }
 
     // --- Helpers ---
@@ -240,10 +256,10 @@ public class JwtTest
         ? "{\"alg\":\"HS256\",\"typ\":\"JWT\",\"kid\":\"1\"}"
         : "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
 
-    private static IRpcAuthentication CreateAuth(long nowUnixSeconds = TestIat)
+    private static IRpcAuthentication CreateAuth(long nowUnixSeconds = TestIat, ILogger? logger = null)
     {
         ManualTimestamper ts = new() { UtcNow = DateTimeOffset.FromUnixTimeSeconds(nowUnixSeconds).UtcDateTime };
-        return JwtAuthentication.FromSecret(HexSecret, ts, LimboTraceLogger.Instance);
+        return JwtAuthentication.FromSecret(HexSecret, ts, logger ?? LimboTraceLogger.Instance);
     }
 
     private static string CreateJwt(string headerJson, string payloadJson)
