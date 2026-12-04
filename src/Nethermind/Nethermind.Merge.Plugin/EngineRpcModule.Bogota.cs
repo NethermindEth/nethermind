@@ -18,6 +18,8 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
 {
     private readonly IInclusionChecks _inclusionChecks = inclusionChecks;
 
+    private int _unsupportedForkchoiceUpdatedHandlerLogged;
+
     internal InclusionInputRetention RetainedInclusionInputs { get; } = new(blockFinder);
 
     private readonly IAsyncHandler<InclusionListExecutionPayloadParams, NewPayloadWithWitnessV1Result> _newPayloadWithWitnessHandlerV6 = newPayloadWithWitnessHandlerV6;
@@ -176,6 +178,16 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
             _ => null
         };
 
+    private void LogUnsupportedForkchoiceUpdatedHandlerOnce()
+    {
+        if (Interlocked.Exchange(ref _unsupportedForkchoiceUpdatedHandlerLogged, 1) != 0 || !_logger.IsError) return;
+
+        IForkchoiceUpdatedHandler handler = _forkchoiceUpdatedV1Handler is ReprocessingForkchoiceUpdatedHandler reprocessing
+            ? reprocessing.Inner
+            : _forkchoiceUpdatedV1Handler;
+        _logger.Error($"engine_forkchoiceUpdatedV{EngineApiVersions.Fcu.V5} is rejected with {MergeErrorCodes.UnsupportedFork}: {handler.GetType().Name} does not implement {nameof(IForkchoiceUpdatedBuildHandler)}");
+    }
+
     /// <summary>Starts the build for a forkchoice already applied by this call, under the engine lock.</summary>
     /// <returns><paramref name="applied"/>, with no build, when a later forkchoice update replaced that state while
     /// the head check ran, so the earlier update is not applied over the later one.</returns>
@@ -213,7 +225,10 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         BitArray? custodyColumns = null)
     {
         if (GetForkchoiceUpdatedBuildHandler() is not { } buildHandler)
+        {
+            LogUnsupportedForkchoiceUpdatedHandlerOnce();
             return Task.FromResult(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail(MergeErrorMessages.UnsupportedFork, MergeErrorCodes.UnsupportedFork));
+        }
 
         if (ValidateAndApplyCustodyColumns(custodyColumns) is { } error)
             return Task.FromResult(ResultWrapper<ForkchoiceUpdatedV1Result>.Fail(error, ErrorCodes.InvalidParams));

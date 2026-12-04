@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.BlockAccessLists;
+using Nethermind.Blockchain.Receipts;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Decoders;
@@ -28,6 +29,7 @@ using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
+using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Threading;
 using Nethermind.Core.Test.Container;
@@ -839,6 +841,39 @@ public partial class EngineModuleTests
             Assert.That(decided.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
             Assert.That(HeadVerdict(decided), Is.False);
             Assert.That(preparations.Started - startedBefore, Is.EqualTo(1));
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ForkchoiceUpdatedV5_logs_the_three_argument_handler_once(bool wrappedForReprocessing)
+    {
+        TestLogger logger = new() { IsWarn = false, IsInfo = false, IsDebug = false, IsTrace = false };
+        ILogManager logManager = new OneLoggerLogManager(new ILogger(logger));
+        using MergeTestBlockchain chain = await CreateBlockchain(Bogota.Instance, new MergeConfig { TerminalTotalDifficulty = "0" },
+            configurer: builder => builder
+                .AddSingleton(logManager)
+                .AddDecorator<IForkchoiceUpdatedHandler>((ctx, inner) =>
+                {
+                    ThreeArgumentForkchoiceUpdatedHandler legacyHandler = new(inner);
+                    return wrappedForReprocessing
+                        ? new ReprocessingForkchoiceUpdatedHandler(legacyHandler, ctx.Resolve<IBlockTree>(), ctx.Resolve<IStateReader>(),
+                            ctx.Resolve<IBlockProcessingQueue>(), ctx.Resolve<IReceiptConfig>(), logManager)
+                        : legacyHandler;
+                }));
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        Hash256 head = chain.BlockTree.HeadHash;
+        ForkchoiceStateV1 forkchoice = new(head, head, head);
+
+        ResultWrapper<ForkchoiceUpdatedV1Result> first = await rpc.engine_forkchoiceUpdatedV5(forkchoice);
+        ResultWrapper<ForkchoiceUpdatedV1Result> second = await rpc.engine_forkchoiceUpdatedV5(forkchoice);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first.ErrorCode, Is.EqualTo(MergeErrorCodes.UnsupportedFork));
+            Assert.That(second.ErrorCode, Is.EqualTo(MergeErrorCodes.UnsupportedFork));
+            Assert.That(logger.GetSnapshot().Where(static entry => entry.Contains(nameof(ThreeArgumentForkchoiceUpdatedHandler))),
+                Has.Exactly(1).Items);
         }
     }
 

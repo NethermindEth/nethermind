@@ -37,6 +37,8 @@ internal sealed class ReprocessingForkchoiceUpdatedHandler(
     private readonly ILogger _logger = logManager.GetClassLogger<ReprocessingForkchoiceUpdatedHandler>();
     private Task _reprocessing = Task.CompletedTask;
 
+    internal IForkchoiceUpdatedHandler Inner => inner;
+
     internal bool SupportsDeferredPayloadBuild => inner is IForkchoiceUpdatedBuildHandler;
 
     private IForkchoiceUpdatedBuildHandler BuildHandler => (IForkchoiceUpdatedBuildHandler)inner;
