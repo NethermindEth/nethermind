@@ -112,9 +112,9 @@ public partial class StorageProviderTests(bool useFlat)
         Snapshot snapshot = provider.TakeSnapshot();
         provider.Set(cell, 2);
         provider.Restore(snapshot);
-        provider.Set(other, 3);
 
         provider.Get(cell, out UInt256 afterRestore);
+        provider.Set(other, 3);
         provider.Set(cell, 4);
         provider.Get(cell, out UInt256 rewritten);
         Assert.That((afterRestore, rewritten), Is.EqualTo(((UInt256)1, (UInt256)4)));

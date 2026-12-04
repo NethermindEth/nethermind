@@ -241,7 +241,10 @@ namespace Nethermind.State
         protected bool IsLastWritten(in StorageCell storageCell, out int index)
         {
             index = _lastWrittenIdx;
-            return index >= 0 && CollectionsMarshal.AsSpan(_changes)[index].StorageCell.Equals(storageCell);
+            bool isLastWritten = index >= 0 && CollectionsMarshal.AsSpan(_changes)[index].StorageCell.Equals(storageCell);
+            Debug.Assert(!isLastWritten || _intraBlockCache.TryGetValue(storageCell, out HeadChange head) && head.CurrentIdx == index,
+                "The cell written last must head its change chain at the remembered journal index.");
+            return isLastWritten;
         }
 
         /// <summary>
