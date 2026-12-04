@@ -65,6 +65,19 @@ public class XdcBeaconSyncStrategyTests
         Assert.That(chain.CreateStrategy().ShouldBeInBeaconModeControl(), Is.True);
     }
 
+    [Test]
+    public void ShouldBeInBeaconModeControl_HeadersNotDownloaded_DoesNotHoldFullSync([Values] bool parentHeaderMissing)
+    {
+        Chain chain = new() { DownloadHeaders = false };
+        if (parentHeaderMissing)
+        {
+            chain.StoreBodies(46, Chain.DefaultPivot);
+            chain.MissingHeaders.Add(70);
+        }
+
+        Assert.That(chain.CreateStrategy().ShouldBeInBeaconModeControl(), Is.False);
+    }
+
     [TestCase(false, null, true, 0UL, TestName = "Pivot state not synced yet")]
     [TestCase(true, Chain.DefaultPivot + 2 * EpochLength, true, 0UL, TestName = "Head two epochs past the pivot")]
     [TestCase(true, null, false, 0UL, TestName = "Bodies not downloaded in fast sync")]
@@ -89,6 +102,7 @@ public class XdcBeaconSyncStrategyTests
         public HashSet<ulong> MissingHeaders { get; } = [];
         public IBlockTree BlockTree { get; } = Substitute.For<IBlockTree>();
         public bool PivotStateSynced { get; init; } = true;
+        public bool DownloadHeaders { get; init; } = true;
         public bool DownloadBodies { get; init; } = true;
         public ulong AncientBodiesBarrier { get; init; }
         public ulong SwitchBlock { get; init; }
@@ -120,6 +134,7 @@ public class XdcBeaconSyncStrategyTests
             {
                 FastSync = true,
                 PivotNumber = pivot,
+                DownloadHeadersInFastSync = DownloadHeaders,
                 DownloadBodiesInFastSync = DownloadBodies,
                 AncientBodiesBarrier = AncientBodiesBarrier
             };

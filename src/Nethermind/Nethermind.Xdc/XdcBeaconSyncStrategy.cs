@@ -90,17 +90,12 @@ public class XdcBeaconSyncStrategy(
                 break;
 
             if (!_blockTree.HasBlock(header.Number, header.Hash!))
-            {
-                if (!_syncConfig.DownloadBodiesInFastSync || header.Number < _syncConfig.AncientBodiesBarrierCalc)
-                    return ReleaseWithoutBodies(header, pivotNumber);
-
-                return WaitFor(header, pivotNumber);
-            }
+                return WillBodyBeDownloaded(header.Number) ? WaitFor(header, pivotNumber) : ReleaseWithoutBodies(header, pivotNumber);
 
             if (header.Number == 0) break;
 
             if (_blockTree.FindHeader(header.ParentHash!, header.Number - 1) is not XdcBlockHeader parent)
-                return WaitFor(header, pivotNumber);
+                return _syncConfig.DownloadHeadersInFastSync ? WaitFor(header, pivotNumber) : ReleaseWithoutBodies(header, pivotNumber);
 
             if (countedEpochSwitch) _epochSwitchesPassed++;
             header = parent;
@@ -120,13 +115,21 @@ public class XdcBeaconSyncStrategy(
         _blockTree.Head?.Header is XdcBlockHeader head
         && head.Number >= pivotNumber + 2 * _specProvider.GetXdcSpec(head).EpochLength;
 
+    /// <remarks>
+    /// Old bodies sync is replaced by a no-op feed when fast headers are not downloaded, so both settings must be on.
+    /// </remarks>
+    private bool WillBodyBeDownloaded(ulong number) =>
+        _syncConfig.DownloadHeadersInFastSync
+        && _syncConfig.DownloadBodiesInFastSync
+        && number >= _syncConfig.AncientBodiesBarrierCalc;
+
     private bool ReleaseWithoutBodies(XdcBlockHeader header, ulong pivotNumber)
     {
         if (_logger.IsWarn)
         {
             // Epoch switches are at most one epoch length apart in blocks, so two epochs below the pivot covers every needed body.
             ulong safeBarrier = pivotNumber.SaturatingSub(2 * _specProvider.GetXdcSpec(header).EpochLength);
-            _logger.Warn($"Block {header.Number} body, needed for the first epoch rewards after pivot {pivotNumber}, is not downloaded with the current {nameof(ISyncConfig.DownloadBodiesInFastSync)} and {nameof(ISyncConfig.AncientBodiesBarrier)} settings, so processing those rewards will fail. Enable body download and set the barrier at or below {safeBarrier}.");
+            _logger.Warn($"Blocks from {header.Number} down, needed for the first epoch rewards after pivot {pivotNumber}, are not downloaded with the current {nameof(ISyncConfig.DownloadHeadersInFastSync)}, {nameof(ISyncConfig.DownloadBodiesInFastSync)} and {nameof(ISyncConfig.AncientBodiesBarrier)} settings, so processing those rewards will fail. Enable header and body download and set the barrier at or below {safeBarrier}.");
         }
 
         _nextHeaderToCheck = null;
