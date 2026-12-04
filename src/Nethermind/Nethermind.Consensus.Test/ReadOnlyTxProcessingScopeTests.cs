@@ -7,7 +7,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
-using Nethermind.Config;
 using Nethermind.Consensus.Producers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
@@ -19,7 +18,6 @@ using Nethermind.Specs.Forks;
 using Nethermind.State;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
-using Nethermind.Db;
 using Nethermind.Evm.TransactionProcessing;
 using Nethermind.Evm.State;
 using NSubstitute;
@@ -285,10 +283,10 @@ public class ReadOnlyTxProcessingScopeTests
     }
 
     [Test]
-    public void Reordered_and_truncated_contract_checkpoints_match_a_fresh_scope([Values] bool flat)
+    public void Reordered_and_truncated_contract_checkpoints_match_a_fresh_scope()
     {
         TestStateHeaderProvider headers = new();
-        using IContainer container = CreateContainer(flat, headers);
+        using IContainer container = CreateContainer(headers);
         IWorldStateManager manager = container.Resolve<IWorldStateManager>();
         IWorldState main = container.Resolve<IMainProcessingContext>().WorldState;
         Address[] addresses = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC, TestItem.AddressD, TestItem.AddressE];
@@ -441,10 +439,10 @@ public class ReadOnlyTxProcessingScopeTests
     }
 
     [Test]
-    public void Repeated_payload_finalization_matches_a_fresh_parent_scope([Values] bool flat)
+    public void Repeated_payload_finalization_matches_a_fresh_parent_scope()
     {
         TestStateHeaderProvider headers = new();
-        using IContainer container = CreateContainer(flat, headers);
+        using IContainer container = CreateContainer(headers);
         IWorldStateManager manager = container.Resolve<IWorldStateManager>();
         IWorldState main = container.Resolve<IMainProcessingContext>().WorldState;
         StorageCell first = new(TestItem.AddressA, UInt256.One);
@@ -539,8 +537,8 @@ public class ReadOnlyTxProcessingScopeTests
     }
 
     [Test]
-    public void Multi_contract_payload_finalization_matches_a_fresh_parent_scope([Values] bool flat) =>
-        RunMultiContractFinalization(flat, contractCount: 8, warmups: 0, orderBlocks: 1);
+    public void Multi_contract_payload_finalization_matches_a_fresh_parent_scope() =>
+        RunMultiContractFinalization(contractCount: 8, warmups: 0, orderBlocks: 1);
 
     [Test]
     public void Multi_contract_finalization_disposes_open_writers_on_failure([Values] bool failOpening, [Values] bool firstBuild)
@@ -583,13 +581,13 @@ public class ReadOnlyTxProcessingScopeTests
     }
 
     [Test, NonParallelizable, Explicit("Measures first and repeated state finalization across independent storage tries")]
-    public void Measure_multi_contract_payload_finalization([Values] bool flat, [Values] bool appendOnly) =>
-        RunMultiContractFinalization(flat, contractCount: 128, warmups: 30, orderBlocks: 20, appendOnly);
+    public void Measure_multi_contract_payload_finalization([Values] bool appendOnly) =>
+        RunMultiContractFinalization(contractCount: 128, warmups: 30, orderBlocks: 20, appendOnly);
 
-    private static void RunMultiContractFinalization(bool flat, int contractCount, int warmups, int orderBlocks, bool appendOnly = false)
+    private static void RunMultiContractFinalization(int contractCount, int warmups, int orderBlocks, bool appendOnly = false)
     {
         TestStateHeaderProvider headers = new();
-        using IContainer container = CreateContainer(flat, headers);
+        using IContainer container = CreateContainer(headers);
         IWorldStateManager manager = container.Resolve<IWorldStateManager>();
         IWorldState main = container.Resolve<IMainProcessingContext>().WorldState;
         Address[] contracts = [.. Enumerable.Range(0, contractCount).Select(i => Address.FromNumber((ulong)(1000 + i)))];
@@ -696,16 +694,14 @@ public class ReadOnlyTxProcessingScopeTests
         {
             Array.Sort(times);
             double median = (times[(times.Length - 1) / 2] + times[times.Length / 2]) / 2;
-            TestContext.Out.WriteLine($"{(flat ? "FlatDB" : "Patricia")}, {(appendOnly ? "append" : "replacement")}, {phase} median {median:F3} ms");
+            TestContext.Out.WriteLine($"FlatDB, {(appendOnly ? "append" : "replacement")}, {phase} median {median:F3} ms");
         }
     }
 
-    private static IContainer CreateContainer(bool flat, TestStateHeaderProvider headers)
+    private static IContainer CreateContainer(TestStateHeaderProvider headers)
     {
-        ConfigProvider config = new();
-        config.GetConfig<IFlatDbConfig>().Enabled = flat;
         return new ContainerBuilder()
-            .AddModule(new TestNethermindModule(config))
+            .AddModule(new TestNethermindModule())
             .AddSingleton<IStateHeaderProvider>(headers)
             .Build();
     }
