@@ -6,8 +6,9 @@ Runs Nethermind as an execution node of an [Arkiv](https://docs.arkiv.network) d
 Lighthouse, archive mode, and the `arkiv_*` RPC namespace.
 
 The plugin is self-contained: outside its own projects it adds only its registration, the Rabdi chain spec and
-presets, and one overridable per-transaction check in `BlockValidator` whose default behaviour is unchanged. It is off
-unless `Arkiv.Enabled` is set (`--config rabdi` sets it).
+presets, one overridable per-transaction check in `BlockValidator` whose default behaviour is unchanged, cases for the
+Rabdi presets in the runner's tests, and CI jobs for its tests. It is off unless `Arkiv.Enabled` is set
+(`--config rabdi` sets it).
 
 - [Architecture](docs/architecture.md) — what Rabdi is, where the plugin plugs in, the storage model.
 - [Compatibility](docs/compatibility.md) — every difference from `arkiv-reth`, the reference client.
