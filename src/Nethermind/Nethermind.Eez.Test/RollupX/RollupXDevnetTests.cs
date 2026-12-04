@@ -66,12 +66,13 @@ public class RollupXDevnetTests
         (ProveRequest request, BundleTarget target) = await devnet.Window(anchor, terminal);
         PostBatch batch = AttestationQuorum.Attested(request.Batch, RollupId, await devnet.Attest(request));
 
-        PostBatchPoster poster = devnet.Poster(batch);
-        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), request.RollupX!.Sidecar, devnet.Token);
+        RollupXEvidence evidence = request.RollupX!;
+        PostBatchPoster poster = devnet.Poster(batch, evidence.Posting.ChainId);
+        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), evidence.Sidecar, devnet.Token);
         TimeSpan lead = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) - TimeSpan.FromMilliseconds(7_500) - DateTimeOffset.UtcNow;
         if (lead > TimeSpan.Zero) await Task.Delay(lead, devnet.Token);
         ulong block = await poster.Submit(signed, target, devnet.Token);
-        PostResult result = await poster.Observe(signed.Hash, block, target, new ValueHash256(request.RollupX.Blocks[^1].Hash.Span), devnet.Token);
+        PostResult result = await poster.Observe(signed.Hash, block, target, new ValueHash256(evidence.Blocks[^1].Hash.Span), devnet.Token);
 
         Assert.That(result, Is.EqualTo(new PostResult(PostOutcome.Settled, target.Block)), $"batch {signed.Hash} settles block {terminal}");
     }
@@ -176,10 +177,9 @@ public class RollupXDevnetTests
             return await quorum.Attest(request, new QuorumRegistration(keys.Length, keys), BundleTarget.NextBlock, Token);
         }
 
-        public PostBatchPoster Poster(PostBatch batch)
+        public PostBatchPoster Poster(PostBatch batch, ulong chainId)
         {
             PrivateKey key = new(_config.PosterKey);
-            ulong chainId = Number(_l1.Post<string>("eth_chainId").GetAwaiter().GetResult());
             PostingSettings settings = new(chainId, _config.Registry, RollupId, key.Address, 1_000_000_000, PostBatchGas.Needed(batch, batch.ProofSystems.Length), true);
             return new(new L1PostingApi(_l1, _builder, _serializer), new EezL1Api(_l1), new Signer(chainId, key, LimboLogs.Instance), settings, LimboLogs.Instance);
         }
