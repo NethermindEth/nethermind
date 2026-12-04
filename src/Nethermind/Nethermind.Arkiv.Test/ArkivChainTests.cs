@@ -1807,6 +1807,39 @@ public class ArkivChainTests
         }
     }
 
+    [TestCase(false, "a removed row still reads back")]
+    [TestCase(true, "its key scan is not in strictly ascending order")]
+    public void A_rebuild_the_database_cannot_support_publishes_nothing(bool descendingScan, string reason)
+    {
+        FaultingMemDb db = new();
+        _db = db;
+        // Through the second block that changes entities: at least two snapshot rows.
+        int head = RabdiFixture.EntityBlockIndexes.Skip(1).First() + 1;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = Open(blockTree: tree))
+        {
+            for (int n = 1; n <= head; n++) chain.Execute(B(n), commit: true);
+        }
+        db[HistoryTrackingKey] = null;
+        int snapshots = db.GetAllKeys().Count(k => k[0] == 0x04);
+        // Each check alone: removals that do not take under an ordered scan, or a scan out of order with removals that do.
+        if (descendingScan) db.DescendingKeys = true;
+        else db.IgnoreHistoryRemovals = true;
+
+        LevelLogger logger = new();
+        using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager);
+        upgraded.PrepareBuild(B(head + 1).Header);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(snapshots, Is.GreaterThan(1), "the scan has keys to compare");
+            Assert.That(db[HistoryTrackingKey], Is.Null, "nothing claims the archive complete");
+            Assert.That(upgraded.IsEntityHistoryUnavailable(1), Is.True);
+            Assert.That(logger.Containing(reason).Select(m => m.Level), Is.EqualTo(new[] { "Warn" }));
+            Assert.That(upgraded.Head, Is.EqualTo(((ulong)head, B(head).Hash!)), "the store carries on");
+        }
+    }
+
     /// <summary>A block after <paramref name="parent"/> with no transactions: it changes nothing, so the store commits nothing for it.</summary>
     private static Block EmptyAfter(Block parent)
     {
@@ -2864,6 +2897,20 @@ public class ArkivChainTests
         public bool FailNextWal { get; set; }
         public bool FailNextHeadBatch { get; set; }
         public Hash256? FailNextGetAllAfterEntityIndex { get; set; }
+
+        /// <summary>Drops removals of entity-history rows, as a read-only overlay does for the rows on disk.</summary>
+        public bool IgnoreHistoryRemovals { get; set; }
+
+        /// <summary>Returns key scans in descending order.</summary>
+        public bool DescendingKeys { get; set; }
+
+        IEnumerable<byte[]> IDb.GetAllKeys(bool ordered) => DescendingKeys ? base.GetAllKeys(ordered).Reverse() : base.GetAllKeys(ordered);
+
+        public override void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
+        {
+            if (IgnoreHistoryRemovals && value is null && key.Length > 0 && key[0] is (0x03 or 0x04)) return;
+            base.Set(key, value, flags);
+        }
 
         IEnumerable<KeyValuePair<byte[], byte[]>> IDb.GetAll(bool ordered)
         {
