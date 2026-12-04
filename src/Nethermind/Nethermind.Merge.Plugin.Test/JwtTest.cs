@@ -222,6 +222,8 @@ public class JwtTest
     [TestCase("{\"iat\":1644994971,\"exp\":1e10}")]
     [TestCase("{\"iat\":1644994971,\"exp\":1644994972.5}")]
     [TestCase("{\"iat\":1644994971,\"exp\":99999999999999999999}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":\"x\",\"exp\":1644994972}")]
+    [TestCase("{\"iat\":1644994971,\"exp\":null,\"exp\":1644994972}")]
     [TestCase("{\"iat\":1644994971,\"sub\":\"exp\"}")]
     [TestCase("{\"iat\":1644994971,\"ctx\":{\"exp\":1}}")]
     [TestCase("{\"iat\":1.644994971e9}")]

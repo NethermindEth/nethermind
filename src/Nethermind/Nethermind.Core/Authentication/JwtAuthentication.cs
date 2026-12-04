@@ -356,7 +356,7 @@ public sealed partial class JwtAuthentication : IRpcAuthentication
             else if (k1 == 'e' && k2 == 'x' && k3 == 'p')
             {
                 hasExp = true;
-                expParsed = TryParseClaimValue(json, i + 5, out exp);
+                expParsed &= TryParseClaimValue(json, i + 5, out exp);
             }
         }
 
