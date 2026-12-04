@@ -478,10 +478,7 @@ public class PrecompileOverrideCodeInfoRepositoryTests
             new() { [dynamic] = new() { Code = CodeA }, [ordinary] = new() { Code = CodeA } }, SetCodeFromSpec);
         // Written to the backing state, not through the worker, so the worker's slice starts empty.
         state.InsertCode(dynamic, CodeB, SetCodeFromSpec);
-        TracedAccessWorldState worker = new(state, false);
-        BlockAccessListAtIndex slice = new();
-        worker.SetGeneratingBlockAccessList(slice);
-        MovedPrecompileCodeInfoRepository repository = new(workerInner, worker, store);
+        MovedPrecompileCodeInfoRepository repository = CreateWorker(state, store, out _, out BlockAccessListAtIndex slice, workerInner);
 
         using (Assert.EnterMultipleScope())
         {
@@ -503,9 +500,7 @@ public class PrecompileOverrideCodeInfoRepositoryTests
         using IDisposable scope = state.BeginScope(IWorldState.PreGenesis);
         CodeOverrideStore store = new();
         OverridableCodeInfoRepository env = new(new EthereumCodeInfoRepository(state), state, store, new(disableOnAccountOverride: false));
-        TracedAccessWorldState worker = new(state, false);
-        worker.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
-        MovedPrecompileCodeInfoRepository repository = new(new EthereumCodeInfoRepository(worker), worker, store);
+        MovedPrecompileCodeInfoRepository repository = CreateWorker(state, store, out _, out _);
 
         // The move target keeps its own native dispatch, so the move must win over its entry.
         Apply("retained", IdentityPrecompile.Instance, new() { [Precompile] = new() { Code = CodeA }, [moveTarget] = new() { Code = CodeA } });
@@ -544,9 +539,7 @@ public class PrecompileOverrideCodeInfoRepositoryTests
         envInner.GetPrecompile(Precompile, SetCodeFromSpec).Returns(_ => active);
         CodeOverrideStore store = new();
         OverridableCodeInfoRepository env = new(envInner, state, store, new(disableOnAccountOverride: false));
-        TracedAccessWorldState worker = new(state, false);
-        worker.SetGeneratingBlockAccessList(new BlockAccessListAtIndex());
-        MovedPrecompileCodeInfoRepository repository = new(new EthereumCodeInfoRepository(worker), worker, store);
+        MovedPrecompileCodeInfoRepository repository = CreateWorker(state, store, out _, out _);
 
         state.ApplyStateOverridesNoCommit(env, new() { [Precompile] = new() { Code = CodeA } }, SetCodeFromSpec);
         state.InsertCode(Precompile, CodeB, SetCodeFromSpec);
@@ -572,9 +565,16 @@ public class PrecompileOverrideCodeInfoRepositoryTests
         Dictionary<Address, AccountOverride> overrides, out TracedAccessWorldState worker, out BlockAccessListAtIndex slice)
     {
         state.ApplyStateOverridesNoCommit(new OverridableCodeInfoRepository(new EthereumCodeInfoRepository(state), state, store), overrides, SetCodeFromSpec);
+        return CreateWorker(state, store, out worker, out slice);
+    }
+
+    /// <summary>Wraps <paramref name="state"/> as a block access list worker over the env's <paramref name="store"/>.</summary>
+    private static MovedPrecompileCodeInfoRepository CreateWorker(IWorldState state, CodeOverrideStore store,
+        out TracedAccessWorldState worker, out BlockAccessListAtIndex slice, ICodeInfoRepository? inner = null)
+    {
         worker = new TracedAccessWorldState(state, false);
         slice = new BlockAccessListAtIndex();
         worker.SetGeneratingBlockAccessList(slice);
-        return new MovedPrecompileCodeInfoRepository(new EthereumCodeInfoRepository(worker), worker, store);
+        return new MovedPrecompileCodeInfoRepository(inner ?? new EthereumCodeInfoRepository(worker), worker, store);
     }
 }
