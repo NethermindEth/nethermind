@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -13,11 +14,14 @@ namespace Nethermind.Core;
 
 public static class TypeDiscovery
 {
+    internal const string RequiresUnreferencedCodeMessage = "Scans the loaded Nethermind assemblies for exported types by reflection; trimming can remove those types and assembly references.";
+
     private static readonly HashSet<Assembly> _assembliesWithNethermindTypes = [];
     private static readonly Lock _lock = new();
     private static int _allLoaded;
     private static Type? _pluginType;
 
+    [RequiresUnreferencedCode(RequiresUnreferencedCodeMessage)]
     public static void Initialize(Type? pluginType = null)
     {
         // Early return if initialized
@@ -31,6 +35,7 @@ public static class TypeDiscovery
         LoadAllImpl();
     }
 
+    [RequiresUnreferencedCode(RequiresUnreferencedCodeMessage)]
     private static void LoadAllImpl()
     {
         lock (_lock)
@@ -84,6 +89,7 @@ public static class TypeDiscovery
         }
     }
 
+    [RequiresUnreferencedCode(RequiresUnreferencedCodeMessage)]
     private static void LoadOnce(List<Assembly> loadedAssemblies, Dictionary<string, Assembly> considered)
     {
         // can potentially use https://docs.microsoft.com/en-us/dotnet/standard/assembly/unloadability
@@ -125,6 +131,7 @@ public static class TypeDiscovery
                     && an.Name.StartsWith("Nethermind");
     }
 
+    [RequiresUnreferencedCode(RequiresUnreferencedCodeMessage)]
     public static IEnumerable<Type> FindNethermindBasedTypes(Type baseType)
     {
         Initialize();
@@ -132,6 +139,7 @@ public static class TypeDiscovery
         return FindNethermindBasedTypes(_assembliesWithNethermindTypes, baseType);
     }
 
+    [RequiresUnreferencedCode(RequiresUnreferencedCodeMessage)]
     private static IEnumerable<Type> FindNethermindBasedTypes(IEnumerable<Assembly> assemblies, Type baseType)
     {
         IEnumerable<Type> assembliesSelector(Assembly a) => FindNethermindBasedTypes(a, baseType);
@@ -139,12 +147,15 @@ public static class TypeDiscovery
         return assemblies.SelectMany(assembliesSelector);
     }
 
+    [RequiresUnreferencedCode(RequiresUnreferencedCodeMessage)]
     private static IEnumerable<Type> FindNethermindBasedTypes(Assembly assembly, Type baseType) =>
         GetExportedTypes(assembly).Where(t => baseType.IsAssignableFrom(t) && baseType != t);
 
+    [RequiresUnreferencedCode(RequiresUnreferencedCodeMessage)]
     private static Type[] GetExportedTypes(Assembly? a)
         => a is null || a.IsDynamic ? [] : a.GetExportedTypes();
 
+    [RequiresUnreferencedCode(RequiresUnreferencedCodeMessage)]
     public static IEnumerable<Type> FindNethermindBasedTypes(string typeName)
     {
         Initialize();

@@ -7,6 +7,10 @@ on:
     branches: [master]
   push:
     branches: [master]
+  # Nightly: the NativeAOT publish of Nevm.Spike takes about 15 minutes, too slow for every pull request
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.ref }}
@@ -18,6 +22,7 @@ permissions:
 jobs:
   build:
     name: Build
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -78,3 +83,23 @@ jobs:
         if: matrix.project == 'SendBlobs/SendBlobs.slnx'
         working-directory: tools
         run: dotnet test ./SendBlobs/SendBlobs.Test/SendBlobs.Test.csproj -c ${{ matrix.config }} --no-build
+
+  nevm-aot:
+    name: Nevm NativeAOT
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+
+      - name: Publish Nevm.Spike with NativeAOT
+        working-directory: tools
+        run: dotnet publish ./Nevm/Nevm.Spike -c release -r linux-x64 -p:PublishAot=true
+
+      - name: Smoke-run NativeAOT Nevm.Spike
+        working-directory: tools
+        run: ./artifacts/publish/Nevm.Spike/release_linux-x64/Nevm.Spike 1
