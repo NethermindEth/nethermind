@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System.Collections.Frozen;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Specs;
@@ -54,7 +53,7 @@ using (scope)
         StateRoot = Keccak.EmptyTreeHash,
     };
 
-    ICodeInfoRepository codeRepo = new CacheCodeInfoRepository(state, new AllPrecompiles(), new StaticCodeCache(1024));
+    ICodeInfoRepository codeRepo = new CacheCodeInfoRepository(state, new EthereumPrecompileProvider(), new StaticCodeCache(1024));
     EthereumVirtualMachine vm = new(new ZeroBlockhashProvider(), specProvider, NullLogManager.Instance);
     EthereumTransactionProcessor processor = new(BlobBaseFeeCalculator.Instance, specProvider, state, vm, codeRepo, NullLogManager.Instance);
     processor.SetBlockExecutionContext(header);
@@ -122,32 +121,4 @@ sealed class ZeroBlockhashProvider : IBlockhashProvider
 {
     public Hash256? GetBlockhash(BlockHeader currentBlock, ulong number, IReleaseSpec spec) => Keccak.Zero;
     public Task Prefetch(BlockHeader currentBlock, CancellationToken token) => Task.CompletedTask;
-}
-
-/// <summary>Same table as Nethermind.Blockchain's EthereumPrecompileProvider, which a standalone package cannot reference.</summary>
-sealed class AllPrecompiles : IPrecompileProvider
-{
-    private static readonly FrozenDictionary<AddressAsKey, CodeInfo> Table = new Dictionary<AddressAsKey, CodeInfo>
-    {
-        [ECRecoverPrecompile.Address] = new(ECRecoverPrecompile.Instance),
-        [Sha256Precompile.Address] = new(Sha256Precompile.Instance),
-        [Ripemd160Precompile.Address] = new(Ripemd160Precompile.Instance),
-        [IdentityPrecompile.Address] = new(IdentityPrecompile.Instance),
-        [BN254AddPrecompile.Address] = new(BN254AddPrecompile.Instance),
-        [BN254MulPrecompile.Address] = new(BN254MulPrecompile.Instance),
-        [BN254PairingCheckPrecompile.Address] = new(BN254PairingCheckPrecompile.Instance),
-        [ModExpPrecompile.Address] = new(ModExpPrecompile.Instance),
-        [Blake2FPrecompile.Address] = new(Blake2FPrecompile.Instance),
-        [Bls12381G1AddPrecompile.Address] = new(Bls12381G1AddPrecompile.Instance),
-        [Bls12381G1MsmPrecompile.Address] = new(Bls12381G1MsmPrecompile.Instance),
-        [Bls12381G2AddPrecompile.Address] = new(Bls12381G2AddPrecompile.Instance),
-        [Bls12381G2MsmPrecompile.Address] = new(Bls12381G2MsmPrecompile.Instance),
-        [Bls12381PairingCheckPrecompile.Address] = new(Bls12381PairingCheckPrecompile.Instance),
-        [Bls12381FpToG1Precompile.Address] = new(Bls12381FpToG1Precompile.Instance),
-        [Bls12381Fp2ToG2Precompile.Address] = new(Bls12381Fp2ToG2Precompile.Instance),
-        [KzgPointEvaluationPrecompile.Address] = new(KzgPointEvaluationPrecompile.Instance),
-        [SecP256r1Precompile.Address] = new(SecP256r1Precompile.Instance),
-    }.ToFrozenDictionary();
-
-    public FrozenDictionary<AddressAsKey, CodeInfo> GetPrecompiles() => Table;
 }

@@ -7,6 +7,7 @@ using Nethermind.Core;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Precompiles;
 using Nethermind.Crypto;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm;
 using Nethermind.Evm.Test;
 using Nethermind.Evm.TransactionProcessing;

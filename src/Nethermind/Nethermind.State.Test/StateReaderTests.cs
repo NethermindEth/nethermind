@@ -14,6 +14,7 @@ using Nethermind.Core.Specs;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Db;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Specs;
 using Nethermind.Int256;
 using Nethermind.Logging;

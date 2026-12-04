@@ -16,6 +16,7 @@ using Nethermind.Core.Test;
 using Nethermind.Core.Test.Db;
 using Nethermind.Crypto;
 using Nethermind.Db;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;

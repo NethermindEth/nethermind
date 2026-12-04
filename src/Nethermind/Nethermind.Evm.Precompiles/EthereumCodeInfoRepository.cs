@@ -4,7 +4,7 @@
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 
-namespace Nethermind.Blockchain;
+namespace Nethermind.Evm.Precompiles;
 
 // Mainly used by tests
 public class EthereumCodeInfoRepository(IWorldState worldState) : CacheCodeInfoRepository(worldState, new EthereumPrecompileProvider(), StaticCodeCache.Instance)

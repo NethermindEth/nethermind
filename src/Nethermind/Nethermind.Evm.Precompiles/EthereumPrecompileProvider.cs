@@ -6,9 +6,8 @@ using System.Collections.Generic;
 using Nethermind.Core;
 using Nethermind.Evm;
 using Nethermind.Evm.CodeAnalysis;
-using Nethermind.Evm.Precompiles;
 
-namespace Nethermind.Blockchain;
+namespace Nethermind.Evm.Precompiles;
 
 public class EthereumPrecompileProvider() : IPrecompileProvider
 {
