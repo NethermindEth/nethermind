@@ -2181,6 +2181,39 @@ public class ArkivChainTests
     }
 
     [Test]
+    public void No_copy_is_served_while_the_heads_header_is_unavailable()
+    {
+        SpaceProbe probe = new();
+        LevelLogger logger = new();
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = 0;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(5));
+        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager, probe.Probe);
+        for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
+        // Block 5 is the canonical tip and the store's files hold it, as recorded, but its header cannot be looked up.
+        _tree.Remove(B(5).Hash!);
+        (Hash256 managed, Hash256 native) = (chain.Head.Hash, NativeTag(chain));
+        Assert.That(chain.ServedCopy(5), Is.Null);
+        AwaitCopy(chain);
+        (int callsWithout, string[] entriesWithout) = (probe.Calls, ServedEntries());
+
+        _tree[B(5).Hash!] = B(5);
+        ArkivStoreCopy? copy = null;
+        Assert.That(() => copy = chain.ServedCopy(5), Is.Not.Null.After(60_000, 50));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((managed, native), Is.EqualTo((B(5).Hash!, B(5).Hash!)), "the tags agree");
+            Assert.That(callsWithout, Is.Zero, "no copy without the header");
+            Assert.That(entriesWithout, Is.Empty);
+            Assert.That(logger.Containing($"its state root is not the one block 5 ({B(5).Hash}) names"), Has.Length.EqualTo(1));
+            Assert.That((copy!.Number, copy.Hash), Is.EqualTo((5UL, B(5).Hash)), "made once the header is back");
+            Assert.That(probe.Calls, Is.EqualTo(1));
+        }
+    }
+
+    [Test]
     public void After_a_restart_over_a_block_that_changed_nothing_only_labelled_copies_are_served()
     {
         Block empty = EmptyAfter(B(10));
