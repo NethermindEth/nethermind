@@ -28,7 +28,6 @@ using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Logging;
 using NUnit.Framework;
 using SettlementBatch = Nethermind.Eez.Execution.Settlement.PostBatch;
-using WirePostBatch = Nethermind.Eez.Prove.PostBatch;
 
 namespace Nethermind.Eez.Test;
 
@@ -38,14 +37,14 @@ public class AttesterTests
     private const string EffectWindow = "captured-devnet-window-468";
 
 
-    internal static List<ProveChunk> LiveWindow(string fixture, int from, int to)
+    internal static RecordedWindow LiveWindow(string fixture)
     {
-        List<ProveChunk> chunks = Window(fixture, from, to);
+        RecordedWindow window = Window(fixture);
         JsonElement context = StatelessFixtures.ReadJson(fixture, "live-context-vector.json");
-        SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(chunks[0].Header.PostBatch.AbiCalldata.Span);
-        chunks[0].Header.PostBatch.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch with { BlockNumber = ulong.MaxValue }));
-        chunks[0].Header.PostBatch.L1BlockHash = ByteString.CopyFrom(Bytes.FromHexString(context.GetProperty("l1_parent_hash").GetString()!));
-        return chunks;
+        SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(window.Calldata.Span);
+        window.Calldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch with { BlockNumber = ulong.MaxValue }));
+        window.L1ParentHash = ByteString.CopyFrom(Bytes.FromHexString(context.GetProperty("l1_parent_hash").GetString()!));
+        return window;
     }
 
     [TestCase(EezSettlementFailure.InvalidPostBatch, StatusCode.InvalidArgument, "invalid PostBatch calldata")]
@@ -264,51 +263,45 @@ public class AttesterTests
         new(new[] { "--manager-address=0xzz" }, "invalid hex string") { TestName = "MalformedManagerAddress" },
     ];
 
-    /// <summary>The window as the composer streams it: the header, then each block with its witness.</summary>
-    internal static List<ProveChunk> Window(string fixture, int from, int to)
+    /// <summary>The window as the composer streams it: the batch calldata, then each block with its witness.</summary>
+    internal static RecordedWindow Window(string fixture)
     {
-        JsonElement oracle = StatelessFixtures.ReadJson(fixture, "oracle.json");
-        List<ProveChunk> chunks =
-        [
-            new ProveChunk
-            {
-                Header = new ProveHeader
-                {
-                    RollupId = oracle.GetProperty("rollup_id").GetUInt64(),
-                    FromBlock = (ulong)from,
-                    ToBlock = (ulong)to,
-                    PostBatch = new WirePostBatch { AbiCalldata = ByteString.CopyFrom(StatelessFixtures.ReadPostBatch(fixture)) },
-                },
-            },
-        ];
+        List<BlockWitness> blocks = [];
         foreach (JsonElement block in StatelessFixtures.ReadJson(fixture, "blocks.json").EnumerateArray())
         {
             int number = block.GetProperty("number").GetInt32();
             JsonElement witness = StatelessFixtures.ReadJson(fixture, $"witness-{number}.json");
-            chunks.Add(new ProveChunk
+            blocks.Add(new BlockWitness
             {
-                Block = new BlockWitness
+                Number = (ulong)number,
+                Hash = Bytes32(block.GetProperty("hash").GetString()!),
+                ParentHash = Bytes32(block.GetProperty("parent_hash").GetString()!),
+                Rlp = ByteString.CopyFrom(StatelessFixtures.ReadBlock(fixture, $"block-{number}.rlp.hex")),
+                Witness = new ExecutionWitness
                 {
-                    Number = (ulong)number,
-                    Hash = Bytes32(block.GetProperty("hash").GetString()!),
-                    ParentHash = Bytes32(block.GetProperty("parent_hash").GetString()!),
-                    Rlp = ByteString.CopyFrom(StatelessFixtures.ReadBlock(fixture, $"block-{number}.rlp.hex")),
-                    Witness = new ExecutionWitness
-                    {
-                        State = { Items(witness, "state") },
-                        Codes = { Items(witness, "codes") },
-                        Keys = { Items(witness, "keys") },
-                        Headers = { Items(witness, "headers") },
-                    },
+                    State = { Items(witness, "state") },
+                    Codes = { Items(witness, "codes") },
+                    Keys = { Items(witness, "keys") },
+                    Headers = { Items(witness, "headers") },
                 },
             });
         }
 
-        return chunks;
+        return new RecordedWindow(ByteString.CopyFrom(StatelessFixtures.ReadPostBatch(fixture)), blocks);
     }
 
     private static ByteString Bytes32(string hex) => ByteString.CopyFrom(Bytes.FromHexString(hex));
 
     private static IEnumerable<ByteString> Items(JsonElement witness, string property) =>
         witness.GetProperty(property).EnumerateArray().Select(static item => ByteString.CopyFrom(Bytes.FromHexString(item.GetString()!)));
+}
+
+/// <summary>A recorded window: the batch calldata, the L1 parent a live batch binds, and each block with its witness.</summary>
+internal sealed class RecordedWindow(ByteString calldata, List<BlockWitness> blocks)
+{
+    public ByteString Calldata { get; set; } = calldata;
+
+    public ByteString L1ParentHash { get; set; } = ByteString.Empty;
+
+    public List<BlockWitness> Blocks { get; } = blocks;
 }

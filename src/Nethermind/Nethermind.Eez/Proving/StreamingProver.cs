@@ -10,6 +10,7 @@ using Grpc.Core;
 using Grpc.Net.Client;
 using Address = Nethermind.Core.Address;
 using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Eez.Prove;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Logging;
 using BlockWitness = Nethermind.Eez.Prove.BlockWitness;
@@ -17,30 +18,45 @@ using ValueHash256 = Nethermind.Core.Crypto.ValueHash256;
 
 namespace Nethermind.Eez.Proving;
 
-/// <summary>A range to prove over <c>prove.v2</c>: the anchor, each block with its evidence, and the settlement.</summary>
+/// <summary>A range to prove over <c>ProveStream</c>: the anchor, each block with its evidence, and the settlement.</summary>
 internal sealed record StreamingProveRequest(Begin Begin, IReadOnlyList<BlockWitness> Blocks, Finalize Finalize);
 
-/// <summary>A <c>prove.v2</c> client running the baseline flow: one stream per range, Begin, every Block, Finalize.</summary>
-internal sealed class StreamingProver(Prover.ProverClient client)
+/// <summary>The gRPC service an attester serves <c>ProveStream</c> on; the frames are the same in both.</summary>
+/// <param name="Capabilities">Whether the service advertises its limits and binds sessions to its validation identity.</param>
+internal readonly record struct ProveService(string Name, bool Capabilities)
+{
+    public static ProveService V1 => new("prove.v1.Prover", false);
+
+    public static ProveService V2 => new("prove.v2.Prover", true);
+}
+
+/// <summary>A <c>ProveStream</c> client running the baseline flow: one stream per range, Begin, every Block, Finalize.</summary>
+internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
 {
     internal const string ValidationIdentityHeader = "eez-validation-identity-bin";
 
     /// <summary>The most frames written ahead of their answers.</summary>
     internal const int MaxInFlight = 32;
 
+    private static readonly Marshaller<ClientFrame> ClientFrames = Marshallers.Create(static (ClientFrame frame) => frame.ToByteArray(), ClientFrame.Parser.ParseFrom);
+    private static readonly Marshaller<ServerFrame> ServerFrames = Marshallers.Create(static (ServerFrame frame) => frame.ToByteArray(), ServerFrame.Parser.ParseFrom);
+
+    private readonly Method<ClientFrame, ServerFrame> _proveStream = new(MethodType.DuplexStreaming, service.Name, "ProveStream", ClientFrames, ServerFrames);
+
     public async Task<CapabilitiesResponse> Capabilities(CancellationToken token) =>
-        await client.CapabilitiesAsync(new CapabilitiesRequest(), cancellationToken: token);
+        await new Prover.ProverClient(invoker).CapabilitiesAsync(new CapabilitiesRequest(), cancellationToken: token);
 
     /// <exception cref="ProveException">The prover rejected a frame or closed the stream without a proof.</exception>
     /// <remarks>
     /// After Begin, the blocks and Finalize are written up to <see cref="MaxInFlight"/> ahead of their answers, so a window
     /// costs about one round trip rather than one per block. The answers come in request order, each checked against its frame.
     /// </remarks>
-    public async Task<Proof> Prove(StreamingProveRequest request, ByteString validationIdentity, CancellationToken token)
+    /// <param name="validationIdentity">The identity a <c>prove.v2</c> session is bound to; <see langword="null"/> on <c>prove.v1</c>.</param>
+    public async Task<Proof> Prove(StreamingProveRequest request, ByteString? validationIdentity, CancellationToken token)
     {
-        Metadata headers = new() { { ValidationIdentityHeader, validationIdentity.ToByteArray() } };
+        Metadata? headers = validationIdentity is null ? null : new() { { ValidationIdentityHeader, validationIdentity.ToByteArray() } };
         using CancellationTokenSource abort = CancellationTokenSource.CreateLinkedTokenSource(token);
-        using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = client.ProveStream(headers, cancellationToken: abort.Token);
+        using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = invoker.AsyncDuplexStreamingCall(_proveStream, null, new CallOptions(headers, cancellationToken: abort.Token));
         using SemaphoreSlim window = new(MaxInFlight);
         Session session = new(call);
         Task sending = Task.CompletedTask;
@@ -112,6 +128,39 @@ internal sealed class StreamingProver(Prover.ProverClient client)
             ? ProveFailureKind.Retryable
             : ProveFailureKind.Backend;
 
+    /// <summary>A refusal naming one effect lets the composer drop it; any other refusal is classified by its status.</summary>
+    private static ProveException Rejection(ulong request, Rejected rejected)
+    {
+        StatusCode code = (StatusCode)rejected.Code;
+        string message = $"The prover rejected request {request}: {code} {rejected.Message}";
+        return code == StatusCode.FailedPrecondition && Refused(rejected.Details) is { } refused
+            ? new ProveException(ProveFailureKind.Actionable, message, refused)
+            : new ProveException(Kind(code), message);
+    }
+
+    private static RefusedEffect? Refused(ByteString details)
+    {
+        if (details.IsEmpty) return null;
+        ProveFailure failure;
+        try
+        {
+            failure = ProveFailure.Parser.ParseFrom(details);
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            return null;
+        }
+
+        return failure.ActionableFailureCase switch
+        {
+            ProveFailure.ActionableFailureOneofCase.Outbound when failure.Outbound.TransactionHash.Length == 32 =>
+                new RefusedEffect(true, failure.Outbound.TransactionIndex, new(failure.Outbound.TransactionHash.Span)),
+            ProveFailure.ActionableFailureOneofCase.Inbound when failure.Inbound.EntryHash.Length == 32 =>
+                new RefusedEffect(false, failure.Inbound.EntryIndex, new(failure.Inbound.EntryHash.Span)),
+            _ => null,
+        };
+    }
+
     private sealed class Session(AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call)
     {
         private ByteString _id = ByteString.Empty;
@@ -143,8 +192,7 @@ internal sealed class StreamingProver(Prover.ProverClient client)
             {
                 { RequestId: var id } when id != request =>
                     throw new ProveException(ProveFailureKind.Backend, $"The prover answered request {id} instead of {request}."),
-                { KindCase: ServerFrame.KindOneofCase.Rejected } =>
-                    throw new ProveException(Kind((StatusCode)response.Rejected.Code), $"The prover rejected request {request}: {(StatusCode)response.Rejected.Code} {response.Rejected.Message}"),
+                { KindCase: ServerFrame.KindOneofCase.Rejected } => throw Rejection(request, response.Rejected),
                 _ when response.KindCase != expected =>
                     throw new ProveException(ProveFailureKind.Backend, $"The prover answered request {request} with {response.KindCase} instead of {expected}."),
                 _ => response,
@@ -277,21 +325,21 @@ internal sealed class SessionQuorum
     }
 }
 
-/// <summary>An attester behind <c>prove.v2</c>, signing RollupX windows.</summary>
+/// <summary>An attester behind <c>ProveStream</c>: RollupX windows with their streamed evidence and blobs, Rollup0 windows with their witnesses.</summary>
 /// <remarks>The capabilities are the ones the attester advertises, read once.</remarks>
-internal sealed class StreamingAttester(GrpcChannel channel, Address proofSystem, Address signer) : IAttester, IDisposable
+internal sealed class StreamingAttester(GrpcChannel channel, ProveService service, Address proofSystem, Address signer) : IAttester, IDisposable
 {
     /// <summary>The client's ceiling on a frame; the attester may advertise a lower one.</summary>
     private const int MaxRequestBytes = 1 << 30;
     /// <summary>The largest stream reply: a block's acknowledgement, the proof or a rejection.</summary>
     private const int MaxResponseBytes = 64 * 1024;
 
-    private readonly StreamingProver _prover = new(new Prover.ProverClient(channel));
+    private readonly StreamingProver _prover = new(channel.CreateCallInvoker(), service);
     private CapabilitiesResponse? _capabilities;
 
-    public StreamingAttester(Uri endpoint, Address proofSystem, Address signer)
+    public StreamingAttester(Uri endpoint, ProveService service, Address proofSystem, Address signer)
         : this(GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions { MaxSendMessageSize = MaxRequestBytes, MaxReceiveMessageSize = MaxResponseBytes }),
-            proofSystem, signer)
+            service, proofSystem, signer)
     {
     }
 
@@ -299,25 +347,58 @@ internal sealed class StreamingAttester(GrpcChannel channel, Address proofSystem
 
     public Address Signer => signer;
 
+    /// <summary>The attesters of the configured <c>url=attester=proofSystem</c> entries, all on <paramref name="service"/>.</summary>
+    public static StreamingAttester[] For(string[] provers, ProveService service)
+    {
+        StreamingAttester[] attesters = new StreamingAttester[provers.Length];
+        for (int i = 0; i < attesters.Length; i++)
+        {
+            ProverEndpoint endpoint = ProverEndpoint.Parse(provers[i])!;
+            attesters[i] = new StreamingAttester(endpoint.Url, service, endpoint.ProofSystem, endpoint.Attester);
+        }
+
+        return attesters;
+    }
+
     public async Task<byte[]> Prove(ProveRequest request, CancellationToken token)
     {
-        RollupXEvidence evidence = request.RollupX ?? throw new ProveException(ProveFailureKind.Backend, "A prove.v2 attester needs RollupX evidence.");
-        ByteString identity = (_capabilities ?? await Capabilities(token)).ValidationIdentity;
-        Finalize finalize = new()
-        {
-            FromBlock = request.FromBlock,
-            ToBlock = request.ToBlock,
-            TerminalHash = evidence.Blocks[^1].Hash,
-            Settlement = new SettlementInput { AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(request.Batch)), PostingContext = evidence.Posting },
-        };
+        StreamingProveRequest stream = request.RollupX is { } evidence ? RollupX(request, evidence) : Rollup0(request);
+        ByteString? identity = service.Capabilities ? (_capabilities ?? await Capabilities(token)).ValidationIdentity : null;
+        Proof proof = await _prover.Prove(stream, identity, token);
+        return proof.Proof_.ToByteArray();
+    }
+
+    private static StreamingProveRequest RollupX(ProveRequest request, RollupXEvidence evidence)
+    {
+        Finalize finalize = Finalize(request, evidence.Blocks[^1].Hash);
+        finalize.Settlement.PostingContext = evidence.Posting;
         foreach (byte[] blob in evidence.Sidecar.Blobs)
         {
             finalize.Settlement.Blobs.Add(UnsafeByteOperations.UnsafeWrap(blob));
         }
 
-        Proof proof = await _prover.Prove(new StreamingProveRequest(evidence.Begin, evidence.Blocks, finalize), identity, token);
-        return proof.Proof_.ToByteArray();
+        return new StreamingProveRequest(evidence.Begin, evidence.Blocks, finalize);
     }
+
+    private static StreamingProveRequest Rollup0(ProveRequest request)
+    {
+        Begin anchor = request.Anchor ?? throw new ProveException(ProveFailureKind.Backend, "A Rollup0 window needs the anchor it executes on.");
+        BlockWitness[] blocks = new BlockWitness[request.Blocks.Count];
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            blocks[i] = StreamingEvidence.Block(request.Blocks[i]);
+        }
+
+        return new StreamingProveRequest(anchor, blocks, Finalize(request, blocks[^1].Hash));
+    }
+
+    private static Finalize Finalize(ProveRequest request, ByteString terminalHash) => new()
+    {
+        FromBlock = request.FromBlock,
+        ToBlock = request.ToBlock,
+        TerminalHash = terminalHash,
+        Settlement = new SettlementInput { AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(request.Batch)) },
+    };
 
     /// <summary>Reads the attester's capabilities afresh, which later sessions then carry the validation identity of.</summary>
     /// <exception cref="ProveException">The attester does not answer.</exception>

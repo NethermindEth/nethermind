@@ -88,7 +88,7 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
                 (live, derived, engine, witnesses, logManager) => new SequencedBlocks(live, derived, engine, witnesses, beneficiary, logManager))
             .AddSingleton<OptimisticLedger>()
             .AddSingleton<AttestationQuorum, ITimestamper, ILogManager>((clock, logManager) =>
-                new AttestationQuorum(Attesters(), new ProveRetry(timing, clock), TimeSpan.FromMilliseconds(config.AttestationGraceMs), logManager))
+                new AttestationQuorum(StreamingAttester.For(config.Provers, ProveService.V1), new ProveRetry(timing, clock), TimeSpan.FromMilliseconds(config.AttestationGraceMs), logManager))
             .AddSingleton<IQuorumRegistrationReader, IEezL1Api, ILogManager>((l1, logManager) =>
                 new QuorumRegistrationReader(l1, new Address(config.RegistryAddress!), config.RollupId, logManager))
             .AddKeyedSingleton<IJsonRpcClient>(BuilderRpcClientKey, static ctx =>
@@ -127,17 +127,5 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
             ? throw new InvalidConfigurationException($"The keystore does not open poster key {poster} with {nameof(IEezConfig)}.{nameof(IEezConfig.PosterPasswordFile)}: {result.Error}",
                 ExitCodes.ConflictingConfigurations)
             : new Signer(config.L1ChainId, key, logManager);
-    }
-
-    private RemoteAttester[] Attesters()
-    {
-        RemoteAttester[] attesters = new RemoteAttester[config.Provers.Length];
-        for (int i = 0; i < attesters.Length; i++)
-        {
-            ProverEndpoint endpoint = ProverEndpoint.Parse(config.Provers[i])!;
-            attesters[i] = new RemoteAttester(endpoint.Url, endpoint.ProofSystem, endpoint.Attester);
-        }
-
-        return attesters;
     }
 }

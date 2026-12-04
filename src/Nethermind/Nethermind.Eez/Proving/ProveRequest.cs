@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -14,8 +16,9 @@ namespace Nethermind.Eez.Proving;
 
 /// <summary>A window to prove: the blocks it settles, each with its witness, and the batch that settles them, without proofs.</summary>
 /// <param name="RollupX">The streamed evidence and blob settlement of a RollupX window, which replace <paramref name="Blocks"/>.</param>
+/// <param name="Anchor">The block a Rollup0 window executes on.</param>
 public sealed record ProveRequest(ulong RollupId, ulong FromBlock, ulong ToBlock, PostBatch Batch, IReadOnlyList<ProvedBlock> Blocks,
-    RollupXEvidence? RollupX = null)
+    RollupXEvidence? RollupX = null, Begin? Anchor = null)
 {
     /// <summary>The hash an attester signs for the proof system registered with <paramref name="verificationKey"/>.</summary>
     public ValueHash256 PublicInputsHash(in ValueHash256 verificationKey) => RollupX is { } native
@@ -40,6 +43,18 @@ public sealed record ProveRequest(ulong RollupId, ulong FromBlock, ulong ToBlock
 public sealed record RollupXEvidence(Begin Begin, IReadOnlyList<BlockWitness> Blocks, ShardBlobNetworkWrapper Sidecar, Hash256[] BlobHashes, L1PostingContext Posting)
 {
     public L1PostingTarget Target => new(Posting.TargetTimestamp, new Hash256(Posting.ParentHash.Span));
+}
+
+/// <summary>One attester the composer asks to sign a window.</summary>
+public interface IAttester
+{
+    Address ProofSystem { get; }
+
+    Address Signer { get; }
+
+    /// <returns>The attester's signature over the window's public inputs hash, as it came back: 65 bytes are not guaranteed.</returns>
+    /// <exception cref="ProveException">The attester did not sign the window.</exception>
+    Task<byte[]> Prove(ProveRequest request, CancellationToken token);
 }
 
 public sealed record ProvedBlock(ulong Number, Hash256 Hash, Hash256 ParentHash, byte[] Rlp, Witness Witness);

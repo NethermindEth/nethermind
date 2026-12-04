@@ -171,7 +171,7 @@ public class RollupXDevnetTests
         /// <returns>A proof of every prover, each checked against the public inputs derived here.</returns>
         public async Task<Attestation[]> Attest(ProveRequest request)
         {
-            IAttester[] attesters = [.. _config.Provers.Select(static p => new StreamingAttester(p.Url, p.ProofSystem, p.Signer))];
+            IAttester[] attesters = [.. _config.Provers.Select(static p => new StreamingAttester(p.Url, ProveService.V2, p.ProofSystem, p.Signer))];
             using AttestationQuorum quorum = new(attesters, new ProveRetry(new RollupTiming(12_000, 2_000, 8_000, 1_000), Timestamper.Default), TimeSpan.Zero, LimboLogs.Instance);
             ValueHash256[] keys = [.. quorum.Attesters.Select(a => _config.Provers.Single(p => p.ProofSystem == a.ProofSystem).VerificationKey.ValueHash256)];
             return await quorum.Attest(request, new QuorumRegistration(keys.Length, keys), BundleTarget.NextBlock, Token);

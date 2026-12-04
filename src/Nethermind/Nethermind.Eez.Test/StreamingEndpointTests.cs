@@ -30,7 +30,6 @@ using Nethermind.Eez.Prove.V2;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
-using ProverV1 = Nethermind.Eez.Prove.Prover;
 using StreamBlock = Nethermind.Eez.Prove.V2.Block;
 using SettlementBatch = Nethermind.Eez.Execution.Settlement.PostBatch;
 
@@ -43,7 +42,7 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
     private EndpointServer _server = null!;
 
     [SetUp]
-    public async Task SetUp() => _server = await EndpointServer.Start(fixture, from, to, live: live);
+    public async Task SetUp() => _server = await EndpointServer.Start(fixture, live: live);
 
     [TearDown]
     public async Task TearDown() => await _server.DisposeAsync();
@@ -54,23 +53,23 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         if (!tls)
         {
             await _server.DisposeAsync();
-            _server = await EndpointServer.Start(fixture, from, to, live: live, tls: false);
+            _server = await EndpointServer.Start(fixture, live: live, tls: false);
         }
         using GrpcChannel channel = _server.Channel(_server.Tls.ClientA);
         using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = OpenStream(channel, wire, Options());
         ServerFrame current = await Begin(call);
-        foreach (ProveChunk chunk in _server.Chunks.Skip(1))
+        foreach (BlockWitness block in _server.Window.Blocks)
         {
             await call.RequestStream.WriteAsync(new ClientFrame
             {
                 SessionId = current.SessionId,
                 Epoch = current.Epoch,
-                RequestId = chunk.Block.Number,
-                Block = new StreamBlock { Data = chunk.Block }
+                RequestId = block.Number,
+                Block = new StreamBlock { Data = block }
             });
             Assert.That(await call.ResponseStream.MoveNext(), Is.True, "each accepted block has a correlated response");
             current = call.ResponseStream.Current;
-            Assert.That(current.Validated?.Hash, Is.EqualTo(chunk.Block.Hash), "production DI resolves the actual block executor");
+            Assert.That(current.Validated?.Hash, Is.EqualTo(block.Hash), "production DI resolves the actual block executor");
         }
         await call.RequestStream.WriteAsync(new ClientFrame
         {
@@ -81,13 +80,13 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
             {
                 FromBlock = (ulong)from,
                 ToBlock = (ulong)to,
-                TerminalHash = _server.Chunks[^1].Block.Hash,
+                TerminalHash = _server.Window.Blocks[^1].Hash,
                 Settlement = new SettlementInput
                 {
-                    AbiCalldata = _server.Chunks[0].Header.PostBatch.AbiCalldata,
+                    AbiCalldata = _server.Window.Calldata,
                     PostingContext = live ? new Nethermind.Eez.Prove.V2.L1PostingContext
                     {
-                        ParentHash = _server.Chunks[0].Header.PostBatch.L1BlockHash,
+                        ParentHash = _server.Window.L1ParentHash,
                         TargetTimestamp = StatelessFixtures.ReadJson(fixture, "live-context-vector.json").GetProperty("target_timestamp").GetUInt64(),
                     } : null,
                 }
@@ -154,7 +153,7 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         using (AsyncDuplexStreamingCall<ClientFrame, ServerFrame> first = OpenStream(channelA, "prove.v2", Options()))
         {
             ready = await Begin(first);
-            BlockWitness block = _server.Chunks[1].Block;
+            BlockWitness block = _server.Window.Blocks[0];
             await first.RequestStream.WriteAsync(new ClientFrame { SessionId = ready.SessionId, Epoch = ready.Epoch, RequestId = 2, Block = new StreamBlock { Data = block } });
             Assert.That(await first.ResponseStream.MoveNext(), Is.True, "first owner validates a real block before detaching");
             ready = first.ResponseStream.Current;
@@ -184,21 +183,6 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         Assert.That(await resumed.ResponseStream.MoveNext(), Is.False, "the resumed attachment detaches cleanly");
     }
 
-    [Test]
-    public async Task Prove_UnaryV1_IsUnimplemented()
-    {
-        using GrpcChannel channel = _server.Channel(_server.Tls.ClientA);
-        using AsyncClientStreamingCall<ProveChunk, ProveResponse> call = new ProverV1.ProverClient(channel).Prove(Options());
-        try
-        {
-            foreach (ProveChunk chunk in _server.Chunks) await call.RequestStream.WriteAsync(chunk);
-            await call.RequestStream.CompleteAsync();
-        }
-        catch (RpcException) { }
-        RpcException exception = (await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync))!;
-        Assert.That(exception.StatusCode, Is.EqualTo(StatusCode.Unimplemented), "the attester serves only ProveStream, as upstream does");
-    }
-
     private async Task<ServerFrame> Begin(AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call)
     {
         await call.RequestStream.WriteAsync(new ClientFrame { RequestId = 1, Begin = _server.Anchor });
@@ -226,25 +210,25 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         private WebApplication _app = null!;
         private StreamingRuntime? _runtime;
         internal TestTls Tls { get; } = new();
-        internal List<ProveChunk> Chunks { get; }
+        internal RecordedWindow Window { get; }
         internal Begin Anchor { get; }
         internal BackendAdmission Admission { get; private set; } = null!;
         internal Uri Address { get; private set; } = null!;
 
-        private EndpointServer(string fixture, int from, int to, WindowLimits? limits, bool live, bool tls)
+        private EndpointServer(string fixture, WindowLimits? limits, bool live, bool tls)
         {
             _limits = limits ?? new WindowLimits(8, 16 * 1024 * 1024, 100_000);
             _tls = tls;
-            Chunks = live ? AttesterTests.LiveWindow(fixture, from, to) : AttesterTests.Window(fixture, from, to);
-            SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(Chunks[0].Header.PostBatch.AbiCalldata.Span);
-            Chunks[0].Header.PostBatch.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch with { Proofs = [[]] }));
-            BlockHeader parent = Rlp.Decode<BlockHeader>(Chunks[1].Block.Witness.Headers.Single().ToByteArray())!;
+            Window = live ? AttesterTests.LiveWindow(fixture) : AttesterTests.Window(fixture);
+            SettlementBatch batch = EezCalldata.DecodePostAndVerifyBatch(Window.Calldata.Span);
+            Window.Calldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(batch with { Proofs = [[]] }));
+            BlockHeader parent = Rlp.Decode<BlockHeader>(Window.Blocks[0].Witness.Headers.Single().ToByteArray())!;
             Anchor = new Begin { RollupId = 1, AnchorNumber = parent.Number, AnchorHash = ByteString.CopyFrom(parent.Hash!.Bytes), AnchorStateRoot = ByteString.CopyFrom(parent.StateRoot!.Bytes) };
         }
 
-        internal static async Task<EndpointServer> Start(string fixture, int from, int to, WindowLimits? limits = null, bool live = false, bool tls = true)
+        internal static async Task<EndpointServer> Start(string fixture, WindowLimits? limits = null, bool live = false, bool tls = true)
         {
-            EndpointServer server = new(fixture, from, to, limits, live, tls);
+            EndpointServer server = new(fixture, limits, live, tls);
             try { await server.Start(fixture); return server; }
             catch { await server.DisposeAsync(); throw; }
         }

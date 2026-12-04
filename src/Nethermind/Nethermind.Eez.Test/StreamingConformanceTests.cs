@@ -49,7 +49,7 @@ public class StreamingConformanceTests
     {
         JsonElement document = Read(file);
         JsonElement scenario = document.GetProperty("cases").EnumerateArray().Single(item => item.GetProperty("name").GetString() == name);
-        await using StreamingEndpointTests.EndpointServer server = await StreamingEndpointTests.EndpointServer.Start(StatelessFixtures.Window84, 79, 84, Limits(scenario));
+        await using StreamingEndpointTests.EndpointServer server = await StreamingEndpointTests.EndpointServer.Start(StatelessFixtures.Window84, Limits(scenario));
         using GrpcChannel channel = server.Channel(server.Tls.ClientA);
         Address attester = new(document.GetProperty("oracle").GetProperty("attester").GetString()!);
         await Replay(channel, WireProtocol(), scenario, attester);

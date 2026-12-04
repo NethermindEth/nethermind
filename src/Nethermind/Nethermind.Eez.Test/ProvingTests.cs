@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
+using Google.Protobuf;
 using Nethermind.Consensus.Stateless;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
@@ -21,6 +22,7 @@ using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Posting;
+using Nethermind.Eez.Prove.V2;
 using Nethermind.Eez.Proving;
 using Nethermind.Eez.Sequencer;
 using Nethermind.Int256;
@@ -64,21 +66,31 @@ public class ProvingTests
     }
 
     [Test]
-    public async Task Attest_OneRemoteAttesterOnARecordedWindow_ReturnsItsValidProof()
+    public async Task Attest_OneStreamingAttesterOnARecordedWindow_ReturnsItsValidProofOverProveV1()
     {
         await using AttesterServer server = await AttesterServer.Start(Window);
         JsonElement oracle = StatelessFixtures.ReadJson(Window, "oracle.json");
         Address proofSystem = new(oracle.GetProperty("proof_system").GetString()!);
-        using RemoteAttester attester = new(server.Channel, proofSystem, AttesterServer.AttesterKey.Address);
+        using StreamingAttester attester = new(server.Channel, ProveService.V1, proofSystem, AttesterServer.AttesterKey.Address);
         AttestationQuorum quorum = Quorum(attester);
+        ProveRequest request = RecordedRequest();
 
-        Attestation[] attestations = await quorum.Attest(RecordedRequest(), Registration(oracle), BundleTarget.NextBlock, CancellationToken.None);
+        Attestation[] attestations = await quorum.Attest(request, Registration(oracle), BundleTarget.NextBlock, CancellationToken.None);
 
+        ClientFrame[] frames = [.. server.Prover.Frames];
         using (Assert.EnterMultipleScope())
         {
             Assert.That(attestations.Select(static a => a.ProofSystem), Is.EqualTo(new[] { proofSystem }), "the one attester's proof system proves the window");
             Assert.That(quorum.Validity(attestations[0].Proof, new ValueHash256(oracle.GetProperty("public_inputs_hash").GetString()!), AttesterServer.AttesterKey.Address),
                 Is.Null, "the proof is the attester's signature over the hash the reference signer signed for this window");
+            Assert.That((server.Prover.Methods.Single(), server.Prover.IdentityHeaders.Single()), Is.EqualTo(("/prove.v1.Prover/ProveStream", false)),
+                "Rollup0 streams on prove.v1, which binds no validation identity");
+            Assert.That(frames[0].Begin, Is.EqualTo(request.Anchor), "the window begins on its anchor");
+            Assert.That(frames[1..^1].Select(static f => f.Block.Data.Number), Is.EqualTo(request.Blocks.Select(static b => b.Number)), "one Block frame per block, in order");
+            Assert.That(frames[^1].Finalize.Settlement.AbiCalldata.ToByteArray(), Is.EqualTo(EezCalldata.EncodePostAndVerifyBatch(request.For(proofSystem).Batch)),
+                "Finalize carries the proofless batch the attester signs");
+            Assert.That((frames[^1].Finalize.Settlement.Blobs.Count, frames[^1].Finalize.Settlement.PostingContext), Is.EqualTo((0, (L1PostingContext?)null)),
+                "an anchor-only Rollup0 batch is timeless calldata: no blobs and no posting context");
         }
     }
 
@@ -87,7 +99,7 @@ public class ProvingTests
     {
         await using AttesterServer server = await AttesterServer.Start(Window);
         JsonElement oracle = StatelessFixtures.ReadJson(Window, "oracle.json");
-        using RemoteAttester attester = new(server.Channel, new Address(oracle.GetProperty("proof_system").GetString()!), AttesterServer.AttesterKey.Address);
+        using StreamingAttester attester = new(server.Channel, ProveService.V1, new Address(oracle.GetProperty("proof_system").GetString()!), AttesterServer.AttesterKey.Address);
 
         ProveException e = (await Assert.ThrowsAsync<ProveException>(() => Quorum(attester).Attest(RecordedRequest(),
             new QuorumRegistration(1, [Keccak.Compute("another key").ValueHash256]), BundleTarget.NextBlock, CancellationToken.None)))!;
@@ -327,7 +339,9 @@ public class ProvingTests
             return new ProvedBlock(number, new Hash256(e.GetProperty("hash").GetString()!), new Hash256(e.GetProperty("parent_hash").GetString()!),
                 StatelessFixtures.ReadBlock(Window, $"block-{number}.rlp.hex"), StatelessFixtures.ReadWitness(Window, $"witness-{number}.json"));
         }).ToArray();
-        return new ProveRequest(oracle.GetProperty("rollup_id").GetUInt64(), blocks[0].Number, blocks[^1].Number, mined with { Proofs = [] }, blocks);
+        ulong rollupId = oracle.GetProperty("rollup_id").GetUInt64();
+        Begin anchor = new() { RollupId = rollupId, AnchorNumber = blocks[0].Number - 1, AnchorHash = ByteString.CopyFrom(blocks[0].ParentHash.Bytes) };
+        return new ProveRequest(rollupId, blocks[0].Number, blocks[^1].Number, mined with { Proofs = [] }, blocks, Anchor: anchor);
     }
 
     private static QuorumRegistration Registration(JsonElement oracle) => new(1, [new ValueHash256(oracle.GetProperty("proof_system_vkey").GetString()!)]);

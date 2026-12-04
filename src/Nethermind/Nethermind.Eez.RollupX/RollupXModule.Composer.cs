@@ -39,7 +39,7 @@ internal sealed partial class RollupXModule
         RollupTiming timing = RollupTiming.From(config) with { L1BlockTimeMs = checked((uint)(rules.Schedule!.L1SlotSeconds * 1000)) };
         builder
             .AddSingleton<AttestationQuorum, ITimestamper, ILogManager>((clock, logManager) =>
-                new AttestationQuorum(StreamingAttesters(), new ProveRetry(timing, clock), TimeSpan.FromMilliseconds(config.AttestationGraceMs), logManager))
+                new AttestationQuorum(StreamingAttester.For(config.Provers, ProveService.V2), new ProveRetry(timing, clock), TimeSpan.FromMilliseconds(config.AttestationGraceMs), logManager))
             .AddSingleton<IQuorumRegistrationReader, IEezL1Api, ILogManager>((l1, logManager) =>
                 new QuorumRegistrationReader(l1, new Address(config.RegistryAddress!), config.RollupId, logManager))
             .AddKeyedSingleton<IJsonRpcClient>(BuilderRpcClientKey, ctx =>
@@ -75,17 +75,5 @@ internal sealed partial class RollupXModule
             ? throw new InvalidConfigurationException($"The keystore does not open poster key {poster} with {nameof(IEezConfig)}.{nameof(IEezConfig.PosterPasswordFile)}: {result.Error}",
                 ExitCodes.ConflictingConfigurations)
             : new Signer(config.L1ChainId, key, logManager);
-    }
-
-    private StreamingAttester[] StreamingAttesters()
-    {
-        StreamingAttester[] attesters = new StreamingAttester[config.Provers.Length];
-        for (int i = 0; i < attesters.Length; i++)
-        {
-            ProverEndpoint endpoint = ProverEndpoint.Parse(config.Provers[i])!;
-            attesters[i] = new StreamingAttester(endpoint.Url, endpoint.ProofSystem, endpoint.Attester);
-        }
-
-        return attesters;
     }
 }

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Google.Protobuf;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
@@ -15,6 +16,7 @@ using Nethermind.Eez.Posting;
 using Nethermind.Eez.Proving;
 using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
+using Begin = Nethermind.Eez.Prove.V2.Begin;
 
 namespace Nethermind.Eez.Sequencer;
 
@@ -154,7 +156,13 @@ public sealed class SyncSlotComposer(
 
             proved = new ProvedBlock[span.Count];
             Prove(cursor, span, proved);
-            ProveRequest request = new(context.RollupId, cursor.Number + 1, last.Number, batch, proved);
+            ProveRequest request = new(context.RollupId, cursor.Number + 1, last.Number, batch, proved, Anchor: new Begin
+            {
+                RollupId = context.RollupId,
+                AnchorNumber = cursor.Number,
+                AnchorHash = ByteString.CopyFrom(cursor.Hash!.Bytes),
+                AnchorStateRoot = ByteString.CopyFrom(cursor.StateRoot!.Bytes),
+            });
             QuorumRegistration registration = await registrations.Read(quorum.Attesters, token);
             check.Check(request, registration, quorum.Attesters);
             Attestation[] attestations = await quorum.Attest(request, registration, target, token);

@@ -22,6 +22,8 @@ using Nethermind.Eez.Prove.V2;
 using Nethermind.Eez.Proving;
 using NUnit.Framework;
 using BlockWitness = Nethermind.Eez.Prove.BlockWitness;
+using OutboundFailure = Nethermind.Eez.Prove.OutboundFailure;
+using ProveFailure = Nethermind.Eez.Prove.ProveFailure;
 
 namespace Nethermind.Eez.Test;
 
@@ -33,7 +35,7 @@ public class StreamingProverTests
         Server server = new(answerAfter: StreamingProver.MaxInFlight, static frame => Validated(frame.Block.Data));
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
 
-        Proof proof = await new StreamingProver(new Prover.ProverClient(server)).Prove(Request(40), ByteString.Empty, timeout.Token);
+        Proof proof = await new StreamingProver(server, ProveService.V2).Prove(Request(40), ByteString.Empty, timeout.Token);
 
         Assert.That((proof.Proof_.ToStringUtf8(), server.MostUnanswered), Is.EqualTo(("proof", StreamingProver.MaxInFlight)),
             "the blocks go out without waiting for each answer, and never more than the window ahead");
@@ -44,8 +46,26 @@ public class StreamingProverTests
     {
         Server server = new(answerAfter: 1, static frame => Validated(new BlockWitness { Number = frame.Block.Data.Number + 1, Hash = frame.Block.Data.Hash }));
 
-        Assert.That(() => new StreamingProver(new Prover.ProverClient(server)).Prove(Request(3), ByteString.Empty, CancellationToken.None),
+        Assert.That(() => new StreamingProver(server, ProveService.V2).Prove(Request(3), ByteString.Empty, CancellationToken.None),
             Throws.TypeOf<ProveException>());
+    }
+
+    [TestCase(StatusCode.FailedPrecondition, true, ProveFailureKind.Actionable, TestName = "Prove_RefusalNamingAnEffect_IsActionable")]
+    [TestCase(StatusCode.FailedPrecondition, false, ProveFailureKind.Backend, TestName = "Prove_RefusalWithoutDetails_RefusesTheBatch")]
+    [TestCase(StatusCode.Unavailable, true, ProveFailureKind.Retryable, TestName = "Prove_UnavailableWithDetails_IsRetryable")]
+    public async Task Prove_ProverRejectsABlock_ClassifiesTheRejection(StatusCode code, bool details, ProveFailureKind expected)
+    {
+        ValueHash256 hash = Keccak.Compute("outbound").ValueHash256;
+        ProveFailure failure = new() { Outbound = new OutboundFailure { TransactionIndex = 3, TransactionHash = ByteString.CopyFrom(hash.Bytes) } };
+        Server server = new(answerAfter: 1, frame => new ServerFrame
+        {
+            Rejected = new Rejected { Code = (int)code, Message = "refused", Details = details ? failure.ToByteString() : ByteString.Empty },
+        });
+
+        ProveException e = (await Assert.ThrowsAsync<ProveException>(() => new StreamingProver(server, ProveService.V1).Prove(Request(1), null, CancellationToken.None)))!;
+
+        Assert.That((e.Kind, e.Refused), Is.EqualTo((expected, expected == ProveFailureKind.Actionable ? new RefusedEffect(true, 3, hash) : (RefusedEffect?)null)),
+            "the effect a prover names in the Rejected details lets the composer drop it");
     }
 
     [Test]
@@ -60,7 +80,7 @@ public class StreamingProverTests
         app.MapGrpcService<IdentityProver>();
         await app.StartAsync();
         using StreamingAttester attester = new(GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions { HttpHandler = app.GetTestServer().CreateHandler() }),
-            TestItem.AddressA, TestItem.AddressB);
+            ProveService.V2, TestItem.AddressA, TestItem.AddressB);
         ProveRequest request = new(1, 1, 1, RollupXAnchorBatch.Build(1, Keccak.Zero, Keccak.Zero, 1, [TestItem.AddressA]), [],
             new RollupXEvidence(new Begin(), [new BlockWitness { Number = 1, Hash = ByteString.CopyFrom(new byte[32]) }],
                 new ShardBlobNetworkWrapper([new byte[1]], [], [], ProofVersion.V1), [Keccak.Compute("blob")], new L1PostingContext()));

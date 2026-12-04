@@ -103,7 +103,7 @@ internal sealed class FrontWitnessReader(HttpClient front)
     }
 }
 
-/// <summary>Builds the per-block <c>prove.v2</c> evidence of a RollupX span.</summary>
+/// <summary>Builds the per-block <c>ProveStream</c> evidence of a span.</summary>
 internal static class StreamingEvidence
 {
     /// <summary>The L1 headers each block carries, as inclusive number ranges; an empty range has <c>From &gt; To</c>.</summary>
@@ -161,11 +161,28 @@ internal static class StreamingEvidence
         };
     }
 
-    private static void Add(Google.Protobuf.Collections.RepeatedField<ByteString> target, byte[][] items)
+    public static BlockWitness Block(ProvedBlock block)
     {
-        foreach (byte[] item in items)
+        ExecutionWitness witness = new();
+        Add(witness.State, block.Witness.State);
+        Add(witness.Codes, block.Witness.Codes);
+        Add(witness.Keys, block.Witness.Keys);
+        Add(witness.Headers, block.Witness.Headers);
+        return new BlockWitness
         {
-            target.Add(UnsafeByteOperations.UnsafeWrap(item));
+            Number = block.Number,
+            Hash = UnsafeByteOperations.UnsafeWrap(block.Hash.BytesToArray()),
+            ParentHash = UnsafeByteOperations.UnsafeWrap(block.ParentHash.BytesToArray()),
+            Rlp = UnsafeByteOperations.UnsafeWrap(block.Rlp),
+            Witness = witness,
+        };
+    }
+
+    private static void Add(Google.Protobuf.Collections.RepeatedField<ByteString> target, IReadOnlyList<byte[]> items)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            target.Add(UnsafeByteOperations.UnsafeWrap(items[i]));
         }
     }
 }

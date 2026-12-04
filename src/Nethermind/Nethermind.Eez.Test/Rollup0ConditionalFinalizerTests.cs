@@ -36,7 +36,7 @@ namespace Nethermind.Eez.Test;
 public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, bool live)
 {
     private readonly string _fixture = fixture;
-    private List<ProveChunk> _chunks = null!;
+    private RecordedWindow _window = null!;
     private EezSettlementContext _context = null!;
     private Begin _predecessor = null!;
     private Rollup0ConditionalFinalizer _finalizer = null!;
@@ -45,10 +45,10 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
     [SetUp]
     public void SetUp()
     {
-        _chunks = live ? AttesterTests.LiveWindow(_fixture, from, to) : AttesterTests.Window(_fixture, from, to);
-        SettlementBatch recorded = EezCalldata.DecodePostAndVerifyBatch(_chunks[0].Header.PostBatch.AbiCalldata.Span);
-        _chunks[0].Header.PostBatch.AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(recorded with { Proofs = [[]] }));
-        BlockHeader parent = Rlp.Decode<BlockHeader>(_chunks[1].Block.Witness.Headers.Single().ToByteArray())!;
+        _window = live ? AttesterTests.LiveWindow(_fixture) : AttesterTests.Window(_fixture);
+        SettlementBatch recorded = EezCalldata.DecodePostAndVerifyBatch(_window.Calldata.Span);
+        _window.Calldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(recorded with { Proofs = [[]] }));
+        BlockHeader parent = Rlp.Decode<BlockHeader>(_window.Blocks[0].Witness.Headers.Single().ToByteArray())!;
         ISpecProvider specs = StatelessFixtures.ReadSpecProvider(_fixture, "chain-config.json");
         JsonElement oracle = StatelessFixtures.ReadJson(_fixture, "oracle.json");
         _context = new EezSettlementContext(1, specs.ChainId, new Address(oracle.GetProperty("proof_system").GetString()!),
@@ -86,9 +86,8 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
             return Task.CompletedTask;
         };
         input.Add(() => new ClientFrame { RequestId = 1, Begin = _predecessor });
-        for (int i = 1; i < _chunks.Count; i++)
+        foreach (BlockWitness block in _window.Blocks)
         {
-            BlockWitness block = _chunks[i].Block;
             input.AddAsync(async () =>
             {
                 await acknowledged[block.Number - 1].Task;
@@ -173,7 +172,7 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
     {
         StreamingSession session = ExecutedSession();
         Finalize finalization = Finalization();
-        Nethermind.Core.Block terminal = Rlp.Decode<Nethermind.Core.Block>(_chunks[^1].Block.Rlp.ToByteArray())!;
+        Nethermind.Core.Block terminal = Rlp.Decode<Nethermind.Core.Block>(_window.Blocks[^1].Rlp.ToByteArray())!;
         finalization.Settlement.PostingContext = new L1PostingContext
         {
             ParentHash = ByteString.CopyFrom(TestItem.KeccakA.Bytes),
@@ -369,9 +368,9 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
     private StreamingSession ExecutedSession()
     {
         StreamingSession session = new("composer", _predecessor, new WindowLimits(8, 16 * 1024 * 1024, 100_000), Rollup0ProvingProfile.Instance.Protocol);
-        foreach (ProveChunk chunk in _chunks.Skip(1))
+        foreach (BlockWitness block in _window.Blocks)
         {
-            using SessionOperation operation = session.AdmitBlock(session.Binding, chunk.Block.Number, chunk.Block);
+            using SessionOperation operation = session.AdmitBlock(session.Binding, block.Number, block);
             session.CommitBlock(operation, _executor.Execute(operation, CancellationToken.None));
         }
         return session;
@@ -381,13 +380,13 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
     {
         FromBlock = (ulong)from,
         ToBlock = (ulong)to,
-        TerminalHash = _chunks[^1].Block.Hash,
+        TerminalHash = _window.Blocks[^1].Hash,
         Settlement = new SettlementInput
         {
-            AbiCalldata = _chunks[0].Header.PostBatch.AbiCalldata,
+            AbiCalldata = _window.Calldata,
             PostingContext = live ? new L1PostingContext
             {
-                ParentHash = _chunks[0].Header.PostBatch.L1BlockHash,
+                ParentHash = _window.L1ParentHash,
                 TargetTimestamp = StatelessFixtures.ReadJson(_fixture, "live-context-vector.json").GetProperty("target_timestamp").GetUInt64(),
             } : null,
         },
