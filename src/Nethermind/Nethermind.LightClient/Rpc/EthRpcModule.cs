@@ -63,7 +63,7 @@ internal sealed partial class EthRpcModule(RpcService service, ILogManager logs)
     public Task<ResultWrapper<SerializedJson>> eth_getBlockReceipts(JsonElement blockParameter) =>
         Execute((rpc, token) => rpc.GetBlockReceiptsAsync(blockParameter, token));
     public Task<ResultWrapper<SerializedJson>> eth_getLogs(JsonElement filter) =>
-        Execute((rpc, token) => rpc.GetLogsDataAsync(filter, token));
+        ExecuteLogQuery((rpc, token) => rpc.GetLogsDataAsync(filter, token));
 
     private Task<ResultWrapper<T>> Execute<T>(Func<RpcBackend, CancellationToken, Task<T>> invoke, bool waitForStartup = true) =>
         Execute(invoke, static result => ResultWrapper<T>.Success(result), waitForStartup);

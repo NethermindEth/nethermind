@@ -41,6 +41,10 @@ public abstract class WorldStateDecorator(IWorldState state) : IWorldState
 
     public bool IsTrieBacked => State.IsTrieBacked;
 
+    /// <inheritdoc/>
+    /// <remarks>Decorators that supply storage outside the wrapped state must account for those values here.</remarks>
+    public virtual bool MayHavePendingStorage(Address address) => State.MayHavePendingStorage(address);
+
     public void Prefetch(Span<Address> accounts, Span<StorageCell> slots, CancellationToken cancellationToken)
         => State.Prefetch(accounts, slots, cancellationToken);
 

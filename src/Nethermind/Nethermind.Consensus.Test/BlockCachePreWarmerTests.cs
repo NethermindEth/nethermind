@@ -247,7 +247,7 @@ public class BlockCachePreWarmerTests
     /// addresses listed in the BlockAccessList.
     /// </summary>
     [Test]
-    public async Task PreWarmCaches_WithBal_PopulatesStateCacheForBalAddresses()
+    public async Task PreWarmCaches_WithBal_PopulatesStateCacheForBalAddresses([Values] bool inclusionListsEnabled)
     {
         PreBlockCaches preBlockCaches = _processingScope.Resolve<PreBlockCaches>();
         (BlockCachePreWarmer preWarmer, _, _) = CreatePreWarmer(minPoolSize: 10);
@@ -263,10 +263,12 @@ public class BlockCachePreWarmerTests
             .WithBlockAccessList(bal)
             .TestObject;
 
-        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), Amsterdam.Instance);
+        block.InclusionListTransactions = [Build.A.Transaction.WithGasLimit(21_000).SignedAndResolved(TestItem.PrivateKeyC).TestObject];
+        await RunPreWarmCaches(preWarmer, block, BuildParentHeader(), inclusionListsEnabled ? Bogota.Instance : Amsterdam.Instance);
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(preBlockCaches.StateCache.TryGetValue(TestItem.AddressC, out _), Is.EqualTo(inclusionListsEnabled));
             Assert.That(preBlockCaches.StateCache.TryGetValue(TestItem.AddressA, out _), Is.True, "AddressA is in the BAL and should be pre-warmed");
             Assert.That(preBlockCaches.StateCache.TryGetValue(TestItem.AddressB, out _), Is.True, "AddressB is in the BAL and should be pre-warmed");
         }
@@ -329,7 +331,7 @@ public class BlockCachePreWarmerTests
             new(TestItem.AddressA, 7), new(TestItem.AddressB, 2), new(TestItem.AddressA, 3)
         ];
 
-        Span<StorageCell> unique = BlockCachePreWarmer.SortUnique(slots.AsSpan(), default(StorageCellComparer));
+        Span<StorageCell> unique = slots.AsSpan().SortUnique(default(StorageCellComparer));
 
         Address first = TestItem.AddressA.CompareTo(TestItem.AddressB) < 0 ? TestItem.AddressA : TestItem.AddressB;
         Address second = first == TestItem.AddressA ? TestItem.AddressB : TestItem.AddressA;
@@ -347,7 +349,7 @@ public class BlockCachePreWarmerTests
         Address[] accounts = new Address[3 * (repeats + 1)];
         for (int i = 0; i < accounts.Length; i++) accounts[i] = (i % 3) switch { 0 => TestItem.AddressC, 1 => TestItem.AddressA, _ => TestItem.AddressB };
 
-        Span<Address> unique = BlockCachePreWarmer.SortUnique(accounts.AsSpan(), default(AddressComparer));
+        Span<Address> unique = accounts.AsSpan().SortUnique(default(AddressComparer));
 
         Address[] expected = [TestItem.AddressA, TestItem.AddressB, TestItem.AddressC];
         Array.Sort(expected);
@@ -1089,6 +1091,7 @@ public class BlockCachePreWarmerTests
 
         if (speculative) RunSpeculativePreWarm(preWarmer, head, Osaka.Instance);
 
+        Assert.That(preWarmer.GetWarmedProducerAccounts(parent.Hash), speculative && sameParent ? Is.SameAs(preBlockCaches) : Is.Null);
         AddressAsKey sentinel = TestItem.AddressD;
         preBlockCaches.StateCache.Set(in sentinel, new Account(123));
 
@@ -1096,6 +1099,7 @@ public class BlockCachePreWarmerTests
 
         using (Assert.EnterMultipleScope())
         {
+            Assert.That(preWarmer.GetWarmedProducerAccounts(head.Hash), Is.Null);
             Assert.That(preBlockCaches.StateCache.TryGetValue(in sentinel, out _), Is.EqualTo(expectHandoff),
                 "sentinel survives only on a matching-parent handoff");
             Assert.That(nodeStorageCache.Enabled, Is.EqualTo(expectHandoff),
