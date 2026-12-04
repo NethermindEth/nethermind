@@ -229,6 +229,82 @@ namespace Nethermind.Synchronization.Test.FastSync
         }
 
         [Test]
+        public void Patricia_sync_rejects_a_hash_referenced_descendant_with_the_wrong_hash(
+            [Values(INodeStorage.KeyScheme.Hash, INodeStorage.KeyScheme.HalfPath)] INodeStorage.KeyScheme keyScheme,
+            [Values(false, true)] bool corruptStorageDescendant)
+        {
+            using MemDb stateDb = new();
+            using MemDb codeDb = new();
+            INodeStorage nodeStorage = new NodeStorage(stateDb, keyScheme);
+            Hash256 accountWithoutStorage = new("0100000000000000000000000000000000000000000000000000000000000001");
+            Hash256 storageAddress = new("8100000000000000000000000000000000000000000000000000000000000008");
+            StorageTree storageSource = new(new RawScopedTrieStore(nodeStorage, storageAddress), LimboLogs.Instance);
+            storageSource.Set((UInt256)1, [1]);
+            storageSource.Commit();
+
+            StateTree source = new(new RawScopedTrieStore(nodeStorage), LimboLogs.Instance);
+            source.Set(accountWithoutStorage, Build.An.Account.WithBalance((UInt256)1).TestObject);
+            source.Set(storageAddress, Build.An.Account.WithBalance((UInt256)2).WithStorageRoot(storageSource.RootHash).TestObject);
+
+            source.Commit();
+            Hash256 root = source.RootHash;
+            TrieNode rootNode = source.RootRef!;
+            rootNode.ResolveNode(source.TrieStore, TreePath.Empty);
+            byte[] rootData = rootNode.FullRlp.AsSpan().ToArray();
+
+            TreePath statePath = TreePath.Empty.Append(0);
+            TreePath parentPath = TreePath.Empty;
+            TrieNode? stateDescendant = rootNode.GetChild(source.TrieStore, ref parentPath, 0);
+            Assert.That(stateDescendant, Is.Not.Null);
+            stateDescendant!.ResolveNode(source.TrieStore, statePath);
+
+            Hash256 storageRoot = storageSource.RootHash;
+            Hash256? stateHash = stateDescendant.Keccak;
+            byte[]? stateData = stateHash is { } stateNodeHash
+                ? nodeStorage.Get(null, statePath, stateNodeHash.ValueHash256)
+                : null;
+            byte[]? storageData = nodeStorage.Get(storageAddress, TreePath.Empty, storageRoot.ValueHash256);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(rootNode.NodeType, Is.EqualTo(NodeType.Branch));
+                Assert.That(stateDescendant.NodeType, Is.EqualTo(NodeType.Leaf));
+                Assert.That(stateHash, Is.Not.Null);
+                Assert.That(ValueKeccak.Compute(rootData), Is.EqualTo(root.ValueHash256));
+                Assert.That(stateData, Is.Not.Null);
+                Assert.That(stateData is not null && stateHash is not null && ValueKeccak.Compute(stateData) == stateHash.ValueHash256, Is.True);
+                Assert.That(storageData, Is.Not.Null);
+                Assert.That(storageData is not null && ValueKeccak.Compute(storageData) == storageRoot.ValueHash256, Is.True);
+            }
+
+            Hash256 stateHashValue = stateHash!;
+            byte[] stateDataValue = stateData!;
+            byte[] storageDataValue = storageData!;
+
+            IStateBoundaryWriter stateBoundary = Substitute.For<IStateBoundaryWriter>();
+            ISyncConfig syncConfig = Substitute.For<ISyncConfig>();
+            syncConfig.VerifyTrieOnStateSyncFinished.Returns(true);
+            PatriciaTreeSyncStore store = new(nodeStorage, stateBoundary, LimboLogs.Instance, codeDb, syncConfig);
+            BlockHeader pivot = Build.A.BlockHeader.WithStateRoot(root).TestObject;
+
+            store.SaveNode(null, TreePath.Empty, root.ValueHash256, rootData);
+            Assert.That(store.VerifyState(pivot, CancellationToken.None), Is.True);
+
+            Hash256 targetHash = corruptStorageDescendant ? storageRoot : stateHashValue;
+            Hash256? targetAddress = corruptStorageDescendant ? storageAddress : null;
+            TreePath targetPath = corruptStorageDescendant ? TreePath.Empty : statePath;
+            byte[] targetData = corruptStorageDescendant ? storageDataValue : stateDataValue;
+            byte[] corruptedData = targetData.ToArray();
+            corruptedData[^1] ^= 1;
+            nodeStorage.Set(targetAddress, targetPath, targetHash.ValueHash256, corruptedData);
+
+            store.SaveNode(null, TreePath.Empty, root.ValueHash256, rootData);
+
+            Assert.That(store.VerifyState(pivot, CancellationToken.None), Is.False);
+            Assert.That(() => store.PublishVerifiedRoot(pivot), Throws.InvalidOperationException);
+        }
+
+        [Test]
         public void Patricia_sync_does_not_log_stats_for_failed_verification()
         {
             (Hash256 root, byte[] rootData) = CreateSingleAccountRoot(1);
