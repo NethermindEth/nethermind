@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core;
 using Nethermind.Zkvm.Abstractions;
@@ -211,6 +212,39 @@ public static unsafe partial class EvmInstructions
         Unsafe.SkipInit(out result);
         fixed (UInt256* pa = &a, pb = &b, pr = &result)
             ZiskArithmetic.Mod((ulong*)pa, (ulong*)pb, (ulong*)pr);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static partial void Exp256(in UInt256 a, in UInt256 exponent, out UInt256 result)
+    {
+        if (!ZiskFlag.IsActive || IsSmallPower(in a, in exponent))
+        {
+            UInt256.Exp(in a, in exponent, out result);
+            return;
+        }
+
+        Unsafe.SkipInit(out result);
+        fixed (UInt256* pa = &a, pe = &exponent, pr = &result)
+            ZiskArithmetic.Exp((ulong*)pa, (ulong*)pe, (ulong*)pr);
+    }
+
+    /// <summary>Whether <see cref="UInt256.Exp"/> takes <paramref name="a"/> to <paramref name="exponent"/> without wide products.</summary>
+    /// <remarks>
+    /// A power that fits 64 bits is a few native multiplications, a power of ten a table entry and a power of two
+    /// a shift, each below the cost of one <c>arith256</c>.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsSmallPower(in UInt256 a, in UInt256 exponent)
+    {
+        if (!a.IsUint64)
+            return false;
+
+        ulong value = a.u0;
+        if ((value & (value - 1)) == 0)
+            return true;
+
+        return exponent.IsUint64 && exponent.u0 <= 77 &&
+            (value == 10 || (ulong)(64 - BitOperations.LeadingZeroCount(value)) * exponent.u0 <= 64);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
