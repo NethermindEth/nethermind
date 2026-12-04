@@ -221,23 +221,6 @@ public static partial class EvmInstructions
             return stack.PushZero<TTracingInst, OnFlag>();
         }
 
-        // Load the initialization code from memory based on the specified position and length. A value-bearing hooked
-        // CREATE2/TCREATE already loaded and hashed the input for the precheck. Reuse that snapshot when the hook left
-        // memory unchanged. A nonce or input change recomputes the target below. A different target is rejected with
-        // zero and empty return data instead of following an address the hook did not approve.
-        ReadOnlyMemory<byte> initCode;
-        bool reusedPrecheckInitCode = false;
-        if (TOpCreate.HasOpcodeHooks && precheck.Snapshot is not null
-            && TryReuseCreateInitCode(vm, in memoryPositionOfInitCode, in initCodeLength, precheck.Snapshot))
-        {
-            initCode = precheck.InitCode;
-            reusedPrecheckInitCode = true;
-        }
-        else
-        {
-            initCode = CodeInfo.LoadInitCode(ref vm.VmState.Memory, in memoryPositionOfInitCode, in initCodeLength, env.CallDepth + 1);
-        }
-
         // Check that the executing account has sufficient balance to transfer the specified value.
         UInt256 balance = state.GetBalance(env.ExecutingAccount);
         if (value <= balance) state.NoteMinimumBalance(env.ExecutingAccount, in value);
@@ -259,6 +242,23 @@ public static partial class EvmInstructions
 
             vm.ReturnDataBuffer = default;
             return stack.PushZero<TTracingInst, OnFlag>();
+        }
+
+        // Load the initialization code from memory based on the specified position and length. A value-bearing hooked
+        // CREATE2/TCREATE already loaded and hashed the input for the precheck. Reuse that snapshot when the hook left
+        // memory unchanged. A nonce or input change recomputes the target below. A different target is rejected with
+        // zero and empty return data instead of following an address the hook did not approve.
+        ReadOnlyMemory<byte> initCode;
+        bool reusedPrecheckInitCode = false;
+        if (TOpCreate.HasOpcodeHooks && precheck.Snapshot is not null
+            && TryReuseCreateInitCode(vm, in memoryPositionOfInitCode, in initCodeLength, precheck.Snapshot))
+        {
+            initCode = precheck.InitCode;
+            reusedPrecheckInitCode = true;
+        }
+        else
+        {
+            initCode = CodeInfo.LoadInitCode(ref vm.VmState.Memory, in memoryPositionOfInitCode, in initCodeLength, env.CallDepth + 1);
         }
 
         // Compute the contract address:

@@ -30,6 +30,11 @@ public class CreateInitCodeBenchmarks
     [Params(0, EvmPooledMemory.InlineCapacity)]
     public int InitCodeOffset { get; set; }
 
+    public enum CreateOutcome { Success, InsufficientBalance, NonceOverflow }
+
+    [ParamsAllValues]
+    public CreateOutcome Outcome { get; set; }
+
     [GlobalSetup]
     public void Setup()
     {
@@ -37,7 +42,7 @@ public class CreateInitCodeBenchmarks
         _scope = BlockProcessingBenchmarkSetup.BeginProcessingScope(_container, out _);
         _state = _scope.Resolve<IWorldState>();
         _stateScope = _state.BeginScope(IWorldState.PreGenesis);
-        _state.CreateAccount(TestItem.AddressA, 1);
+        _state.CreateAccount(TestItem.AddressA, 1, Outcome == CreateOutcome.NonceOverflow ? ulong.MaxValue : 0);
         _state.Commit(Osaka.Instance);
         _vm = _scope.Resolve<IVirtualMachine>();
         BlockHeader header = Build.A.BlockHeader.TestObject;
@@ -48,7 +53,7 @@ public class CreateInitCodeBenchmarks
         Prepare factory = Prepare.EvmCode.StoreDataInMemory(InitCodeOffset, [0x60, 0x01, 0x5f, 0xf3]).PushData(0);
         for (int i = 0; i < CreatesPerTransaction; i++)
         {
-            factory.PushData(InitCodeLength).PushData(InitCodeOffset).PushData(0)
+            factory.PushData(InitCodeLength).PushData(InitCodeOffset).PushData(Outcome == CreateOutcome.InsufficientBalance ? 2 : 0)
                 .Op(Instruction.CREATE).Op(Instruction.ISZERO).Op(Instruction.ADD);
         }
 
@@ -66,8 +71,9 @@ public class CreateInitCodeBenchmarks
         using VmState<EthereumGasPolicy> frame = VmState<EthereumGasPolicy>.RentTopLevel(
             EthereumGasPolicy.FromULong(5_000_000), ExecutionType.TRANSACTION, environment, access, snapshot);
         TransactionSubstate result = _vm.ExecuteTransaction<OffFlag>(frame, _state, NullTxTracer.Instance);
-        if (result.Output.Length != 1 || result.Output.Span[0] != 0 || result.ShouldRevert || result.IsError)
-            throw new InvalidOperationException("Factory failed to create all contracts.");
+        int expectedFailures = Outcome == CreateOutcome.Success ? 0 : CreatesPerTransaction;
+        if (result.Output.Length != 1 || result.Output.Span[0] != expectedFailures || result.ShouldRevert || result.IsError)
+            throw new InvalidOperationException("Unexpected number of failed CREATEs.");
         _state.Restore(snapshot);
     }
 
