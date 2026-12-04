@@ -11,43 +11,14 @@ if [[ "${*:1:${#expected[@]}}" != "${expected[*]}" || "${#prover_args[@]}" -gt 1
     echo "upstream prover arguments changed" >&2
     exit 1
 fi
+if [[ "$profile" == rollupx ]]; then
+    prover_args=(--l1-chain-config=/genesis/genesis.json "${prover_args[@]}")
+    : "${EEZ_REGISTRY_ADDRESS:?}" "${EEZ_ROLLUP_MANAGER_ADDRESS:?}"
+fi
 stream="${EEZ_KEYSTORE_DIRECTORY:?}/streaming"
 mkdir -p "$stream"
-openssl rand -base64 32 > "$stream/password"
-if [[ -n "${EEZ_PROOF_SIGNER_TLS_DIR:-}" ]]; then
-    tls="$EEZ_PROOF_SIGNER_TLS_DIR"
-    openssl pkcs12 -export -inkey "$tls/key.pem" -in "$tls/cert.pem" \
-        -out "$stream/server.pfx" -passout "file:$stream/password"
-    openssl x509 -in "$tls/composer.pem" -outform DER -out "$stream/client.cer"
-    fingerprint="$(sha256sum "$stream/client.cer" | cut -d' ' -f1)"
-    grep -Fxq "$fingerprint" "$tls/allowed-clients.sha256" ||
-        { echo "composer certificate differs from the upstream allowlist" >&2; exit 1; }
-else
-    tls=
-    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=eez-ci-server \
-        -addext subjectAltName=DNS:eez-ci-server -addext extendedKeyUsage=serverAuth \
-        -keyout "$stream/server.key" -out "$stream/server.crt" 2>/dev/null
-    openssl pkcs12 -export -inkey "$stream/server.key" -in "$stream/server.crt" \
-        -out "$stream/server.pfx" -passout "file:$stream/password"
-    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=eez-ci-composer \
-        -addext extendedKeyUsage=clientAuth -keyout "$stream/client.key" -out "$stream/client.crt" 2>/dev/null
-    openssl x509 -in "$stream/client.crt" -outform DER -out "$stream/client.cer"
-    cat "$stream/client.crt" "$stream/client.key" > "$stream/client.pem"
-fi
-if [[ "$profile" == rollupx ]]; then
-    l1_chain_id="$(jq -er '.config.chainId | select(type == "number" and . > 0 and . == floor)' /genesis/genesis.json)"
-    jq -n --argjson l1ChainId "$l1_chain_id" --arg registry "${EEZ_REGISTRY_ADDRESS:?}" \
-        --arg manager "${EEZ_ROLLUP_MANAGER_ADDRESS:?}" --arg genesis "${EEZ_INITIAL_BLOCK_HASH:?}" \
-        '{profile: "rollupx-native", listenAddress: "127.0.0.1:50062",
-        l1ChainId: $l1ChainId, registry: $registry, manager: $manager, l2GenesisHash: $genesis,
-        l1ChainConfigPath: "/genesis/genesis.json",
-        serverCertificate: "server.pfx", serverPasswordFile: "password", composerCertificates: ["client.cer"],
-        maxSessionsPerOwner: 4, maxReservedBytes: 2147483648}' > "$stream/config.json"
-else
-    jq -n '{profile: "rollup0-conditional", listenAddress: "127.0.0.1:50062",
-        serverCertificate: "server.pfx", serverPasswordFile: "password", composerCertificates: ["client.cer"],
-        maxSessionsPerOwner: 4, maxReservedBytes: 2147483648}' > "$stream/config.json"
-fi
+tls="${EEZ_PROOF_SIGNER_TLS_DIR:-}"
+if [[ -n "$tls" && "$profile" != rollupx ]]; then echo "unexpected upstream prover TLS profile" >&2; exit 1; fi
 allowed_paths=/prove.v1.Prover/ProveStream
 if [[ "$profile" == rollupx ]]; then allowed_paths="/prove.v2.Prover/ProveStream /prove.v2.Prover/Capabilities"; fi
 frontend_bind="${EEZ_CI_H2C_BIND:-:50061}"
@@ -88,8 +59,7 @@ frontend composer
     http-request deny unless { path $allowed_paths }
     default_backend prover
 backend prover
-    http-request set-uri https://eez-ci-server%[pathq]
-    server candidate 127.0.0.1:50062 ssl alpn h2 verify required ca-file $stream/server.crt verifyhost eez-ci-server sni str(eez-ci-server) crt $stream/client.pem
+    server candidate 127.0.0.1:50062 proto h2
 EOF
 fi
 haproxy -c -f "$stream/haproxy.cfg"
@@ -112,26 +82,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
-"$HERE/nethermind-eez-attester" --listen-addr=127.0.0.1:50063 \
-    --chain-config=/out/l2-genesis.json --streaming-config="$stream/config.json" "${prover_args[@]}" &
+"$HERE/nethermind-eez-attester" --listen-addr=127.0.0.1:50062 \
+    --chain-config=/out/l2-genesis.json "${prover_args[@]}" &
 prover_pid=$!
 deadline=$((SECONDS + 60))
-prover_ready() {
-    if [[ -n "$tls" ]]; then
-        (exec 3<>/dev/tcp/127.0.0.1/50062) 2>/dev/null
-    else
-        timeout 5s openssl s_client -no_ign_eof -verify_return_error \
-            -connect 127.0.0.1:50062 -servername eez-ci-server -verify_hostname eez-ci-server \
-            -CAfile "$stream/server.crt" -cert "$stream/client.crt" -key "$stream/client.key" -alpn h2 \
-            </dev/null > "$stream/backend-ready.log" 2>&1 && grep -Fq 'ALPN protocol: h2' "$stream/backend-ready.log"
-    fi
-}
-until prover_ready; do
+until (exec 3<>/dev/tcp/127.0.0.1/50062) 2>/dev/null; do
     if ! kill -0 "$prover_pid" 2>/dev/null || ((SECONDS >= deadline)); then
-        echo "streaming prover TLS backend did not become ready" >&2
-        if [[ -f "$stream/backend-ready.log" ]]; then
-            grep -E '^(connect:|verify error:|Verification error:|ALPN protocol:|No ALPN negotiated)' "$stream/backend-ready.log" >&2 || true
-        fi
+        echo "streaming prover backend did not become ready" >&2
         exit 1
     fi
     sleep 0.1
@@ -139,7 +96,7 @@ done
 if [[ -n "$tls" ]]; then
     printf '%s\n' 'streaming prover TLS passthrough backend is ready'
 else
-    printf '%s\n' 'streaming prover TLS backend is ready'
+    printf '%s\n' 'streaming prover h2c backend is ready'
 fi
 haproxy -db -f "$stream/haproxy.cfg" > "$stream/haproxy.log" 2>&1 &
 proxy_pid=$!
