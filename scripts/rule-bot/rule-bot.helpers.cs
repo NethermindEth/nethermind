@@ -1169,7 +1169,9 @@ static partial class RuleBot
         const string AnalyzerPrefix = "src/Nethermind/Nethermind.Analyzers/";
         if (!TestClassName().IsMatch(testClass) || !analyzer.StartsWith(AnalyzerPrefix, StringComparison.Ordinal) || !analyzer.AsSpan(AnalyzerPrefix.Length).EndsWith(".cs", StringComparison.Ordinal) || !File.Exists(analyzer) || (await Exec(["test", "-f", analyzer], false, token)).Code != 0)
         {
-            var skip = Given(result, "skip") ?? throw new BotExit(1, $"route-b: {cluster} generation produced neither an analyzer nor a skip reason, see analyzer-llm-{cluster}.log");
+            var skip = Given(result, "skip")
+                ?? (analyzer.Length > 0 || testClass.Length > 0 ? $"rejected analyzer '{analyzer}', test class '{testClass}'"
+                : throw new BotExit(1, $"route-b: {cluster} generation gave no skip reason and no analyzer, see analyzer-llm-{cluster}.log"));
             Console.WriteLine($"route-b: {cluster} skipped: {skip}");
             state.Attempts!.Add(new(cluster, $"skipped by the generator: {skip}"));
             Save(statePath, state);

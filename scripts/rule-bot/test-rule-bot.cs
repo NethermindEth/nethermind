@@ -916,6 +916,15 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal("a: skipped by the generator: outside", state.Skip);
         True(!calls.Any(call => call.Contains("guard")));
     }),
+    ("test_route_b_skips_a_rejected_analyzer_without_a_skip_reason", async () =>
+    {
+        foreach (var (analyzer, testClass) in new[] { ("src/Nethermind/Nethermind.Core/OutsideAnalyzer.cs", "FooTests"), ("/src/Nethermind/Nethermind.Analyzers/Foo.cs", "FooTests"), ("src/Nethermind/Nethermind.Analyzers/Missing.cs", "FooTests"), ("src/Nethermind/Nethermind.Analyzers/Foo.cs", "Ns.FooTests") })
+        {
+            var (state, calls) = await RouteBRun(new() { ["a"] = $$"""{"test_class": "{{testClass}}", "analyzer": "{{analyzer}}"}""" });
+            Equal($"a: skipped by the generator: rejected analyzer '{analyzer}', test class '{testClass}'", state.Skip);
+            True(!calls.Any(call => call.Contains("guard")));
+        }
+    }),
     ("test_route_b_fails_when_the_generator_writes_are_refused", async () =>
     {
         var failure = await Throws(async () => await RouteBRun(new() { ["a"] = """{"skip": "refused"}""" }, generationCode: 3));
@@ -929,7 +938,7 @@ var tests = new (string Name, Func<Task> Body)[]
             True(failure.Message!.Contains($"generation exit {code}", StringComparison.Ordinal));
         }
         var silent = await Throws(async () => await RouteBRun(new() { ["a"] = "{}" }));
-        True(silent.Message!.Contains("neither an analyzer nor a skip reason", StringComparison.Ordinal));
+        True(silent.Message!.Contains("gave no skip reason and no analyzer, see analyzer-llm-a.log", StringComparison.Ordinal));
     }),
     ("test_llm_fails_when_a_write_is_refused", async () =>
     {
