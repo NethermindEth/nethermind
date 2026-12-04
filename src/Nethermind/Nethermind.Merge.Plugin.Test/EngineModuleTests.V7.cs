@@ -727,17 +727,28 @@ public partial class EngineModuleTests
             checkReached.SetResult();
             return checkRelease.Task;
         };
+        TimeSpan waitBound = TimeSpan.FromSeconds(5);
         Task<ResultWrapper<PayloadStatusV2>> sameHead = NewPayloadV6(rpc, payload, [], [Rlp.Encode(BuildInclusionListTransfer())]);
-        await checkReached.Task;
         bool retainedDuringCall = false;
-        chain.BlockTree.OnForkChoiceUpdated += (_, _) =>
-        {
-            headState.PrunedBlock = payload.BlockHash;
-            checkRelease.TrySetResult();
-            retainedDuringCall = sameHead.Wait(TimeSpan.FromSeconds(5));
-        };
         PayloadAttributes attributes = BuildBogotaPayloadAttributes(inclusionList: [], timestamp: payload.Timestamp + 1, slotNumber: 2);
-        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV5(forkchoice, attributes);
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu;
+        ResultWrapper<PayloadStatusV2> undecided;
+        try
+        {
+            await checkReached.Task.WaitAsync(waitBound);
+            chain.BlockTree.OnForkChoiceUpdated += (_, _) =>
+            {
+                headState.PrunedBlock = payload.BlockHash;
+                checkRelease.TrySetResult();
+                retainedDuringCall = sameHead.Wait(waitBound);
+            };
+            fcu = await rpc.engine_forkchoiceUpdatedV5(forkchoice, attributes);
+            undecided = await sameHead.WaitAsync(waitBound);
+        }
+        finally
+        {
+            checkRelease.TrySetResult();
+        }
         string payloadId = attributes.GetPayloadId(chain.BlockTree.FindHeader(payload.BlockHash)!);
         ResultWrapper<GetPayloadV7Result?> built = await rpc.engine_getPayloadV7(Bytes.FromHexString(payloadId));
 
@@ -745,7 +756,7 @@ public partial class EngineModuleTests
         {
             Assert.That(decided.Data.InclusionListSatisfied, Is.True);
             Assert.That(retainedDuringCall, Is.True);
-            Assert.That((await sameHead).Data.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(undecided.Data.Status, Is.EqualTo(PayloadStatus.Syncing));
             Assert.That(fcu.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Syncing));
             Assert.That(fcu.Data.PayloadId, Is.Null);
             Assert.That(HeadVerdict(fcu), Is.Null);
