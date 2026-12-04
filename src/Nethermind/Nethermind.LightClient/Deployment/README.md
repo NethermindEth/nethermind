@@ -328,7 +328,9 @@ gh workflow run publish-docker.yml --ref YOUR_REF \
 
 It publishes `nethermindeth/nethermind:light-client-<version>`, where the version
 comes from `src/Nethermind/Directory.Build.props` on that ref, and rejects any other
-tag for this Dockerfile. `light-client-` tags are reserved for this Dockerfile.
+tag for this Dockerfile. `light-client-` tags are reserved for this Dockerfile. Every ref
+with the same version publishes to the same development tag, so a later run overwrites
+it; released images are only ever published as `nethermind/light-client`.
 
 ## Check the deployment
 
