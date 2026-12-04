@@ -250,8 +250,9 @@ public class RlpxHostIntegrationTests
     }
 
     [Test]
-    public void GetAvailablePort_PicksPortFreeOnRequestedAddress()
+    public void GetAvailablePort_PicksPortFreeOnRequestedAddress([Values("0.0.0.0", "::")] string probeAddress)
     {
+        IPAddress address = IPAddress.Parse(probeAddress);
         List<Socket> wildcardListeners = [];
         try
         {
@@ -262,7 +263,15 @@ public class RlpxHostIntegrationTests
 
             for (int i = 0; i < 500; i++)
             {
-                using Socket listener = CreateTcpListenerSocket(IPAddress.Any, GetAvailablePort(IPAddress.Any));
+                int port = GetAvailablePort(address);
+                using Socket listener = new(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { ExclusiveAddressUse = true };
+                if (address.AddressFamily == AddressFamily.InterNetworkV6)
+                {
+                    listener.DualMode = true;
+                }
+
+                listener.Bind(new IPEndPoint(address, port));
+                listener.Listen();
             }
         }
         finally
