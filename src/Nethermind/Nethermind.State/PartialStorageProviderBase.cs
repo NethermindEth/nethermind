@@ -43,24 +43,27 @@ namespace Nethermind.State
         private nuint _largeSlot;
         private nint _largePosition = -1;
 
-        // In a large journal, cache only the last dictionary hit. The slot's low word rejects
+        // In a large journal, cache the last write or dictionary hit. The slot's low word rejects
         // misses before touching the journal. The full cell check handles collisions and position reuse.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private ref Change FindRememberedChange(in StorageCell cell, nint after)
+        private ref Change FindRememberedChange(in StorageCell cell, nint after, out nint position)
         {
-            nint position;
             if (_changes.Count <= CachedPositions) position = _positions[(int)cell.Index.u0 & (CachedPositions - 1)];
             else
             {
-                if ((nuint)cell.Index.u0 != _largeSlot) return ref Unsafe.NullRef<Change>();
                 position = _largePosition;
+                if ((nuint)cell.Index.u0 != _largeSlot) return ref Unsafe.NullRef<Change>();
             }
             Span<Change> changes = CollectionsMarshal.AsSpan(_changes);
             if (position > after && (nuint)position < (uint)changes.Length)
             {
                 ref Change change = ref Unsafe.Add(ref MemoryMarshal.GetReference(changes), position);
                 ref readonly StorageCell candidate = ref change.StorageCell;
-                if (ReferenceEquals(candidate.Address, cell.Address) && candidate.Index.Equals(in cell.Index)) return ref change;
+                if (candidate.Address == cell.Address && candidate.Index.Equals(in cell.Index))
+                {
+                    Debug.Assert(_intraBlockCache.TryGetValue(cell, out nint head) && head == position);
+                    return ref change;
+                }
             }
 
             return ref Unsafe.NullRef<Change>();
@@ -251,28 +254,35 @@ namespace Nethermind.State
         /// <returns>True if value has been set</returns>
         protected bool TryGetCachedValue(in StorageCell storageCell, out UInt256 value)
         {
-            // If the cache is completely empty (no writes or reads yet this transaction),
-            // skip hashing the 52-byte cell.
-            if (_changes.Count != 0)
+            ref Change head = ref FindJournalHead(in storageCell, out _);
+            if (!Unsafe.IsNullRef(ref head))
             {
-                ref Change remembered = ref FindRememberedChange(in storageCell, -1);
-                if (!Unsafe.IsNullRef(ref remembered))
-                {
-                    value = remembered.Value;
-                    return true;
-                }
-
-                ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
-                if (!Unsafe.IsNullRef(ref head))
-                {
-                    RememberPosition(in storageCell, head);
-                    value = CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value;
-                    return true;
-                }
+                value = head.Value;
+                return true;
             }
 
             value = default;
             return false;
+        }
+
+        protected ref Change FindJournalHead(in StorageCell storageCell, out nint position)
+        {
+            if (_changes.Count != 0)
+            {
+                ref Change remembered = ref FindRememberedChange(in storageCell, -1, out position);
+                if (!Unsafe.IsNullRef(ref remembered)) return ref remembered;
+
+                ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
+                if (!Unsafe.IsNullRef(ref head))
+                {
+                    position = head;
+                    RememberPosition(in storageCell, position);
+                    return ref CollectionsMarshal.AsSpan(_changes)[(int)(uint)position];
+                }
+            }
+
+            position = -1;
+            return ref Unsafe.NullRef<Change>();
         }
 
         /// <summary>
@@ -285,7 +295,7 @@ namespace Nethermind.State
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected bool TryCoalesceUpdate(in StorageCell cell, in UInt256 value)
         {
-            ref Change remembered = ref FindRememberedChange(in cell, _protectedPosition);
+            ref Change remembered = ref FindRememberedChange(in cell, _protectedPosition, out _);
             if (Unsafe.IsNullRef(ref remembered)) return false;
             remembered.Value = value;
             return true;
@@ -322,10 +332,9 @@ namespace Nethermind.State
 
             int index = _changes.Count;
             head = (nint)(uint)index;
-            if (index < CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = (JournalPosition)(uint)index;
-            else _largePosition = -1;
             CollectionsMarshal.SetCount(_changes, index + 1);
             CollectionsMarshal.AsSpan(_changes)[index].SetUpdate(in cell, in value, prevIdx, originalIdx);
+            RememberPosition(in cell, (nint)(uint)index);
         }
 
         protected void PushStorageClear(int journalIndex)
