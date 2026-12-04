@@ -159,7 +159,10 @@ public sealed class ArkivChain : IDisposable
     /// <summary>Block 0's hash, with <see cref="GenesisRoot"/> in its header.</summary>
     public Hash256 GenesisHash { get; private set; } = Keccak.Zero;
 
-    /// <summary>The block the store's head commit holds.</summary>
+    /// <summary>
+    /// The head recorded in the managed arkiv database. After a restart over blocks that changed nothing, the store's own
+    /// head commit can hold an earlier block.
+    /// </summary>
     public (ulong Number, Hash256 Hash) Head
     {
         get
@@ -861,10 +864,12 @@ public sealed class ArkivChain : IDisposable
     /// block. The stamp is written last, in one batch with that height: a rebuild that stops halfway leaves no stamp, and
     /// the next start removes the rows again and starts over. Past entity reads are refused until then. The work is
     /// linear in the rows: snapshots are written as the walk finds them, and each entity's index is built afterwards in
-    /// one pass over them in key order. Writes go in bounded batches. The rebuild relies on the database: a removed row
-    /// must read back absent and a key scan must come in strictly ascending order. A database that does neither (the
-    /// read-only overlay of <c>Init.DiagnosticMode=ReadOnlyDb</c>) gets no stamp and one Warn, and past entity reads stay
-    /// refused. The caller holds the execution lock.
+    /// one pass over them in key order. Writes go in batches of at most a few thousand rows (rows, not bytes); the pass
+    /// holds one entity's recorded heights at a time, so its memory grows with the most often changed entity, besides
+    /// what the database's ordered scan holds (an in-memory database sorts all its keys). The rebuild relies on the
+    /// database: a removed row must read back absent and a key scan must come in strictly ascending order. A database
+    /// that does neither (the read-only overlay of <c>Init.DiagnosticMode=ReadOnlyDb</c>) gets no stamp and one Warn,
+    /// and past entity reads stay refused. The caller holds the execution lock.
     /// </summary>
     private void CheckUnstampedEntityHistory()
     {
@@ -1012,7 +1017,7 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
-    /// <summary>Writes through batches of at most a few thousand rows, so that a long rebuild holds little in memory.</summary>
+    /// <summary>Writes through batches of at most a few thousand rows, so that a long rebuild does not hold all its writes at once.</summary>
     private sealed class BoundedWriteBatch(IDb db) : IDisposable
     {
         private const int MaxRows = 4096;
@@ -1338,11 +1343,12 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Whether the native store may hold a block whose adoption the arkiv database has not recorded yet: native adoption
-    /// can precede managed publication. The store's state is then not the managed head's, so until recovery records the
-    /// adoption, each way of answering for the managed head refuses: <see cref="TryReadAtCanonical{T}"/> (the registered
-    /// <c>arkiv_*</c> methods), <see cref="Rpc"/>, and the served-copy worker, which would label a copy with that head.
-    /// <see cref="Call"/> refuses on its own native head check. <see cref="Account"/> is not guarded: it names no block.
-    /// The caller holds the execution lock.
+    /// can precede managed publication, and the marker is written before the native change, so it can also be there
+    /// while the store still holds the managed head. Until recovery records the adoption it blocks the registered
+    /// <c>arkiv_*</c> state reads (<see cref="TryReadAtCanonical{T}"/>, after their parameters are checked), every
+    /// <see cref="Rpc"/> call, and making a new served copy. Copies made earlier can still be served, and
+    /// <c>arkiv_getBlockTiming</c> reads the header. <see cref="Call"/> refuses on its own native head check.
+    /// <see cref="Account"/> is not guarded: it names no block. The caller holds the execution lock.
     /// </summary>
     private bool AdoptionUnrecorded() => _db.Get(PendingKey) is not null;
 
@@ -1354,9 +1360,11 @@ public sealed class ArkivChain : IDisposable
     /// Reads and calls take the execution lock: a commit invalidates every view over the head it replaces, so a read
     /// racing one fails with <c>HandleInvalid</c> (and a call's speculative branch with it). A call at the exact
     /// canonical child held over the head carries that child's hash and still reads the preserved committed state.
-    /// While an adoption is unrecorded the store holds a block the managed head does not name, so every method is
-    /// refused with <c>-32006</c> until recovery records it, as the registered <c>arkiv_*</c> methods are, with the same
-    /// error: it names the block the parameters ask for (the head when they name none) and the committed head as latest.
+    /// While an adoption is unrecorded the store may hold a block the managed head does not name, so every method is
+    /// refused with <c>-32006</c> until recovery records it. For valid parameters of the registered state methods the
+    /// error names the same requested and latest blocks as their refusal: the block the parameters ask for (the managed
+    /// head when no supported block can be read from them) and the managed head as latest. Unlike the registered
+    /// methods, it does not first reject invalid parameters, and it refuses <c>arkiv_getBlockTiming</c> too.
     /// </remarks>
     public JsonElement Rpc(string method, string parametersJson)
     {

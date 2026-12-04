@@ -93,9 +93,9 @@ peers, and syncs from genesis: every block is executed, nothing is restored from
 | `GenesisFile` | `Init.ChainSpecPath` | The network's execution genesis (with `config.arkiv.golemdb`). Block 0 is built from it. Nethermind reads the same file as its chain spec; the plugin adds Arkiv's base-fee floor (the genesis base fee) to it. |
 | `StoreDirectory` | `<db>/arkiv_golemdb` | The GolemDB store (`<db>/arkiv/golemdb` while an early build's store is there). `<db>` is `Init.BaseDbPath` resolved as Nethermind resolves its databases: a relative path from Nethermind's directory, one starting with `./` or `../` from the working directory. Its copies go beside it, to `<store>.checkpoints` and `<store>.served`. |
 | `NativeLibrary` | beside the plugin, or beside the application when absent | Path of `libarkiv_ffi.so`, built from the same source as the plugin. A set path with no file there is refused at startup. When it is unset and neither default location holds the library, the runtime's own library search applies. A library of another ABI version is refused at startup, wherever it was found. |
-| `EntityHistory` | `true` | Keep every entity after every block for past entity reads. If disabled, past entity lookups return `-32006`; reads at the committed head stay available while it is the canonical head, except while the node finishes recording a block it has already applied to the store (see below). The first block imported while it is off, and every later block, stay unknown after it is turned back on (see [Prototype limits](#prototype-limits)). |
+| `EntityHistory` | `true` | Keep every entity after every block for past entity reads. If disabled, past entity lookups return `-32006`; reads at the recorded head stay available under the conditions below (the canonical head or its held parent, nothing applied but not yet recorded). The first block imported while it is off, and every later block, stay unknown after it is turned back on (see [Prototype limits](#prototype-limits)). |
 | `CheckpointInterval` | `0` | Copy the GolemDB store every N blocks so a reorg below its head can replay from a copy on the new branch. Each copy pauses block import; a longer interval makes recovery slower (see [Prototype limits](#prototype-limits)). Both Rabdi configs set 50 000. |
-| `HoldHeadBlock` | `true` | Commit a block once a block builds on it, or this node builds on it. Imported competing blocks at the tip execute over the same parent and avoid a store restore ([arkiv#287](https://github.com/Arkiv-Network/arkiv/issues/287) stalls arkiv-reth there). `arkiv_*` reads stay at the committed head. An `eth_call` or estimate at the exact live held tip is accepted but runs over that committed parent until the next block arrives. |
+| `HoldHeadBlock` | `true` | Commit a block once a block builds on it, or this node builds on it. Imported competing blocks at the tip execute over the same parent and avoid a store restore ([arkiv#287](https://github.com/Arkiv-Network/arkiv/issues/287) stalls arkiv-reth there). While the held block is the canonical head, the `arkiv_*` state reads answer at its committed parent; `arkiv_getBlockTiming` reads the canonical head's header. An `eth_call` or estimate at the exact live held tip is accepted but runs over that committed parent until the next block arrives. |
 | `ServeState` | `false` | Serve a copy of the GolemDB store to peers that state-sync (`arkiv/1`). A copy is labelled with the block its files hold, and is made only when that is the head: after a block that changed nothing (the store commits nothing for it) none is made until a block commits state. At startup, a copy on disk without its label file is removed. |
 | `ServedCopyAge` | `64` | The fewest blocks between two attempts to make a copy to serve. An attempt counts at the head it was queued at. One that goes on to copy then counts at the block it copied or tried to copy instead, whether it succeeded or failed, even when a reorg took that block below the queued head; one that copies nothing keeps the queued head. A new one is made, at the head, when a peer needs a newer copy than the last; none starts while one runs or for a request past the head, and none is made if a reorg has taken the head below the request by the time it runs. After a restart the count starts from the newest completed copy. |
 
@@ -125,13 +125,15 @@ static peers:
 | `rabdi` | sync from genesis, then follows the head; Nethermind's default pruning | entities at the head only (`EntityHistory=false`); accounts as far back as pruning keeps them |
 | `rabdi_archive` | every block from genesis | everything: accounts at every block (`Pruning.Mode=None`), every entity after every block (`EntityHistory`), the full transaction index |
 
-Every `arkiv_*` read except `arkiv_getBlockTiming` answers only while the store's committed head is the canonical head,
-or, with `HoldHeadBlock`, the canonical head's parent: while forkchoice names another block, or while the store has
-applied a block the `arkiv` database has not recorded yet, they return `-32006`. `arkiv_getEntity` and
-`arkiv_debugEntityExists` answer at the committed head, and at a past block they answer
-from the entity archive, and only where the node knows it is complete from genesis up to that block: on
-`rabdi_archive` run from genesis. On `rabdi`, and on any node from the first block its archive lacks, they return
-`-32006` (see [Prototype limits](#prototype-limits)).
+The `arkiv_*` state methods (every one except `arkiv_getBlockTiming`, which reads the canonical head's header) answer,
+for valid parameters, only while the head the `arkiv` database records is the canonical head or, with `HoldHeadBlock`,
+the canonical head's parent: while forkchoice names another block, or while the store may have applied a block the
+`arkiv` database has not recorded yet, they return `-32006`. The check compares the recorded head, not the store's
+files: a store chosen with `Arkiv.StoreDirectory` that holds another block passes it. `arkiv_getEntity` and
+`arkiv_debugEntityExists` answer at the recorded head, and at a past block they answer from the entity archive, and
+only where the node knows it is complete from genesis up to that block: on `rabdi_archive` run from genesis. A gap in
+that history leaves reads at the head available. On `rabdi`, and on any node from the first block its archive lacks,
+past reads return `-32006` (see [Prototype limits](#prototype-limits)).
 
 ### Prototype limits
 
@@ -150,7 +152,7 @@ Historical entity gaps are deliberate. With each committed head the node records
 history is unknown: the first block imported with `EntityHistory=false`, the first block a state-sync install skipped
 (block 1 on a new node), the first block a checkpoint replay found no cached result for, or the lowest block an older
 database's rebuild could not prove (see below). Past `arkiv_getEntity` and `arkiv_debugEntityExists` calls at that
-block or later return `-32006`; the committed head stays readable. Turning
+block or later return `-32006`; the gap alone leaves reads at the recorded head available. Turning
 `EntityHistory` back on and importing later blocks do not reconstruct that unknown past. A canonical checkpoint restore
 followed by replay from a fully known prefix can clear the gap when all replay results are available. For complete
 history, use a fresh genesis archive or a matching backup of both the native store and managed archive. A raw native
@@ -160,13 +162,21 @@ earlier, with these ways to regain complete history: at Info for a block importe
 
 An `arkiv` database written by an earlier version, before the node tracked entity history, is rebuilt once when it
 records a head past genesis, the store's head commit is past genesis too, and `EntityHistory=true`. The rebuild runs at
-the first block import, block build or `arkiv_*` read at the canonical head after startup, which waits for it. It
-removes every entity-history row, walks the recorded head's ancestry down to block 1 by its headers, and records again
-the entities of the blocks below the lowest one whose cached result is missing or does not reach its header's state
-root (none when a header is missing). Without such a block the archive is complete and answers past reads as before;
-otherwise entity history stays unknown from that block (from block 1 when a header is missing). The rebuild logs at Info
-when it starts and every 100,000 blocks; at its end, at Info when the archive is complete, and at Warn, naming the
-block, when a gap remains. A node stopped part-way removes the rows again and starts over at its next start. With
+the first block import or block build after startup, or at the first `arkiv_*` state read that is answered (one the
+canonical-head check above refuses leaves the database as it is), and that call waits for it; `arkiv_getBlockTiming`
+does not run it. Past entity reads are refused until it has run. It removes every entity-history row, walks the
+recorded head's ancestry by hash down to block 1 by its headers, and records again the entities of the blocks below the
+lowest one whose cached result is missing or does not reach its header's state root (none when a header is missing).
+Without such a block the archive is complete and answers past reads as before; otherwise entity history stays unknown
+from that block (from block 1 when a header is missing). The rebuild relies on the database: a removed row must read
+back absent and a key scan must come in key order. Over one that does neither, such as the read-only overlay
+`Init.DiagnosticMode=ReadOnlyDb` gives, it writes no stamp, logs a warning, and past entity reads stay unavailable. Its
+cost is the header walk, one write per recorded snapshot, and one ordered pass that builds each entity's index. Writes
+go in batches of at most 4,096 rows, which bounds the rows per batch, not their bytes; beyond that it holds the recorded
+heights of one entity at a time, so memory grows with the most often changed entity, plus what the database's ordered
+scan needs (RocksDB iterates in order; an in-memory database sorts all its keys first). The rebuild logs at Info when
+it starts and every 100,000 blocks; at its end, at Info when the archive is complete, and at Warn, naming the block,
+when a gap remains. A node stopped part-way removes the rows again and starts over at its next such call. With
 `EntityHistory=false` such a database is not rebuilt: its entity history is unknown from block 1, with a warning. When
 the store is past genesis but the `arkiv` database records no head past genesis, entity history is unknown from block
 1 too, with a warning that names the missing head, whatever the setting. To recover complete history, rebuild from

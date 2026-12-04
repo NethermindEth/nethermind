@@ -17,8 +17,10 @@ namespace Nethermind.Arkiv.Rpc;
 /// answers and errors are the reference node's. GolemDB keeps no history, so a read at a past block refuses there with
 /// <c>-32006</c>; this node can also archive every entity after every block, and answers <c>arkiv_getEntity</c> and
 /// <c>arkiv_debugEntityExists</c> at a past block from that archive where it knows the archive is complete up to it.
-/// Every read but <c>arkiv_getBlockTiming</c> needs the store's committed head to be the canonical head (or, with
+/// Every state read (all but <c>arkiv_getBlockTiming</c>, which reads the canonical head's header) needs, once its
+/// parameters are valid, the head the arkiv database records to be the canonical head (or, with
 /// <see cref="IArkivConfig.HoldHeadBlock"/>, its parent) and no unrecorded adoption; otherwise it answers <c>-32006</c>.
+/// That check compares the recorded head, not the store's files.
 /// </summary>
 public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IArkivRpcModule
 {
