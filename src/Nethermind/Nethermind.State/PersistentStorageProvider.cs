@@ -59,6 +59,9 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     private UInt256 _lastCapturedOriginal;
     private readonly OptimizedHashSet<AddressAsKey> _destroyedThisRound = [];
     private readonly List<StorageClearChange> _storageClearJournal = [];
+    // Each clear owns a consecutive range. Restoring clears in reverse order removes the tail.
+    private List<KeyValuePair<StorageCell, UInt256>>? _clearOriginals;
+    private const int MaxRetainedClearOriginals = 1024; // 72 KiB of entries on 64-bit hosts.
 
     // The low bit belongs to StorageChangeTrace.IsInitialValue; zero means never captured.
     private ulong _originalsRound = 2;
@@ -99,6 +102,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
 
         _storageClearJournal.Clear();
+        TruncateClearOriginals(0);
         base.Reset();
         EndOriginalsRound();
         _destroyedThisRound.ClearAndTrim();
@@ -370,6 +374,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         finally
         {
             _storageClearJournal.Clear();
+            TruncateClearOriginals(0);
         }
     }
 
@@ -854,7 +859,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
 
         EnsureOriginalsIndexed();
-        List<KeyValuePair<StorageCell, UInt256>>? originalValues = null;
+        int originalStart = _clearOriginals?.Count ?? 0;
         // Every storage read/write registers the contract before adding originals or journal entries.
         if (contractState is not null)
         {
@@ -862,16 +867,16 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             {
                 if (readCell.Key.Address == address)
                 {
-                    (originalValues ??= []).Add(readCell);
+                    (_clearOriginals ??= []).Add(readCell);
                 }
             }
 
             base.ClearStorage(address);
         }
 
-        if (originalValues is not null)
+        if (_clearOriginals is not null)
         {
-            foreach (KeyValuePair<StorageCell, UInt256> readCell in originalValues)
+            foreach (KeyValuePair<StorageCell, UInt256> readCell in CollectionsMarshal.AsSpan(_clearOriginals)[originalStart..])
             {
                 ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(readCell.Key, out bool exists);
                 if (!exists)
@@ -888,7 +893,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         _toUpdateRoots[address] = true;
         if (contractState.TakeAccountWarmHint()) currentScope.HintWarmAccount(address);
         int journalIndex = _storageClearJournal.Count;
-        _storageClearJournal.Add(new StorageClearChange(address, blockChange, originalValues, rootUpdate, wasCleared, _changes.Count));
+        _storageClearJournal.Add(new StorageClearChange(address, blockChange, originalStart, rootUpdate, wasCleared, _changes.Count));
         PushStorageClear(journalIndex);
     }
 
@@ -948,12 +953,13 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             }
         }
 
-        if (change.OriginalValues is not null)
+        if (_clearOriginals is not null)
         {
-            foreach (KeyValuePair<StorageCell, UInt256> original in change.OriginalValues)
+            foreach (KeyValuePair<StorageCell, UInt256> original in CollectionsMarshal.AsSpan(_clearOriginals)[change.OriginalStart..])
             {
                 _originalValues[original.Key] = original.Value;
             }
+            TruncateClearOriginals(change.OriginalStart);
         }
 
         if (change.RootUpdate is { } rootUpdate)
@@ -966,10 +972,19 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
         }
     }
 
+    private void TruncateClearOriginals(int count)
+    {
+        if (_clearOriginals is not { } originals) return;
+        if (count == 0 && originals.Capacity > MaxRetainedClearOriginals)
+            _clearOriginals = null;
+        else
+            originals.RemoveRange(count, originals.Count - count);
+    }
+
     private readonly record struct StorageClearChange(
         Address Address,
         DefaultableDictionary.ClearSnapshot BlockChange,
-        List<KeyValuePair<StorageCell, UInt256>>? OriginalValues,
+        int OriginalStart,
         bool? RootUpdate,
         bool WasCleared,
         int ChangeIndex);
