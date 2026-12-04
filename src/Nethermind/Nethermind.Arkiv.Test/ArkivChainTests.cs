@@ -436,6 +436,97 @@ public class ArkivChainTests
     }
 
     [Test]
+    [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
+    [SupportedOSPlatform("linux")]
+    public void A_staged_store_whose_directory_takes_no_new_file_ends_the_restore_with_the_open_failure()
+    {
+        LevelLogger logger = new();
+        SpaceProbe probe = new();
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, probe);
+        using (chain)
+        {
+            string newest = CheckpointAt(100);
+            string staging = chain.StoreDirectory + ".restore-staging";
+            // The copy reads this pipe while it fills the staged immutable-data directory, the only one inside the
+            // store: every other file and directory of the staged root is in place by then.
+            string pipe = Path.Combine(newest, "immutable-data", "pipe");
+            Libc.MakeFifo(pipe);
+            int callsBefore = probe.Calls;
+            // Then the staged root takes no new file: the copy completes, and opening the staged store, which creates
+            // its lock file there, fails, as on a drive out of space or inodes.
+            using ManualResetEventSlim over = new();
+            Task release = Task.Run(() =>
+            {
+                string filling = Path.Combine(staging, "immutable-data");
+                if (!SpinWait.SpinUntil(() => over.IsSet || Directory.Exists(filling), TimeSpan.FromMinutes(1)) || !Directory.Exists(filling)) return;
+                File.SetUnixFileMode(staging, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                using FileStream writer = new(pipe, FileMode.Open, FileAccess.Write);
+            });
+            IOException failure;
+            try
+            {
+                using (new WithoutFileOverride()) failure = Assert.Throws<IOException>(() => chain.Execute(fork101, commit: true))!;
+            }
+            finally
+            {
+                // A writer still waiting for a copy that no longer reads the pipe is let go.
+                over.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(1))) new FileStream(pipe, FileMode.Open, FileAccess.Read).Dispose();
+                release.Wait(TimeSpan.FromMinutes(1));
+                if (Directory.Exists(staging)) File.SetUnixFileMode(staging, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                File.Delete(pipe);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(failure.Message, Does.StartWith($"Arkiv: the staged copy of the checkpoint store at {newest} could not be opened, and {staging} takes no new file ("));
+                Assert.That(failure.InnerException, Is.TypeOf<ArkivNativeException>(), "the native open's own error is the cause");
+                Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
+                Assert.That(logger.Containing("could not be prepared"), Is.Empty, "not taken as the copy's failure");
+                Assert.That(chain.Head, Is.EqualTo((120UL, B(120).Hash!)));
+                Assert.That(_db[RestoreJournalKey], Is.Null);
+            }
+            Assert.That(chain.Execute(B(121), commit: true).StateRoot, Is.EqualTo(B(121).StateRoot!));
+        }
+    }
+
+    [Test]
+    [Platform(Include = "Linux")] // Unix file modes
+    [SupportedOSPlatform("linux")]
+    public void A_restored_store_keeps_file_modes_no_broader_than_its_copys()
+    {
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(new LevelLogger(), new SpaceProbe());
+        using (chain)
+        {
+            string newest = CheckpointAt(100);
+            const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            // Lock files are not copied; a segment's .conf is written anew, with the store's own mode, once the restored
+            // store opens and commits, so neither shows what the staging made.
+            string[] copied = Directory.GetFiles(newest, "*", SearchOption.AllDirectories)
+                .Select(file => Path.GetRelativePath(newest, file))
+                .Where(file => Path.GetFileName(file) is not (".lock" or "mdbx.lck") && Path.GetExtension(file) != ".conf")
+                .ToArray();
+            foreach (string file in copied) File.SetUnixFileMode(Path.Combine(newest, file), OwnerOnly);
+            uint umask = Libc.SetUmask(0x12); // 022, the usual default, which leaves group and others read access
+            try
+            {
+                chain.Execute(fork101, commit: true);
+            }
+            finally
+            {
+                Libc.SetUmask(umask);
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)), "restored from that copy");
+                Assert.That(copied, Is.Not.Empty);
+                Assert.That(copied.Select(file => $"{file}: {File.GetUnixFileMode(Path.Combine(chain.StoreDirectory, file))}"), Is.EqualTo(copied.Select(file => $"{file}: {OwnerOnly}")), "readable by the owner alone, as the copy was");
+            }
+        }
+    }
+
+    [Test]
     [Platform(Include = "Linux")] // Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
     public void A_staging_copy_that_cannot_be_removed_keeps_the_candidates_failure()

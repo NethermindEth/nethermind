@@ -1414,7 +1414,8 @@ public sealed class ArkivChain : IDisposable
     /// <summary>
     /// Restores the newest usable store copy on the new branch's ancestry. A copy that is too large for the free space
     /// beside the store is skipped without copying, and one that cannot be read or fails validation is skipped too: an
-    /// older copy may serve. A failure to write the staging copy is the node's own and ends the restore.
+    /// older copy may serve. A failure to write the staging copy, or to open it while a staged directory takes no new
+    /// file, is the node's own and ends the restore.
     /// </summary>
     private BlockHeader RestoreCheckpointOnAncestry(BlockHeader forkCursor, List<BlockHeader> ancestry)
     {
@@ -1562,9 +1563,10 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Copies <paramref name="copy"/> to <paramref name="staging"/> and validates it. A copy that cannot be read or
-    /// fails validation throws <see cref="CheckpointCandidateException"/>; a staging directory that cannot be written
-    /// throws the node's own <see cref="IOException"/>. Either way the staging is removed; a failure to remove it is
-    /// logged and never replaces the error that ended the attempt.
+    /// fails validation throws <see cref="CheckpointCandidateException"/>; a staging directory that cannot be written,
+    /// while copying or while the staged store is opened to validate it, throws the node's own <see cref="IOException"/>.
+    /// Either way the staging is removed; a failure to remove it is logged and never replaces the error that ended the
+    /// attempt.
     /// </summary>
     private BlockHeader PrepareCheckpointCandidate(string copy, BlockHeader expected, IBlockTree tree, string staging)
     {
@@ -1582,6 +1584,14 @@ public sealed class ArkivChain : IDisposable
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArkivNativeException or ArgumentException or FormatException)
             {
+                // Opening the staged store creates its lock files beside its data. When a staged directory takes no new
+                // file (out of space or inodes, or not writable), the failure is the node's own, as a failed staging
+                // write is: no older copy avoids it, so the restore ends with the native cause.
+                if (e is not InvalidDataException && StagingRefusesFiles(staging) is { } refused)
+                {
+                    throw new IOException(
+                        $"Arkiv: the staged copy of the checkpoint store at {copy} could not be opened, and {refused.Directory} takes no new file ({refused.Error.Message}): {e.Message}", e);
+                }
                 throw new CheckpointCandidateException(copy, e);
             }
         }
@@ -1590,6 +1600,34 @@ public sealed class ArkivChain : IDisposable
             if (!prepared) DeleteStaging(staging);
         }
     }
+
+    /// <summary>
+    /// The first directory of the staged store that does not take a new file of a few kilobytes (the size of a store's
+    /// lock file), with the error, or null when each does. Each test file is removed as it is closed.
+    /// </summary>
+    private static (string Directory, Exception Error)? StagingRefusesFiles(string staging)
+    {
+        string current = staging;
+        try
+        {
+            // Only after a failed validation: the buffer is not worth pooling, and it must not carry stale bytes.
+            byte[] contents = new byte[StagingCheckBytes];
+            foreach (string directory in Directory.EnumerateDirectories(staging, "*", SearchOption.AllDirectories).Prepend(staging))
+            {
+                current = directory;
+                using FileStream file = new(Path.Combine(directory, ".arkiv-write-check"), FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0, FileOptions.DeleteOnClose);
+                file.Write(contents);
+                file.Flush(flushToDisk: true);
+            }
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return (current, e);
+        }
+    }
+
+    private const int StagingCheckBytes = 64 * 1024;
 
     /// <summary>
     /// Copies the store copy <paramref name="copy"/> to <paramref name="staging"/>, telling the two sides apart: a copy
@@ -1610,13 +1648,19 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
+    /// <remarks>
+    /// Each staged file is created with its source's permissions, so a copy readable by its owner alone stays so; each
+    /// staged directory with its source's, and its owner can always fill it (the copy, then the store's lock files).
+    /// </remarks>
     private static void CopyCandidateTree(string copy, string from, string to, byte[] buffer)
     {
         string[] files, directories;
+        UnixFileMode directoryMode = default;
         try
         {
             files = Directory.GetFiles(from);
             directories = Directory.GetDirectories(from);
+            if (!OperatingSystem.IsWindows()) directoryMode = (File.GetUnixFileMode(from) & PermissionBits) | UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -1625,7 +1669,8 @@ public sealed class ArkivChain : IDisposable
 
         try
         {
-            Directory.CreateDirectory(to);
+            if (OperatingSystem.IsWindows()) Directory.CreateDirectory(to);
+            else Directory.CreateDirectory(to, directoryMode);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -1636,9 +1681,11 @@ public sealed class ArkivChain : IDisposable
         {
             string name = Path.GetFileName(file);
             if (IsLockFile(name)) continue;
+            FileStreamOptions staged = new() { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = 0 };
             FileStream source;
             try
             {
+                if (!OperatingSystem.IsWindows()) staged.UnixCreateMode = File.GetUnixFileMode(file) & PermissionBits;
                 source = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 0, FileOptions.SequentialScan);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -1652,7 +1699,7 @@ public sealed class ArkivChain : IDisposable
                 FileStream destination;
                 try
                 {
-                    destination = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0);
+                    destination = new FileStream(target, staged);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
@@ -1688,6 +1735,11 @@ public sealed class ArkivChain : IDisposable
 
         foreach (string directory in directories) CopyCandidateTree(copy, directory, Path.Combine(to, Path.GetFileName(directory)), buffer);
     }
+
+    private const UnixFileMode PermissionBits =
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+        UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+        UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
     private static IOException StagingWriteFailure(string copy, string target, Exception e) =>
         new($"Arkiv: could not write {target} while staging the checkpoint store at {copy}: {e.Message}", e);
