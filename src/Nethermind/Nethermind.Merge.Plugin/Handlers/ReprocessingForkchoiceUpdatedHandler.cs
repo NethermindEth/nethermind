@@ -43,9 +43,9 @@ internal sealed class ReprocessingForkchoiceUpdatedHandler(
 
     public bool SimulatesBlockProduction => BuildHandler.SimulatesBlockProduction;
 
-    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version, bool startBuild = true)
+    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version)
     {
-        ResultWrapper<ForkchoiceUpdatedV1Result> result = await inner.Handle(forkchoiceState, payloadAttributes, version, startBuild);
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await inner.Handle(forkchoiceState, payloadAttributes, version);
         TryReprocess(result, forkchoiceState.HeadBlockHash);
         return result;
     }

@@ -75,26 +75,35 @@ public class ForkchoiceUpdatedHandler(
 
     public bool SimulatesBlockProduction { get; } = mergeConfig.SimulateBlockProduction;
 
-    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version, bool startBuild = true)
+    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version)
     {
-        BlockHeader? newHeadHeader = GetBlockHeader(forkchoiceState.HeadBlockHash);
-        // Before ApplyForkchoiceUpdate boosts this thread: an await inside that scope would resume elsewhere and the
-        // boost would never be restored.
-        if (newHeadHeader is not null) await WaitForHeadCommitAsync(newHeadHeader);
-        return await ApplyForkchoiceUpdate(newHeadHeader, forkchoiceState, payloadAttributes)
+        (BlockHeader? newHeadHeader, ResultWrapper<ForkchoiceUpdatedV1Result>? result) =
+            await ApplyForkchoiceUpdate(forkchoiceState, payloadAttributes);
+        return result
             ?? ValidateAttributes(payloadAttributes, version)
-            ?? (startBuild
-                ? StartBuildingPayload(newHeadHeader!, forkchoiceState, payloadAttributes)
-                : ForkchoiceUpdatedV1Result.Valid(null, forkchoiceState.HeadBlockHash));
+            ?? StartBuildingPayload(newHeadHeader!, forkchoiceState, payloadAttributes);
     }
 
-    public Task<ResultWrapper<ForkchoiceUpdatedV1Result>> HandleWithoutPayloadBuild(ForkchoiceStateV1 forkchoiceState, int fcuVersion) =>
-        Handle(forkchoiceState, null, fcuVersion, startBuild: false);
+    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> HandleWithoutPayloadBuild(ForkchoiceStateV1 forkchoiceState, int fcuVersion)
+    {
+        (_, ResultWrapper<ForkchoiceUpdatedV1Result>? result) = await ApplyForkchoiceUpdate(forkchoiceState, null);
+        return result ?? ForkchoiceUpdatedV1Result.Valid(null, forkchoiceState.HeadBlockHash);
+    }
 
     public ResultWrapper<ForkchoiceUpdatedV1Result> StartPayloadBuild(
         ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int fcuVersion) =>
         ValidateAttributes(payloadAttributes, fcuVersion)
         ?? StartBuildingPayload(GetBlockHeader(forkchoiceState.HeadBlockHash)!, forkchoiceState, payloadAttributes);
+
+    private async Task<(BlockHeader? Header, ResultWrapper<ForkchoiceUpdatedV1Result>? Result)> ApplyForkchoiceUpdate(
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes)
+    {
+        BlockHeader? newHeadHeader = GetBlockHeader(forkchoiceState.HeadBlockHash);
+        // Before ApplyForkchoiceUpdate boosts this thread: an await inside that scope would resume elsewhere and the
+        // boost would never be restored.
+        if (newHeadHeader is not null) await WaitForHeadCommitAsync(newHeadHeader);
+        return (newHeadHeader, await ApplyForkchoiceUpdate(newHeadHeader, forkchoiceState, payloadAttributes));
+    }
 
     /// <summary>
     /// MAY-skip clause from

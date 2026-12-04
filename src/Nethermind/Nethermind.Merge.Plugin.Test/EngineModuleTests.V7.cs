@@ -705,6 +705,21 @@ public partial class EngineModuleTests
     }
 
     [Test]
+    public void ForkchoiceUpdatedHandler_keeps_the_three_argument_contract()
+    {
+        Type contract = typeof(IForkchoiceUpdatedHandler);
+        System.Reflection.MethodInfo? handle = contract.GetMethod(nameof(IForkchoiceUpdatedHandler.Handle), [typeof(ForkchoiceStateV1), typeof(PayloadAttributes), typeof(int)]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(handle, Is.Not.Null);
+            Assert.That(handle?.ReturnType, Is.EqualTo(typeof(Task<ResultWrapper<ForkchoiceUpdatedV1Result>>)));
+            Assert.That(contract.GetMethods(), Has.Length.EqualTo(1));
+            Assert.That(contract.GetProperties(), Is.Empty);
+        }
+    }
+
+    [Test]
     public async Task ForkchoiceUpdatedV5_applies_the_forkchoice_and_starts_the_build_once()
     {
         PayloadPreparationCounter preparations = new();

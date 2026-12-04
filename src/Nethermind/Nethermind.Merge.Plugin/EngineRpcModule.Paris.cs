@@ -56,8 +56,8 @@ public partial class EngineRpcModule : IEngineRpcModule
         => NewPayload(executionPayload, EngineApiVersions.NewPayload.V1);
 
     protected Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdated(
-        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version, bool startBuild = true) =>
-        ExecuteForkchoiceUpdated(version, () => _forkchoiceUpdatedV1Handler.Handle(forkchoiceState, payloadAttributes, version, startBuild));
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version) =>
+        ExecuteForkchoiceUpdated(version, () => _forkchoiceUpdatedV1Handler.Handle(forkchoiceState, payloadAttributes, version));
 
     protected Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedWithoutPayloadBuild(
         ForkchoiceStateV1 forkchoiceState, int version, IForkchoiceUpdatedBuildHandler handler) =>

@@ -171,7 +171,8 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     private IForkchoiceUpdatedBuildHandler? GetForkchoiceUpdatedBuildHandler() =>
         _forkchoiceUpdatedV1Handler switch
         {
-            ReprocessingForkchoiceUpdatedHandler { SupportsDeferredPayloadBuild: true } reprocessing => reprocessing,
+            ReprocessingForkchoiceUpdatedHandler reprocessing =>
+                reprocessing.SupportsDeferredPayloadBuild ? reprocessing : null,
             IForkchoiceUpdatedBuildHandler handler => handler,
             _ => null
         };

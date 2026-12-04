@@ -23,9 +23,9 @@ public partial class EngineRpcModule : IEngineRpcModule
     /// <summary>Rejects a forkchoice state with a null or missing hash (cancun.md <c>engine_forkchoiceUpdatedV3</c> (1),
     /// carried into later versions), then runs <see cref="ForkchoiceUpdated"/>.</summary>
     protected Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedV3(
-        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version, bool startBuild = true)
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version)
         => forkchoiceState is { HeadBlockHash: not null, SafeBlockHash: not null, FinalizedBlockHash: not null }
-            ? ForkchoiceUpdated(forkchoiceState, payloadAttributes, version, startBuild)
+            ? ForkchoiceUpdated(forkchoiceState, payloadAttributes, version)
             : InvalidForkchoiceState();
 
     protected Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedV3WithoutPayloadBuild(
