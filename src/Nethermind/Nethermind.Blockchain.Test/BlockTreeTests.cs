@@ -1756,34 +1756,52 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
-    public async Task Visitor_calculating_missing_total_difficulty_stores_it_before_visiting_each_block()
+    public async Task Visitor_calculating_missing_total_difficulty_stores_it_before_visiting_each_block([Values] bool alwaysZero)
     {
-        BlockTree blockTree = Build.A.BlockTree().OfChainLength(1).TestObject;
-        Block genesis = blockTree.Head!;
-        Block block1 = Build.A.Block.WithParent(genesis).WithDifficulty(2).TestObject;
-        Block block2 = Build.A.Block.WithParent(block1).WithDifficulty(3).TestObject;
+        CustomSpecProvider specProvider = new(((ForkActivation)0, London.Instance))
+        {
+            TerminalTotalDifficulty = alwaysZero ? UInt256.Zero : null
+        };
+        TestMemDb blockInfoDb = new();
+        BlockTree blockTree = Build.A.BlockTree(specProvider).WithBlockInfoDb(blockInfoDb).WithoutSettingHead.TestObject;
+        Block genesis = Build.A.Block.WithNumber(0).WithDifficulty(alwaysZero ? 0UL : 1UL).TestObject;
+        blockTree.SuggestBlock(genesis);
+        blockTree.TryUpdateMainChain(genesis.Header, true, preloadedBlocks: [genesis]);
+        Block block1 = Build.A.Block.WithParent(genesis).WithDifficulty(alwaysZero ? 0UL : 2UL).TestObject;
+        Block block2 = Build.A.Block.WithParent(block1).WithDifficulty(alwaysZero ? 0UL : 3UL).TestObject;
         foreach (Block block in (Block[])[block1, block2])
         {
             blockTree.Insert(block.Header, UInt256.Zero, BlockTreeInsertHeaderOptions.None);
             blockTree.Insert(block);
         }
+        blockTree.MarkChainAsProcessed([block1]);
 
         IBlockTreeVisitor visitor = Substitute.For<IBlockTreeVisitor>();
         visitor.CalculateTotalDifficultyIfMissing.Returns(true);
-        visitor.StartLevelInclusive.Returns(1ul);
+        visitor.StartLevelInclusive.Returns(0ul);
         visitor.EndLevelExclusive.Returns(3ul);
-        List<UInt256?> totalDifficultiesWhenVisited = [];
+        List<UInt256> totalDifficultiesWhenVisited = [];
         visitor.VisitBlock(Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(callInfo =>
         {
             Block block = callInfo.Arg<Block>();
             totalDifficultiesWhenVisited.Add(blockTree.GetInfo(block.Number, block.Hash!).Info!.TotalDifficulty);
             return Task.FromResult(BlockVisitOutcome.None);
         });
+        int writesDuringVisit = 0;
+        blockInfoDb.WriteFunc = (_, _) =>
+        {
+            writesDuringVisit++;
+            return true;
+        };
 
         await blockTree.Accept(visitor, CancellationToken.None);
 
-        UInt256 genesisTotalDifficulty = genesis.Difficulty;
-        Assert.That(totalDifficultiesWhenVisited, Is.EqualTo(new UInt256?[] { genesisTotalDifficulty + 2, genesisTotalDifficulty + 5 }));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(totalDifficultiesWhenVisited, Is.EqualTo(alwaysZero ? new UInt256[] { 0, 0, 0 } : new UInt256[] { 1, 3, 6 }));
+            Assert.That(blockTree.WasProcessed(block1.Number, block1.Hash!), Is.True);
+            Assert.That(writesDuringVisit, Is.EqualTo(alwaysZero ? 0 : 2));
+        }
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
