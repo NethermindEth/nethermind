@@ -29,8 +29,9 @@ namespace Nevm;
 /// storage, transaction or receipt roots.
 /// </para>
 /// <para>
-/// Not thread-safe: use one instance per thread, and do not share a state source between instances that run
-/// concurrently.
+/// Not thread-safe: use one instance per thread. Instances over separate state sources are independent, so each
+/// thread may run its own instance, and results returned by one instance are not changed by another; a state source
+/// must not be shared between instances that run concurrently.
 /// </para>
 /// </remarks>
 public sealed class NevmEngine
