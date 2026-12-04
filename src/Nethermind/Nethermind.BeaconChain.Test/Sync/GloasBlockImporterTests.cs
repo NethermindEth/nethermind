@@ -349,7 +349,7 @@ public class GloasBlockImporterTests
         HeadView beforeEnvelope = importer.ComputeHead();
         Assert.That(importer.ImportEnvelope(first.Envelope), Is.EqualTo(ExecutionPayloadEnvelopeImportResult.Valid), "fixture: the payload is verified");
         HeadView afterEnvelope = importer.ComputeHead();
-        Hash256 anchorPayloadHash = _chain.AnchorBlock.Message!.Body!.ExecutionPayload!.BlockHash!;
+        Hash256 anchorPayloadHash = _chain.AnchorState.LatestExecutionPayloadHeader!.BlockHash!;
 
         using IDisposable assertionScope = Assert.EnterMultipleScope();
         Assert.That((beforeEnvelope.HeadRoot, afterEnvelope.HeadRoot), Is.EqualTo((first.Root, first.Root)), "fixture: the head does not move");

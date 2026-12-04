@@ -413,6 +413,8 @@ public sealed class BeaconSyncOrchestrator(
         token.ThrowIfCancellationRequested();
 
         Initialize(importerFactory.Create(anchorState, anchorBlock, anchorRoot), anchorBlock, anchorRoot);
+        // The genesis block carries a default payload, so the execution genesis hash is only in the state's header.
+        if (anchorState is ForkedBeaconState.OfFulu { State.LatestExecutionPayloadHeader.BlockHash: { } anchorExecutionHash }) _anchorExecutionHash = anchorExecutionHash;
 
         // Engine kick: point the execution layer at the anchor payload so it starts beacon/snap
         // syncing toward it; SYNCING is the expected (successful) answer here.
