@@ -39,6 +39,21 @@ public static class EezCalldata
         return EezAbi.ReadPostBatch(ref reader, reader.ReadOffset(0, 0));
     }
 
+    /// <summary>Reads the <c>rollupIds</c> of a <c>BatchPosted(bytes32,uint64[])</c> log's data.</summary>
+    /// <exception cref="EezAbiException">The data does not decode, or a validated id is not clean.</exception>
+    public static ulong[] DecodeBatchPostedRollupIds(ReadOnlySpan<byte> data, bool validate)
+    {
+        AbiReader reader = new(data, validate);
+        int at = reader.ReadOffset(Word, 0);
+        ulong[] ids = new ulong[reader.ReadCount(at, 1, Word)];
+        for (int i = 0; i < ids.Length; i++)
+        {
+            ids[i] = reader.ReadUInt64(at + Word + i * Word);
+        }
+
+        return ids;
+    }
+
     /// <summary>Encodes a batch call with its selector and canonical ABI field order.</summary>
     public static byte[] EncodePostAndVerifyBatch(PostBatch batch)
     {

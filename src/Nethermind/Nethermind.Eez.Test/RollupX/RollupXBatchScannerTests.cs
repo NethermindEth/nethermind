@@ -12,6 +12,7 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Crypto;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Follower.RollupX;
@@ -87,6 +88,34 @@ public class RollupXBatchScannerTests
         Assert.That(blobs.Reads, Is.EqualTo(2), "no blob is kept from one scan to the next");
     }
 
+    [TestCase(true, new[] { RollupId }, true, TestName = "Scan_OurPostThatDoesNotDecode_Halts")]
+    [TestCase(true, new[] { 2UL }, false, TestName = "Scan_ForeignPostThatDoesNotDecode_IsSkipped")]
+    [TestCase(false, new[] { RollupId, 2UL }, true, TestName = "Scan_OurPostListingOtherRollupsThanItsLog_Halts")]
+    public async Task Scan_SecondPost_FollowsTheUpstreamScan(bool undecodable, ulong[] listed, bool halts)
+    {
+        RecordedBatch first = Record(0, 0);
+        RecordedBatch recorded = Record(6, 1);
+        RecordedBatch second = recorded with
+        {
+            Transaction = undecodable ? recorded.Transaction with { Input = [0xe4, 0xa4, 0x80, 0xe4, 0xde, 0xad] } : recorded.Transaction,
+            BatchLog = recorded.BatchLog with { Data = L1BatchScannerTests.BatchPostedData(listed) },
+            Roots = halts ? recorded.Roots : [],
+        };
+        CountingBlobs blobs = new([.. first.SlotBlobs, .. second.SlotBlobs]);
+
+        if (halts)
+        {
+            Assert.That(async () => await Scan(blobs, first, second), Throws.TypeOf<EezFollowerException>(),
+                "a post that lists us and does not decode as the batch its log names fails the scan, as upstream");
+            return;
+        }
+
+        ScannedBatch[] scanned = await Scan(blobs, first, second);
+
+        Assert.That(scanned.Select(static s => s.Batch.TransactionHash), Is.EqualTo(new[] { first.Transaction.Hash }),
+            "upstream ignores a post that does not list us");
+    }
+
     private static Task<ScannedBatch[]> Scan(IL1BlobSource blobs, RecordedBatch first, RecordedBatch second)
     {
         IEezL1Api l1 = Substitute.For<IEezL1Api>();
@@ -132,7 +161,7 @@ public class RollupXBatchScannerTests
         {
             Address = Registry,
             Topics = [L1BatchScanner.BatchPostedTopic],
-            Data = [],
+            Data = L1BatchScannerTests.BatchPostedData([.. EezCalldata.DecodePostedBatch(transaction.Input, validate: false).RollupIdsWithProofSystems.Select(static r => r.RollupId)]),
             BlockNumber = BlockNumber,
             BlockHash = BlockHash,
             TransactionHash = transaction.Hash,

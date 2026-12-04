@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -57,7 +58,7 @@ public class L1BatchScannerTests
     }
 
     [TestCase(false, TestName = "Scan_RecordedBatchWithTrailingBytes_IsDecoded")]
-    [TestCase(true, TestName = "Scan_RecordedBatchWithDirtyUint64_IsSkipped")]
+    [TestCase(true, TestName = "Scan_RecordedBatchWithDirtyUint64_Halts")]
     public async Task Scan_NonCanonicalRecordedBatch_FollowsTheUpstreamValidatedScan(bool dirty)
     {
         ValueHash256[] claimed = ClaimedChain(_recordedBatch);
@@ -67,10 +68,16 @@ public class L1BatchScannerTests
         Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash));
         Logs(L1BatchScanner.L2ExecutionPerformedTopic, claimed.Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)).ToArray());
 
+        if (dirty)
+        {
+            Assert.That(async () => await ScanOnly(BlockNumber), Throws.TypeOf<EezFollowerException>(),
+                "the upstream Rollup0 scan (abi_decode_validate) rejects a value word with unclean unused bits, and a bad call of our post is terminal");
+            return;
+        }
+
         ScannedBatch[] scanned = await ScanOnly(BlockNumber);
 
-        Assert.That(scanned, Has.Length.EqualTo(dirty ? 0 : 1),
-            "the upstream Rollup0 scan (abi_decode_validate) ignores bytes after the encoding but rejects a value word with unclean unused bits");
+        Assert.That(scanned, Has.Length.EqualTo(1), "the upstream Rollup0 scan ignores bytes after the encoding");
     }
 
     [TestCase(64, true, TestName = "RootThenEtherBalance")]
@@ -149,17 +156,45 @@ public class L1BatchScannerTests
         await Assert.ThrowsAsync<L1SourceIncompleteException>(() => ScanOnly(BlockNumber), "L1 reorganized between the log and the transaction read");
     }
 
-    [Test]
-    public async Task Scan_ForeignBatchThatDoesNotDecode_IsSkipped()
+    [TestCase(2UL, true, false, TestName = "Scan_ForeignPostThatDoesNotDecode_IsSkipped")]
+    [TestCase(RollupId, false, false, TestName = "Scan_OurPostThroughAnotherContractThatDoesNotDecode_IsSkipped")]
+    [TestCase(RollupId, true, true, TestName = "Scan_OurDirectPostThatDoesNotDecode_Halts")]
+    public async Task Scan_PostThatDoesNotDecode_FailsOnlyForOurDirectCall(ulong listed, bool toRegistry, bool halts)
     {
-        Hash256 foreign = Keccak.Compute("router call");
-        Transaction(TransactionIndex + 1, foreign, [0xde, 0xad]);
-        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex + 1, foreign));
-        Logs(L1BatchScanner.L2ExecutionPerformedTopic, Settled(TransactionIndex + 1, foreign, 0, Keccak.Compute("root")));
+        Hash256 post = Keccak.Compute("router call");
+        Transaction(TransactionIndex + 1, post, [0xe4, 0xa4, 0x80, 0xe4, 0xde, 0xad], toRegistry ? Registry : new Address("0x00000000000000000000000000000000000000aa"));
+        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex + 1, post, listed));
+        Logs(L1BatchScanner.L2ExecutionPerformedTopic, Settled(TransactionIndex + 1, post, 0, Keccak.Compute("root")));
+
+        if (halts)
+        {
+            Assert.That(async () => await ScanOnly(BlockNumber), Throws.TypeOf<EezFollowerException>(),
+                "upstream defers the decode error until the post lists us, then fails the scan");
+            return;
+        }
 
         ScannedBatch[] scanned = await ScanOnly(BlockNumber);
 
-        Assert.That(scanned, Is.Empty, "a transaction that is not a postAndVerifyBatch call is no batch to derive");
+        Assert.That(scanned, Is.Empty, "a post of another rollup, or one not sent straight to the registry, is no batch to derive");
+    }
+
+    [Test]
+    public void Scan_OurPostListingOtherRollupsThanItsLog_Halts()
+    {
+        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash, RollupId, 2));
+        Logs(L1BatchScanner.L2ExecutionPerformedTopic, Settled(TransactionIndex, TransactionHash, 0, Keccak.Compute("root")));
+
+        Assert.That(async () => await ScanOnly(BlockNumber), Throws.TypeOf<EezFollowerException>(),
+            "the registry emits the batch's own rollup list");
+    }
+
+    [Test]
+    public void Scan_BatchPostedLogThatDoesNotDecode_Halts()
+    {
+        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash) with { Data = [] });
+        Logs(L1BatchScanner.L2ExecutionPerformedTopic, Settled(TransactionIndex, TransactionHash, 0, Keccak.Compute("root")));
+
+        Assert.That(async () => await ScanOnly(BlockNumber), Throws.TypeOf<EezFollowerException>(), "an undecodable registry log is terminal upstream");
     }
 
     /// <summary>
@@ -174,7 +209,7 @@ public class L1BatchScannerTests
         ValueHash256[] claimed = ClaimedChain(_recordedBatch);
         Hash256 wrapper = Keccak.Compute("wrapper calling executeL2Txs");
         Transaction(TransactionIndex + 1, wrapper, [0xde, 0xad]);
-        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash), BatchPosted(TransactionIndex + 1, wrapper));
+        Logs(L1BatchScanner.BatchPostedTopic, BatchPosted(TransactionIndex, TransactionHash), BatchPosted(TransactionIndex + 1, wrapper, 2));
         Logs(L1BatchScanner.L2ExecutionPerformedTopic,
             [.. claimed[..^1].Select(static (root, i) => Settled(TransactionIndex, TransactionHash, (ulong)i, root)), Settled(TransactionIndex + 1, wrapper, 0, claimed[^1])]);
 
@@ -215,18 +250,31 @@ public class L1BatchScannerTests
     private void Logs(Hash256 topic, params EezL1Log[] logs) =>
         _l1.GetLogs(Registry, topic, Arg.Any<Hash256?>(), Arg.Any<ulong>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>()).Returns(logs);
 
-    private void Transaction(ulong index, Hash256 hash, byte[] input) =>
-        _l1.GetTransactionByBlockHashAndIndex(BlockHash, index, Arg.Any<CancellationToken>()).Returns(new EezL1Transaction { Hash = hash, Input = input });
+    private void Transaction(ulong index, Hash256 hash, byte[] input, Address? to = null) =>
+        _l1.GetTransactionByBlockHashAndIndex(BlockHash, index, Arg.Any<CancellationToken>()).Returns(new EezL1Transaction { Hash = hash, To = to ?? Registry, Input = input });
 
     private static ValueHash256[] ClaimedChain(byte[] calldata) =>
         L1Batch.Of(EezCalldata.DecodePostAndVerifyBatch(calldata), ReadOnlyMemory<byte>.Empty, RollupId, BlockNumber, BlockHash, TransactionHash, TransactionIndex).ClaimedChain;
 
-    private static EezL1Log BatchPosted(ulong index, Hash256 transaction, ulong block = BlockNumber) => new()
+    internal static byte[] BatchPostedData(params ulong[] rollups)
+    {
+        byte[] data = new byte[(3 + rollups.Length) * 32];
+        data[63] = 0x40;
+        BinaryPrimitives.WriteUInt64BigEndian(data.AsSpan(88), (ulong)rollups.Length);
+        for (int i = 0; i < rollups.Length; i++)
+        {
+            BinaryPrimitives.WriteUInt64BigEndian(data.AsSpan(120 + i * 32), rollups[i]);
+        }
+
+        return data;
+    }
+
+    private static EezL1Log BatchPosted(ulong index, Hash256 transaction, params ulong[] rollups) => new()
     {
         Address = Registry,
         Topics = [L1BatchScanner.BatchPostedTopic, Keccak.Zero],
-        Data = [],
-        BlockNumber = block,
+        Data = BatchPostedData(rollups is [] ? [RollupId] : rollups),
+        BlockNumber = BlockNumber,
         BlockHash = BlockHash,
         TransactionHash = transaction,
         TransactionIndex = index,

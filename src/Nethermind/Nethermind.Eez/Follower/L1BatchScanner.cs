@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -135,6 +136,7 @@ public sealed class L1BatchScanner(IEezL1Api l1, Address registry, ulong rollupI
     /// batch of their own with an <c>executeL2Txs</c> for our rollup, so failing on it would let them stop every follower.
     /// Its roots stay in the window of the batch that queued them.
     /// </summary>
+    /// <exception cref="EezFollowerException">A direct call to the registry that our rollup's <c>BatchPosted</c> log lists does not decode.</exception>
     private async Task<L1Batch?> Batch(EezL1Log log, CancellationToken token)
     {
         EezL1Transaction transaction = await l1.GetTransactionByBlockHashAndIndex(log.BlockHash, log.TransactionIndex, token)
@@ -144,18 +146,60 @@ public sealed class L1BatchScanner(IEezL1Api l1, Address registry, ulong rollupI
             throw new L1SourceIncompleteException(log.BlockNumber, $"Transaction {log.TransactionIndex} of L1 block {log.BlockHash} is not {log.TransactionHash}: L1 reorganized during the scan.");
         }
 
+        ulong[] posted = PostedRollupIds(log, validate: true);
+        bool ourDirectPost = Array.IndexOf(posted, rollupId) >= 0 && transaction.To == registry && transaction.Input.Length >= sizeof(uint)
+            && BinaryPrimitives.ReadUInt32BigEndian(transaction.Input) == EezCalldata.PostAndVerifyBatchSelector;
         PostBatch decoded;
         try
         {
             decoded = EezCalldata.DecodePostedBatch(transaction.Input, validate: true);
         }
-        catch (EezAbiException e)
+        catch (EezAbiException e) when (!ourDirectPost)
         {
             if (_logger.IsDebug) _logger.Debug($"Skipping batch {log.TransactionHash} in L1 block {log.BlockNumber}, which is not a postAndVerifyBatch call: {e.Message}");
             return null;
         }
+        catch (EezAbiException e)
+        {
+            throw new EezFollowerException($"Batch {log.TransactionHash} in L1 block {log.BlockNumber} posts rollup {rollupId} with calldata that does not decode: {e.Message}", e);
+        }
+
+        if (ourDirectPost)
+        {
+            EnsurePostedRollups(decoded, posted, log);
+        }
 
         return L1Batch.Of(decoded, decoded.CallData, rollupId, log.BlockNumber, log.BlockHash, log.TransactionHash, log.TransactionIndex);
+    }
+
+    /// <summary>The rollups a <c>BatchPosted</c> log lists.</summary>
+    /// <exception cref="EezFollowerException">The log data does not decode.</exception>
+    public static ulong[] PostedRollupIds(in EezL1Log log, bool validate)
+    {
+        try
+        {
+            return EezCalldata.DecodeBatchPostedRollupIds(log.Data, validate);
+        }
+        catch (EezAbiException e)
+        {
+            throw new EezFollowerException($"The BatchPosted log of {log.TransactionHash} in L1 block {log.BlockNumber} does not decode: {e.Message}", e);
+        }
+    }
+
+    /// <exception cref="EezFollowerException">The batch does not list exactly the rollups its <c>BatchPosted</c> log lists.</exception>
+    public static void EnsurePostedRollups(PostBatch batch, ulong[] posted, in EezL1Log log)
+    {
+        RollupProofSystems[] listed = batch.RollupIdsWithProofSystems;
+        bool same = listed.Length == posted.Length;
+        for (int i = 0; same && i < listed.Length; i++)
+        {
+            same = listed[i].RollupId == posted[i];
+        }
+
+        if (!same)
+        {
+            throw new EezFollowerException($"Batch {log.TransactionHash} in L1 block {log.BlockNumber} lists other rollups than its BatchPosted log.");
+        }
     }
 
     /// <exception cref="L1SourceIncompleteException">The logs of one block number come from two forks of it: the reads straddled a reorg.</exception>

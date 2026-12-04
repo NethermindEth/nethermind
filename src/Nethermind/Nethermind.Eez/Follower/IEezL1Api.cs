@@ -102,6 +102,7 @@ public readonly struct EezL1Log
 public readonly struct EezL1Transaction
 {
     public Hash256 Hash { get; init; }
+    public Address? To { get; init; }
     public byte[] Input { get; init; }
 
     /// <summary>The versioned hashes of the blobs the transaction carries; none for a transaction without blobs.</summary>
