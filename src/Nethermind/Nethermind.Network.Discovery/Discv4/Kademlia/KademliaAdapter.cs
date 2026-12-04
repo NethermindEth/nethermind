@@ -88,7 +88,9 @@ public class KademliaAdapter(
 
         await RefreshRemoteRecordIfNewer(node, pong.EnrSequence, token);
         if (token.IsCancellationRequested) return false;
-        if (ShouldPublishCandidate(node))
+        // A missing verdict fail-closes on purpose: recording liveness again after this wait
+        // would clear a refresh generation armed in between.
+        if (ShouldPublishCandidate(nodeSession))
         {
             PublishNode(node, nodeSession, signedPing: null, pong.EnrSequence);
         }
@@ -263,7 +265,9 @@ public class KademliaAdapter(
 
         await RefreshRemoteRecordIfNewer(receiver, pong.EnrSequence, token);
         if (token.IsCancellationRequested) return false;
-        if (ShouldPublishCandidate(receiver))
+        // A missing verdict fail-closes on purpose: recording liveness again after this wait
+        // would clear a refresh generation armed in between.
+        if (ShouldPublishCandidate(session))
         {
             PublishNode(receiver, session, signedPing: null, pong.EnrSequence);
         }
@@ -515,6 +519,19 @@ public class KademliaAdapter(
         return true;
     }
 
+    /// <summary>Checks whether the freshly bonded peer may be offered as a peer candidate.</summary>
+    /// <param name="session">The session carrying the bonding pong's receipt-time verdict.</param>
+    /// <returns>Whether the carried verdict admits the peer; missing verdicts never admit.</returns>
+    /// <remarks>
+    /// The table owns the only bucket-aware subnet verdict, so a bucket-rejected endpoint must not
+    /// reach the candidate stream even though the table-wide probe in NodeSource would still admit it.
+    /// The gate consumes the verdict carried when the bonding pong arrived and never records liveness
+    /// itself, as recording receipt-time evidence again after the ENR wait would clear a refresh
+    /// generation armed in between. The inbound-ping gate below instead records once at handling time.
+    /// </remarks>
+    private static bool ShouldPublishCandidate(NodeSession session) =>
+        session.TryGetBondVerdict(out BucketAddResult verdict) && verdict != BucketAddResult.Rejected;
+
     private bool ShouldPublishCandidate(Node node) =>
         // The table owns the only bucket-aware subnet verdict, so a bucket-rejected endpoint must not
         // reach the candidate stream even though the table-wide probe in NodeSource would still admit it.
@@ -643,7 +660,13 @@ public class KademliaAdapter(
 
                 NodeSession responseSession = GetSession(node);
                 responseSession.RecordStatsForIncomingMsg(msg);
-                nodeHealthTracker.Value.OnIncomingMessageFrom(node);
+                BucketAddResult verdict = nodeHealthTracker.Value.OnIncomingMessageFrom(node);
+                if (msgType is MsgType.Pong)
+                {
+                    // The outbound publish gate runs after an ENR round-trip; carry the receipt-time
+                    // verdict on the session so the gate never replays this liveness after that wait.
+                    responseSession.SetBondVerdict(verdict);
+                }
                 return;
             }
 
