@@ -12,6 +12,7 @@ using Nethermind.Consensus.ExecutionRequests;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
 using Nethermind.Core.Container;
+using Nethermind.Core.Extensions;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.TransactionProcessing;
@@ -50,7 +51,11 @@ public class PrewarmerModule(IBlocksConfig blocksConfig) : Module
                 // Singleton so that all child env share the same caches. Note: this module is applied per-processing
                 // module, so singleton here is like scoped but exclude inner prewarmer lifetime.
                 .AddSingleton<PreBlockCaches>()
-                .AddSingleton<PrecompileCaches>()
+                .AddSingleton<PrecompileCaches>(ctx => new PrecompileCaches(
+                    ctx.Resolve<IPrecompileProvider>(),
+                    ctx.Resolve<PreBlockCachesConfig>(),
+                    blocksConfig.PrecompileCacheMaxKilobytes.KiB,
+                    ctx.Resolve<ILogManager>()))
                 .AddSingleton<IPrewarmerState, PreBlockCaches>(static caches => new PrewarmerState(caches, isPrewarmer: false))
                 .AddScoped<IBlockCachePreWarmer, BlockCachePreWarmer>()
                 // System-contract access-list hints the prewarmer warms alongside tx addresses.

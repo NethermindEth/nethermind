@@ -8,7 +8,6 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
-using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
 using Nethermind.Core.Collections;
@@ -55,13 +54,12 @@ public sealed partial class PrecompileCaches
     /// <summary> Bounded by entry count and by <see cref="MaxSurvivingEntryBytes"/>, and is never cleared. </summary>
     private readonly ClockCache<Key, Result<byte[]>> _survivingCache;
 
-    // ReSharper disable once UnusedMember.Global - used by DI
     /// <summary> Caches the results of every precompile from <paramref name="precompileProvider"/> that supports caching. </summary>
-    public PrecompileCaches(IPrecompileProvider precompileProvider, PreBlockCachesConfig config, IBlocksConfig blocksConfig, ILogManager? logManager = null)
-        : this(precompileProvider, config, blocksConfig.PrecompileCacheMaxKilobytes.KiB, logManager) { }
-
-    /// <summary> Byte-exact budget, bypassing <see cref="IBlocksConfig.PrecompileCacheMaxKilobytes"/>. </summary>
-    internal PrecompileCaches(IPrecompileProvider precompileProvider, PreBlockCachesConfig config, long maxBytes, ILogManager? logManager = null)
+    /// <param name="precompileProvider">Source of the precompiles to cache.</param>
+    /// <param name="config">Per-block cache configuration.</param>
+    /// <param name="maxBytes">Total cache budget in bytes, split across precompiles; 0 or less disables caching.</param>
+    /// <param name="logManager">Optional log manager.</param>
+    public PrecompileCaches(IPrecompileProvider precompileProvider, PreBlockCachesConfig config, long maxBytes, ILogManager? logManager = null)
         : this(maxBytes > 0 ? CacheablePrecompiles(precompileProvider) : [], config, maxBytes, logManager) { }
 
     private PrecompileCaches(List<CacheablePrecompile> precompiles, PreBlockCachesConfig config, long maxBytes, ILogManager? logManager = null)
