@@ -2084,6 +2084,7 @@ public class RetryCacheTests
     }
 
     [Test]
+    [NonParallelizable]
     public async Task Dispose_WaitsForActiveReceiptBeforeDisposingLock()
     {
         using BlockingHashState state = new();
