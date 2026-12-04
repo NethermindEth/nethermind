@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: >-
       ${{ inputs.profile == 'rollupx' && matrix.suite == 'protocol' && 60
           || matrix.suite == 'protocol' && 30
-          || matrix.suite == 'composer' && 35
+          || matrix.suite == 'composer' && 40
           || inputs.profile == 'rollupx' && !startsWith(matrix.suite, 'embedded-') && 24
           || (matrix.suite == 'wave-mixed' || matrix.suite == 'wave-state-chaining') && 20 || 15 }}
     env:

@@ -47,6 +47,12 @@ public class RollupXWindowsTests
         Assert.That(() => RollupXWindows.Fit(Window, (0, 0), blobLimit, SessionLimits.None with { MessageBytes = messageBytes }, RollupId, SyncInterval),
             Throws.TypeOf<EezSequencerException>());
 
+    [TestCase(None, None, 0UL, 1024 * 1024 * 1024 + 1024 * 1024L, TestName = "ReplyBytes_NothingAdvertised_KeepsToTheLocalWindow")]
+    [TestCase(None, 1_000UL, 0UL, 2_000 + 1024 * 1024L, TestName = "ReplyBytes_FrameLimit_BoundsTheReply")]
+    [TestCase(10_000UL, None, 9_000UL, 2_000 + 1024 * 1024L, TestName = "ReplyBytes_MostOfTheWindowUsed_BoundsTheReplyToTheRest")]
+    public void ReplyBytes_Limits_BoundsTheBufferedReply(ulong requestBytes, ulong messageBytes, ulong used, long expected) =>
+        Assert.That(RollupXWindows.ReplyBytes(new SessionLimits(None, requestBytes, None, messageBytes), used), Is.EqualTo(expected));
+
     [Test]
     public async Task ReadL1_FollowerHoldsTheMiddle_ReusesItAndReadsOnlyTheRest()
     {

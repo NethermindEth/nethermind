@@ -220,6 +220,22 @@ public class RollupXComposerTests
         Assert.That((await observing.Task.WaitAsync(TimeSpan.FromSeconds(5))).IsCancellationRequested, Is.True, "the batch is watched only for a few slots past its own");
     }
 
+    [Test]
+    public async Task Advance_BuilderDoesNotAnswerBeforeTheSlot_ObservesTheBatchOnL1()
+    {
+        _poster.Submit(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            await Task.Delay(Timeout.Infinite, call.ArgAt<CancellationToken>(2));
+            return 0UL;
+        });
+        RollupXComposer composer = Composer(settleBlocks: 6);
+
+        await composer.Advance(_heads, L1Block(10), CancellationToken.None);
+        await composer.Settling.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await _poster.Received(1).Observe(Arg.Any<Hash256>(), 12, Arg.Any<BundleTarget>(), Arg.Any<ValueHash256>(), Arg.Any<CancellationToken>());
+    }
+
     /// <returns>The token the batch is then observed with, until it is cancelled.</returns>
     private TaskCompletionSource<CancellationToken> ObserveUntilCancelled()
     {

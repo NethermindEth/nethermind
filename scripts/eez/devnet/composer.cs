@@ -13,11 +13,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
-// Settles the live RollupX devnet with the candidate composer and a 2-of-2 quorum registered on L1: the candidate prover
-// and the upstream one. Each batch must be posted by the candidate's poster with both proofs; with one prover down the
-// composer must send nothing, and it must settle again once that prover is back.
+// Settles the live RollupX devnet with the candidate composer and a mixed 2-of-3 quorum registered on L1: the candidate
+// prover and two upstream ones. Each batch must be posted by the candidate's poster with a quorum of proofs; with one
+// upstream prover down the candidate and the other must still settle, with both down the composer must send nothing,
+// and it must settle again once one is back.
 if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("The composer test requires Linux.");
-using var lifetime = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+using var lifetime = new CancellationTokenSource(TimeSpan.FromMinutes(20));
 var token = lifetime.Token;
 var enclave = Env("KURTOSIS_ENCLAVE");
 var results = Path.Combine(Env("EEZ_CI_RESULT_DIR"), "composer");
@@ -26,7 +27,10 @@ Directory.CreateDirectory(results);
 var suffix = Guid.NewGuid().ToString("N")[..12];
 string[] containers = ["eez-composer-" + suffix, "eez-composer-prover-" + suffix];
 var report = new JsonObject();
-Process? upstreamProver = null;
+// Quorum members, by index into the members and the upstream provers' processes.
+const int Candidate = 0, UpstreamA = 1, UpstreamB = 2;
+// Indexed by member; the candidate's entry stays empty, as it runs in a container.
+var upstreamProvers = new Process?[3];
 try
 {
     var l1 = await Endpoint("el-1-reth-lighthouse", "rpc");
@@ -53,7 +57,7 @@ try
         Path.Combine(Env("EEZ_UPSTREAM"), "contracts/out/ECDSAProofSystem.sol/ECDSAProofSystem.json"), token))!;
     var bytecode = artifact["bytecode"]!["object"]!.GetValue<string>();
     var members = new List<(string Key, string Attester, string System, string Vkey, int Port)>();
-    for (var i = 0; i < 2; i++)
+    for (var i = 0; i < 3; i++)
     {
         var key = NewKey();
         var attester = await Address(key);
@@ -84,15 +88,23 @@ try
             ["RUST_LOG"] = "info"
         };
     var image = Env("EEZ_PROOF_SIGNER_IMAGE");
-    var candidate = Prover(members[0]);
-    candidate["EEZ_CI_H2C_BIND"] = $"127.0.0.1:{members[0].Port}";
+    var candidate = Prover(members[Candidate]);
+    candidate["EEZ_CI_H2C_BIND"] = $"127.0.0.1:{members[Candidate].Port}";
     await Run("docker", ["run", "-d", "--init", "--name", containers[1], "--network", "host",
         "--mount", $"type=bind,src={l2Genesis},dst=/out/l2-genesis.json,readonly",
         "--mount", $"type=bind,src={l1Genesis},dst=/genesis/genesis.json,readonly",
         .. candidate.SelectMany(static e => new[] { "--env", $"{e.Key}={e.Value}" }),
         image, "--listen-addr=0.0.0.0:50061", "--chain-config=/out/l2-genesis.json", "--l1-chain-config=/genesis/genesis.json"]);
-    var upstreamArguments = new[] { $"--listen-addr=127.0.0.1:{members[1].Port}", $"--chain-config={l2Genesis}", $"--l1-chain-config={l1Genesis}" };
-    upstreamProver = Spawn("eez-proof-signer", upstreamArguments, Prover(members[1]), Path.Combine(results, "upstream-prover.log"));
+    void StartUpstream(int member) => upstreamProvers[member] = Spawn("eez-proof-signer",
+        [$"--listen-addr=127.0.0.1:{members[member].Port}", $"--chain-config={l2Genesis}", $"--l1-chain-config={l1Genesis}"],
+        Prover(members[member]), Path.Combine(results, $"upstream-prover-{member}.log"));
+    async Task StopUpstream(int member)
+    {
+        upstreamProvers[member]!.Kill(entireProcessTree: true);
+        await upstreamProvers[member]!.WaitForExitAsync(token);
+    }
+    StartUpstream(UpstreamA);
+    StartUpstream(UpstreamB);
     foreach (var member in members) await Listening(member.Port);
 
     var data = Path.Combine(work, "composer");
@@ -126,10 +138,9 @@ try
         "--JsonRpc.EnginePort", FreePort().ToString(), "--Network.P2PPort", FreePort().ToString(), "--Metrics.Enabled", "false"]);
     report["startBlock"] = start;
 
-    // Both members must have proven every batch: the manager accepts it only with two proofs, from the two systems the
-    // composer asks.
+    // The manager accepts a batch only with a quorum of proofs from registered systems, which the calldata names.
     var topic = await Cast(["keccak", "BatchPosted(bytes32,uint64[])"]);
-    async Task<JsonArray> Settled(int count, TimeSpan timeout)
+    async Task<JsonArray> Settled(int count, int from, TimeSpan timeout, Func<string[], bool> proven)
     {
         var deadline = Stopwatch.StartNew();
         while (true)
@@ -138,17 +149,19 @@ try
             if (batches.Length >= count)
             {
                 var verified = new JsonArray();
-                foreach (var hash in batches)
+                foreach (var hash in batches[from..])
                 {
                     var receipt = JsonNode.Parse(await Cast(["receipt", hash, "--json", "--rpc-url", l1]))!;
                     var input = (await Cast(["tx", hash, "input", "--rpc-url", l1])).ToLowerInvariant();
+                    var systems = members.Select(static m => m.System).Where(system => input.Contains(system[2..].ToLowerInvariant(), StringComparison.Ordinal)).ToArray();
                     if (receipt["status"]!.GetValue<string>() != "0x1" ||
                         !string.Equals(receipt["from"]!.GetValue<string>(), poster, StringComparison.OrdinalIgnoreCase) ||
                         !string.Equals(receipt["to"]!.GetValue<string>(), registry, StringComparison.OrdinalIgnoreCase) ||
                         !receipt["logs"]!.AsArray().Any(log => log!["topics"]![0]!.GetValue<string>() == topic) ||
-                        !members.All(m => input.Contains(m.System[2..].ToLowerInvariant(), StringComparison.Ordinal)))
-                        throw new InvalidOperationException($"Batch {hash} is not the poster's settlement with a proof from each member.");
-                    verified.Add(new JsonObject { ["hash"] = hash, ["l1Block"] = receipt["blockNumber"]!.GetValue<string>() });
+                        !proven(systems))
+                        throw new InvalidOperationException($"Batch {hash} is not the poster's settlement with the expected proofs: {string.Join(',', systems)}.");
+                    verified.Add(new JsonObject { ["hash"] = hash, ["l1Block"] = receipt["blockNumber"]!.GetValue<string>(),
+                        ["proofSystems"] = new JsonArray([.. systems.Select(static system => (JsonNode)system)]) });
                 }
                 return verified;
             }
@@ -156,11 +169,17 @@ try
             await Task.Delay(TimeSpan.FromSeconds(5), token);
         }
     }
-    var settled = await Settled(2, TimeSpan.FromMinutes(8));
-    report["settled"] = settled;
+    async Task<int> Count() => Checks.SettledBatch().Matches(await ComposerLog()).Select(static m => m.Groups[1].Value).Distinct().Count();
+    bool Mixed(string[] systems) => systems.Contains(members[Candidate].System) && systems.Contains(members[UpstreamA].System);
+    report["settled"] = await Settled(2, 0, TimeSpan.FromMinutes(8), static systems => systems.Length >= 2);
 
-    upstreamProver.Kill(entireProcessTree: true);
-    await upstreamProver.WaitForExitAsync(token);
+    // A batch signed before an outage may still land in the next two blocks.
+    await StopUpstream(UpstreamB);
+    await Blocks(l1, 2);
+    var settled = await Count();
+    report["oneDown"] = await Settled(settled + 1, settled, TimeSpan.FromMinutes(4), Mixed);
+
+    await StopUpstream(UpstreamA);
     await Blocks(l1, 2);
     var nonce = await Cast(["nonce", poster, "--rpc-url", l1]);
     var failures = Checks.Retried().Count(await ComposerLog());
@@ -170,10 +189,12 @@ try
     if (Checks.Retried().Count(await ComposerLog()) <= failures) throw new InvalidOperationException("The composer did not try to settle without a quorum.");
     report["withoutQuorum"] = new JsonObject { ["fromBlock"] = from, ["toBlock"] = await Cast(["block-number", "--rpc-url", l1]), ["nonce"] = nonce };
 
-    upstreamProver = Spawn("eez-proof-signer", upstreamArguments, Prover(members[1]), Path.Combine(results, "upstream-prover.log"));
-    report["recovered"] = (await Settled(settled.Count + 1, TimeSpan.FromMinutes(4)))[^1]!.DeepClone();
+    settled = await Count();
+    StartUpstream(UpstreamA);
+    await Listening(members[UpstreamA].Port);
+    report["recovered"] = await Settled(settled + 1, settled, TimeSpan.FromMinutes(4), Mixed);
     report["result"] = "pass";
-    Console.WriteLine($"Composer settled {settled.Count + 1} batches with both proofs and sent nothing without a quorum.");
+    Console.WriteLine($"Composer settled {settled + 1} batches with a mixed 2-of-3 quorum and sent nothing below it.");
     return 0;
 }
 catch (Exception error)
@@ -186,7 +207,8 @@ catch (Exception error)
 finally
 {
     using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-    if (upstreamProver is { HasExited: false }) upstreamProver.Kill(entireProcessTree: true);
+    foreach (var prover in upstreamProvers)
+        if (prover is { HasExited: false }) prover.Kill(entireProcessTree: true);
     foreach (var (container, name) in containers.Zip(new[] { "composer.log", "candidate-prover.log" }))
     {
         var logs = await ScriptProcess.Run("docker", ["logs", container], cleanup.Token);
@@ -196,10 +218,11 @@ finally
     await File.WriteAllTextAsync(Path.Combine(results, "composer.json"), report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), cleanup.Token);
 }
 
+// Without the console colors that wrap the logged values.
 async Task<string> ComposerLog()
 {
     var logs = await ScriptProcess.Run("docker", ["logs", containers[0]], token);
-    return logs.Output + logs.Error;
+    return Checks.Color().Replace(logs.Output + logs.Error, "");
 }
 
 async Task<string> Endpoint(string service, string port)
@@ -286,8 +309,11 @@ static partial class Checks
     [GeneratedRegex("(?m)^\\s*poster_key:\\s*\"?(0x[0-9a-fA-F]{64})\"?\\s*$", RegexOptions.CultureInvariant, 1000)]
     internal static partial Regex PosterKey();
 
-    [GeneratedRegex("Batch (0x[0-9a-f]{64}) settled L2 blocks \\d+-\\d+ in L1 block \\d+ with 2 proofs", RegexOptions.CultureInvariant, 1000)]
+    [GeneratedRegex("Batch (0x[0-9a-f]{64}) settled L2 blocks \\d+-\\d+ in L1 block \\d+ with [2-9] proofs", RegexOptions.CultureInvariant, 1000)]
     internal static partial Regex SettledBatch();
+
+    [GeneratedRegex("\\x1B\\[[0-9;]*m", RegexOptions.CultureInvariant, 1000)]
+    internal static partial Regex Color();
 
     [GeneratedRegex("failed; the next window retries", RegexOptions.CultureInvariant, 1000)]
     internal static partial Regex Retried();

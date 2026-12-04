@@ -43,7 +43,8 @@ internal sealed partial class RollupXModule
             .AddSingleton<IQuorumRegistrationReader, IEezL1Api, ILogManager>((l1, logManager) =>
                 new QuorumRegistrationReader(l1, new Address(config.RegistryAddress!), config.RollupId, logManager))
             .AddKeyedSingleton<IJsonRpcClient>(BuilderRpcClientKey, ctx =>
-                new BasicJsonRpcClient(new Uri(config.L1BuilderRpcUrl!), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>()))
+                new BasicJsonRpcClient(new Uri(config.L1BuilderRpcUrl!), ctx.Resolve<IJsonSerializer>(), ctx.Resolve<ILogManager>(),
+                    TimeSpan.FromMilliseconds(timing.L1BlockTimeMs)))
             .AddSingleton<IL1PostingApi>(static ctx => new L1PostingApi(ctx.ResolveKeyed<IJsonRpcClient>(EezModule.L1RpcClientKey),
                 ctx.ResolveKeyed<IJsonRpcClient>(BuilderRpcClientKey), ctx.Resolve<IJsonSerializer>()))
             .AddSingleton<IPostBatchPoster, IL1PostingApi, IEezL1Api, IKeyStore, ILogManager>((posting, l1, keyStore, logManager) =>

@@ -13,6 +13,7 @@ using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Logging;
 using BlockWitness = Nethermind.Eez.Prove.BlockWitness;
+using ValueHash256 = Nethermind.Core.Crypto.ValueHash256;
 
 namespace Nethermind.Eez.Proving;
 
@@ -163,31 +164,64 @@ internal readonly record struct SessionLimits(ulong Blocks, ulong RequestBytes, 
 
     public static SessionLimits None => new(ulong.MaxValue, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue);
 
-    /// <summary>The tightest limits of the attesters that take at least a Sync interval.</summary>
+    /// <summary>
+    /// The limits a quorum of the registered attesters takes, see <see cref="Tightest"/>, and the registration narrowed to
+    /// the attesters asked for a batch within them, see <see cref="Asked"/>.
+    /// </summary>
     /// <remarks>
     /// An attester that does not answer within the timeout, or takes fewer blocks than one Sync interval, could not attest
     /// any batch, so its limits are left out, as the reference composer leaves it out of the quorum.
     /// </remarks>
-    public static async Task<SessionLimits> Of(IReadOnlyList<IAttester> attesters, ulong syncInterval, ILogger logger, CancellationToken token)
+    /// <param name="registration">Which of <paramref name="attesters"/> are asked, and how many proofs a batch takes.</param>
+    public static async Task<(SessionLimits Limits, QuorumRegistration Asked)> Of(IReadOnlyList<IAttester> attesters, QuorumRegistration registration,
+        ulong syncInterval, ILogger logger, CancellationToken token)
     {
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(ReadTimeout);
         Task<CapabilitiesResponse?>[] reads = new Task<CapabilitiesResponse?>[attesters.Count];
         for (int i = 0; i < reads.Length; i++)
         {
-            reads[i] = attesters[i] is StreamingAttester attester ? Read(attester, logger, timeout.Token, token) : Task.FromResult<CapabilitiesResponse?>(null);
+            reads[i] = attesters[i] is StreamingAttester attester && registration.VerificationKeys[i] != default
+                ? Read(attester, logger, timeout.Token, token)
+                : Task.FromResult<CapabilitiesResponse?>(null);
         }
 
-        await Task.WhenAll(reads);
-        (Address, CapabilitiesResponse?)[] answers = new (Address, CapabilitiesResponse?)[reads.Length];
-        for (int i = 0; i < answers.Length; i++) answers[i] = (attesters[i].ProofSystem, reads[i].Result);
-        return Tightest(answers, syncInterval, logger);
+        CapabilitiesResponse?[] read = await Task.WhenAll(reads);
+        (Address, CapabilitiesResponse?)[] answers = new (Address, CapabilitiesResponse?)[read.Length];
+        for (int i = 0; i < answers.Length; i++) answers[i] = (attesters[i].ProofSystem, read[i]);
+        SessionLimits limits = Tightest(answers, registration.Threshold, syncInterval, logger);
+        return (limits, Asked(registration, answers, limits, logger));
     }
 
-    /// <summary>The tightest of <paramref name="answers"/> from attesters that take at least a Sync interval.</summary>
-    internal static SessionLimits Tightest(IEnumerable<(Address ProofSystem, CapabilitiesResponse? Capabilities)> answers, ulong syncInterval, ILogger logger)
+    /// <summary>
+    /// <paramref name="registration"/> without the attesters that advertise less than <paramref name="limits"/>, which would
+    /// refuse a batch sized to them; one that did not answer is still asked.
+    /// </summary>
+    /// <param name="answers">By attester, in the order of <paramref name="registration"/>'s keys.</param>
+    internal static QuorumRegistration Asked(QuorumRegistration registration, IReadOnlyList<(Address ProofSystem, CapabilitiesResponse? Capabilities)> answers,
+        SessionLimits limits, ILogger logger)
     {
-        SessionLimits limits = None;
+        ValueHash256[] keys = [.. registration.VerificationKeys];
+        for (int i = 0; i < keys.Length; i++)
+        {
+            if (keys[i] == default || answers[i].Capabilities is not { } c || (c.MaxWindowBlocks >= limits.Blocks && c.MaxRequestBytes >= limits.RequestBytes
+                && c.MaxRequestWitnessItems >= limits.WitnessItems && c.MaxMessageBytes >= limits.MessageBytes)) continue;
+            keys[i] = default;
+            if (logger.IsDebug) logger.Debug($"Attester {answers[i].ProofSystem} takes less than the batch's limits; it is not asked.");
+        }
+
+        return registration with { VerificationKeys = keys };
+    }
+
+    /// <summary>
+    /// The tightest limits of the <paramref name="threshold"/> attesters in <paramref name="answers"/> taking the most bytes,
+    /// of those that take at least a Sync interval, or of all of them when there are no more.
+    /// </summary>
+    /// <remarks>A batch needs only a quorum, so an attester beyond it that takes less does not shrink the batch for the others.</remarks>
+    internal static SessionLimits Tightest(IEnumerable<(Address ProofSystem, CapabilitiesResponse? Capabilities)> answers, int threshold, ulong syncInterval,
+        ILogger logger)
+    {
+        List<CapabilitiesResponse> usable = [];
         foreach ((Address proofSystem, CapabilitiesResponse? c) in answers)
         {
             if (c is null) continue;
@@ -197,6 +231,15 @@ internal readonly record struct SessionLimits(ulong Blocks, ulong RequestBytes, 
                 continue;
             }
 
+            usable.Add(c);
+        }
+
+        usable.Sort(static (a, b) => (b.MaxRequestBytes, b.MaxMessageBytes, b.MaxRequestWitnessItems, b.MaxWindowBlocks)
+            .CompareTo((a.MaxRequestBytes, a.MaxMessageBytes, a.MaxRequestWitnessItems, a.MaxWindowBlocks)));
+        SessionLimits limits = None;
+        for (int i = 0; i < Math.Min(usable.Count, Math.Max(threshold, 1)); i++)
+        {
+            CapabilitiesResponse c = usable[i];
             limits = new(Math.Min(limits.Blocks, c.MaxWindowBlocks), Math.Min(limits.RequestBytes, c.MaxRequestBytes),
                 Math.Min(limits.WitnessItems, c.MaxRequestWitnessItems), Math.Min(limits.MessageBytes, c.MaxMessageBytes));
         }

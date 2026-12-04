@@ -73,8 +73,10 @@ public class StreamingProverTests
         Assert.That(prover.Sent, Is.EqualTo(new[] { "v1", "v2" }), "an upgraded prover's identity reaches the sessions after its capabilities are read again");
     }
 
-    [Test]
-    public void Tightest_AttesterTakingLessThanASyncInterval_IsLeftOut()
+    [TestCase(3, 120UL, 500UL, TestName = "Tightest_AttesterTakingLessThanASyncInterval_IsLeftOut")]
+    [TestCase(1, 120UL, 2_000UL, TestName = "Tightest_QuorumOfOne_TakesTheAttesterTakingTheMostBytes")]
+    [TestCase(2, 120UL, 1_000UL, TestName = "Tightest_SmallerAttesterBeyondTheQuorum_DoesNotShrinkTheBatch")]
+    public void Tightest_Answers_SizesTheBatchForAQuorum(int threshold, ulong blocks, ulong bytes)
     {
         (Address, CapabilitiesResponse?)[] answers =
         [
@@ -82,10 +84,30 @@ public class StreamingProverTests
             (TestItem.AddressB, Capabilities(blocks: 5, bytes: 10)),
             (TestItem.AddressC, Capabilities(blocks: 120, bytes: 2_000)),
             (TestItem.AddressD, null),
+            (TestItem.AddressE, Capabilities(blocks: 300, bytes: 500)),
         ];
 
-        Assert.That(SessionLimits.Tightest(answers, syncInterval: 6, LimboLogs.Instance.GetClassLogger<StreamingProverTests>()),
-            Is.EqualTo(new SessionLimits(120, 1_000, 1_000, 1_000)), "the attester that cannot take one Sync interval could not attest any batch");
+        Assert.That(SessionLimits.Tightest(answers, threshold, syncInterval: 6, LimboLogs.Instance.GetClassLogger<StreamingProverTests>()),
+            Is.EqualTo(new SessionLimits(blocks, bytes, bytes, bytes)));
+    }
+
+    [Test]
+    public void Asked_AttesterTakingLessThanTheLimits_IsNotAsked()
+    {
+        ValueHash256[] keys = [Keccak.Compute("a"), Keccak.Compute("b"), Keccak.Compute("c"), default];
+        (Address, CapabilitiesResponse?)[] answers =
+        [
+            (TestItem.AddressA, Capabilities(blocks: 300, bytes: 1_000)),
+            (TestItem.AddressB, Capabilities(blocks: 300, bytes: 500)),
+            (TestItem.AddressC, null),
+            (TestItem.AddressD, Capabilities(blocks: 300, bytes: 1_000)),
+        ];
+
+        QuorumRegistration asked = SessionLimits.Asked(new QuorumRegistration(2, keys), answers, new SessionLimits(120, 1_000, 1_000, 1_000),
+            LimboLogs.Instance.GetClassLogger<StreamingProverTests>());
+
+        Assert.That(asked.VerificationKeys, Is.EqualTo(new[] { keys[0], default, keys[2], default }),
+            "an attester that would refuse the batch is not asked; one whose limits are unknown still is");
     }
 
     private static CapabilitiesResponse Capabilities(ulong blocks, ulong bytes) =>

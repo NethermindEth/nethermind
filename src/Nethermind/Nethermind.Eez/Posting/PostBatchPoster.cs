@@ -91,7 +91,7 @@ public sealed class PostBatchPoster(
         ulong nonce = nonceRead.Result ?? throw new L1SourceIncompleteException(0, $"L1 does not serve the nonce of poster {settings.Poster}.");
         UInt256 baseFee = latestRead.Result?.BaseFeePerGas ?? throw new L1SourceIncompleteException(0, "L1 does not serve the latest base fee.");
         UInt256? blobFee = blobs is null ? null
-            : UInt256.Max((blobFeeRead.Result ?? throw new L1SourceIncompleteException(0, "L1 does not serve the blob base fee.")) * 2, UInt256.One);
+            : UInt256.Max((await blobFeeRead ?? throw new L1SourceIncompleteException(0, "L1 does not serve the blob base fee.")) * 2, UInt256.One);
         (UInt256 tip, UInt256 maxFee) = Fees(nonce, baseFee * 2 + settings.PriorityFee);
         Transaction transaction = new()
         {
@@ -188,8 +188,14 @@ public sealed class PostBatchPoster(
                 throw new PostException($"The builder refused the bundle for L1 block {block}: {answer.ErrorMessage}");
             }
 
+            // Without the mempool to fall back on, the builder is asked again for the next batch, as it may serve bundles by then.
+            if (settings.BundlesOnly)
+            {
+                throw new PostException($"The builder does not serve eth_sendBundle, and the batch for L1 block {block} must not land unpinned.");
+            }
+
             _bundlesUnsupported = true;
-            if (!settings.BundlesOnly && _logger.IsWarn) _logger.Warn("The builder does not serve eth_sendBundle; batches go to the mempool, without atomicity or a slot pin.");
+            if (_logger.IsWarn) _logger.Warn("The builder does not serve eth_sendBundle; batches go to the mempool, without atomicity or a slot pin.");
         }
 
         if (settings.BundlesOnly)

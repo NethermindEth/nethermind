@@ -34,8 +34,8 @@ internal sealed record ComposerPolicy(ulong SettleBlocks, ulong MaxBlocks, ulong
 /// anchor L1 settled past, or whose terminal block a reorg replaced, while it was being proven is dropped before
 /// submission, and the attempt ends as soon as the follower's safe head leaves the anchor. A submitted batch is watched
 /// until its own receipt tells whether it settled, since another composer may settle the same window, but no more than
-/// <see cref="ObservedSlots"/> L1 slots past its target. A window is as long as the attesters take in one session and
-/// its blobs fit in one transaction.
+/// <see cref="ObservedSlots"/> L1 slots past its target; a builder that has not answered by the slot is not waited for.
+/// A window is as long as the attesters take in one session and its blobs fit in one transaction.
 /// </remarks>
 internal sealed class RollupXComposer(
     IBlockTree blockTree,
@@ -93,7 +93,8 @@ internal sealed class RollupXComposer(
     {
         try
         {
-            SessionLimits limits = await SessionLimits.Of(quorum.Attesters, policy.SyncInterval, _logger, token);
+            QuorumRegistration registration = await registrations.Read(quorum.Attesters, token);
+            (SessionLimits limits, QuorumRegistration asked) = await SessionLimits.Of(quorum.Attesters, registration, policy.SyncInterval, _logger, token);
             PreparedWindow window = await windows.Prepare(anchor, terminal, limits, token);
             EezL1Block parent = await NextL1Block(token);
             BundleTarget target = new(parent.Number + 1, parent.Timestamp + timing.L1BlockTimeMs / 1000);
@@ -105,7 +106,7 @@ internal sealed class RollupXComposer(
                 return;
             }
 
-            Attestation[] attestations = await quorum.Attest(request, await registrations.Read(quorum.Attesters, token), target, token);
+            Attestation[] attestations = await quorum.Attest(request, asked, target, token);
             PostBatch batch = AttestationQuorum.Attested(request.Batch, request.RollupId, attestations);
             SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), request.RollupX!.Sidecar, token);
 
@@ -117,10 +118,22 @@ internal sealed class RollupXComposer(
                 return;
             }
 
-            ulong block = await poster.Submit([signed.Raw], target, stopping);
-            TimeSpan observed = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) + TimeSpan.FromMilliseconds(timing.L1BlockTimeMs * ObservedSlots) - clock.UtcNowOffset;
+            ulong block = target.Block;
+            using (CancellationTokenSource sending = CancellationTokenSource.CreateLinkedTokenSource(stopping))
+            {
+                sending.CancelAfter(Until(target.Timestamp, 0));
+                try
+                {
+                    block = await poster.Submit([signed.Raw], target, sending.Token);
+                }
+                catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+                {
+                    if (_logger.IsWarn) _logger.Warn($"The builder did not answer for batch {signed.Hash} by its slot; L1 tells whether it landed.");
+                }
+            }
+
             using CancellationTokenSource observing = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-            observing.CancelAfter(observed > TimeSpan.Zero ? observed : TimeSpan.Zero);
+            observing.CancelAfter(Until(target.Timestamp, ObservedSlots));
             PostResult result;
             try
             {
@@ -150,6 +163,13 @@ internal sealed class RollupXComposer(
         {
             if (_logger.IsWarn) _logger.Warn($"Settling L2 blocks {anchor.Number + 1}-{terminal} failed; the next window retries: {e.Message}");
         }
+    }
+
+    /// <returns>How long until <paramref name="slots"/> L1 slots past <paramref name="timestamp"/>, or zero once that passed.</returns>
+    private TimeSpan Until(ulong timestamp, uint slots)
+    {
+        TimeSpan left = DateTimeOffset.FromUnixTimeSeconds((long)timestamp) + TimeSpan.FromMilliseconds(timing.L1BlockTimeMs * slots) - clock.UtcNowOffset;
+        return left > TimeSpan.Zero ? left : TimeSpan.Zero;
     }
 
     /// <returns>Why the batch no longer settles what it was proven for, or <see langword="null"/> while it still does.</returns>

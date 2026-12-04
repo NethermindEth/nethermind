@@ -103,6 +103,6 @@ python3 "$HERE/prepare.py" report --directory "$EEZ_CI_RESULT_DIR" --revision "$
 if [[ "$profile" == rollupx ]]; then
     python3 "$HERE/prepare.py" follower-report --directory "$EEZ_CI_RESULT_DIR" --revision "$GITHUB_SHA" --image-id "$follower_image_id"
     if [[ "$EEZ_SUITE" == composer ]]; then
-        timeout --kill-after=5s 16m dotnet run --file "$HERE/composer.cs"
+        timeout --kill-after=5s 21m dotnet run --file "$HERE/composer.cs"
     fi
 fi

@@ -76,6 +76,9 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
 
     private const ulong BlobBytes = BlobStream.FieldElementsPerBlob * BlobStream.BytesPerFieldElement + FieldBytes;
 
+    /// <summary>The most witness bytes a window holds when the attesters take more, as the reference signer takes by default.</summary>
+    private const ulong MaxWindowBytes = 512 * 1024 * 1024;
+
     /// <summary>The hex JSON of a witness besides its payload.</summary>
     private const ulong JsonBytes = 1024 * 1024;
 
@@ -100,7 +103,6 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             throw new EezSequencerException($"Block {anchor.Number + 1} does not build on the settled block {anchor.Hash}.");
         }
 
-        long maxJson = (long)(Math.Min(limits.MessageBytes, (int.MaxValue - JsonBytes) / 2) * 2 + JsonBytes);
         List<byte[]> rlp = [];
         List<FrontWitness> witnessed = [];
         (ulong Bytes, ulong Items) session = (0, 0);
@@ -110,7 +112,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             FrontWitness witness;
             try
             {
-                witness = await FrontWitness.Read(witnesses, serializer, next.Hash!, maxJson, token)
+                witness = await FrontWitness.Read(witnesses, serializer, next.Hash!, ReplyBytes(limits, session.Bytes), token)
                     ?? throw new EezSequencerException($"The witness RPC does not serve block {next.Number} {next.Hash}.");
             }
             catch (HttpRequestException e) when (rlp.Count > 0)
@@ -121,7 +123,7 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
 
             (ulong bytes, ulong items) = Size(encoded, witness);
             session = (session.Bytes + bytes, session.Items + items);
-            if (bytes > limits.MessageBytes || session.Bytes > limits.RequestBytes || session.Items > limits.WitnessItems) break;
+            if (bytes > limits.MessageBytes || session.Bytes > WindowBytes(limits) || session.Items > limits.WitnessItems) break;
             rlp.Add(encoded);
             witnessed.Add(witness);
         }
@@ -204,6 +206,13 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
         return chain;
     }
 
+    /// <returns>The most JSON bytes a witness reply is buffered to: what one frame and the rest of the window hold.</returns>
+    /// <param name="used">The witness bytes the window already holds.</param>
+    internal static long ReplyBytes(SessionLimits limits, ulong used) =>
+        (long)(Math.Min(limits.MessageBytes, WindowBytes(limits) - used) * 2 + JsonBytes);
+
+    private static ulong WindowBytes(SessionLimits limits) => Math.Min(limits.RequestBytes, MaxWindowBytes);
+
     /// <returns>The blocks of the longest prefix ending on a Sync block whose batch fits, and its blobs.</returns>
     /// <param name="l1Headers">The L1 headers the window carries, up to the posting parent.</param>
     /// <remarks>Every L1 header is counted in the largest frame too, since the terminal bridges on to the parent.</remarks>
@@ -225,9 +234,11 @@ internal sealed class RollupXWindows(IBlockTree blockTree, NativeParentHistory h
             if (window.Blocks[n - 1].Number % syncInterval != 0) continue;
             (ulong bytes, ulong items, ulong frame) = prefixes[n - 1];
             if (bytes > limits.RequestBytes || items > limits.WitnessItems || frame > limits.MessageBytes) continue;
-            byte[][] blobs = BlobStream.Pack(RollupXAnchorBatch.Stream(rollupId, window.Blocks[..n]));
-            ulong blobBytes = (ulong)blobs.Length * BlobBytes;
-            if ((ulong)blobs.Length <= blobLimit && blobBytes + SessionBytes <= limits.MessageBytes && bytes + blobBytes <= limits.RequestBytes) return (n, blobs);
+            // Sized as BlobStream.Pack fills them, so only the prefix that fits is packed.
+            byte[] stream = RollupXAnchorBatch.Stream(rollupId, window.Blocks[..n]);
+            ulong count = Math.Max(1, ((ulong)stream.Length + BlobStream.DataBytesPerBlob - 1) / BlobStream.DataBytesPerBlob);
+            ulong blobBytes = count * BlobBytes;
+            if (count <= blobLimit && blobBytes + SessionBytes <= limits.MessageBytes && bytes + blobBytes <= limits.RequestBytes) return (n, BlobStream.Pack(stream));
         }
 
         throw new EezSequencerException(

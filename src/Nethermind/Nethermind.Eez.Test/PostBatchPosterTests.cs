@@ -161,7 +161,9 @@ public class PostBatchPosterTests
         PostBatchPoster poster = Poster(bundlesOnly: true, hasBuilder);
 
         Assert.That(() => poster.Submit([[0x01]], new BundleTarget(11, 1_000), CancellationToken.None), Throws.TypeOf<PostException>());
-        await _posting.Received(hasBuilder ? 1 : 0).SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
+        Assert.That(() => poster.Submit([[0x02]], new BundleTarget(12, 1_012), CancellationToken.None), Throws.TypeOf<PostException>());
+        // A builder that lacked bundles is asked again, as it may have recovered.
+        await _posting.Received(hasBuilder ? 2 : 0).SendBundle(Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<ulong>(), Arg.Any<BundleTarget>(), Arg.Any<CancellationToken>());
         await _posting.DidNotReceiveWithAnyArgs().SendRawTransaction(default!, default);
     }
 
