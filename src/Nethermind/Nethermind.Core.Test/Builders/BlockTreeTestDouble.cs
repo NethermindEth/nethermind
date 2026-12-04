@@ -205,6 +205,7 @@ public class BlockTreeTestDouble : IBlockTree
         Inner?.Accept(blockTreeVisitor, cancellationToken) ?? Task.CompletedTask;
     public virtual (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash) =>
         Inner?.GetInfo(number, blockHash) ?? (null, null);
+    public virtual UInt256? GetTotalDifficulty(BlockHeader header) => Inner?.GetTotalDifficulty(header);
     public virtual ChainLevelInfo? FindLevel(ulong number) => Inner?.FindLevel(number);
     public virtual BlockInfo? FindCanonicalBlockInfo(ulong blockNumber) => Inner?.FindCanonicalBlockInfo(blockNumber);
     public virtual Hash256? FindHash(ulong blockNumber) => Inner?.FindHash(blockNumber);

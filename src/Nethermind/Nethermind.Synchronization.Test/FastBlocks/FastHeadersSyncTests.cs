@@ -11,7 +11,6 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Autofac;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Visitors;
@@ -22,9 +21,13 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Int256;
 using Nethermind.Logging;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.State.Repositories;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -527,7 +530,7 @@ public class FastHeadersSyncTests
         BlockHeader lowestInserted = Build.A.BlockHeader.WithNumber(500).TestObject;
         blockTree.LowestInsertedHeader.Returns(lowestInserted);
         blockTree.FindHeader(lowestInserted.Number, BlockTreeLookupOptions.RequireCanonical).Returns(lowestInserted);
-        blockTree.GetInfo(lowestInserted.Number, lowestInserted.Hash!).Returns((new BlockInfo(lowestInserted.Hash!, 10_000_000), null));
+        blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == lowestInserted.Hash)).Returns((UInt256?)10_000_000);
         blockTree.SyncPivot = (1000, Keccak.Zero);
 
         ISyncReport report = new NullSyncReport();
@@ -1218,6 +1221,39 @@ public class FastHeadersSyncTests
         Assert.That(batch!.EndNumber, Is.EqualTo(pivot.Number));
     }
 
+    [Test]
+    public async Task Resumes_after_restart_from_a_lowest_inserted_header_with_zero_total_difficulty_on_a_chain_where_it_is_always_zero()
+    {
+        CustomSpecProvider specProvider = new(((ForkActivation)0, London.Instance)) { TerminalTotalDifficulty = UInt256.Zero };
+        Block genesis = Build.A.Block.WithNumber(0).WithDifficulty(0).TestObject;
+        BlockHeader lowestInserted = Build.A.BlockHeader.WithNumber(900).WithDifficulty(0).TestObject;
+        TestSyncConfig syncConfig = new()
+        {
+            FastSync = true,
+            PivotNumber = 1000,
+            PivotHash = Keccak.Zero.ToString(),
+            PivotTotalDifficulty = "0",
+        };
+        Func<BlockTreeBuilder> createBuilderOverSharedDbs = SharedDbsBlockTreeBuilderFactory(syncConfig, specProvider);
+
+        BlockTree treeBeforeRestart = createBuilderOverSharedDbs().TestObject;
+        treeBeforeRestart.SuggestBlock(genesis);
+        treeBeforeRestart.TryUpdateMainChain(genesis.Header, true, preloadedBlocks: [genesis]);
+        treeBeforeRestart.Insert(lowestInserted, UInt256.Zero);
+        treeBeforeRestart.LowestInsertedHeader = lowestInserted;
+
+        BlockTreeBuilder builderAfterRestart = createBuilderOverSharedDbs();
+        using HeadersSyncFeed feed = CreateFeed(builderAfterRestart, syncConfig, Substitute.For<IPoSSwitcher>());
+        feed.InitializeFeed();
+        using HeadersSyncBatch? batch = await feed.PrepareRequest();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(builderAfterRestart.TestObject.LowestInsertedHeader?.Number, Is.EqualTo(lowestInserted.Number));
+            Assert.That(batch?.EndNumber, Is.EqualTo(lowestInserted.Number - 1));
+        }
+    }
+
     public enum Reinitialization
     {
         None,
@@ -1837,14 +1873,17 @@ public class FastHeadersSyncTests
         }
     }
 
-    private static Func<BlockTreeBuilder> SharedDbsBlockTreeBuilderFactory(TestSyncConfig syncConfig)
+    private static Func<BlockTreeBuilder> SharedDbsBlockTreeBuilderFactory(TestSyncConfig syncConfig) =>
+        SharedDbsBlockTreeBuilderFactory(syncConfig, MainnetSpecProvider.Instance);
+
+    private static Func<BlockTreeBuilder> SharedDbsBlockTreeBuilderFactory(TestSyncConfig syncConfig, ISpecProvider specProvider)
     {
         TestMemDb blocksDb = new();
         TestMemDb headersDb = new();
         TestMemDb blockNumbersDb = new();
         TestMemDb blockInfoDb = new();
         TestMemDb metadataDb = new();
-        return () => Build.A.BlockTree()
+        return () => Build.A.BlockTree(specProvider)
             .WithoutSettingHead
             .WithBlocksDb(blocksDb)
             .WithHeadersDb(headersDb)
@@ -2472,7 +2511,7 @@ public class FastHeadersSyncTests
         BlockHeader header2 = Build.A.BlockHeader.WithNumber(900).TestObject;
         header2.Difficulty = 10;
         blockTree.FindHeader(header.Number, BlockTreeLookupOptions.RequireCanonical).Returns(header2);
-        blockTree.GetInfo(header2.Number, header2.Hash!).Returns((new BlockInfo(header2.Hash!, 1000), null));
+        blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == header2.Hash)).Returns((UInt256?)1000);
 
         feed.InitializeFeed();
     }

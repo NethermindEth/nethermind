@@ -1176,7 +1176,7 @@ public class SyncPeerPoolTests
     {
         Block best = Build.A.Block.WithNumber(1).TestObject;
         ctx.BlockTree.BestSuggestedHeader.Returns(best.Header);
-        ctx.BlockTree.GetInfo(best.Number, best.Hash!).Returns((new BlockInfo(best.Hash!, 1), null)); // SimpleSyncPeerMock.TotalDifficulty is 1
+        ctx.BlockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == best.Hash)).Returns((UInt256?)1); // SimpleSyncPeerMock.TotalDifficulty is 1
         ctx.BlockTree.FindBlock(best.Hash!, BlockTreeLookupOptions.None).Returns(best);
         TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ctx.Pool.NotifyPeerBlock += (_, _) => finished.TrySetResult();

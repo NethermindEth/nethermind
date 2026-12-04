@@ -6,7 +6,6 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
 using Nethermind.Core;
@@ -719,7 +718,7 @@ namespace Nethermind.Merge.Plugin.Test
 
         private static Block CreateBlockWithTotalDifficulty(Block block, UInt256 totalDifficulty, IBlockTree substituteBlockTree)
         {
-            substituteBlockTree.GetInfo(block.Number, block.Hash!).Returns((new BlockInfo(block.Hash!, totalDifficulty), null));
+            substituteBlockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == block.Hash)).Returns((UInt256?)totalDifficulty);
             return block;
         }
 

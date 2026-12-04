@@ -173,7 +173,7 @@ namespace Nethermind.Synchronization.Test
 
 
         private void SetTotalDifficulty(BlockHeader header, UInt256 totalDifficulty) =>
-            _blockTree.GetInfo(header.Number, header.Hash!).Returns((new BlockInfo(header.Hash!, totalDifficulty), null));
+            _blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == header.Hash)).Returns((UInt256?)totalDifficulty);
 
         private SyncProgressResolver CreateProgressResolver(bool isReceiptFinished, SyncConfig syncConfig)
         {

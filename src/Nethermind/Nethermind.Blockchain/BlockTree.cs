@@ -1992,14 +1992,20 @@ namespace Nethermind.Blockchain
             // We also checking TTD is zero to ensure that block after genesis have zero difficulty
             Genesis?.Difficulty == 0 && SpecProvider.TerminalTotalDifficulty == 0;
 
-        /// <summary>
-        /// Returns the total difficulty of <paramref name="header"/> as the fork choice sees it: recorded in the tree or
-        /// derived from its parent's; <c>null</c> when neither is known.
-        /// </summary>
-        protected UInt256? FindTotalDifficulty(BlockHeader? header) =>
-            header is null ? null
-            : IsTotalDifficultyAlwaysZero() ? UInt256.Zero
-            : this.GetTotalDifficulty(header);
+        protected UInt256? FindTotalDifficulty(BlockHeader? header) => header is null ? null : GetTotalDifficulty(header);
+
+        /// <inheritdoc/>
+        public UInt256? GetTotalDifficulty(BlockHeader header)
+        {
+            if (header.IsGenesis) return header.Difficulty;
+            if (IsTotalDifficultyAlwaysZero()) return UInt256.Zero;
+            if (header.Hash is not null && GetStoredTotalDifficulty(header) is { } totalDifficulty) return totalDifficulty;
+            return header.ParentHash is not null
+                && LoadInfo(header.Number - 1, header.ParentHash, true).Info?.TotalDifficulty is { } parentTotalDifficulty
+                && (!parentTotalDifficulty.IsZero || header.Number == 1)
+                    ? parentTotalDifficulty + header.Difficulty
+                    : null;
+        }
 
         private UInt256? GetStoredTotalDifficulty(BlockHeader header) =>
             LoadInfo(header.Number, header.Hash!, true).Info?.TotalDifficulty is { IsZero: false } totalDifficulty ? totalDifficulty : null;

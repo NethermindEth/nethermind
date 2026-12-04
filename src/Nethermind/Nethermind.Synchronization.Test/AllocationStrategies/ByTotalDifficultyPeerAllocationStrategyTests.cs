@@ -30,7 +30,7 @@ public class ByTotalDifficultyPeerAllocationStrategyTests
         IBlockTree blockTree = Substitute.For<IBlockTree>();
         BlockHeader bestSuggested = Build.A.BlockHeader.WithNumber(1).TestObject;
         blockTree.BestSuggestedHeader.Returns(bestSuggested);
-        blockTree.GetInfo(bestSuggested.Number, bestSuggested.Hash!).Returns((new BlockInfo(bestSuggested.Hash!, 1000), null));
+        blockTree.GetTotalDifficulty(Arg.Is<BlockHeader>(h => h.Hash == bestSuggested.Hash)).Returns((UInt256?)1000);
         blockTree.Head.Returns(Build.A.Block.WithDifficulty(1).TestObject);
 
         Assert.That(Allocate(peers, stats, blockTree), Is.EqualTo(expected));

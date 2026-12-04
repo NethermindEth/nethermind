@@ -60,6 +60,7 @@ namespace Nethermind.Blockchain.Visitors
         }
 
         public bool PreventsAcceptingNewBlocks => true;
+        public bool CalculateTotalDifficultyIfMissing => true;
         public ulong StartLevelInclusive => _startNumber;
 
         public ulong EndLevelExclusive => _startNumber + _blocksToLoad;

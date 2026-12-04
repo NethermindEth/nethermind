@@ -4,7 +4,6 @@
 using System;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Int256;
 
 namespace Nethermind.Blockchain.Find
 {
@@ -35,20 +34,6 @@ namespace Nethermind.Blockchain.Find
             }
 
             return finder.FindBlock(blockHeader.ParentHash, options, blockNumber: blockHeader.Number - 1);
-        }
-
-        /// <summary>
-        /// Returns the total difficulty of <paramref name="header"/> recorded in the block tree, or else its parent's
-        /// recorded total difficulty plus its own difficulty; <c>null</c> when neither is known.
-        /// </summary>
-        /// <remarks>A recorded zero counts as unknown: headers can be stored before their total difficulty is known.</remarks>
-        public static UInt256? GetTotalDifficulty(this IBlockFinder finder, BlockHeader header)
-        {
-            if (header.IsGenesis) return header.Difficulty;
-            if (header.Hash is not null && finder.GetInfo(header.Number, header.Hash).Info?.TotalDifficulty is { IsZero: false } totalDifficulty) return totalDifficulty;
-            return header.ParentHash is not null && finder.GetInfo(header.Number - 1, header.ParentHash).Info?.TotalDifficulty is { IsZero: false } parentTotalDifficulty
-                ? parentTotalDifficulty + header.Difficulty
-                : null;
         }
 
         public static Block? RetrieveHeadBlock(this IBlockFinder finder)

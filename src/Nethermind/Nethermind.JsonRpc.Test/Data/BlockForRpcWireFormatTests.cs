@@ -35,9 +35,9 @@ public class BlockForRpcWireFormatTests
 
         Block cancun = BlockShapes().First().Block;
         yield return new TestCaseData("cancun-skip", new BlockForRpc(cancun, null, includeFullTransactionData: true, MainnetSpecProvider.Instance, skipTxs: true)).SetArgDisplayNames("cancun, no transactions field");
-        yield return new TestCaseData("simulate-full", new SimulateBlockResult<SimulateCallResult>(cancun, includeFullTransactionData: true, MainnetSpecProvider.Instance) { Calls = [] })
+        yield return new TestCaseData("simulate-full", new SimulateBlockResult<SimulateCallResult>(cancun, null, includeFullTransactionData: true, MainnetSpecProvider.Instance) { Calls = [] })
             .SetArgDisplayNames("eth_simulateV1, full");
-        yield return new TestCaseData("simulate-hashes", new SimulateBlockResult<SimulateCallResult>(cancun, includeFullTransactionData: false, MainnetSpecProvider.Instance) { Calls = [] })
+        yield return new TestCaseData("simulate-hashes", new SimulateBlockResult<SimulateCallResult>(cancun, null, includeFullTransactionData: false, MainnetSpecProvider.Instance) { Calls = [] })
             .SetArgDisplayNames("eth_simulateV1, hashes");
 
         AuRaBlockHeader aura = AuRaBlockHeader.UpgradeFrom(Build.A.BlockHeader.WithNumber(5).TestObject);

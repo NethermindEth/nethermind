@@ -5,7 +5,6 @@ using System.Buffers.Binary;
 using Autofac;
 using Microsoft.Win32.SafeHandles;
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Consensus.Processing;

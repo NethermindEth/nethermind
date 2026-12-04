@@ -5,6 +5,7 @@ using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Era1.Exceptions;
+using Nethermind.Int256;
 
 namespace Nethermind.Era1;
 
@@ -16,10 +17,11 @@ public static class KnownHeaders
     /// <summary>
     /// Verifies that <paramref name="block"/> is a header the node expects at its height.
     /// </summary>
-    public static void EnsureMatch(IBlockTree blockTree, Block block)
+    /// <param name="totalDifficulty">The total difficulty the archive records for <paramref name="block"/>, if any.</param>
+    public static void EnsureMatch(IBlockTree blockTree, Block block, UInt256? totalDifficulty)
     {
-        if (!Match(blockTree, block))
-            throw new EraVerificationException($"Block {block.Number} hash {block.Hash} in archive does not match the header already known at that height.");
+        if (!Match(blockTree, block, totalDifficulty))
+            throw new EraVerificationException($"Block {block.Number} hash {block.Hash} or total difficulty in archive does not match the header already known at that height.");
     }
 
     /// <summary>
@@ -54,7 +56,7 @@ public static class KnownHeaders
                 continue;
 
             Block anchor = await ReadBlock(readArchiveBlock, number);
-            EnsureMatch(blockTree, anchor);
+            EnsureMatch(blockTree, anchor, null);
             await EnsureAncestors(number, [anchor.ParentHash!], lowestWithoutHeader.Value, readArchiveBlock, cancellation);
             lowestWithoutHeader = null;
         }
@@ -107,7 +109,7 @@ public static class KnownHeaders
         if (anchorNumber <= to)
         {
             Block anchor = await ReadBlock(readArchiveBlock, anchorNumber);
-            EnsureMatch(blockTree, anchor);
+            EnsureMatch(blockTree, anchor, null);
             expectedHashes = [anchor.ParentHash!];
         }
         else
@@ -171,14 +173,14 @@ public static class KnownHeaders
             : throw new EraImportException($"Unexpected block number {block.Number} in archive, expected {number}.");
     }
 
-    private static bool Match(IBlockTree blockTree, Block block)
+    private static bool Match(IBlockTree blockTree, Block block, UInt256? totalDifficulty)
     {
         ChainLevelInfo? level = blockTree.FindLevel(block.Number);
         if (level is not { BlockInfos.Length: > 0 })
             return true;
 
         if (level.MainChainBlock is { } main)
-            return main.BlockHash == block.Hash;
+            return main.BlockHash == block.Hash && TotalDifficultyMatches(main, totalDifficulty);
 
         bool hasBeaconMain = false;
         foreach (BlockInfo info in level.BlockInfos)
@@ -193,11 +195,14 @@ public static class KnownHeaders
         foreach (BlockInfo info in level.BlockInfos)
         {
             if ((!hasBeaconMain || info.IsBeaconMainChain) && info.BlockHash == block.Hash)
-                return true;
+                return TotalDifficultyMatches(info, totalDifficulty);
         }
 
         return false;
     }
+
+    private static bool TotalDifficultyMatches(BlockInfo known, UInt256? totalDifficulty) =>
+        known.TotalDifficulty.IsZero || totalDifficulty is null || totalDifficulty == known.TotalDifficulty;
 
     private static BlockInfo[] Expected(ChainLevelInfo level)
     {

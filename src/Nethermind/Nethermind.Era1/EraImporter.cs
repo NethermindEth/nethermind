@@ -211,7 +211,7 @@ public class EraImporter(
                 throw new EraImportException($"Unexpected block without a body found for block number {blockNumber}. Archive might be corrupted.");
             }
 
-            KnownHeaders.EnsureMatch(blockTree, block);
+            KnownHeaders.EnsureMatch(blockTree, block, totalDifficulty);
 
             if (suggestFromBlock <= block.Number)
             {

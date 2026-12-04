@@ -1587,6 +1587,8 @@ public class BlockTreeTests
 
         blockTree.Insert(parent, parentTotalDifficulty, BlockTreeInsertHeaderOptions.None);
         blockTree.Insert(child, UInt256.Zero, BlockTreeInsertHeaderOptions.None);
+        // Without a total difficulty, a re-insert keeps the stored one rather than calculating it from the ancestors.
+        blockTree.Insert(parent, null, BlockTreeInsertHeaderOptions.None);
 
         using (Assert.EnterMultipleScope())
         {
@@ -1594,6 +1596,63 @@ public class BlockTreeTests
             Assert.That(blockTree.GetInfo(child.Number, child.Hash!).Info!.TotalDifficulty, Is.EqualTo(UInt256.Zero));
             Assert.That(blockTree.GetTotalDifficulty(child), Is.EqualTo((UInt256?)(parentTotalDifficulty + 3)));
         }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Zero_total_difficulty_is_known_at_a_zero_difficulty_genesis_and_on_chains_where_it_is_always_zero([Values] bool alwaysZero)
+    {
+        CustomSpecProvider specProvider = new(((ForkActivation)0, London.Instance))
+        {
+            TerminalTotalDifficulty = alwaysZero ? UInt256.Zero : null
+        };
+        BlockTree blockTree = Build.A.BlockTree(specProvider).WithoutSettingHead.TestObject;
+        Block genesis = Build.A.Block.WithNumber(0).WithDifficulty(0).TestObject;
+        blockTree.SuggestBlock(genesis);
+        blockTree.TryUpdateMainChain(genesis.Header, true, preloadedBlocks: [genesis]);
+        BlockHeader child = Build.A.BlockHeader.WithParent(genesis.Header).WithDifficulty(5).TestObject;
+        BlockHeader grandchild = Build.A.BlockHeader.WithParent(child).WithDifficulty(7).TestObject;
+
+        UInt256? notInsertedChildTotalDifficulty = blockTree.GetTotalDifficulty(child);
+        blockTree.Insert(child, UInt256.Zero, BlockTreeInsertHeaderOptions.None);
+        blockTree.Insert(grandchild, UInt256.Zero, BlockTreeInsertHeaderOptions.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(notInsertedChildTotalDifficulty, Is.EqualTo((UInt256?)(alwaysZero ? 0 : 5)));
+            Assert.That(blockTree.GetTotalDifficulty(child), Is.EqualTo((UInt256?)(alwaysZero ? 0 : 5)));
+            Assert.That(blockTree.GetTotalDifficulty(grandchild), alwaysZero ? Is.EqualTo((UInt256?)UInt256.Zero) : Is.Null);
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
+    public async Task Visitor_calculating_missing_total_difficulty_stores_it_before_visiting_each_block()
+    {
+        BlockTree blockTree = Build.A.BlockTree().OfChainLength(1).TestObject;
+        Block genesis = blockTree.Head!;
+        Block block1 = Build.A.Block.WithParent(genesis).WithDifficulty(2).TestObject;
+        Block block2 = Build.A.Block.WithParent(block1).WithDifficulty(3).TestObject;
+        foreach (Block block in (Block[])[block1, block2])
+        {
+            blockTree.Insert(block.Header, UInt256.Zero, BlockTreeInsertHeaderOptions.None);
+            blockTree.Insert(block);
+        }
+
+        IBlockTreeVisitor visitor = Substitute.For<IBlockTreeVisitor>();
+        visitor.CalculateTotalDifficultyIfMissing.Returns(true);
+        visitor.StartLevelInclusive.Returns(1ul);
+        visitor.EndLevelExclusive.Returns(3ul);
+        List<UInt256?> totalDifficultiesWhenVisited = [];
+        visitor.VisitBlock(Arg.Any<Block>(), Arg.Any<CancellationToken>()).Returns(callInfo =>
+        {
+            Block block = callInfo.Arg<Block>();
+            totalDifficultiesWhenVisited.Add(blockTree.GetInfo(block.Number, block.Hash!).Info!.TotalDifficulty);
+            return Task.FromResult(BlockVisitOutcome.None);
+        });
+
+        await blockTree.Accept(visitor, CancellationToken.None);
+
+        UInt256 genesisTotalDifficulty = genesis.Difficulty;
+        Assert.That(totalDifficultiesWhenVisited, Is.EqualTo(new UInt256?[] { genesisTotalDifficulty + 2, genesisTotalDifficulty + 5 }));
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]

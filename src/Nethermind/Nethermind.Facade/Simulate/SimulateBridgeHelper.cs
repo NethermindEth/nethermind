@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Nethermind.Blockchain;
-using Nethermind.Blockchain.Find;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
 using Nethermind.Core;
@@ -149,7 +148,11 @@ public class SimulateBridgeHelper(IBlocksConfig blocksConfig, ISpecProvider spec
             }
             blockFinalized?.Invoke(processedBlock);
 
-            output.Add(new SimulateBlockResult<TTrace>(processedBlock, payload.ReturnFullTransactionObjects, specProvider)
+            // Same rule as BlockForRpcFactory: only chains with no merge configured report totalDifficulty.
+            UInt256? totalDifficulty = specProvider.MergeBlockNumber is null && specProvider.TerminalTotalDifficulty is null
+                ? blockTree?.GetTotalDifficulty(processedBlock.Header)
+                : null;
+            output.Add(new SimulateBlockResult<TTrace>(processedBlock, totalDifficulty, payload.ReturnFullTransactionObjects, specProvider)
             {
                 Calls = [.. tracer.BuildResult()],
             });

@@ -172,7 +172,7 @@ public sealed class EraImporter(
             if (block.IsBodyMissing)
                 throw new EraImportException($"Block {number} body is missing — archive may be corrupted.");
 
-            KnownHeaders.EnsureMatch(blockTree, block);
+            KnownHeaders.EnsureMatch(blockTree, block, totalDifficulty);
 
             if (suggestFromBlock <= block.Number)
             {

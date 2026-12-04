@@ -158,6 +158,9 @@ public class StatelessBlockTree : IBlockTree, IBlockhashCache, IHeaderFinder
     public (BlockInfo? Info, ChainLevelInfo? Level) GetInfo(ulong number, Hash256 blockHash)
         => throw new NotSupportedException();
 
+    public UInt256? GetTotalDifficulty(BlockHeader header)
+        => throw new NotSupportedException();
+
     public ChainLevelInfo? FindLevel(ulong number)
         => throw new NotSupportedException();
 

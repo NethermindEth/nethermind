@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Nethermind.Blockchain.Visitors;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Int256;
 
 namespace Nethermind.Blockchain
 {
@@ -65,6 +66,12 @@ namespace Nethermind.Blockchain
                         }
                         else
                         {
+                            if (visitor.CalculateTotalDifficultyIfMissing && GetStoredTotalDifficulty(block.Header) is null)
+                            {
+                                UInt256 totalDifficulty = CalculateTotalDifficulty(block.Header);
+                                if (Logger.IsTrace) Logger.Trace($"Setting TD for block {block.Number} to {totalDifficulty}.");
+                                UpdateOrCreateLevel(block.Number, new BlockInfo(block.Hash, totalDifficulty), keepExistingMetadata: true);
+                            }
                             if (await VisitBlock(visitor, block, cancellationToken)) break;
                         }
                     }

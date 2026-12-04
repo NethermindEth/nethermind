@@ -680,15 +680,31 @@ public class EraImporterTest
         await using IContainer ctx = EraTestModule.BuildContainerBuilderWithBlockTreeOfLength(10).Build();
         IBlockTree blockTree = ctx.Resolve<IBlockTree>();
         Block block = blockTree.FindBlock(5, BlockTreeLookupOptions.None)!;
-        KnownHeaders.EnsureMatch(blockTree, block);
+        KnownHeaders.EnsureMatch(blockTree, block, null);
 
         // Under one byte per call: absorbs one-off JIT and tiering allocations on this thread, while any per-call allocation fails.
         const int calls = 100_000;
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < calls; i++)
-            KnownHeaders.EnsureMatch(blockTree, block);
+            KnownHeaders.EnsureMatch(blockTree, block, null);
 
         Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.LessThan(calls));
+    }
+
+    [Test]
+    public async Task EnsureMatch_ArchiveTotalDifficulty_MustMatchKnownTotalDifficulty([Values] bool matching)
+    {
+        await using IContainer ctx = EraTestModule.BuildContainerBuilderWithBlockTreeOfLength(10).Build();
+        IBlockTree blockTree = ctx.Resolve<IBlockTree>();
+        Block block = blockTree.FindBlock(5, BlockTreeLookupOptions.None)!;
+        UInt256 knownTotalDifficulty = blockTree.GetTotalDifficulty(block.Header)!.Value;
+
+        void Check() => KnownHeaders.EnsureMatch(blockTree, block, matching ? knownTotalDifficulty : knownTotalDifficulty + 1);
+
+        if (matching)
+            Assert.That(Check, Throws.Nothing);
+        else
+            Assert.That(Check, Throws.TypeOf<EraVerificationException>());
     }
 
     private sealed class FindLevelCountingBlockTree(IBlockTree inner) : BlockTreeTestDouble(inner)
