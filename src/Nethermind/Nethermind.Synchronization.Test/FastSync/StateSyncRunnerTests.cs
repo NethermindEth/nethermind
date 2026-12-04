@@ -38,6 +38,8 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
     [TestCase(48UL, 16UL, true)]
     [TestCase(63UL, 16UL, true)]
     [TestCase(64UL, 16UL, false)]
+    [TestCase(80UL, 48UL, true)]
+    [TestCase(81UL, 48UL, false)]
     public async Task Starts_a_state_sync_round_only_within_the_union_of_state_nodes_windows(
         ulong distanceFromTarget,
         ulong headerStateDistance,
