@@ -111,6 +111,7 @@ public class PatriciaTreeSyncStore(
         IScopedTrieStore verificationStore = rootNodeData is null
             ? rawStore
             : new StagedRootTrieStore(rawStore, stateRoot, rootNodeData);
+        verificationStore = new HashVerifyingTrieStore(verificationStore);
         StateTree stateTree = new(verificationStore, logManager)
         {
             RootHash = stateRoot
@@ -192,6 +193,30 @@ public class PatriciaTreeSyncStore(
 
         public ICommitter BeginCommit(TrieNode? root, WriteFlags writeFlags = WriteFlags.None) =>
             inner.BeginCommit(root, writeFlags);
+    }
+
+    private sealed class HashVerifyingTrieStore(ITrieNodeResolver inner) : IScopedTrieStore
+    {
+        public TrieNode FindCachedOrUnknown(in TreePath path, Hash256 hash) => inner.FindCachedOrUnknown(in path, hash);
+
+        public byte[]? LoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) =>
+            VerifyHash(inner.LoadRlp(in path, hash, flags), hash);
+
+        public byte[]? TryLoadRlp(in TreePath path, Hash256 hash, ReadFlags flags = ReadFlags.None) =>
+            VerifyHash(inner.TryLoadRlp(in path, hash, flags), hash);
+
+        public ITrieNodeResolver GetStorageTrieNodeResolver(Hash256? address) =>
+            new HashVerifyingTrieStore(inner.GetStorageTrieNodeResolver(address));
+
+        public INodeStorage.KeyScheme Scheme => inner.Scheme;
+
+        public ICommitter BeginCommit(TrieNode? root, WriteFlags writeFlags = WriteFlags.None) =>
+            throw new NotSupportedException("Trie verification uses a read-only resolver.");
+
+        // Embedded children are covered by the parent RLP hash. A mismatch is reported through the visitor's
+        // existing missing-node accounting, without decoding the hash-referenced bytes.
+        private static byte[]? VerifyHash(byte[]? rlp, Hash256 expectedHash) =>
+            rlp is null || ValueKeccak.Compute(rlp) == expectedHash.ValueHash256 ? rlp : null;
     }
 
     private class PatriciaVerificationContext(
