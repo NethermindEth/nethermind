@@ -68,7 +68,7 @@ public class XdcBeaconSyncStrategy(
         if (_rewardBodiesAvailable) return true;
 
         ulong pivotNumber = _syncConfig.PivotNumber;
-        if (!_syncConfig.FastSync || pivotNumber == 0 || _blockTree.Head?.Number > pivotNumber)
+        if (!_syncConfig.FastSync || pivotNumber == 0 || IsHeadPastPivotRewards(pivotNumber))
             return _rewardBodiesAvailable = true;
 
         if (_nextHeaderToCheck is null)
@@ -89,7 +89,12 @@ public class XdcBeaconSyncStrategy(
                 break;
 
             if (!_blockTree.HasBlock(header.Number, header.Hash!))
+            {
+                if (!_syncConfig.DownloadBodiesInFastSync || header.Number < _syncConfig.AncientBodiesBarrierCalc)
+                    return ReleaseWithoutBodies(header, pivotNumber);
+
                 return WaitFor(header, pivotNumber);
+            }
 
             if (header.Number == 0) break;
 
@@ -101,6 +106,24 @@ public class XdcBeaconSyncStrategy(
         }
 
         if (_logger.IsInfo) _logger.Info($"Bodies below pivot {pivotNumber} needed for the first epoch rewards are stored; full sync can start.");
+        _nextHeaderToCheck = null;
+        return _rewardBodiesAvailable = true;
+    }
+
+    /// <remarks>
+    /// Epoch switches are at most one epoch length apart in blocks, so a head two epochs past the pivot has processed
+    /// every reward that reads bodies below the pivot. A head only just past the pivot doesn't release the hold: full
+    /// sync may have run for a moment before the pivot state showed up as synced.
+    /// </remarks>
+    private bool IsHeadPastPivotRewards(ulong pivotNumber) =>
+        _blockTree.Head?.Header is XdcBlockHeader head
+        && head.Number >= pivotNumber + 2 * _specProvider.GetXdcSpec(head).EpochLength;
+
+    private bool ReleaseWithoutBodies(XdcBlockHeader header, ulong pivotNumber)
+    {
+        if (_logger.IsWarn)
+            _logger.Warn($"Block {header.Number} body, needed for the first epoch rewards after pivot {pivotNumber}, is not downloaded with the current {nameof(ISyncConfig.DownloadBodiesInFastSync)} and {nameof(ISyncConfig.AncientBodiesBarrier)} settings, so processing those rewards will fail. Enable body download and set the barrier below {header.Number}.");
+
         _nextHeaderToCheck = null;
         return _rewardBodiesAvailable = true;
     }

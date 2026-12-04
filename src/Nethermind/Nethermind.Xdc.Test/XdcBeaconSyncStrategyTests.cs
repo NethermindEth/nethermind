@@ -19,55 +19,86 @@ namespace Nethermind.Xdc.Test;
 public class XdcBeaconSyncStrategyTests
 {
     private const ulong EpochLength = 45;
-    // The first reward after the pivot reads bodies back to one block above the second epoch switch below the pivot: 46.
-    private const ulong Pivot = 100;
-    private const ulong LowestRequiredBody = 46;
 
-    [Test]
-    public void ShouldBeInBeaconModeControl_PivotStateSynced_HoldsFullSyncUntilRewardBodiesAreStored()
+    // The first reward after the pivot reads bodies back to one block above the second counted epoch switch at or
+    // below the pivot. Switches are at multiples of 45; the one at SwitchBlock + 1 is not counted.
+    [TestCase(100UL, 0UL, 46UL, TestName = "Pivot inside an epoch")]
+    [TestCase(90UL, 0UL, 46UL, TestName = "Pivot is an epoch switch")]
+    [TestCase(100UL, 44UL, 1UL, TestName = "Switch at SwitchBlock + 1 is not counted")]
+    public void ShouldBeInBeaconModeControl_PivotStateSynced_HoldsFullSyncUntilRewardBodiesAreStored(ulong pivot, ulong switchBlock, ulong lowestRequiredBody)
     {
-        Chain chain = new();
+        Chain chain = new(pivot) { SwitchBlock = switchBlock };
         XdcBeaconSyncStrategy strategy = chain.CreateStrategy();
 
         Assert.That(strategy.ShouldBeInBeaconModeControl(), Is.True, "no bodies below the pivot");
 
-        chain.StoreBodies(LowestRequiredBody + 1, Pivot);
-        Assert.That(strategy.ShouldBeInBeaconModeControl(), Is.True, $"body {LowestRequiredBody} missing");
+        chain.StoreBodies(lowestRequiredBody + 1, pivot);
+        Assert.That(strategy.ShouldBeInBeaconModeControl(), Is.True, $"body {lowestRequiredBody} missing");
 
-        chain.StoreBodies(LowestRequiredBody, LowestRequiredBody);
+        chain.StoreBodies(lowestRequiredBody, lowestRequiredBody);
         Assert.That(strategy.ShouldBeInBeaconModeControl(), Is.False, "every needed body stored");
 
         chain.BodiesStored.Clear();
         Assert.That(strategy.ShouldBeInBeaconModeControl(), Is.False, "the release is not revoked");
     }
 
-    [TestCase(false, null, TestName = "Pivot state not synced yet")]
-    [TestCase(true, Pivot + 1, TestName = "Head already past the pivot")]
-    public void ShouldBeInBeaconModeControl_NoGateNeeded_DoesNotHoldFullSync(bool pivotStateSynced, ulong? headNumber)
+    [Test]
+    public void ShouldBeInBeaconModeControl_ParentHeaderMissing_HoldsFullSyncUntilItIsFound()
     {
-        Chain chain = new() { PivotStateSynced = pivotStateSynced };
+        Chain chain = new();
+        chain.StoreBodies(46, 100);
+        chain.MissingHeaders.Add(70);
+        XdcBeaconSyncStrategy strategy = chain.CreateStrategy();
+
+        Assert.That(strategy.ShouldBeInBeaconModeControl(), Is.True);
+
+        chain.MissingHeaders.Clear();
+        Assert.That(strategy.ShouldBeInBeaconModeControl(), Is.False);
+    }
+
+    [Test]
+    public void ShouldBeInBeaconModeControl_HeadJustPastPivot_StillHoldsFullSync()
+    {
+        Chain chain = new();
+        chain.SetHead(Chain.DefaultPivot + 1);
+
+        Assert.That(chain.CreateStrategy().ShouldBeInBeaconModeControl(), Is.True);
+    }
+
+    [TestCase(false, null, true, 0UL, TestName = "Pivot state not synced yet")]
+    [TestCase(true, Chain.DefaultPivot + 2 * EpochLength, true, 0UL, TestName = "Head two epochs past the pivot")]
+    [TestCase(true, null, false, 0UL, TestName = "Bodies not downloaded in fast sync")]
+    [TestCase(true, null, true, 60UL, TestName = "Needed bodies below the ancient bodies barrier")]
+    public void ShouldBeInBeaconModeControl_NoGateNeeded_DoesNotHoldFullSync(bool pivotStateSynced, ulong? headNumber, bool downloadBodies, ulong ancientBodiesBarrier)
+    {
+        Chain chain = new() { PivotStateSynced = pivotStateSynced, DownloadBodies = downloadBodies, AncientBodiesBarrier = ancientBodiesBarrier };
+        if (ancientBodiesBarrier > 0)
+            chain.StoreBodies(ancientBodiesBarrier, Chain.DefaultPivot);
         if (headNumber is not null)
-            chain.BlockTree.Head.Returns(new Block(chain.Headers[(int)headNumber.Value]));
+            chain.SetHead(headNumber.Value);
 
         Assert.That(chain.CreateStrategy().ShouldBeInBeaconModeControl(), Is.False);
     }
 
-    private class Chain
+    private class Chain(ulong pivot = Chain.DefaultPivot)
     {
-        public XdcBlockHeader[] Headers { get; } = new XdcBlockHeader[Pivot + 2];
+        public const ulong DefaultPivot = 100;
+
+        public XdcBlockHeader[] Headers { get; } = CreateHeaders(DefaultPivot + 2 * EpochLength + 1);
         public HashSet<ulong> BodiesStored { get; } = [];
+        public HashSet<ulong> MissingHeaders { get; } = [];
         public IBlockTree BlockTree { get; } = Substitute.For<IBlockTree>();
         public bool PivotStateSynced { get; init; } = true;
+        public bool DownloadBodies { get; init; } = true;
+        public ulong AncientBodiesBarrier { get; init; }
+        public ulong SwitchBlock { get; init; }
 
-        public Chain()
+        private static XdcBlockHeader[] CreateHeaders(ulong count)
         {
-            for (ulong i = 0; i < (ulong)Headers.Length; i++)
-                Headers[i] = Build.A.XdcBlockHeader().WithNumber(i).TestObject;
-
-            BlockTree.FindHeader(Arg.Any<ulong>(), Arg.Any<BlockTreeLookupOptions>()).Returns(ci => Headers[(int)ci.ArgAt<ulong>(0)]);
-            BlockTree.FindHeader(Arg.Any<ulong>()).Returns(ci => Headers[(int)ci.ArgAt<ulong>(0)]);
-            BlockTree.FindHeader(Arg.Any<Hash256>(), Arg.Any<ulong?>()).Returns(ci => Headers[(int)ci.ArgAt<ulong?>(1)!.Value]);
-            BlockTree.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(ci => BodiesStored.Contains(ci.ArgAt<ulong>(0)));
+            XdcBlockHeader[] headers = new XdcBlockHeader[count];
+            for (ulong i = 0; i < count; i++)
+                headers[i] = Build.A.XdcBlockHeader().WithNumber(i).TestObject;
+            return headers;
         }
 
         public void StoreBodies(ulong from, ulong to)
@@ -75,9 +106,23 @@ public class XdcBeaconSyncStrategyTests
             for (ulong i = from; i <= to; i++) BodiesStored.Add(i);
         }
 
+        public void SetHead(ulong number) => BlockTree.Head.Returns(new Block(Headers[(int)number]));
+
         public XdcBeaconSyncStrategy CreateStrategy()
         {
-            ISyncConfig syncConfig = new SyncConfig { FastSync = true, PivotNumber = Pivot };
+            BlockTree.FindHeader(Arg.Any<ulong>(), Arg.Any<BlockTreeLookupOptions>()).Returns(ci => Headers[(int)ci.ArgAt<ulong>(0)]);
+            BlockTree.FindHeader(Arg.Any<ulong>()).Returns(ci => Headers[(int)ci.ArgAt<ulong>(0)]);
+            BlockTree.FindHeader(Arg.Any<Hash256>(), Arg.Any<ulong?>()).Returns(ci =>
+                ci.ArgAt<ulong?>(1)!.Value is var number && !MissingHeaders.Contains(number) ? Headers[(int)number] : null);
+            BlockTree.HasBlock(Arg.Any<ulong>(), Arg.Any<Hash256>()).Returns(ci => BodiesStored.Contains(ci.ArgAt<ulong>(0)));
+
+            ISyncConfig syncConfig = new SyncConfig
+            {
+                FastSync = true,
+                PivotNumber = pivot,
+                DownloadBodiesInFastSync = DownloadBodies,
+                AncientBodiesBarrier = AncientBodiesBarrier
+            };
 
             IStateReader stateReader = Substitute.For<IStateReader>();
             stateReader.HasStateForBlock(Arg.Any<BlockHeader>()).Returns(PivotStateSynced);
@@ -88,7 +133,7 @@ public class XdcBeaconSyncStrategyTests
 
             IXdcReleaseSpec spec = Substitute.For<IXdcReleaseSpec>();
             spec.EpochLength.Returns(EpochLength);
-            spec.SwitchBlock.Returns(0UL);
+            spec.SwitchBlock.Returns(SwitchBlock);
             ISpecProvider specProvider = Substitute.For<ISpecProvider>();
             specProvider.GetSpec(Arg.Any<ForkActivation>()).Returns(spec);
 
