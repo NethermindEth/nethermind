@@ -1996,17 +1996,12 @@ namespace Nethermind.Blockchain
             // We also checking TTD is zero to ensure that block after genesis have zero difficulty
             Genesis?.Difficulty == 0 && SpecProvider.TerminalTotalDifficulty == 0;
 
-        /// <summary>
-        /// Returns the total difficulty of <paramref name="header"/> as the fork choice sees it, from
-        /// <see cref="TotalDifficultyIndex"/>; <c>null</c> when an ancestor it needs is not stored.
-        /// </summary>
-        protected UInt256? FindTotalDifficulty(BlockHeader? header) =>
-            header is null ? null
-            : IsTotalDifficultyAlwaysZero() ? UInt256.Zero
-            : GetTotalDifficulty(header);
+        protected UInt256? FindTotalDifficulty(BlockHeader? header) => header is null ? null : GetTotalDifficulty(header);
 
         /// <inheritdoc/>
-        public UInt256? GetTotalDifficulty(BlockHeader header) => _totalDifficultyIndex.GetTotalDifficulty(header);
+        /// <remarks>Answers from <see cref="TotalDifficultyIndex"/>, except on chains whose total difficulty is always zero.</remarks>
+        public UInt256? GetTotalDifficulty(BlockHeader header) =>
+            IsTotalDifficultyAlwaysZero() ? UInt256.Zero : _totalDifficultyIndex.GetTotalDifficulty(header);
 
         /// <summary>Refuses to create a chain level for a header that does not connect to a block of known total difficulty.</summary>
         private void ThrowIfOrphaned(BlockHeader header)

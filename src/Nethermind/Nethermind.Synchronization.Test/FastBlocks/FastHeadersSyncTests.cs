@@ -20,8 +20,13 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Modules;
 using Nethermind.Logging;
+using Nethermind.Int256;
+using Nethermind.Specs;
+using Nethermind.Specs.Forks;
+using Nethermind.Specs.Test;
 using Nethermind.State.Repositories;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -1203,6 +1208,39 @@ public class FastHeadersSyncTests
         Assert.That(batch!.EndNumber, Is.EqualTo(pivot.Number));
     }
 
+    [Test]
+    public async Task Resumes_after_restart_from_a_lowest_inserted_header_with_zero_total_difficulty_on_a_chain_where_it_is_always_zero()
+    {
+        CustomSpecProvider specProvider = new(((ForkActivation)0, London.Instance)) { TerminalTotalDifficulty = UInt256.Zero };
+        Block genesis = Build.A.Block.WithNumber(0).WithDifficulty(0).TestObject;
+        BlockHeader lowestInserted = Build.A.BlockHeader.WithNumber(900).WithDifficulty(0).TestObject;
+        TestSyncConfig syncConfig = new()
+        {
+            FastSync = true,
+            PivotNumber = 1000,
+            PivotHash = Keccak.Zero.ToString(),
+            PivotTotalDifficulty = "0",
+        };
+        Func<BlockTreeBuilder> createBuilderOverSharedDbs = SharedDbsBlockTreeBuilderFactory(syncConfig, specProvider);
+
+        BlockTree treeBeforeRestart = createBuilderOverSharedDbs().TestObject;
+        treeBeforeRestart.SuggestBlock(genesis);
+        treeBeforeRestart.TryUpdateMainChain(genesis.Header, true, preloadedBlocks: [genesis]);
+        treeBeforeRestart.Insert(lowestInserted);
+        treeBeforeRestart.LowestInsertedHeader = lowestInserted;
+
+        BlockTreeBuilder builderAfterRestart = createBuilderOverSharedDbs();
+        using HeadersSyncFeed feed = CreateFeed(builderAfterRestart, syncConfig);
+        feed.InitializeFeed();
+        using HeadersSyncBatch? batch = await feed.PrepareRequest();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(builderAfterRestart.TestObject.LowestInsertedHeader?.Number, Is.EqualTo(lowestInserted.Number));
+            Assert.That(batch?.EndNumber, Is.EqualTo(lowestInserted.Number - 1));
+        }
+    }
+
     public enum Reinitialization
     {
         None,
@@ -1811,14 +1849,17 @@ public class FastHeadersSyncTests
         }
     }
 
-    private static Func<BlockTreeBuilder> SharedDbsBlockTreeBuilderFactory(TestSyncConfig syncConfig)
+    private static Func<BlockTreeBuilder> SharedDbsBlockTreeBuilderFactory(TestSyncConfig syncConfig) =>
+        SharedDbsBlockTreeBuilderFactory(syncConfig, MainnetSpecProvider.Instance);
+
+    private static Func<BlockTreeBuilder> SharedDbsBlockTreeBuilderFactory(TestSyncConfig syncConfig, ISpecProvider specProvider)
     {
         TestMemDb blocksDb = new();
         TestMemDb headersDb = new();
         TestMemDb blockNumbersDb = new();
         TestMemDb blockInfoDb = new();
         TestMemDb metadataDb = new();
-        return () => Build.A.BlockTree()
+        return () => Build.A.BlockTree(specProvider)
             .WithoutSettingHead
             .WithBlocksDb(blocksDb)
             .WithHeadersDb(headersDb)

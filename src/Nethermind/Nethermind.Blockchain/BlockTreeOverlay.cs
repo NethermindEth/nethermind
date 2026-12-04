@@ -129,7 +129,7 @@ public class BlockTreeOverlay(IReadOnlyBlockTree baseTree, IBlockTree overlayTre
         return overlayInfo.Info is not null || overlayInfo.Level is not null ? overlayInfo : _baseTree.GetInfo(number, blockHash);
     }
 
-    public UInt256? GetTotalDifficulty(BlockHeader header) => _overlayTree.GetTotalDifficulty(header);
+    public UInt256? GetTotalDifficulty(BlockHeader header) => _overlayTree.GetTotalDifficulty(header) ?? _baseTree.GetTotalDifficulty(header);
 
     public ChainLevelInfo? FindLevel(ulong number) => _overlayTree.FindLevel(number) ?? _baseTree.FindLevel(number);
 

@@ -659,7 +659,7 @@ public class McpTransactionToolsTests
         {
             eth.eth_getHeaderByNumber(Arg.Any<BlockParameter>()).Returns(ResultWrapper<BlockHeaderForRpc?>.Success(
                 new BlockHeaderForRpc(block.Header, node.Chain.SpecProvider)));
-            SimulateBlockResult<SimulateCallResult> simulated = new(block, false, node.Chain.SpecProvider)
+            SimulateBlockResult<SimulateCallResult> simulated = new(block, null, false, node.Chain.SpecProvider)
             {
                 Calls = [new SimulateCallResult
                 {

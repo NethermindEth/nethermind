@@ -1582,6 +1582,32 @@ public class BlockTreeTests
     }
 
     [Test, MaxTime(Timeout.MaxTestTime)]
+    public void Zero_total_difficulty_is_known_at_a_zero_difficulty_genesis_and_on_chains_where_it_is_always_zero([Values] bool alwaysZero)
+    {
+        CustomSpecProvider specProvider = new(((ForkActivation)0, London.Instance))
+        {
+            TerminalTotalDifficulty = alwaysZero ? UInt256.Zero : null
+        };
+        BlockTree blockTree = Build.A.BlockTree(specProvider).WithoutSettingHead.TestObject;
+        Block genesis = Build.A.Block.WithNumber(0).WithDifficulty(0).TestObject;
+        blockTree.SuggestBlock(genesis);
+        blockTree.TryUpdateMainChain(genesis.Header, true, preloadedBlocks: [genesis]);
+        BlockHeader child = Build.A.BlockHeader.WithParent(genesis.Header).WithDifficulty(5).TestObject;
+        BlockHeader grandchild = Build.A.BlockHeader.WithParent(child).WithDifficulty(7).TestObject;
+
+        UInt256? notInsertedChildTotalDifficulty = blockTree.GetTotalDifficulty(child);
+        blockTree.Insert(child);
+        blockTree.Insert(grandchild);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(notInsertedChildTotalDifficulty, Is.EqualTo((UInt256?)(alwaysZero ? 0 : 5)));
+            Assert.That(blockTree.GetTotalDifficulty(child), Is.EqualTo((UInt256?)(alwaysZero ? 0 : 5)));
+            Assert.That(blockTree.GetTotalDifficulty(grandchild), Is.EqualTo((UInt256?)(alwaysZero ? 0 : 12)));
+        }
+    }
+
+    [Test, MaxTime(Timeout.MaxTestTime)]
     public void Head_block_gets_updated()
     {
         BlockTree blockTree = BuildBlockTree();

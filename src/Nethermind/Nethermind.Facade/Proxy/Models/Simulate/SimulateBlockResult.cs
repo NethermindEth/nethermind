@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Facade.Eth;
+using Nethermind.Int256;
 
 namespace Nethermind.Facade.Proxy.Models.Simulate;
 
@@ -16,8 +17,8 @@ namespace Nethermind.Facade.Proxy.Models.Simulate;
 /// Serializes <see cref="Calls"/> when used in <c>eth_simulateV1</c>
 /// or <see cref="Traces"/> when used in <c>debug_simulateV1</c>.
 /// </remarks>
-public class SimulateBlockResult<TTrace>(Block source, bool includeFullTransactionData, ISpecProvider specProvider)
-    : BlockForRpc(source, null, includeFullTransactionData, specProvider)
+public class SimulateBlockResult<TTrace>(Block source, UInt256? totalDifficulty, bool includeFullTransactionData, ISpecProvider specProvider)
+    : BlockForRpc(source, totalDifficulty, includeFullTransactionData, specProvider)
 {
     private static bool ShouldSerializeCalls => typeof(TTrace) == typeof(SimulateCallResult);
     private readonly IReadOnlyCollection<TTrace> _calls = [];
