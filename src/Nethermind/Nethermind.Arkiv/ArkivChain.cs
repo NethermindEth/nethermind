@@ -2054,9 +2054,10 @@ public sealed class ArkivChain : IDisposable
     /// A copy is several gigabytes, so a new one is started at most once every <see cref="IArkivConfig.ServedCopyAge"/>
     /// blocks, whether the last one succeeded or failed, and only one runs at a time: peers asking for ever newer ones, or
     /// asking again after a failure, cannot keep the node copying. An attempt is charged at the head when it is queued.
-    /// One that goes on to copy is charged instead, as it ends, at the block it copied or tried to copy, which a reorg
-    /// can have taken below the queued head; one that copies nothing keeps its queued charge. That gate lives as long as
-    /// the process: after a restart it is rebuilt from the newest completed copy alone, so a failed attempt before the
+    /// One that passes the head checks is charged instead, as it ends, at the block it copied or tried to copy, which a
+    /// reorg can have taken below the queued head, even when the free-space check then refused it with nothing written;
+    /// one refused by the head checks keeps its queued charge. That gate lives as long as the process: the first serving
+    /// request after a restart rebuilds it from the newest labelled copy on disk alone, so a failed attempt before the
     /// restart does not delay the next.
     /// </remarks>
     public ArkivStoreCopy? ServedCopy(ulong minNumber)
@@ -2148,7 +2149,8 @@ public sealed class ArkivChain : IDisposable
         {
             // Charged at the block it tried to copy, past the head it was queued at or, after a reorg, below it: the next
             // attempt waits ServedCopyAge blocks from there. Set before this attempt ends, so no request in between starts
-            // another. An attempt refused before it copied anything keeps the head it was queued at.
+            // another. One that failed before it reached the copy keeps the head it was queued at; a failed free-space
+            // check has reached it.
             if (attempted is { } height)
             {
                 lock (_servedLock) _lastCopyAttempt = height;
@@ -2158,7 +2160,8 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Offers the copies already on disk: only those labelled once they were shown to hold their block. A staging
+    /// Offers the copies already on disk, at the first serving request after a start: only those labelled once they were
+    /// shown to hold their block. A staging
     /// directory, or a copy without its label file (published by an earlier build, which labelled a copy by the live
     /// head, or left by a process that stopped before labelling it), is removed. Only names a copy or its staging
     /// directory has are touched: anything else under the directory stays.

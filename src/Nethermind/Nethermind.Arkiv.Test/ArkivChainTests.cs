@@ -1943,7 +1943,8 @@ public class ArkivChainTests
 
         Assert.That(chain.ServedCopy(5), Is.Null);
         Assert.That(() => probe.Calls, Is.EqualTo(1).After(10_000, 10));
-        _ = chain.Account(Address.Zero); // the attempt runs under the execution lock: once that is free, it is over
+        // Returns once the worker has released the execution lock; the worker can finish, and update its charge, later.
+        _ = chain.Account(Address.Zero);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(RequestsStartNoCopy(chain, 5, probe, 1), Is.True, "a burst after the failure starts no copy");
@@ -1984,7 +1985,7 @@ public class ArkivChainTests
         {
             Assert.That(chain.ServedCopy(10), Is.Null);
             Assert.That(() => probe.Calls, Is.EqualTo(2).After(10_000, 10));
-            _ = chain.Account(Address.Zero);
+            _ = chain.Account(Address.Zero); // the worker has released the execution lock
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(RequestsStartNoCopy(chain, 10, probe, 2), Is.True, "a burst after the failure starts no copy");
