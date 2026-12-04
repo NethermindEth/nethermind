@@ -518,6 +518,14 @@ public partial class VirtualMachine<TGasPolicy>(
                 // If the current execution state is the top-level call, finalize tracing and return the result.
                 if (_currentState.IsTopLevel)
                 {
+                    // A precompile may answer with an array it shares beyond this call, such as a cached result or a
+                    // static word; the transaction's caller and tracer get their own copy. Nested outputs are copied
+                    // into the caller's memory.
+                    if (_currentState.IsPrecompile)
+                    {
+                        callResult = WithOwnOutput(in callResult);
+                    }
+
                     // Restore reverted EIP-8037 state gas before the tracer observes the final gas remaining.
                     substate = PrepareTopLevelSubstate(in callResult);
                     if (IsTracingActions)
@@ -913,7 +921,9 @@ public partial class VirtualMachine<TGasPolicy>(
 
         if (IsTracingActions)
         {
-            _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(previousState.Gas), ReturnDataBuffer);
+            // A precompile's output may be an array it shares beyond this call (see WithOwnOutput).
+            _txTracer.ReportActionEnd(TGasPolicy.GetRemainingGas(previousState.Gas),
+                previousState.IsPrecompile ? ReturnDataBuffer.ToArray() : ReturnDataBuffer);
         }
 
         return previousCallOutputLength;
@@ -969,6 +979,13 @@ public partial class VirtualMachine<TGasPolicy>(
         TryChargeAndDepositCode(previousState, gasAvailableForCodeDeposit, ref previousStateSucceeded,
             executionDepositCost, stateDepositCost, invalidCode, callResult.Output);
     }
+
+    /// <summary>The result with its output copied into an array of its own.</summary>
+    private static CallResult WithOwnOutput(scoped in CallResult callResult) =>
+        new(callResult.Output.ToArray(), callResult.PrecompileSuccess, callResult.ShouldRevert, callResult.ExceptionType)
+        {
+            SubstateError = callResult.SubstateError,
+        };
 
     [SkipLocalsInit]
     protected TransactionSubstate PrepareTopLevelSubstate(scoped in CallResult callResult)
