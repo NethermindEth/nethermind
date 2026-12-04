@@ -123,9 +123,9 @@ jobs:
           #
           # Jobs start in matrix order, so the guests with the longest jobs come first.
           GUESTS = [
-              {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 8, "minutes_per_block": 1.7, "block_timeout": "15m"},
+              {"vm": "sp1", "project": "Nethermind.Stateless.Sp1Guest", "max_jobs": 8, "minutes_per_block": 1.8, "block_timeout": "15m"},
               {"vm": "openvm", "project": "Nethermind.Stateless.OpenVMGuest", "max_jobs": 8, "minutes_per_block": 0.1, "block_timeout": "5m"},
-              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 16, "minutes_per_block": 0.15, "block_timeout": "5m"},
+              {"vm": "zisk", "project": "Nethermind.Stateless.ZiskGuest", "max_jobs": 16, "minutes_per_block": 0.17, "block_timeout": "5m"},
           ]
           JOB_MINUTES = 300
           MAX_TIMEOUT_MINUTES = 360
@@ -347,7 +347,8 @@ jobs:
             batch_manifest="$batch_dir/.meta/manifest.json"
 
             echo "Downloading $archive_path"
-            if ! curl -fsSL "$CATALOG_ROOT/$archive_path" -o "$archive"; then
+            # R2 sometimes ends a response early (curl error 18), which plain --retry does not retry
+            if ! curl -fsSL --retry 3 --retry-all-errors "$CATALOG_ROOT/$archive_path" -o "$archive"; then
               record_batch_failure "$archive_name" "failed to download archive"
               continue
             fi
