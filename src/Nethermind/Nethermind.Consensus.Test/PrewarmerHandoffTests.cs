@@ -1420,7 +1420,7 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
                 return reader;
             }),
             minPoolSize: 4, concurrency: 3, parallelExecutionBatchRead: true,
-            ProcessingScope.Resolve<NodeStorageCache>(), caches, LimboLogs.Instance);
+            preBlockCaches: caches, logManager: LimboLogs.Instance);
 
         RunPreWarmCaches(preWarmer, block);
 

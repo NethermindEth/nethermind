@@ -28,15 +28,10 @@ using NUnit.Framework;
 
 namespace Nethermind.Merge.Plugin.Test;
 
-[TestFixture(true)]
-[TestFixture(false)]
-public class ProducedPayloadImportBenchmarks(bool flat) : BaseEngineModuleTests
+public class ProducedPayloadImportBenchmarks : BaseEngineModuleTests
 {
     private const int TransactionCount = 128;
     private static readonly Address Contract = Address.FromNumber(0xc0de);
-
-    protected override MergeTestBlockchain CreateBaseBlockchain(IMergeConfig? mergeConfig = null) =>
-        new(mergeConfig) { UseFlatDb = flat };
 
     [Test, NonParallelizable, Explicit("Measures serving and importing a locally built payload with a remote import of the same wire bytes")]
     public async Task Measure_produced_payload_import([Values] bool logs)
