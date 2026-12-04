@@ -1929,24 +1929,26 @@ public class ArkivChainTests
         Assert.That(reopened.Head, Is.EqualTo((1UL, B(1).Hash!)), "the setting the message names reopens it");
     }
 
-    [Test]
-    public void A_default_location_holding_no_store_is_refused_while_an_earlier_versions_store_exists()
+    [TestCase(false, TestName = "A_note_only_default_is_refused_beside_an_earlier_versions_store_at_either_layout(arkiv_golemdb, early layout empty)")]
+    [TestCase(true, TestName = "A_note_only_default_is_refused_beside_an_earlier_versions_store_at_either_layout(early layout, arkiv_golemdb empty)")]
+    public void A_note_only_default_is_refused_beside_an_earlier_versions_store_at_either_layout(bool earlyLayout)
     {
         DefaultLocations at = NewDefaultLocations();
         try
         {
-            using (ArkivChain earlier = OpenAt(at.Former, at.Relative, _db)) earlier.Execute(B(1), commit: true);
+            string early = Path.Combine(Path.GetDirectoryName(at.Former)!, "arkiv", "golemdb");
+            (string store, string empty) = earlyLayout ? (early, at.Former) : (at.Former, early);
+            using (ArkivChain earlier = OpenAt(store, at.Relative, _db)) earlier.Execute(B(1), commit: true);
+            Directory.CreateDirectory(empty);
             Directory.CreateDirectory(at.Preferred);
             File.WriteAllText(Path.Combine(at.Preferred, "note.txt"), "an operator's note");
-            Dictionary<string, string> recorded = Snapshot(_db);
 
-            InvalidDataException refused = Assert.Throws<InvalidDataException>(() => InDirectory(at.WorkingDirectory, () => OpenWithDefaultStore(at.Relative, _db)).Dispose())!;
+            string message = AssertRefusedUnchanged(at, _db, $"a store at {store}");
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(refused.Message, Does.Contain($"no store at {at.Preferred}").And.Contain($"found a store at {at.Former}").And.Contain("Arkiv.StoreDirectory"));
-                Assert.That(Directory.GetFileSystemEntries(at.Preferred).Select(Path.GetFileName), Is.EqualTo(new[] { "note.txt" }), "nothing is created there");
-                Assert.That(Snapshot(_db), Is.EqualTo(recorded), "nothing is recorded");
+                Assert.That(message, Does.Contain($"{at.Preferred}, which holds no store"));
+                Assert.That(message, Does.Not.Contain($"at {empty}"), "an empty directory is not a store");
             }
         }
         finally
@@ -1956,7 +1958,7 @@ public class ArkivChainTests
     }
 
     [Test]
-    public void A_default_location_holding_another_store_is_refused_while_an_earlier_versions_store_exists()
+    public void An_older_store_of_the_same_chain_at_the_default_is_refused_beside_an_earlier_versions_store()
     {
         DefaultLocations at = NewDefaultLocations();
         try
@@ -1964,26 +1966,17 @@ public class ArkivChainTests
             int created = RabdiFixture.EntityBlockIndexes.First() + 1;
             using (ArkivChain earlier = OpenAt(at.Former, at.Relative, _db))
             {
-                for (int n = 1; n <= created; n++) earlier.Execute(B(n), commit: true);
+                for (int n = 1; n <= created + 1; n++) earlier.Execute(B(n), commit: true);
             }
-            // A genesis store, made with an arkiv database of its own.
-            OpenAt(at.Preferred, at.Relative, new MemDb()).Dispose();
-            Dictionary<string, string> recorded = Snapshot(_db);
-            string[] preferredEntries = Directory.GetFileSystemEntries(at.Preferred);
-            FileInfo data = new(Path.Combine(at.Preferred, "mdbx.dat"));
-            (long Length, DateTime Written) dataBefore = (data.Length, data.LastWriteTimeUtc);
-
-            InvalidDataException refused = Assert.Throws<InvalidDataException>(() => InDirectory(at.WorkingDirectory, () => OpenWithDefaultStore(at.Relative, _db)).Dispose())!;
-
-            data.Refresh();
-            using (Assert.EnterMultipleScope())
+            // The same chain's store a block behind, whose head block the arkiv database has a cached result for.
+            using (ArkivChain older = OpenAt(at.Preferred, at.Relative, new MemDb()))
             {
-                Assert.That(refused.Message, Does.Contain($"the store at {at.Preferred} holds block {RabdiFixture.GenesisHash}, which the arkiv database has not recorded (its head is block {created})")
-                    .And.Contain($"found a store at {at.Former}").And.Contain("Arkiv.StoreDirectory"));
-                Assert.That(Snapshot(_db), Is.EqualTo(recorded), "the managed head and the entity history are unchanged");
-                Assert.That(Directory.GetFileSystemEntries(at.Preferred), Is.EquivalentTo(preferredEntries), "nothing is created there");
-                Assert.That((data.Length, data.LastWriteTimeUtc), Is.EqualTo(dataBefore), "the store's data file is not written");
+                for (int n = 1; n <= created; n++) older.Execute(B(n), commit: true);
             }
+
+            string message = AssertRefusedUnchanged(at, _db, $"a store at {at.Former}");
+
+            Assert.That(message, Does.Contain($"{at.Preferred}, which holds a store too"));
         }
         finally
         {
@@ -1992,7 +1985,63 @@ public class ArkivChainTests
     }
 
     [Test]
-    public void The_default_location_holding_the_recorded_store_opens_beside_an_earlier_versions_store()
+    public void A_held_siblings_store_at_the_default_is_refused_beside_an_earlier_versions_store()
+    {
+        DefaultLocations at = NewDefaultLocations();
+        try
+        {
+            // The recorded branch takes an empty block 2 over the held block 2, whose result stays cached.
+            Block sibling = EmptyAfter(B(1));
+            _tree[sibling.Hash!] = sibling;
+            using (ArkivChain earlier = OpenAt(at.Former, at.Relative, _db, holdHeadBlock: true))
+            {
+                earlier.Execute(B(1), commit: true);
+                earlier.Execute(B(2), commit: true);
+                earlier.Execute(sibling, commit: true);
+                earlier.PrepareBuild(EmptyAfter(sibling).Header);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(earlier.Head, Is.EqualTo((2UL, sibling.Hash!)));
+                    Assert.That(earlier.TryGetResult(B(2).Hash!, out _), Is.True, "the held block's result stays cached");
+                }
+            }
+            using (ArkivChain held = OpenAt(at.Preferred, at.Relative, new MemDb()))
+            {
+                for (int n = 1; n <= 2; n++) held.Execute(B(n), commit: true);
+            }
+
+            AssertRefusedUnchanged(at, _db, $"a store at {at.Former}");
+        }
+        finally
+        {
+            DeleteRunnerBase(at);
+        }
+    }
+
+    [Test]
+    public void A_store_of_another_genesis_at_the_default_is_refused_beside_an_earlier_versions_store()
+    {
+        DefaultLocations at = NewDefaultLocations();
+        try
+        {
+            using (ArkivChain earlier = OpenAt(at.Former, at.Relative, _db)) earlier.Execute(B(1), commit: true);
+            ArkivConfig other = RabdiFixture.Config(_directory);
+            other.StoreDirectory = at.Preferred;
+            other.GenesisFile = Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
+            RabdiFixture.OpenChain(other, new InitConfig { BaseDbPath = at.Relative }, new MemDb(), RabdiFixture.BlockTreeOver(_tree)).Dispose();
+
+            string message = AssertRefusedUnchanged(at, _db, $"a store at {at.Former}");
+
+            Assert.That(message, Does.Contain($"{at.Preferred}, which holds a store too"));
+        }
+        finally
+        {
+            DeleteRunnerBase(at);
+        }
+    }
+
+    [Test]
+    public void The_recorded_store_at_the_default_is_refused_beside_an_earlier_versions_store_until_the_setting_names_it()
     {
         DefaultLocations at = NewDefaultLocations();
         try
@@ -2002,17 +2051,17 @@ public class ArkivChainTests
             {
                 for (int n = 1; n <= 2; n++) current.Execute(B(n), commit: true);
             }
-            LevelLogger logger = new();
 
-            using ArkivChain reopened = InDirectory(at.WorkingDirectory, () => OpenWithDefaultStore(at.Relative, _db, logger.Manager));
+            AssertRefusedUnchanged(at, _db, $"a store at {at.Former}");
 
+            using ArkivChain named = InDirectory(at.WorkingDirectory, () => OpenAt(at.Preferred, at.Relative, _db));
+            (ulong Number, Hash256 Hash) head = named.Head;
+            ArkivBlockResult next = named.Execute(B(3), commit: true);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(reopened.StoreDirectory, Is.EqualTo(at.Preferred));
-                Assert.That(reopened.Head, Is.EqualTo((2UL, B(2).Hash!)));
-                Assert.That(logger.LevelsOf($"{at.Former}, where earlier versions resolved the default against the working directory, is not used"), Is.EqualTo(new[] { "Warn" }));
+                Assert.That(head, Is.EqualTo((2UL, B(2).Hash!)), "the setting chooses the store");
+                Assert.That(next.StateRoot, Is.EqualTo(B(3).StateRoot!));
             }
-            Assert.That(reopened.Execute(B(3), commit: true).StateRoot, Is.EqualTo(B(3).StateRoot!));
         }
         finally
         {
@@ -2020,30 +2069,60 @@ public class ArkivChainTests
         }
     }
 
-    [TestCase((byte)1, TestName = "An_unfinished_restore_beside_an_earlier_versions_store_is_not_recovered_at_the_default_location(pending)")]
-    [TestCase((byte)2, TestName = "An_unfinished_restore_beside_an_earlier_versions_store_is_not_recovered_at_the_default_location(published)")]
-    public void An_unfinished_restore_beside_an_earlier_versions_store_is_not_recovered_at_the_default_location(byte phase)
+    [Test]
+    public void A_pending_adoption_at_the_default_is_kept_while_an_earlier_versions_store_is_refused()
+    {
+        DefaultLocations at = NewDefaultLocations();
+        try
+        {
+            FaultingMemDb db = new();
+            int firstEntity = RabdiFixture.EntityBlockIndexes.First();
+            Block child = RabdiFixture.Blocks[firstEntity];
+            IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+            tree.Head.Returns(child);
+            using (ArkivChain current = OpenAt(at.Preferred, at.Relative, db, holdHeadBlock: true, blockTree: tree))
+            {
+                for (int i = 0; i <= firstEntity; i++) current.Execute(RabdiFixture.Blocks[i], commit: true);
+                // The store adopts the held block; the batch recording it fails.
+                db.FailNextHeadBatch = true;
+                Assert.Throws<IOException>(() => current.PrepareBuild(RabdiFixture.Blocks[firstEntity + 1].Header));
+            }
+            using (ArkivChain earlier = OpenAt(at.Former, at.Relative, new MemDb())) earlier.Execute(B(1), commit: true);
+            Assert.That(db[PendingKey], Is.Not.Null);
+
+            AssertRefusedUnchanged(at, db, $"a store at {at.Former}");
+
+            using ArkivChain named = InDirectory(at.WorkingDirectory, () => OpenAt(at.Preferred, at.Relative, db, blockTree: tree));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(named.Head, Is.EqualTo((child.Number, child.Hash!)), "naming the default recovers the adoption there");
+                Assert.That(db[PendingKey], Is.Null);
+            }
+        }
+        finally
+        {
+            DeleteRunnerBase(at);
+        }
+    }
+
+    [TestCase((byte)1, TestName = "An_unfinished_restore_is_left_as_it_is_while_an_earlier_versions_store_is_refused(pending)")]
+    [TestCase((byte)2, TestName = "An_unfinished_restore_is_left_as_it_is_while_an_earlier_versions_store_is_refused(published)")]
+    public void An_unfinished_restore_is_left_as_it_is_while_an_earlier_versions_store_is_refused(byte phase)
     {
         DefaultLocations at = NewDefaultLocations();
         try
         {
             using (ArkivChain earlier = OpenAt(at.Former, at.Relative, _db)) earlier.Execute(B(1), commit: true);
             OpenAt(at.Preferred, at.Relative, new MemDb()).Dispose();
-            // As a restore an earlier version ran there left it: a backup beside that store, the journal in the database.
+            // A restore's journal in the database, its backup beside the former store and its staging directory beside
+            // the default: recovering it at the default would remove that directory and clear the journal.
             Directory.CreateDirectory(at.Former + ".restore-backup");
+            Directory.CreateDirectory(at.Preferred + ".restore-staging");
             _db[RestoreJournalKey] = [phase];
-            Dictionary<string, string> recorded = Snapshot(_db);
-            string[] preferredEntries = Directory.GetFileSystemEntries(at.Preferred);
 
-            InvalidDataException refused = Assert.Throws<InvalidDataException>(() => InDirectory(at.WorkingDirectory, () => OpenWithDefaultStore(at.Relative, _db)).Dispose())!;
+            string message = AssertRefusedUnchanged(at, _db, $"a store at {at.Former}", $"a restore's backup at {at.Former}.restore-backup");
 
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(refused.Message, Does.Contain($"an unfinished restore left its directories beside {at.Former}").And.Contain("Arkiv.StoreDirectory"));
-                Assert.That(Snapshot(_db), Is.EqualTo(recorded), "the journal and the managed head are unchanged");
-                Assert.That(Directory.Exists(at.Former + ".restore-backup"), Is.True);
-                Assert.That(Directory.GetFileSystemEntries(at.Preferred), Is.EquivalentTo(preferredEntries));
-            }
+            Assert.That(message, Does.Contain("the unfinished restore the arkiv database records is finished or undone at the location set"));
         }
         finally
         {
@@ -2063,24 +2142,47 @@ public class ArkivChainTests
             // the former location, only the backup beside it.
             Directory.Move(at.Former, at.Former + ".restore-backup");
             if (journal) _db[RestoreJournalKey] = [1];
-            Dictionary<string, string> recorded = Snapshot(_db);
 
-            InvalidDataException refused = Assert.Throws<InvalidDataException>(() => InDirectory(at.WorkingDirectory, () => OpenWithDefaultStore(at.Relative, _db)).Dispose())!;
+            string message = AssertRefusedUnchanged(at, _db, $"a restore's backup at {at.Former}.restore-backup", $"Arkiv.StoreDirectory to {at.Former} ");
 
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(refused.Message, Does.Contain(journal ? $"an unfinished restore left its directories beside {at.Former}" : $"no store at {at.Preferred}")
-                    .And.Contain($"found a restore's directories beside {at.Former}").And.Contain("Arkiv.StoreDirectory"));
-                Assert.That(Snapshot(_db), Is.EqualTo(recorded), "the managed head and the journal are unchanged");
-                Assert.That(File.Exists(Path.Combine(at.Former + ".restore-backup", "mdbx.dat")), Is.True, "the backup is left as it is");
-                Assert.That(Directory.Exists(at.Preferred), Is.False, "nothing is created at the default location");
-            }
+            Assert.That(message, Does.Not.Contain($"a store at {at.Former}"));
         }
         finally
         {
             DeleteRunnerBase(at);
         }
     }
+
+    /// <summary>
+    /// Opens with the default location from <paramref name="at"/>'s working directory and expects a refusal that names
+    /// <paramref name="named"/>, the default location and the setting, with nothing created or written anywhere: the
+    /// arkiv database (its journal included) and the files under both bases are as they were. Returns its message.
+    /// </summary>
+    private string AssertRefusedUnchanged(DefaultLocations at, IDb db, params string[] named)
+    {
+        string runnerBase = Path.GetDirectoryName(at.Preferred)!, formerBase = Path.GetDirectoryName(at.Former)!;
+        Dictionary<string, string> recorded = Snapshot(db), runnerFiles = FileContents(runnerBase), formerFiles = FileContents(formerBase);
+
+        InvalidDataException refused = Assert.Throws<InvalidDataException>(() => InDirectory(at.WorkingDirectory, () => OpenWithDefaultStore(at.Relative, db)).Dispose())!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            foreach (string text in named) Assert.That(refused.Message, Does.Contain(text));
+            Assert.That(refused.Message, Does.Contain($"the default store directory is now {at.Preferred}").And.Contain("Set Arkiv.StoreDirectory to"));
+            Assert.That(Snapshot(db), Is.EqualTo(recorded), "the arkiv database, its journal included, is unchanged");
+            Assert.That(FileContents(runnerBase), Is.EqualTo(runnerFiles), "nothing at the default location is created or written");
+            Assert.That(FileContents(formerBase), Is.EqualTo(formerFiles), "nothing at the former location is created or written");
+        }
+        return refused.Message;
+    }
+
+    /// <summary>Every directory and file under <paramref name="root"/>, each file with a hash of its bytes.</summary>
+    private static Dictionary<string, string> FileContents(string root) =>
+        !Directory.Exists(root)
+            ? new() { [string.Empty] = "absent" }
+            : Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories).ToDictionary(
+                entry => Path.GetRelativePath(root, entry),
+                entry => Directory.Exists(entry) ? "directory" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(entry))));
 
     /// <summary>
     /// For a relative database path: where this version puts the store by default (beside the test runner), and where
@@ -2096,11 +2198,11 @@ public class ArkivChainTests
     }
 
     /// <summary>Opens a chain on <paramref name="storeDirectory"/>, as an operator who sets Arkiv.StoreDirectory does.</summary>
-    private ArkivChain OpenAt(string storeDirectory, string relative, IDb db)
+    private ArkivChain OpenAt(string storeDirectory, string relative, IDb db, bool holdHeadBlock = false, IBlockTree? blockTree = null)
     {
-        ArkivConfig config = RabdiFixture.Config(_directory);
+        ArkivConfig config = RabdiFixture.Config(_directory, holdHeadBlock: holdHeadBlock);
         config.StoreDirectory = storeDirectory;
-        return RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = relative }, db, RabdiFixture.BlockTreeOver(_tree));
+        return RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = relative }, db, blockTree ?? RabdiFixture.BlockTreeOver(_tree));
     }
 
     private static T InDirectory<T>(string directory, Func<T> action)

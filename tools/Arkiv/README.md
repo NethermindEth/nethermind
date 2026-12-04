@@ -90,7 +90,7 @@ peers, and syncs from genesis: every block is executed, nothing is restored from
 | --- | --- | --- |
 | `Enabled` | `false` | Turns the plugin on. |
 | `GenesisFile` | `Init.ChainSpecPath` | The network's execution genesis (with `config.arkiv.golemdb`). Block 0 is built from it. Nethermind reads the same file as its chain spec; the plugin adds Arkiv's base-fee floor (the genesis base fee) to it. |
-| `StoreDirectory` | `<db>/arkiv_golemdb` | The GolemDB store. `<db>` is `Init.BaseDbPath` resolved as Nethermind resolves its databases: a relative path from Nethermind's directory, one starting with `./` or `../` from the working directory. Its copies go beside it, to `<store>.checkpoints` and `<store>.served`. |
+| `StoreDirectory` | `<db>/arkiv_golemdb` | The GolemDB store (`<db>/arkiv/golemdb` while an early build's store is there). `<db>` is `Init.BaseDbPath` resolved as Nethermind resolves its databases: a relative path from Nethermind's directory, one starting with `./` or `../` from the working directory. Its copies go beside it, to `<store>.checkpoints` and `<store>.served`. |
 | `NativeLibrary` | beside the plugin, or beside the application when absent | Path of `libarkiv_ffi.so`, built from the same source as the plugin. A set path with no file there is refused at startup. When it is unset and neither default location holds the library, the runtime's own library search applies. A library of another ABI version is refused at startup, wherever it was found. |
 | `EntityHistory` | `true` | Keep every entity after every block for past entity reads. If disabled, past entity lookups return `-32006`; reads at the committed head stay available, except while the node finishes recording a block it has already applied to the store (see below). The first block imported while it is off, and every later block, stay unknown after it is turned back on (see [Prototype limits](#prototype-limits)). |
 | `CheckpointInterval` | `0` | Copy the GolemDB store every N blocks so a reorg below its head can replay from a copy on the new branch. Each copy pauses block import; a longer interval makes recovery slower (see [Prototype limits](#prototype-limits)). Both Rabdi configs set 50 000. |
@@ -106,14 +106,14 @@ copy is logged, and the block it followed stays committed.
 
 Earlier versions resolved a relative `Init.BaseDbPath` against the working directory for the store alone. This matters
 for a node started without `--data-dir` from a directory other than Nethermind's, with `Arkiv.StoreDirectory` unset.
-The node then looks at that former location: it counts as holding a store when it has the store's data file
-(`mdbx.dat`), or when a restore left its `.restore-staging` or `.restore-backup` directory beside it. If it does, the
-node starts only when the default location holds the store whose progress the `arkiv` database records, and a warning
-names the former location. Otherwise it refuses to start before creating or writing anything, and the message names
-both paths: set `Arkiv.StoreDirectory` to the store you mean to keep, or move that store (with its `.checkpoints` and
-`.served` siblings) to the default. It also refuses while the `arkiv` database records an unfinished restore and a
-restore's directories sit beside the former location: set `Arkiv.StoreDirectory` to the location that restore ran in,
-so that startup finishes or undoes it there.
+The node then looks at both default layouts under that former base, `arkiv_golemdb` and the early `arkiv/golemdb`. One
+counts when it holds the store's data file (`mdbx.dat`), or when a restore left its `.restore-staging` or
+`.restore-backup` directory beside it; an empty directory, or one holding other files, does not. If any counts, the
+node refuses to start, whatever the default location holds, and decides this from the files alone, before it opens,
+creates, recovers or writes anything (the `arkiv` database's restore journal included). The message names each path
+found, the default path and `Arkiv.StoreDirectory`. Set it to the store you mean to keep, or move that store (with its
+`.checkpoints` and `.served` siblings) to the default and clear the former location. An unfinished restore the `arkiv`
+database records is then finished or undone at the location set.
 
 Two Rabdi configurations, both with `FlatDb.Enabled=false` (the plugin needs the patricia backend) and the watchers as
 static peers:
