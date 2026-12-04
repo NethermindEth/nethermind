@@ -1959,11 +1959,8 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             return true;
         }
 
-        /// <remarks>A frame code runner calls the body without the dispatch's fast probe, so the fast variant's body tries it first.</remarks>
         public static EvmExceptionType Execute(ref EvmStack stack, ref TGasPolicy gas, VirtualMachine<TGasPolicy> vm, ref nint programCounter) =>
-            HasUntracedFastPath && TryCopyInPlace(ref stack, ref gas, ref vm.VmState.Memory)
-                ? EvmExceptionType.None
-                : EvmInstructions.InstructionMCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
+            EvmInstructions.InstructionMCopy<TGasPolicy, TTracingInst>(ref stack, ref gas, vm);
     }
 
     [SkipLocalsInit]
