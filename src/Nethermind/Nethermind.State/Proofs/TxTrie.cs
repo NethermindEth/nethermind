@@ -67,15 +67,6 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
         return new IndexedTrieRoot.Calculator<byte[], EncodedTransactionEncoder>(encodedTransactions, default).Calculate();
     }
 
-    public static Hash256 CalculateRoot(ReadOnlySpan<ReadOnlyMemory<byte>> encodedTransactions)
-    {
-        foreach (ReadOnlyMemory<byte> value in encodedTransactions)
-        {
-            if (value.IsEmpty) return CalculateSparseRoot<ReadOnlyMemory<byte>, EncodedMemoryEncoder>(encodedTransactions, default);
-        }
-        return new IndexedTrieRoot.Calculator<ReadOnlyMemory<byte>, EncodedMemoryEncoder>(encodedTransactions, default).Calculate(canBeParallel: false);
-    }
-
     private static Hash256 CalculateSparseRoot<T, TEncoder>(ReadOnlySpan<T> values, TEncoder encoder)
         where TEncoder : struct, IndexedTrieRoot.IValueEncoder<T>
     {
@@ -109,14 +100,5 @@ public sealed partial class TxTrie : PatriciaTrie<Transaction>
         public ReadOnlySpan<byte> GetEncodedValue(byte[] item) => item;
         public int GetLength(byte[] item) => item.Length;
         public void Encode(ref RlpWriter writer, byte[] item) => writer.WriteEncoded(item);
-    }
-
-    private readonly struct EncodedMemoryEncoder : IndexedTrieRoot.IValueEncoder<ReadOnlyMemory<byte>>
-    {
-        public IndexedTrieRoot.LeafBatching Batching => IndexedTrieRoot.LeafBatching.Encoded;
-        public void PreparePositions(ReadOnlySpan<ReadOnlyMemory<byte>> items, int start, int end) { }
-        public ReadOnlySpan<byte> GetEncodedValue(ReadOnlyMemory<byte> item) => item.Span;
-        public int GetLength(ReadOnlyMemory<byte> item) => item.Length;
-        public void Encode(ref RlpWriter writer, ReadOnlyMemory<byte> item) => writer.WriteEncoded(item.Span);
     }
 }

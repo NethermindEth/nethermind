@@ -245,7 +245,7 @@ internal sealed class SequencerHeadCodec
         if (expected == Keccak.EmptyTreeHash) return false;
         int maximum = bytes.Length / (transactions ? MinTransactionSize : MinWithdrawalSize) + 1;
         int count = reader.CountItems(maximum);
-        using ArrayPoolList<ReadOnlyMemory<byte>> values = [with(count, count)];
+        byte[][] values = new byte[count][];
         for (int index = 0; index < count; index++)
         {
             ReadOnlyMemory<byte> item = ReadItemMemory(ref reader, bytes);
@@ -258,11 +258,11 @@ internal sealed class SequencerHeadCodec
                 item = item.Slice(wrapped.BytesRead - raw.Length, raw.Length);
             }
             if (item.Length < (transactions ? MinTransactionSize : MinWithdrawalSize)) return false;
-            values[index] = item;
+            values[index] = item.ToArray();
         }
         outer.ExitSequence(in reader, end);
         outer.CheckEnd();
-        return TxTrie.CalculateRoot(values.AsSpan()) == expected;
+        return TxTrie.CalculateRoot(values) == expected;
     }
 
     private static ReadOnlyMemory<byte> ReadItemMemory(ref RlpReader reader, ReadOnlyMemory<byte> bytes)
