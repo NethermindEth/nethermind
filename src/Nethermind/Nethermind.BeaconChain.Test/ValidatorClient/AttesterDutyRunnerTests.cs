@@ -150,6 +150,28 @@ public class AttesterDutyRunnerTests
         Assert.That(harness.Signer.ReceivedCalls().Count(), Is.EqualTo(1));
     }
 
+    [Test]
+    public async Task A_key_not_yet_scheduled_for_activation_is_looked_up_each_epoch_until_its_index_is_final()
+    {
+        // Key 2 is pending at index 2, which never has a duty; a re-org moves it to index 4, where it is then scheduled.
+        Harness harness = new(Spec, [(4, LastSlot + 1)]) { KeyAt = static index => index == 4 ? Key(2) : Key(index) };
+        List<BlsPublicKey[]> lookedUp = [];
+        harness.Node.Configure().GetValidators(default!, default).ReturnsForAnyArgs(call =>
+        {
+            lookedUp.Add([.. call.ArgAt<IReadOnlyList<BlsPublicKey>>(0)]);
+            return new ValueTask<IReadOnlyList<ValidatorSummary>>(lookedUp.Count == 1
+                ? [.. Registered(lookedUp[0], 3).Select(static validator => validator.ValidatorIndex == 2 ? validator with { ActivationEpoch = Presets.FarFutureEpoch } : validator)]
+                : [new ValidatorSummary(Key(2), 4, Epoch + 1, Presets.FarFutureEpoch, Slashed: false)]);
+        });
+
+        await harness.RunFrom(LastSlot, until: LastSlot + Spec.SlotsPerEpoch + 2);
+
+        using IDisposable scope = Assert.EnterMultipleScope();
+        Assert.That(harness.Submitted, Is.EqualTo(new[] { new[] { (LastSlot + 1, 4UL, 4UL, SignatureOf(2)) } }));
+        Assert.That(lookedUp, Is.EqualTo(new[] { new[] { Key(1), Key(2), Key(3) }, [Key(2)] }));
+        await harness.Node.DidNotReceive().GetAttesterDuties(Arg.Any<ulong>(), Arg.Is<IReadOnlyList<ulong>>(static indices => indices.Contains(2UL)), Arg.Any<CancellationToken>());
+    }
+
     private static IEnumerable<TestCaseData> FailedDuties()
     {
         yield return Failure("Syncing", static harness => harness.Node.Configure().GetSyncingStatus(default).ReturnsForAnyArgs(_ => Status(syncing: harness.Clock.CurrentSlot == FailingSlot, optimistic: false)));
