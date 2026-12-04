@@ -253,6 +253,11 @@ public class RlpxHostIntegrationTests
     public void GetAvailablePort_PicksPortFreeOnRequestedAddress([Values("0.0.0.0", "::")] string probeAddress)
     {
         IPAddress address = IPAddress.Parse(probeAddress);
+        if (address.AddressFamily == AddressFamily.InterNetworkV6 && !Socket.OSSupportsIPv6)
+        {
+            Assert.Ignore("IPv6 is not supported on this host.");
+        }
+
         List<Socket> wildcardListeners = [];
         try
         {
