@@ -209,8 +209,9 @@ namespace Nethermind.Synchronization.SnapSync
             bool moreChildrenToRight;
             try
             {
+                // The cast keeps the null: without it, null converts to a zero hash through the Hash256 conversion.
                 (result, moreChildrenToRight) =
-                    FillBoundaryTree(tree, startingHash, lastPath, limitHash, expectedRootHash, keepLeftLeaf, isProofOfAbsence ? null : entries[0].Path, proofs);
+                    FillBoundaryTree(tree, startingHash, lastPath, limitHash, expectedRootHash, keepLeftLeaf, isProofOfAbsence ? (ValueHash256?)null : entries[0].Path, proofs);
             }
             catch (Exception)
             {
@@ -267,6 +268,17 @@ namespace Nethermind.Synchronization.SnapSync
             }
 
             NodeRlpReader root = new(proofs[rootIndex]);
+            if (firstEntryPath is null && root.IsLeaf)
+            {
+                // A proof of absence ending at a root leaf: the trie holds only the key of that leaf, so it has to lie
+                // outside [startingHash, limitHash]. The walk below never reaches a root leaf to check it.
+                TreePath rootPath = TreePath.FromNibble(root.Key);
+                if (rootPath.Path >= effectiveStartingHash && rootPath.Path <= endHash)
+                {
+                    return (AddRangeResult.InvalidProof, true);
+                }
+            }
+
             if (dict.Count == 1 && root.IsLeaf)
             {
                 // Special case with some server sending proof where the root is the same as the only path.

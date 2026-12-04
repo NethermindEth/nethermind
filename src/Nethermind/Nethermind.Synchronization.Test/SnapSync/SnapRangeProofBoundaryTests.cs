@@ -420,6 +420,38 @@ public class SnapRangeProofBoundaryTests
         Assert.That(result, Is.EqualTo(AddRangeResult.InvalidProof));
     }
 
+    // A storage trie with one slot has a leaf as its root, and the proof of any origin is that leaf alone. As a proof of
+    // absence it holds only when the slot lies outside the range.
+    [TestCase("0x1000000000000000000000000000000000000000000000000000000000000000", null, AddRangeResult.InvalidProof)]
+    [TestCase("0x0000000000000000000000000000000000000000000000000000000000000000", "0x6000000000000000000000000000000000000000000000000000000000000000", AddRangeResult.InvalidProof)]
+    [TestCase("0x6000000000000000000000000000000000000000000000000000000000000000", null, AddRangeResult.OK)]
+    [TestCase("0x0000000000000000000000000000000000000000000000000000000000000000", "0x4fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", AddRangeResult.OK)]
+    public void AddStorageRange_ProofOfAbsenceOfOnlyARootLeaf_HoldsOnlyWhenItsSlotIsOutsideTheRange(string originHex, string? limitHex, AddRangeResult expected)
+    {
+        ValueHash256 slot = new("0x5555555555555555555555555555555555555555555555555555555555555555");
+        ValueHash256 origin = new(originHex);
+        ValueHash256? limit = limitHex is null ? (ValueHash256?)null : new ValueHash256(limitHex);
+
+        TestRawTrieStore store = new(new TestMemDb());
+        StorageTree storage = new(store.GetTrieStore(KeyA.ToCommitment()), LimboLogs.Instance);
+        storage.Set(slot, Rlp.Encode(slot.Bytes[..4]), false);
+        storage.Commit();
+        Account account = Build.An.Account.WithBalance(1UL).TestObject.WithChangedStorageRoot(storage.RootHash);
+        StateTree state = new(store.GetTrieStore(null), LimboLogs.Instance);
+        state.Set(KeyA.ToCommitment(), account);
+        state.Commit();
+
+        AccountProofCollector collector = new(KeyA.Bytes, new[] { origin });
+        state.Accept(collector, state.RootHash);
+        byte[][] proof = collector.BuildResult().StorageProofs[0].Proof;
+        Assert.That(proof, Has.Length.EqualTo(1), "guards the premise: the proof is the root leaf alone");
+
+        (AddRangeResult result, _, _, _) = SnapProviderHelper.AddStorageRange(
+            CreatePatriciaFactory(), new PathWithAccount(KeyA, account.ToStruct()), [], origin, origin, limit, Proofs(proof));
+
+        Assert.That(result, Is.EqualTo(expected));
+    }
+
     [Test]
     public void HandleResponse_RangesWhoseEntriesDoNotFitTheProof_GetThePeerReported()
     {
