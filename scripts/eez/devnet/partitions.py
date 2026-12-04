@@ -1,6 +1,6 @@
 import re
 
-from verify import equal
+from verify import equal, replace_once
 
 
 WAVE_GROUPS = {
@@ -22,12 +22,6 @@ NATIVE_PROTOCOL_CHECK = """jq -e '.suite.complete == true and .suite.excluded_fr
 
 def wave_groups(profile):
     return {**WAVE_GROUPS, **NATIVE_WAVE_GROUPS} if profile == "rollupx" else WAVE_GROUPS
-
-
-def replace_once(source, old, new):
-    if source.count(old) != 1:
-        raise ValueError("upstream partition boundary changed: " + old[:100])
-    return source.replace(old, new)
 
 
 def adapt_driver(commands, package, profile, suite):

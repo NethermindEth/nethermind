@@ -7,7 +7,7 @@ import re
 import shutil
 
 from partitions import adapt_driver
-from verify import EXECUTION_PROFILES, equal
+from verify import EXECUTION_PROFILES, equal, replace_once
 
 
 def image(value, prefix):
@@ -73,22 +73,16 @@ def prepare(args):
     if not names or "verify-cross-chain-waves" not in names:
         raise ValueError("upstream scenario driver changed; no cross-chain observation boundary")
     marker = "\ncapture_service_log eez-proof-signer\n"
-    if commands.count(marker) != 1:
-        raise ValueError("upstream final verification boundary changed")
-    commands = commands.replace(marker, '\nbash "$NETHERMIND_OBSERVE_SCRIPT" recovery\n' + marker)
+    commands = replace_once(commands, marker, '\nbash "$NETHERMIND_OBSERVE_SCRIPT" recovery\n' + marker)
     log_loop = 'for service in eez-node eez-proof-signer '
     if commands.count(log_loop) != (2 if native else 1):
         raise ValueError("upstream diagnostic boundary changed")
     commands = commands.replace(log_loop, 'for service in nethermind-l2 nethermind-l2-late eez-node eez-proof-signer ')
     if not native:
-        readiness = 'timeout 10s kurtosis service logs "$KURTOSIS_ENCLAVE" eez-node'
-        if commands.count(readiness) != 1:
-            raise ValueError("upstream streaming readiness log boundary changed")
-        commands = commands.replace(readiness, 'timeout 10s kurtosis service logs --all "$KURTOSIS_ENCLAVE" eez-node')
+        commands = replace_once(commands, 'timeout 10s kurtosis service logs "$KURTOSIS_ENCLAVE" eez-node',
+                                'timeout 10s kurtosis service logs --all "$KURTOSIS_ENCLAVE" eez-node')
     capture = '    timeout 30s kurtosis service logs ' + ('--all ' if native else '') + '"$KURTOSIS_ENCLAVE" "$service" '
-    if commands.count(capture) != 1:
-        raise ValueError("upstream log capture boundary changed")
-    commands = commands.replace(capture,
+    commands = replace_once(commands, capture,
         '    [[ ! -s "$RESULT_DIR/$service.log" ]] || return 0\n'
         '    timeout 30s kurtosis service logs --all "$KURTOSIS_ENCLAVE" "$service" ')
     commands, names = adapt_driver(commands, package, profile, os.environ["EEZ_SUITE"])
@@ -97,22 +91,17 @@ def prepare(args):
 
 
 def partition_observations(commands, names):
-    initial = 'bash "$NETHERMIND_OBSERVE_SCRIPT" verify-eezl2-deployment'
-    if len(names) != 2 or commands.count(initial) != 1:
+    if len(names) != 2:
         raise ValueError("upstream partition observation inventory changed")
-    commands = commands.replace(initial, 'bash "$NETHERMIND_OBSERVE_SCRIPT" genesis')
+    initial = 'bash "$NETHERMIND_OBSERVE_SCRIPT" verify-eezl2-deployment'
+    commands = replace_once(commands, initial, 'bash "$NETHERMIND_OBSERVE_SCRIPT" genesis')
     selected = 'bash "$NETHERMIND_OBSERVE_SCRIPT" ' + names[1]
-    if commands.count(selected) != 1:
-        raise ValueError("upstream selected observation boundary changed")
-    commands = commands.replace(selected, initial + "\n" + selected)
-    return commands
+    return replace_once(commands, selected, initial + "\n" + selected)
 
 def prepare_native_prover_tls(source):
     command = '&& chmod -R a+rX /tls".format(\n'
     arguments = '            "capture" if capture else "direct", PROOF_SIGNER_GRPC_PORT, PROOF_SIGNER_GRPC_PORT,\n'
-    if source.count(command + arguments) != 1:
-        raise ValueError("upstream prover TLS artifact boundary changed")
-    return source.replace(command + arguments,
+    return replace_once(source, command + arguments,
         '&& cp /tls/{}/eez-proof-signer:{}/cert.pem /tls/signer/composer.pem && chmod -R a+rX /tls".format(\n'
         + arguments + '            "capture-client" if capture else "composer", PROOF_SIGNER_GRPC_PORT,\n')
 

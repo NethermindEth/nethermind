@@ -7,7 +7,7 @@ import re
 import subprocess
 import time
 
-from verify import HEADER, SYSTEM, Rpc, equal, registry, verify_prefix
+from verify import HEADER, SYSTEM, Rpc, equal, registry, replace_once, verify_prefix
 
 
 CASES = {
@@ -71,14 +71,13 @@ def adapt_native(source):
         additions.append(addition)
 
     module = '\n\n#[path = "nethermind/mod.rs"]\nmod nethermind;'
-    source = insert(source, "use std::time::Duration;", module)
+    source = replace_once(source, "use std::time::Duration;", "use std::time::Duration;" + module)
     additions.append(module)
     first, second = NATIVE_CASES["queue_reorg"]
     marker = "    let l1 = ProviderBuilder::new().connect_http(world.l1_rpc().parse().unwrap());"
     for name in (first, second):
         label = NATIVE_CASES["queue_reorg"][name][0]
-        binding = "mut "
-        after(name, marker, '\n    let ' + binding + 'candidate = nethermind::Candidate::start_native("' + label + '", &world).await.unwrap();')
+        after(name, marker, '\n    let mut candidate = nethermind::Candidate::start_native("' + label + '", &world).await.unwrap();')
     after(first, "    assert!(ancestor.number >= setup_tip);",
           '\n    candidate.verify_unsafe(&world.l2_rpc(), &serde_json::json!(hashes), "before-reorg").await.unwrap();')
     after(first, "    assert_eq!(after_chain.state_root, before_chain.state_root);",
@@ -176,18 +175,12 @@ def verify_unsafe(settings, directory, l1, reference, candidate, genesis, call, 
     raise TimeoutError("candidate did not execute the live unsafe chain and required receipts")
 
 
-def insert(source, marker, addition):
-    if source.count(marker) != 1:
-        raise ValueError("upstream candidate observation boundary changed: " + marker[:100])
-    return source.replace(marker, marker + addition)
-
-
 def adapt(suite, source):
     additions = []
 
     def after(marker, addition):
         nonlocal source
-        source = insert(source, marker, addition)
+        source = replace_once(source, marker, marker + addition)
         additions.append(addition)
 
     module_marker = {
@@ -248,9 +241,7 @@ def adapt(suite, source):
         after('    let node = NodeHandle::start("resume-composer", &NodeConfig::default(), &env)\n        .await\n        .unwrap();', '\n    let candidate = nethermind::Candidate::start("resumption", harness.l2_genesis_path(), &harness.follower_env().await.unwrap()).await.unwrap();')
         marker = "    chain.set_interval_mining(0).await.unwrap();"
         addition = '    candidate.verify(&node.l2_rpc_url(), 1, "before-resumption").await.unwrap();\n'
-        if source.count(marker) != 1:
-            raise ValueError("upstream resumption mining boundary changed")
-        source = source.replace(marker, addition + marker)
+        source = replace_once(source, marker, addition + marker)
         additions.append(addition)
         after("    node.assert_no_process_death();", '\n    candidate.verify(&node.l2_rpc_url(), 1, "after-resumption").await.unwrap();')
     elif suite == "resumption_append":
@@ -431,7 +422,6 @@ def verify(settings_path):
     raise TimeoutError("candidate did not derive the required settled prefix")
 
 
-
 def check_unsettled(reference, candidate, genesis, transaction, phase):
     if not re.fullmatch(r"0x[a-fA-F0-9]{64}", transaction):
         raise ValueError("invalid staged transaction hash")
@@ -486,13 +476,13 @@ def check_finalized(reference, candidate, minimum, height, previous=None, expect
             "finalized_anchor_height": minimum, "finalized_anchor_hash": anchor["hash"]}
 
 
-def check_native_state(reference, candidate, commitment, expected, system=SYSTEM):
+def check_native_state(reference, candidate, commitment, expected):
     context = {"blockHash": commitment, "requireCanonical": True}
     for node in (reference, candidate):
-        equal(node.call("eth_getBalance", system, "0x0"), "0x0", "native genesis balance")
-        equal(node.call("eth_getTransactionCount", system, "0x0"), "0x0", "native genesis nonce")
-        equal(node.call("eth_getBalance", system, context), expected["system_balance"], "native system balance")
-        equal(node.call("eth_getTransactionCount", system, context), expected["system_nonce"], "native system nonce")
+        equal(node.call("eth_getBalance", SYSTEM, "0x0"), "0x0", "native genesis balance")
+        equal(node.call("eth_getTransactionCount", SYSTEM, "0x0"), "0x0", "native genesis nonce")
+        equal(node.call("eth_getBalance", SYSTEM, context), expected["system_balance"], "native system balance")
+        equal(node.call("eth_getTransactionCount", SYSTEM, context), expected["system_nonce"], "native system nonce")
         equal(node.call("eth_getBalance", expected["recipient"], context), expected["recipient_balance"], "native recipient balance")
 
 

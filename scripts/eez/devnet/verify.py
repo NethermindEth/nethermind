@@ -56,6 +56,12 @@ def equal(left, right, message):
         raise AssertionError(message + ": " + str(left)[:256] + " != " + str(right)[:256])
 
 
+def replace_once(source, old, new):
+    if source.count(old) != 1:
+        raise ValueError("upstream boundary changed: " + old[:100])
+    return source.replace(old, new)
+
+
 def registry(l1, address, calldata, snapshot):
     raw = l1.call("eth_call", {"to": address, "data": calldata}, {"blockHash": snapshot["hash"], "requireCanonical": True})
     value = bytes.fromhex(raw.removeprefix("0x"))
