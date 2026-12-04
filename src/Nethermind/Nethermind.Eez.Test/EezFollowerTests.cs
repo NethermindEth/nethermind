@@ -12,9 +12,12 @@ using Nethermind.Config;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
 using Nethermind.Eez.Config;
+using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
+using Nethermind.Eez.Network;
 using Nethermind.Eez.Sequencer;
 using Nethermind.Logging;
 using Nethermind.Specs;
@@ -404,6 +407,34 @@ public class EezFollowerTests
         }
     }
 
+    [Test]
+    public async Task Step_FollowerBehindL1_SignsNoHead()
+    {
+        List<byte[]> published = [];
+        using SequencerHeadPublisher publisher = Publisher(published);
+        _config.L1LogScanBlocks = 2;
+        await using EezDriver driver = Driver(Substitute.For<IEezSequencer>(), publisher: publisher);
+        await _follower.Boot(CancellationToken.None);
+
+        await driver.Step(default, CancellationToken.None);
+
+        Assert.That(published, Is.Empty, "a head signed while L1 is still ahead would be stale");
+    }
+
+    [Test]
+    public async Task Step_FollowerCaughtUp_SignsTheHead()
+    {
+        List<byte[]> published = [];
+        using SequencerHeadPublisher publisher = Publisher(published);
+        await using EezDriver driver = Driver(Substitute.For<IEezSequencer>(), publisher: publisher);
+        await _follower.Boot(CancellationToken.None);
+
+        await driver.Step(default, CancellationToken.None);
+
+        Assert.That(published.Select(static message => HeadCodec().TryDecode(message, out VerifiedSequencerHead? head) ? head.Claim.BlockHash : null),
+            Is.EqualTo(new[] { _follower.Heads.Head.Hash }), "the caught-up sequencer signs the head it holds");
+    }
+
     [TestCase(300, 300, TestName = "SequencerDueFirst")]
     [TestCase(5_000, 2_000, TestName = "PollDueFirst")]
     public async Task Step_CaughtUp_WakesForWhicheverIsDueFirst(int sequencerDueMs, int wakeMs)
@@ -541,8 +572,19 @@ public class EezFollowerTests
             throw new EezFollowerException("The profile rejected the settlement.");
     }
 
-    private EezDriver Driver(IEezSequencer? sequencer, IProcessExitSource? processExit = null, ITimestamper? clock = null) =>
-        new(_follower, sequencer, _config, clock ?? Timestamper.Default, processExit ?? Substitute.For<IProcessExitSource>(), LimboLogs.Instance);
+    private EezDriver Driver(IEezSequencer? sequencer, IProcessExitSource? processExit = null, ITimestamper? clock = null,
+        SequencerHeadPublisher? publisher = null) =>
+        new(_follower, sequencer, _config, clock ?? Timestamper.Default, processExit ?? Substitute.For<IProcessExitSource>(), LimboLogs.Instance,
+            publisher: publisher);
+
+    private SequencerHeadPublisher Publisher(List<byte[]> published) =>
+        new(HeadCodec(), published.Add, _chain, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), RollupId, Timestamper.Default, LimboLogs.Instance);
+
+    private static SequencerHeadCodec HeadCodec()
+    {
+        EezChainRules rules = EezChainRules.Rollup0.WithRollup0NativeTransactions();
+        return new(L1ChainId, Registry, RollupId, TestItem.PrivateKeyB.Address, rules.TransactionDecoder, rules.SystemTransactionType);
+    }
 
     private Task<SettledHead> Settled(CallInfo call, ulong l2Block)
     {

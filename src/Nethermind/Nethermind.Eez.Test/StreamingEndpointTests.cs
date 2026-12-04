@@ -182,6 +182,24 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         Assert.That(await resumed.ResponseStream.MoveNext(), Is.False, "the resumed attachment detaches cleanly");
     }
 
+    [Test]
+    public async Task Prove_UnaryV1_IsUnimplemented()
+    {
+        using GrpcChannel channel = _server.Channel(_server.Tls.ClientA);
+        Marshaller<byte[]> raw = Marshallers.Create(static (byte[] bytes) => bytes, static bytes => bytes);
+        Method<byte[], byte[]> prove = new(MethodType.ClientStreaming, "prove.v1.Prover", "Prove", raw, raw);
+        using AsyncClientStreamingCall<byte[], byte[]> call = channel.CreateCallInvoker().AsyncClientStreamingCall(prove, null, Options());
+        try
+        {
+            await call.RequestStream.WriteAsync([1]);
+            await call.RequestStream.CompleteAsync();
+        }
+        catch (RpcException) { }
+
+        RpcException exception = (await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseAsync))!;
+        Assert.That(exception.StatusCode, Is.EqualTo(StatusCode.Unimplemented), "the attester serves only ProveStream, as upstream does");
+    }
+
     private async Task<ServerFrame> Begin(AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call)
     {
         await call.RequestStream.WriteAsync(new ClientFrame { RequestId = 1, Begin = _server.Anchor });

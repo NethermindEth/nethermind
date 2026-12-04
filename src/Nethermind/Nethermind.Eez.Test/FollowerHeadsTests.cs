@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -57,6 +58,33 @@ public class FollowerHeadsTests
         await heads.AdvanceSafe(Block(3));
 
         Assert.That(heads.Head.Number, Is.EqualTo(3), "a head on another branch does not build on the new safe");
+    }
+
+    [Test]
+    public async Task AdvanceFinalized_HeadUnchanged_RaisesNoHeadChanged()
+    {
+        await _heads.SetHead(Block(5));
+        await _heads.AdvanceSafe(Block(3));
+        List<ulong> changed = [];
+        _heads.HeadChanged += head => changed.Add(head.Number);
+
+        await _heads.AdvanceFinalized(Block(3));
+        await _heads.AdvanceSafe(Block(4));
+
+        Assert.That(changed, Is.Empty, "only a new head is published");
+    }
+
+    [Test]
+    public async Task RetreatSafe_BelowTheHead_RaisesHeadChangedOnce()
+    {
+        await _heads.SetHead(Block(5));
+        await _heads.AdvanceSafe(Block(3));
+        List<ulong> changed = [];
+        _heads.HeadChanged += head => changed.Add(head.Number);
+
+        await _heads.RetreatSafe(Block(2));
+
+        Assert.That(changed, Is.EqualTo(new[] { 2UL }), "a rewind is a new head");
     }
 
     [Test]
