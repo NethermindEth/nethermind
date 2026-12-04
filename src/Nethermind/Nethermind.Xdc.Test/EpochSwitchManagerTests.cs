@@ -647,7 +647,7 @@ internal class EpochSwitchManagerTests
     }
 
     [Test]
-    public void GetBlockByEpochNumber_IgnoresNoncanonicalEpochSwitchInCache()
+    public void GetBlockByEpochNumber_IgnoresNoncanonicalEpochSwitchInCache([Values] bool canonicalHeaderMissing)
     {
         ulong epochLength = 5ul;
         ulong epochNumber = 7ul;
@@ -666,10 +666,11 @@ internal class EpochSwitchManagerTests
         XdcBlockHeader sibling = (XdcBlockHeader)canonical.Clone();
         sibling.Hash = Keccak.Compute("sibling");
         Assert.That(_epochSwitchManager.IsEpochSwitchAtBlock(sibling), Is.True, "precondition: the sibling is cached");
+        if (canonicalHeaderMissing) _tree.FindHeader(canonical.Number).Returns((BlockHeader?)null);
 
         BlockRoundInfo? result = _epochSwitchManager.GetBlockByEpochNumber(epochNumber);
 
-        Assert.That(result?.Hash, Is.EqualTo(canonical.Hash));
+        Assert.That(result?.Hash, canonicalHeaderMissing ? Is.Null : Is.EqualTo(canonical.Hash));
     }
 
     [Test]
