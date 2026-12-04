@@ -73,8 +73,12 @@ fn build_begin(handle: u64, header: &alloy_consensus::Header) -> u64 {
 }
 
 fn build_apply(session: u64, tx: &TransactionSigned, sender: Address) -> (i32, String) {
-    let tx = tx.encoded_2718();
-    let (status, out) = ffi(|p, l| unsafe { arkiv_build_apply(session, tx.as_ptr(), tx.len(), sender.as_slice().as_ptr(), p, l) });
+    build_apply_raw(session, &tx.encoded_2718(), sender.as_slice().as_ptr())
+}
+
+/// Hands a build the bytes `tx` and the sender pointer `sender` (20 bytes, or null) as they are.
+fn build_apply_raw(session: u64, tx: &[u8], sender: *const u8) -> (i32, String) {
+    let (status, out) = ffi(|p, l| unsafe { arkiv_build_apply(session, tx.as_ptr(), tx.len(), sender, p, l) });
     (status, String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -218,9 +222,43 @@ fn a_build_skips_refused_candidates_and_goes_on() {
     assert_eq!(build_finish(session), reference, "the refused candidates left nothing in the block");
 }
 
-/// L19: any other failure is the node's, not the candidate's. A build whose base is no longer the store's head (a
-/// block committed under it) cannot go on, so the failure is [`Status::Internal`] and the build is over; skipping
-/// the candidate would refuse every later one alike and seal an empty block.
+/// A candidate that does not decode is refused ([`Status::InvalidBlock`]) and skipped, as one the executor refuses. A
+/// missing sender is the host's own mistake ([`Status::BadInput`]), reported before the build sees the candidate.
+/// Either way the build goes on and seals the block without them.
+#[test]
+fn a_build_skips_a_candidate_that_does_not_decode() {
+    let handle = open();
+    let blocks = rabdi_blocks();
+    let (before, (target, senders)) = first_block_with_a_transfer(&blocks);
+    commit_all(handle, before);
+    let chain_id = target.body.transactions[0].chain_id().unwrap();
+
+    let reference = build_begin(handle, &target.header);
+    for (tx, sender) in target.body.transactions.iter().zip(senders) {
+        assert_eq!(build_apply(reference, tx, *sender).0, Status::Ok as i32);
+    }
+    let reference = build_finish(reference);
+    assert_eq!(reference.0, Status::Ok as i32);
+
+    let session = build_begin(handle, &target.header);
+    let purge = target.body.transactions[0].encoded_2718();
+    let wide = raw_eip1559(chain_id, U256::from(1) << 128);
+    for (what, bytes) in [("empty", &[][..]), ("truncated", &purge[..purge.len() - 1]), ("a fee cap above 2^128 - 1", &wide[..])] {
+        let (status, message) = build_apply_raw(session, bytes, senders[0].as_slice().as_ptr());
+        assert_eq!(status, Status::InvalidBlock as i32, "{what}: {message}");
+        assert!(message.starts_with("transaction"), "{what}: {message}");
+    }
+    let (status, message) = build_apply_raw(session, &purge, std::ptr::null());
+    assert_eq!(status, Status::BadInput as i32, "no sender: {message}");
+    for (tx, sender) in target.body.transactions.iter().zip(senders) {
+        assert_eq!(build_apply(session, tx, *sender).0, Status::Ok as i32);
+    }
+    assert_eq!(build_finish(session), reference, "the refused candidates left nothing in the block");
+}
+
+/// Any other failure is the node's, not the candidate's. A build whose base is no longer the store's head (a block
+/// committed under it) cannot go on, so the failure is [`Status::Internal`] and the build is over; skipping the
+/// candidate would refuse every later one alike and seal an empty block.
 #[test]
 fn a_build_whose_base_moved_fails_and_ends() {
     let handle = open();
