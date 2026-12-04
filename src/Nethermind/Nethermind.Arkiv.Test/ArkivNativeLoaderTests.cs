@@ -76,6 +76,37 @@ public sealed class ArkivNativeLoaderTests
     public void Accepts_the_library_of_its_version() => Assert.DoesNotThrow(() => ArkivNative.EnsureAbi(ArkivNative.AbiVersion, "/x/libarkiv_ffi.so"));
 
     /// <summary>
+    /// A configured path with no file there is refused when the plugin is configured, before any store opens, and the
+    /// path is not kept: the runtime's own search would otherwise load another library of that name. Run in a load
+    /// context of its own so that this process's loader stays unconfigured.
+    /// </summary>
+    [Test]
+    public void Refuses_a_configured_library_path_with_no_file()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), $"arkiv-loader-{Guid.NewGuid():N}", "libarkiv_ffi.so");
+        AssemblyLoadContext context = new($"arkiv-loader-{Guid.NewGuid():N}", isCollectible: true);
+        try
+        {
+            Assembly plugin = context.LoadFromAssemblyPath(typeof(ArkivChain).Assembly.Location);
+            Type native = plugin.GetType(typeof(ArkivNative).FullName!, throwOnError: true)!;
+            MethodInfo configure = native.GetMethod(nameof(ArkivNative.Configure))!;
+
+            TargetInvocationException e = Assert.Throws<TargetInvocationException>(() => configure.Invoke(null, [missing]))!;
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(e.InnerException, Is.TypeOf<InvalidConfigurationException>());
+                Assert.That(e.InnerException!.Message, Does.Contain($"Arkiv.NativeLibrary is set to '{missing}', but there is no file there"));
+                Assert.That(((InvalidConfigurationException)e.InnerException).ExitCode, Is.EqualTo(ExitCodes.ConflictingConfigurations));
+                Assert.That(native.GetField("_libraryPath", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null), Is.Null, "the path is not kept");
+            }
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    /// <summary>
     /// A library without the export, loaded as the plugin loads one: the plugin's assembly in a load context of its own
     /// (the library binds once per assembly instance, as once per process on a node), pointed at the library, then
     /// asked to open a chain. Any library lacking the export stands in for one built before versioning; the runtime's

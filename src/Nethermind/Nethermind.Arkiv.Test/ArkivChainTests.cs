@@ -1220,6 +1220,28 @@ public class ArkivChainTests
     }
 
     [Test]
+    public void A_copy_into_its_own_source_through_a_directory_link_is_refused()
+    {
+        string source = Path.Combine(_directory, "source");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "data"), "x");
+        string alias = Path.Combine(_directory, "alias");
+        Directory.CreateSymbolicLink(alias, source);
+        string relativeAlias = Path.Combine(_directory, "relative-alias");
+        Directory.CreateSymbolicLink(relativeAlias, "source");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => ArkivChain.CopyDirectory(source, Path.Combine(alias, "copy")), Throws.TypeOf<IOException>().With.Message.Contains("refusing to copy"), "into the source through a link to it");
+            Assert.That(() => ArkivChain.CopyDirectory(alias, Path.Combine(source, "copy")), Throws.TypeOf<IOException>().With.Message.Contains("refusing to copy"), "from a link into its target");
+            Assert.That(() => ArkivChain.CopyDirectory(source, relativeAlias), Throws.TypeOf<IOException>().With.Message.Contains("refusing to copy"), "onto a relative link to the source");
+        }
+        Assert.That(Directory.GetFileSystemEntries(source).Select(Path.GetFileName), Is.EqualTo(new[] { "data" }), "nothing was created");
+        ArkivChain.CopyDirectory(alias, Path.Combine(_directory, "copy"));
+        Assert.That(File.ReadAllText(Path.Combine(_directory, "copy", "data")), Is.EqualTo("x"), "a link to the source is copied elsewhere");
+    }
+
+    [Test]
     public void Switching_entity_history_off_and_on_leaves_the_unrecorded_blocks_unavailable()
     {
         int created = RabdiFixture.EntityBlockIndexes.First() + 1;

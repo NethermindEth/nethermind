@@ -1759,14 +1759,37 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Refuses a copy destination equal to or inside its source before anything is created: the copy would enumerate
-    /// its own output.
+    /// its own output. Both paths are compared with their directory links resolved, so an alias of the source counts as
+    /// the source.
     /// </summary>
     private static void EnsureOutside(string source, string destination)
     {
-        string relative = Path.GetRelativePath(Path.GetFullPath(source), Path.GetFullPath(destination));
+        string relative = Path.GetRelativePath(ResolveLinks(source), ResolveLinks(destination));
         bool outside = Path.IsPathRooted(relative) || relative == ".." ||
             relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
         if (!outside) throw new IOException($"Arkiv: refusing to copy {source} to {destination}, which is the source itself or lies inside it");
+    }
+
+    /// <summary>
+    /// The absolute form of <paramref name="path"/> with every link among its existing components replaced by its
+    /// target; the components past the deepest existing one are kept as they are.
+    /// </summary>
+    private static string ResolveLinks(string path, int depth = 0)
+    {
+        // As the kernel does, give up on a chain of links this long: it is a loop.
+        if (depth > 40) throw new IOException($"Arkiv: too many levels of links in {path}");
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        string resolved = Path.GetPathRoot(full)!;
+        string[] parts = full[resolved.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string next = Path.Combine(resolved, parts[i]);
+            FileSystemInfo entry = new DirectoryInfo(next);
+            if (!entry.Exists && !File.Exists(next)) return Path.Combine([next, .. parts[(i + 1)..]]);
+            // A relative link target is taken from the directory holding the link.
+            resolved = entry.LinkTarget is { } target ? ResolveLinks(Path.Combine(resolved, target), depth + 1) : next;
+        }
+        return resolved;
     }
 
     private static void CopyDirectoryTree(string from, string to)

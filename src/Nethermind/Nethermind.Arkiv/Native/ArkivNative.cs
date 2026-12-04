@@ -57,9 +57,18 @@ internal static unsafe partial class ArkivNative
     private static volatile bool _abiChecked;
 
     /// <summary>Points the loader at <paramref name="path"/>, or at the packaged native library when null.</summary>
-    /// <remarks>The library loads once per process, so only the first path counts.</remarks>
+    /// <remarks>
+    /// The library loads once per process, so only the first path counts. A <paramref name="path"/> with no file is
+    /// refused: the runtime's own search would otherwise load whatever library of that name it finds.
+    /// </remarks>
     public static void Configure(string? path)
     {
+        if (path is not null && !File.Exists(path))
+        {
+            throw new InvalidConfigurationException(
+                $"Arkiv.NativeLibrary is set to '{path}', but there is no file there. Set it to a libarkiv_ffi.so built from src/native/arkiv-ffi, or leave it unset to use the library packaged with the plugin.",
+                ExitCodes.ConflictingConfigurations);
+        }
         _libraryPath ??= ResolveLibraryPath(path, typeof(ArkivNative).Assembly.Location, AppContext.BaseDirectory);
         if (Interlocked.Exchange(ref _resolverSet, 1) == 0) NativeLibrary.SetDllImportResolver(typeof(ArkivNative).Assembly, Resolve);
     }
