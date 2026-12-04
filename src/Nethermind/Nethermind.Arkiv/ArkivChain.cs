@@ -1504,9 +1504,12 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Restores the newest usable store copy on the new branch's ancestry. A copy that is too large for the free space
-    /// beside the store is skipped without copying, and one that cannot be read or fails validation is skipped too: an
-    /// older copy may serve. A failure to write the staging copy, or to open it while a staged directory takes no new
-    /// file, is the node's own and ends the restore; so does a staging copy that could not be removed after a failure.
+    /// beside the store is skipped without copying (the check reserves nothing), and one that cannot be read or fails
+    /// validation is skipped too: an older copy may serve. A failure to write the staging copy is the node's own and ends
+    /// the restore. So does a failed open of the staged copy (other than invalid data) after which a test file cannot be
+    /// created, written and flushed in a staged directory, or the staging cannot be listed; any other failed open,
+    /// whatever its cause, counts as the copy's. A staging copy that could not be removed after a failure (the removal is
+    /// attempted and its failure logged) ends the restore too.
     /// When no copy is restored, the error is that of the last copy that could not be read, prepared or validated, even
     /// when older ones were then skipped for space; only when every copy was skipped for space is it the space the
     /// smallest needs.
@@ -1678,13 +1681,15 @@ public sealed class ArkivChain : IDisposable
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArkivNativeException or ArgumentException or FormatException)
             {
-                // Opening the staged store creates its lock files beside its data. When a staged directory takes no new
-                // file (out of space or inodes, or not writable), the failure is the node's own, as a failed staging
-                // write is: no older copy avoids it, so the restore ends with the native cause.
+                // Opening the staged store creates its lock files beside its data. When a test file then cannot be
+                // created, written and flushed in a staged directory (out of space or inodes, or not writable), the
+                // failure is taken as the node's own, as a failed staging write is, and the restore ends with the
+                // native cause. A check that passes does not show why the open failed: a local cause it does not
+                // reproduce (descriptor pressure, say) still counts as the copy's, and an older copy is tried.
                 if (e is not InvalidDataException && StagingRefusesFiles(staging) is { } refused)
                 {
                     throw new IOException(
-                        $"Arkiv: the staged copy of the checkpoint store at {copy} could not be opened, and {refused.Directory} takes no new file ({refused.Error.Message}): {e.Message}", e);
+                        $"Arkiv: the staged copy of the checkpoint store at {copy} could not be opened, and a test file could not be written in {refused.Directory} ({refused.Error.Message}): {e.Message}", e);
                 }
                 throw new CheckpointCandidateException(copy, e);
             }
@@ -1759,8 +1764,9 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <remarks>
-    /// Each staged file is created with its source's permissions, so a copy readable by its owner alone stays so; each
-    /// staged directory with its source's, and its owner can always fill it (the copy, then the store's lock files).
+    /// On Unix each staged file is created asking for its source's read, write and execute bits (special bits are not
+    /// copied), so a copy readable by its owner alone stays so; each staged directory asks for its source's plus its
+    /// owner's, so its owner can fill it (the copy, then the store's lock files). The process umask can narrow either.
     /// </remarks>
     private static void CopyCandidateTree(string copy, string from, string to, byte[] buffer)
     {

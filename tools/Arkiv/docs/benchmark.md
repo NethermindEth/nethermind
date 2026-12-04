@@ -57,7 +57,7 @@ immutable segments with headers, transactions and receipts). Nethermind: account
 
 A series script over the corpus recorded from the validated node: each client alone from an empty datadir, pinned
 to cores 8–23 (feeder on 6–7), Lighthouse's forkchoice lags (safe −31, finalized −63), the live node stopped. The only
-other load on the host was one unrelated process pinned to core 1 (`bench/hostload.log`). Every payload `VALID`.
+other load on the host was one unrelated process pinned to core 1. Every payload `VALID`.
 Nethermind master dad2028c with this plugin; arkiv-reth v1.0.0.
 
 | | arkiv-reth v1.0.0 | Nethermind + plugin (archive) |

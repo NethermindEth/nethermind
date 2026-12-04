@@ -479,7 +479,7 @@ public class ArkivChainTests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(failure.Message, Does.StartWith($"Arkiv: the staged copy of the checkpoint store at {newest} could not be opened, and {staging} takes no new file ("));
+                Assert.That(failure.Message, Does.StartWith($"Arkiv: the staged copy of the checkpoint store at {newest} could not be opened, and a test file could not be written in {staging} ("));
                 Assert.That(failure.InnerException, Is.TypeOf<ArkivNativeException>(), "the native open's own error is the cause");
                 Assert.That(probe.Calls, Is.EqualTo(callsBefore + 1), "the older copy is not tried");
                 Assert.That(logger.Containing("could not be prepared"), Is.Empty, "not taken as the copy's failure");
