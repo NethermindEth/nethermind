@@ -341,9 +341,17 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         BlockHeader lastPivot = blockTree.FindHeader(11)!;
         SeedBals(container, lastPivot);
         SnapCheckpoint checkpoint = CreateCheckpoint(firstPivot);
-        // A fresh sync has no checkpoint until its ranges are done.
-        if (resumed) _snapTrieFactory.LoadCheckpoint().Returns(checkpoint);
-        else _snapTrieFactory.LoadCheckpoint().Returns(null, checkpoint);
+        // A fresh sync has no checkpoint until its ranges are done; every run of the ranges saves one at its end.
+        SnapCheckpoint? saved = resumed ? checkpoint : null;
+        _snapTrieFactory.LoadCheckpoint().Returns(_ => saved);
+        _snapTrieFactory.When(static f => f.SaveCheckpoint(Arg.Any<SnapCheckpoint?>())).Do(c => saved = c.Arg<SnapCheckpoint?>());
+        List<SnapCheckpoint?> savedAtRunStart = [];
+        _snapSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            savedAtRunStart.Add(saved);
+            saved = checkpoint;
+            return Task.CompletedTask;
+        });
 
         _pivot.GetPivotHeader().Returns(lastPivot);
         // The sync started over is at the last pivot already, so its reassembled root is final, unless it is wrong again.
@@ -356,7 +364,8 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         if (failsAgain) await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunSnapSyncWithBalHealing(firstPivot, timeout.Token));
         else await runner.RunSnapSyncWithBalHealing(firstPivot, timeout.Token);
 
-        await _snapSyncRunner.Received(2).Run(Arg.Any<CancellationToken>());
+        // The sync started over must not resume the ranges of the state that failed to heal.
+        Assert.That(savedAtRunStart, Is.EqualTo(new[] { resumed ? checkpoint : null, null }));
         _healing.Received(failsAgain ? 0 : 1).FinalizeSync(lastPivot);
         _snapTrieFactory.DidNotReceive().SaveCheckpoint(Arg.Is<SnapCheckpoint?>(static c => c != null));
     }

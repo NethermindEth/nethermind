@@ -1955,7 +1955,12 @@ public partial class SnapProviderTests
             void StopIf(HealingStop at)
             {
                 if (!stopping || at != stop) return;
-                if (crash) throw new InvalidOperationException("Crashed");
+                if (crash)
+                {
+                    // A crash ends the process, so the runner must not get to start the sync over.
+                    shutdown.Cancel();
+                    throw new InvalidOperationException("Crashed");
+                }
                 shutdown.Cancel();
             }
         }
