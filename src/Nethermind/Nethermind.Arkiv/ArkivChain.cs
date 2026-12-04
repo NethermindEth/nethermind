@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Arkiv.Execution;
 using Nethermind.Arkiv.Native;
+using Nethermind.Arkiv.Rpc;
 using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Caching;
@@ -816,7 +817,8 @@ public sealed class ArkivChain : IDisposable
         }
         if (markFromGenesis)
         {
-            ReportEntityHistoryCutoff(unknown, 1, hasStamp
+            // A missing managed head is named first: with it, the setting plays no part.
+            ReportEntityHistoryCutoff(unknown, 1, missingNonGenesisCoverage
                 ? "the store is past genesis, but the arkiv database records no head beyond it"
                 : $"the arkiv database was written without entity-history tracking (by an earlier version), and with {nameof(IArkivConfig.EntityHistory)} off it is not checked against the cached block results");
         }
@@ -1265,8 +1267,11 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// Whether the native store may hold a block whose adoption the arkiv database has not recorded yet: native adoption
-    /// can precede managed publication. The store's state is then not the managed head's, so nothing reads it, or copies
-    /// it under the managed head's label, until recovery records the adoption. The caller holds the execution lock.
+    /// can precede managed publication. The store's state is then not the managed head's, so until recovery records the
+    /// adoption, each way of answering for the managed head refuses: <see cref="TryReadAtCanonical{T}"/> (the registered
+    /// <c>arkiv_*</c> methods), <see cref="Rpc"/>, and the served-copy worker, which would label a copy with that head.
+    /// <see cref="Call"/> refuses on its own native head check. <see cref="Account"/> is not guarded: it names no block.
+    /// The caller holds the execution lock.
     /// </summary>
     private bool AdoptionUnrecorded() => _db.Get(PendingKey) is not null;
 
@@ -1279,7 +1284,8 @@ public sealed class ArkivChain : IDisposable
     /// racing one fails with <c>HandleInvalid</c> (and a call's speculative branch with it). A call at the exact
     /// canonical child held over the head carries that child's hash and still reads the preserved committed state.
     /// While an adoption is unrecorded the store holds a block the managed head does not name, so every method is
-    /// refused with <c>-32006</c> until recovery records it, as the registered <c>arkiv_*</c> methods are.
+    /// refused with <c>-32006</c> until recovery records it, as the registered <c>arkiv_*</c> methods are, with the same
+    /// error: it names the block the parameters ask for (the head when they name none) and the committed head as latest.
     /// </remarks>
     public JsonElement Rpc(string method, string parametersJson)
     {
@@ -1289,8 +1295,10 @@ public sealed class ArkivChain : IDisposable
             ulong committed = Head.Number;
             if (AdoptionUnrecorded())
             {
-                string message = $"block {committed} is unavailable: state for this block is not retained";
-                return JsonSerializer.SerializeToElement(new { error = new { code = -32006, message, data = new { requested = committed, latest = committed, message } } });
+                // Reported as the registered method reports it: the block the parameters ask for, the head when none.
+                ulong requested = ArkivRpcModule.RequestedBlock(method, parametersJson) ?? committed;
+                string message = $"block {requested} is unavailable: state for this block is not retained";
+                return JsonSerializer.SerializeToElement(new { error = new { code = -32006, message, data = new { requested, latest = committed, message } } });
             }
             response = ArkivNative.Rpc(_handle, method, parametersJson, committed);
         }
@@ -1372,6 +1380,10 @@ public sealed class ArkivChain : IDisposable
         new(ArkivStatus.Internal, $"{CallHeadOnly}. The native store head does not match the expected state head {expected}.");
 
     /// <summary>An account at the store's head, as GolemDB holds it.</summary>
+    /// <remarks>
+    /// It names no block, so it is not refused while an adoption is unrecorded: it then answers from the block the store
+    /// holds, which can be one past <see cref="Head"/>.
+    /// </remarks>
     public (bool Exists, UInt256 Balance, ulong Nonce) Account(Address address)
     {
         byte[] bytes;

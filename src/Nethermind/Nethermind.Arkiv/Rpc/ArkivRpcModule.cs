@@ -96,16 +96,44 @@ public sealed class ArkivRpcModule(ArkivChain chain, IBlockTree blockTree) : IAr
     /// goes ahead, the native method parses and checks it. A JSON number or a string <see cref="TryBlock"/> takes;
     /// anything else counts as the head.
     /// </summary>
-    private static ulong? RequestedBlock(JsonElement? options, string property)
+    private static ulong? RequestedBlock(JsonElement? options, string property) =>
+        options is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty(property, out JsonElement block) ? BlockValue(block) : null;
+
+    /// <summary>
+    /// The block a raw call of <paramref name="method"/> with the JSON array <paramref name="parametersJson"/> asks for,
+    /// read as the registered method reads its block argument, for a refused read's error only; null when they name no
+    /// block, or none it can read.
+    /// </summary>
+    internal static ulong? RequestedBlock(string method, string parametersJson)
     {
-        if (options is not { ValueKind: JsonValueKind.Object } value || !value.TryGetProperty(property, out JsonElement block)) return null;
-        return block.ValueKind switch
+        try
         {
-            JsonValueKind.Number when block.TryGetUInt64(out ulong number) => number,
-            JsonValueKind.String when TryBlock(block.GetString(), out ulong? number) => number,
-            _ => null,
-        };
+            using JsonDocument document = JsonDocument.Parse(parametersJson);
+            JsonElement parameters = document.RootElement;
+            if (parameters.ValueKind != JsonValueKind.Array) return null;
+            return method switch
+            {
+                "arkiv_getEntity" or "arkiv_debugEntityExists" => BlockValue(Parameter(parameters, 1)),
+                "arkiv_query" => RequestedBlock(Parameter(parameters, 1), "atBlock"),
+                "arkiv_getEntityCount" => RequestedBlock(Parameter(parameters, 0), "block"),
+                _ => null,
+            };
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
+
+    private static JsonElement? Parameter(JsonElement parameters, int index) =>
+        index < parameters.GetArrayLength() ? parameters[index] : null;
+
+    private static ulong? BlockValue(JsonElement? block) => block switch
+    {
+        { ValueKind: JsonValueKind.Number } number when number.TryGetUInt64(out ulong value) => value,
+        { ValueKind: JsonValueKind.String } text when TryBlock(text.GetString(), out ulong? value) => value,
+        _ => null,
+    };
 
     private static ResultWrapper<JsonElement?> InvalidBlock(string? block) =>
         ResultWrapper<JsonElement?>.Fail($"invalid block param: {block}", ErrorCodes.InvalidParams);

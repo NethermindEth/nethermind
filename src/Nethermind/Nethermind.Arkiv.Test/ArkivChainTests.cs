@@ -493,7 +493,7 @@ public class ArkivChainTests
     [Test]
     [Platform(Include = "Linux")] // Unix file modes
     [SupportedOSPlatform("linux")]
-    public void A_restored_store_keeps_file_modes_no_broader_than_its_copys()
+    public void A_restored_store_keeps_modes_no_broader_than_its_copys()
     {
         (ArkivChain chain, Block fork101) = ImportWithTwoCopies(new LevelLogger(), new SpaceProbe());
         using (chain)
@@ -507,6 +507,12 @@ public class ArkivChainTests
                 .Where(file => Path.GetFileName(file) is not (".lock" or "mdbx.lck") && Path.GetExtension(file) != ".conf")
                 .ToArray();
             foreach (string file in copied) File.SetUnixFileMode(Path.Combine(newest, file), OwnerOnly);
+            const UnixFileMode OwnerOnlyDirectory = OwnerOnly | UnixFileMode.UserExecute;
+            string[] directories = Directory.GetDirectories(newest, "*", SearchOption.AllDirectories)
+                .Select(directory => Path.GetRelativePath(newest, directory))
+                .Prepend(".")
+                .ToArray();
+            foreach (string directory in directories) File.SetUnixFileMode(Path.Combine(newest, directory), OwnerOnlyDirectory);
             uint umask = Libc.SetUmask(0x12); // 022, the usual default, which leaves group and others read access
             try
             {
@@ -522,6 +528,8 @@ public class ArkivChainTests
                 Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)), "restored from that copy");
                 Assert.That(copied, Is.Not.Empty);
                 Assert.That(copied.Select(file => $"{file}: {File.GetUnixFileMode(Path.Combine(chain.StoreDirectory, file))}"), Is.EqualTo(copied.Select(file => $"{file}: {OwnerOnly}")), "readable by the owner alone, as the copy was");
+                Assert.That(directories, Has.Length.GreaterThan(1));
+                Assert.That(directories.Select(directory => $"{directory}: {File.GetUnixFileMode(Path.Combine(chain.StoreDirectory, directory))}"), Is.EqualTo(directories.Select(directory => $"{directory}: {OwnerOnlyDirectory}")), "and its directories too");
             }
         }
     }
@@ -1092,6 +1100,35 @@ public class ArkivChainTests
         }
     }
 
+    private const string ZeroKey = "0x0000000000000000000000000000000000000000000000000000000000000000";
+
+    [TestCase("arkiv_getEntity", "[\"" + ZeroKey + "\",0]", 0UL)]
+    [TestCase("arkiv_debugEntityExists", "[\"" + ZeroKey + "\",\"0x0\"]", 0UL)]
+    [TestCase("arkiv_debugEntityExists", "[\"" + ZeroKey + "\"]", 1UL)]
+    [TestCase("arkiv_query", "[\"*\",{\"atBlock\":\"0x0\"}]", 0UL)]
+    [TestCase("arkiv_getEntityCount", "[{\"block\":0}]", 0UL)]
+    [TestCase("arkiv_getEntityCount", "[]", 1UL)]
+    public void A_raw_read_refused_while_an_adoption_is_unrecorded_names_the_block_it_asked_for(string method, string parameters, ulong requested)
+    {
+        FaultingMemDb db = new();
+        _db = db;
+        using ArkivChain chain = Open();
+        chain.Execute(B(1), commit: true);
+        // Block 2's adoption is staged, and the sync after it fails before the store applies the block.
+        db.FailNextWal = true;
+        Assert.Throws<IOException>(() => chain.Execute(B(2), commit: true));
+
+        JsonElement error = chain.Rpc(method, parameters).GetProperty("error");
+        string message = $"block {requested} is unavailable: state for this block is not retained";
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(chain.Head.Number, Is.EqualTo(1UL));
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(-32006));
+            Assert.That(error.GetProperty("message").GetString(), Is.EqualTo(message));
+            Assert.That(error.GetProperty("data").GetRawText(), Is.EqualTo(JsonSerializer.Serialize(new { requested, latest = 1UL, message })), "the registered methods' error data");
+        }
+    }
+
     [Test]
     public void No_store_copy_is_served_while_an_adoption_is_unrecorded()
     {
@@ -1451,6 +1488,26 @@ public class ArkivChainTests
             Assert.That(messages[0].Text, Does.Contain("unknown from block 1:").And.Contain("without entity-history tracking"));
             Assert.That(messages[0].Level, Is.EqualTo("Warn"), "startup left history unknown");
             Assert.That(_db[UnknownHistoryKey], Is.EqualTo(HeightBytes(1)));
+        }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void A_store_past_genesis_without_a_recorded_head_is_named_as_the_reason_whatever_the_setting(bool entityHistory)
+    {
+        using (ArkivChain writer = Open()) writer.Execute(B(1), commit: true);
+        // The store holds block 1; the arkiv database records no head and predates the history-tracking stamp.
+        _db[HeadKey] = null;
+        _db[HistoryTrackingKey] = null;
+        LevelLogger logger = new();
+        using ArkivChain reopened = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, entityHistory: entityHistory), new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree), logger.Manager);
+
+        (string Level, string Text)[] messages = CutoffMessages(logger);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(messages, Has.Length.EqualTo(1));
+            Assert.That(messages[0].Text, Does.Contain("unknown from block 1: the store is past genesis, but the arkiv database records no head beyond it."));
+            Assert.That(messages[0].Level, Is.EqualTo("Warn"));
         }
     }
 

@@ -123,8 +123,10 @@ static peers:
 | `rabdi` | sync from genesis, then follows the head; Nethermind's default pruning | entities at the head only (`EntityHistory=false`); accounts as far back as pruning keeps them |
 | `rabdi_archive` | every block from genesis | everything: accounts at every block (`Pruning.Mode=None`), every entity after every block (`EntityHistory`), the full transaction index |
 
-`arkiv_getEntity` and `arkiv_debugEntityExists` answer at the committed head, except while the store has applied a
-block the `arkiv` database has not recorded yet: until it is recorded they return `-32006`. At a past block they answer
+Every `arkiv_*` read except `arkiv_getBlockTiming` answers only while the store's committed head is the canonical head,
+or, with `HoldHeadBlock`, the canonical head's parent: while forkchoice names another block, or while the store has
+applied a block the `arkiv` database has not recorded yet, they return `-32006`. `arkiv_getEntity` and
+`arkiv_debugEntityExists` answer at the committed head, and at a past block they answer
 from the entity archive, and only where the node knows it is complete from genesis up to that block: on
 `rabdi_archive` run from genesis. On `rabdi`, and on any node from the first block its archive lacks, they return
 `-32006` (see [Prototype limits](#prototype-limits)).
@@ -145,7 +147,7 @@ With `HoldHeadBlock=true`, local payload construction commits the held parent be
 Historical entity gaps are deliberate. With each committed head the node records the first block from which its entity
 history is unknown: the first block imported with `EntityHistory=false`, the first block a state-sync install skipped
 (block 1 on a new node), the first block a checkpoint replay found no cached result for, or the lowest block an older
-database's check could not prove (see below). Past `arkiv_getEntity` and `arkiv_debugEntityExists` calls at that
+database's rebuild could not prove (see below). Past `arkiv_getEntity` and `arkiv_debugEntityExists` calls at that
 block or later return `-32006`; the committed head stays readable. Turning
 `EntityHistory` back on and importing later blocks do not reconstruct that unknown past. A canonical checkpoint restore
 followed by replay from a fully known prefix can clear the gap when all replay results are available. For complete
@@ -154,15 +156,19 @@ store copy cannot seed managed entity history. The node logs the block once, whe
 earlier, with these ways to regain complete history: at Info for a block imported, or a restore or install made, with
 `EntityHistory=false`, and at Warn otherwise.
 
-An `arkiv` database past genesis written by an earlier version, before the node tracked entity history, is checked
-once with `EntityHistory=true`: at the first block import, block build or entity read after startup, which waits for
-it. The check walks the canonical chain from the head down to block 1 and records again the entities of every block
-whose cached result reaches its header's state root. A complete archive then answers past reads as before; otherwise
-entity history stays unknown from the lowest block it could not prove (from block 1 when a canonical header is
-missing), with a warning. The check logs at Info when it starts, every 100,000 blocks and when it ends; a node stopped
-part-way checks again at its next start. With `EntityHistory=false` such a database is not checked: its entity history
-is unknown from block 1, with a warning. To recover complete history, rebuild from genesis or restore a verified
-matching native store and managed archive.
+An `arkiv` database written by an earlier version, before the node tracked entity history, is rebuilt once when it
+records a head past genesis, the store's head commit is past genesis too, and `EntityHistory=true`. The rebuild runs at
+the first block import, block build or `arkiv_*` read at the canonical head after startup, which waits for it. It
+removes every entity-history row, walks the recorded head's ancestry down to block 1 by its headers, and records again
+the entities of the blocks below the lowest one whose cached result is missing or does not reach its header's state
+root (none when a header is missing). Without such a block the archive is complete and answers past reads as before;
+otherwise entity history stays unknown from that block (from block 1 when a header is missing). The rebuild logs at Info
+when it starts and every 100,000 blocks; at its end, at Info when the archive is complete, and at Warn, naming the
+block, when a gap remains. A node stopped part-way removes the rows again and starts over at its next start. With
+`EntityHistory=false` such a database is not rebuilt: its entity history is unknown from block 1, with a warning. When
+the store is past genesis but the `arkiv` database records no head past genesis, entity history is unknown from block
+1 too, with a warning that names the missing head, whatever the setting. To recover complete history, rebuild from
+genesis or restore a verified matching native store and managed archive.
 
 Local account-trie roots are now indexed by block hash rather than by GolemDB root. Existing experimental plugin databases need replay or resync to rebuild historical local-root mappings.
 

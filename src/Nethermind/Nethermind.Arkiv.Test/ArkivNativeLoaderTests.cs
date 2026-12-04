@@ -98,6 +98,8 @@ public sealed class ArkivNativeLoaderTests
             {
                 Assert.That(e.InnerException, Is.TypeOf<InvalidConfigurationException>());
                 Assert.That(e.InnerException!.Message, Does.Contain($"Arkiv.NativeLibrary is set to '{missing}', but there is no file there"));
+                // The code the exception carries. The process's exit status is the runner's to set: it sees the
+                // container's exception wrapping this one, so no particular status follows from this code.
                 Assert.That(((InvalidConfigurationException)e.InnerException).ExitCode, Is.EqualTo(ExitCodes.ConflictingConfigurations));
                 Assert.That(native.GetField("_libraryPath", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null), Is.Null, "the path is not kept");
             }
