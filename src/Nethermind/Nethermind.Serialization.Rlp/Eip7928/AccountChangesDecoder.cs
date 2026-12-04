@@ -230,7 +230,9 @@ public sealed class AccountChangesDecoder : RlpDecoder<ReadOnlyAccountChanges>
     {
         RlpSequence sequence = writer.StartSequence(lengths.ContentLength);
         writer.Encode(item.Address);
-        if (item.IsOnlyTouched)
+        // Any item in any of the five lists makes the content longer than that of an account that was only touched.
+        Debug.Assert(item.IsOnlyTouched == (lengths.ContentLength == OnlyTouchedContentLength));
+        if (lengths.ContentLength == OnlyTouchedContentLength)
         {
             writer.WriteEncoded(FiveEmptyLists);
             writer.EndSequence(sequence);

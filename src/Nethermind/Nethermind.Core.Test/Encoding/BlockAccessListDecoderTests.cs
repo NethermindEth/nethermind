@@ -104,16 +104,38 @@ public class BlockAccessListDecoderTests
         return true;
     }
 
-    // An account with no change and no read takes a short path of its own; one read takes the general path.
+    public enum AccountItem { None, StorageChange, StorageRead, Balance, Nonce, Code }
+
+    // An account with no item takes a short path of its own; an item in any of the five lists takes the general path.
     [Test]
-    public void Generated_account_encodes_as_its_decoded_form([Values] bool onlyTouched)
+    public void Generated_account_encodes_as_its_decoded_form([Values] AccountItem item)
     {
         GeneratedAccountChanges generated = new(TestItem.AddressA);
         AccountChangesBuilder expected = Build.An.AccountChanges.WithAddress(TestItem.AddressA);
-        if (!onlyTouched)
+        switch (item)
         {
-            generated.AddStorageRead(7);
-            expected = expected.WithStorageReads(7);
+            case AccountItem.StorageChange:
+                AccountChangesAtIndex atIndex = new(TestItem.AddressA);
+                atIndex.SetStorageChange(7, new StorageChange(1, 9));
+                generated.Merge(atIndex);
+                expected = expected.WithStorageChanges(7, new StorageChange(1, 9));
+                break;
+            case AccountItem.StorageRead:
+                generated.AddStorageRead(7);
+                expected = expected.WithStorageReads(7);
+                break;
+            case AccountItem.Balance:
+                generated.BalanceChanges.Add(new BalanceChange(1, 9));
+                expected = expected.WithBalanceChanges(new BalanceChange(1, 9));
+                break;
+            case AccountItem.Nonce:
+                generated.NonceChanges.Add(new NonceChange(1, 9));
+                expected = expected.WithNonceChanges(new NonceChange(1, 9));
+                break;
+            case AccountItem.Code:
+                generated.CodeChanges.Add(new CodeChange(1, [0x00]));
+                expected = expected.WithCodeChanges(new CodeChange(1, [0x00]));
+                break;
         }
 
         byte[] bytes = new byte[AccountChangesDecoder.Instance.GetLength(generated, RlpBehaviors.None)];
