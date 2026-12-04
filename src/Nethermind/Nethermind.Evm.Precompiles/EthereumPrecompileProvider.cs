@@ -4,7 +4,6 @@
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using Nethermind.Core;
-using Nethermind.Evm;
 using Nethermind.Evm.CodeAnalysis;
 
 namespace Nethermind.Evm.Precompiles;

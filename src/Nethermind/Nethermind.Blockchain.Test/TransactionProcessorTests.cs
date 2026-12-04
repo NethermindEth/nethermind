@@ -21,7 +21,6 @@ using Nethermind.Specs.Forks;
 using Nethermind.Evm.State;
 using NUnit.Framework;
 using System.Collections.Generic;
-using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core.Test;
 

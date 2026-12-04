@@ -4,7 +4,6 @@
 using System;
 using System.Buffers.Binary;
 using System.Linq;
-using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;

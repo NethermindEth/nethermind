@@ -5,7 +5,6 @@ using System;
 using System.Linq;
 using System.Threading;
 using Autofac;
-using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
