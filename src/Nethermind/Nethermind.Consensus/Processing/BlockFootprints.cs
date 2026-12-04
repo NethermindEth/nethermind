@@ -40,7 +40,8 @@ internal sealed class BlockFootprints(Block block)
     /// <summary>The number of block gas limits that the stored footprints may spend in total.</summary>
     /// <remarks>
     /// Block processing admits no more gas than the block gas limit, so the runs of a valid block spend about that much.
-    /// Warm runs skip that check, and a footprint holds the logs of its run, which cost gas to make.
+    /// Warm runs skip that check, and a footprint holds the logs of its run, which cost gas to make. A run on another
+    /// state than the block's can spend more; past the budget, its transaction only loses the hand-off.
     /// </remarks>
     internal const int GasLimitsPerBlock = 2;
 
