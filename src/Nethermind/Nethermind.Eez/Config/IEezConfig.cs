@@ -39,6 +39,10 @@ public interface IEezConfig : IConfig
     [ConfigItem(Description = "Static EEZ overlay multiaddresses with peer IDs. Discovery peers must have an identical fork ID.", DefaultValue = "[]")]
     string[] SequencerP2PStaticPeers { get; set; }
 
+    [ConfigItem(Description = "The file holding the hex private key with which a sequencer signs its unsafe heads for the EEZ overlay. Its address " +
+        "must be `Eez.SequencerP2PSigner`. Required when `Eez.SequencerEnabled` and `Eez.PeerSyncEnabled` are set.", DefaultValue = "null")]
+    string? SequencerHeadKeyFile { get; set; }
+
     [ConfigItem(Description = "The JSON-RPC URL of the rollup's sequencer. When set, the follower also takes the sequencer's latest blocks as the " +
         "unsafe head before L1 settles them; the safe and finalized heads still follow L1 alone.", DefaultValue = "null")]
     string? SequencerRpcUrl { get; set; }

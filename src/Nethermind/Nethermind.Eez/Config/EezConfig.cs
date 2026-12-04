@@ -19,6 +19,7 @@ public class EezConfig : IEezConfig
     public int SequencerP2PPort { get; set; } = 30304;
     public string? SequencerP2PSigner { get; set; }
     public string[] SequencerP2PStaticPeers { get; set; } = [];
+    public string? SequencerHeadKeyFile { get; set; }
     public string? SequencerRpcUrl { get; set; }
     public string? L1RpcUrl { get; set; }
     public ulong L1ChainId { get; set; }

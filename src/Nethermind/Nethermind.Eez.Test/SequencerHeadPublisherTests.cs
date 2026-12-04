@@ -1,0 +1,154 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: LGPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Nethermind.Blockchain;
+using Nethermind.Core;
+using Nethermind.Core.Exceptions;
+using Nethermind.Core.Test.Builders;
+using Nethermind.Crypto;
+using Nethermind.Eez.Execution;
+using Nethermind.Eez.Follower;
+using Nethermind.Eez.Network;
+using Nethermind.Logging;
+using Nethermind.Serialization.FluentRlp;
+using Nethermind.Serialization.Rlp;
+using NSubstitute;
+using NUnit.Framework;
+using Snappier;
+
+namespace Nethermind.Eez.Test;
+
+public class SequencerHeadPublisherTests
+{
+    private const ulong StartMs = 1_700_000_000_000;
+    private static readonly EezChainRules Rules = EezChainRules.Rollup0.WithRollup0NativeTransactions();
+
+    private IBlockTree _chain = null!;
+    private FollowerHeads _heads = null!;
+    private ManualTimestamper _clock = null!;
+    private List<byte[]> _published = null!;
+    private SequencerHeadPublisher _publisher = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _chain = Build.A.BlockTree().OfChainLength(6).TestObject;
+        _heads = new FollowerHeads(Substitute.For<IEezL2Engine>(), _chain, _chain.Genesis!);
+        _clock = new ManualTimestamper(DateTimeOffset.FromUnixTimeMilliseconds((long)StartMs).UtcDateTime);
+        _published = [];
+        SequencerHeadCodec codec = new(1337, TestItem.AddressA, 1, TestItem.PrivateKeyB.Address, Rules.TransactionDecoder, Rules.SystemTransactionType);
+        _publisher = new SequencerHeadPublisher(codec, _published.Add, _chain, new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, LimboLogs.Instance);
+    }
+
+    [TearDown]
+    public void TearDown() => _publisher.Dispose();
+
+    [Test]
+    public async Task Publishes_nothing_before_it_is_enabled()
+    {
+        await _heads.SetHead(Block(3));
+
+        Assert.That(_published, Is.Empty, "a syncing sequencer must not sign stale heads");
+    }
+
+    [Test]
+    public async Task Signs_the_current_head_on_enable_and_each_new_head_with_the_next_counter()
+    {
+        await _heads.SetHead(Block(2));
+        _publisher.Enable(_heads);
+        _clock.Add(TimeSpan.FromSeconds(5));
+        await _heads.SetHead(Block(3));
+        await _heads.SetHead(Block(4));
+        _publisher.Enable(_heads);
+
+        Assert.That(Claims(), Is.EqualTo(new[] { (2UL, StartMs, 1UL), (3UL, StartMs, 2UL), (4UL, StartMs, 3UL) }),
+            "the run's version is fixed when signing starts and the counter rises by one per head");
+    }
+
+    [Test]
+    public async Task Signs_a_rewind_but_not_a_move_that_keeps_the_head()
+    {
+        _publisher.Enable(_heads);
+        await _heads.SetHead(Block(5));
+        await _heads.AdvanceFinalized(_chain.Genesis!);
+        await _heads.SetHead(Block(3));
+
+        Assert.That(Claims().Select(static claim => (claim.Number, claim.Counter)), Is.EqualTo(new[] { (0UL, 1UL), (5UL, 2UL), (3UL, 3UL) }));
+    }
+
+    [Test]
+    public async Task Skips_an_unreadable_head_without_using_a_counter()
+    {
+        _publisher.Enable(_heads);
+        await _heads.SetHead(Build.A.BlockHeader.WithNumber(9).TestObject);
+        await _heads.SetHead(Block(4));
+
+        Assert.That(Claims().Select(static claim => (claim.Number, claim.Counter)), Is.EqualTo(new[] { (0UL, 1UL), (4UL, 2UL) }));
+    }
+
+    [Test]
+    public async Task A_failed_publish_does_not_reach_the_forkchoice()
+    {
+        SequencerHeadCodec codec = new(1337, TestItem.AddressA, 1, TestItem.PrivateKeyB.Address, Rules.TransactionDecoder, Rules.SystemTransactionType);
+        using SequencerHeadPublisher publisher = new(codec, static _ => throw new InvalidOperationException("no peers"), _chain,
+            new PrivateKey(TestItem.PrivateKeyB.KeyBytes), 1, _clock, LimboLogs.Instance);
+        publisher.Enable(_heads);
+
+        await _heads.SetHead(Block(4));
+
+        Assert.That(_heads.Head.Number, Is.EqualTo(4));
+    }
+
+    [TestCase("signer", false, TestName = "ReadKey_KeyOfTheSigner_ReturnsIt")]
+    [TestCase("other", true, TestName = "ReadKey_KeyOfAnotherAccount_Refuses")]
+    [TestCase("garbage", true, TestName = "ReadKey_NotAKey_RefusesWithoutEchoingIt")]
+    [TestCase("missing", true, TestName = "ReadKey_MissingFile_Refuses")]
+    public void ReadKey_ChecksTheSignerAddress(string content, bool refused)
+    {
+        string path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            string text = content switch
+            {
+                "signer" => TestItem.PrivateKeyB.ToString() + "\n",
+                "other" => TestItem.PrivateKeyC.ToString(),
+                _ => "not-a-secret-key",
+            };
+            if (content != "missing") File.WriteAllText(path, text);
+            if (refused)
+            {
+                Assert.That(() => SequencerHeadPublisher.ReadKey(path, TestItem.PrivateKeyB.Address),
+                    Throws.TypeOf<InvalidConfigurationException>().With.Message.Not.Contains("not-a-secret-key"));
+            }
+            else
+            {
+                using PrivateKey key = SequencerHeadPublisher.ReadKey(path, TestItem.PrivateKeyB.Address);
+                Assert.That(key.Address, Is.EqualTo(TestItem.PrivateKeyB.Address));
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private BlockHeader Block(ulong number) => _chain.FindHeader(number, BlockTreeLookupOptions.None)!;
+
+    private (ulong Number, ulong EpochMs, ulong Counter)[] Claims() => _published.Select(static message =>
+    {
+        byte[] envelope = Snappy.DecompressToArray(message);
+        RlpReader outer = new(envelope);
+        RlpReader reader = outer.EnterSequence(out _);
+        RlpReader claim = reader.EnterSequence(out _);
+        claim.DecodeULong();
+        ulong number = claim.DecodeULong();
+        claim.DecodeKeccak();
+        claim.DecodeKeccak();
+        return (number, claim.DecodeULong(), claim.DecodeULong());
+    }).ToArray();
+}

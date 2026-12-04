@@ -27,6 +27,7 @@ namespace Nethermind.Eez.Test;
 
 public partial class SequencerHeadTests
 {
+    private const string SignerKey = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
     private static readonly Address Registry = new("0x5FbDB2315678afecb367f032d93F642f64180aa3");
     private static readonly Address Signer = new("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266");
     private static readonly Hash256 BlockHash = new("0xd122d407ef1f4b4722b48ba4dd225fa5cba50a2b95a1265585060f0464dcce25");
@@ -51,6 +52,20 @@ public partial class SequencerHeadTests
             Assert.That(head.Block.Hash, Is.EqualTo(BlockHash));
             Assert.That(head.Block.Withdrawals, Is.Empty);
             Assert.That(_codec.MessageId(Compressed).ToHexString(), Is.EqualTo("81d7c145eb07b6c067870afb26ccda4aabdff8e7"));
+        }
+    }
+
+    [Test]
+    public void Signing_the_published_vector_reproduces_its_envelope()
+    {
+        VerifiedSequencerHead head = Decode(Compressed);
+        using PrivateKey key = new(SignerKey);
+        byte[] published = _codec.Encode(Claim, key, head.Block);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Snappy.DecompressToArray(published), Is.EqualTo(Envelope));
+            Assert.That(_codec.TryDecode(published, out VerifiedSequencerHead? decoded), Is.True);
+            Assert.That(decoded!.Claim, Is.EqualTo(Claim));
         }
     }
 
@@ -482,7 +497,7 @@ public partial class SequencerHeadTests
 
     private byte[] SignEnvelope(SequencerHeadClaim claim, byte[] block)
     {
-        using PrivateKey key = new("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
+        using PrivateKey key = new(SignerKey);
         Signature signature = new Ecdsa().Sign(key, _codec.SigningHash(claim).ValueHash256);
         byte[] bytes = [.. signature.Bytes, (byte)signature.V];
         return RlpTestHelper.EncodeSequence(EncodeClaim(claim), Rlp.Encode(bytes), Rlp.Encode(block));

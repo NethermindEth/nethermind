@@ -91,7 +91,8 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             .AddSingleton<EezDriver>(static ctx => new EezDriver(ctx.Resolve<EezFollower>(),
                 ctx.Resolve<IEezConfig>() is { SequencerEnabled: true } or { ComposerEnabled: true } ? ctx.Resolve<IEezSequencer>() : null, ctx.Resolve<IEezConfig>(), ctx.Resolve<ITimestamper>(),
                 ctx.Resolve<IProcessExitSource>(), ctx.Resolve<ILogManager>(),
-                ctx.Resolve<IEezConfig>().PeerSyncEnabled ? ctx.Resolve<EezPeerNetwork>() : null));
+                ctx.Resolve<IEezConfig>() is { PeerSyncEnabled: true, SequencerEnabled: false } ? ctx.Resolve<EezPeerNetwork>() : null,
+                ctx.Resolve<IEezConfig>() is { PeerSyncEnabled: true, SequencerEnabled: true } ? ctx.Resolve<SequencerHeadPublisher>() : null));
 
         if (config.SnapBootstrapEnabled)
         {
@@ -111,12 +112,22 @@ public class EezModule(IEezConfig config, EezChainRules rules, EezRollupModule p
             builder
                 .AddSingleton<EezPeerNetwork>()
                 .AddSingleton<SequencerHeadTracker, EezPeerNetwork>(static network => network.Tracker)
-                .AddSingleton<SequencerPeerBlocks>()
-                .AddSingleton<IUnsafeHeadSource, SequencerPeerHeadSource>()
                 .AddDecorator<INodeSource, EezPeerDiscovery>()
                 .AddSingleton<EezPeerRecordProvider>()
                 .AddDecorator<INodeRecordProvider>(static (context, inner) =>
                     context.Resolve<EezPeerRecordProvider>(TypedParameter.From(inner)));
+            if (config.SequencerEnabled)
+            {
+                builder.AddSingleton<SequencerHeadPublisher, EezPeerNetwork, IBlockTree, ITimestamper, ILogManager>((peers, blockTree, clock, logManager) =>
+                    new SequencerHeadPublisher(peers.Codec, peers.Publish, blockTree,
+                        SequencerHeadPublisher.ReadKey(config.SequencerHeadKeyFile!, new Address(config.SequencerP2PSigner!)), config.RollupId, clock, logManager));
+            }
+            else
+            {
+                builder
+                    .AddSingleton<SequencerPeerBlocks>()
+                    .AddSingleton<IUnsafeHeadSource, SequencerPeerHeadSource>();
+            }
         }
 
         if (!string.IsNullOrEmpty(config.SequencerRpcUrl))

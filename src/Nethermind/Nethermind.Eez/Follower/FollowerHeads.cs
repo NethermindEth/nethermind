@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Threading.Tasks;
 using Nethermind.Blockchain;
 using Nethermind.Core;
@@ -23,6 +24,9 @@ public sealed class FollowerHeads(IEezL2Engine engine, IBlockTree blockTree, Blo
     public BlockHeader Safe { get; private set; } = finalized;
 
     public BlockHeader Finalized { get; private set; } = finalized;
+
+    /// <summary>Raised after the engine takes a new head, rewinds included.</summary>
+    public event Action<BlockHeader>? HeadChanged;
 
     /// <summary>Starts over from <paramref name="safe"/>, which is also the head: nothing above it is settled any more.</summary>
     public Task Reset(BlockHeader safe) => Reset(safe, Finalized);
@@ -83,9 +87,11 @@ public sealed class FollowerHeads(IEezL2Engine engine, IBlockTree blockTree, Blo
     private async Task Apply(BlockHeader head, BlockHeader safe, BlockHeader finalized)
     {
         await engine.UpdateForkchoice(head.Hash!, safe.Hash!, finalized.Hash!);
+        bool headChanged = head.Hash != Head.Hash;
         Head = head;
         Safe = safe;
         Finalized = finalized;
+        if (headChanged) HeadChanged?.Invoke(head);
     }
 
     private static EezFollowerException Refused(string violation) => new($"The EEZ follower refuses a forkchoice: {violation}.");

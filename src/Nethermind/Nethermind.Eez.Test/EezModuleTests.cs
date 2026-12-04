@@ -211,7 +211,22 @@ public class EezModuleTests
         Assert.That(e.GetBaseException(), Is.TypeOf<InvalidConfigurationException>(), "a sequencer that cannot sign its batches must not start");
     }
 
-    private static IContainer SequencerContainer(Result opened)
+    [Test]
+    public void Resolve_SequencerOnTheOverlay_SignsHeadsAndTakesNoneFromPeers()
+    {
+        string keyFile = Path.GetTempFileName();
+        File.WriteAllText(keyFile, TestItem.PrivateKeyB.ToString());
+        using IContainer container = SequencerContainer(Result.Success, keyFile);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(container.Resolve<SequencerHeadPublisher>(), Is.Not.Null, "the head key belongs to the configured signer");
+            Assert.That(container.Resolve<IUnsafeHeadSource>(), Is.SameAs(NullUnsafeHeadSource.Instance), "the sequencer makes its own unsafe heads");
+            Assert.That(container.Resolve<EezDriver>().Sequences, Is.True);
+        }
+    }
+
+    private static IContainer SequencerContainer(Result opened, string? headKeyFile = null)
     {
         string passwordFile = Path.GetTempFileName();
         File.WriteAllText(passwordFile, "poster");
@@ -227,7 +242,13 @@ public class EezModuleTests
             Provers = ["http://127.0.0.1:50061=0x70997970c51812dc3a010c7d01b50e0d17dc79c8=0xe7f1725e7734ce288f8367e1bb143e90bb3f0512"],
             PosterAddress = TestItem.PrivateKeyA.Address.ToString(),
             PosterPasswordFile = passwordFile,
+            PeerSyncEnabled = headKeyFile is not null,
+            SequencerHeadKeyFile = headKeyFile,
+            SequencerP2PSigner = TestItem.PrivateKeyB.Address.ToString(),
         };
+        IIPResolver resolver = Substitute.For<IIPResolver>();
+        resolver.Resolve(Arg.Any<CancellationToken>()).Returns(new ValueTask<IIPResolver.NethermindIp>(
+            new IIPResolver.NethermindIp(IPAddress.Loopback, IPAddress.Loopback)));
         IKeyStore keyStore = Substitute.For<IKeyStore>();
         keyStore.GetProtectedKey(TestItem.PrivateKeyA.Address, Arg.Any<SecureString>())
             .Returns((opened ? new ProtectedPrivateKey(TestItem.PrivateKeyA, Path.GetTempPath()) : null, opened));
@@ -236,6 +257,7 @@ public class EezModuleTests
             .AddSingleton<IEezConfig>(config)
             .AddSingleton(Substitute.For<IEngineRpcModule>())
             .AddSingleton(keyStore)
+            .AddSingleton(resolver)
             .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0.WithRollup0NativeTransactions()))
             .Build();
     }

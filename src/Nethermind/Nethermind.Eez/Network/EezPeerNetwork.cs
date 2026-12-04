@@ -228,6 +228,8 @@ public sealed class EezPeerNetwork : IStoppableService, IAsyncDisposable
 
     internal MessageValidity Validate(Message message) => _validator.Validate(message);
 
+    internal void Publish(byte[] message) => (_topic ?? throw new InvalidOperationException("The EEZ overlay has not started.")).Publish(message);
+
     private void OnHead() => _heads.Writer.TryWrite(0);
 
     internal async Task WaitForHead(TimeSpan delay, CancellationToken token)

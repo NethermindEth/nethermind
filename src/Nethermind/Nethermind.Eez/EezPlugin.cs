@@ -141,12 +141,19 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
 
     internal static void EnsurePeerSyncConfig(IEezConfig config, EezChainRules rules)
     {
-        if (!config.PeerSyncEnabled) return;
+        if (!config.PeerSyncEnabled)
+        {
+            if (!string.IsNullOrEmpty(config.SequencerHeadKeyFile))
+                throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} requires Eez.PeerSyncEnabled.",
+                    ExitCodes.ConflictingConfigurations);
+            return;
+        }
         string? violation = config switch
         {
             { FollowerEnabled: false } => "requires an L1 follower",
             _ when !rules.UsesRollup0NativeTransactions => "requires the Rollup0 0x45 peer profile",
-            { SequencerEnabled: true } => "cannot run as a sequencer",
+            { SequencerEnabled: true, SequencerHeadKeyFile: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} on a sequencer",
+            { SequencerEnabled: false, SequencerHeadKeyFile: { Length: > 0 } } => "signs heads only on a sequencer",
             { SnapBootstrapEnabled: true } => "cannot run during static SNAP bootstrap",
             { SequencerRpcUrl: { Length: > 0 } } => "excludes sequencer RPC",
             { SequencerP2PPort: < 1 or > ushort.MaxValue } => "requires a fixed nonzero TCP port",

@@ -28,7 +28,8 @@ public sealed class EezDriver(
     ITimestamper clock,
     IProcessExitSource processExit,
     ILogManager logManager,
-    EezPeerNetwork? peers = null) : IStoppableService, IAsyncDisposable
+    EezPeerNetwork? peers = null,
+    SequencerHeadPublisher? publisher = null) : IStoppableService, IAsyncDisposable
 {
     private readonly ILogger _logger = logManager.GetClassLogger<EezDriver>();
     private readonly CancellationTokenSource _cancellation = new();
@@ -90,6 +91,7 @@ public sealed class EezDriver(
         {
             FollowerProgress progress = await follower.Poll(token);
             _caughtUp = progress == FollowerProgress.CaughtUp;
+            if (_caughtUp) publisher?.Enable(follower.Heads);
             nextPoll = progress == FollowerProgress.Behind ? now : now + TimeSpan.FromMilliseconds(config.L1PollingIntervalMs);
         }
 

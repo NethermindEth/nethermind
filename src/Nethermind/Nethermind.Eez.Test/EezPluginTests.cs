@@ -105,19 +105,34 @@ public class EezPluginTests
             Throws.TypeOf<InvalidConfigurationException>());
 
     [Test]
+    public void EnsurePeerSyncConfig_SequencerWithHeadKey_Starts()
+    {
+        EezConfig config = PeerSyncConfig();
+        config.SequencerEnabled = true;
+        config.SequencerHeadKeyFile = "head.key";
+        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config, EezChainRules.Rollup0.WithRollup0NativeTransactions()), Throws.Nothing);
+    }
+
+    [Test]
+    public void EnsurePeerSyncConfig_HeadKeyWithoutOverlay_RefusesToStart() =>
+        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(new EezConfig { SequencerHeadKeyFile = "head.key" }, EezChainRules.Rollup0),
+            Throws.TypeOf<InvalidConfigurationException>());
+
+    [Test]
     public void EnsurePeerSyncConfig_Rollup0Without0x45_RefusesToStart() =>
         Assert.That(() => EezPlugin.EnsurePeerSyncConfig(PeerSyncConfig(), EezChainRules.Rollup0),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("0x45"));
 
     [Test]
     public void EnsurePeerSyncConfig_InvalidCombination_RefusesToStart(
-        [Values("follower", "sequencer", "snap", "rpc", "zeroPort", "largePort", "host", "signer", "nullPeers", "peerId")] string field)
+        [Values("follower", "sequencer", "headKey", "snap", "rpc", "zeroPort", "largePort", "host", "signer", "nullPeers", "peerId")] string field)
     {
         EezConfig config = PeerSyncConfig();
         switch (field)
         {
             case "follower": config.FollowerEnabled = false; break;
             case "sequencer": config.SequencerEnabled = true; break;
+            case "headKey": config.SequencerHeadKeyFile = "head.key"; break;
             case "snap": config.SnapBootstrapEnabled = true; break;
             case "rpc": config.SequencerRpcUrl = "http://127.0.0.1:8545"; break;
             case "zeroPort": config.SequencerP2PPort = 0; break;

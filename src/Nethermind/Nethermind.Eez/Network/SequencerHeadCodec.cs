@@ -42,6 +42,7 @@ internal sealed class SequencerHeadCodec
     private static readonly RlpLimit MessageLimit = new(MaxMessageSize);
     private static readonly HeaderDecoder HeaderDecoder = new(null, MessageLimit);
     private static readonly WithdrawalDecoder WithdrawalDecoder = new();
+    private static readonly Ecdsa Signer = new();
 
     private readonly ulong _rollupId;
     private readonly Address _sequencer;
@@ -92,6 +93,33 @@ internal sealed class SequencerHeadCodec
         DomainSeparator.Bytes.CopyTo(typed[2..]);
         Keccak.Compute(data).Bytes.CopyTo(typed[34..]);
         return Keccak.Compute(typed);
+    }
+
+    /// <summary>Signs <paramref name="claim"/> for <paramref name="block"/>.</summary>
+    /// <returns>The compressed envelope to publish.</returns>
+    internal byte[] Encode(in SequencerHeadClaim claim, PrivateKey key, Block block)
+    {
+        Signature signature = Signer.Sign(key, SigningHash(claim).ValueHash256);
+        byte[] signatureBytes = [.. signature.Bytes, (byte)signature.V];
+        byte[] blockBytes = new BlockDecoder(HeaderDecoder, _transactions).Encode(block);
+        int claimLength = Rlp.LengthOf(claim.RollupId) + Rlp.LengthOf(claim.Number) + Rlp.LengthOf(claim.BlockHash)
+            + Rlp.LengthOf(claim.ParentHash) + Rlp.LengthOf(claim.EpochMs) + Rlp.LengthOf(claim.Counter);
+        int contentLength = Rlp.LengthOfSequence(claimLength) + Rlp.LengthOf(signatureBytes) + Rlp.LengthOf(blockBytes);
+        byte[] envelope = new byte[Rlp.LengthOfSequence(contentLength)];
+        RlpWriter writer = RlpWriter.ContentWriter(envelope);
+        RlpSequence outer = writer.StartSequence(contentLength);
+        RlpSequence fields = writer.StartSequence(claimLength);
+        writer.Encode(claim.RollupId);
+        writer.Encode(claim.Number);
+        writer.Encode(claim.BlockHash);
+        writer.Encode(claim.ParentHash);
+        writer.Encode(claim.EpochMs);
+        writer.Encode(claim.Counter);
+        writer.EndSequence(fields);
+        writer.Encode(signatureBytes);
+        writer.Encode(blockBytes);
+        writer.EndSequence(outer);
+        return Snappy.CompressToArray(envelope);
     }
 
     internal bool TryDecode(ReadOnlySpan<byte> compressed, [NotNullWhen(true)] out VerifiedSequencerHead? head)
