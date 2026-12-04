@@ -109,9 +109,13 @@ public class BlockAccessListStore : IBlockAccessListStore
     }
 
     /// <inheritdoc/>
-    /// <remarks>Reads the lists that are not pending in one batch.</remarks>
-    public void AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges)
+    /// <remarks>
+    /// Reads the lists that are not pending in one batch. The pending lists are appended first, so their bytes count
+    /// against <paramref name="byteLimit"/> before the stored lists.
+    /// </remarks>
+    public int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, long byteLimit = long.MaxValue)
     {
+        int first = destination.Count;
         using ArrayPoolSpan<byte> keys = new(blockHashes.Length * KeyLength);
         using ArrayPoolSpan<int> stored = new(blockHashes.Length);
         int count = 0;
@@ -128,19 +132,33 @@ public class BlockAccessListStore : IBlockAccessListStore
         }
 
         using ArrayPoolSpan<Range?> storedRanges = new(count);
-        _balDb.GetMany<Range?, AppendingDecoder>(keys.Slice(0, count * KeyLength), KeyLength, storedRanges, new(destination));
+        _balDb.GetMany<Range?, AppendingDecoder>(keys.Slice(0, count * KeyLength), KeyLength, storedRanges,
+            new(destination, first, destination.Count, byteLimit));
         for (int j = 0; j < count; j++)
         {
+            if (storedRanges[j] is { } range && range.Equals(AppendingDecoder.Skipped)) return stored[j];
+
             ranges[stored[j]] = storedRanges[j];
         }
+
+        return blockHashes.Length;
     }
 
-    /// <remarks>An empty value reads as missing, as <see cref="IReadOnlyKeyValueStore.GetOwnedMemory"/> reads it.</remarks>
-    private readonly struct AppendingDecoder(ArrayPoolList<byte> destination) : IValueDecoder<Range?>
+    /// <remarks>
+    /// An empty value reads as missing, as <see cref="IReadOnlyKeyValueStore.GetOwnedMemory"/> reads it. When the bytes
+    /// appended from <paramref name="first"/> pass <paramref name="byteLimit"/>, the next lists are <see cref="Skipped"/>.
+    /// A stored list is skipped only after one from <paramref name="firstStored"/> is appended, so each call makes progress.
+    /// </remarks>
+    private readonly struct AppendingDecoder(ArrayPoolList<byte> destination, int first = 0, int firstStored = 0, long byteLimit = long.MaxValue)
+        : IValueDecoder<Range?>
     {
+        /// <summary>Marks a list that is not appended. An appended list never gets a range from the end.</summary>
+        public static readonly Range Skipped = ^0..^0;
+
         public Range? Decode(ReadOnlySpan<byte> buffer)
         {
             if (buffer.IsEmpty) return null;
+            if (destination.Count > firstStored && destination.Count - first > byteLimit) return Skipped;
 
             int start = destination.Count;
             destination.AddRange(buffer);

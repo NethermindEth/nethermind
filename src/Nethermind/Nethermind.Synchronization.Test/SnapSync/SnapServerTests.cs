@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Headers;
 using Nethermind.Core;
+using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test;
@@ -317,7 +319,7 @@ public class SnapServerTests
     }
 
     [Test]
-    public void GetBlockAccessLists_keeps_request_order_across_read_chunks()
+    public void GetBlockAccessLists_keeps_request_order_across_read_chunks([Values] bool oneListPerAppend)
     {
         List<ValueHash256> request = [];
         List<byte[]> expected = [];
@@ -330,9 +332,35 @@ public class SnapServerTests
             expected.Add(i % 5 == 4 ? [] : bal ?? []);
         }
 
-        using IByteArrayList result = _server.GetBlockAccessLists(request, long.MaxValue, CancellationToken.None);
+        using IByteArrayList result = new SnapServer(NoopSnapServer.Instance, _codeDb, _headerStore, new AppendTrackingStore(_balStore, oneListPerAppend))
+            .GetBlockAccessLists(request, long.MaxValue, CancellationToken.None);
 
         AssertServed(result, expected, expected.Count);
+    }
+
+    [Test]
+    public void GetBlockAccessLists_copies_little_past_the_byte_limit_after_small_lists()
+    {
+        // 16 small lists grow the batch to 16 and keep the largest size small, so the next batch reads 16 large lists.
+        const int largeSize = 10_000;
+        List<ValueHash256> request = [];
+        List<byte[]> expected = [];
+        for (int i = 0; i < 32; i++)
+        {
+            Hash256 hash = Keccak.Compute(BitConverter.GetBytes(i));
+            byte[] bal = new byte[i < 16 ? 10 : largeSize];
+            new Random(i).NextBytes(bal);
+            GivenBlock(hash, (ulong)i, bal);
+            request.Add(hash.ValueHash256);
+            expected.Add(bal);
+        }
+
+        AppendTrackingStore store = new(_balStore);
+        using IByteArrayList result = new SnapServer(NoopSnapServer.Instance, _codeDb, _headerStore, store)
+            .GetBlockAccessLists(request, 2 * largeSize, CancellationToken.None);
+
+        AssertServed(result, expected, 18);
+        Assert.That(store.LargestAppend, Is.EqualTo(2 * largeSize));
     }
 
     [Test]
@@ -463,6 +491,31 @@ public class SnapServerTests
 
         AssertServed(result, expected, expected.Count);
         Assert.That(_balDb.Reads, Is.EqualTo(4), "One read of each hash in each of the two chunks");
+    }
+
+    /// <summary>Records the bytes that each <see cref="AppendRlps"/> call appends, and can append one list in each call.</summary>
+    private sealed class AppendTrackingStore(IBlockAccessListStore inner, bool oneListPerAppend = false) : IBlockAccessListStore
+    {
+        public int LargestAppend { get; private set; }
+        public Lock WriteLock => inner.WriteLock;
+        public void Insert(ulong blockNumber, Hash256 blockHash, byte[] bal) => inner.Insert(blockNumber, blockHash, bal);
+        public void Insert(ulong blockNumber, Hash256 blockHash, scoped ReadOnlySpan<byte> bal) => inner.Insert(blockNumber, blockHash, bal);
+        public void Insert(ulong blockNumber, Hash256 blockHash, ReadOnlyBlockAccessList bal) => inner.Insert(blockNumber, blockHash, bal);
+        public MemoryManager<byte>? GetRlp(ulong blockNumber, Hash256 blockHash) => inner.GetRlp(blockNumber, blockHash);
+        public ReadOnlyBlockAccessList? Get(ulong blockNumber, Hash256 blockHash) => inner.Get(blockNumber, blockHash);
+        public bool Exists(ulong blockNumber, Hash256 blockHash) => inner.Exists(blockNumber, blockHash);
+        public void Delete(ulong blockNumber, Hash256 blockHash) => inner.Delete(blockNumber, blockHash);
+        public void DeleteRange(ulong fromInclusive, ulong toExclusive) => inner.DeleteRange(fromInclusive, toExclusive);
+
+        public int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination,
+            Span<Range?> ranges, long byteLimit = long.MaxValue)
+        {
+            int count = oneListPerAppend ? 1 : blockHashes.Length;
+            int start = destination.Count;
+            int appended = inner.AppendRlps(blockNumbers[..count], blockHashes[..count], destination, ranges[..count], byteLimit);
+            LargestAppend = Math.Max(LargestAppend, destination.Count - start);
+            return appended;
+        }
     }
 
     private sealed class ReadCountingDb : TestMemDb

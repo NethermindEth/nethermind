@@ -70,6 +70,48 @@ public class BlockAccessListStoreTests
         }
     }
 
+    // Without a pending list, the second list passes the byte limit and the rest are skipped.
+    [TestCase(false, 150)]
+    // The pending second list is appended first and passes the byte limit, but the first stored list is still appended.
+    [TestCase(true, 50)]
+    public async Task AppendRlps_skips_the_lists_after_the_byte_limit(bool pendingSecond, long byteLimit)
+    {
+        TestMemDb db = new();
+        await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
+        BlockAccessListStore store = new(db, null, writer);
+        ulong[] numbers = [1, 2, 3, 4];
+        ValueHash256[] hashes = new ValueHash256[numbers.Length];
+        byte[][] bals = new byte[numbers.Length][];
+        for (int i = 0; i < numbers.Length; i++)
+        {
+            bals[i] = new byte[100];
+            bals[i][0] = (byte)i;
+            if (pendingSecond && i == 1)
+            {
+                Block block = BlockWithBal(numbers[i], bals[i]);
+                store.InsertFromBlockDeferred(block);
+                hashes[i] = block.Hash!;
+            }
+            else
+            {
+                hashes[i] = Keccak.Compute(new[] { (byte)i });
+                store.Insert(numbers[i], new Hash256(hashes[i]), bals[i]);
+            }
+        }
+
+        using ArrayPoolList<byte> lists = new(0);
+        Range?[] ranges = new Range?[hashes.Length];
+        int appended = store.AppendRlps(numbers, hashes, lists, ranges, byteLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(appended, Is.EqualTo(2));
+            Assert.That(lists.Count, Is.EqualTo(200));
+            Assert.That(lists.AsSpan()[ranges[0]!.Value].ToArray(), Is.EqualTo(bals[0]));
+            Assert.That(lists.AsSpan()[ranges[1]!.Value].ToArray(), Is.EqualTo(bals[1]));
+        }
+    }
+
     [Test]
     public void Round_trips_decoded_block_access_list()
     {
