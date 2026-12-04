@@ -19,8 +19,8 @@ public interface ISequencedBlocks
     /// <exception cref="EezSequencerException">The node cannot produce a block on <paramref name="parent"/>.</exception>
     Task<BlockHeader> Live(BlockHeader parent, FollowerHeads heads, CancellationToken token);
 
-    /// <summary>An empty block on <paramref name="parent"/>, as a Sync block with nothing cross-chain in it is.</summary>
-    Task<BlockHeader> Empty(BlockHeader parent, FollowerHeads heads);
+    /// <summary>The Sync block <paramref name="sync"/> on <paramref name="parent"/>, executed as followers derive it.</summary>
+    Task<BlockHeader> Sync(BlockHeader parent, DerivedBlock sync, FollowerHeads heads);
 }
 
 /// <summary>Commits each block into the node through its engine, as the head, with its witness recorded.</summary>
@@ -29,7 +29,6 @@ public sealed class SequencedBlocks(
     IDerivedBlockExecutor derived,
     IEezL2Engine engine,
     IWitnessRecorder witnesses,
-    Address beneficiary,
     ILogManager logManager) : ISequencedBlocks
 {
     private readonly ILogger _logger = logManager.GetClassLogger<SequencedBlocks>();
@@ -41,12 +40,12 @@ public sealed class SequencedBlocks(
         return block.Header;
     }
 
-    public async Task<BlockHeader> Empty(BlockHeader parent, FollowerHeads heads)
+    public async Task<BlockHeader> Sync(BlockHeader parent, DerivedBlock sync, FollowerHeads heads)
     {
         Block block;
         using (IDerivedBlockSession session = derived.BeginSession())
         {
-            block = await session.ExecuteAsync(parent, new DerivedBlock(beneficiary, [], []));
+            block = await session.ExecuteAsync(parent, sync);
         }
 
         await Commit(parent, block, heads);

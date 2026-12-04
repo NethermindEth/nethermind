@@ -12,16 +12,8 @@ using Nethermind.Logging;
 
 namespace Nethermind.Eez.Sequencer;
 
-/// <summary>Produces the rollup's blocks on the L1 slot schedule.</summary>
-public interface IEezSequencer
-{
-    /// <summary>Does whatever is due now, given the latest L1 block the follower saw.</summary>
-    /// <returns>When it next has something to do.</returns>
-    Task<DateTimeOffset> Advance(FollowerHeads heads, EezL1Block? latestL1, CancellationToken token);
-}
-
 /// <summary>
-/// Schedules the sequencer on the L1 slots. Each new L1 block N arms a slot whose Sync block has the timestamp of block
+/// The Rollup0 sequencer, scheduled on the L1 slots. Each new L1 block N arms a slot whose Sync block has the timestamp of block
 /// N + 1 and whose height follows from the genesis timestamp; another block, newer or one a reorganization put in its
 /// place, replaces a slot not yet composed. An L1 block off the genesis's grid of L2 timestamps stops the sequencer. Between
 /// slots a Live block is produced every L2 block time while the head is below the slot's Live region. At N's timestamp
@@ -29,7 +21,7 @@ public interface IEezSequencer
 /// grid-aligned catch-up when the head is far behind. A slot too late for its proof gets an empty Sync block and no
 /// batch, and a head that is not on the slot's grid skips it.
 /// </summary>
-public sealed class EezSequencer(
+public sealed class Rollup0Sequencer(
     RollupTiming timing,
     IBlockTree blockTree,
     ISequencedBlocks blocks,
@@ -40,7 +32,7 @@ public sealed class EezSequencer(
 {
     private const int OffGridAlarm = 3;
 
-    private readonly ILogger _logger = logManager.GetClassLogger<EezSequencer>();
+    private readonly ILogger _logger = logManager.GetClassLogger<Rollup0Sequencer>();
     private readonly ulong _l2BlockSeconds = timing.L2BlockTimeMs / 1000;
     private Slot? _slot;
     private DateTimeOffset _nextLiveTick;

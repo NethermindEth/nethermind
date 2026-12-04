@@ -146,8 +146,14 @@ public class EezPluginTests
 
         Assert.That(() => EezTestProfiles.ValidateRoles(config, RollupX), Throws.TypeOf<InvalidConfigurationException>(),
             "the rollup0 derivation would follow a RollupX chain to the wrong blocks");
-        Assert.That(() => EezTestProfiles.ValidateRoles(config, EezChainRules.Rollup0), Throws.Nothing);
+        Assert.That(() => EezTestProfiles.ValidateRoles(config, EezChainRules.Rollup0.WithRollup0NativeTransactions()), Throws.Nothing);
     }
+
+    [Test]
+    public void ValidateRoles_Rollup0SequencerWithout0x45_RefusesToStart() =>
+        Assert.That(() => EezTestProfiles.ValidateRoles(new EezConfig { FollowerEnabled = true, SequencerEnabled = true }, EezChainRules.Rollup0),
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(nameof(IEezConfig.Rollup0NativeSystemTransactions)),
+            "the sequencer builds the 0x45 blocks upstream Rollup0 runs");
 
     [Test]
     public void EnsureRolesSupported_RollupXExecutionOnly_Starts() =>

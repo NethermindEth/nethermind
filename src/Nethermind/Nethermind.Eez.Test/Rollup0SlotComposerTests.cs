@@ -24,7 +24,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Eez.Test;
 
-public class SyncSlotComposerTests
+public class Rollup0SlotComposerTests
 {
     private const ulong RollupId = 2;
     private const ulong SettledIn = 11;
@@ -32,6 +32,7 @@ public class SyncSlotComposerTests
     private static readonly BundleTarget Pinned = new(11, (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3_600);
     private static readonly Address ProofSystem = new("0x00000000000000000000000000000000000000e7");
     private static readonly ValueHash256 VerificationKey = Keccak.Compute("vkey").ValueHash256;
+    private static readonly Address Beneficiary = new("0x00000000000000000000000000000000000000b0");
 
     private IBlockTree _chain = null!;
     private FollowerHeads _heads = null!;
@@ -72,8 +73,23 @@ public class SyncSlotComposerTests
         {
             Assert.That(sync.Number, Is.EqualTo(2), "the Sync block follows its parent");
             Assert.That(ProvenBlocks(), Is.EqualTo(new ulong[] { 1, 2 }), "the batch settles every block after the cursor up to the Sync block");
+            Assert.That(_blocks.SyncContents.Select(static b => (b.Beneficiary, b.ExtraData.Length, b.Transactions.Length)), Is.EqualTo(new[] { (Beneficiary, 0, 0) }),
+                "the Sync block executes natively with no 0x45 group: there is nothing cross-chain to carry");
         }
         await _poster.Received(1).Submit(Arg.Any<SignedPostBatch>(), Pinned, Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task Compose_BatchFailsTheLocalCheck_PostsNothing()
+    {
+        IBatchCheck check = Substitute.For<IBatchCheck>();
+        check.When(static c => c.Check(Arg.Any<ProveRequest>(), Arg.Any<QuorumRegistration>(), Arg.Any<IReadOnlyList<IAttester>>()))
+            .Do(static _ => throw new EezSettlementException("the span does not settle"));
+
+        BlockHeader sync = await Composer(check: check).Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
+
+        Assert.That(sync.Number, Is.EqualTo(1), "the slot still gets its Sync block");
+        await _poster.DidNotReceive().Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -87,13 +103,13 @@ public class SyncSlotComposerTests
     [Test]
     public async Task Compose_BatchInFlight_NextSlotPostsNothingFromTheSameCursor()
     {
-        SyncSlotComposer composer = Composer();
+        Rollup0SlotComposer composer = Composer();
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
 
         BlockHeader next = await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
 
         await _poster.Received(1).Sign(Arg.Any<byte[]>(), Arg.Any<ShardBlobNetworkWrapper?>(), Arg.Any<CancellationToken>());
-        Assert.That(_blocks.Empties.Last(), Is.EqualTo(next), "the slot still gets its Sync block; a second batch from the cursor would revert");
+        Assert.That(_blocks.Syncs.Last(), Is.EqualTo(next), "the slot still gets its Sync block; a second batch from the cursor would revert");
     }
 
     [TestCase(SettledIn, 2, TestName = "FollowerReadItsBlock")]
@@ -101,7 +117,7 @@ public class SyncSlotComposerTests
     public async Task Compose_ObserverSawItSettleButTheCursorNeverReachedIt_PostsAgainOnceTheFollowerReadThatBlock(ulong followed, int posted)
     {
         _observed.SetResult(new PostResult(PostOutcome.Settled, SettledIn));
-        SyncSlotComposer composer = Composer();
+        Rollup0SlotComposer composer = Composer();
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
 
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, followed), _heads, CancellationToken.None);
@@ -116,7 +132,7 @@ public class SyncSlotComposerTests
         BlockHeader first = await _blocks.Live(_heads.Head, _heads, CancellationToken.None);
         await _heads.AdvanceSafe(first);
         _observed.SetResult(new PostResult(PostOutcome.Settled, SettledIn));
-        SyncSlotComposer composer = Composer();
+        Rollup0SlotComposer composer = Composer();
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
 
         await _heads.RetreatSafe(_chain.Genesis!);
@@ -148,7 +164,7 @@ public class SyncSlotComposerTests
     {
         _ledger.Begin(new PostedBatch(6, Keccak.Compute("posted"), _chain.Genesis!));
         _ledger.MarkFailed(6, slotSkipped: false);
-        SyncSlotComposer composer = Composer();
+        Rollup0SlotComposer composer = Composer();
 
         BlockHeader recovery = await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
         await composer.Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
@@ -205,10 +221,13 @@ public class SyncSlotComposerTests
         _witnesses.Received(1).ForgetThrough(1);
     }
 
-    private SyncSlotComposer Composer(ulong maxBlocksPerBatch = 300, ulong maxPostBatchGas = PostBatchGas.DefaultLimit) =>
-        new(_chain, _blocks, _witnesses, _ledger, new AttestationQuorum([Signing()], new ProveRetry(Timing, Timestamper.Default), TimeSpan.Zero, LimboLogs.Instance),
-            _registrations, _poster, Substitute.For<IBatchCheck>(), DerivedChain.Context with { RollupId = RollupId }, Timing,
-            new ComposerSettings(maxBlocksPerBatch, maxPostBatchGas), LimboLogs.Instance);
+    private Rollup0SlotComposer Composer(ulong maxBlocksPerBatch = 300, ulong maxPostBatchGas = PostBatchGas.DefaultLimit, IBatchCheck? check = null)
+    {
+        AttestationQuorum quorum = new([Signing()], new ProveRetry(Timing, Timestamper.Default), TimeSpan.Zero, LimboLogs.Instance);
+        return new(_chain, _blocks, _witnesses, new SequencerSettlement(_ledger, quorum, _poster, _witnesses, LimboLogs.Instance), quorum,
+            _registrations, check ?? Substitute.For<IBatchCheck>(), DerivedChain.Context with { RollupId = RollupId }, Timing,
+            new ComposerSettings(maxBlocksPerBatch, maxPostBatchGas, Beneficiary), LimboLogs.Instance);
+    }
 
     private async Task<BlockHeader> Produce(int count)
     {

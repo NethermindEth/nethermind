@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nethermind.Core;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Sequencer;
 
@@ -19,16 +20,19 @@ internal sealed class FakeSequencedBlocks(ChainEngine engine) : ISequencedBlocks
     /// <summary>When set, each Live block carries one transaction with this many bytes of calldata.</summary>
     public int CalldataPerBlock { get; set; }
 
-    public List<BlockHeader> Empties { get; } = [];
+    public List<BlockHeader> Syncs { get; } = [];
+
+    public List<DerivedBlock> SyncContents { get; } = [];
 
     public async Task<BlockHeader> Live(BlockHeader parent, FollowerHeads heads, CancellationToken token) =>
         await Commit(parent, heads, CalldataPerBlock == 0 ? [] : [Build.A.Transaction.WithNonce(parent.Number).WithData(new byte[CalldataPerBlock]).SignedAndResolved().TestObject]);
 
-    public async Task<BlockHeader> Empty(BlockHeader parent, FollowerHeads heads)
+    public async Task<BlockHeader> Sync(BlockHeader parent, DerivedBlock sync, FollowerHeads heads)
     {
-        BlockHeader empty = await Commit(parent, heads, []);
-        Empties.Add(empty);
-        return empty;
+        BlockHeader header = await Commit(parent, heads, []);
+        Syncs.Add(header);
+        SyncContents.Add(sync);
+        return header;
     }
 
     private async Task<BlockHeader> Commit(BlockHeader parent, FollowerHeads heads, Transaction[] transactions)

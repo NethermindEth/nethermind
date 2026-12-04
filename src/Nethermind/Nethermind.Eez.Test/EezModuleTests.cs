@@ -194,6 +194,7 @@ public class EezModuleTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(container.Resolve<EezDriver>().Sequences, Is.True, "the driver runs the sequencer after the follower");
+            Assert.That(container.Resolve<IEezSequencer>(), Is.InstanceOf<Rollup0Sequencer>(), "the Rollup0 spec sequences a Rollup0 chain");
             Assert.That(container.Resolve<ISyncSlotComposer>(), Is.Not.Null, "the composer, the quorum, the registration reader and the poster resolve");
             Assert.That(container.Resolve<ILiveBlockProducer>(), Is.Not.Null, "the Live block producer opens its producer environment");
             Assert.That(container.Resolve<AttestationQuorum>().ProofSystems, Has.Length.EqualTo(1), "one attester per configured prover");
@@ -235,7 +236,7 @@ public class EezModuleTests
             .AddSingleton<IEezConfig>(config)
             .AddSingleton(Substitute.For<IEngineRpcModule>())
             .AddSingleton(keyStore)
-            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0))
+            .AddModule(EezTestProfiles.CreateModule(config, EezChainRules.Rollup0.WithRollup0NativeTransactions()))
             .Build();
     }
 

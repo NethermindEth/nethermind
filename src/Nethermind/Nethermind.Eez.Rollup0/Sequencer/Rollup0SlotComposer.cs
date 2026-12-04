@@ -53,62 +53,44 @@ public interface ISyncSlotComposer
 }
 
 /// <summary>
-/// Produces a slot's Sync block and the batch that settles everything since the cursor with it. With nothing
-/// cross-chain to carry, the Sync block is empty and the batch is anchor-only. A batch still above the cursor or a late
-/// slot leaves the Sync block empty with nothing posted: a second batch from the same cursor would revert, and a late
-/// proof misses its block. A backlog longer than one batch settles, in blocks or in gas, is settled in grid-aligned
-/// chunks first, to whichever L1 block takes them. Before any attester is asked, the batch passes the same settlement
-/// check the attesters run.
+/// Produces a slot's Sync block and the batch that settles everything since the cursor with it. The Sync block executes
+/// through the native derivation followers run, so with nothing cross-chain to carry it holds no 0x45 transaction and the
+/// batch is anchor-only, in the timeless profile. A batch still above the cursor or a late slot leaves the Sync block
+/// empty with nothing posted: a second batch from the same cursor would revert, and a late proof misses its block. A
+/// backlog longer than one batch settles, in blocks or in gas, is settled in grid-aligned chunks first, to whichever L1
+/// block takes them. Before any attester is asked, the batch passes the same settlement check the attesters run.
 /// </summary>
-public sealed class SyncSlotComposer(
+public sealed class Rollup0SlotComposer(
     IBlockTree blockTree,
     ISequencedBlocks blocks,
     IWitnessRecorder witnesses,
-    OptimisticLedger ledger,
+    SequencerSettlement settlement,
     AttestationQuorum quorum,
     IQuorumRegistrationReader registrations,
-    IPostBatchPoster poster,
     IBatchCheck check,
     EezSettlementContext context,
     RollupTiming timing,
     ComposerSettings settings,
     ILogManager logManager) : ISyncSlotComposer
 {
-    private readonly ILogger _logger = logManager.GetClassLogger<SyncSlotComposer>();
-    private ulong _lastCursor;
+    private readonly ILogger _logger = logManager.GetClassLogger<Rollup0SlotComposer>();
 
     public async Task<BlockHeader> Compose(BlockHeader parent, SlotPlan plan, FollowerHeads heads, CancellationToken token)
     {
         BlockHeader cursor = heads.Safe;
-        if (cursor.Number < _lastCursor)
+        if (!settlement.BeginSlot(heads, plan.L1Followed))
         {
-            ledger.RollBack(cursor.Number);
-        }
-
-        _lastCursor = cursor.Number;
-        ledger.ConfirmThrough(cursor.Number);
-        ledger.ExpireUnconfirmed(cursor.Number, plan.L1Followed);
-        witnesses.ForgetThrough(heads.Finalized.Number);
-        if (ledger.TakeFailed(cursor.Number) is { } failed)
-        {
-            if (_logger.IsWarn) _logger.Warn($"The batch settling L2 block {failed.Batch.SyncHeight} did not settle{(failed.SlotSkipped ? " in its skipped slot" : "")}; the next slot posts again.");
-            return await blocks.Empty(parent, heads);
-        }
-
-        if (ledger.Blocks(cursor.Number))
-        {
-            if (_logger.IsDebug) _logger.Debug($"A batch above the cursor {cursor.Number} is still unsettled; the Sync block at {parent.Number + 1} posts nothing.");
-            return await blocks.Empty(parent, heads);
+            return await Sync(parent, heads);
         }
 
         ulong syncHeight = parent.Number + 1;
         if (syncHeight - cursor.Number > settings.MaxBlocksPerBatch)
         {
             await SettleChunk(cursor, syncHeight, token);
-            return await blocks.Empty(parent, heads);
+            return await Sync(parent, heads);
         }
 
-        BlockHeader sync = await blocks.Empty(parent, heads);
+        BlockHeader sync = await Sync(parent, heads);
         if (plan.Mode != SyncSlotMode.Empty)
         {
             await Settle(cursor, sync, plan.Target, token);
@@ -116,6 +98,9 @@ public sealed class SyncSlotComposer(
 
         return sync;
     }
+
+    /// <summary>The Sync block, with no cross-chain group to carry yet.</summary>
+    private Task<BlockHeader> Sync(BlockHeader parent, FollowerHeads heads) => blocks.Sync(parent, new DerivedBlock(settings.Beneficiary, [], []), heads);
 
     /// <summary>Settles the oldest part of a long backlog, up to a past Sync block on the slot grid.</summary>
     private async Task SettleChunk(BlockHeader cursor, ulong syncHeight, CancellationToken token)
@@ -165,8 +150,7 @@ public sealed class SyncSlotComposer(
             });
             QuorumRegistration registration = await registrations.Read(quorum.Attesters, token);
             check.Check(request, registration, quorum.Attesters);
-            Attestation[] attestations = await quorum.Attest(request, registration, target, token);
-            await Post(batch, attestations, last, target, token);
+            await settlement.Settle(request, registration, last, target, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -209,43 +193,6 @@ public sealed class SyncSlotComposer(
         return null;
     }
 
-    private async Task Post(PostBatch batch, Attestation[] attestations, BlockHeader last, BundleTarget target, CancellationToken token)
-    {
-        PostBatch attested = AttestationQuorum.Attested(batch, context.RollupId, attestations);
-        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(attested), null, token);
-        ulong height = last.Number;
-        ledger.Begin(new PostedBatch(height, signed.Hash, last));
-        _ = Follow(signed, height, last.Hash!, target, token);
-    }
-
-    /// <summary>Submits the batch and records what became of it; the cursor has the final word.</summary>
-    private async Task Follow(SignedPostBatch signed, ulong height, Hash256 settles, BundleTarget target, CancellationToken token)
-    {
-        try
-        {
-            ulong block = await poster.Submit(signed, target, token);
-            PostResult result = await poster.Observe(signed.Hash, block, target, settles.ValueHash256, token);
-            if (result.Outcome == PostOutcome.Settled)
-            {
-                ledger.MarkSettled(height, result.L1Block);
-                if (_logger.IsInfo) _logger.Info($"Batch {signed.Hash} settled L2 block {height} in L1 block {result.L1Block}.");
-            }
-            else
-            {
-                ledger.MarkFailed(height, result.Outcome == PostOutcome.SlotSkipped);
-                if (_logger.IsWarn) _logger.Warn($"Batch {signed.Hash} settling L2 block {height} missed L1 block {block}: {result.Outcome}.");
-            }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-        }
-        catch (Exception e)
-        {
-            ledger.MarkFailed(height, false);
-            if (_logger.IsWarn) _logger.Warn($"Batch {signed.Hash} settling L2 block {height} was not posted: {e.Message}");
-        }
-    }
-
     /// <summary>The blocks after <paramref name="cursor"/> up to <paramref name="last"/>, oldest first, by parent hash.</summary>
     private List<Block> Span(BlockHeader cursor, BlockHeader last)
     {
@@ -281,5 +228,5 @@ public sealed class SyncSlotComposer(
     }
 }
 
-/// <summary>How much one batch may settle.</summary>
-public sealed record ComposerSettings(ulong MaxBlocksPerBatch, ulong MaxPostBatchGas);
+/// <summary>How much one batch may settle, and who the Sync block pays.</summary>
+public sealed record ComposerSettings(ulong MaxBlocksPerBatch, ulong MaxPostBatchGas, Address Beneficiary);

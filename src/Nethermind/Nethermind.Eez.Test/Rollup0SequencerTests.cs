@@ -9,6 +9,7 @@ using Nethermind.Blockchain;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Test.Builders;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Sequencer;
@@ -17,7 +18,7 @@ using NUnit.Framework;
 
 namespace Nethermind.Eez.Test;
 
-public class EezSequencerTests
+public class Rollup0SequencerTests
 {
     /// <summary>12 s L1, 2 s L2: six blocks a slot, one Future block, four Live ones, composed 8 s after the anchor.</summary>
     private static readonly RollupTiming Timing = new(12_000, 2_000, 2_000, 1_000);
@@ -44,7 +45,7 @@ public class EezSequencerTests
     [Test]
     public async Task Advance_BeforeTheSlotIsComposed_ProducesOneLiveBlockPerTick()
     {
-        EezSequencer sequencer = Sequencer();
+        Rollup0Sequencer sequencer = Sequencer();
         EezL1Block anchor = Anchor(secondsAfterGenesis: 0);
 
         await sequencer.Advance(_heads, anchor, CancellationToken.None);
@@ -66,7 +67,7 @@ public class EezSequencerTests
     [Test]
     public async Task Advance_ProofWindowOpens_ProducesTheMissingBlocksThenPinsTheSyncBlock()
     {
-        EezSequencer sequencer = Sequencer();
+        Rollup0Sequencer sequencer = Sequencer();
         EezL1Block anchor = Anchor(secondsAfterGenesis: 0);
         await sequencer.Advance(_heads, anchor, CancellationToken.None);
         Assert.That(_heads.Head.Number, Is.EqualTo(1), "precondition: the first tick produced one Live block");
@@ -87,7 +88,7 @@ public class EezSequencerTests
     [Test]
     public async Task Advance_ComposedTooLateForAProof_LeavesTheSyncBlockEmpty()
     {
-        EezSequencer sequencer = Sequencer();
+        Rollup0Sequencer sequencer = Sequencer();
         _clock.Add(TimeSpan.FromSeconds(10));
 
         await sequencer.Advance(_heads, Anchor(secondsAfterGenesis: 0), CancellationToken.None);
@@ -98,7 +99,7 @@ public class EezSequencerTests
     [Test]
     public async Task Advance_FarBehindTheSlot_CatchesUpToASyncBlockOnTheGrid()
     {
-        EezSequencer sequencer = Sequencer();
+        Rollup0Sequencer sequencer = Sequencer();
         _clock.Add(TimeSpan.FromSeconds(1_208));
 
         await sequencer.Advance(_heads, Anchor(secondsAfterGenesis: 1_200), CancellationToken.None);
@@ -115,7 +116,7 @@ public class EezSequencerTests
     [Test]
     public async Task Advance_HeadOffTheSlotGrid_SkipsTheSyncBlock()
     {
-        EezSequencer sequencer = Sequencer();
+        Rollup0Sequencer sequencer = Sequencer();
         _blocks.TimestampStep = 3;
         _clock.Add(TimeSpan.FromSeconds(8));
 
@@ -127,7 +128,7 @@ public class EezSequencerTests
     [Test]
     public async Task Advance_AtTheSpeculativeDepth_WaitsForL1()
     {
-        EezSequencer sequencer = Sequencer(maxDepth: 3);
+        Rollup0Sequencer sequencer = Sequencer(maxDepth: 3);
         _clock.Add(TimeSpan.FromSeconds(8));
 
         await sequencer.Advance(_heads, Anchor(secondsAfterGenesis: 0), CancellationToken.None);
@@ -138,7 +139,7 @@ public class EezSequencerTests
     [Test]
     public async Task Advance_NewerL1BlockBeforeComposition_ReplacesTheSlot()
     {
-        EezSequencer sequencer = Sequencer();
+        Rollup0Sequencer sequencer = Sequencer();
         await sequencer.Advance(_heads, Anchor(secondsAfterGenesis: 0), CancellationToken.None);
         _clock.Add(TimeSpan.FromSeconds(20));
 
@@ -152,7 +153,7 @@ public class EezSequencerTests
     public async Task Advance_AnotherBlockReplacesTheAnchor_ReArmsOnIt(ulong firstNumber, ulong firstSeconds, ulong replacementNumber, ulong replacementSeconds,
         ulong syncHeight)
     {
-        EezSequencer sequencer = Sequencer();
+        Rollup0Sequencer sequencer = Sequencer();
         await sequencer.Advance(_heads, Anchor(firstSeconds, firstNumber), CancellationToken.None);
         EezL1Block replacement = Anchor(replacementSeconds, replacementNumber) with { Hash = Keccak.Compute("replacement") };
         _clock.Add(TimeSpan.FromSeconds(replacementSeconds + 8));
@@ -167,7 +168,7 @@ public class EezSequencerTests
         Assert.That(() => Sequencer().Advance(_heads, Anchor(secondsAfterGenesis: 1), CancellationToken.None), Throws.TypeOf<EezSequencerException>(),
             "no Sync block can carry the timestamp of an L1 block an odd second after a genesis of 2 s blocks");
 
-    private EezSequencer Sequencer(ulong maxDepth = 0) => new(Timing, _chain, _blocks, _composer, _clock, maxDepth, LimboLogs.Instance);
+    private Rollup0Sequencer Sequencer(ulong maxDepth = 0) => new(Timing, _chain, _blocks, _composer, _clock, maxDepth, LimboLogs.Instance);
 
     private EezL1Block Anchor(ulong secondsAfterGenesis, ulong number = 10) =>
         new() { Number = number, Hash = Keccak.Compute($"L1 block {number}"), Timestamp = _genesisTimestamp + secondsAfterGenesis };
@@ -179,7 +180,7 @@ public class EezSequencerTests
         public Task<BlockHeader> Compose(BlockHeader parent, SlotPlan plan, FollowerHeads heads, CancellationToken token)
         {
             Calls.Add((parent, plan));
-            return blocks.Empty(parent, heads);
+            return blocks.Sync(parent, new DerivedBlock(Address.Zero, [], []), heads);
         }
     }
 }
