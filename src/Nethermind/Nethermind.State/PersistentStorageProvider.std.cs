@@ -202,7 +202,7 @@ internal sealed partial class PersistentStorageProvider
             0,
             storages.Count,
             RuntimeInformation.ParallelOptionsLogicalCores,
-            (storages, writes: 0, skips: 0),
+            (storages, metrics: _metrics, writes: 0, skips: 0),
             static (i, state) =>
             {
                 ref (AddressAsKey Key, PerContractState ContractState, IWorldStateScopeProvider.IStorageWriteBatch WriteBatch) kvp = ref state.storages.GetRef(i);
@@ -212,7 +212,7 @@ internal sealed partial class PersistentStorageProvider
 
                 return state;
             },
-            (state) => ReportMetrics(state.writes, state.skips)
+            static (state) => state.metrics.AddStorageTreeWrites(state.writes, state.skips)
         );
     }
 

@@ -96,6 +96,33 @@ public class StorageClearedMetricTests(bool useFlat)
     }
 
     [Test]
+    public void StorageWriteMetrics_CountWrittenAndReadOnlySlots([Values(1, 3)] int contracts)
+    {
+        using StorageProviderTests.Context ctx = new(useFlat);
+        WorldState provider = ctx.StateProvider;
+        Address[] addresses = new[] { ctx.Address1, ctx.Address2, TestItem.AddressA }[..contracts];
+
+        provider.CreateAccount(TestItem.AddressA, 0);
+        provider.Commit(Frontier.Instance);
+        long writesBefore = Db.Metrics.StorageTreeWrites;
+        long skippedBefore = Db.Metrics.StorageSkippedWrites;
+
+        foreach (Address address in addresses)
+        {
+            provider.Set(new StorageCell(address, 1), UInt256.One);
+            provider.Get(new StorageCell(address, 2), out UInt256 _);
+        }
+
+        provider.Commit(Frontier.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Db.Metrics.StorageTreeWrites, Is.EqualTo(writesBefore + contracts));
+            Assert.That(Db.Metrics.StorageSkippedWrites, Is.EqualTo(skippedBefore + contracts));
+        }
+    }
+
+    [Test]
     public void StorageClearedMetric_CountsClearOfRemovedAccount()
     {
         using StorageProviderTests.Context ctx = new(useFlat);

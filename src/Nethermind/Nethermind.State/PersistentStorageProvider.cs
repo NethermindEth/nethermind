@@ -476,19 +476,8 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             (int writes, int skipped) = contractState.ProcessStorageChanges(
                 writeBatch.CreateStorageWriteBatch(kvp.Key, contractState.EstimatedChanges));
 
-            ReportMetrics(writes, skipped);
+            _metrics.AddStorageTreeWrites(writes, skipped);
         }
-    }
-
-    // Static + atomic on purpose: called from ParallelUnbalancedWork worker finalizers
-    // (see PersistentStorageProvider.std.cs), so it must not touch the non-atomic per-scope LocalMetrics.
-    private static void ReportMetrics(int writes, int skipped)
-    {
-        if (skipped > 0)
-            Db.Metrics.IncrementStorageSkippedWrites(skipped);
-
-        if (writes > 0)
-            Db.Metrics.IncrementStorageTreeWrites(writes);
     }
 
     /// <summary>Rejects pooling contract states while storage journal entries remain.</summary>
@@ -1322,7 +1311,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
 
         /// <summary>Whether a clear would drop storage that is already persisted.</summary>
         /// <remarks>
-        /// Scopes <see cref="Db.Metrics.StorageCleared"/> to clears that discard committed state.
+        /// Scopes <see cref="LocalMetrics.StorageCleared"/> to clears that discard committed state.
         /// <see cref="IWorldStateScopeProvider.IStorageTree.RootHash"/> is the last committed root, so
         /// storage written and cleared inside one commit window is not counted; post-Byzantium that
         /// window is the whole block, before it a single transaction.
@@ -1505,7 +1494,7 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             if (BlockChange.HasClear)
             {
                 storageWriteBatch.Clear();
-                if (BlockChange.ClearedNonEmptyStorage) Db.Metrics.IncrementStorageCleared();
+                if (BlockChange.ClearedNonEmptyStorage) Provider._metrics.IncrementStorageCleared();
                 BlockChange.UnmarkClear(); // Note: Until the storage write batch is disposed, this BlockCache will pass read through the uncleared storage tree
             }
 
