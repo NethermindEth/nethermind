@@ -56,15 +56,22 @@ public interface IBlockAccessListStore
     /// <param name="blockHashes">The hashes of the blocks, in the order of <paramref name="blockNumbers"/>.</param>
     /// <param name="destination">Receives the RLP of each stored list.</param>
     /// <param name="ranges">Receives where each block's list lies in <paramref name="destination"/>, or null when none is stored.</param>
-    void AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges)
+    /// <param name="byteLimit">The bytes to append. The list that passes the limit is appended, the lists after it can be skipped.</param>
+    /// <returns>The number of blocks, from the first, whose <paramref name="ranges"/> are set. It is at least one when a block is given.</returns>
+    int AppendRlps(ReadOnlySpan<ulong> blockNumbers, ReadOnlySpan<ValueHash256> blockHashes, ArrayPoolList<byte> destination, Span<Range?> ranges, long byteLimit = long.MaxValue)
     {
+        int first = destination.Count;
         for (int i = 0; i < blockHashes.Length; i++)
         {
+            if (i > 0 && destination.Count - first > byteLimit) return i;
+
             using MemoryManager<byte>? rlp = GetRlp(blockNumbers[i], new Hash256(in blockHashes[i]));
             int start = destination.Count;
             if (rlp is not null) destination.AddRange(rlp.Memory.Span);
             ranges[i] = rlp is null ? null : new Range(start, destination.Count);
         }
+
+        return blockHashes.Length;
     }
     ReadOnlyBlockAccessList? Get(ulong blockNumber, Hash256 blockHash);
     bool Exists(ulong blockNumber, Hash256 blockHash);

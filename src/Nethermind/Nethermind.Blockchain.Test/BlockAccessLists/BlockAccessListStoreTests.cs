@@ -70,6 +70,52 @@ public class BlockAccessListStoreTests
         }
     }
 
+    // The second list passes the byte limit and the rest are skipped, whether a list is pending or not.
+    [TestCase(-1, 150, 2)]
+    [TestCase(1, 150, 2)]
+    [TestCase(3, 150, 2)]
+    // The first list passes the byte limit, so the pending list after it is not appended.
+    [TestCase(1, 50, 1)]
+    public async Task AppendRlps_appends_in_order_up_to_the_byte_limit(int pendingIndex, long byteLimit, int expectedAppended)
+    {
+        TestMemDb db = new();
+        await using DeferredBlockDataWriter writer = DeferredWriteTestHelpers.ManualWriter();
+        BlockAccessListStore store = new(db, null, writer);
+        ulong[] numbers = [1, 2, 3, 4];
+        ValueHash256[] hashes = new ValueHash256[numbers.Length];
+        byte[][] bals = new byte[numbers.Length][];
+        for (int i = 0; i < numbers.Length; i++)
+        {
+            bals[i] = new byte[100];
+            bals[i][0] = (byte)i;
+            if (i == pendingIndex)
+            {
+                Block block = BlockWithBal(numbers[i], bals[i]);
+                store.InsertFromBlockDeferred(block);
+                hashes[i] = block.Hash!;
+            }
+            else
+            {
+                hashes[i] = Keccak.Compute(new[] { (byte)i });
+                store.Insert(numbers[i], new Hash256(hashes[i]), bals[i]);
+            }
+        }
+
+        using ArrayPoolList<byte> lists = new(0);
+        Range?[] ranges = new Range?[hashes.Length];
+        int appended = store.AppendRlps(numbers, hashes, lists, ranges, byteLimit);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(appended, Is.EqualTo(expectedAppended));
+            Assert.That(lists.Count, Is.EqualTo(expectedAppended * 100), "only the appended lists are copied");
+            for (int i = 0; i < expectedAppended; i++)
+            {
+                Assert.That(lists.AsSpan()[ranges[i]!.Value].ToArray(), Is.EqualTo(bals[i]), $"block {i}");
+            }
+        }
+    }
+
     [Test]
     public void Round_trips_decoded_block_access_list()
     {
