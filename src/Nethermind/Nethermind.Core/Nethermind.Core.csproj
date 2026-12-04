@@ -18,4 +18,5 @@
     <ProjectReference Include="..\Nethermind.Serialization.Ssz\Nethermind.Serialization.Ssz.csproj" />
     <ProjectReference Include="..\Nethermind.Zkvm.Abstractions\Nethermind.Zkvm.Abstractions.csproj" Condition="'$(EnableZkEvm)' == 'true'" />
   </ItemGroup>
+  <Import Project="..\Nevm.Packaging.props" />
 </Project>

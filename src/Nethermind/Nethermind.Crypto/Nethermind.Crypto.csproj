@@ -21,7 +21,14 @@
   <ItemGroup>
     <Content Include="kzg_trusted_setup.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <!-- KzgPolynomialCommitments loads it from AppContext.BaseDirectory. contentFiles only reach direct package
+           consumers, so the package ships it with buildTransitive/Nethermind.Crypto.targets, which copies it into
+           the output of every project that depends on this package, directly or not. -->
+      <PackagePath>buildTransitive</PackagePath>
     </Content>
+    <None Update="buildTransitive\Nethermind.Crypto.targets" Pack="true" PackagePath="buildTransitive\Nethermind.Crypto.targets" />
   </ItemGroup>
+
+  <Import Project="..\Nevm.Packaging.props" />
 
 </Project>

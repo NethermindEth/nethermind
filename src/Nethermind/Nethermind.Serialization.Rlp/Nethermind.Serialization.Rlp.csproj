@@ -24,4 +24,6 @@
     <PackageReference Include="Ckzg.Bindings" />
   </ItemGroup>
 
+  <Import Project="..\Nevm.Packaging.props" />
+
 </Project>

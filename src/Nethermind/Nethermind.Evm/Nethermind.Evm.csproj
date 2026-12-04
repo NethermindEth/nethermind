@@ -30,4 +30,5 @@
       <CustomAdditionalCompileInputs Include="@(WeaverFiles)" />
     </ItemGroup>
   </Target>
+  <Import Project="..\Nevm.Packaging.props" />
 </Project>

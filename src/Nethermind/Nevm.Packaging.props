@@ -1,0 +1,31 @@
+<Project>
+
+  <!--
+    NuGet metadata for the Nevm package and the Nethermind.* assemblies it depends on. Imported at the end of each
+    project in the closure (tools/Nevm/closure.txt) that is built from this repository; every other project keeps
+    the SDK defaults. PackageId stays the assembly name, so the client and the packages share names.
+  -->
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Authors>Nethermind</Authors>
+    <Description Condition="'$(Description)' == ''">$(MSBuildProjectName), part of the Nethermind EVM distributed as the Nevm package.</Description>
+    <!-- Zip entry times from SOURCE_DATE_EPOCH (Directory.Build.props), so a rebuild of the same commit gives identical packages. -->
+    <DeterministicTimestamp Condition="'$(DeterministicTimestamp)' == ''">$(SourceDateEpoch)</DeterministicTimestamp>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <EnablePackageValidation>true</EnablePackageValidation>
+    <IncludeSymbols>true</IncludeSymbols>
+    <PackageLicenseExpression>LGPL-3.0-only</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/NethermindEth/nethermind</PackageProjectUrl>
+    <PackageReadmeFile Condition="Exists('$(MSBuildProjectDirectory)/README.md')">README.md</PackageReadmeFile>
+    <PackageTags Condition="'$(PackageTags)' == ''">nethermind;ethereum;evm;nevm</PackageTags>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/NethermindEth/nethermind</RepositoryUrl>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
+    <None Update="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

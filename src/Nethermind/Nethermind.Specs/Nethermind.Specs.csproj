@@ -12,4 +12,6 @@
     <ProjectReference Include="..\Nethermind.Core\Nethermind.Core.csproj" />
   </ItemGroup>
 
+  <Import Project="..\Nevm.Packaging.props" />
+
 </Project>
