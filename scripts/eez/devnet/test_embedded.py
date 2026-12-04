@@ -510,8 +510,13 @@ fi
         for name, (label, phases) in cases.items():
             failures = (None, "database", "container", "missing-phase", "no-blocks", "source", "state")
             frozen = name == "l1_only_restart_restores_finalized"
+            catchup = label == "behind-finality"
+            if frozen or catchup:
+                failures += ("wrong-root",)
             if frozen:
-                failures += ("missing-root", "wrong-root")
+                failures += ("missing-root",)
+            if catchup:
+                failures += ("wrong-safe",)
             for failure in failures:
                 with self.subTest(label=label, failure=failure), tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
@@ -535,6 +540,11 @@ fi
                                                    finalized_anchor_hash=root_hash, finalized_hash=root_hash)
                                 if failure != "missing-root":
                                     observation["finalized_expected"] = ("0x" + "aa" * 32) if failure == "wrong-root" else root_hash
+                            if catchup:
+                                observation.update(height=6, safe_height=6, finalized_height=5,
+                                                   finalized_expected=observation["finalized_hash"], endpoint=observation["safe_hash"])
+                                if failure == "wrong-root": observation["finalized_expected"] = "0x" + "aa" * 32
+                                if failure == "wrong-safe": observation["safe_hash"] = "0x" + "bb" * 32
                             if failure == "database": observation["database_id"] = "fresh"
                             if failure == "container": observation["container"] = "before"
                             if failure == "missing-phase": continue
