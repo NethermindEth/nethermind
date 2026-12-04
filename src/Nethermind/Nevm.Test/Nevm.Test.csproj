@@ -10,4 +10,8 @@
     <ProjectReference Include="..\Nevm\Nevm.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="fixtures\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
