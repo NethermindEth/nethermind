@@ -1100,13 +1100,14 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
-    public void Reused_journal_positions_preserve_parent_and_transaction_values([Values(0, 128)] int childSlots)
+    public void Reused_journal_positions_preserve_parent_and_transaction_values([Values(0, 128)] int parentSlots, [Values(0, 128)] int childSlots)
     {
         using Context ctx = new(useFlat);
         WorldState provider = BuildStorageProvider(ctx);
         StorageCell first = new(ctx.Address1, 0);
         StorageCell colliding = new(ctx.Address1, 16);
         StorageCell other = new(ctx.Address2, 0);
+        for (int i = 0; i < parentSlots; i++) provider.Set(new StorageCell(ctx.Address2, (UInt256)(i + 32)), 41);
         provider.Get(first, out _);
         provider.Set(first, 5);
         Snapshot parent = provider.TakeSnapshot(newTransactionStart: true);

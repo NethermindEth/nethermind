@@ -35,22 +35,27 @@ namespace Nethermind.State
         }
 
         private JournalPositions _positions;
+        private nuint _largeSlot;
+        private nint _largePosition = -1;
 
-        // Only journal positions below CachedPositions can survive a restore to a journal this short.
-        // Validate the cell at that position because restore can reuse it for another account or slot.
+        // In a large journal, cache only the last dictionary hit. The slot's low word rejects
+        // misses before touching the journal. The full cell check handles collisions and position reuse.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private ref Change FindRememberedChange(in StorageCell cell, int after)
         {
-            if (_changes.Count <= CachedPositions)
+            nint position;
+            if (_changes.Count <= CachedPositions) position = _positions[(int)cell.Index.u0 & (CachedPositions - 1)];
+            else
             {
-                nint position = _positions[(int)cell.Index.u0 & (CachedPositions - 1)];
-                Span<Change> changes = CollectionsMarshal.AsSpan(_changes);
-                if (position > after && (nuint)position < (uint)changes.Length)
-                {
-                    ref Change change = ref Unsafe.Add(ref MemoryMarshal.GetReference(changes), position);
-                    ref readonly StorageCell candidate = ref change.StorageCell;
-                    if (ReferenceEquals(candidate.Address, cell.Address) && candidate.Index.Equals(in cell.Index)) return ref change;
-                }
+                if ((nuint)cell.Index.u0 != _largeSlot) return ref Unsafe.NullRef<Change>();
+                position = _largePosition;
+            }
+            Span<Change> changes = CollectionsMarshal.AsSpan(_changes);
+            if (position > after && (nuint)position < (uint)changes.Length)
+            {
+                ref Change change = ref Unsafe.Add(ref MemoryMarshal.GetReference(changes), position);
+                ref readonly StorageCell candidate = ref change.StorageCell;
+                if (ReferenceEquals(candidate.Address, cell.Address) && candidate.Index.Equals(in cell.Index)) return ref change;
             }
 
             return ref Unsafe.NullRef<Change>();
@@ -108,6 +113,7 @@ namespace Nethermind.State
             }
 
             _protectedPosition = snapshot;
+            _largePosition = -1;
             if (snapshot == currentPosition)
             {
                 return;
@@ -193,6 +199,7 @@ namespace Nethermind.State
 
             ClearIntraBlockCache(trim);
             _changes.Clear();
+            _largePosition = -1;
             _protectedPosition = Resettable.EmptyPosition;
             _transactionChangesSnapshots.Clear();
         }
@@ -253,7 +260,7 @@ namespace Nethermind.State
                 ref nint head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
                 if (!Unsafe.IsNullRef(ref head))
                 {
-                    if (_changes.Count <= CachedPositions) _positions[(int)storageCell.Index.u0 & (CachedPositions - 1)] = head;
+                    RememberPosition(in storageCell, head);
                     value = CollectionsMarshal.AsSpan(_changes)[(int)(uint)head].Value;
                     return true;
                 }
@@ -279,6 +286,17 @@ namespace Nethermind.State
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void RememberPosition(in StorageCell cell, nint position)
+        {
+            if (_changes.Count <= CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = position;
+            else
+            {
+                _largePosition = position;
+                _largeSlot = (nuint)cell.Index.u0;
+            }
+        }
+
         protected void PushUpdate(in StorageCell cell, in UInt256 value, ref nint head, bool exists)
         {
             int prevIdx = exists ? (int)(uint)head : -1;
@@ -286,7 +304,7 @@ namespace Nethermind.State
             if (prevIdx > _protectedPosition)
             {
                 // No snapshot can observe the intermediate value of this entry.
-                if (_changes.Count <= CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = (nint)(uint)prevIdx;
+                RememberPosition(in cell, (nint)(uint)prevIdx);
                 CollectionsMarshal.AsSpan(_changes)[prevIdx].Value = value;
                 return;
             }
@@ -300,6 +318,7 @@ namespace Nethermind.State
             int index = _changes.Count;
             head = (nint)(uint)index;
             if (index < CachedPositions) _positions[(int)cell.Index.u0 & (CachedPositions - 1)] = (nint)(uint)index;
+            else _largePosition = -1;
             CollectionsMarshal.SetCount(_changes, index + 1);
             CollectionsMarshal.AsSpan(_changes)[index].SetUpdate(in cell, in value, prevIdx, originalIdx);
         }
