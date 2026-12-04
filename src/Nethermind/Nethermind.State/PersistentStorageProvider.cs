@@ -1510,8 +1510,14 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             }
             else if (storageCell.Index.IsUint64 && storageCell.Index.u0 < SmallSlotCount)
             {
-                // Allocate only after a second slot is read again in this round.
-                (_smallReads ??= new UInt256[SmallSlotCount])[slot] = value;
+                UInt256[] reads = _smallReads ??= new UInt256[SmallSlotCount];
+                if (_smallReadMask == 0 && _lastReadRound == round && _lastReadIndex.IsUint64 && _lastReadIndex.u0 < SmallSlotCount)
+                {
+                    int previous = (int)_lastReadIndex.u0;
+                    reads[previous] = _lastReadValue;
+                    _smallReadMask = (nuint)1 << previous;
+                }
+                reads[slot] = value;
                 _smallReadMask |= (nuint)1 << slot;
             }
 
