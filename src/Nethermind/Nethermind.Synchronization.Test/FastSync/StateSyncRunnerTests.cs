@@ -168,7 +168,7 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
 
         _pivot.GetPivotHeader().Returns(canonical);
         _healing.Reassemble(Arg.Any<IReadOnlyCollection<Hash256>>(), Arg.Any<CancellationToken>()).Returns(canonical.StateRoot);
-        _snapTrieFactory.LoadCheckpoint().Returns(null, CreateCheckpoint(orphaned));
+        _snapTrieFactory.LoadCheckpoint().Returns(CreateCheckpoint(orphaned));
 
         await runner.RunSnapSyncWithBalHealing(orphaned, default);
 
@@ -328,14 +328,11 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         }
     }
 
-    public enum HealingFailure { Fresh, Resumed, ResumedAndRestarted }
-
-    // A resumed sync heals state kept across a restart, so a failure to heal it falls back to syncing again from
-    // scratch, once, which a fresh sync failing the same way cannot do.
+    // A failure to heal, of a fresh or a resumed sync, falls back to syncing again from scratch, once: a sync started
+    // over that fails again throws.
     [Test]
-    public async Task Starts_over_when_healing_a_resumed_sync_fails([Values] HealingFailure failure, [Values] bool rangeLost)
+    public async Task Starts_over_once_when_healing_fails([Values] bool resumed, [Values] bool failsAgain, [Values] bool rangeLost)
     {
-        bool resumed = failure != HealingFailure.Fresh;
         using IContainer container = BuildRunnerContainer();
         StateSyncRunner runner = (StateSyncRunner)container.Resolve<IStateSyncRunner>();
         IBlockTree blockTree = container.Resolve<IBlockTree>();
@@ -344,23 +341,32 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         BlockHeader lastPivot = blockTree.FindHeader(11)!;
         SeedBals(container, lastPivot);
         SnapCheckpoint checkpoint = CreateCheckpoint(firstPivot);
-        // A fresh sync has no checkpoint until its ranges are done.
-        if (resumed) _snapTrieFactory.LoadCheckpoint().Returns(checkpoint);
-        else _snapTrieFactory.LoadCheckpoint().Returns(null, checkpoint);
+        // A fresh sync has no checkpoint until its ranges are done; every run of the ranges saves one at its end.
+        SnapCheckpoint? saved = resumed ? checkpoint : null;
+        _snapTrieFactory.LoadCheckpoint().Returns(_ => saved);
+        _snapTrieFactory.When(static f => f.SaveCheckpoint(Arg.Any<SnapCheckpoint?>())).Do(c => saved = c.Arg<SnapCheckpoint?>());
+        List<SnapCheckpoint?> savedAtRunStart = [];
+        _snapSyncRunner.Run(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            savedAtRunStart.Add(saved);
+            saved = checkpoint;
+            return Task.CompletedTask;
+        });
 
         _pivot.GetPivotHeader().Returns(lastPivot);
         // The sync started over is at the last pivot already, so its reassembled root is final, unless it is wrong again.
-        Hash256 restartedRoot = failure == HealingFailure.ResumedAndRestarted ? TestItem.KeccakA : lastPivot.StateRoot!;
+        Hash256 restartedRoot = failsAgain ? TestItem.KeccakA : lastPivot.StateRoot!;
         _healing.Reassemble(Arg.Any<IReadOnlyCollection<Hash256>>(), Arg.Any<CancellationToken>()).Returns(TestItem.KeccakA, restartedRoot);
         _healing.ApplyRange(TestItem.KeccakA, firstPivot, lastPivot, Arg.Any<CancellationToken>()).Returns((false, rangeLost ? null : TestItem.KeccakF));
 
         // Only a regression that keeps starting over runs into the timeout.
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        if (failure == HealingFailure.Resumed) await runner.RunSnapSyncWithBalHealing(firstPivot, timeout.Token);
-        else await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunSnapSyncWithBalHealing(firstPivot, timeout.Token));
+        if (failsAgain) await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunSnapSyncWithBalHealing(firstPivot, timeout.Token));
+        else await runner.RunSnapSyncWithBalHealing(firstPivot, timeout.Token);
 
-        await _snapSyncRunner.Received(resumed ? 2 : 1).Run(Arg.Any<CancellationToken>());
-        _healing.Received(failure == HealingFailure.Resumed ? 1 : 0).FinalizeSync(lastPivot);
+        // The sync started over must not resume the ranges of the state that failed to heal.
+        Assert.That(savedAtRunStart, Is.EqualTo(new[] { resumed ? checkpoint : null, null }));
+        _healing.Received(failsAgain ? 0 : 1).FinalizeSync(lastPivot);
         _snapTrieFactory.DidNotReceive().SaveCheckpoint(Arg.Is<SnapCheckpoint?>(static c => c != null));
     }
 
