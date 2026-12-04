@@ -2248,11 +2248,21 @@ public class StartupTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
-    private sealed class StartupConfiguredKestrelHost(WebApplication app, int port, RequestCapture requestCapture) : IAsyncDisposable
+    private sealed class StartupConfiguredKestrelHost : IAsyncDisposable
     {
         private static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(30);
+        private readonly WebApplication _app;
+        private readonly int _port;
+        private readonly RequestCapture _requestCapture;
 
-        public string? RequestBody => requestCapture.Body;
+        private StartupConfiguredKestrelHost(WebApplication app, int port, RequestCapture requestCapture)
+        {
+            _app = app;
+            _port = port;
+            _requestCapture = requestCapture;
+        }
+
+        public string? RequestBody => _requestCapture.Body;
 
         public static async Task<StartupConfiguredKestrelHost> StartAsync(
             JsonRpcConfig config,
@@ -2314,7 +2324,7 @@ public class StartupTests
         public async Task<(int StatusCode, string Body)> PostCompressedAsync(byte[] body, string contentEncoding, string? origin, CancellationToken cancellationToken)
         {
             using HttpClient client = new() { Timeout = ResponseTimeout };
-            using HttpRequestMessage request = new(HttpMethod.Post, $"http://127.0.0.1:{port}/");
+            using HttpRequestMessage request = new(HttpMethod.Post, $"http://127.0.0.1:{_port}/");
             using ByteArrayContent content = new(body);
             content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
             content.Headers.ContentEncoding.Add(contentEncoding);
@@ -2329,14 +2339,14 @@ public class StartupTests
             using HttpClient client = new() { Timeout = ResponseTimeout };
             client.DefaultRequestHeaders.AcceptEncoding.Add(new System.Net.Http.Headers.StringWithQualityHeaderValue("gzip"));
             using StringContent content = new(body, Encoding.UTF8, "application/json");
-            using HttpResponseMessage response = await client.PostAsync($"http://127.0.0.1:{port}/", content, cancellationToken);
+            using HttpResponseMessage response = await client.PostAsync($"http://127.0.0.1:{_port}/", content, cancellationToken);
             return (response.StatusCode, response.Content.Headers.ContentEncoding.Contains("gzip"), await response.Content.ReadAsByteArrayAsync(cancellationToken));
         }
 
         public async ValueTask DisposeAsync()
         {
-            await app.StopAsync();
-            await app.DisposeAsync();
+            await _app.StopAsync();
+            await _app.DisposeAsync();
         }
 
         private sealed class RequestCapture
