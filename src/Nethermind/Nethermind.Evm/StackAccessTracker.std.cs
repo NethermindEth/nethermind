@@ -62,10 +62,12 @@ public partial struct StackAccessTracker
         // and positions that wrap in a large access list.
         private SlotPositions _positions;
         private StorageCell _lastDuplicate;
+        private LowSlotAccounts _secondaryAccounts;
         private Address? _cachedAddress;
-        // The bitmap and duplicate slot lack a journal position, so removals invalidate both.
-        private ulong _removalVersion;
         private ulong _lowSlots;
+
+        // Removals invalidate the bitmaps and duplicate slot because they have no journal position.
+        private ulong _removalVersion;
 
         public bool IsCold(in StorageCell cell)
         {
@@ -88,8 +90,13 @@ public partial struct StackAccessTracker
         private bool IsKnownWarm(in StorageCell cell)
         {
             if (cell.Index.IsUint64 && cell.Index.u0 < 64)
-                return ReferenceEquals(_cachedAddress, cell.Address) && (_lowSlots & (1UL << (int)cell.Index.u0)) != 0
+            {
+                if (ReferenceEquals(_cachedAddress, cell.Address))
+                    return (_lowSlots & (1UL << (int)cell.Index.u0)) != 0 && _removalVersion == AccessedStorageCells.RemovalVersion;
+                ref LowSlotAccounts.Entry entry = ref _secondaryAccounts.For(cell.Address);
+                return ReferenceEquals(entry.Account, cell.Address) && (entry.Slots & (1UL << (int)cell.Index.u0)) != 0
                     && _removalVersion == AccessedStorageCells.RemovalVersion;
+            }
 
             nuint positions = _positions[(int)cell.Index.u0 & (SlotCacheSize - 1)];
             int position = (int)(uint)(positions & (nuint.MaxValue >> (nuint.Size * 4)));
@@ -115,19 +122,27 @@ public partial struct StackAccessTracker
             if (_removalVersion != version)
             {
                 _lowSlots = 0;
+                _secondaryAccounts = default;
                 _lastDuplicate = default;
                 _removalVersion = version;
             }
 
             if (cell.Index.IsUint64 && cell.Index.u0 < 64)
             {
-                if (!ReferenceEquals(_cachedAddress, cell.Address))
+                if (_cachedAddress is null || ReferenceEquals(_cachedAddress, cell.Address))
                 {
-                    _lowSlots = 0;
                     _cachedAddress = cell.Address;
+                    _lowSlots |= 1UL << (int)cell.Index.u0;
+                    return;
+                }
+                ref LowSlotAccounts.Entry entry = ref _secondaryAccounts.For(cell.Address);
+                if (!ReferenceEquals(entry.Account, cell.Address))
+                {
+                    entry.Slots = 0;
+                    entry.Account = cell.Address;
                 }
 
-                _lowSlots |= 1UL << (int)cell.Index.u0;
+                entry.Slots |= 1UL << (int)cell.Index.u0;
             }
             else
             {
@@ -140,6 +155,8 @@ public partial struct StackAccessTracker
             _addressHints = default;
             _hasAddressHits = false;
             _cachedAddress = null;
+            _lowSlots = 0;
+            _secondaryAccounts = default;
             _lastDuplicate = default;
         }
     }
