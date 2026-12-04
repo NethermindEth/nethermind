@@ -129,15 +129,11 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     }
 
     /// <remarks>A head whose retained inputs cannot be checked yet answers <c>SYNCING</c> and keeps them for the
-    /// next call, since <c>VALID</c> must carry a completed verdict. Payload attributes for such a head start the
-    /// build only after its check completes, since <c>SYNCING</c> must not begin a payload build.</remarks>
+    /// next call, since <c>VALID</c> must carry a completed verdict. Payload attributes start the build only after
+    /// the head verdict is known, since <c>SYNCING</c> must not begin a payload build.</remarks>
     private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedWithHeadInclusionVerdict(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes)
     {
-        bool buildAfterVerdict = payloadAttributes is not null
-            && forkchoiceState.HeadBlockHash is { } head
-            && RetainedInclusionInputs.Lookup(head).Retained is not null;
-
-        ResultWrapper<ForkchoiceUpdatedV1Result> result = await ForkchoiceUpdatedV3(forkchoiceState, buildAfterVerdict ? null : payloadAttributes, EngineApiVersions.Fcu.V5);
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await ForkchoiceUpdatedV3(forkchoiceState, null, EngineApiVersions.Fcu.V5);
         if (result.Result.ResultType != ResultType.Success) return result;
         if (result.Data.PayloadStatus.Status == PayloadStatus.Valid) RetainedInclusionInputs.ReleaseFinalized(forkchoiceState.FinalizedBlockHash);
 
@@ -146,9 +142,9 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         if (undecidable)
             return ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result { PayloadStatus = new PayloadStatusV2 { Status = PayloadStatus.Syncing } });
 
-        if (buildAfterVerdict && status.Status == PayloadStatus.Valid)
+        if (payloadAttributes is not null && status.Status == PayloadStatus.Valid)
         {
-            result = await StartBuildUnlessSuperseded(forkchoiceState, payloadAttributes!, result);
+            result = await StartBuildUnlessSuperseded(forkchoiceState, payloadAttributes, result);
             if (result.Result.ResultType != ResultType.Success) return result;
 
             status = result.Data.PayloadStatus;

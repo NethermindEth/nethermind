@@ -704,6 +704,55 @@ public partial class EngineModuleTests
         }
     }
 
+    [Test]
+    public async Task ForkchoiceUpdatedV5_starts_no_build_when_the_head_inputs_are_retained_during_the_call()
+    {
+        HeadStateInterceptor headState = new();
+        InclusionCheckInterceptor inclusionChecks = new();
+        using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState,
+            configure: builder => builder.AddDecorator<IInclusionChecks>((_, inner) =>
+            {
+                inclusionChecks.Inner = inner;
+                return inclusionChecks;
+            }));
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        ExecutionPayloadV4 payload = await BuildEmptyPayload(rpc, chain.BlockTree.HeadHash);
+        ForkchoiceStateV1 forkchoice = new(payload.BlockHash, payload.BlockHash, payload.BlockHash);
+
+        ResultWrapper<PayloadStatusV2> decided = await NewPayloadV6(rpc, payload, [], []);
+        TaskCompletionSource checkReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource checkRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        inclusionChecks.BeforeCheck = () =>
+        {
+            checkReached.SetResult();
+            return checkRelease.Task;
+        };
+        Task<ResultWrapper<PayloadStatusV2>> sameHead = NewPayloadV6(rpc, payload, [], [Rlp.Encode(BuildInclusionListTransfer())]);
+        await checkReached.Task;
+        bool retainedDuringCall = false;
+        chain.BlockTree.OnForkChoiceUpdated += (_, _) =>
+        {
+            headState.PrunedBlock = payload.BlockHash;
+            checkRelease.TrySetResult();
+            retainedDuringCall = sameHead.Wait(TimeSpan.FromSeconds(5));
+        };
+        PayloadAttributes attributes = BuildBogotaPayloadAttributes(inclusionList: [], timestamp: payload.Timestamp + 1, slotNumber: 2);
+        ResultWrapper<ForkchoiceUpdatedV1Result> fcu = await rpc.engine_forkchoiceUpdatedV5(forkchoice, attributes);
+        string payloadId = attributes.GetPayloadId(chain.BlockTree.FindHeader(payload.BlockHash)!);
+        ResultWrapper<GetPayloadV7Result?> built = await rpc.engine_getPayloadV7(Bytes.FromHexString(payloadId));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(decided.Data.InclusionListSatisfied, Is.True);
+            Assert.That(retainedDuringCall, Is.True);
+            Assert.That((await sameHead).Data.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(fcu.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(fcu.Data.PayloadId, Is.Null);
+            Assert.That(HeadVerdict(fcu), Is.Null);
+            Assert.That(built.ErrorCode, Is.EqualTo(MergeErrorCodes.UnknownPayload));
+        }
+    }
+
     [TestCase(false, TestName = "ForkchoiceUpdatedV5_reports_the_verdict_of_a_valid_tip_past_many_later_verdicts")]
     [TestCase(true, TestName = "ForkchoiceUpdatedV5_reports_the_verdict_of_an_accepted_tip_past_many_later_verdicts")]
     public async Task ForkchoiceUpdatedV5_reports_the_verdict_of_a_live_tip_past_many_later_verdicts(bool undecidedAtFirst)
