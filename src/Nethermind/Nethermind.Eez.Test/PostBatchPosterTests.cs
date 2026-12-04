@@ -75,8 +75,9 @@ public class PostBatchPosterTests
 
         SignedPostBatch signed = await Poster().Sign([0xca, 0xfe], built, CancellationToken.None);
 
-        Transaction decoded = TxDecoder.Instance.Decode(signed.Raw, RlpBehaviors.SkipTypedWrapping | RlpBehaviors.InMempoolForm)!;
-        ShardBlobNetworkWrapper sidecar = (ShardBlobNetworkWrapper)decoded.NetworkWrapper!;
+        MempoolTransaction mempool = MempoolTxDecoder.Instance.Decode(signed.Raw, RlpBehaviors.SkipTypedWrapping)!;
+        Transaction decoded = mempool.Transaction;
+        ShardBlobNetworkWrapper sidecar = mempool.NetworkWrapper!;
         using (Assert.EnterMultipleScope())
         {
             Assert.That((decoded.Type, decoded.MaxFeePerBlobGas), Is.EqualTo((TxType.Blob, (UInt256?)6)), "a blob transaction paying twice the blob base fee");
