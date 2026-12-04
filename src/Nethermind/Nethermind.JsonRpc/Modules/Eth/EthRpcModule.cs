@@ -661,6 +661,7 @@ public partial class EthRpcModule(
     /// <returns>The error that stops the fill, or null when the fill succeeds.</returns>
     private async Task<(string Error, int ErrorCode)?> FillFeesAndGas(SignableTransactionForRpc rpcTx, BlockHeader head, IReleaseSpec spec)
     {
+        long externalRequest = ExternalRequest.Current;
         LegacyTransactionForRpc legacyTx = (LegacyTransactionForRpc)rpcTx;
 
         UInt256? blobBaseFee = head.ExcessBlobGas is { } excessBlobGas
@@ -698,6 +699,7 @@ public partial class EthRpcModule(
 
         if (rpcTx is FrameTransactionForRpc frameTx && NeedsFrameGas(frameTx))
         {
+            using ExternalRequest.Scope request = ExternalRequest.Enter(externalRequest);
             using RentedTimeout timeout = _rpcConfig.RentTimeout();
             Result<FrameForRpc[]> frameGasResult = FillFrameGas(frameTx, head, timeout.Token, out int errorCode, checksFork: false);
             if (!frameGasResult)
@@ -707,6 +709,7 @@ public partial class EthRpcModule(
 
         if (rpcTx.Gas is null)
         {
+            using ExternalRequest.Scope request = ExternalRequest.Enter(externalRequest);
             using RentedTimeout timeout = _rpcConfig.RentTimeout();
             // The transaction is built for a later block, so its estimate is outside the fork rule as well.
             ResultWrapper<UInt256?> gasEstimate = ExecuteWithFrameGas(
