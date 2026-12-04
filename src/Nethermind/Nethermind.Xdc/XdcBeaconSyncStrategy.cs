@@ -5,6 +5,7 @@ using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Logging;
 using Nethermind.State;
@@ -122,7 +123,11 @@ public class XdcBeaconSyncStrategy(
     private bool ReleaseWithoutBodies(XdcBlockHeader header, ulong pivotNumber)
     {
         if (_logger.IsWarn)
-            _logger.Warn($"Block {header.Number} body, needed for the first epoch rewards after pivot {pivotNumber}, is not downloaded with the current {nameof(ISyncConfig.DownloadBodiesInFastSync)} and {nameof(ISyncConfig.AncientBodiesBarrier)} settings, so processing those rewards will fail. Enable body download and set the barrier below {header.Number}.");
+        {
+            // Epoch switches are at most one epoch length apart in blocks, so two epochs below the pivot covers every needed body.
+            ulong safeBarrier = pivotNumber.SaturatingSub(2 * _specProvider.GetXdcSpec(header).EpochLength);
+            _logger.Warn($"Block {header.Number} body, needed for the first epoch rewards after pivot {pivotNumber}, is not downloaded with the current {nameof(ISyncConfig.DownloadBodiesInFastSync)} and {nameof(ISyncConfig.AncientBodiesBarrier)} settings, so processing those rewards will fail. Enable body download and set the barrier at or below {safeBarrier}.");
+        }
 
         _nextHeaderToCheck = null;
         return _rewardBodiesAvailable = true;
