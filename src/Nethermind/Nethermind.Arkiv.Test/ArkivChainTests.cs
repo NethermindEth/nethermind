@@ -438,7 +438,19 @@ public class ArkivChainTests
     [Test]
     [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
     [SupportedOSPlatform("linux")]
-    public void A_staged_store_whose_directory_takes_no_new_file_ends_the_restore_with_the_open_failure()
+    public void A_staged_store_whose_directory_takes_no_new_file_ends_the_restore_with_the_open_failure() =>
+        AssertAStagedRootTakingNoNewFileEndsTheRestore(fileInCopy: null);
+
+    // Creating a name that exists fails with "already exists" before the directory's permissions are looked at: a write
+    // check under a name the copy can carry would meet the copy's file, not the refusal.
+    [Test]
+    [Platform(Include = "Linux")] // a named pipe, Unix permissions and capabilities
+    [SupportedOSPlatform("linux")]
+    public void A_file_in_the_copy_named_like_the_staging_check_does_not_hide_a_staged_root_that_takes_no_new_file() =>
+        AssertAStagedRootTakingNoNewFileEndsTheRestore(fileInCopy: ".arkiv-write-check");
+
+    [SupportedOSPlatform("linux")]
+    private void AssertAStagedRootTakingNoNewFileEndsTheRestore(string? fileInCopy)
     {
         LevelLogger logger = new();
         SpaceProbe probe = new();
@@ -446,6 +458,8 @@ public class ArkivChainTests
         using (chain)
         {
             string newest = CheckpointAt(100);
+            // A file of the copy's root is staged before its directories, so it is in place before the root is locked.
+            if (fileInCopy is not null) File.WriteAllText(Path.Combine(newest, fileInCopy), "kept");
             string staging = chain.StoreDirectory + ".restore-staging";
             // The copy reads this pipe while it fills the staged immutable-data directory, the only one inside the
             // store: every other file and directory of the staged root is in place by then.
