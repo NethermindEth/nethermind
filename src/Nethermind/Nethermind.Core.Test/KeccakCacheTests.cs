@@ -25,7 +25,7 @@ namespace Nethermind.Core.Test
         {
             const string ChildMode = "NETHERMIND_KECCAK_CACHE_TEST";
             string? mode = Environment.GetEnvironmentVariable(ChildMode);
-            if (mode is "default" or "compact" or "bits17" or "bits20" or "invalid" or "compactOverride")
+            if (mode is "default" or "compact" or "bits17" or "bits20" or "invalid" or "compactOverride" or "late")
             {
                 bool compact = mode is "compact" or "compactOverride";
                 int expectedCapacity = mode switch
@@ -33,10 +33,35 @@ namespace Nethermind.Core.Test
                     "compact" or "compactOverride" => 1 << 15,
                     "bits17" => 1 << 17,
                     "bits20" => 1 << 20,
-                    "default" or "invalid" => 1 << 19,
+                    "default" or "invalid" or "late" => 1 << 19,
                     _ => throw new UnreachableException()
                 };
+
+                int? configuredBits = mode switch
+                {
+                    "bits17" => 17,
+                    "bits20" or "compactOverride" => 20,
+                    _ => null
+                };
+                if (configuredBits is int bits)
+                    Assert.That(KeccakCache.Configuration.TrySetBucketBits(bits), Is.True);
+                else if (mode == "invalid")
+                {
+                    using (Assert.EnterMultipleScope())
+                    {
+                        Assert.That(() => KeccakCache.Configuration.TrySetBucketBits(15), Throws.TypeOf<ArgumentOutOfRangeException>());
+                        Assert.That(() => KeccakCache.Configuration.TrySetBucketBits(27), Throws.TypeOf<ArgumentOutOfRangeException>());
+                    }
+                }
+                else if (mode == "late")
+                {
+                    _ = KeccakCache.Compute(new byte[32]);
+                    Assert.That(KeccakCache.Configuration.TrySetBucketBits(20), Is.False);
+                }
+
                 AssertNativeCache(expectedCapacity);
+                if (configuredBits is int bitsAfterUse)
+                    Assert.That(KeccakCache.Configuration.TrySetBucketBits(bitsAfterUse), Is.False);
                 if (compact) AssertBucketCollisions();
                 return;
             }
@@ -63,15 +88,9 @@ namespace Nethermind.Core.Test
             start.ArgumentList.Add($"FullyQualifiedName~{nameof(Native_cache_preserves_hashes_at_each_capacity)}");
             try
             {
-                foreach (string variant in new[] { "default", "compact", "bits17", "bits20", "invalid", "compactOverride" })
+                foreach (string variant in new[] { "default", "compact", "bits17", "bits20", "invalid", "compactOverride", "late" })
                 {
                     properties[KeccakCache.CompactCacheSwitch] = variant is "compact" or "compactOverride";
-                    if (variant is "bits17" or "bits20" or "compactOverride")
-                        start.Environment[KeccakCache.BitsVariable] = variant == "bits17" ? "17" : "20";
-                    else if (variant == "invalid")
-                        start.Environment[KeccakCache.BitsVariable] = "not-a-bit-width";
-                    else
-                        start.Environment.Remove(KeccakCache.BitsVariable);
                     await File.WriteAllTextAsync(runtimeConfig, config.ToJsonString(), token);
                     start.Environment[ChildMode] = variant;
                     using Process child = Process.Start(start)!;
@@ -91,16 +110,11 @@ namespace Nethermind.Core.Test
                     {
                         "bits17" => "Keccak cache: using 17-bit (16 MiB) native cache.",
                         "bits20" => "Keccak cache: using 20-bit (128 MiB) native cache.",
-                        "invalid" => "Keccak cache: invalid NETHERMIND_KECCAK_CACHE_BITS setting; using default 19-bit (64 MiB) native cache.",
                         "compactOverride" => "Keccak cache: compact mode takes precedence; using 15-bit (4 MiB) native cache.",
                         _ => null
                     };
                     if (expectedDiagnostic is not null)
-                    {
                         Assert.That(errorText, Does.Contain(expectedDiagnostic), variant);
-                        if (variant == "invalid")
-                            Assert.That(errorText, Does.Not.Contain("not-a-bit-width"), variant);
-                    }
                 }
             }
             finally { File.Delete(runtimeConfig); }

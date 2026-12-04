@@ -5,6 +5,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using Nethermind.Api;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -61,7 +62,6 @@ public class ConfigProvider_FindIncorrectSettings_Tests
         _env.GetEnvironmentVariables().Returns(new Dictionary<string, string>() {
             { "NETHERMIND_CLI_SWITCH_LOCAL", "http://localhost:80" },
             { "NETHERMIND_CONFIG", "test2.json" },
-            { "NETHERMIND_KECCAK_CACHE_BITS", "22" }, // native cache setting; scanner must not report it
             { "NETHERMIND_XYZ", "xyz" },    // not existing, should get error
             { "QWERTY", "qwerty" }    // not Nethermind setting, no error
         });
@@ -83,24 +83,39 @@ public class ConfigProvider_FindIncorrectSettings_Tests
     }
 
     [Test]
-    public void MixedCaseKeccakCacheSetting_IsIgnoredOnlyOnWindows()
+    public void KeccakCacheBits_uses_standard_init_config_binding()
     {
         _env.GetEnvironmentVariables().Returns(new Dictionary<string, string>() {
-            { "NETHERMIND_Keccak_Cache_Bits", "22" }
+            { "NETHERMIND_INITCONFIG_KECCAKCACHEBITS", "22" },
+            { "NETHERMIND_KECCAK_CACHE_BITS", "23" }
         });
         ConfigProvider configProvider = new();
         configProvider.AddSource(new EnvConfigSource(_env));
 
+        IInitConfig initConfig = configProvider.GetConfig<IInitConfig>();
         (_, IList<(IConfigSource Source, string? Category, string Name)> errors) = configProvider.FindIncorrectSettings();
 
-        if (OperatingSystem.IsWindows())
+        using (Assert.EnterMultipleScope())
         {
-            Assert.That(errors, Is.Empty);
-        }
-        else
-        {
+            Assert.That(initConfig.KeccakCacheBits, Is.EqualTo(22));
             Assert.That(errors, Has.Count.EqualTo(1));
+            Assert.That(errors, Has.Exactly(1).Matches<(IConfigSource Source, string? Category, string Name)>(static error =>
+                error.Source is EnvConfigSource && error.Category is null && error.Name == "KECCAK_CACHE_BITS"));
         }
+    }
+
+    [Test]
+    public void Invalid_KeccakCacheBits_uses_standard_numeric_configuration_error()
+    {
+        _env.GetEnvironmentVariables().Returns(new Dictionary<string, string>() {
+            { "NETHERMIND_INITCONFIG_KECCAKCACHEBITS", "not-a-bit-width" }
+        });
+        ConfigProvider configProvider = new();
+        configProvider.AddSource(new EnvConfigSource(_env));
+
+        Assert.That(() => configProvider.GetConfig<IInitConfig>(),
+            Throws.TypeOf<System.Configuration.ConfigurationErrorsException>()
+                .With.Message.Contains("InitConfig.KeccakCacheBits"));
     }
 
     [Test]

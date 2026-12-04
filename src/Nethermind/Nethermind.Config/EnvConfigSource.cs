@@ -9,7 +9,6 @@ namespace Nethermind.Config
 {
     public class EnvConfigSource(IEnvironment environmentWrapper) : IConfigSource
     {
-        private const string KeccakCacheBitsVariable = "NETHERMIND_KECCAK_CACHE_BITS";
         private readonly IEnvironment _environmentWrapper = environmentWrapper;
 
         public EnvConfigSource() : this(new EnvironmentWrapper())
@@ -37,10 +36,6 @@ namespace Nethermind.Config
         public IEnumerable<(string? Category, string Name)> GetConfigKeys() =>
             _environmentWrapper.GetEnvironmentVariables().Keys.Cast<string>()
                 .Where(static k => k.StartsWith("NETHERMIND_"))
-                // KeccakCache reads this exact variable during static initialization, so it is not bindable config.
-                .Where(static k => !k.Equals(
-                    KeccakCacheBitsVariable,
-                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                 .Select(static v => v.Split('_'))
                 .Where(static a => a.Length > 1)
                 .Select(static a =>
