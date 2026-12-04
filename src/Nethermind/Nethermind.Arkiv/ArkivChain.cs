@@ -92,6 +92,9 @@ public sealed class ArkivChain : IDisposable
     // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
     // under the execution lock, and past entity reads are refused until then.
     private volatile bool _unstampedHistoryCheck;
+    // The rebuild found that this database cannot delete rows or scan keys in order (a read-only overlay): it published
+    // nothing, and past entity reads stay refused for this process.
+    private volatile bool _historyRebuildRefused;
 
     private sealed record EntityHistoryRepair(
         ulong PreserveThrough,
@@ -834,14 +837,21 @@ public sealed class ArkivChain : IDisposable
     /// block. The stamp is written last, in one batch with that height: a rebuild that stops halfway leaves no stamp, and
     /// the next start removes the rows again and starts over. Past entity reads are refused until then. The work is
     /// linear in the rows: snapshots are written as the walk finds them, and each entity's index is built afterwards in
-    /// one pass over them in key order. Writes go in bounded batches. The caller holds the execution lock.
+    /// one pass over them in key order. Writes go in bounded batches. The rebuild relies on the database: a removed row
+    /// must read back absent and a key scan must come in strictly ascending order. A database that does neither (the
+    /// read-only overlay of <c>Init.DiagnosticMode=ReadOnlyDb</c>) gets no stamp and one Warn, and past entity reads stay
+    /// refused. The caller holds the execution lock.
     /// </summary>
     private void CheckUnstampedEntityHistory()
     {
         if (!_unstampedHistoryCheck) return;
         (ulong head, Hash256 headHash) = Head;
         if (_logger.IsInfo) _logger.Info($"Arkiv: the arkiv database predates entity-history tracking; rebuilding the entity history of blocks 1 to {head} from the cached block results");
-        RemoveEntityHistory();
+        if (RemoveEntityHistory() is { } removed && _db.Get(removed) is not null)
+        {
+            RefuseHistoryRebuild("a removed row still reads back");
+            return;
+        }
 
         IBlockTree tree = _blockTree.Value;
         BlockHeader? cursor = tree.FindHeader(headHash, BlockTreeLookupOptions.None);
@@ -874,7 +884,11 @@ public sealed class ArkivChain : IDisposable
                 cursor = ParentHeader(tree, cursor);
             }
         }
-        IndexEntityHistory(unproven);
+        if (!IndexEntityHistory(unproven))
+        {
+            RefuseHistoryRebuild("its key scan is not in strictly ascending order");
+            return;
+        }
 
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
@@ -894,27 +908,48 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
-    /// <summary>Removes every entity-history row: the indexes and the snapshots.</summary>
-    private void RemoveEntityHistory()
+    /// <summary>
+    /// Ends a rebuild the database cannot support without the stamp: nothing claims the archive complete, and past
+    /// entity reads stay refused. A later start tries again.
+    /// </summary>
+    private void RefuseHistoryRebuild(string reason)
     {
-        using BoundedWriteBatch writes = new(_db);
-        foreach (byte[] key in KeysInRange(EntityIndexPrefix, EntityPrefix + 1))
+        _historyRebuildRefused = true;
+        _unstampedHistoryCheck = false;
+        if (_logger.IsWarn) _logger.Warn($"Arkiv: the entity history of the arkiv database cannot be rebuilt: {reason}, as in a read-only database. Past arkiv_getEntity and arkiv_debugEntityExists reads answer -32006 until the node runs over a writable database; reads at the committed head are unaffected.");
+    }
+
+    /// <summary>Removes every entity-history row: the indexes and the snapshots. Returns the first removed key, if any.</summary>
+    private byte[]? RemoveEntityHistory()
+    {
+        byte[]? first = null;
+        using (BoundedWriteBatch writes = new(_db))
         {
-            if (key.Length is EntityIndexKeyLength or EntityKeyLength) writes.Set(key, null);
+            foreach (byte[] key in KeysInRange(EntityIndexPrefix, EntityPrefix + 1))
+            {
+                if (key.Length is not (EntityIndexKeyLength or EntityKeyLength)) continue;
+                writes.Set(key, null);
+                first ??= key;
+            }
         }
+        return first;
     }
 
     /// <summary>
     /// Writes each entity's index from its snapshot rows, which key order gives grouped by entity and in block order,
-    /// and removes the rows at or above <paramref name="unknownFrom"/>, whose blocks the archive does not cover.
+    /// and removes the rows at or above <paramref name="unknownFrom"/>, whose blocks the archive does not cover. False,
+    /// with the work left unfinished, when the scan is not in strictly ascending key order.
     /// </summary>
-    private void IndexEntityHistory(ulong? unknownFrom)
+    private bool IndexEntityHistory(ulong? unknownFrom)
     {
         using BoundedWriteBatch writes = new(_db);
         byte[]? entity = null;
+        byte[]? previous = null;
         List<ulong> numbers = [];
         foreach (byte[] key in KeysInRange(EntityPrefix, EntityPrefix + 1))
         {
+            if (previous is not null && key.AsSpan().SequenceCompareTo(previous) <= 0) return false;
+            previous = key;
             if (key.Length != EntityKeyLength) continue;
             ulong number = BinaryPrimitives.ReadUInt64BigEndian(key.AsSpan(1 + Hash256.Size));
             if (number >= unknownFrom)
@@ -932,6 +967,7 @@ public sealed class ArkivChain : IDisposable
             numbers.Add(number);
         }
         if (entity is not null) writes.Set(Key(EntityIndexPrefix, entity), EncodeEntityIndex(numbers));
+        return true;
     }
 
     /// <summary>
@@ -1238,7 +1274,7 @@ public sealed class ArkivChain : IDisposable
 
     internal bool IsEntityHistoryUnavailable(ulong number)
     {
-        if (!_config.EntityHistory || _unstampedHistoryCheck) return true;
+        if (!_config.EntityHistory || _unstampedHistoryCheck || _historyRebuildRefused) return true;
         byte[]? encoded = _db.Get(UnknownEntityHistoryKey);
         if (encoded is null) return false;
         return encoded.Length != sizeof(ulong) || number >= BinaryPrimitives.ReadUInt64BigEndian(encoded);

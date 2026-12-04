@@ -1729,6 +1729,54 @@ public class ArkivChainTests
         }
     }
 
+    [Test]
+    public void A_read_only_overlay_does_not_certify_a_rebuilt_legacy_archive()
+    {
+        int created = RabdiFixture.EntityBlockIndexes.First() + 1;
+        Block empty = EmptyAfter(B(created - 1));
+        Block next = EmptyAfter(empty);
+        _tree[empty.Hash!] = empty;
+        _tree[next.Hash!] = next;
+        TestMemDb db = new();
+        _db = db;
+        bool keepArchive = false;
+        db.WriteFunc = (key, _) => !keepArchive || key.Length == 0 || key[0] is not (0x03 or 0x04);
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        Hash256 key;
+        using (ArkivChain earlier = Open(checkpointInterval: (ulong)(created - 1), blockTree: tree))
+        {
+            for (int n = 1; n < created; n++) earlier.Execute(B(n), commit: true);
+            key = earlier.Execute(B(created), commit: true).Entities.First(e => e.Json is not null).Key;
+            keepArchive = true;
+            earlier.Execute(empty, commit: true);
+            keepArchive = false;
+            earlier.Execute(next, commit: true);
+        }
+        db[HistoryTrackingKey] = null;
+        tree.Head.Returns(next);
+
+        // The adapter Init.DiagnosticMode=ReadOnlyDb gives: deletes only reach an in-memory layer over the disk rows.
+        LevelLogger logger = new();
+        using ReadOnlyDb overlay = new(db, createInMemWriteStore: true);
+        using ArkivChain reader = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, overlay, tree, logger.Manager);
+        ArkivRpcModule rpc = new(reader, tree);
+        ResultWrapper<JsonElement?> exists = rpc.arkiv_debugEntityExists(key, created.ToString());
+        ResultWrapper<JsonElement?> entity = rpc.arkiv_getEntity(key, created.ToString());
+        ResultWrapper<JsonElement?> latest = rpc.arkiv_debugEntityExists(key);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists.ErrorCode, Is.EqualTo(-32006), "the abandoned block's entity is not served");
+            Assert.That(entity.ErrorCode, Is.EqualTo(-32006));
+            Assert.That(latest.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(latest.Data?.GetBoolean(), Is.False);
+            Assert.That(overlay.Get(HistoryTrackingKey), Is.Null, "nothing claims the archive complete");
+            Assert.That(db[HistoryTrackingKey], Is.Null);
+            Assert.That(logger.LevelsOf("cannot be rebuilt"), Is.EqualTo(new[] { "Warn" }));
+            Assert.That(logger.Containing("is complete"), Is.Empty);
+        }
+    }
+
     /// <summary>A block after <paramref name="parent"/> with no transactions: it changes nothing, so the store commits nothing for it.</summary>
     private static Block EmptyAfter(Block parent)
     {
