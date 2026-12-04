@@ -419,6 +419,52 @@ public class SnapServerTests
         }
     }
 
+    // The first 16 blocks grow the batch to 16, then 16 large lists follow. A size of 0 means no stored list.
+    // One large list and 15 one-byte lists keep the mean size small, so only the largest size caps the next batch.
+    [TestCase(1_000, 1, 2_000, 17)]
+    // No list is served before the large ones, so only the byte that each served item takes caps the next batch.
+    [TestCase(0, 0, 17, 18)]
+    public void GetBlockAccessLists_earlier_items_cap_later_batches(int firstSize, int nextSizes, long byteLimit, int expectedReads)
+    {
+        List<ValueHash256> request = [];
+        for (int i = 0; i < 32; i++)
+        {
+            Hash256 hash = Keccak.Compute(BitConverter.GetBytes(i));
+            int size = i >= 16 ? 1_000 : i == 0 ? firstSize : nextSizes;
+            GivenBlock(hash, (ulong)i, size == 0 ? null : new byte[size]);
+            request.Add(hash.ValueHash256);
+        }
+
+        using IByteArrayList result = _server.GetBlockAccessLists(request, byteLimit, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Count, Is.EqualTo(17));
+            Assert.That(_balDb.Reads, Is.EqualTo(expectedReads));
+        }
+    }
+
+    [Test]
+    public void GetBlockAccessLists_reads_a_repeated_hash_once_per_chunk()
+    {
+        byte[] bal = [0xc1, 0x01];
+        GivenBlock(TestItem.KeccakA, 1, bal);
+        GivenBlock(TestItem.KeccakB, 2, null);
+        List<ValueHash256> request = [];
+        List<byte[]> expected = [];
+        for (int i = 0; i < 20; i++)
+        {
+            bool missing = i % 3 == 1;
+            request.Add((missing ? TestItem.KeccakB : TestItem.KeccakA).ValueHash256);
+            expected.Add(missing ? [] : bal);
+        }
+
+        using IByteArrayList result = _server.GetBlockAccessLists(request, long.MaxValue, CancellationToken.None);
+
+        AssertServed(result, expected, expected.Count);
+        Assert.That(_balDb.Reads, Is.EqualTo(4), "One read of each hash in each of the two chunks");
+    }
+
     private sealed class ReadCountingDb : TestMemDb
     {
         public int Reads { get; private set; }

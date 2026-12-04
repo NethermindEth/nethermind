@@ -15,10 +15,12 @@ using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
+using Nethermind.Core.Test.Modules;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Evm.Tracing;
 using Nethermind.Evm.TransactionProcessing;
+using Nethermind.Facade;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -2459,17 +2461,22 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
-    public async Task Eth_call_blob_tx_rejected_when_maxFeePerBlobGas_below_block_blobBaseFee()
+    public async Task Eth_call_blob_tx_rejected_when_maxFeePerBlobGas_below_block_blobBaseFee([Values] bool chargeFees)
     {
         // ExcessBlobGas of 10_000_000 produces blobBaseFee ≈ 20 via fake_exponential(1, 10_000_000, 3338477).
-        // maxFeePerBlobGas=0xa (10) is below that, so the tx must be rejected.
+        // maxFeePerBlobGas=0xa (10) is below that, so the tx must be rejected, also when eth_call charges no fees.
         ISpecProvider specProvider = new TestSpecProvider(Cancun.Instance);
         Block[] blocks = [Build.A.Block.WithNumber(0).WithExcessBlobGas(10_000_000ul).TestObject];
         BlockTree blockTree = Build.A.BlockTree(blocks[0]).WithBlocks(blocks).TestObject;
         using TestRpcBlockchain test = await TestRpcBlockchain
             .ForTest(SealEngineType.NethDev)
             .WithBlockFinder(blockTree)
-            .Build(specProvider);
+            .Build(builder =>
+            {
+                builder.AddSingleton<ISpecProvider>(specProvider);
+                builder.AddScoped<ITransactionProcessor, RpcCallFeeTransactionProcessor>();
+                builder.AddSingleton<ICallTransactionProcessorDecorator>(new RpcCallFeeDecorator(chargeFees, validateLegacyGasPrice: true));
+            });
 
         object? tx = JsonSerializer.Deserialize<object>(
             """{"from":"0xb7705ae4c6f81b66cdb323c65f4e8133690fc099","to":"0x942921b14f1b1c385cd7e0cc2ef7abe5598c8358","type":"0x3","maxFeePerGas":"0x3B9ACA00","maxPriorityFeePerGas":"0x1","maxFeePerBlobGas":"0xa","blobVersionedHashes":["0x0122000000000000000000000000000000000000000000000000000000000000"],"gas":"0x5208"}""");
@@ -2605,6 +2612,30 @@ public partial class EthRpcModuleTests
             """{"blobBaseFee":"0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}""",
             "required balance exceeds 256 bits")
         { TestName = "Blob: blob base fee overflow reports 256-bit limit" };
+    }
+
+    // #16378: unknown block override keys must surface as -32602 on the call/trace/estimate entry points.
+    [TestCase("eth_call")]
+    [TestCase("eth_estimateGas")]
+    [TestCase("debug_traceCall")]
+    [TestCase("debug_traceCallMany")]
+    public async Task Rpc_rejects_unknown_block_override_keys(string method)
+    {
+        using Context ctx = await Context.Create();
+        object transaction = JsonSerializer.Deserialize<object>("""{"to":"0xc200000000000000000000000000000000000000"}""")!;
+        object unknown = JsonSerializer.Deserialize<object>("""{"fooBar":"0x1"}""")!;
+
+        string serialized = method switch
+        {
+            "debug_traceCall" => await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method, transaction, "latest",
+                new { blockOverrides = unknown }),
+            "debug_traceCallMany" => await RpcTest.TestSerializedRequest(ctx.Test.DebugRpcModule, method,
+                new[] { new { transactions = new[] { transaction }, blockOverride = unknown } }, "latest"),
+            _ => await ctx.Test.TestEthRpc(method, transaction, "latest", null, unknown),
+        };
+
+        // JsonRpcService reports only the index of the argument that fails to deserialize, not the converter message.
+        Assert.That(JToken.Parse(serialized)["error"]!["code"]!.Value<int>(), Is.EqualTo(ErrorCodes.InvalidParams), serialized);
     }
 
     // EIP-1474: QUANTITY fields in BlockOverrides must not have leading zero digits.

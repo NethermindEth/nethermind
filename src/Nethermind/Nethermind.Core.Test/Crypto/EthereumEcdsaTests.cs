@@ -488,54 +488,75 @@ namespace Nethermind.Core.Test.Crypto
         /// </summary>
         /// <remarks>
         /// The cache is process-wide, so other tests can evict the entry during the hit loop. The loop allows one ECDSA
-        /// recovery for each miss it counts. The hits are measured in several identical windows and the cheapest is
-        /// asserted: an allocation per hit shows in every window, while a one-off chunk the runtime charges to this
-        /// thread lands in one window only.
+        /// recovery for each miss it counts. The hits are measured in several identical windows and all but the most
+        /// expensive must be clean: a one-off chunk the runtime charges to this thread lands in one window, while a
+        /// hit-path allocation, even an occasional one, shows in more than one.
         /// </remarks>
         [Test]
         public void RecoverAddress_allocates_no_more_than_the_ecdsa_recovery([Values] bool fromEncoding)
         {
             CountingEcdsa ecdsa = new(new EthereumEcdsa(BlockchainIds.Sepolia));
             Transaction warmUp = UniqueTypedTx(ecdsa, fromEncoding ? 0xA110C6UL : 0xA110C0UL);
-            Transaction tx = UniqueTypedTx(ecdsa, fromEncoding ? 0xA110C7UL : 0xA110C1UL);
             byte[] warmUpEncoded = Encode(warmUp);
-            byte[] encoded = Encode(tx);
-            ValueHash256 signingHash = TxDecoder.Instance.ComputeValueHash(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true, isEip155Enabled: true, BlockchainIds.Sepolia);
             Recover(warmUp, warmUpEncoded);
             Recover(warmUp, warmUpEncoded);
-            ecdsa.RecoverAddress(warmUp.Signature!, in signingHash);
 
-            long start = GC.GetAllocatedBytesForCurrentThread();
-            Address? recoveredDirectly = ecdsa.RecoverAddress(tx.Signature!, in signingHash);
-            long ecdsaRecovery = GC.GetAllocatedBytesForCurrentThread() - start;
+            // On .NET 11 a background GC can count the unused part of this thread's allocation context as allocated
+            // (dotnet/runtime#134724), so each short measurement runs again until it is clean. The short windows run on a
+            // new transaction each time, so that every attempt has its own miss and first hit of an entry.
+            Transaction tx = null!;
+            byte[] encoded = null!;
+            Address? recoveredDirectly = null;
+            Address? missed = null;
+            long ecdsaRecovery = 0, miss = 0, firstHit = 0, firstHitRecoveries = 0;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                tx = UniqueTypedTx(ecdsa, (fromEncoding ? 0xA110C7UL : 0xA110C1UL) + ((ulong)attempt << 32));
+                encoded = Encode(tx);
+                ValueHash256 signingHash = TxDecoder.Instance.ComputeValueHash(tx, RlpBehaviors.SkipTypedWrapping, forSigning: true, isEip155Enabled: true, BlockchainIds.Sepolia);
+                ecdsa.RecoverAddress(warmUp.Signature!, in signingHash);
 
-            start = GC.GetAllocatedBytesForCurrentThread();
-            Address? missed = Recover(tx, encoded);
-            long miss = GC.GetAllocatedBytesForCurrentThread() - start;
+                long windowStart = GC.GetAllocatedBytesForCurrentThread();
+                recoveredDirectly = ecdsa.RecoverAddress(tx.Signature!, in signingHash);
+                ecdsaRecovery = GC.GetAllocatedBytesForCurrentThread() - windowStart;
+
+                windowStart = GC.GetAllocatedBytesForCurrentThread();
+                missed = Recover(tx, encoded);
+                miss = GC.GetAllocatedBytesForCurrentThread() - windowStart;
+
+                ecdsa.Recoveries = 0;
+                windowStart = GC.GetAllocatedBytesForCurrentThread();
+                Recover(tx, encoded);
+                firstHit = GC.GetAllocatedBytesForCurrentThread() - windowStart;
+                firstHitRecoveries = ecdsa.Recoveries;
+                if (miss == ecdsaRecovery && firstHit == firstHitRecoveries * ecdsaRecovery) break;
+            }
 
             const int lookups = 1000;
             const int windows = 5;
             ecdsa.Recoveries = 0;
-            long hits = long.MaxValue;
+            Span<long> hits = stackalloc long[windows];
             for (int window = 0; window < windows; window++)
             {
                 int recoveries = ecdsa.Recoveries;
-                start = GC.GetAllocatedBytesForCurrentThread();
+                long start = GC.GetAllocatedBytesForCurrentThread();
                 for (int i = 0; i < lookups; i++)
                 {
                     Recover(tx, encoded);
                 }
                 long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
-                hits = Math.Min(hits, allocated - (ecdsa.Recoveries - recoveries) * ecdsaRecovery);
+                hits[window] = allocated - (ecdsa.Recoveries - recoveries) * ecdsaRecovery;
             }
+            hits.Sort();
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(recoveredDirectly, Is.EqualTo(TestItem.PrivateKeyA.Address), "the signing hash under test");
                 Assert.That(missed, Is.EqualTo(TestItem.PrivateKeyA.Address));
                 Assert.That(miss, Is.EqualTo(ecdsaRecovery), "a miss");
+                Assert.That(firstHit, Is.EqualTo(firstHitRecoveries * ecdsaRecovery), "the first hit of an entry");
                 Assert.That(ecdsa.Recoveries, Is.LessThan(windows * lookups / 2), "lookups served from the cache");
-                Assert.That(hits, Is.Zero, "cache hits beyond the ECDSA recovery of each miss");
+                Assert.That(hits[^2], Is.Zero, "cache hits beyond the ECDSA recovery of each miss");
             }
 
             Address? Recover(Transaction transaction, byte[] transactionEncoding) =>
