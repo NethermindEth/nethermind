@@ -127,6 +127,11 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
             ref nint head = ref _intraBlockCache.GetValueRefOrAddDefault(storageCell, out bool exists);
             PushUpdate(in storageCell, in newValue, ref head, exists);
         }
+        else
+        {
+            Debug.Assert(state.MayHaveJournalled(_originalsRound, in storageCell.Index),
+                "ClearStorage protects unmarked journal entries from coalescing.");
+        }
         HintStorageWrite(in storageCell, currentScope, state);
     }
 
