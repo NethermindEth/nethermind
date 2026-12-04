@@ -19,6 +19,8 @@ CASES = {
             ("unsettled-restart", ("before-restart", "after-restart")),
         "l1_only_restart_restores_finalized":
             ("finalized-restart", ("before-restart", "after-restart")),
+        "l1_only_restart_behind_finality_seeds_at_the_checkpoint":
+            ("behind-finality", ("before-restart", "after-restart")),
         "settled_safe_prefix_survives_restart_and_fresh_follower_replay":
             ("durability", ("before-restart", "after-restart", "after-new-traffic", "fresh-follower")),
     },
@@ -210,6 +212,8 @@ def inventory(upstream, profile="rollup0"):
                           "source_sha256": digest(source), "upstream_ignored": ignored,
                           "asynchronous": "async fn " in match[0],
                           "candidate_status": "planned" if selected else "required_but_missing"})
+            if selected and name == "l1_only_restart_restores_finalized" and "the L1 reorg moved finalized off L1's finalized root" in source:
+                cases[-1]["candidate_after_reorg"] = True
     if not cases:
         raise ValueError("no upstream integration test inventory")
     return cases
@@ -267,11 +271,21 @@ def adapt(suite, source):
               '\n    candidate.verify_unsettled(&restarted.l2_rpc_url(), &format!("{staged_tx:#x}"), "after-restart").await.unwrap();')
         start = '\n    let mut candidate = nethermind::Candidate::start("finalized-restart", harness.l2_genesis_path(), &harness.follower_env().await.unwrap()).await.unwrap();'
         if "async fn l1_only_restart_restores_finalized()" in source:
-            after("    let harness = Harness::fresh_with_slots_in_an_epoch(8).await.unwrap();", start)
+            after("async fn l1_only_restart_restores_finalized() {\n"
+                  "    // L1 finalizes 16 blocks behind its head.\n"
+                  "    let harness = Harness::fresh_with_slots_in_an_epoch(8).await.unwrap();", start)
             after('        .expect("composer never finalized an L1-settled batch");',
                   '\n        let finalized = tag_number(&rpc, BlockNumberOrTag::Finalized).await.unwrap().unwrap();\n        candidate.verify_finalized(&rpc, finalized, "before-restart").await.unwrap();\n        candidate.stop();')
             after('        panic!("boot did not raise finalized to L1\'s finalized root {root}: {err:#}")\n    });',
                   '\n    candidate.restart().await.unwrap();\n    let restored = tag_number(&rpc, BlockNumberOrTag::Finalized).await.unwrap().unwrap();\n    candidate.verify_restored_finality(&rpc, restored, &format!("{root:#x}")).await.unwrap();')
+            if "the L1 reorg moved finalized off L1's finalized root" in source:
+                after('    .expect("safe is not the block L1 stores after the reorg");',
+                      '\n    candidate.verify_exact_finality(&rpc, restored, &format!("{root:#x}"), "after-reorg").await.unwrap();')
+            if "async fn l1_only_restart_behind_finality_seeds_at_the_checkpoint()" in source:
+                after('    .expect("composer A saved no boot checkpoint");',
+                      '\n    let mut candidate = nethermind::Candidate::start("behind-finality", harness.l2_genesis_path(), &harness.follower_env().await.unwrap()).await.unwrap();\n    candidate.verify(&composer_a.l2_rpc_url(), 1, "before-restart").await.unwrap();\n    candidate.stop();')
+                after('        "safe is not L1\'s commitment"\n    );',
+                      '\n    candidate.restart().await.unwrap();\n    let restored = tag_number(&rpc_a, BlockNumberOrTag::Finalized).await.unwrap().unwrap();\n    candidate.verify_restored_finality(&rpc_a, restored, &format!("{root:#x}")).await.unwrap();')
         else:
             marker = "    let (finalized, safe) = {"
             addition = start.lstrip("\n") + "\n"
@@ -469,7 +483,7 @@ def verify(settings_path):
     equal(image["Config"]["Labels"]["org.opencontainers.image.revision"], settings["candidate_revision"], "candidate image source")
     case, phase = settings["case"], settings["phase"]
     allowed = [phases for selected in {**CASES, **NATIVE_CASES}.values() for label, phases in selected.values() if label == case]
-    if len(allowed) != 1 or phase not in allowed[0]:
+    if len(allowed) != 1 or (phase not in allowed[0] and (case, phase) != ("finalized-restart", "after-reorg")):
         raise ValueError("untracked candidate observation")
     call = subprocess.check_output(["cast", "calldata", "rollups(uint64)", settings["rollup_id"]], text=True).strip()
     deadline = time.monotonic() + 180
@@ -507,10 +521,10 @@ def verify(settings_path):
             time.sleep(1)
             continue
         finality = None
-        if case == "finalized-restart":
+        if case == "finalized-restart" or (case, phase) == ("behind-finality", "after-restart"):
             finality = check_finalized(reference, candidate, settings["finalized_minimum"], int(endpoint["number"], 16),
                                        previous, settings.get("finalized_expected"))
-            if finality is None:
+            if finality is None or (case == "behind-finality" or phase == "after-reorg") and finality["safe_hash"] != commitment:
                 time.sleep(1)
                 continue
         if case == "unsettled-restart":
@@ -625,6 +639,8 @@ def report(args):
         if partition and partition != "embedded-" + suite:
             continue
         label, phases = {**CASES, **NATIVE_CASES}[suite][observation_case(suite, case["test"])]
+        if case.get("candidate_after_reorg"):
+            phases += ("after-reorg",)
         observations = []
         for phase in phases:
             observation = json.loads((args.directory / (label + "-" + phase + ".json")).read_text())
@@ -697,7 +713,7 @@ def report(args):
                 if not re.fullmatch(r"0x[a-fA-F0-9]{64}", observation.get("settled_hash", "")) or not 0 < observation.get("settled_height", 0) <= observation["height"]:
                     raise ValueError("missing exact scenario settlement evidence")
         if label in ("unsettled-restart", "finalized-restart"):
-            before, restarted = observations
+            before, restarted = observations[:2]
             if before["database_id"] != restarted["database_id"] or before["container"] == restarted["container"]:
                 raise ValueError("candidate restart must retain its database and replace its container")
             if label == "unsettled-restart":
@@ -722,6 +738,20 @@ def report(args):
                         raise ValueError("candidate safe head did not advance after restart")
                     equal(before["finalized_anchor_height"], restarted["finalized_anchor_height"], "same finalized anchor height")
                     equal(before["finalized_anchor_hash"], restarted["finalized_anchor_hash"], "same finalized anchor hash")
+            if len(observations) == 3:
+                _, _, after_reorg = observations
+                equal(after_reorg["database_id"], restarted["database_id"], "reorg retains restarted database")
+                equal(after_reorg["container"], restarted["container"], "reorg uses restarted process")
+                equal(after_reorg["finalized_hash"], restarted["finalized_hash"], "reorg preserves the finalized root")
+                equal(after_reorg["safe_hash"], after_reorg["endpoint"], "reorg safe matches L1")
+        if label == "behind-finality":
+            before, restarted = observations
+            if before["database_id"] != restarted["database_id"] or before["container"] == restarted["container"]:
+                raise ValueError("catch-up must restart the same candidate database")
+            if not before["height"] < restarted["finalized_height"] <= restarted["safe_height"]:
+                raise ValueError("restart did not catch up past the previously observed state")
+            equal(restarted["finalized_hash"], restarted["finalized_expected"], "catch-up finalized matches L1")
+            equal(restarted["safe_hash"], restarted["endpoint"], "catch-up safe matches L1")
         if label == "durability":
             before, restarted, advanced, fresh = observations
             if before["database_id"] != restarted["database_id"] or restarted["database_id"] != advanced["database_id"] or fresh["database_id"] == before["database_id"]:
