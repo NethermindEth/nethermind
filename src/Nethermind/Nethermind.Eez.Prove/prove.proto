@@ -24,6 +24,7 @@ service Prover {
 }
 
 message ProveChunk {
+  reserved 3;
   oneof kind {
     ProveHeader header = 1;  // exactly one, first
     BlockWitness block  = 2;  // one per window block, in order
@@ -31,6 +32,7 @@ message ProveChunk {
 }
 
 message ProveHeader {
+  reserved 5, 6;
   uint64 rollup_id  = 1;
   uint64 from_block = 2;  // posted + 1 (OD-5 anchor + 1)
   uint64 to_block   = 3;  // sync_height (the settling block)
@@ -89,6 +91,7 @@ message ProveResponse {
 // code remains authoritative. Each field identifies a cross-chain candidate the
 // Composer may remove.
 message ProveFailure {
+  reserved 3;
   oneof actionable_failure {
     OutboundFailure outbound = 1;
     InboundFailure inbound   = 2;
