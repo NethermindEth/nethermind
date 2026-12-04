@@ -1182,6 +1182,14 @@ static partial class RuleBot
         var self = Path.Combine(Home, "rule-bot");
         string[] withoutToken = ["env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", self];
         var guardOk = (await Exec([self, "guard", "--new-id", id], true, token)).Code == 0;
+        if (!guardOk)
+        {
+            Console.WriteLine($"route-b: {id} ({cluster}) guard=false, tests and red control not run");
+            state.Attempts!.Add(new(cluster, "guard false, tests and red control not run"));
+            (state.Cluster, state.Why, state.Analyzer, state.GuardOk, state.TestsOk, state.RedOk) = (cluster, entry.Why, analyzer, false, false, false);
+            Save(statePath, state);
+            return false;
+        }
         var testsLog = Path.Combine(data, "analyzer-tests.log");
         var testsOk = await Logged(testsLog, [.. withoutToken, "test", "--test-class", testClass], token) == 0;
         var summary = LastLine(testsLog, line => TestRunSummary().IsMatch(line));

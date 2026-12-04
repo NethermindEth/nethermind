@@ -903,6 +903,22 @@ var tests = new (string Name, Func<Task> Body)[]
             Equal(2, calls.Count(call => call.Any(item => item.StartsWith("CLUSTER=", StringComparison.Ordinal))));
         }
     }),
+    ("test_route_b_runs_no_generated_code_when_the_guard_rejects_a_path", async () =>
+    {
+        var (state, calls) = await RouteBRun(new() { ["a"] = RouteBResult }, "guard");
+        True(!calls.Any(call => call.Contains("--test-class")));
+        Equal("a: guard false, tests and red control not run", $"{state.Attempts![0].Cluster}: {state.Attempts[0].Result}");
+        True(calls.Any(call => call[0] == "git" && call[1] == "diff" && call[2].EndsWith("/analyzer-a.patch", StringComparison.Ordinal)));
+    }),
+    ("test_fix_job_guards_changed_paths_against_a_sealed_hit_list_before_building", Sync(() =>
+    {
+        var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "rule-bot.yml"));
+        var fix = workflow[workflow.IndexOf("\n  fix:\n", StringComparison.Ordinal)..workflow.IndexOf("\n  open-pr:\n", StringComparison.Ordinal)];
+        var guard = fix.IndexOf("- name: Check changed paths", StringComparison.Ordinal);
+        True(fix.IndexOf("- name: Fix the hits", StringComparison.Ordinal) < guard && guard < fix.IndexOf("- name: Check that no production hit is left", StringComparison.Ordinal));
+        True(fix.Contains("cp \"$DATA/fix-hits.txt\" \"$RUNNER_TEMP/rule-bot-input/fix-hits.txt\"", StringComparison.Ordinal));
+        True(fix.Contains("--files \"$RUNNER_TEMP/rule-bot-input/fix-hits.txt\"", StringComparison.Ordinal));
+    })),
     ("test_route_b_runs_generated_code_without_the_token", async () =>
     {
         var (_, calls) = await RouteBRun(new() { ["a"] = RouteBResult });

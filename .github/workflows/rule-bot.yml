@@ -433,6 +433,8 @@ jobs:
             "$RUNNER_TEMP/rule-bot/rule-bot" guard --new-id "$IDS"
           fi
           "$RUNNER_TEMP/rule-bot/rule-bot" overlay --ids "$DATA/package-ids.txt" --exclude-tests
+          mkdir -p "$RUNNER_TEMP/rule-bot-input"
+          cp "$DATA/fix-hits.txt" "$RUNNER_TEMP/rule-bot-input/fix-hits.txt"
 
       - name: Fix the hits
         env:
@@ -445,6 +447,17 @@ jobs:
             "IDS=$IDS" "HITS=$DATA/fix-hits.txt" "SOLUTIONS=$SOLUTIONS" "RESULT=$DATA/fix-result.json" > "$DATA/fix-llm.log" 2>&1 || { tail -n 40 "$DATA/fix-llm.log"; exit 1; }
           git diff --stat
 
+      - name: Check changed paths
+        env:
+          ROUTE: ${{ needs.propose.outputs.route }}
+          IDS: ${{ needs.propose.outputs.ids }}
+        run: |
+          git add -N .
+          new_id=()
+          [ "$ROUTE" = B ] && new_id=(--new-id "$IDS")
+          git diff HEAD > "$DATA/fix.patch"
+          "$RUNNER_TEMP/rule-bot/rule-bot" guard --patch "$DATA/fix.patch" --files "$RUNNER_TEMP/rule-bot-input/fix-hits.txt" --ids "$IDS" "${new_id[@]}"
+
       - name: Check that no production hit is left
         env:
           IDS: ${{ needs.propose.outputs.ids }}
@@ -455,17 +468,6 @@ jobs:
           "$RUNNER_TEMP/rule-bot/rule-bot" hits --logs "$LOGS" --root "$GITHUB_WORKSPACE" --ids "$IDS" --out "$DATA/after.json"
           left=$(jq '[.counts[].prod] | add' "$DATA/after.json")
           [ "$left" = 0 ] || { echo "fix: $left production hits left"; jq -c '.unfixable[]?' "$DATA/fix-result.json" || true; exit 1; }
-
-      - name: Check changed paths
-        env:
-          ROUTE: ${{ needs.propose.outputs.route }}
-          IDS: ${{ needs.propose.outputs.ids }}
-        run: |
-          git add -N .
-          new_id=()
-          [ "$ROUTE" = B ] && new_id=(--new-id "$IDS")
-          git diff HEAD > "$DATA/fix.patch"
-          "$RUNNER_TEMP/rule-bot/rule-bot" guard --patch "$DATA/fix.patch" --files "$DATA/fix-hits.txt" --ids "$IDS" "${new_id[@]}"
 
       - name: Upload fix
         uses: actions/upload-artifact@v7
