@@ -7,7 +7,6 @@ using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
 using Nethermind.Core;
@@ -29,7 +28,6 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V70;
 using Nethermind.Network.P2P.Subprotocols.Eth.V70.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V71;
 using Nethermind.Network.P2P.Subprotocols.Eth.V71.Messages;
-using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
@@ -343,17 +341,11 @@ public class Eth71ProtocolHandlerTests
             LatestBlockHash = _genesisBlock.Hash!
         };
 
-        IByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg);
-        statusPacket.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+        _handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
     }
 
-    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
-    {
-        IByteBuffer packet = _svc.ZeroSerialize(msg);
-        packet.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)messageCode });
-    }
+    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage =>
+        _handler.HandleMessage(_svc.ToPacket(msg, messageCode));
 
     private static TestCaseData[] BlockAccessListsResponseCases =>
     [

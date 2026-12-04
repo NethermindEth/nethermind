@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Linq;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -199,8 +198,7 @@ public class ReceiptsMessageSerializerTests
 
         ReceiptsMessageSerializer69 serializer = new(new TestSpecProvider(Prague.Instance));
 
-        IByteBuffer x = PooledByteBufferAllocator.Default.Buffer(1024);
-        serializer.Serialize(x, message);
+        serializer.SerializeToArray(message);
 
         SerializerTester.Test(
             serializer,

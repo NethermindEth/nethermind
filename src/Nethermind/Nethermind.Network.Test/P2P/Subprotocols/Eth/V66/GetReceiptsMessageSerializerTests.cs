@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
-using DotNetty.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
@@ -47,9 +46,8 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
         public void Rejects_invalid_payload(byte[] bytes)
         {
             GetReceiptsMessageSerializer serializer = new();
-            IByteBuffer payload = Unpooled.WrappedBuffer(bytes);
 
-            Assert.Throws<RlpReaderException>(() => serializer.Deserialize(payload));
+            Assert.Throws<RlpReaderException>(() => serializer.Deserialize(bytes));
         }
 
         private static IEnumerable<TestCaseData> InvalidPayloads()

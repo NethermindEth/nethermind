@@ -4,9 +4,9 @@
 using System;
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
-using Nethermind.Network.Rlpx.Sockets;
 
 namespace Nethermind.Network.Test.Rlpx.Sockets;
 
@@ -14,7 +14,8 @@ namespace Nethermind.Network.Test.Rlpx.Sockets;
 /// One end of an in-memory byte stream, with the short sends, split reads, held sends and injected errors that a real
 /// socket can't produce on demand.
 /// </summary>
-internal sealed class InMemoryRlpxSocket : IRlpxSocket
+/// <remarks>The ends are connected when created, so they have no endpoints and can't connect.</remarks>
+internal sealed class InMemoryRlpxSocket : IStreamSocket
 {
     private readonly Pipe _incoming;
     private readonly Pipe _outgoing;
@@ -64,6 +65,11 @@ internal sealed class InMemoryRlpxSocket : IRlpxSocket
     public long ReceivedBeforeLastReceive => Interlocked.Read(ref _receivedBeforeLastReceive);
 
     public bool IsClosed => _closed;
+
+    public IPEndPoint? RemoteEndpoint => null;
+
+    public ValueTask ConnectAsync(IPEndPoint remoteEndpoint, CancellationToken cancellationToken)
+        => throw new NotSupportedException("The ends of an in-memory stream are connected when created.");
 
     /// <summary>Makes the pending and later receives throw, after the bytes already received.</summary>
     public void FailReceive(Exception error)

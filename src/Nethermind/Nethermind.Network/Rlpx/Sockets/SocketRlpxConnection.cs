@@ -33,8 +33,8 @@ namespace Nethermind.Network.Rlpx.Sockets;
 /// and MAC instances, so the two loops never share crypto state.
 /// </para>
 /// <para>
-/// The processing thread runs what <c>ZeroNettyP2PHandler</c> runs on DotNetty's executor: the size limit, Snappy and
-/// <see cref="ISession.ReceiveMessage"/>, and the error handling, in the order the frame loop queued them.
+/// The processing thread runs the size limit, Snappy and <see cref="ISession.ReceiveMessage"/>, and the error handling,
+/// in the order the frame loop queued them.
 /// </para>
 /// </remarks>
 /// <param name="socket">The connected socket.</param>
@@ -48,7 +48,7 @@ namespace Nethermind.Network.Rlpx.Sockets;
 /// <param name="pool">The pool of the connection's buffers; the shared one unless a test counts rentals.</param>
 /// <param name="receivePool">The pool of the receive pipe's segments; the shared one unless a test counts rentals.</param>
 internal sealed class SocketRlpxConnection(
-    IRlpxSocket socket,
+    IStreamSocket socket,
     HandshakeRole role,
     IHandshakeService handshakeService,
     IMessageSerializationService serializationService,
@@ -59,10 +59,10 @@ internal sealed class SocketRlpxConnection(
     ArrayPool<byte>? pool = null,
     MemoryPool<byte>? receivePool = null) : IRlpxConnection, IPacketSender
 {
-    /// <summary>The largest handshake message, with its 2-byte size prefix, as DotNetty's length field decoder allows.</summary>
+    /// <summary>The largest handshake message, with its 2-byte size prefix.</summary>
     internal const int MaxHandshakeLength = ushort.MaxValue;
 
-    /// <summary>The time without receiving anything after which the connection closes, as DotNetty's <c>ReadTimeoutHandler</c>.</summary>
+    /// <summary>The time without receiving anything after which the connection closes.</summary>
     internal static readonly TimeSpan DefaultReadTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>The largest packet encoded into the shared send batch; a larger one gets its own buffer.</summary>
@@ -90,7 +90,7 @@ internal sealed class SocketRlpxConnection(
     private const int MaxRetainedSnappyOutputCapacity = 64 * 1024;
 
     private readonly ArrayPool<byte> _pool = pool ?? ArrayPool<byte>.Shared;
-    private readonly IRlpxSocket _socket = socket;
+    private readonly IStreamSocket _socket = socket;
     private readonly HandshakeRole _role = role;
     private readonly IHandshakeService _handshakeService = handshakeService;
     private readonly IMessageSerializationService _serializationService = serializationService;
@@ -196,7 +196,7 @@ internal sealed class SocketRlpxConnection(
         }
         finally
         {
-            // Returns the MAC processors' hash copies to their pool, as DotNetty's handshake handler does.
+            // Returns the MAC processors' hash copies to their pool.
             _ingressMac?.Dispose();
             _egressMac?.Dispose();
         }
@@ -240,7 +240,7 @@ internal sealed class SocketRlpxConnection(
         _idleTimer?.Dispose();
         _receiveCancellation.Cancel();
         _sendCancellation.Cancel();
-        _socket.Close();
+        _socket.Dispose();
         Interlocked.Exchange(ref _queueCapacity, null)?.TrySetResult();
         _closed.TrySetResult();
     }
@@ -290,7 +290,7 @@ internal sealed class SocketRlpxConnection(
         finally
         {
             // The cause goes after the frames already received, and the pipe completes normally, since a pipe completed
-            // with an exception hides the data it still holds. DotNetty also passes on what it read before the error.
+            // with an exception hides the data it still holds.
             _terminalCause = cause;
             Close();
             await writer.CompleteAsync();
@@ -575,7 +575,7 @@ internal sealed class SocketRlpxConnection(
         }
     }
 
-    /// <summary>Decodes every whole block available, as <see cref="ZeroFrameDecoder"/> does.</summary>
+    /// <summary>Decodes every whole block available.</summary>
     /// <param name="buffer">The bytes received and not yet consumed.</param>
     /// <param name="queueFull">Whether decoding stopped with whole blocks left because the processing thread fell behind.</param>
     /// <returns>Where the bytes not yet consumed start.</returns>
@@ -734,8 +734,8 @@ internal sealed class SocketRlpxConnection(
     /// Stops decoding after an error that leaves the ingress cipher and MAC out of step, so that no later frame can decode.
     /// </summary>
     /// <remarks>
-    /// The error is handled as DotNetty's would be: other peers are disconnected, while a static or trusted peer keeps the
-    /// connection, which the peer, the read timeout or the ping timeout ends. Unlike DotNetty, nothing more is decoded.
+    /// Other peers are disconnected, while a static or trusted peer keeps the connection, which the peer, the read timeout
+    /// or the ping timeout ends. Either way, nothing more is decoded.
     /// </remarks>
     private void StopDecoding(Exception exception)
     {
@@ -758,7 +758,7 @@ internal sealed class SocketRlpxConnection(
         }
         catch (InvalidFrameException e)
         {
-            // Authenticated frames stay in step, so decoding continues, as it does on DotNetty.
+            // Authenticated frames stay in step, so decoding continues.
             _pool.Return(frame);
             ReleaseChunkedPacket();
             QueueError(e);
@@ -772,7 +772,7 @@ internal sealed class SocketRlpxConnection(
                 return;
             case MergedFrameKind.FirstChunk:
                 {
-                    // Grows from the first chunk up to the declared total, as ZeroFrameMerger's buffer does.
+                    // Grows from the first chunk up to the declared total.
                     byte[] buffer = _pool.Rent(merged.ContentLength);
                     frame.AsSpan(merged.ContentOffset, merged.ContentLength).CopyTo(buffer);
                     _chunkedPacket = new PooledPacket(_pool, buffer, 0, merged.ContentLength) { PacketType = merged.PacketType };
@@ -936,7 +936,7 @@ internal sealed class SocketRlpxConnection(
         }
         catch (Exception e)
         {
-            // Errors raised while handling an item are handled before the next item, as DotNetty fires them on the same handler.
+            // Errors raised while handling an item are handled before the next item.
             HandleError(e);
         }
         finally
@@ -1025,11 +1025,11 @@ internal sealed class SocketRlpxConnection(
     /// </summary>
     /// <returns>
     /// <see langword="false"/> if the packet is dropped at the high watermark, which a sender that checked
-    /// <see cref="IsWritable"/> before another crossed it can reach. A packet dropped by a close counts as sent, as on DotNetty.
+    /// <see cref="IsWritable"/> before another crossed it can reach. A packet dropped by a close counts as sent.
     /// </returns>
     private bool TryAdmit(byte[] buffer, int length, bool raw)
     {
-        // The handshake messages are not delayed: DotNetty writes them without going through PacketSender.
+        // The handshake messages are not delayed.
         long sendAfter = raw || _sendLatencyMs == 0 ? 0 : Environment.TickCount64 + _sendLatencyMs;
         bool wake;
         lock (_sendLock)
@@ -1251,7 +1251,7 @@ internal sealed class SocketRlpxConnection(
 
     private void HandleSendFailure(Exception exception)
     {
-        // DotNetty closes the channel before it fails the pending writes, so a lost connection is logged at trace.
+        // A lost connection closes before its pending writes fail, so it is logged at trace.
         Close();
         if (_logger.IsTrace) _logger.Trace($"Channel is not active - {exception.Message}");
     }
@@ -1289,7 +1289,7 @@ internal sealed class SocketRlpxConnection(
     }
 
     /// <summary>Writes a packet into a single rented buffer: its packet type, then its content.</summary>
-    /// <remarks>Rents the buffer on the one <see cref="GetSpan"/> call for the content, as <see cref="PacketSender"/>'s writer does.</remarks>
+    /// <remarks>Rents the buffer on the one <see cref="GetSpan"/> call for the content.</remarks>
     private sealed class PacketWriter : IBufferWriter<byte>
     {
         private ArrayPool<byte>? _pool;

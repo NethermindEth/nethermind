@@ -3,8 +3,6 @@
 
 using System.Collections.Generic;
 using System.Threading;
-using DotNetty.Buffers;
-using DotNetty.Common.Utilities;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -20,7 +18,6 @@ using Nethermind.Network.P2P.Subprotocols.Snap.V1;
 using Nethermind.Network.P2P.Subprotocols.Snap.V1.Messages;
 using Nethermind.Network.P2P.Subprotocols.Snap.V2;
 using Nethermind.Network.P2P.Subprotocols.Snap.V2.Messages;
-using Nethermind.Network.Rlpx;
 using Nethermind.State.Snap;
 using Nethermind.State.SnapServer;
 using Nethermind.Stats;
@@ -42,28 +39,8 @@ public class Snap2ProtocolHandlerTests
             new SyncConfig(),
             snapServer);
 
-    private static void Deliver<T>(Snap2ProtocolHandler handler, IMessageSerializationService serializer, T message, int packetType) where T : P2PMessage
-    {
-        IByteBuffer? buffer = serializer.ZeroSerialize(message);
-        try
-        {
-            buffer.ReadByte(); // skip the adaptive protocol-type byte
-            NettyBufferPacket packet = new(buffer) { PacketType = (byte)packetType };
-            buffer = null;
-            try
-            {
-                handler.HandleMessage(packet);
-            }
-            finally
-            {
-                ReferenceCountUtil.Release(packet);
-            }
-        }
-        finally
-        {
-            buffer?.SafeRelease();
-        }
-    }
+    private static void Deliver<T>(Snap2ProtocolHandler handler, IMessageSerializationService serializer, T message, int packetType) where T : P2PMessage =>
+        handler.HandleMessage(serializer.ToPacket(message, packetType));
 
     private static byte StaticVersion<T>() where T : IStaticProtocolInfo => T.Version;
 

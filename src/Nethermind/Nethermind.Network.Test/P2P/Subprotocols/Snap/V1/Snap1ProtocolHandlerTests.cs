@@ -7,8 +7,6 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
-using DotNetty.Common.Utilities;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
@@ -116,18 +114,12 @@ public class Snap1ProtocolHandlerTests
                             Task.Delay(RealTimeStall).Wait();
                         }
 
-                        IByteBuffer buffer = MessageSerializationService.ZeroSerialize(new AccountRangeMessage()
+                        Packet packet = MessageSerializationService.ToPacket(new AccountRangeMessage()
                         {
                             PathsWithAccounts = new ArrayPoolList<PathWithAccount>(1) { new(Keccak.Zero, AccountStruct.TotallyEmpty) },
                             RequestId = accountRangeMessage.RequestId,
-                        });
-                        buffer.ReadByte(); // Need to skip adaptive type
-
-                        NettyBufferPacket packet = new(buffer);
-
-                        packet.PacketType = Snap1MessageCode.AccountRange;
+                        }, Snap1MessageCode.AccountRange);
                         Snap1ProtocolHandler.HandleMessage(packet);
-                        ReferenceCountUtil.Release(packet); // releases buffer
                     });
                 return this;
             }
@@ -253,8 +245,7 @@ public class Snap1ProtocolHandlerTests
             GetStorageRangeMessage request = call.Arg<GetStorageRangeMessage>();
             try
             {
-                using DisposableByteBuffer encoded = serializer.ZeroSerialize(request).AsDisposable();
-                Assert.That(encoded.ReadableBytes, Is.GreaterThan(0));
+                Assert.That(serializer.SerializeToArray(request), Is.Not.Empty);
             }
             finally
             {
@@ -285,7 +276,6 @@ public class Snap1ProtocolHandlerTests
 
     [Test]
     public async Task Trie_node_requests_are_limited_by_the_bytes_their_packets_hold(
-        [Values] bool socketTransport,
         [Values("served", "rejected", "skipped", "canceled")] string firstOutcome)
     {
         const int budget = BackgroundTaskSchedulerWrapper.MaxRetainedSyncServeBytes;
@@ -310,7 +300,7 @@ public class Snap1ProtocolHandlerTests
             scheduler, LimboLogs.Instance, new SyncConfig(), snapServer);
 
         // A lone request may exceed the byte budget.
-        LeasedPacket first = LeasedPacket.DeliverTrieNodesRequest(handler, socketTransport, budget + 1);
+        LeasedPacket first = LeasedPacket.DeliverTrieNodesRequest(handler, budget + 1);
         Assert.That(scheduler.Count, Is.EqualTo(firstOutcome == "rejected" ? 0 : 1));
         if (scheduler.Count > 0)
         {
@@ -325,9 +315,8 @@ public class Snap1ProtocolHandlerTests
         session.IsClosing.Returns(false);
         session.IsOutboundBufferFull.Returns(false);
         // The budget is reached well before the request count limit, and the first request gave back all of its bytes.
-        // A DotNetty buffer counts as its capacity rounded up to a power of two, as a pooled arena allocates it.
-        int halfBudget = socketTransport ? budget / 2 : budget * 5 / 16;
-        LeasedPacket[] queued = [.. Enumerable.Range(0, 3).Select(_ => LeasedPacket.DeliverTrieNodesRequest(handler, socketTransport, halfBudget))];
+        const int halfBudget = budget / 2;
+        LeasedPacket[] queued = [.. Enumerable.Range(0, 3).Select(_ => LeasedPacket.DeliverTrieNodesRequest(handler, halfBudget))];
         using (Assert.EnterMultipleScope())
         {
             Assert.That(scheduler.Count, Is.EqualTo(2));
@@ -335,7 +324,7 @@ public class Snap1ProtocolHandlerTests
         }
 
         await scheduler.RunNext(CancellationToken.None);
-        LeasedPacket last = LeasedPacket.DeliverTrieNodesRequest(handler, socketTransport, halfBudget);
+        LeasedPacket last = LeasedPacket.DeliverTrieNodesRequest(handler, halfBudget);
         Assert.That(scheduler.Count, Is.EqualTo(2), "a finished request gives back its bytes");
         while (scheduler.Count > 0) await scheduler.RunNext(CancellationToken.None);
 
@@ -364,7 +353,7 @@ public class Snap1ProtocolHandlerTests
         public Task RunNext(CancellationToken token) => _tasks.Dequeue()(token);
     }
 
-    /// <summary>A received packet of a given transport, whose backing buffer is larger than its content.</summary>
+    /// <summary>A received packet whose backing buffer is larger than its content.</summary>
     private sealed class LeasedPacket
     {
         private readonly Func<bool> _isHeld;
@@ -375,7 +364,7 @@ public class Snap1ProtocolHandlerTests
         public bool IsHeld => _isHeld();
 
         /// <summary>Delivers a small trie node request in a packet whose backing buffer has <paramref name="bufferLength"/> bytes.</summary>
-        public static LeasedPacket DeliverTrieNodesRequest(Snap1ProtocolHandler handler, bool socketTransport, int bufferLength)
+        public static LeasedPacket DeliverTrieNodesRequest(Snap1ProtocolHandler handler, int bufferLength)
         {
             GetTrieNodesMessageSerializer serializer = new();
             using GetTrieNodesMessage request = new()
@@ -388,41 +377,18 @@ public class Snap1ProtocolHandlerTests
             byte[] content = new byte[serializer.GetLength(request)];
             serializer.Serialize(content, request);
 
-            if (socketTransport)
-            {
-                TrackingArrayPool pool = new();
-                byte[] buffer = pool.Rent(bufferLength);
-                content.CopyTo(buffer, 0);
-                PooledPacket packet = new(pool, buffer, 0, content.Length) { PacketType = Snap1MessageCode.GetTrieNodes };
-                handler.HandleMessage(packet);
-                packet.Release();
-                return new LeasedPacket(() => pool.Outstanding.Length > 0);
-            }
-
-            // A slice of a larger buffer, as a frame decoded in place is, keeps the whole parent alive.
-            IByteBuffer parent = Unpooled.Buffer(bufferLength).WriteBytes(content);
-            NettyBufferPacket nettyPacket = new(parent.RetainedSlice(0, content.Length)) { PacketType = Snap1MessageCode.GetTrieNodes };
-            parent.Release();
-            handler.HandleMessage(nettyPacket);
-            nettyPacket.Release();
-            return new LeasedPacket(() => parent.ReferenceCount > 0);
-        }
-    }
-
-    private static void Deliver<T>(Snap1ProtocolHandler handler, IMessageSerializationService serializer, T message) where T : P2PMessage
-    {
-        using DisposableByteBuffer buffer = serializer.ZeroSerialize(message).AsDisposable();
-        buffer.ReadByte();
-        NettyBufferPacket packet = new(buffer.RetainedDuplicate()) { PacketType = (byte)message.PacketType };
-        try
-        {
+            TrackingArrayPool pool = new();
+            byte[] buffer = pool.Rent(bufferLength);
+            content.CopyTo(buffer, 0);
+            PooledPacket packet = new(pool, buffer, 0, content.Length) { PacketType = Snap1MessageCode.GetTrieNodes };
             handler.HandleMessage(packet);
-        }
-        finally
-        {
-            ReferenceCountUtil.Release(packet);
+            packet.Release();
+            return new LeasedPacket(() => pool.Outstanding.Length > 0);
         }
     }
+
+    private static void Deliver<T>(Snap1ProtocolHandler handler, IMessageSerializationService serializer, T message) where T : P2PMessage =>
+        handler.HandleMessage(serializer.ToPacket(message, message.PacketType));
 
     [Test]
     public void GetPathGroups_rejects_missing_account_path()
@@ -467,25 +433,7 @@ public class Snap1ProtocolHandlerTests
             Bytes = 1234
         };
 
-        IByteBuffer? buffer = serializer.ZeroSerialize(request);
-        try
-        {
-            buffer.ReadByte();
-            NettyBufferPacket packet = new(buffer) { PacketType = Snap1MessageCode.GetTrieNodes };
-            buffer = null;
-            try
-            {
-                handler.HandleMessage(packet);
-            }
-            finally
-            {
-                ReferenceCountUtil.Release(packet);
-            }
-        }
-        finally
-        {
-            buffer?.SafeRelease();
-        }
+        handler.HandleMessage(serializer.ToPacket(request, Snap1MessageCode.GetTrieNodes));
 
         snapServer.Received(1).GetTrieNodes(Arg.Any<IReadOnlyList<PathGroup>>(), request.RootHash, request.Bytes, Arg.Any<CancellationToken>());
     }
@@ -528,10 +476,10 @@ public class Snap1ProtocolHandlerTests
         MessageDictionary<GetAccountRangeMessage, AccountRangeMessage> dictionary = GetAccountRangeDictionary(handler);
         Expire(dictionary, request!.RequestId);
 
-        using PooledBufferLeakDetector detector = new();
-        HandleUndecodableResponse(handler, detector, request.RequestId);
-        Assert.That(() => HandleUndecodableResponse(handler, detector, request.RequestId), Throws.TypeOf<SubprotocolException>());
-        Assert.That(() => HandleUndecodableResponse(handler, detector, request.RequestId + 1), Throws.TypeOf<SubprotocolException>());
+        TrackingArrayPool pool = new();
+        HandleUndecodableResponse(handler, pool, request.RequestId);
+        Assert.That(() => HandleUndecodableResponse(handler, pool, request.RequestId), Throws.TypeOf<SubprotocolException>());
+        Assert.That(() => HandleUndecodableResponse(handler, pool, request.RequestId + 1), Throws.TypeOf<SubprotocolException>());
 
         Exception? responseException = null;
         try
@@ -543,7 +491,11 @@ public class Snap1ProtocolHandlerTests
             responseException = exception;
         }
 
-        Assert.That(responseException, Is.TypeOf<TimeoutException>());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(responseException, Is.TypeOf<TimeoutException>());
+            Assert.That(pool.Outstanding, Is.Empty, "packet buffers returned");
+        }
     }
 
     [Test]
@@ -581,11 +533,18 @@ public class Snap1ProtocolHandlerTests
         Assert.That(SpinWait.SpinUntil(() => dictionary.TryExpireRequest(requestId), TimeSpan.FromSeconds(1)), Is.True);
     }
 
-    private static void HandleUndecodableResponse(Snap1ProtocolHandler handler, PooledBufferLeakDetector detector, long requestId)
+    private static void HandleUndecodableResponse(Snap1ProtocolHandler handler, TrackingArrayPool pool, long requestId)
     {
-        using DisposableByteBuffer source = UndecodableResponse.Create(requestId).AsDisposable();
-        using DisposableByteBuffer content = detector.Allocator.Buffer(source.ReadableBytes).AsDisposable();
-        content.WriteBytes(source, source.ReaderIndex, source.ReadableBytes);
-        handler.HandleMessage(new NettyBufferPacket(content) { PacketType = Snap1MessageCode.AccountRange });
+        byte[] content = UndecodableResponse.Create(requestId);
+        PooledPacket packet = new(pool, pool.Rent(content.Length), 0, content.Length) { PacketType = Snap1MessageCode.AccountRange };
+        content.CopyTo(packet.Buffer, 0);
+        try
+        {
+            handler.HandleMessage(packet);
+        }
+        finally
+        {
+            packet.Release();
+        }
     }
 }

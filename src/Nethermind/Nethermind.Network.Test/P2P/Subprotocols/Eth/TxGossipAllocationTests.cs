@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Spec;
 using Nethermind.Consensus;
@@ -35,6 +35,7 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68;
 using Nethermind.Network.P2P.Subprotocols.Eth.V68.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -194,13 +195,13 @@ public class TxGossipAllocationTests
     private RoundTripAllocations RunRoundTrip(Transaction[] txs)
     {
         // Every peer announces the batch; the first announcer is asked for it, the rest are kept as fallbacks.
-        NettyBufferPacket[] announcements = new NettyBufferPacket[Peers];
+        ZeroPacket[] announcements = new ZeroPacket[Peers];
         for (int i = 0; i < Peers; i++) announcements[i] = Packet(Announcement(txs), Eth68MessageCode.NewPooledTransactionHashes);
         foreach (LoopbackSession session in _sessions) session.ClearRequests();
 
         long announce = MeasureHandling(announcements);
 
-        NettyBufferPacket[] responses = new NettyBufferPacket[Peers];
+        ZeroPacket[] responses = new ZeroPacket[Peers];
         int requestedTxs = 0;
         for (int i = 0; i < Peers; i++)
         {
@@ -218,7 +219,7 @@ public class TxGossipAllocationTests
         long deliver = MeasureHandling(responses);
         Assert.That(_txPool.GetPendingTransactionsCount(), Is.GreaterThanOrEqualTo(txs.Length), "batch admitted");
 
-        NettyBufferPacket[] duplicates = new NettyBufferPacket[Peers];
+        ZeroPacket[] duplicates = new ZeroPacket[Peers];
         for (int i = 0; i < Peers; i++)
         {
             if (responses[i] is not null) continue;
@@ -229,7 +230,7 @@ public class TxGossipAllocationTests
 
         ValueHash256[] hashes = new ValueHash256[txs.Length];
         for (int i = 0; i < txs.Length; i++) hashes[i] = txs[i].Hash!;
-        NettyBufferPacket[] serveRequests = new NettyBufferPacket[Peers];
+        ZeroPacket[] serveRequests = new ZeroPacket[Peers];
         serveRequests[Peers - 1] = Packet(
             new GetPooledTransactionsMessage(new ArrayPoolList<ValueHash256>(hashes.Length, hashes)),
             Eth66MessageCode.GetPooledTransactions);
@@ -261,19 +262,17 @@ public class TxGossipAllocationTests
         return (double)allocated / Peers;
     }
 
-    private long MeasureHandling(NettyBufferPacket?[] packets)
+    private long MeasureHandling(ZeroPacket?[] packets)
     {
         long allocated = 0;
         for (int i = 0; i < packets.Length; i++)
         {
-            NettyBufferPacket? packet = packets[i];
+            ZeroPacket? packet = packets[i];
             if (packet is null) continue;
 
             long start = GC.GetAllocatedBytesForCurrentThread();
             _handlers[i].HandleMessage(packet);
             allocated += GC.GetAllocatedBytesForCurrentThread() - start;
-
-            packet.Release();
         }
         return allocated;
     }
@@ -333,20 +332,17 @@ public class TxGossipAllocationTests
         return requested;
     }
 
-    private NettyBufferPacket Packet<T>(T message, int code) where T : P2PMessage
+    private ZeroPacket Packet<T>(T message, int code) where T : P2PMessage
     {
-        IByteBuffer buffer = _serializer.ZeroSerialize(message);
-        buffer.ReadByte();
+        ZeroPacket packet = _serializer.ToPacket(message, code);
         (message as IDisposable)?.Dispose();
-        return new NettyBufferPacket(buffer) { PacketType = (byte)code };
+        return packet;
     }
 
     private void ReceiveStatus(Eth68ProtocolHandler handler, Block genesis)
     {
         StatusMessage status = new() { GenesisHash = genesis.Hash, BestHash = genesis.Hash };
-        NettyBufferPacket packet = Packet(status, Eth62MessageCode.Status);
-        handler.HandleMessage(packet);
-        packet.Release();
+        handler.HandleMessage(Packet(status, Eth62MessageCode.Status));
     }
 
     private readonly record struct RoundTripAllocations(double AnnouncePerHashPerPeer, double DeliverPerTx, double DuplicatePerTxPerPeer, double ServePerTx)
@@ -436,9 +432,8 @@ public class TxGossipAllocationTests
         public int DeliverMessage<T>(T message) where T : P2PMessage
         {
             // Serialize first: a message the real session cannot send must not count as delivered.
-            IByteBuffer buffer = serializer.ZeroSerialize(message);
-            int size = buffer.ReadableBytes;
-            buffer.Release();
+            (byte[] buffer, int size) = SocketRlpxConnection.Serialize(serializer, message, ArrayPool<byte>.Shared);
+            ArrayPool<byte>.Shared.Return(buffer);
 
             switch (message)
             {

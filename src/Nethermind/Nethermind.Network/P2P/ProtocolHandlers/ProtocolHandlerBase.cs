@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using DotNetty.Buffers;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core;
 using Nethermind.Core.Extensions;
@@ -278,21 +276,8 @@ namespace Nethermind.Network.P2P.ProtocolHandlers
         private static int GetLeasedBytes(ZeroPacket packet) => packet switch
         {
             PooledPacket pooled => pooled.Buffer.Length,
-            // Capacity is the size requested; a pooled DotNetty arena can round it up to a power of two, so that is charged as an upper bound.
-            NettyBufferPacket netty => (int)BitOperations.RoundUpToPowerOf2((uint)GetRootBuffer(netty.Buffer).Capacity),
             _ => packet.Content.Length
         };
-
-        // A slice or duplicate keeps its whole parent buffer alive.
-        private static IByteBuffer GetRootBuffer(IByteBuffer buffer)
-        {
-            while (buffer.Unwrap() is { } parent)
-            {
-                buffer = parent;
-            }
-
-            return buffer;
-        }
 
         private TReq DeserializeAndReport<TReq>(ZeroPacket message) where TReq : P2PMessage
         {

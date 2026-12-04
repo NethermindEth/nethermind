@@ -47,8 +47,6 @@ if (args is ["--health-check"])
     return;
 }
 
-LightClientHost.ConfigureNetworkBuffers();
-
 if (Array.Exists(args, static arg => arg is "--help" or "-h"))
 {
     Console.WriteLine("Nethermind light client\n" +
@@ -112,10 +110,8 @@ async Task RunClientAsync(CancellationToken stoppingToken)
             "Network.PeerManager",
             "Network.ProtocolsManager",
             "Network.ProtocolValidator",
-            "Network.Rlpx.NettyHandshakeHandler",
-            "Network.Rlpx.RlpxHost",
+            "Network.Rlpx.Sockets.RlpxHost",
             "Network.Rlpx.Sockets.SocketRlpxConnection",
-            "Network.Rlpx.Sockets.SocketRlpxHost",
             "Synchronization.Peers.SyncPeerPool",
         ];
         foreach (string category in categories)

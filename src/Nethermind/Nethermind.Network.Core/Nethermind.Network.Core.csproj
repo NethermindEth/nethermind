@@ -24,8 +24,4 @@
     <ProjectReference Include="..\Nethermind.Network.Stats\Nethermind.Network.Stats.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
-    <PackageReference Include="Nethermind.DotNetty.Transport" />
-  </ItemGroup>
-
 </Project>

@@ -4,7 +4,6 @@
 using System.Buffers.Text;
 using Nethermind.Network.Enr;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.Network.Dns;
 

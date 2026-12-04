@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using Nethermind.Config;
 using Nethermind.Core;
 
@@ -105,10 +106,12 @@ public interface INetworkConfig : IConfig
     [ConfigItem(DefaultValue = "false", Description = "Whether to enable a verbose diagnostic tracing.")]
     bool DiagTracerEnabled { get; set; }
 
-    [ConfigItem(DefaultValue = "11", Description = "The size of the DotNetty arena order. The chunk size is 4 KiB << order (8 MiB at 11). Negative values use the default. Applies only to the DotNetty RLPx transport, not the default one.")]
+    [Obsolete("Has no effect. The DotNetty RLPx transport has been removed.")]
+    [ConfigItem(Description = "Deprecated. Has no effect. The DotNetty RLPx transport has been removed.", DefaultValue = "11", HiddenFromDocs = true)]
     int NettyArenaOrder { get; set; }
 
-    [ConfigItem(DefaultValue = "8", Description = "The maximum DotNetty arena count. Each arena holds chunks of 4 KiB << `NettyArenaOrder`. Applies only to the DotNetty RLPx transport, not the default one.")]
+    [Obsolete("Has no effect. The DotNetty RLPx transport has been removed.")]
+    [ConfigItem(Description = "Deprecated. Has no effect. The DotNetty RLPx transport has been removed.", DefaultValue = "8", HiddenFromDocs = true)]
     uint MaxNettyArenaCount { get; set; }
 
     [ConfigItem(DefaultValue = "[]", Description = "A comma-separated enode list to be used as boot nodes.", IsSensitiveWhenMasked = true)]
@@ -132,7 +135,8 @@ public interface INetworkConfig : IConfig
     [ConfigItem(DefaultValue = "1", HiddenFromDocs = true, Description = "[TECHNICAL] Num of thread in final processing of network packet. Set to more than 1 if you have very fast internet.")]
     int ProcessingThreadCount { get; set; }
 
-    [ConfigItem(DefaultValue = "Sockets", HiddenFromDocs = true, Description = "[TECHNICAL] The RLPx transport: `Sockets` on System.IO.Pipelines, or the previous `DotNetty`.")]
+    [Obsolete("Has no effect. The DotNetty RLPx transport has been removed.")]
+    [ConfigItem(Description = "Deprecated. Has no effect. The DotNetty RLPx transport has been removed.", DefaultValue = "Sockets", HiddenFromDocs = true)]
     RlpxTransport RlpxTransport { get; set; }
 
     [ConfigItem(DefaultValue = null, HiddenFromDocs = true, Description = "[TECHNICAL] Only allow peer with clientId matching this regex. Useful for testing. eg: 'besu' to only connect to BeSU")]

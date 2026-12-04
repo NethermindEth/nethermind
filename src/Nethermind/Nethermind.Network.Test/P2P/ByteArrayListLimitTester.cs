@@ -3,10 +3,11 @@
 
 using System;
 using System.Collections.Generic;
-using DotNetty.Buffers;
 using Nethermind.Core.Collections;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.Rlpx;
+using Nethermind.Network.Rlpx.Sockets;
+using Nethermind.Network.Test.Rlpx.Sockets;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
@@ -43,12 +44,12 @@ namespace Nethermind.Network.Test.P2P
             where TMessage : P2PMessage
         {
             MessageSerializationService service = new(SerializerInfo.Create(serializer));
-            AssertLimitEnforced(serializer.Serialize, buffer => service.Deserialize<TMessage>(new NettyBufferPacket(buffer)), createMessage, itemCount, items, shouldThrow);
+            AssertLimitEnforced(serializer.SerializeToArray, packet => service.Deserialize<TMessage>(packet), createMessage, itemCount, items, shouldThrow);
         }
 
         private static void AssertLimitEnforced<TMessage>(
-            Action<IByteBuffer, TMessage> serialize,
-            Func<IByteBuffer, TMessage> deserialize,
+            Func<TMessage, byte[]> serialize,
+            Func<ZeroPacket, TMessage> deserialize,
             Func<IByteArrayList, TMessage> createMessage,
             Func<TMessage, int> itemCount,
             int items,
@@ -63,29 +64,32 @@ namespace Nethermind.Network.Test.P2P
 
             using TMessage message = createMessage(new ByteArrayListAdapter(entries));
 
-            using DisposableByteBuffer buffer = UnpooledByteBufferAllocator.Default.Buffer(items + 64).AsDisposable();
-            serialize(buffer, message);
-            int referenceCountBeforeDecode = buffer.ReferenceCount;
+            byte[] content = serialize(message);
+            TrackingArrayPool pool = new();
+            byte[] buffer = pool.Rent(content.Length);
+            content.CopyTo(buffer, 0);
+            PooledPacket packet = new(pool, buffer, 0, content.Length);
 
             if (shouldThrow)
             {
-                Assert.Throws<RlpLimitException>(() => deserialize(buffer));
+                Assert.Throws<RlpLimitException>(() => deserialize(packet));
             }
             else
             {
-                DecodeAndAssertItemCount(deserialize, buffer, itemCount, items);
+                DecodeAndAssertItemCount(deserialize, packet, itemCount, items);
             }
 
-            Assert.That(buffer.ReferenceCount, Is.EqualTo(referenceCountBeforeDecode), "packet buffer must not stay retained");
+            packet.Release();
+            Assert.That(pool.Outstanding, Is.Empty, "packet buffer must not stay retained");
 
-            // Scoped so the message is disposed before the reference count is read.
+            // Scoped so the message is disposed before the pool is checked.
             static void DecodeAndAssertItemCount(
-                Func<IByteBuffer, TMessage> deserialize,
-                IByteBuffer buffer,
+                Func<ZeroPacket, TMessage> deserialize,
+                ZeroPacket packet,
                 Func<TMessage, int> itemCount,
                 int items)
             {
-                using TMessage deserialized = deserialize(buffer);
+                using TMessage deserialized = deserialize(packet);
                 Assert.That(itemCount(deserialized), Is.EqualTo(items));
             }
         }

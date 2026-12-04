@@ -11,7 +11,6 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Autofac;
-using DotNetty.Buffers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -71,7 +70,6 @@ using ISession = Nethermind.Network.P2P.ISession;
 using Eth62Messages = Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Eth63Messages = Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
 using Eth66Messages = Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
-using ReferenceCountUtil = DotNetty.Common.Utilities.ReferenceCountUtil;
 
 namespace Nethermind.LightClient.Test;
 
@@ -5011,9 +5009,9 @@ public class TransportTests
         private readonly ISession _session = Substitute.For<ISession>();
         private readonly IMessageSerializationService _serializer;
         private readonly IZeroProtocolHandler _handler;
-        private readonly ConcurrentQueue<IByteBuffer> _buffers = new();
         private readonly ConcurrentDictionary<long, ReceiptRequest> _pending = new();
         private int _bodyRequests;
+        private int _leases;
         internal ISyncPeer SyncPeer => (ISyncPeer)_handler;
         internal ConcurrentQueue<ReceiptRequest> Requests { get; } = new();
         internal ConcurrentQueue<Exception> WireErrors { get; } = new();
@@ -5021,7 +5019,7 @@ public class TransportTests
         internal bool Paged;
         private readonly int _version;
         internal int BodyRequests => Volatile.Read(ref _bodyRequests);
-        internal bool BuffersReleased => _buffers.All(buffer => buffer.ReferenceCount == 0);
+        internal bool BuffersReleased => Volatile.Read(ref _leases) == 0;
 
         internal ReceiptPeer(ReceiptPeers owner, IContainer services, BlockHeader initial, int identity, int version)
         {
@@ -5137,7 +5135,7 @@ public class TransportTests
 
         private void Deliver(P2PMessage message)
         {
-            IByteBuffer buffer = message switch
+            byte[] content = message switch
             {
                 StatusMessage69 value => SerializeMessage(_serializer, value),
                 Eth62Messages.StatusMessage value => SerializeMessage(_serializer, value),
@@ -5148,19 +5146,40 @@ public class TransportTests
                 Eth66Messages.BlockBodiesMessage value => SerializeMessage(_serializer, value),
                 _ => throw new ArgumentException("Unexpected ETH test message.", nameof(message)),
             };
-            _buffers.Enqueue(buffer);
-            NettyBufferPacket packet = new(buffer) { PacketType = (byte)message.PacketType };
-            try { _handler.HandleMessage(packet); }
-            finally { ReferenceCountUtil.Release(packet); }
+            _handler.HandleMessage(new LeaseCountingPacket(this, content) { PacketType = (byte)message.PacketType });
         }
 
         public void Dispose() => _handler.Dispose();
+
+        /// <summary>A received packet that counts the content leases its handler has not released yet.</summary>
+        private sealed class LeaseCountingPacket(ReceiptPeer peer, byte[] content) : ZeroPacket
+        {
+            public override Memory<byte> Content => content;
+
+            public override IMemoryOwner<byte> LeaseContent()
+            {
+                Interlocked.Increment(ref peer._leases);
+                return new Lease(peer, content);
+            }
+
+            private sealed class Lease(ReceiptPeer peer, byte[] content) : IMemoryOwner<byte>
+            {
+                private ReceiptPeer? _peer = peer;
+
+                public Memory<byte> Memory => content;
+
+                public void Dispose()
+                {
+                    if (Interlocked.Exchange(ref _peer, null) is { } owner) Interlocked.Decrement(ref owner._leases);
+                }
+            }
+        }
     }
 
-    private static IByteBuffer SerializeMessage<T>(IMessageSerializationService serializer, T message) where T : P2PMessage
+    private static byte[] SerializeMessage<T>(IMessageSerializationService serializer, T message) where T : P2PMessage
     {
         using ArrayPoolSpan<byte> encoded = serializer.Serialize(message);
-        return Unpooled.WrappedBuffer(encoded.AsReadOnlyMemory().ToArray());
+        return encoded.AsReadOnlyMemory().ToArray();
     }
 
     private static IZeroProtocolHandler CreateProtocolHandler(IContainer services, ISession session, string protocol, int version)
@@ -5200,14 +5219,7 @@ public class TransportTests
                 }
                 else
                 {
-                    IByteBuffer buffer = Serialize(message);
-                    try
-                    {
-                        byte[] rlp = new byte[buffer.ReadableBytes];
-                        buffer.ReadBytes(rlp);
-                        _response.TrySetResult((message.PacketType, rlp));
-                    }
-                    finally { buffer.Release(); }
+                    _response.TrySetResult((message.PacketType, Serialize(message)));
                 }
             });
         }
@@ -5228,17 +5240,12 @@ public class TransportTests
             _session.DidNotReceive().InitiateDisconnect(Arg.Any<DisconnectReason>(), Arg.Any<string>());
         }
 
-        private void Deliver(P2PMessage message)
-        {
-            IByteBuffer buffer = Serialize(message);
-            NettyBufferPacket packet = new(buffer) { PacketType = (byte)message.PacketType };
-            try { _handler.HandleMessage(packet); }
-            finally { ReferenceCountUtil.Release(packet); }
-        }
+        private void Deliver(P2PMessage message) =>
+            _handler.HandleMessage(new Packet(Serialize(message)) { PacketType = message.PacketType });
 
         public void Dispose() => _handler.Dispose();
 
-        private IByteBuffer Serialize(P2PMessage message) => message switch
+        private byte[] Serialize(P2PMessage message) => message switch
         {
             GetAccountRangeMessage value => SerializeMessage(_serializer, value),
             AccountRangeMessage value => SerializeMessage(_serializer, value),

@@ -3,8 +3,6 @@
 
 using System;
 using System.Linq;
-using DotNetty.Buffers;
-using DotNetty.Common.Utilities;
 using Nethermind.Core.Test.Encoding;
 using Nethermind.Network.P2P.Subprotocols;
 using Nethermind.Network.Rlpx;
@@ -21,7 +19,7 @@ internal static class UndecodableResponse
 {
     public const long RequestId = 1111;
 
-    public static IByteBuffer Create(long requestId = RequestId)
+    public static byte[] Create(long requestId = RequestId)
     {
         byte[] id = Rlp.Encode(requestId);
         // A list header promising 5 bytes that never follow.
@@ -31,40 +29,30 @@ internal static class UndecodableResponse
         payload[0] = (byte)(0xc0 + id.Length + 1);
         id.CopyTo(payload, 1);
         payload[^1] = truncatedList;
-        return Unpooled.WrappedBuffer(payload);
+        return payload;
     }
 
     public static void AssertRejectedAsUnrequested(Action<ZeroPacket> handle, int packetType) =>
-        AssertRejected(handle, new NettyBufferPacket(Create()) { PacketType = (byte)packetType }, "has not been requested");
+        AssertRejected(handle, new Packet(Create()) { PacketType = packetType }, "has not been requested");
 
     /// <summary>
     /// A <c>[request-id, ...fields, [[item, ...]]]</c> receipts response with one block of <paramref name="receipts"/>
     /// items that are not receipts, so decoding it would fail with an RLP error.
     /// </summary>
     /// <param name="requestId">The request id, or <see langword="null"/> for an eth/63 response, which is the block list alone.</param>
-    public static IByteBuffer CreateReceipts(long? requestId, int receipts, params byte[][] fieldsBeforeReceipts)
+    public static byte[] CreateReceipts(long? requestId, int receipts, params byte[][] fieldsBeforeReceipts)
     {
         byte[] block = RlpTestHelper.EncodeSequence(Enumerable.Repeat(new byte[] { 0x01 }, receipts).ToArray());
         byte[] blocks = RlpTestHelper.EncodeSequence(new[] { block });
-        byte[] response = requestId is long id ? RlpTestHelper.EncodeSequence([Rlp.Encode(id), .. fieldsBeforeReceipts, blocks]) : blocks;
-        return Unpooled.WrappedBuffer(response);
+        return requestId is long id ? RlpTestHelper.EncodeSequence([Rlp.Encode(id), .. fieldsBeforeReceipts, blocks]) : blocks;
     }
 
     /// <summary>
     /// Asserts that a receipts response with more receipts than the request allows is rejected before it is decoded.
     /// </summary>
-    public static void AssertReceiptsRejectedBeforeDecoding(Action<ZeroPacket> handle, IByteBuffer content, int packetType) =>
-        AssertRejected(handle, new NettyBufferPacket(content) { PacketType = (byte)packetType }, "exceeds the request");
+    public static void AssertReceiptsRejectedBeforeDecoding(Action<ZeroPacket> handle, byte[] content, int packetType) =>
+        AssertRejected(handle, new Packet(content) { PacketType = packetType }, "exceeds the request");
 
-    private static void AssertRejected(Action<ZeroPacket> handle, ZeroPacket packet, string message)
-    {
-        try
-        {
-            Assert.That(() => handle(packet), Throws.TypeOf<SubprotocolException>().With.Message.Contains(message));
-        }
-        finally
-        {
-            ReferenceCountUtil.Release(packet);
-        }
-    }
+    private static void AssertRejected(Action<ZeroPacket> handle, ZeroPacket packet, string message) =>
+        Assert.That(() => handle(packet), Throws.TypeOf<SubprotocolException>().With.Message.Contains(message));
 }

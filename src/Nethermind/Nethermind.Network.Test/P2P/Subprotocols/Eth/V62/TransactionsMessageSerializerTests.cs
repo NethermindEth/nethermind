@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -32,13 +31,12 @@ public class TransactionsMessageSerializerTests
         using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(2) { transaction, transaction });
 
         int length = serializer.GetLength(message);
-        IByteBuffer buffer = Unpooled.Buffer();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(length, Is.EqualTo(Rlp.LengthOfSequence(2 * MempoolTxDecoder.Instance.GetLength(transaction))));
-            Assert.That(buffer.ReadableBytes, Is.EqualTo(length));
+            Assert.That(buffer.Length, Is.EqualTo(length));
         }
     }
 
@@ -118,9 +116,8 @@ public class TransactionsMessageSerializerTests
     [TestCaseSource(nameof(GetTransactionMessages))]
     public void Should_contain_network_form_tx_wrapper(TransactionsMessage transactionsMessage)
     {
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024 * 130).AsDisposable();
         TransactionsMessageSerializer serializer = new();
-        serializer.Serialize(buffer, transactionsMessage);
+        byte[] buffer = serializer.SerializeToArray(transactionsMessage);
         transactionsMessage.Dispose();
         using TransactionsMessage deserializedMessage = serializer.Deserialize(buffer);
         foreach (MempoolTransaction tx in deserializedMessage.Transactions)
@@ -136,7 +133,7 @@ public class TransactionsMessageSerializerTests
         Transaction validTxAfter = SimpleSignedTx(1);
         byte[] validTxBeforeBytes = MempoolTxDecoder.Instance.Encode(validTxBefore);
         byte[] validTxAfterBytes = MempoolTxDecoder.Instance.Encode(validTxAfter);
-        using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(EncodeAsSequence(validTxBeforeBytes, oversizedItem, validTxAfterBytes)).AsDisposable();
+        byte[] buffer = EncodeAsSequence(validTxBeforeBytes, oversizedItem, validTxAfterBytes);
 
         TransactionsMessageSerializer serializer = new(new TxPoolConfig { MaxTxSize = maxTxSize });
         using TransactionsMessage deserialized = serializer.Deserialize(buffer);
@@ -162,8 +159,7 @@ public class TransactionsMessageSerializerTests
 
         TransactionsMessageSerializer serializer = new(new TxPoolConfig { MaxTxSize = contentLength });
         using TransactionsMessage message = new(new MempoolTransaction[] { typedTx }.ToPooledList());
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024).AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
         using TransactionsMessage deserialized = serializer.Deserialize(buffer);
 
         Assert.That(deserialized.Transactions.Count, Is.EqualTo(1), "a tx exactly at the cap must be kept, not skipped");
@@ -182,8 +178,7 @@ public class TransactionsMessageSerializerTests
         TransactionsMessageSerializer serializer = new(new TxPoolConfig { MaxTxSize = 500 });
 
         using TransactionsMessage message = new(new[] { blobTx }.ToPooledList());
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024 * 130).AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
         using TransactionsMessage deserialized = serializer.Deserialize(buffer);
 
         using (Assert.EnterMultipleScope())
@@ -201,7 +196,7 @@ public class TransactionsMessageSerializerTests
     [TestCase((byte)0xf7, TestName = "A truncated short-form sequence under a tiny cap still fails as an RLP error")]
     public void A_size_limit_below_the_rlp_short_form_maximum_does_not_change_how_a_truncated_item_fails(byte itemPrefix)
     {
-        using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(EncodeAsSequence(new[] { itemPrefix })).AsDisposable();
+        byte[] buffer = EncodeAsSequence(new[] { itemPrefix });
         TransactionsMessageSerializer serializer = new(new TxPoolConfig { MaxTxSize = 10 });
 
         Assert.That(() => serializer.Deserialize(buffer).Dispose(), Throws.InstanceOf<RlpReaderException>());
@@ -214,8 +209,7 @@ public class TransactionsMessageSerializerTests
         using TransactionsMessage message = new(transactions.ToPooledList());
         TransactionsMessageSerializer serializer = new();
 
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024 * 130).AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
         using TransactionsMessage deserialized = serializer.Deserialize(buffer);
 
         using (Assert.EnterMultipleScope())
@@ -248,16 +242,13 @@ public class TransactionsMessageSerializerTests
         RecordingKnownFilter filter = new([hashable[0].Hash!, hashable[2].Hash!]);
         using TransactionsMessage message = new(sent.ToPooledList());
         TransactionsMessageSerializer serializer = new();
-        using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024 * 130).AsDisposable();
-        serializer.Serialize(buffer, message);
-        buffer.MarkReaderIndex();
+        byte[] buffer = serializer.SerializeToArray(message);
 
         TransactionsMessage filtered;
         using (TransactionsMessageSerializer.SkipKnown(filter))
         {
             filtered = serializer.Deserialize(buffer);
         }
-        buffer.ResetReaderIndex();
         using TransactionsMessage unfiltered = serializer.Deserialize(buffer);
 
         using (filtered)
@@ -458,8 +449,7 @@ public class TransactionsMessageSerializerProcessWidePoolTests
         sourceTx.Signature = new Signature(1, 2, 27);
         MempoolTransaction source = new(sourceTx, new ShardBlobNetworkWrapper([blob], [], [], ProofVersion.V0));
         using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(1) { source });
-        using DisposableByteBuffer buffer = Unpooled.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
         using TransactionsMessage first = serializer.Deserialize(buffer);
         MempoolTransaction tx = first.Transactions[0];
         byte[] original = tx.NetworkWrapper!.Blobs[0];
@@ -467,22 +457,19 @@ public class TransactionsMessageSerializerProcessWidePoolTests
         if (returnMode != BlobReturnMode.Retained) ReturnToPools(tx);
         if (returnMode == BlobReturnMode.MalformedList)
         {
-            buffer.Clear();
-            buffer.WriteBytes(RlpTestHelper.EncodeSequence(MempoolTxDecoder.Instance.Encode(source), RlpTestHelper.OfEmptyList));
+            buffer = RlpTestHelper.EncodeSequence(MempoolTxDecoder.Instance.Encode(source), RlpTestHelper.OfEmptyList);
             Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
         }
         if (returnMode == BlobReturnMode.MalformedWrapper)
         {
-            buffer.Clear();
-            serializer.Serialize(buffer, message);
+            buffer = serializer.SerializeToArray(message);
             // Replace the empty commitments list with a byte string, after the blob was decoded.
-            buffer.SetByte(buffer.WriterIndex - 2, 0x80);
+            buffer[^2] = 0x80;
             Assert.That(() => serializer.Deserialize(buffer), Throws.TypeOf<RlpReaderException>());
         }
 
         Array.Fill(blob, (byte)0x22);
-        buffer.Clear();
-        serializer.Serialize(buffer, message);
+        buffer = serializer.SerializeToArray(message);
         using TransactionsMessage second = serializer.Deserialize(buffer);
         byte[] next = second.Transactions[0].NetworkWrapper!.Blobs[0];
         using (Assert.EnterMultipleScope())
@@ -505,16 +492,14 @@ public class TransactionsMessageSerializerProcessWidePoolTests
         sourceTx.Signature = new Signature(1, 2, 27);
         MempoolTransaction source = new(sourceTx, new ShardBlobNetworkWrapper([new byte[131072]], [], [], ProofVersion.V0));
         using TransactionsMessage message = new(new ArrayPoolList<MempoolTransaction>(1) { source });
-        using DisposableByteBuffer buffer = Unpooled.Buffer().AsDisposable();
-        serializer.Serialize(buffer, message);
+        byte[] buffer = serializer.SerializeToArray(message);
         using TransactionsMessage first = serializer.Deserialize(buffer);
         MempoolTransaction tx = first.Transactions[0];
         byte[] original = tx.NetworkWrapper!.Blobs[0];
 
         UnsubmittedTransactions.Return([tx]);
 
-        buffer.Clear();
-        serializer.Serialize(buffer, message);
+        buffer = serializer.SerializeToArray(message);
         using TransactionsMessage second = serializer.Deserialize(buffer);
         Assert.That(second.Transactions[0].NetworkWrapper!.Blobs[0], Is.SameAs(original));
         ReturnToPools(second.Transactions[0]);
@@ -539,7 +524,7 @@ public class TransactionsMessageSerializerProcessWidePoolTests
     public void Rejected_list_returns_previously_decoded_transaction(string payload)
     {
         TransactionsMessageSerializer serializer = new();
-        using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(Bytes.FromHexString(payload)).AsDisposable();
+        byte[] buffer = Bytes.FromHexString(payload);
         Transaction reusable = TxDecoder.TxObjectPool.Get();
         TxDecoder.TxObjectPool.Return(reusable);
 

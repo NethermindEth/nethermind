@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using DotNetty.Buffers;
 using Nethermind.Consensus;
 using Nethermind.Consensus.Scheduler;
 using Nethermind.Core.Crypto;
@@ -75,13 +74,7 @@ public class XdcProtocolHandlerTests
         return (handler, serializer, session, votesManager, timeoutManager, syncInfoManager);
     }
 
-    private static ZeroPacket CreatePacket(int packetType)
-    {
-        IByteBuffer buffer = Unpooled.Buffer();
-        NettyBufferPacket packet = new(buffer);
-        packet.PacketType = (byte)packetType;
-        return packet;
-    }
+    private static ZeroPacket CreatePacket(int packetType) => new Packet(Array.Empty<byte>()) { PacketType = packetType };
 
     private static Vote CreateVote(ulong round = 1)
     {

@@ -18,7 +18,6 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V63.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66;
 using Nethermind.Network.P2P.Subprotocols.Eth.V67;
-using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
@@ -133,12 +132,8 @@ public class Eth67ProtocolHandlerTests
         _session.Received().DeliverMessage(Arg.Any<Network.P2P.Subprotocols.Eth.V66.Messages.BlockHeadersMessage>());
     }
 
-    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
-    {
-        using DisposableByteBuffer getZeroPacket = _svc.ZeroSerialize(msg).AsDisposable();
-        getZeroPacket.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(getZeroPacket) { PacketType = (byte)messageCode });
-    }
+    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage =>
+        _handler.HandleMessage(_svc.ToPacket(msg, messageCode));
 
     private void HandleIncomingStatusMessage()
     {
@@ -146,8 +141,6 @@ public class Eth67ProtocolHandlerTests
         statusMsg.GenesisHash = _genesisBlock.Hash;
         statusMsg.BestHash = _genesisBlock.Hash;
 
-        using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
-        statusPacket.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+        _handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
     }
 }

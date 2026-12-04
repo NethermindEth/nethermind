@@ -372,11 +372,7 @@ public class ProtocolsManagerTests
         public Context ReceiveDisconnect()
         {
             using DisconnectMessage message = new(EthDisconnectReason.Other);
-            using DisposableByteBuffer disconnectPacket = _serializer.ZeroSerialize(message).AsDisposable();
-
-            // to account for AdaptivePacketType byte
-            disconnectPacket.ReadByte();
-            _currentSession.ReceiveMessage(new NettyBufferPacket(disconnectPacket) { PacketType = P2PMessageCode.Disconnect });
+            _currentSession.ReceiveMessage(_serializer.ToPacket(message, P2PMessageCode.Disconnect));
             return this;
         }
 
@@ -430,10 +426,7 @@ public class ProtocolsManagerTests
 
         private Context ReceiveStatus(StatusMessage msg)
         {
-            using DisposableByteBuffer statusPacket = _serializer.ZeroSerialize(msg).AsDisposable();
-            statusPacket.ReadByte();
-
-            _currentSession.ReceiveMessage(new NettyBufferPacket(statusPacket) { PacketType = Eth62MessageCode.Status + 16 });
+            _currentSession.ReceiveMessage(_serializer.ToPacket(msg, Eth62MessageCode.Status + 16));
             return this;
         }
 
@@ -485,11 +478,7 @@ public class ProtocolsManagerTests
 
         private Context ReceiveHello(HelloMessage msg)
         {
-            using DisposableByteBuffer helloPacket = _serializer.ZeroSerialize(msg).AsDisposable();
-            // to account for AdaptivePacketType byte
-            helloPacket.ReadByte();
-
-            _currentSession.ReceiveMessage(new NettyBufferPacket(helloPacket) { PacketType = P2PMessageCode.Hello });
+            _currentSession.ReceiveMessage(_serializer.ToPacket(msg, P2PMessageCode.Hello));
             return this;
         }
 

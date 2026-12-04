@@ -19,7 +19,6 @@ using Nethermind.Network.Discovery.Discv4.Messages;
 using Nethermind.Network.Discovery.Discv4.Serializers;
 using Nethermind.Network.Discovery.Discv5;
 using Nethermind.Network.Discovery.Kademlia;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
 using Nethermind.Stats.Model;
 
@@ -27,19 +26,6 @@ namespace Nethermind.Bootnode;
 
 internal static class DiscoveryContainer
 {
-    /// <summary>
-    /// Points the general buffers at one small pooled allocator.
-    /// </summary>
-    /// <remarks>
-    /// A bootnode only serializes discovery traffic, so one arena of 2 MiB chunks replaces the process-wide default's
-    /// per-core 16 MiB arenas. This must run before anything allocates from <see cref="NethermindBuffers.Default"/>, or
-    /// the default allocator's chunks remain reachable.
-    /// </remarks>
-    internal static void ConfigureNetworkBuffers() =>
-        NethermindBuffers.Default = NethermindBuffers.CreateAllocator(
-            arenaOrder: 8,
-            arenaCount: 1);
-
     public static async Task<IContainer> BuildAsync(
         BootnodeOptions options,
         ILogManager logManager,
@@ -48,8 +34,6 @@ internal static class DiscoveryContainer
         BootnodeKademliaBucketRegistry bucketRegistry,
         CancellationToken cancellationToken)
     {
-        ConfigureNetworkBuffers();
-
         NetworkConfig networkConfig = new()
         {
             DiscoveryPort = options.DiscoveryPort,

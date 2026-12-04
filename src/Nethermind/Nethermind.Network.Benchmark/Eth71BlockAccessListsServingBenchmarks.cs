@@ -9,7 +9,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Autofac;
 using BenchmarkDotNet.Attributes;
-using DotNetty.Buffers;
 using Nethermind.Blockchain.BlockAccessLists;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Consensus;
@@ -31,7 +30,7 @@ using Nethermind.Network.P2P;
 using Nethermind.Network.P2P.Subprotocols.Eth.V71;
 using Nethermind.Network.P2P.Subprotocols.Eth.V71.Messages;
 using Nethermind.Network.Rlpx;
-using Nethermind.Network.Test;
+using Nethermind.Network.Rlpx.Sockets;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Stats;
@@ -126,11 +125,12 @@ public class Eth71BlockAccessListsServingBenchmarks
     {
         int start = (int)((uint)Interlocked.Increment(ref _nextRequest) * (uint)RequestedBlocks % (uint)(StoredBlocks - RequestedBlocks));
         using GetBlockAccessListsMessage request = new(1, new ReadOnlySpan<Hash256>(hashes, start, RequestedBlocks).ToPooledList());
-        IByteBuffer packet = _serializationService.ZeroSerialize(request);
+        (byte[] buffer, int length) = SocketRlpxConnection.Serialize(_serializationService, request, ArrayPool<byte>.Shared);
+        int offset = Rlp.LengthOf(request.AdaptivePacketType);
+        PooledPacket packet = new(ArrayPool<byte>.Shared, buffer, offset, length - offset) { PacketType = Eth71MessageCode.GetBlockAccessLists };
         try
         {
-            packet.ReadByte();
-            return _handlers[handler].Serve(new NettyBufferPacket(packet) { PacketType = Eth71MessageCode.GetBlockAccessLists });
+            return _handlers[handler].Serve(packet);
         }
         finally
         {

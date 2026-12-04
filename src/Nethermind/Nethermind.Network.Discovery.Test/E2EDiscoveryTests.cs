@@ -50,8 +50,6 @@ public class E2EDiscoveryTests(DiscoveryVersion discoveryVersion)
         networkConfig.LocalIp = networkConfig.ExternalIp = $"192.168.2.{AssignIp()}";
         networkConfig.DiscoveryPort = port;
         networkConfig.P2PPort = port;
-        // The synthetic addresses can't be bound, and the in-memory channel replaces only the DotNetty transport.
-        networkConfig.RlpxTransport = RlpxTransport.DotNetty;
         IDiscoveryConfig discoveryConfig = configProvider.GetConfig<IDiscoveryConfig>();
         discoveryConfig.DiscoveryVersion = discoveryVersion;
         discoveryConfig.UseDefaultDiscv5Bootnodes = false;

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using Autofac;
-using DotNetty.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using Nethermind.Config;
@@ -11,7 +10,6 @@ using Nethermind.Logging;
 using Nethermind.Network;
 using Nethermind.Network.Discovery;
 using Nethermind.Network.Enr;
-using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 
 namespace Nethermind.Bootnode.Test;
@@ -20,29 +18,6 @@ namespace Nethermind.Bootnode.Test;
 [NonParallelizable]
 public class DiscoveryContainerTests
 {
-    [Test]
-    public void ConfigureNetworkBuffers_uses_single_small_shared_arena()
-    {
-        IByteBufferAllocator originalDefault = NethermindBuffers.Default;
-
-        try
-        {
-            DiscoveryContainer.ConfigureNetworkBuffers();
-
-            PooledByteBufferAllocator allocator = (PooledByteBufferAllocator)NethermindBuffers.Default;
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(allocator.Metric.HeapArenas(), Has.Count.EqualTo(1));
-                Assert.That(allocator.Metric.DirectArenas(), Has.Count.EqualTo(1));
-                Assert.That(allocator.Metric.ChunkSize, Is.EqualTo(2 * 1024 * 1024));
-            }
-        }
-        finally
-        {
-            NethermindBuffers.Default = originalDefault;
-        }
-    }
-
     [Test]
     public async Task Build_registers_bucket_sources_for_enabled_protocols()
     {

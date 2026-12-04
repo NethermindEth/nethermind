@@ -20,7 +20,6 @@ using Nethermind.State.Proofs;
 using Nethermind.Int256;
 using Nethermind.Network;
 using Nethermind.Serialization.FluentRlp;
-using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.LightClient.Rpc;
 

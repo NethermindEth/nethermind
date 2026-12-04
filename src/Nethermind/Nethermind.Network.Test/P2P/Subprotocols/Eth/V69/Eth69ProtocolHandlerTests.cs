@@ -27,7 +27,6 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V66;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
-using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -554,17 +553,11 @@ public class Eth69ProtocolHandlerTests
     {
         using StatusMessage69 statusMsg = new() { ProtocolVersion = 69, GenesisHash = _genesisBlock.Hash!, LatestBlockHash = _genesisBlock.Hash! };
 
-        using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
-        statusPacket.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+        _handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
     }
 
-    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
-    {
-        using DisposableByteBuffer uOpsPacket = _svc!.ZeroSerialize(msg).AsDisposable();
-        uOpsPacket.ReadByte();
-        _handler!.HandleMessage(new NettyBufferPacket(uOpsPacket) { PacketType = (byte)messageCode });
-    }
+    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage =>
+        _handler!.HandleMessage(_svc!.ToPacket(msg, messageCode));
 
     private IOwnedReadOnlyList<TxReceipt[]?> RequestReceipts(params Hash256[] hashes)
     {

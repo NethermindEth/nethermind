@@ -1333,15 +1333,12 @@ public class Eth72ProtocolHandlerTests
         using PooledTransactionsMessage66 response = new(
             1111,
             new PooledTransactionsMessage65(Array.Empty<MempoolTransaction>().ToPooledList()));
-        using DisposableByteBuffer packet = _svc.ZeroSerialize(response).AsDisposable();
-        packet.EnsureWritable(1);
-        packet.WriteByte(0);
-        packet.ReadByte();
+        byte[] packet = [.. _svc.SerializeToArray(response), 0];
 
         HandleIncomingStatusMessage();
 
         Assert.That(
-            () => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth66MessageCode.PooledTransactions }),
+            () => _handler.HandleMessage(new Packet(packet) { PacketType = Eth66MessageCode.PooledTransactions }),
             Throws.Nothing);
     }
 
@@ -1498,9 +1495,9 @@ public class Eth72ProtocolHandlerTests
             int scheduled = scheduler.ScheduledFulfillFuncs.Count;
             using PooledTransactionsMessage66 response = new(correlated ? requestId : requestId ^ 1,
                 new PooledTransactionsMessage65(new ArrayPoolList<MempoolTransaction>(1) { tx }));
-            using DisposableByteBuffer packet = SerializePooledResponse(response, malformed);
+            byte[] packet = SerializePooledResponse(response, malformed);
 
-            Assert.That(() => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth66MessageCode.PooledTransactions }), Throws.Nothing);
+            Assert.That(() => _handler.HandleMessage(new Packet(packet) { PacketType = Eth66MessageCode.PooledTransactions }), Throws.Nothing);
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(_handler.RequestedPooledTransactionHashes, Is.EqualTo(correlated ? 0 : 1));
@@ -1524,8 +1521,8 @@ public class Eth72ProtocolHandlerTests
         _handler.HandleMessage(PooledTransactionRequestMessage.New(tx.Hash!));
         using PooledTransactionsMessage66 response = new(GetLastGetPooledTransactionsRequestId(tx.Hash!),
             new PooledTransactionsMessage65(IOwnedReadOnlyList<MempoolTransaction>.Empty));
-        using DisposableByteBuffer packet = SerializePooledResponse(response, malformed);
-        Action receive = () => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth66MessageCode.PooledTransactions });
+        byte[] packet = SerializePooledResponse(response, malformed);
+        Action receive = () => _handler.HandleMessage(new Packet(packet) { PacketType = Eth66MessageCode.PooledTransactions });
         if (malformed)
             Assert.That(receive, Throws.Exception);
         else
@@ -1540,15 +1537,13 @@ public class Eth72ProtocolHandlerTests
         }
     }
 
-    private DisposableByteBuffer SerializePooledResponse(PooledTransactionsMessage66 response, bool malformed)
+    private byte[] SerializePooledResponse(PooledTransactionsMessage66 response, bool malformed)
     {
-        DisposableByteBuffer packet = _svc.ZeroSerialize(response).AsDisposable();
+        byte[] packet = _svc.SerializeToArray(response);
         if (malformed)
         {
-            packet.EnsureWritable(1);
-            packet.WriteByte(0);
+            packet = [.. packet, 0];
         }
-        packet.ReadByte();
         return packet;
     }
 
@@ -2779,12 +2774,9 @@ public class Eth72ProtocolHandlerTests
         _sparseBlobPoolPeerRegistry.RecordAnnouncement(otherPeer, tx.Hash!, requestedMask);
 
         using CellsMessage72 response = new(GetLastGetCellsRequestId(tx.Hash!, requestedMask), [], [], BlobCellMask.Empty.ToBytes());
-        using DisposableByteBuffer packet = _svc.ZeroSerialize(response).AsDisposable();
-        packet.EnsureWritable(1);
-        packet.WriteByte(0);
-        packet.ReadByte();
+        byte[] packet = [.. _svc.SerializeToArray(response), 0];
 
-        Assert.That(() => _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = Eth72MessageCode.Cells }), Throws.TypeOf<RlpReaderException>());
+        Assert.That(() => _handler.HandleMessage(new Packet(packet) { PacketType = Eth72MessageCode.Cells }), Throws.TypeOf<RlpReaderException>());
         Assert.That(otherPeer.CellRequests, Has.Count.EqualTo(1));
         Assert.That(otherPeer.CellRequests[0], Is.EqualTo((tx.Hash!, requestedMask)));
     }
@@ -7725,17 +7717,11 @@ public class Eth72ProtocolHandlerTests
     {
         using StatusMessage69 statusMsg = new() { ProtocolVersion = 72, GenesisHash = _genesisBlock.Hash!, LatestBlockHash = _genesisBlock.Hash! };
 
-        using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
-        statusPacket.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+        _handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
     }
 
-    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage
-    {
-        using DisposableByteBuffer packet = _svc.ZeroSerialize(msg).AsDisposable();
-        packet.ReadByte();
-        _handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)messageCode });
-    }
+    private void HandleZeroMessage<T>(T msg, int messageCode) where T : P2PMessage =>
+        _handler.HandleMessage(_svc.ToPacket(msg, messageCode));
 
     private long GetLastGetCellsRequestId(Hash256 hash, BlobCellMask cellMask)
         => _deliveredMessages

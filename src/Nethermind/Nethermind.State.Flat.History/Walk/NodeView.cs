@@ -3,7 +3,6 @@
 
 using System.Buffers;
 using Nethermind.Core.Crypto;
-using Nethermind.Serialization.Rlp;
 using Nethermind.State.Flat.History.Proofs;
 
 namespace Nethermind.State.Flat.History.Walk;

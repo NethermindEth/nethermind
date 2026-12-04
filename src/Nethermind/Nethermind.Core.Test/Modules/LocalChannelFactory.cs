@@ -7,8 +7,6 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using DotNetty.Transport.Channels;
-using DotNetty.Transport.Channels.Local;
 using Nethermind.Network;
 using Nethermind.Network.Config;
 using NonBlocking;
@@ -16,8 +14,7 @@ using NonBlocking;
 namespace Nethermind.Core.Test.Modules;
 
 /// <summary>
-/// Create dotnetty's LocalChannel. This is used in test to not actually create TCP client or server.
-/// Internally the LocalChannel uses string as address instead of IP address.
+/// Creates in-memory stream and datagram sockets, so that tests do not open TCP or UDP sockets.
 /// To separate between different network group so that different test that use the same address does not conflict
 /// with each other, a networkGroup parameter need to be specified.
 /// </summary>
@@ -27,73 +24,152 @@ public class LocalChannelFactory(string networkGroup, INetworkConfig networkConf
 {
     private IPEndPoint LocalEndpoint = new(IPAddress.Parse(networkConfig.LocalIp ?? "127.0.0.1"), networkConfig.P2PPort);
 
-    public IServerChannel CreateServer() => new LocalServerChannelInterceptor(networkGroup);
+    public IStreamListener CreateStreamListener() => new LocalStreamListener(networkGroup);
 
-    public IChannel CreateClient() => new LocalClientChannel(networkGroup, LocalEndpoint);
+    public IStreamSocket CreateStreamSocket() => new LocalStreamSocket(networkGroup, LocalEndpoint);
 
     public IDatagramSocket CreateDatagramSocket() => new LocalDatagramSocket(networkGroup);
 
-    private class LocalClientChannel(string networkGroup, IPEndPoint localIPEndpoint) : LocalChannel
+    /// <summary>
+    /// In-memory listener that accepts the stream sockets of the same network group connecting to its port.
+    /// </summary>
+    /// <remarks>Keyed by port only, as the addresses of the in-memory nodes may not be distinct.</remarks>
+    private sealed class LocalStreamListener(string networkGroup) : IStreamListener
     {
-        public override Task ConnectAsync(EndPoint remoteAddress, EndPoint localAddress)
+        private static readonly ConcurrentDictionary<(string, int), LocalStreamListener> ListenerRegistry = new();
+
+        private readonly Channel<LocalStreamSocket> _connecting = Channel.CreateUnbounded<LocalStreamSocket>();
+        private int _disposed;
+
+        public IPEndPoint? LocalEndpoint { get; private set; }
+
+        public void Listen(IPEndPoint localEndpoint, int backlog)
         {
-            if (localAddress is IPEndPoint ipAddress)
+            if (!ListenerRegistry.TryAdd((networkGroup, localEndpoint.Port), this))
             {
-                localAddress = new NethermindLocalAddress(networkGroup + ipAddress.Port.ToString(), ipAddress);
+                throw new SocketException((int)SocketError.AddressAlreadyInUse);
             }
-            if (remoteAddress is IPEndPoint ipAddress2)
-            {
-                remoteAddress = new NethermindLocalAddress(networkGroup + ipAddress2.Port.ToString(), ipAddress2);
-            }
-            return base.ConnectAsync(remoteAddress, localAddress);
+
+            LocalEndpoint = localEndpoint;
         }
 
-        public override Task ConnectAsync(EndPoint localAddress)
+        /// <summary>Queues the listener's end of a connection to <paramref name="port"/>.</summary>
+        /// <returns><see langword="false"/> if nothing listens on the port.</returns>
+        public static bool TryConnect(string networkGroup, int port, LocalStreamSocket accepted)
+            => ListenerRegistry.TryGetValue((networkGroup, port), out LocalStreamListener? listener)
+               && listener._connecting.Writer.TryWrite(accepted);
+
+        public async ValueTask<IStreamSocket> AcceptAsync(CancellationToken cancellationToken)
         {
-            if (localAddress is IPEndPoint ipAddress)
+            try
             {
-                localAddress = new NethermindLocalAddress(networkGroup + ipAddress.Port.ToString(), ipAddress);
+                return await _connecting.Reader.ReadAsync(cancellationToken);
             }
-            return base.ConnectAsync(localAddress);
+            catch (ChannelClosedException)
+            {
+                throw new ObjectDisposedException(nameof(LocalStreamListener));
+            }
         }
 
-        protected override void DoBind(EndPoint endpoint)
+        public void Dispose()
         {
-            if (endpoint is LocalAddress localAddress and not NethermindLocalAddress)
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
-                endpoint = new NethermindLocalAddress(localAddress.Id, localIPEndpoint);
+                return;
             }
-            base.DoBind(endpoint);
+
+            if (LocalEndpoint is not null)
+            {
+                ListenerRegistry.TryRemove((networkGroup, LocalEndpoint.Port), out _);
+            }
+
+            _connecting.Writer.TryComplete();
+            // The dialers of connections never accepted see the end of the stream.
+            while (_connecting.Reader.TryRead(out LocalStreamSocket? socket))
+            {
+                socket.Dispose();
+            }
         }
     }
 
-    private class LocalServerChannelInterceptor(string networkGroup) : LocalServerChannel
+    /// <summary>
+    /// One end of an in-memory stream between stream sockets of the same network group.
+    /// </summary>
+    /// <remarks>
+    /// A send hands a copy of its data to the peer at once, so sends never complete short or wait for the peer to read.
+    /// The listener's end reports the dialer's configured endpoint as the remote one, as a peer's listening address.
+    /// </remarks>
+    private sealed class LocalStreamSocket(string networkGroup, IPEndPoint localEndpoint) : IStreamSocket
     {
-        protected override void DoBind(EndPoint localAddress)
+        private readonly Channel<byte[]> _incoming = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
+        private LocalStreamSocket? _peer;
+        private ReadOnlyMemory<byte> _received;
+        private int _disposed;
+
+        public IPEndPoint? RemoteEndpoint { get; private set; }
+
+        public ValueTask ConnectAsync(IPEndPoint remoteEndpoint, CancellationToken cancellationToken)
         {
-            if (localAddress is IPEndPoint ipAddress)
+            cancellationToken.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            LocalStreamSocket accepted = new(networkGroup, remoteEndpoint) { _peer = this, RemoteEndpoint = localEndpoint };
+            _peer = accepted;
+            if (!LocalStreamListener.TryConnect(networkGroup, remoteEndpoint.Port, accepted))
             {
-                localAddress = new NethermindLocalAddress(networkGroup + ipAddress.Port.ToString(), ipAddress);
+                _peer = null;
+                throw new SocketException((int)SocketError.ConnectionRefused);
             }
-            base.DoBind(localAddress);
+
+            RemoteEndpoint = remoteEndpoint;
+            return ValueTask.CompletedTask;
         }
-    }
 
-    // Needed because the default local address did not compare the ID and because it needs to be convertible to
-    // IPEndpoint
-    private class NethermindLocalAddress(string id, IPEndPoint ipEndPoint) : LocalAddress(id), IIPEndpointSource
-    {
-
-        public IPEndPoint IPEndpoint => ipEndPoint;
-
-        // Ah great. Equal is not overridden so it never match unless the address instance is exactly the same.
-        public override bool Equals(object? obj)
+        public async ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken)
         {
-            if (obj is LocalAddress other) return Id == other.Id;
-            return false;
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            while (_received.IsEmpty)
+            {
+                if (!await _incoming.Reader.WaitToReadAsync(cancellationToken) || buffer.IsEmpty)
+                {
+                    return 0;
+                }
+
+                if (_incoming.Reader.TryRead(out byte[]? data))
+                {
+                    _received = data;
+                }
+            }
+
+            int length = Math.Min(buffer.Length, _received.Length);
+            _received.Span[..length].CopyTo(buffer.Span);
+            // An empty slice would still hold the peer's array.
+            _received = length == _received.Length ? default : _received[length..];
+            return length;
         }
 
-        public override int GetHashCode() => Id.GetHashCode();
+        public ValueTask<int> SendAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            LocalStreamSocket peer = _peer ?? throw new SocketException((int)SocketError.NotConnected);
+            if (!buffer.IsEmpty && !peer._incoming.Writer.TryWrite(buffer.ToArray()))
+            {
+                throw new SocketException((int)SocketError.ConnectionReset);
+            }
+
+            return ValueTask.FromResult(buffer.Length);
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            _incoming.Writer.TryComplete(new ObjectDisposedException(nameof(LocalStreamSocket)));
+            _peer?._incoming.Writer.TryComplete();
+        }
     }
 
     /// <summary>

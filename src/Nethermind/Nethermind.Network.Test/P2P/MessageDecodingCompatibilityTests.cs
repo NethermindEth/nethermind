@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using Autofac;
 using CkzgLib;
-using DotNetty.Buffers;
 using Nethermind.Core;
 using Nethermind.Core.Collections;
 using Nethermind.Core.Crypto;
@@ -17,6 +16,7 @@ using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V69.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V70.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V71.Messages;
+using Nethermind.Network.Rlpx;
 using Nethermind.State.Snap;
 using Nethermind.Stats.Model;
 using NUnit.Framework;
@@ -139,15 +139,15 @@ public class MessageDecodingCompatibilityTests
 
     private static IEnumerable<TestCaseData> Payloads()
     {
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> getBlockBodies66 = Deserializer<Eth66.GetBlockBodiesMessage>();
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> receipts66 = Deserializer<Eth66.ReceiptsMessage>();
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> receipts63 = Deserializer<Eth63.ReceiptsMessage>();
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> blockBodies62 = Deserializer<Eth62.BlockBodiesMessage>();
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> getBlockHeaders62 = Deserializer<Eth62.GetBlockHeadersMessage>();
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> blockRangeUpdate69 = Deserializer<BlockRangeUpdateMessage>();
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> getByteCodes = Deserializer<Snap1.GetByteCodesMessage>();
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> byteCodes = Deserializer<Snap1.ByteCodesMessage>();
-        Func<IMessageSerializationService, IByteBuffer, P2PMessage> blockAccessLists = Deserializer<Snap2.BlockAccessListsMessage>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> getBlockBodies66 = Deserializer<Eth66.GetBlockBodiesMessage>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> receipts66 = Deserializer<Eth66.ReceiptsMessage>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> receipts63 = Deserializer<Eth63.ReceiptsMessage>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> blockBodies62 = Deserializer<Eth62.BlockBodiesMessage>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> getBlockHeaders62 = Deserializer<Eth62.GetBlockHeadersMessage>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> blockRangeUpdate69 = Deserializer<BlockRangeUpdateMessage>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> getByteCodes = Deserializer<Snap1.GetByteCodesMessage>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> byteCodes = Deserializer<Snap1.ByteCodesMessage>();
+        Func<IMessageSerializationService, ZeroPacket, P2PMessage> blockAccessLists = Deserializer<Snap2.BlockAccessListsMessage>();
 
         yield return new TestCaseData(getBlockBodies66, "c201c0", true).SetName("eth66 envelope");
         yield return new TestCaseData(getBlockBodies66, "f8", false).SetName("eth66 truncated header");
@@ -168,7 +168,7 @@ public class MessageDecodingCompatibilityTests
     }
 
     [TestCaseSource(nameof(Payloads))]
-    public void Accepts_only_what_the_handlers_accept(Func<IMessageSerializationService, IByteBuffer, P2PMessage> deserialize, string payload, bool accepted) =>
+    public void Accepts_only_what_the_handlers_accept(Func<IMessageSerializationService, ZeroPacket, P2PMessage> deserialize, string payload, bool accepted) =>
         Assert.That(IsAccepted(Service, deserialize, Bytes.FromHexString(payload)), Is.EqualTo(accepted));
 
     private static ArrayPoolList<Hash256> Hashes() => new(1) { TestItem.KeccakA };

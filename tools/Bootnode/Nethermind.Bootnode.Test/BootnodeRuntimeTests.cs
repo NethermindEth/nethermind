@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Runtime.CompilerServices;
-using DotNetty.Transport.Channels;
 using Nethermind.Config;
 using Nethermind.Crypto;
 using Nethermind.Logging;
@@ -75,10 +74,6 @@ public class BootnodeRuntimeTests
     private sealed class TestDiscoveryApp : IDiscoveryApp
     {
         public string Description => "test discovery";
-
-        public void InitializeChannel(IChannel channel)
-        {
-        }
 
         public Task StartAsync() => Task.CompletedTask;
 

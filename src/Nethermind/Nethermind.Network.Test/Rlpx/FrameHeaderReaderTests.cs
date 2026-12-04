@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
+using System;
 using System.Collections.Generic;
-using DotNetty.Buffers;
 using Nethermind.Network.Rlpx;
 using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
@@ -18,27 +18,25 @@ namespace Nethermind.Network.Test.Rlpx
         [TestCaseSource(nameof(TotalPacketSizeExceedsLimitInvalidCases))]
         public bool Throws_when_total_packet_size_exceeds_limit(int frameSize, long totalPacketSize)
         {
-            using DisposableByteBuffer buffer = Unpooled.Buffer(Frame.HeaderSize).AsDisposable();
+            byte[] header = new byte[Frame.HeaderSize];
 
             try
             {
-                buffer.WriteByte(frameSize >> 16);
-                buffer.WriteByte(frameSize >> 8);
-                buffer.WriteByte(frameSize);
+                header[0] = (byte)(frameSize >> 16);
+                header[1] = (byte)(frameSize >> 8);
+                header[2] = (byte)frameSize;
 
                 int contentLength = Rlp.LengthOf(0) + Rlp.LengthOf(1) + Rlp.LengthOf(totalPacketSize);
                 int length = Rlp.LengthOfSequence(contentLength);
-                RlpWriter writer = buffer.StartRlpWrite(length);
+                RlpWriter writer = RlpWriter.ContentWriter(header.AsSpan(3, length));
                 RlpSequence sequence = writer.StartSequence(contentLength);
                 writer.Encode(0);
                 writer.Encode(1);
                 writer.Encode(totalPacketSize);
                 writer.EndSequence(sequence);
-                buffer.CompleteRlpWrite(writer, length);
+                Rlp.CheckLength(in writer, length);
 
-                buffer.WriteZero(Frame.HeaderSize - buffer.WriterIndex);
-
-                FrameHeaderReader.ReadFrameHeader(buffer.AsSpan());
+                FrameHeaderReader.ReadFrameHeader(header);
             }
             catch (InvalidFrameException)
             {
@@ -67,17 +65,16 @@ namespace Nethermind.Network.Test.Rlpx
         [TestCaseSource(nameof(MalformedHeaderBodyPrefixes))]
         public void Throws_corrupted_frame_when_rlp_header_body_is_malformed(byte[] headerBodyPrefix)
         {
-            using DisposableByteBuffer buffer = Unpooled.Buffer(Frame.HeaderSize).AsDisposable();
+            byte[] header = new byte[Frame.HeaderSize];
 
             const int frameSize = 1;
-            buffer.WriteByte(frameSize >> 16);
-            buffer.WriteByte(frameSize >> 8);
-            buffer.WriteByte(frameSize);
+            header[0] = frameSize >> 16;
+            header[1] = frameSize >> 8;
+            header[2] = frameSize;
 
-            buffer.WriteBytes(headerBodyPrefix);
-            buffer.WriteZero(Frame.HeaderSize - buffer.WriterIndex);
+            headerBodyPrefix.CopyTo(header, 3);
 
-            Assert.That(() => FrameHeaderReader.ReadFrameHeader(buffer.AsSpan()),
+            Assert.That(() => FrameHeaderReader.ReadFrameHeader(header),
                 Throws.InstanceOf<InvalidFrameException>(),
                 "malformed header body RLP must be rejected as corrupted frame");
         }

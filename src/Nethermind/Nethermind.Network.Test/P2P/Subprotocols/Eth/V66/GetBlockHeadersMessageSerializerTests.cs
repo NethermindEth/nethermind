@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using DotNetty.Buffers;
 using Nethermind.Core.Crypto;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66.Messages;
 using NUnit.Framework;
@@ -53,8 +52,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
             SerializerTester.Test(serializer, message, "e8820457e4a000000000000000000000000000000000000000000000000000000000deadc0de050580");
 
             byte[] bytes = serializer.SerializeToArray(message);
-            using DisposableByteBuffer buffer = Unpooled.WrappedBuffer(bytes).AsDisposable();
-            using GetBlockHeadersMessage decoded = serializer.Deserialize(buffer);
+            using GetBlockHeadersMessage decoded = serializer.Deserialize(bytes);
             Array.Clear(bytes);
 
             using (Assert.EnterMultipleScope())
@@ -65,7 +63,6 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Eth.V66
                 Assert.That(decoded.EthMessage.MaxHeaders, Is.EqualTo(ethMessage.MaxHeaders));
                 Assert.That(decoded.EthMessage.Skip, Is.EqualTo(ethMessage.Skip));
                 Assert.That(decoded.EthMessage.Reverse, Is.EqualTo(ethMessage.Reverse));
-                Assert.That(buffer.ReadableBytes, Is.Zero);
             }
         }
     }

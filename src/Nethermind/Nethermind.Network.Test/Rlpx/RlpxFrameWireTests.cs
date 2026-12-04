@@ -4,13 +4,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using DotNetty.Buffers;
-using DotNetty.Transport.Channels.Embedded;
 using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Logging;
 using Nethermind.Network.Rlpx;
-using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 using Snappier;
 
@@ -37,20 +34,14 @@ public class RlpxFrameWireTests
 
     private static readonly (int PacketType, int ContentLength)[] SnappyPackets = [(0x80, 3000), (2, 20), (0x10, 70_000)];
 
+    private static readonly ILogger Logger = LimboLogs.Instance.GetClassLogger<RlpxFrameWireTests>();
+
     [Test]
     public void Chunked_frame_headers_match_master()
     {
-        EmbeddedChannel channel = new(new ZeroPacketSplitter());
-        try
-        {
-            List<byte[]> packets = EncodeFramedPackets(channel);
-            byte[] headers = [.. FrameHeaders(packets[^2]), .. FrameHeaders(packets[^1])];
-            Assert.That(headers.ToHexString(), Is.EqualTo(ChunkedFrameHeaders));
-        }
-        finally
-        {
-            channel.FinishAndReleaseAll();
-        }
+        List<byte[]> packets = EncodeFramedPackets(new FrameEncoder(null, null));
+        byte[] headers = [.. FrameHeaders(packets[^2]), .. FrameHeaders(packets[^1])];
+        Assert.That(headers.ToHexString(), Is.EqualTo(ChunkedFrameHeaders));
 
         static IEnumerable<byte> FrameHeaders(byte[] encoded) =>
             [.. encoded.AsSpan(0, Frame.HeaderSize).ToArray(), .. encoded.AsSpan(Frame.HeaderSize + Frame.DefaultMaxFrameSize, Frame.HeaderSize).ToArray()];
@@ -59,29 +50,21 @@ public class RlpxFrameWireTests
     [Test]
     public void Snappy_frame_keeps_the_packet_type_uncompressed()
     {
-        ZeroPacketSplitter splitter = new();
-        splitter.EnableSnappy(LimboLogs.Instance);
-        EmbeddedChannel channel = new(splitter);
+        FrameEncoder encoder = new(null, null);
+        encoder.EnableSnappy(Logger);
         (int packetType, int contentLength) = SnappyPackets[0];
         byte[] content = Content(packetType, contentLength);
-        try
+        byte[] encoded = Encode(encoder, packetType, content);
+        int payloadLength = encoded[0] << 16 | encoded[1] << 8 | encoded[2];
+        ReadOnlySpan<byte> payload = encoded.AsSpan(Frame.HeaderSize, payloadLength);
+        using (Assert.EnterMultipleScope())
         {
-            byte[] encoded = Encode(channel, packetType, content);
-            int payloadLength = encoded[0] << 16 | encoded[1] << 8 | encoded[2];
-            ReadOnlySpan<byte> payload = encoded.AsSpan(Frame.HeaderSize, payloadLength);
-            using (Assert.EnterMultipleScope())
-            {
-                // The header body is the RLP list [0, 0]: capability id and context id, with no total packet size.
-                Assert.That(encoded.AsSpan(3, Frame.HeaderSize - 3).ToArray().ToHexString(), Is.EqualTo("c28080" + new string('0', 20)));
-                Assert.That(encoded, Has.Length.EqualTo(Frame.HeaderSize + payloadLength + Frame.CalculatePadding(payloadLength)));
-                Assert.That(encoded.AsSpan(Frame.HeaderSize + payloadLength).ToArray(), Is.All.Zero, "padding");
-                Assert.That(payload[..2].ToArray().ToHexString(), Is.EqualTo("8180"), "packet type");
-                Assert.That(Snappy.DecompressToArray(payload[2..]), Is.EqualTo(content));
-            }
-        }
-        finally
-        {
-            channel.FinishAndReleaseAll();
+            // The header body is the RLP list [0, 0]: capability id and context id, with no total packet size.
+            Assert.That(encoded.AsSpan(3, Frame.HeaderSize - 3).ToArray().ToHexString(), Is.EqualTo("c28080" + new string('0', 20)));
+            Assert.That(encoded, Has.Length.EqualTo(Frame.HeaderSize + payloadLength + Frame.CalculatePadding(payloadLength)));
+            Assert.That(encoded.AsSpan(Frame.HeaderSize + payloadLength).ToArray(), Is.All.Zero, "padding");
+            Assert.That(payload[..2].ToArray().ToHexString(), Is.EqualTo("8180"), "packet type");
+            Assert.That(Snappy.DecompressToArray(payload[2..]), Is.EqualTo(content));
         }
     }
 
@@ -91,45 +74,36 @@ public class RlpxFrameWireTests
         (EncryptionSecrets a, EncryptionSecrets b) = NetTestVectors.GetSecretsPair();
         using FrameMacProcessor outboundMac = new(a);
         using FrameMacProcessor inboundMac = new(b);
-        ZeroPacketSplitter splitter = new(new FrameCipher(a.AesSecret), outboundMac);
-        EmbeddedChannel outbound = new(splitter);
-        EmbeddedChannel inbound = new(new ZeroFrameDecoder(new FrameCipher(b.AesSecret), inboundMac), new ZeroFrameMerger(LimboLogs.Instance));
-        try
+        FrameEncoder encoder = new(new FrameCipher(a.AesSecret), outboundMac);
+        using MemoryStream stream = new();
+        foreach (byte[] encoded in EncodeFramedPackets(encoder))
         {
-            using MemoryStream stream = new();
-            foreach (byte[] encoded in EncodeFramedPackets(outbound))
-            {
-                stream.Write(encoded);
-            }
-
-            Assert.That(Keccak.Compute(stream.ToArray()).ToString(), Is.EqualTo(EncryptedFramedStreamHash));
-
-            splitter.EnableSnappy(LimboLogs.Instance);
-            foreach ((int packetType, int contentLength) in SnappyPackets)
-            {
-                stream.Write(Encode(outbound, packetType, Content(packetType, contentLength)));
-            }
-
-            byte[] wire = stream.ToArray();
-
-            inbound.WriteInbound(Unpooled.WrappedBuffer(wire));
-            for (int i = 1; i <= FramedPacketCount; i++)
-            {
-                (int packetType, int contentLength) = FramedPacket(i);
-                AssertPacket(inbound.ReadInbound<NettyBufferPacket>(), packetType, Content(packetType, contentLength), snappy: false);
-            }
-
-            foreach ((int packetType, int contentLength) in SnappyPackets)
-            {
-                AssertPacket(inbound.ReadInbound<NettyBufferPacket>(), packetType, Content(packetType, contentLength), snappy: true);
-            }
-
-            Assert.That(inbound.ReadInbound<NettyBufferPacket>(), Is.Null);
+            stream.Write(encoded);
         }
-        finally
+
+        Assert.That(Keccak.Compute(stream.ToArray()).ToString(), Is.EqualTo(EncryptedFramedStreamHash));
+
+        encoder.EnableSnappy(Logger);
+        foreach ((int packetType, int contentLength) in SnappyPackets)
         {
-            outbound.FinishAndReleaseAll();
-            inbound.FinishAndReleaseAll();
+            stream.Write(Encode(encoder, packetType, Content(packetType, contentLength)));
+        }
+
+        byte[] wire = stream.ToArray();
+
+        FrameDecoder decoder = new(new FrameCipher(b.AesSecret), inboundMac, int.MaxValue);
+        List<(byte PacketType, byte[] Content)> packets = FrameCodec.ReadPackets(decoder, new FrameMerger(), wire);
+        Assert.That(packets, Has.Count.EqualTo(FramedPacketCount + SnappyPackets.Length));
+        for (int i = 1; i <= FramedPacketCount; i++)
+        {
+            (int packetType, int contentLength) = FramedPacket(i);
+            AssertPacket(packets[i - 1], packetType, Content(packetType, contentLength), snappy: false);
+        }
+
+        for (int i = 0; i < SnappyPackets.Length; i++)
+        {
+            (int packetType, int contentLength) = SnappyPackets[i];
+            AssertPacket(packets[FramedPacketCount + i], packetType, Content(packetType, contentLength), snappy: true);
         }
     }
 
@@ -141,13 +115,13 @@ public class RlpxFrameWireTests
         _ => (2 + contextId % 3, 1 + contextId % 40),
     };
 
-    private static List<byte[]> EncodeFramedPackets(EmbeddedChannel channel)
+    private static List<byte[]> EncodeFramedPackets(FrameEncoder encoder)
     {
         List<byte[]> packets = [with(FramedPacketCount)];
         for (int i = 1; i <= FramedPacketCount; i++)
         {
             (int packetType, int contentLength) = FramedPacket(i);
-            packets.Add(Encode(channel, packetType, Content(packetType, contentLength)));
+            packets.Add(Encode(encoder, packetType, Content(packetType, contentLength)));
         }
 
         return packets;
@@ -164,39 +138,18 @@ public class RlpxFrameWireTests
         return content;
     }
 
-    private static byte[] Encode(EmbeddedChannel channel, int packetType, byte[] content)
+    private static byte[] Encode(FrameEncoder encoder, int packetType, byte[] content)
     {
-        IByteBuffer packet = Unpooled.Buffer(2 + content.Length);
-        if (packetType >= 0x80) packet.WriteByte(0x81);
-        packet.WriteByte(packetType);
-        packet.WriteBytes(content);
-        channel.WriteOutbound(packet);
-        IByteBuffer encoded = channel.ReadOutbound<IByteBuffer>();
-        try
-        {
-            return encoded.ReadAllBytesAsArray();
-        }
-        finally
-        {
-            encoded.Release();
-        }
+        byte[] packet = packetType >= 0x80 ? [0x81, (byte)packetType, .. content] : [(byte)packetType, .. content];
+        return FrameCodec.Encode(encoder, packet);
     }
 
-    private static void AssertPacket(NettyBufferPacket? packet, int packetType, byte[] content, bool snappy)
+    private static void AssertPacket((byte PacketType, byte[] Content) packet, int packetType, byte[] content, bool snappy)
     {
-        Assert.That(packet, Is.Not.Null);
-        try
+        using (Assert.EnterMultipleScope())
         {
-            byte[] received = packet!.Buffer.ReadAllBytesAsArray();
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That(packet.PacketType, Is.EqualTo(packetType));
-                Assert.That(snappy ? Snappy.DecompressToArray(received) : received, Is.EqualTo(content));
-            }
-        }
-        finally
-        {
-            packet!.Release();
+            Assert.That(packet.PacketType, Is.EqualTo(packetType));
+            Assert.That(snappy ? Snappy.DecompressToArray(packet.Content) : packet.Content, Is.EqualTo(content));
         }
     }
 }

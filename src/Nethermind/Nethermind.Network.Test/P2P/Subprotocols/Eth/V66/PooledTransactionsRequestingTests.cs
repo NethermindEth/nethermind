@@ -22,7 +22,6 @@ using Nethermind.Network.P2P.Subprotocols.Eth.V62.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65;
 using Nethermind.Network.P2P.Subprotocols.Eth.V65.Messages;
 using Nethermind.Network.P2P.Subprotocols.Eth.V66;
-using Nethermind.Network.Rlpx;
 using Nethermind.Network.Test.Builders;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
@@ -185,15 +184,9 @@ public class PooledTransactionsRequestingTests
         statusMsg.GenesisHash = _genesisBlock.Hash;
         statusMsg.BestHash = _genesisBlock.Hash;
 
-        using DisposableByteBuffer statusPacket = _svc.ZeroSerialize(statusMsg).AsDisposable();
-        statusPacket.ReadByte();
-        handler.HandleMessage(new NettyBufferPacket(statusPacket) { PacketType = 0 });
+        handler.HandleMessage(_svc.ToPacket(statusMsg, 0));
     }
 
-    private void HandleZeroMessage<T>(Eth66ProtocolHandler handler, T msg, int messageCode) where T : P2PMessage
-    {
-        using DisposableByteBuffer packet = _svc.ZeroSerialize(msg).AsDisposable();
-        packet.ReadByte();
-        handler.HandleMessage(new NettyBufferPacket(packet) { PacketType = (byte)messageCode });
-    }
+    private void HandleZeroMessage<T>(Eth66ProtocolHandler handler, T msg, int messageCode) where T : P2PMessage =>
+        handler.HandleMessage(_svc.ToPacket(msg, messageCode));
 }

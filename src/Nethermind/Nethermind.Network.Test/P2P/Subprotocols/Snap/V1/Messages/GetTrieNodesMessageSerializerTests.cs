@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2022 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using DotNetty.Buffers;
 using System.Linq;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
@@ -115,8 +114,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
                 Bytes = 10
             };
             GetTrieNodesMessageSerializer serializer = new();
-            using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024).AsDisposable();
-            serializer.Serialize(buffer, msg);
+            byte[] buffer = serializer.SerializeToArray(msg);
 
             Assert.That(() => serializer.Deserialize(buffer), Throws.InstanceOf<RlpReaderException>());
         }
@@ -146,15 +144,13 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
             };
 
             GetTrieNodesMessageSerializer serializer = new();
-            IByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024 * 64);
             try
             {
-                serializer.Serialize(buffer, msg);
+                byte[] buffer = serializer.SerializeToArray(msg);
                 Assert.Throws<RlpLimitException>(() => serializer.Deserialize(buffer));
             }
             finally
             {
-                buffer.Release();
                 msg.Dispose();
             }
         }
@@ -166,14 +162,10 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
         private static void AssertByteRoundtrip(GetTrieNodesMessageSerializer serializer, GetTrieNodesMessage msg, string? expectedData = null)
         {
             using GetTrieNodesMessage _ = msg;
-            using DisposableByteBuffer buffer = PooledByteBufferAllocator.Default.Buffer(1024 * 16).AsDisposable();
-            using DisposableByteBuffer buffer2 = PooledByteBufferAllocator.Default.Buffer(1024 * 16).AsDisposable();
 
-            serializer.Serialize(buffer, msg);
-            byte[] firstBytes = new byte[buffer.ReadableBytes];
-            buffer.GetBytes(buffer.ReaderIndex, firstBytes);
+            byte[] firstBytes = serializer.SerializeToArray(msg);
 
-            using GetTrieNodesMessage deserialized = serializer.Deserialize(buffer);
+            using GetTrieNodesMessage deserialized = serializer.Deserialize(firstBytes);
 
             using (Assert.EnterMultipleScope())
             {
@@ -183,9 +175,7 @@ namespace Nethermind.Network.Test.P2P.Subprotocols.Snap.V1.Messages
                 Assert.That(deserialized.Paths.Count, Is.EqualTo(msg.Paths.Count));
             }
 
-            serializer.Serialize(buffer2, deserialized);
-            byte[] secondBytes = new byte[buffer2.ReadableBytes];
-            buffer2.GetBytes(buffer2.ReaderIndex, secondBytes);
+            byte[] secondBytes = serializer.SerializeToArray(deserialized);
 
             Assert.That(secondBytes, Is.EqualTo(firstBytes));
             if (expectedData is not null)

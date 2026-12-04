@@ -2,12 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Net;
-using System.Runtime.CompilerServices;
-using DotNetty.Buffers;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Nethermind.JsonRpc.Hosting;
-using Nethermind.Serialization.Rlp;
 
 namespace Nethermind.LightClient.Rpc;
 
@@ -79,23 +76,6 @@ internal static class LightClientHost
                 "Check directory ownership and write permissions. Docker volumes must be writable by UID 1654.";
             return false;
         }
-    }
-
-    internal static void ConfigureNetworkBuffers()
-    {
-        Environment.SetEnvironmentVariable("io.netty.allocator.pageSize", "4096");
-        Environment.SetEnvironmentVariable("io.netty.allocator.maxOrder", "9");
-        Environment.SetEnvironmentVariable("io.netty.allocator.numHeapArenas", "2");
-        Environment.SetEnvironmentVariable("io.netty.allocator.numDirectArenas", "2");
-        InitializeNetworkBuffers();
-    }
-
-    /// <remarks>Keeps DotNetty static initialization after the process settings.</remarks>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void InitializeNetworkBuffers()
-    {
-        NethermindBuffers.Default = PooledByteBufferAllocator.Default;
-        NethermindBuffers.RlpxAllocator = PooledByteBufferAllocator.Default;
     }
 
     internal static (int Beacon, int Quic, int Execution) ReadPorts(IConfiguration configuration)

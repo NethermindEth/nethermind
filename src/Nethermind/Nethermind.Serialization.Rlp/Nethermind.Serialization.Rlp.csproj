@@ -21,7 +21,6 @@
 
   <ItemGroup>
     <PackageReference Include="Ckzg.Bindings" />
-    <PackageReference Include="Nethermind.DotNetty.Buffers" />
   </ItemGroup>
 
 </Project>
