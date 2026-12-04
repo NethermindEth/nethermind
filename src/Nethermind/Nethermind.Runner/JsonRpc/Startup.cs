@@ -584,9 +584,14 @@ public class Startup : IStartup
             StringValues contentEncoding = ctx.Request.Headers.ContentEncoding;
             if (contentEncoding.Count == 1)
             {
-                string normalizedContentEncoding = contentEncoding[0].AsSpan().Trim().ToString();
-                ctx.Request.Headers.ContentEncoding = normalizedContentEncoding;
-                contentEncoding = normalizedContentEncoding;
+                ReadOnlySpan<char> originalContentEncoding = contentEncoding[0].AsSpan();
+                ReadOnlySpan<char> trimmedContentEncoding = originalContentEncoding.Trim();
+                if (trimmedContentEncoding.Length != originalContentEncoding.Length)
+                {
+                    string normalizedContentEncoding = trimmedContentEncoding.ToString();
+                    ctx.Request.Headers.ContentEncoding = normalizedContentEncoding;
+                    contentEncoding = normalizedContentEncoding;
+                }
             }
 
             if (!IsIdentityContentEncoding(contentEncoding))

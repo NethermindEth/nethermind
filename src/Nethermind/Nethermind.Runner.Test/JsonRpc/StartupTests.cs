@@ -885,10 +885,11 @@ public class StartupTests
     [TestCase("deflate")]
     [TestCase("br")]
     [TestCase("GZIP")]
+    [TestCase(" gzip ")]
     public async Task ProcessJsonRpcRequest_DecompressesBodyWhenEnabled(string contentEncoding)
     {
         Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig { EnabledModules = [ModuleType.Engine], RequestDecompressionEnabled = true });
-        byte[] compressed = Compress(CreateJsonRpcRequest(), contentEncoding);
+        byte[] compressed = Compress(CreateJsonRpcRequest(), contentEncoding.Trim());
 
         (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
             new MemoryStream(compressed), compressed.Length, startup: startup,
