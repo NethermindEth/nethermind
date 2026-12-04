@@ -23,7 +23,7 @@ using DispatchState = Nethermind.Evm.VirtualMachine<Nethermind.Evm.GasPolicy.Eth
 
 namespace Nethermind.Evm.Test;
 
-/// <summary>Runs bytecode through the host's untraced tables, whose MLOAD, MSTORE and MSTORE8 try a frameless fast path first.</summary>
+/// <summary>Runs bytecode through the host's untraced tables, whose MLOAD, MSTORE, MSTORE8 and MCOPY try a fast path first.</summary>
 /// <remarks>
 /// Each run is compared with the same table's plain handlers, which make up its fallback half and are the handlers every
 /// table held before the fast paths, and with the traced table: the fault, gas left, program counter, stack, memory, its
@@ -84,6 +84,7 @@ public class HostMemoryFastPathTests
     [ThreadStatic] private static nint _plainLoad;
     [ThreadStatic] private static nint _plainStore;
     [ThreadStatic] private static nint _plainStoreByte;
+    [ThreadStatic] private static nint _plainCopy;
 
     /// <summary>The dispatch tables a run can enter.</summary>
     public enum Table
@@ -154,6 +155,16 @@ public class HostMemoryFastPathTests
             yield return Case("MSTORE8 then MLOAD across it", setup, [PUSH1, 0xa5, PUSH1, 40, MSTORE8, PUSH1, 9, MLOAD, PUSH1, 40, MLOAD, MSIZE, STOP]);
             yield return Case("MSTORE8 inside active memory", setup, [.. twoWords, PUSH1, 0xab, PUSH1, 0, MSTORE8, PUSH1, 0xcd, PUSH1, 31, MSTORE8, PUSH1, 0xef, PUSH1, 63, MSTORE8, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, STOP]);
 
+            // MCOPY inside active memory, overlapping either way, up to and past its end, and longer than the fast path takes.
+            yield return Case("MCOPY of 2 KiB", setup, [.. Push2(4096), MLOAD, .. Push2(2048), PUSH1, 0, .. Push2(2048), MCOPY, PUSH1, 0, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY of 1 KiB", setup, [PUSH32, .. WordA, .. Push2(1000), MSTORE, .. Push2(4096), MLOAD, .. Push2(1024), PUSH1, 0, .. Push2(1024), MCOPY, .. Push2(2024), MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY overlapping forward", setup, [.. twoWords, PUSH1, 32, PUSH1, 0, PUSH1, 7, MCOPY, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY overlapping backward", setup, [.. twoWords, PUSH1, 20, PUSH1, 9, PUSH1, 0, MCOPY, PUSH1, 0, MLOAD, PUSH1, 32, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY ending at the end of active memory", setup, [.. twoWords, PUSH1, 32, PUSH1, 32, PUSH1, 0, MCOPY, PUSH1, 0, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY writing past active memory", setup, [.. twoWords, PUSH1, 32, PUSH1, 0, PUSH1, 48, MCOPY, PUSH1, 32, MLOAD, PUSH1, 64, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY reaching past active memory", setup, [.. twoWords, PUSH1, 32, PUSH1, 48, PUSH1, 0, MCOPY, PUSH1, 0, MLOAD, MSIZE, STOP]);
+            yield return Case("MCOPY of nothing and of two words", setup, [.. twoWords, PUSH1, 0, PUSH1, 1, PUSH1, 2, MCOPY, PUSH1, 64, PUSH1, 0, PUSH1, 0, MCOPY, MSIZE, STOP]);
+
             // Offsets that only run out of gas: the largest addressable word, 2^32 and past it, and high limbs.
             yield return Case("MLOAD at 2^31 - 32", setup, [PUSH4, 0x7f, 0xff, 0xff, 0xe0, MLOAD, STOP]);
             yield return Case("MSTORE at 2^31 - 32", setup, [PUSH1, 1, PUSH4, 0x7f, 0xff, 0xff, 0xe0, MSTORE, STOP]);
@@ -216,9 +227,19 @@ public class HostMemoryFastPathTests
         yield return Fallbacks("MSTORE8 at 2^32", Setup.Fresh, [.. twoWords, PUSH1, 1, PUSH5, 1, 0, 0, 0, 0, MSTORE8], 1);
         yield return Fallbacks("MSTORE8 short of gas", Setup.ActiveWord, [PUSH1, 1, PUSH1, 0, MSTORE8], 1, gas: 3 + 3 + 2);
         yield return Fallbacks("MSTORE8 with one operand", Setup.Fresh, [PUSH1, 0, MSTORE8], 1);
+        yield return Fallbacks("MCOPY inside active initialized memory", Setup.DirtyInline, [.. twoWords, PUSH1, 32, PUSH1, 0, PUSH1, 7, MCOPY], 0);
+        // The MLOAD grows memory past its inline tier, so it falls back; the copies differ only in length.
+        yield return Fallbacks("MCOPY of 1 KiB", Setup.Fresh, [.. Push2(2048), MLOAD, .. Push2(1024), PUSH1, 0, PUSH1, 0, MCOPY], 1);
+        yield return Fallbacks("MCOPY of 1025 bytes", Setup.Fresh, [.. Push2(2048), MLOAD, .. Push2(1025), PUSH1, 0, PUSH1, 0, MCOPY], 2);
+        yield return Fallbacks("MCOPY of nothing", Setup.Fresh, [.. twoWords, PUSH1, 0, PUSH1, 0, PUSH1, 0, MCOPY], 1);
+        yield return Fallbacks("MCOPY reading past the active size", Setup.Fresh, [.. twoWords, PUSH1, 32, PUSH1, 48, PUSH1, 0, MCOPY], 1);
+        yield return Fallbacks("MCOPY writing past the active size", Setup.Fresh, [.. twoWords, PUSH1, 32, PUSH1, 0, PUSH1, 48, MCOPY], 1);
+        yield return Fallbacks("MCOPY past the initialized size", Setup.GrownDirtyArray, [.. twoWords, PUSH1, 32, PUSH1, 0, PUSH1, 64, MCOPY], 1);
+        yield return Fallbacks("MCOPY short of gas", Setup.ActiveWord, [PUSH1, 32, PUSH1, 0, PUSH1, 0, MCOPY], 1, gas: 3 + 3 + 3 + 5);
+        yield return Fallbacks("MCOPY with two operands", Setup.Fresh, [PUSH1, 0, PUSH1, 0, MCOPY], 1);
     }
 
-    /// <summary>Pins which cases the fast paths finish themselves, by counting the runs of the fallback half's MLOAD, MSTORE and MSTORE8.</summary>
+    /// <summary>Pins which cases the fast paths finish themselves, by counting the runs of the fallback half's MLOAD, MSTORE, MSTORE8 and MCOPY.</summary>
     [TestCaseSource(nameof(FallbackCases))]
     public void Fast_paths_fall_back_only_outside_their_common_case(byte[] code, Setup setup, int fallbacks, ulong gas)
     {
@@ -612,6 +633,14 @@ public class HostMemoryFastPathTests
             ref stack, gas, ref state, pc, opCodeCount);
     }
 
+    private static unsafe EvmExceptionType CountingCopyFallback(
+        ref EvmStack stack, ulong gas, ref DispatchState state, nint pc, nint opCodeCount)
+    {
+        _fallbacks++;
+        return ((delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)_plainCopy)(
+            ref stack, gas, ref state, pc, opCodeCount);
+    }
+
     /// <summary>Runs code through the dispatch tables of one virtual machine and one aligned stack.</summary>
     private sealed unsafe class Harness
     {
@@ -689,6 +718,7 @@ public class HostMemoryFastPathTests
                 _plainLoad = (nint)handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MLOAD];
                 _plainStore = (nint)handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MSTORE];
                 _plainStoreByte = (nint)handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MSTORE8];
+                _plainCopy = (nint)handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MCOPY];
                 handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MLOAD] =
                     (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
                         delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&CountingLoadFallback;
@@ -698,6 +728,9 @@ public class HostMemoryFastPathTests
                 handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MSTORE8] =
                     (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
                         delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&CountingStoreByteFallback;
+                handlers[VirtualMachine<EthereumGasPolicy>.FallbackHandlersOffset + MCOPY] =
+                    (delegate*<ref EvmStack, ref EthereumGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>)(
+                        delegate*<ref EvmStack, ulong, ref DispatchState, nint, nint, EvmExceptionType>)&CountingCopyFallback;
                 _fallbacks = 0;
             }
 
