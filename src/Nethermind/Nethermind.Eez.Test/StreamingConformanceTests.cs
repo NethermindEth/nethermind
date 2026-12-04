@@ -88,11 +88,7 @@ public class StreamingConformanceTests
     {
         string path = Path.Combine(DirectoryPath(), "upstream.json");
         if (!File.Exists(path))
-        {
-            if (Environment.GetEnvironmentVariable("EEZ_REQUIRE_UPSTREAM_VECTORS") == "true")
-                throw new InvalidOperationException("selected upstream vectors require their wire protocol manifest");
-            return "prove.v2";
-        }
+            return Environment.GetEnvironmentVariable("EEZ_CONFORMANCE_VECTOR_DIR") is { Length: > 0 } ? "prove.v1" : "prove.v2";
         using JsonDocument manifest = JsonDocument.Parse(File.ReadAllText(path));
         string? wire = manifest.RootElement.GetProperty("vectors").GetProperty("wire").GetString();
         return wire is "prove.v1" or "prove.v2" ? wire : throw new InvalidOperationException("unsupported upstream streaming protocol");

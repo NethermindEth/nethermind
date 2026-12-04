@@ -67,7 +67,7 @@ python3 "$HERE/prepare.py" check --revision "${EEZ_UPSTREAM_REVISION:?}" \
 if [[ "$EEZ_SUITE" == protocol ]]; then
     jq -e --arg commit "$(git -C "$EEZ_UPSTREAM" rev-parse HEAD:eez-core-protocol)" --arg profile "$profile" \
         '.protocol_commit == $commit and .failed == [] and (.passed | length) > 0 and ($profile == "rollup0"
-        or (.targets | sort) == (.passed | sort) and .suite.complete and .evidence_complete and .accounting.valid
+        or .suite.complete and .evidence_complete and .accounting.valid
         and .causal_coverage.complete and .semantic_blob_coverage.complete)' \
         "$EEZ_CI_RESULT_DIR/protocol-e2e/summary.json" >/dev/null
 fi

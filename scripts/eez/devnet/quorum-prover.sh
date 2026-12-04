@@ -77,6 +77,13 @@ if [[ "$profile" == rollupx ]]; then
     mounts=(--mount "type=bind,src=$HERE/selected/l1-genesis.json,dst=/genesis/genesis.json,readonly")
     settings=(--env "EEZ_ROLLUP_MANAGER_ADDRESS=$manager" --env "EEZ_REGISTRY_ADDRESS=$registry"
               --env "EEZ_INITIAL_BLOCK_HASH=$l2_hash" --env "EEZ_L2_BLOCK_TIME_SECS=$block_time")
+    if [[ -n "${EEZ_PROOF_SIGNER_TLS_DIR:-}" ]]; then
+        [[ -d "$EEZ_PROOF_SIGNER_TLS_DIR" ]] || exit 1
+        cp -R "$EEZ_PROOF_SIGNER_TLS_DIR" "$HERE/selected/tls"
+        chmod -R u=rwX,go=rX "$HERE/selected/tls"
+        mounts+=(--mount "type=bind,src=$HERE/selected/tls,dst=/tls,readonly")
+        settings+=(--env EEZ_PROOF_SIGNER_TLS_DIR=/tls)
+    fi
     prover_args=(--l1-chain-config=/genesis/genesis.json)
     # The runner removes this container after collecting its logs, even on startup failure.
     cleanup=()
