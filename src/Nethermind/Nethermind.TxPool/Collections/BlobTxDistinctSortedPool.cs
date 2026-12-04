@@ -167,7 +167,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
     /// Gets the full pooled blob transaction, sidecar included.
     /// </summary>
     /// <returns><c>true</c> when the transaction is present in the blob pool and its body is available.</returns>
-    public bool TryGetMempoolTransaction(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
+    public virtual bool TryGetMempoolTransaction(ValueHash256 hash, [NotNullWhen(true)] out MempoolTransaction? blobTx)
     {
         using McsLock.Disposable lockRelease = Lock.Acquire();
         return TryGetMempoolTransactionNonLocked(hash, out blobTx);
@@ -459,8 +459,12 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
         return candidates;
     }
 
-    public BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells)
+    public BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells) =>
+        MergeCells(hash, cellMask, cells, out _);
+
+    internal BlobCellMergeResult MergeCells(ValueHash256 hash, BlobCellMask cellMask, byte[][] cells, out Transaction? recovered)
     {
+        recovered = null;
         if (!TryGetValueForCellMerge(hash, out MempoolTransaction? blobTx)
             || blobTx.NetworkWrapper is not ShardBlobNetworkWrapper wrapper
             || wrapper.Version is not ProofVersion.V1)
@@ -558,6 +562,7 @@ public class BlobTxDistinctSortedPool : TxDistinctSortedPool
             }
 
             OnBlobTransactionUpdated(hash, timestamp);
+            if (recoveredWrapper is not null) recovered = blobTx.Transaction;
             return BlobCellMergeResult.Accepted;
         }
     }

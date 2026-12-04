@@ -4,6 +4,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -19,6 +20,7 @@ using Nethermind.Blockchain.Tracing;
 using Nethermind.Blockchain.Tracing.GethStyle;
 using Nethermind.Config;
 using Nethermind.Consensus.Processing;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.Container;
 using Nethermind.Core.Crypto;
@@ -1398,6 +1400,39 @@ public class PrewarmerHandoffMechanicsTests() : PrewarmerHandoffTestBase(Osaka.I
             Assert.That(inner.Accounts, Is.EqualTo(accounts));
             Assert.That(inner.Slots, Is.EqualTo(slots));
         }
+    }
+
+    [Test]
+    public void Canonical_prewarmer_reads_locally_produced_storage_keys_at_the_matching_parent([Values] bool matchingParent)
+    {
+        Block block = ThreeIndependentTransactions();
+        StorageCell cell = new(Counter, (UInt256)0x4321);
+        PayloadStateChanges changes = new();
+        using (IWorldStateScopeProvider.IStorageWriteBatch batch = changes.CreateStorageWriteBatch(Counter, 1))
+            batch.Set(in cell.Index, UInt256.One);
+        PayloadStatePrefetch hints = changes.GetPrefetchKeys(matchingParent ? Parent.StateRoot! : TestItem.KeccakA)!;
+        hints.Attach(block, Parent);
+
+        ConcurrentBag<PrefetchRecordingState> readers = [];
+        PreBlockCaches caches = ProcessingScope.Resolve<PreBlockCaches>();
+        using BlockCachePreWarmer preWarmer = new(
+            new OuterDecoratedEnvs(ProcessingScope.Resolve<PrewarmerEnvFactory>(), caches, state =>
+            {
+                PrefetchRecordingState reader = new(state, supported: true);
+                readers.Add(reader);
+                return reader;
+            }),
+            minPoolSize: 4, concurrency: 3, parallelExecutionBatchRead: true,
+            ProcessingScope.Resolve<NodeStorageCache>(), caches, LimboLogs.Instance);
+
+        RunPreWarmCaches(preWarmer, block);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(readers.SelectMany(r => r.Accounts), Does.Contain(TestItem.AddressA));
+            Assert.That(readers.SelectMany(r => r.Slots).Count(s => s.Equals(cell)), Is.EqualTo(matchingParent ? 1 : 0));
+        }
+        GC.KeepAlive(hints);
     }
 
     private sealed class PrefetchRecordingState(IWorldState state, bool supported) : WorldStateDecorator(state), IWorldState

@@ -4,6 +4,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization;
+using Nethermind.Consensus.Producers;
 using Nethermind.Core;
 using Nethermind.Core.BlockAccessLists;
 using Nethermind.Core.Crypto;
@@ -24,6 +25,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
     private byte[]? _decodedBlockAccessListSource;
     private ReadOnlyBlockAccessList? _decodedBlockAccessList;
     private byte[]? _deferredBlockAccessListSource;
+    internal PayloadBlockAccessList? PreparedAccessList { private get; set; }
 
     protected new static TExecutionPayload Create<TExecutionPayload>(Block block) where TExecutionPayload : ExecutionPayloadV4, new()
     {
@@ -78,7 +80,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
         ulong gasLimit,
         [NotNullWhen(true)] out ReadOnlyBlockAccessList? blockAccessList,
         [NotNullWhen(false)] out string? error,
-        out bool isOverItemLimit)
+        out bool isOverItemLimit, Action? startTransactionWork = null)
     {
         isOverItemLimit = false;
         byte[]? encodedBlockAccessList = BlockAccessList;
@@ -97,7 +99,28 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
             return !isOverItemLimit;
         }
 
-        if (!TryDecodeBlockAccessList(encodedBlockAccessList, gasLimit, out blockAccessList, out error, out isOverItemLimit))
+        if (PreparedAccessList is { } prepared && prepared.Encoded.SequenceEqual(encodedBlockAccessList)
+            && IsWithinItemLimit(prepared.ItemCount, gasLimit, out _)
+            && Rlp.GetDecoder<ReadOnlyBlockAccessList>()?.GetType() == typeof(BlockAccessListDecoder))
+        {
+            startTransactionWork?.Invoke();
+            try
+            {
+                blockAccessList = BlockAccessListDecoder.DecodeCommitted(prepared.Encoded, new Hash256(prepared.Hash));
+                if (!IsWithinItemLimit(blockAccessList.ItemCount, gasLimit, out error))
+                {
+                    isOverItemLimit = true;
+                    return false;
+                }
+            }
+            catch (RlpReaderException e)
+            {
+                blockAccessList = null;
+                error = $"Error decoding block access list: {e.Message}";
+                return false;
+            }
+        }
+        else if (!TryDecodeBlockAccessList(encodedBlockAccessList, gasLimit, out blockAccessList, out error, out isOverItemLimit, startTransactionWork))
         {
             return false;
         }
@@ -133,7 +156,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
         ulong gasLimit,
         [NotNullWhen(true)] out ReadOnlyBlockAccessList? blockAccessList,
         [NotNullWhen(false)] out string? error,
-        out bool isOverItemLimit)
+        out bool isOverItemLimit, Action? startTransactionWork = null)
     {
         if (!IsWithinItemLimit(encodedBlockAccessList, gasLimit, out error, out isOverItemLimit))
         {
@@ -141,6 +164,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
             return false;
         }
 
+        startTransactionWork?.Invoke();
         return TryDecodeBlockAccessList(encodedBlockAccessList, out blockAccessList, out error);
     }
 
@@ -187,8 +211,7 @@ public class ExecutionPayloadV4 : ExecutionPayloadV3, IExecutionPayloadFactory<E
     {
         try
         {
-            blockAccessList = Rlp.Decode<ReadOnlyBlockAccessList>(encodedBlockAccessList)
-                ?? throw new RlpReaderException("Block access list decoded as null.");
+            blockAccessList = BlockAccessListDecoder.DecodePayload(encodedBlockAccessList);
             error = null;
             return true;
         }

@@ -36,6 +36,8 @@ namespace Nethermind.JsonRpc
 
         internal JsonRpcService.StreamingContext? Streaming { get; set; }
 
+        internal bool RequiresModuleDuringSerialization { get; init; }
+
         internal StreamedResultObservation? StreamedResultObservation { get; private set; }
 
         /// <summary>Reports this response's result to <paramref name="observer"/> as it is written, when the result is streamed.</summary>

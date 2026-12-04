@@ -311,6 +311,13 @@ public sealed class AccountChangesDecoder : RlpDecoder<ReadOnlyAccountChanges>
     {
         SlotChangesDecoder decoder = SlotChangesDecoder.Instance;
         int len = 0;
+        // The concrete collection enumerates without a boxed enumerator or an interface call per item.
+        if (items is List<GeneratedSlotChanges> values)
+        {
+            foreach (GeneratedSlotChanges s in values) len += decoder.GetLength(s, rlpBehaviors);
+            return len;
+        }
+
         foreach (GeneratedSlotChanges s in items) len += decoder.GetLength(s, rlpBehaviors);
         return len;
     }
@@ -330,6 +337,12 @@ public sealed class AccountChangesDecoder : RlpDecoder<ReadOnlyAccountChanges>
     {
         UInt256Decoder decoder = UInt256Decoder.Instance;
         int len = 0;
+        if (items is SlotSet set)
+        {
+            foreach (StorageSlotKey slot in set.Slots) len += decoder.GetLength(slot.Index, rlpBehaviors);
+            return len;
+        }
+
         foreach (UInt256 v in items) len += decoder.GetLength(v, rlpBehaviors);
         return len;
     }

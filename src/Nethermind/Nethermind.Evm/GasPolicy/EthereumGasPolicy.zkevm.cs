@@ -19,14 +19,17 @@ public partial struct EthereumGasPolicy
     /// reach <see cref="ulong.MaxValue"/>. From Osaka EIP-7825 caps a transaction at 2^24; before it a transaction
     /// may not exceed its block's gas limit, which moves by at most 1/1024 of its parent's per block, so only a
     /// chain whose genesis gas limit is already near 2^63 reaches it. A system call runs on a fixed 30M.
+    /// The guest's dispatch also charges a checked body with the shortfall an untested handler carried in. Dispatch
+    /// sign-extends it from the native width, so on a 32-bit guest too it reads as a small negative value and fails the test.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool UpdateGas<TCost>(ref EthereumGasPolicy gas) where TCost : struct, IGasCost
     {
-        Debug.Assert(gas.Value <= long.MaxValue, "The sign test is exact only for gas that fits a long.");
+        Debug.Assert(gas.Value <= long.MaxValue || (long)gas.Value > int.MinValue, "The sign test is exact only for gas that fits a long or a carried shortfall.");
         long remaining = (long)gas.Value - (long)TCost.GasCost;
         if (remaining < 0)
         {
+            gas.UnspentGasBeforeHalt = gas.Value;
             gas.Value = 0;
             return false;
         }
