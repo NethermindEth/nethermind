@@ -1698,6 +1698,52 @@ public class EvmExecutorTests
         }
     }
 
+    [Test]
+    public async Task Simulate_runs_code_adopted_at_overridden_precompile_address()
+    {
+        byte[] return42 = Bytes.FromHexString("0x602a60005260206000f3");
+        // SETCODEFROM(Contract), where the source serves return42, then return 7 times its result: a 7 shows a successful
+        // adoption by the running frame.
+        byte[] adopting = Prepare.EvmCode.SETCODEFROM(Contract).PushData(7).Op(Instruction.MUL).MSTORE(0).Return(32, 0).Done;
+        Address identity = new("0x0000000000000000000000000000000000000004");
+        Address sender = new("0x00000000000000000000000000000000000000c1");
+        FakeSource source = new(return42);
+        source.ExtraAccounts[sender] = new Account(0, 1_000_000_000_000_000_000UL);
+        source.ExtraContracts[Eip7002Constants.WithdrawalRequestPredeployAddress] = [0x00];
+        source.ExtraContracts[Eip7251Constants.ConsolidationRequestPredeployAddress] = [0x00];
+        source.ExtraContracts[Eip8282Constants.BuilderDepositRequestPredeployAddress] = [0x00];
+        source.ExtraContracts[Eip8282Constants.BuilderExitRequestPredeployAddress] = [0x00];
+        SingleReleaseSpecProvider spec = new(new Amsterdam { IsEip8298Enabled = true }, 1, 1);
+        IReleaseSpec effective = spec.GetSpec(source.Head.Number + 1, null);
+        Assert.That(effective.IsEip7928Enabled && effective.IsEip8298Enabled, Is.True, "EIP-7928 and EIP-8298");
+        using EvmExecutor call = new(source, spec, NullLogManager.Instance);
+        using RpcBackend rpc = new(source, () => source.Head, 1, call, spec, () => source.Head);
+        var transaction = new { from = sender.ToString(), to = identity.ToString(), gas = "0x30d40", gasPrice = "0x0" };
+        object payload = new
+        {
+            blockStateCalls = new object[]
+            {
+                new
+                {
+                    stateOverrides = new Dictionary<string, object> { [identity.ToString()] = new { code = adopting.ToHexString(true) } },
+                    calls = new object[] { transaction, transaction },
+                },
+            },
+        };
+
+        JsonElement blocks = (JsonElement)await rpc.InvokeAsync("eth_simulateV1", JsonSerializer.SerializeToElement(new[] { payload }), CancellationToken.None);
+
+        Assert.That(blocks.GetArrayLength(), Is.EqualTo(1), blocks.ToString());
+        JsonElement calls = blocks[0].GetProperty("calls");
+        Assert.That(calls.GetArrayLength(), Is.EqualTo(2), calls.ToString());
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(calls.EnumerateArray().Select(static c => c.GetProperty("status").GetString()), Is.All.EqualTo("0x1"), calls.ToString());
+            Assert.That(calls.EnumerateArray().Select(static c => c.GetProperty("returnData").GetString()),
+                Is.EqualTo(new[] { "0x" + 7.ToString("x64"), "0x" + 42.ToString("x64") }), calls.ToString());
+        }
+    }
+
     [TestCase("empty", ErrorCodes.InvalidParams)]
     [TestCase("too-many-blocks", ErrorCodes.ClientLimitExceededError)]
     [TestCase("blocks-out-of-order", ErrorCodes.InvalidInputBlocksOutOfOrder)]
