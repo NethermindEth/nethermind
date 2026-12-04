@@ -1853,10 +1853,13 @@ public class ArkivChainTests
 
         // Queued at 5; the head reaches 8 before the copy takes the execution lock, and the copy at 8 fails.
         object executionLock = ExecutionLock(chain);
+        Task worker;
         Monitor.Enter(executionLock);
         try
         {
             Assert.That(chain.ServedCopy(5), Is.Null);
+            worker = CopyWorker(chain);
+            Assert.That(worker.IsCompleted, Is.False, "the copy waits for the execution lock");
             for (int n = 6; n <= 8; n++) chain.Execute(B(n), commit: true);
         }
         finally
@@ -1864,6 +1867,8 @@ public class ArkivChainTests
             Monitor.Exit(executionLock);
         }
         Assert.That(() => logger.Containing("making a store copy to serve at block 8 failed").Length, Is.EqualTo(1).After(10_000, 10));
+        // Single flight would hold back the requests below while this worker runs, whatever the charge.
+        AwaitWorker(worker);
 
         for (int n = 9; n <= 10; n++) chain.Execute(B(n), commit: true);
         Assert.That(RequestsStartNoCopy(chain, 10, probe, 1), Is.True, "two blocks past the failed attempt, within the interval");
@@ -1890,10 +1895,13 @@ public class ArkivChainTests
         // Queued at 12; a reorg to a sibling of 7 lands before the copy takes the execution lock.
         object executionLock = ExecutionLock(chain);
         int callsAfterReorg;
+        Task worker;
         Monitor.Enter(executionLock);
         try
         {
             Assert.That(chain.ServedCopy(12), Is.Null);
+            worker = CopyWorker(chain);
+            Assert.That(worker.IsCompleted, Is.False, "the copy waits for the execution lock");
             chain.Execute(fork7, commit: true);
             callsAfterReorg = probe.Calls;
         }
@@ -1903,6 +1911,8 @@ public class ArkivChainTests
         }
 
         Assert.That(() => logger.Containing("its head 7 is below the requested block 12").Length, Is.EqualTo(1).After(10_000, 10));
+        // Single flight would hold back the requests below while this worker runs, whatever the charge.
+        AwaitWorker(worker);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chain.Head, Is.EqualTo((7UL, fork7.Hash!)));
@@ -1911,6 +1921,65 @@ public class ArkivChainTests
         }
         // The attempt still counts at 12, the head it was queued at, so a request at the new head starts nothing.
         Assert.That(RequestsStartNoCopy(chain, 7, probe, callsAfterReorg), Is.True);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void A_copy_attempted_below_its_queued_head_is_charged_at_its_block(bool fails)
+    {
+        SpaceProbe probe = new();
+        LevelLogger logger = new();
+        ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
+        config.ServedCopyAge = 5;
+        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree), logger.Manager, probe.Probe);
+        for (int n = 1; n <= 12; n++) chain.Execute(B(n), commit: true);
+        Block tip = RabdiFixture.Sibling(B(7));
+        _tree[tip.Hash!] = tip;
+
+        // Queued at 12 for a copy at 5 or later; a reorg to a sibling of 7 lands before the copy takes the execution
+        // lock, so the copy is made, or fails for want of space, at 7.
+        object executionLock = ExecutionLock(chain);
+        Task worker;
+        Monitor.Enter(executionLock);
+        try
+        {
+            Assert.That(chain.ServedCopy(5), Is.Null);
+            worker = CopyWorker(chain);
+            Assert.That(worker.IsCompleted, Is.False, "the copy waits for the execution lock");
+            chain.Execute(tip, commit: true);
+            if (fails) probe.Available = 0;
+        }
+        finally
+        {
+            Monitor.Exit(executionLock);
+        }
+        AwaitWorker(worker);
+        probe.Available = long.MaxValue;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(logger.Containing("making a store copy to serve at block 7 failed"), Has.Length.EqualTo(fails ? 1 : 0));
+            Assert.That(chain.ServedCopy(5)?.Hash, Is.EqualTo(fails ? null : tip.Hash), "the copy at 7, when it was made");
+        }
+
+        for (int n = 8; n <= 12; n++)
+        {
+            tip = RabdiFixture.OnParent(B(n), tip);
+            _tree[tip.Hash!] = tip;
+            chain.Execute(tip, commit: true);
+            // The checkpoint at 10 consults the space probe too, so the count is read here.
+            if (n == 11) Assert.That(RequestsStartNoCopy(chain, 11, probe, probe.Calls), Is.True, "four blocks past the attempt at 7");
+        }
+
+        // Five blocks past the attempt at 7: had it kept the charge at 12, the queued head, none would start before 17.
+        // The same request again after a failure; after the copy at 7, one that copy cannot serve.
+        int calls = probe.Calls;
+        ulong request = fails ? 5UL : 12UL;
+        Assert.That(chain.ServedCopy(request), Is.Null);
+        Task next = CopyWorker(chain);
+        Assert.That(next, Is.Not.SameAs(worker), "a copy is started at 12");
+        AwaitWorker(next);
+        ArkivStoreCopy? copy = chain.ServedCopy(request);
+        Assert.That((copy?.Number, copy?.Hash, probe.Calls), Is.EqualTo(((ulong?)12, tip.Hash, calls + 1)));
     }
 
     [Test]
@@ -2005,11 +2074,15 @@ public class ArkivChainTests
     }
 
     /// <summary>Waits for the served-copy worker started last, so that what follows sees that attempt over.</summary>
-    private static void AwaitCopy(ArkivChain chain)
-    {
-        Task copying = (Task)typeof(ArkivChain).GetField("_copying", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
-        Assert.That(copying.Wait(TimeSpan.FromMinutes(1)), Is.True, "the copy worker finished");
-    }
+    private static void AwaitCopy(ArkivChain chain) => AwaitWorker(CopyWorker(chain));
+
+    /// <summary>Waits for <paramref name="worker"/>: once it is over, single flight no longer holds back a request.</summary>
+    private static void AwaitWorker(Task worker) =>
+        Assert.That(worker.Wait(TimeSpan.FromMinutes(1)), Is.True, "the copy worker finished");
+
+    /// <summary>The served-copy worker started last.</summary>
+    private static Task CopyWorker(ArkivChain chain) =>
+        (Task)typeof(ArkivChain).GetField("_copying", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
 
     /// <summary>The lock every store operation takes; a test holding it keeps a queued copy from starting.</summary>
     private static object ExecutionLock(ArkivChain chain) =>

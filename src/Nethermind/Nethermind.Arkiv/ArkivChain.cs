@@ -1931,7 +1931,7 @@ public sealed class ArkivChain : IDisposable
     // The copy before the newest, kept readable for peers still fetching it.
     private ArkivStoreCopy? _servedBefore;
     private bool _servedLoaded;
-    // The head at the last copy started, or the block of the newest copy made, whichever is later.
+    // Where the last copy attempt is charged: the head it was queued at, then the block it copied or tried to copy.
     private ulong? _lastCopyAttempt;
     private Task _copying = Task.CompletedTask;
 
@@ -1943,9 +1943,11 @@ public sealed class ArkivChain : IDisposable
     /// A copy older than an asker can use is replaced by one made at the head in the background, and the asker asks again.
     /// A copy is several gigabytes, so a new one is started at most once every <see cref="IArkivConfig.ServedCopyAge"/>
     /// blocks, whether the last one succeeded or failed, and only one runs at a time: peers asking for ever newer ones, or
-    /// asking again after a failure, cannot keep the node copying. An attempt is charged at the head when it is queued
-    /// and, as it ends, at the block it copied or tried to copy. That gate lives as long as the process: after a restart
-    /// it is rebuilt from the newest completed copy alone, so a failed attempt before the restart does not delay the next.
+    /// asking again after a failure, cannot keep the node copying. An attempt is charged at the head when it is queued.
+    /// One that goes on to copy is charged instead, as it ends, at the block it copied or tried to copy, which a reorg
+    /// can have taken below the queued head; one that copies nothing keeps its queued charge. That gate lives as long as
+    /// the process: after a restart it is rebuilt from the newest completed copy alone, so a failed attempt before the
+    /// restart does not delay the next.
     /// </remarks>
     public ArkivStoreCopy? ServedCopy(ulong minNumber)
     {
@@ -2020,7 +2022,7 @@ public sealed class ArkivChain : IDisposable
             {
                 if (_served?.Hash != copy.Hash) _servedBefore = _served;
                 _served = copy;
-                _lastCopyAttempt = Math.Max(_lastCopyAttempt ?? 0, copy.Number);
+                _lastCopyAttempt = copy.Number;
                 foreach (string old in Directory.GetDirectories(ServedRoot))
                 {
                     if (old == _served.Directory || old == _servedBefore?.Directory) continue;
@@ -2032,11 +2034,12 @@ public sealed class ArkivChain : IDisposable
         }
         catch (Exception e)
         {
-            // Charged at the block it tried to copy, which can be past the head it was queued at: the next attempt waits
-            // ServedCopyAge blocks from there. Set before this attempt ends, so no request in between starts another.
+            // Charged at the block it tried to copy, past the head it was queued at or, after a reorg, below it: the next
+            // attempt waits ServedCopyAge blocks from there. Set before this attempt ends, so no request in between starts
+            // another. An attempt refused before it copied anything keeps the head it was queued at.
             if (attempted is { } height)
             {
-                lock (_servedLock) _lastCopyAttempt = Math.Max(_lastCopyAttempt ?? 0, height);
+                lock (_servedLock) _lastCopyAttempt = height;
             }
             if (_logger.IsError) _logger.Error($"Arkiv: making a store copy to serve{(attempted is { } at ? $" at block {at}" : string.Empty)} failed", e);
         }

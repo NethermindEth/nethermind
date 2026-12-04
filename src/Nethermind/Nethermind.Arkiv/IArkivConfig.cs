@@ -37,7 +37,7 @@ public interface IArkivConfig : IConfig
     [ConfigItem(Description = "Maximum total size in bytes accepted in a peer's state-sync manifest.", DefaultValue = "68719476736")]
     long MaxStateSyncBytes { get; set; }
 
-    [ConfigItem(Description = "The fewest blocks between two attempts to make a store copy to serve to peers that state-sync (a copy is several GB). An attempt counts at the head it was queued at and at the block it copied or tried to copy, whether it succeeded or failed; after a restart the count starts from the newest completed copy. A new one is made, at the head, when a peer needs a newer copy than the last; none starts while one is running or for a request past the head, none is made if the head has fallen below the request by then, and a copy is refused before it starts when the drive lacks free space for the store.", DefaultValue = "64")]
+    [ConfigItem(Description = "The fewest blocks between two attempts to make a store copy to serve to peers that state-sync (a copy is several GB). An attempt counts at the head it was queued at; one that goes on to copy then counts at the block it copied or tried to copy instead, whether it succeeded or failed, even below the queued head after a reorg; after a restart the count starts from the newest completed copy. A new one is made, at the head, when a peer needs a newer copy than the last; none starts while one is running or for a request past the head, none is made if the head has fallen below the request by then, and a copy is refused before it starts when the drive lacks free space for the store.", DefaultValue = "64")]
     ulong ServedCopyAge { get; set; }
 }
 
