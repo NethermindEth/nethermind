@@ -22,7 +22,7 @@ namespace Nethermind.Evm;
 public sealed class BalDataMeter
 {
     private readonly HashSet<AddressAsKey> _meteredAddresses = [with(AddressAsKey.EqualityComparer)];
-    private readonly HashSet<StorageCell> _meteredStorageKeys = [with(StorageCell.EqualityComparer)];
+    private HashSet<StorageCell>? _meteredStorageKeys;
     [InlineArray(16)]
     private struct AddressHints
     {
@@ -78,7 +78,7 @@ public sealed class BalDataMeter
 #endif
         // Trimmed after a large transaction so later resets do not keep walking its buckets.
         _meteredAddresses.ClearAndTrim();
-        _meteredStorageKeys.ClearAndTrim();
+        _meteredStorageKeys?.ClearAndTrim();
         return this;
     }
 
@@ -180,9 +180,10 @@ public sealed class BalDataMeter
 
     private bool TryMeterOtherSlot(in StorageCell cell)
     {
-        if (!_meteredStorageKeys.Add(cell)) return true;
+        HashSet<StorageCell> keys = _meteredStorageKeys ??= [with(StorageCell.EqualityComparer)];
+        if (!keys.Add(cell)) return true;
         if (TryMeter(Eip8279Constants.StorageKeyBytes)) return true;
-        _meteredStorageKeys.Remove(cell);
+        keys.Remove(cell);
         return false;
     }
 }
