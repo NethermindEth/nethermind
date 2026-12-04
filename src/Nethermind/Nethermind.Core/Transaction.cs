@@ -277,12 +277,6 @@ namespace Nethermind.Core
         /// </summary>
         public TxFrame[]? Frames { get; set; }
 
-        /// <summary>
-        /// List of protocol-validated signatures available to a frame transaction.
-        /// https://eips.ethereum.org/EIPS/eip-8141
-        /// </summary>
-        public TxFrameSignature[]? FrameSignatures { get; set; }
-
         /// <summary>The EIP-8141 expiry deadline recovered from storage, for a transaction reloaded without
         /// its frames. Null for every in-memory transaction, which carries the deadline in its frames.</summary>
         public virtual ulong? PersistedExpiryDeadline => null;
@@ -411,7 +405,6 @@ namespace Nethermind.Core
                 obj._size = default;
                 obj.AuthorizationList = default;
                 obj.Frames = default;
-                obj.FrameSignatures = default;
                 obj.NonceKeys = default;
                 obj.FrameCalldataStats = default;
 
@@ -460,7 +453,6 @@ namespace Nethermind.Core
             tx._size = _size;
             tx.AuthorizationList = AuthorizationList;
             tx.Frames = Frames;
-            tx.FrameSignatures = FrameSignatures;
             tx.NonceKeys = NonceKeys;
             tx.FrameCalldataStats = FrameCalldataStats;
         }

@@ -15,14 +15,12 @@ using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.Container;
-using Nethermind.Crypto;
 using Nethermind.Evm;
 using Nethermind.Evm.State;
 using Nethermind.Blockchain;
 using Nethermind.Blockchain.Tracing;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
-using Nethermind.Serialization.Rlp;
 using Nethermind.Specs;
 using Nethermind.Specs.Forks;
 using Nethermind.Specs.Test;
@@ -43,10 +41,10 @@ public partial class EthRpcModuleTests
         MaxPriorityFeePerGas = 0,
         Frames =
         [
-            new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment },
+            PlaceholderProofFrame(),
+            new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, Data = new byte[] { 0 } },
             new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = new Address("0x000000000000000000000000000000000000dead"), Value = 1 },
         ],
-        Signatures = [new FrameSignatureForRpc { Scheme = TxFrameSignature.SchemeSecp256k1 }],
     };
 
     private static FrameTransactionForRpc UnsignedFrameRequest() => new()
@@ -57,10 +55,21 @@ public partial class EthRpcModuleTests
         MaxPriorityFeePerGas = 0,
         Frames =
         [
-            new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000 },
+            PlaceholderProofFrame(FrameTxTestFrames.Secp256k1ProofGas),
+            new FrameForRpc { Mode = (byte)FrameMode.Verify, Flags = (byte)FrameFlags.ApproveExecutionAndPayment, ExecutionGas = 50_000, Data = new byte[] { 0 } },
             new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB, ExecutionGas = 50_000 },
         ],
-        Signatures = [new FrameSignatureForRpc { Scheme = TxFrameSignature.SchemeSecp256k1 }],
+    };
+
+    /// <summary>A secp256k1 proof frame by the requests' sender over the signature hash, holding a zeroed signature of
+    /// the right length: a simulation takes its claim as holding, and its intrinsic cost is the signed one's.</summary>
+    private static FrameForRpc PlaceholderProofFrame(ulong? executionGas = null) => new()
+    {
+        Mode = (byte)FrameMode.Proof,
+        Target = Eip8141Constants.Secp256k1VerifierAddress,
+        ExecutionGas = executionGas,
+        StateGas = 0,
+        Data = FrameTxTestFrames.ProofData(TestItem.AddressC.Bytes, default, new byte[Eip8141Constants.Secp256k1ProofLength]),
     };
 
     [Test]
@@ -74,7 +83,8 @@ public partial class EthRpcModuleTests
         foreach (FrameForRpc frame in request.Frames!)
         {
             if (explicitDimension == 1) frame.ExecutionGas = 50_000;
-            if (explicitDimension == 2) frame.StateGas = 200_000;
+            // A proof frame's state limit is zero.
+            if (explicitDimension == 2 && frame.Mode != (byte)FrameMode.Proof) frame.StateGas = 200_000;
         }
 
         string response = await ctx.Test.TestEthRpc(method, request, "latest");
@@ -93,7 +103,7 @@ public partial class EthRpcModuleTests
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc request = FrameGasRequest();
-        request.Frames![1].Mode = byte.MaxValue;
+        request.Frames![2].Mode = byte.MaxValue;
         object? stateOverride = stateOverrideKind switch
         {
             "conflictingStorage" => new Dictionary<string, object> { [TestItem.AddressD.ToString()] = new { state = new { }, stateDiff = new { } } },
@@ -127,7 +137,7 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc request = FrameGasRequest();
         request.MaxFeePerGas = 1_000_000_000;
-        if (explicitExecution) request.Frames![1].ExecutionGas = 50_000;
+        if (explicitExecution) request.Frames![2].ExecutionGas = 50_000;
 
         string response = await ctx.Test.TestEthRpc("eth_fillTransaction", request);
 
@@ -136,11 +146,13 @@ public partial class EthRpcModuleTests
         JToken frames = parsed["result"]!["tx"]!["frames"]!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(frames[0]!["executionGas"]!.Value<string>(), Is.EqualTo("0x64"));
+            Assert.That(frames[0]!["executionGas"]!.Value<string>(), Is.EqualTo($"0x{FrameTxTestFrames.Secp256k1ProofGas:x}"), "a proof frame is sized to its verifier");
             Assert.That(frames[0]!["stateGas"]!.Value<string>(), Is.EqualTo("0x0"));
-            Assert.That(frames[1]!["executionGas"]!.Value<string>(), Is.EqualTo(explicitExecution ? "0xc350" : "0xbb8"));
-            Assert.That(frames[1]!["stateGas"]!.Value<string>(), Is.EqualTo("0x2cd30"));
-            Assert.That(request.Frames![0].ExecutionGas, Is.Null, "RPC serialization must not mutate the caller's request");
+            Assert.That(frames[1]!["executionGas"]!.Value<string>(), Is.EqualTo("0x64"));
+            Assert.That(frames[1]!["stateGas"]!.Value<string>(), Is.EqualTo("0x0"));
+            Assert.That(frames[2]!["executionGas"]!.Value<string>(), Is.EqualTo(explicitExecution ? "0xc350" : "0xbb8"));
+            Assert.That(frames[2]!["stateGas"]!.Value<string>(), Is.EqualTo("0x2cd30"));
+            Assert.That(request.Frames![1].ExecutionGas, Is.Null, "RPC serialization must not mutate the caller's request");
         }
 
         FrameTransactionForRpc filled = FrameGasRequest();
@@ -160,12 +172,12 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc request = FrameGasRequest();
         if (method is "eth_createAccessList" or "eth_fillTransaction") request.MaxFeePerGas = 1_000_000_000;
-        request.Frames![1].ExecutionGas = stateGas ? 50_000UL : 0;
-        request.Frames[1].StateGas = stateGas ? 0 : 200_000UL;
+        request.Frames![2].ExecutionGas = stateGas ? 50_000UL : 0;
+        request.Frames[2].StateGas = stateGas ? 0 : 200_000UL;
 
         string response = await ctx.Test.TestEthRpc(method, request);
 
-        Assert.That(JToken.Parse(response)["error"]!["message"]!.Value<string>(), Does.Contain("frame 1 failed: OutOfGas"));
+        Assert.That(JToken.Parse(response)["error"]!["message"]!.Value<string>(), Does.Contain("frame 2 failed: OutOfGas"));
     }
 
     [TestCase("eth_call", true)]
@@ -185,7 +197,7 @@ public partial class EthRpcModuleTests
         else blockOverride = JsonSerializer.Deserialize<object>($$"""{"gasLimit":"0x{{ctx.Test.RpcConfig.GasCap!.Value + 1:x}}"}""");
         FrameTransactionForRpc omitted = FrameGasRequest();
         FrameTransactionForRpc explicitLimits = FrameGasRequest();
-        foreach (FrameForRpc frame in explicitLimits.Frames!) (frame.ExecutionGas, frame.StateGas) = (50_000UL, 200_000UL);
+        foreach (FrameForRpc frame in explicitLimits.Frames![1..]) (frame.ExecutionGas, frame.StateGas) = (50_000UL, 200_000UL);
         if (method == "eth_createAccessList") omitted.MaxFeePerGas = explicitLimits.MaxFeePerGas = 1_000_000_000;
 
         string expected = await ctx.Test.TestEthRpc(method, missingState ? [explicitLimits, "latest"] : [explicitLimits, "latest", null, blockOverride]);
@@ -208,7 +220,7 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc omitted = FrameGasRequest();
         FrameTransactionForRpc explicitLimits = FrameGasRequest();
-        foreach (FrameForRpc frame in explicitLimits.Frames!) (frame.ExecutionGas, frame.StateGas) = (50_000UL, 200_000UL);
+        foreach (FrameForRpc frame in explicitLimits.Frames![1..]) (frame.ExecutionGas, frame.StateGas) = (50_000UL, 200_000UL);
         foreach (FrameTransactionForRpc request in new[] { omitted, explicitLimits })
             (request.MaxFeePerGas, request.MaxPriorityFeePerGas) = (null, 1);
         object overrides = FrameTargetCode(omitted, RevertsWithoutGasPrice);
@@ -232,7 +244,7 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc omitted = FrameGasRequest();
         FrameTransactionForRpc explicitLimits = FrameGasRequest();
-        foreach (FrameForRpc frame in explicitLimits.Frames!) (frame.ExecutionGas, frame.StateGas) = (50_000UL, 200_000UL);
+        foreach (FrameForRpc frame in explicitLimits.Frames![1..]) (frame.ExecutionGas, frame.StateGas) = (50_000UL, 200_000UL);
         object overrides = FrameTargetCode(omitted, RevertsWithoutGasPrice);
 
         string expected = await ctx.Test.TestEthRpc("eth_createAccessList", explicitLimits, "latest", overrides);
@@ -251,17 +263,17 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc request = FrameGasRequest();
         if (method == "eth_createAccessList") request.MaxFeePerGas = 1_000_000_000;
-        Address contract = request.Frames![1].Target!;
-        request.Frames[1].Value = 0;
-        request.Frames[1].Flags = atomic ? (byte)FrameFlags.AtomicBatch : (byte)0;
-        request.Frames = [request.Frames[0], request.Frames[1], new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = contract, Data = new byte[] { 1 } }];
+        Address contract = request.Frames![2].Target!;
+        request.Frames[2].Value = 0;
+        request.Frames[2].Flags = atomic ? (byte)FrameFlags.AtomicBatch : (byte)0;
+        request.Frames = [.. request.Frames, new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = contract, Data = new byte[] { 1 } }];
         // The first call requires zero storage and writes one; the second requires one. Each probe must restore state before replaying the batch.
         object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{contract}}}":{"code":"0x366013575f5415600d575f5ffd5b60015f55005b5f54600114601f575f5ffd5b00"}}""")!;
 
         if (catchesInnerFailure)
         {
             Address wrapper = TestItem.AddressD;
-            request.Frames[1].Target = wrapper;
+            request.Frames[2].Target = wrapper;
             byte[] code = Prepare.EvmCode.Call(contract, 1_000_000).Op(Instruction.POP).Op(Instruction.STOP).Done;
             string wrapperCode = Convert.ToHexString(code);
             overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{wrapper}}}":{"code":"0x{{{wrapperCode}}}"},"{{{contract}}}":{"code":"0x366013575f5415600d575f5ffd5b60015f55005b5f54600114601f575f5ffd5b00"}}""")!;
@@ -281,10 +293,10 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc request = FrameGasRequest();
         request.MaxFeePerGas = 1_000_000_000;
-        FrameForRpc verify = request.Frames![0];
+        FrameForRpc[] prefix = request.Frames![..2];
         request.Frames = new FrameForRpc[Eip8141Constants.MaxFrames];
-        request.Frames[0] = verify;
-        for (int i = 1; i < request.Frames.Length; i++)
+        prefix.CopyTo(request.Frames, 0);
+        for (int i = prefix.Length; i < request.Frames.Length; i++)
             request.Frames[i] = new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = TestItem.AddressB };
 
         string response = await ctx.Test.TestEthRpc("eth_fillTransaction", request);
@@ -302,11 +314,11 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         ctx.Test.RpcConfig.EstimateErrorMargin = 0;
         FrameTransactionForRpc request = FrameGasRequest();
-        Address loop = request.Frames![1].Target!;
-        FrameForRpc verify = request.Frames[0];
+        Address loop = request.Frames![2].Target!;
+        FrameForRpc[] prefix = request.Frames[..2];
         request.Frames = new FrameForRpc[Eip8141Constants.MaxFrames];
-        request.Frames[0] = verify;
-        for (int i = 1; i < request.Frames.Length; i++)
+        prefix.CopyTo(request.Frames, 0);
+        for (int i = prefix.Length; i < request.Frames.Length; i++)
             request.Frames[i] = new FrameForRpc { Mode = (byte)FrameMode.Sender, Target = loop };
         if (lastFrameNeedsHeadroom) request.Frames[^1].Target = TestItem.AddressD;
         // A 512-iteration loop: an exact search on every frame needs more probes than the estimator allows. The
@@ -339,7 +351,7 @@ public partial class EthRpcModuleTests
         FrameTransactionForRpc request = FrameGasRequest();
         // Reverts unless NUMBER is the requested block, as it is for the gas estimate itself.
         string number = ctx.Test.BlockTree.Head!.Number.ToString("x16");
-        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.Frames![1].Target}}}":{"code":"0x4367{{{number}}}146011575f5ffd5b00"}}""")!;
+        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.Frames![2].Target}}}":{"code":"0x4367{{{number}}}146011575f5ffd5b00"}}""")!;
 
         string response = await ctx.Test.TestEthRpc("eth_estimateGas", request, "latest", overrides);
 
@@ -392,14 +404,14 @@ public partial class EthRpcModuleTests
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc request = FrameGasRequest();
-        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.Frames![1].Target}}}":{"code":"{{{code}}}"}}""")!;
+        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.Frames![2].Target}}}":{"code":"{{{code}}}"}}""")!;
 
         string response = await ctx.Test.TestEthRpc("eth_estimateGas", request, "latest", overrides);
 
         JToken rpcError = JToken.Parse(response)["error"]!;
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(rpcError["message"]!.Value<string>(), Does.Contain($"frame 1 failed: {error}"));
+            Assert.That(rpcError["message"]!.Value<string>(), Does.Contain($"frame 2 failed: {error}"));
             Assert.That(rpcError["code"]!.Value<int>(), Is.EqualTo(errorCode));
         }
     }
@@ -429,16 +441,16 @@ public partial class EthRpcModuleTests
         FrameTransactionForRpc request = FrameGasRequest();
         request.MaxFeePerGas = 2;
         request.MaxPriorityFeePerGas = 1;
-        if (executionHeavy) request.Frames![1].Value = 0;
+        if (executionHeavy) request.Frames![2].Value = 0;
         if (explicitLimits)
         {
-            (request.Frames![0].ExecutionGas, request.Frames[0].StateGas) = (50_000, 0);
-            (request.Frames[1].ExecutionGas, request.Frames[1].StateGas) = executionHeavy ? (400_000UL, 0UL) : (50_000UL, 200_000UL);
+            (request.Frames![1].ExecutionGas, request.Frames[1].StateGas) = (50_000, 0);
+            (request.Frames[2].ExecutionGas, request.Frames[2].StateGas) = executionHeavy ? (400_000UL, 0UL) : (50_000UL, 200_000UL);
         }
         // The loop consumes a substantial share of the payer's affordable execution budget.
         string code = executionHeavy ? "0x3a60011415601557612ee05b6001900380600b57005b5f5ffd" : "0x3a60011415600957005b5f5ffd";
         // The second frame requires the requested effective GASPRICE of one.
-        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.From}}}":{"balance":"{{{balance}}}"},"{{{request.Frames![1].Target}}}":{"code":"{{{code}}}"}}""")!;
+        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.From}}}":{"balance":"{{{balance}}}"},"{{{request.Frames![2].Target}}}":{"code":"{{{code}}}"}}""")!;
         object blockOverride = JsonSerializer.Deserialize<object>("""{"baseFeePerGas":"0x0"}""")!;
 
         string response = await ctx.Test.TestEthRpc("eth_estimateGas", request, "latest", overrides, blockOverride);
@@ -461,11 +473,11 @@ public partial class EthRpcModuleTests
         }
         if (explicitLimits)
         {
-            (request.Frames![0].ExecutionGas, request.Frames[0].StateGas) = (50_000, 0);
-            (request.Frames[1].ExecutionGas, request.Frames[1].StateGas) = (50_000, 200_000);
+            (request.Frames![1].ExecutionGas, request.Frames[1].StateGas) = (50_000, 0);
+            (request.Frames[2].ExecutionGas, request.Frames[2].StateGas) = (50_000, 200_000);
         }
         int gasPrice = baseFee + (blobFeeSurplus ? 5 : 2);
-        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.From}}}":{"balance":"{{{OneEther}}}"},"{{{request.Frames![1].Target}}}":{"code":"0x6004b060801c3a60{{{gasPrice:x2}}}141517601057005b5f5ffd"}}""")!;
+        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.From}}}":{"balance":"{{{OneEther}}}"},"{{{request.Frames![2].Target}}}":{"code":"0x6004b060801c3a60{{{gasPrice:x2}}}141517601057005b5f5ffd"}}""")!;
         object blockOverride = JsonSerializer.Deserialize<object>($$"""{"baseFeePerGas":"0x{{baseFee:x}}","blobBaseFee":"0x1"}""")!;
 
         string response = await ctx.Test.TestEthRpc(method, request, "latest", overrides, blockOverride);
@@ -484,7 +496,7 @@ public partial class EthRpcModuleTests
         request.BlobVersionedHashes = [Bytes.FromHexString("0x0100000000000000000000000000000000000000000000000000000000000000")];
         const string loopOf312kGas = "0x612ee05b600190038060035700";
         const string balanceCoveringOnlyTheCallBudget = "0xf00000";
-        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.From}}}":{"balance":"{{{balanceCoveringOnlyTheCallBudget}}}"},"{{{request.Frames![1].Target}}}":{"code":"{{{loopOf312kGas}}}"}}""")!;
+        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.From}}}":{"balance":"{{{balanceCoveringOnlyTheCallBudget}}}"},"{{{request.Frames![2].Target}}}":{"code":"{{{loopOf312kGas}}}"}}""")!;
         object blockOverride = JsonSerializer.Deserialize<object>("""{"baseFeePerGas":"0x0","blobBaseFee":"0x1"}""")!;
 
         string response = await ctx.Test.TestEthRpc(method, request, "latest", overrides, blockOverride);
@@ -499,11 +511,11 @@ public partial class EthRpcModuleTests
         FrameTransactionForRpc request = FrameGasRequest();
         request.MaxFeePerGas = 2;
         request.MaxPriorityFeePerGas = 1;
-        request.Frames![1].Value = 0;
+        request.Frames![2].Value = 0;
         if (explicitLimits)
         {
-            (request.Frames[0].ExecutionGas, request.Frames[0].StateGas) = (400_000, 0);
-            (request.Frames[1].ExecutionGas, request.Frames[1].StateGas) = (5_000, 0);
+            (request.Frames[1].ExecutionGas, request.Frames[1].StateGas) = (400_000, 0);
+            (request.Frames[2].ExecutionGas, request.Frames[2].StateGas) = (5_000, 0);
         }
         // The verifier needs more gas than an affordable even split gives it before APPROVE can be reached.
         object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.From}}}":{"balance":"0xf4240","code":"0x612ee05b60019003806003575060035f5faa"}}""")!;
@@ -524,11 +536,11 @@ public partial class EthRpcModuleTests
         FrameTransactionForRpc request = FrameGasRequest();
         if (explicitLimits)
         {
-            (request.Frames![0].ExecutionGas, request.Frames[0].StateGas) = (50_000, 0);
-            (request.Frames[1].ExecutionGas, request.Frames[1].StateGas) = (50_000, 200_000);
+            (request.Frames![1].ExecutionGas, request.Frames[1].StateGas) = (50_000, 0);
+            (request.Frames[2].ExecutionGas, request.Frames[2].StateGas) = (50_000, 200_000);
         }
         // Revert unless BLOBBASEFEE equals the overridden value.
-        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.Frames![1].Target}}}":{"code":"0x4a600214600a575f5ffd5b00"}}""")!;
+        object overrides = JsonSerializer.Deserialize<object>($$$"""{"{{{request.Frames![2].Target}}}":{"code":"0x4a600214600a575f5ffd5b00"}}""")!;
         object blockOverride = JsonSerializer.Deserialize<object>("""{"blobBaseFee":"0x2"}""")!;
 
         string response = await ctx.Test.TestEthRpc(method, request, "0x0", overrides, blockOverride);
@@ -566,7 +578,7 @@ public partial class EthRpcModuleTests
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc request = FrameGasRequest();
-        request.Frames![1].ExecutionGas = Eip7825Constants.DefaultTxGasLimitCap + 1;
+        request.Frames![2].ExecutionGas = Eip7825Constants.DefaultTxGasLimitCap + 1;
 
         string response = await ctx.Test.TestEthRpc("eth_estimateGas", request, "latest");
 
@@ -587,13 +599,13 @@ public partial class EthRpcModuleTests
     }
 
     [Test]
-    public async Task FrameRpc_SimulateValidation_SkipsProtocolSignatureChecks([Values] bool placeholder, [Values] bool validation)
+    public async Task FrameRpc_SimulateValidation_TakesAnUnprovenClaimAsHolding([Values] bool emptyProof, [Values] bool validation)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc transaction = UnsignedFrameRequest();
         transaction.Gas = 200_000;
         transaction.MaxFeePerGas = 1_000_000_000;
-        if (!placeholder) transaction.Signatures![0].Signature = new byte[TxFrameSignature.Secp256k1SignatureLength];
+        if (emptyProof) transaction.Frames![0].Data = FrameTxTestFrames.ProofData(TestItem.AddressC.Bytes, default, []);
         object payload = new { blockStateCalls = new[] { new { calls = new[] { transaction } } }, validation };
 
         string response = await ctx.Test.TestEthRpc("eth_simulateV1", payload);
@@ -608,21 +620,16 @@ public partial class EthRpcModuleTests
 
     [Test]
     public async Task FrameRpc_SimulateValidation_RetainsOtherChecks(
-        [Values("nonce", "signatureLength", "recoveryId", "verify")] string invalid, [Values] bool validation)
+        [Values("nonce", "proofWithoutClaim", "zeroProofKey", "verify")] string invalid, [Values] bool validation)
     {
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         FrameTransactionForRpc transaction = UnsignedFrameRequest();
         transaction.Gas = 200_000;
         transaction.MaxFeePerGas = 1_000_000_000;
         if (invalid == "nonce") transaction.Nonce = 100;
-        if (invalid == "signatureLength") transaction.Signatures![0].Signature = new byte[64];
-        if (invalid == "recoveryId")
-        {
-            byte[] signature = new byte[65];
-            signature[0] = 27;
-            transaction.Signatures![0].Signature = signature;
-        }
-        if (invalid == "verify") transaction.Signatures![0].Signer = TestItem.AddressB;
+        if (invalid == "proofWithoutClaim") transaction.Frames![0].Data = new byte[TxFrame.ClaimLength - 1];
+        if (invalid == "zeroProofKey") transaction.Frames![0].Data = FrameTxTestFrames.ProofData(Address.Zero.Bytes, default, []);
+        if (invalid == "verify") transaction.Frames![0].Data = FrameTxTestFrames.ProofData(TestItem.AddressB.Bytes, default, []);
         object payload = new { blockStateCalls = new[] { new { calls = new[] { transaction } } }, validation };
 
         string response = await ctx.Test.TestEthRpc("eth_simulateV1", payload);
@@ -641,8 +648,8 @@ public partial class EthRpcModuleTests
         string error = invalid switch
         {
             "nonce" => "nonce",
-            "signatureLength" => "signature has the wrong length",
-            "recoveryId" => "recovery id",
+            "proofWithoutClaim" => FrameTxValidation.ProofFrameWithoutClaim,
+            "zeroProofKey" => FrameTxValidation.ProofFrameZeroKey,
             _ => "VERIFY frame reverted"
         };
         Assert.That(parsed["error"]!["message"]!.Value<string>(), Does.Contain(error), response);
@@ -675,7 +682,7 @@ public partial class EthRpcModuleTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(call["status"]!.Value<string>(), Is.EqualTo("0x1"));
-                Assert.That(frames, Has.Count.EqualTo(2));
+                Assert.That(frames, Has.Count.EqualTo(3));
                 foreach (JToken frame in frames)
                 {
                     Assert.That(frame["status"]!.Value<string>(), Is.EqualTo("0x1"));
@@ -689,12 +696,38 @@ public partial class EthRpcModuleTests
         }
         if (method == "eth_fillTransaction")
         {
-            using (Assert.EnterMultipleScope())
-            {
-                Assert.That((JArray)parsed["result"]!["tx"]!["frames"]!, Has.Count.EqualTo(2));
-                Assert.That((JArray)parsed["result"]!["tx"]!["signatures"]!, Has.Count.EqualTo(1));
-            }
+            Assert.That((JArray)parsed["result"]!["tx"]!["frames"]!, Has.Count.EqualTo(3));
         }
+    }
+
+    /// <summary>A simulation takes an unproven claim as holding, but not one whose proof frame cannot pay for its
+    /// verifier.</summary>
+    [Test]
+    public async Task FrameRpc_ProofFrameBelowTheVerifierCost_FailsItsClaim([Values("eth_call", "eth_estimateGas")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc transaction = UnsignedFrameRequest();
+        transaction.Frames![0].ExecutionGas = FrameTxTestFrames.Secp256k1ProofGas - 1;
+
+        string response = await ctx.Test.TestEthRpc(method, transaction);
+
+        Assert.That(JToken.Parse(response)["error"]?["message"]?.Value<string>(), Does.Contain(FrameTxValidation.ProofClaimDoesNotHold), response);
+    }
+
+    /// <summary>A proof frame may not carry state gas, so filling one that omits it leaves it at zero.</summary>
+    [Test]
+    public async Task FrameGas_ProofFrameOmittingStateGas_IsFilledWithNone([Values("eth_call", "eth_estimateGas", "eth_fillTransaction")] string method)
+    {
+        using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
+        FrameTransactionForRpc request = FrameGasRequest();
+        request.MaxFeePerGas = 1_000_000_000;
+        request.Frames![0].StateGas = null;
+
+        string response = await ctx.Test.TestEthRpc(method, request);
+
+        JToken parsed = JToken.Parse(response);
+        Assert.That(parsed["error"], Is.Null, response);
+        if (method == "eth_fillTransaction") Assert.That(parsed["result"]!["tx"]!["frames"]![0]!["stateGas"]!.Value<string>(), Is.EqualTo("0x0"));
     }
 
     [Test]
@@ -714,8 +747,8 @@ public partial class EthRpcModuleTests
         using Context ctx = await Context.Create(new TestSpecProvider(Eip8141Prototype.Instance));
         ctx.Test.RpcConfig.GasCap = gasCap;
         FrameTransactionForRpc transaction = UnsignedFrameRequest();
-        transaction.Frames![0].ExecutionGas = 25_000;
-        transaction.Frames[1].ExecutionGas = 15_000;
+        transaction.Frames![1].ExecutionGas = 25_000;
+        transaction.Frames[2].ExecutionGas = 15_000;
         if (!fillStateGas)
         {
             foreach (FrameForRpc frame in transaction.Frames) frame.StateGas = 0;
@@ -750,15 +783,10 @@ public partial class EthRpcModuleTests
         foreach (FrameForRpc frame in placeholder.Frames!) frame.StateGas = 0;
         foreach (FrameForRpc frame in signed.Frames!) frame.StateGas = 0;
         signed.Nonce = ctx.Test.ReadOnlyState.GetNonce(TestItem.AddressC);
-        signed.Signatures![0].Signature = new byte[TxFrameSignature.Secp256k1SignatureLength];
         Transaction tx = signed.ToTransaction().Data!;
         tx.ChainId = ctx.Test.Bridge.GetChainId();
-        ValueHash256 sigHash = FrameTxSigHash.ComputeValue(tx);
-        Signature signature = new Ecdsa().Sign(TestItem.PrivateKeyC, in sigHash);
-        byte[] vrs = new byte[TxFrameSignature.Secp256k1SignatureLength];
-        vrs[0] = signature.RecoveryId;
-        signature.Bytes.CopyTo(vrs.AsSpan(1));
-        signed.Signatures![0].Signature = vrs;
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyC);
+        signed.Frames[0].Data = tx.Frames![0].Data;
 
         string placeholderEstimate = await ctx.Test.TestEthRpc("eth_estimateGas", placeholder);
         string signedEstimate = await ctx.Test.TestEthRpc("eth_estimateGas", signed);
@@ -2029,5 +2057,5 @@ public partial class EthRpcModuleTests
     }
 
     private static object FrameTargetCode(FrameTransactionForRpc request, string code) =>
-        JsonSerializer.Deserialize<object>($$$"""{"{{{request.Frames![1].Target}}}":{"code":"{{{code}}}"}}""")!;
+        JsonSerializer.Deserialize<object>($$$"""{"{{{request.Frames![2].Target}}}":{"code":"{{{code}}}"}}""")!;
 }

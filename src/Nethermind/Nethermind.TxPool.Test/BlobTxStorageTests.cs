@@ -760,7 +760,6 @@ public class BlobTxStorageTests
             [
                 new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit: 100_000, UInt256.Zero, default),
             ],
-            FrameSignatures = [],
             BlobVersionedHashes = versionedHashes,
         };
         tx.Hash = tx.CalculateHash();

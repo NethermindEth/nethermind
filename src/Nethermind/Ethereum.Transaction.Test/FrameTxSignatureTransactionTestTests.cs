@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using Ethereum.Test.Base;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
 using Nethermind.Core.Extensions;
 using Nethermind.Core.Test.Builders;
 using Nethermind.Crypto;
@@ -16,18 +16,17 @@ using NUnit.Framework;
 namespace Ethereum.Transaction.Test;
 
 /// <summary>
-/// Guards that the <c>transaction_tests</c> harness applies EIP-8141 <c>validate_signature</c>.
+/// Guards that the <c>transaction_tests</c> harness applies the static EIP-8141 proof frame rules and nothing more.
 /// </summary>
 /// <remarks>
-/// The rule is stateless but sits outside <c>TxValidator</c>, so a harness stopping there accepts every
-/// frame transaction whose only defect is a signature — silently passing the reject-shaped fixtures. Each
-/// case perturbs only the signature entry of one otherwise valid transaction, so the control below fails
-/// with them if the shared payload stops validating for an unrelated reason.
+/// EIP-8141 verifies a proof frame's claim as the transaction executes, so a claim that does not hold leaves the
+/// transaction statically valid, as EELS's <c>transaction_test</c> fixtures expect. Each case perturbs only the proof
+/// frame of one otherwise valid transaction, so the control below fails with them if the shared payload stops
+/// validating for an unrelated reason.
 /// </remarks>
 public class FrameTxSignatureTransactionTestTests : TransactionTestBase
 {
     private const string Fork = "Eip8141Prototype";
-    private static readonly Ecdsa _ecdsa = new();
 
     [Test]
     public void ValidFrameSignatureIsAccepted()
@@ -37,59 +36,67 @@ public class FrameTxSignatureTransactionTestTests : TransactionTestBase
         Assert.That((bool)result, Is.True, result.Error);
     }
 
-    [Test]
-    public void HighSFrameSignatureIsRejectedAsInvalidSignature()
+    private static IEnumerable<TestCaseData> FailingClaimCases()
     {
-        // EIP-2 low-s: the malleable complement of an otherwise verifying signature.
-        Nethermind.Core.Transaction tx = SignedFrameTx();
-        byte[] raw = tx.FrameSignatures![0].Signature.ToArray();
-        UInt256 s = new(raw.AsSpan(33, 32), isBigEndian: true);
-        (SecP256k1Curve.N - s).ToBigEndian(raw.AsSpan(33, 32));
-        tx.FrameSignatures = [WithSignature(tx.FrameSignatures[0], raw)];
+        yield return new TestCaseData(HighSFrameTx()).SetName("A high-s signature");
+        yield return new TestCaseData(SignedFrameTx(signer: TestItem.PrivateKeyC.Address)).SetName("A signature from another key");
+        yield return new TestCaseData(SignedFrameTx(proofGasLimit: 1)).SetName("A gas limit below the verifier's cost");
+    }
 
-        Result result = RunTest(TestFor(tx, "TransactionException.TYPE_6_INVALID_SIGNATURE"));
+    [TestCaseSource(nameof(FailingClaimCases))]
+    public void FailingPrecompileClaimIsStaticallyValid(Nethermind.Core.Transaction tx)
+    {
+        Result result = RunTest(TestFor(tx, expectedException: null));
 
         Assert.That((bool)result, Is.True, result.Error);
     }
 
-    [Test]
-    public void FrameSignatureFromAnotherKeyIsRejectedAsInvalidFrameFormat()
+    private static IEnumerable<TestCaseData> MalformedProofFrameCases()
     {
-        // The fixtures file a signer that does not match the recovered address as a format failure.
-        Nethermind.Core.Transaction tx = SignedFrameTx(signer: TestItem.PrivateKeyC.Address);
+        yield return new TestCaseData(SignedFrameTx(signer: Address.Zero)).SetName("A zero key");
 
+        Nethermind.Core.Transaction truncated = SignedFrameTx();
+        TxFrame proof = truncated.Frames![0];
+        truncated.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value,
+            proof.Data[..(TxFrame.ClaimLength - 1)].ToArray());
+        yield return new TestCaseData(truncated).SetName("Data shorter than a claim");
+    }
+
+    [TestCaseSource(nameof(MalformedProofFrameCases))]
+    public void MalformedProofFrameIsRejectedAsInvalidFrameFormat(Nethermind.Core.Transaction tx)
+    {
         Result result = RunTest(TestFor(tx, "TransactionException.TYPE_6_INVALID_FRAME_FORMAT"));
 
         Assert.That((bool)result, Is.True, result.Error);
     }
 
-    /// <summary>A frame transaction that <c>TxValidator</c> accepts, signed over its canonical sig hash.</summary>
-    private static Nethermind.Core.Transaction SignedFrameTx(Address signer = null)
+    /// <summary>A default-code frame transaction that <c>TxValidator</c> accepts, its secp256k1 proof frame claiming
+    /// <paramref name="signer"/> (the signing key's address by default) over the canonical sig hash.</summary>
+    private static Nethermind.Core.Transaction SignedFrameTx(Address signer = null, ulong proofGasLimit = FrameTxTestFrames.Secp256k1ProofGas)
     {
-        Nethermind.Core.Transaction tx = new()
-        {
-            Type = TxType.FrameTx,
-            ChainId = MainnetSpecProvider.Instance.ChainId,
-            Nonce = 0,
-            SenderAddress = TestItem.PrivateKeyB.Address,
-            Frames = [new TxFrame(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, null, 100_000, default, default)],
-            GasPrice = 1,
-            DecodedMaxFeePerGas = 100,
-        };
-
-        TxFrameSignature entry = new(TxFrameSignature.SchemeSecp256k1, signer, default, new byte[TxFrameSignature.Secp256k1SignatureLength]);
-        tx.FrameSignatures = [entry];
-        Signature signature = _ecdsa.Sign(TestItem.PrivateKeyB, FrameTxSigHash.ComputeValue(tx));
-
-        byte[] raw = new byte[TxFrameSignature.Secp256k1SignatureLength];
-        raw[0] = signature.RecoveryId; // strict yParity encoding (0/1)
-        signature.Bytes.CopyTo(raw.AsSpan(1));
-        tx.FrameSignatures = [WithSignature(entry, raw)];
+        Address sender = TestItem.PrivateKeyB.Address;
+        Nethermind.Core.Transaction tx = FrameTxTestFrames.FrameTx(sender,
+            FrameTxTestFrames.Secp256k1Proof(signer ?? sender, proofGasLimit), FrameTxTestFrames.DefaultSelfVerify(0, 100_000));
+        tx.ChainId = MainnetSpecProvider.Instance.ChainId;
+        tx.Nonce = 0;
+        tx.GasPrice = 1;
+        tx.DecodedMaxFeePerGas = 100;
+        FrameTxTestFrames.SignSecp256k1(tx, TestItem.PrivateKeyB);
         return tx;
     }
 
-    private static TxFrameSignature WithSignature(TxFrameSignature entry, byte[] raw) =>
-        new(entry.Scheme, entry.Signer, entry.Msg, raw);
+    /// <summary>EIP-2 low-s: the malleable complement of an otherwise verifying signature.</summary>
+    private static Nethermind.Core.Transaction HighSFrameTx()
+    {
+        Nethermind.Core.Transaction tx = SignedFrameTx();
+        TxFrame proof = tx.Frames![0];
+        byte[] data = proof.Data.ToArray();
+        Span<byte> sBytes = data.AsSpan(TxFrame.ClaimLength + 33, 32);
+        UInt256 s = new(sBytes, isBigEndian: true);
+        (SecP256k1Curve.N - s).ToBigEndian(sBytes);
+        tx.Frames[0] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value, data);
+        return tx;
+    }
 
     private static TransactionTest TestFor(Nethermind.Core.Transaction tx, string expectedException) =>
         new()

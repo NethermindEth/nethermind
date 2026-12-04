@@ -17,7 +17,7 @@ namespace Nethermind.TxPool.Filters;
 /// frame may spend here — with no simulator-side floor under it, unlike execution gas, so zeroing
 /// <see cref="ITxPoolConfig.FrameTxMaxVerifyStateGas"/> lifts that bound entirely. Runs inside the pool's
 /// head read lock, so the simulator has to bound its own wait.
-/// The simulation re-verifies the frame signatures unless <see cref="FrameTxSignatureFilter"/> already has.
+/// The simulation re-verifies the frame signatures unless <see cref="FrameTxProofFilter"/> already has.
 /// Admitting an opaque transaction with no verdict leaves no payer, so <see cref="FrameTxPayerExposureFilter"/>
 /// reserves nothing against it: the exposure bound lapses while this node's own simulator is faulting.
 /// A gossiped transaction's simulation yields to block processing and to this node's block building, and is deferred.
@@ -52,7 +52,7 @@ internal sealed class FrameTxSimulationFilter(
         bool local = (txHandlingOptions & TxHandlingOptions.PersistentBroadcast) != 0;
         FrameTxSimulationResult result = simulator.Simulate(
             tx.Transaction,
-            signaturesPreValidated: state.FrameSignaturesVerified,
+            proofsPreVerified: state.FrameProofsVerified,
             local: local,
             preempt: local || state.ReAddedFromReorg ? null : _blockWorkInProgress);
         switch (result.Outcome)

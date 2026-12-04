@@ -628,8 +628,6 @@ internal sealed class ExecutionData(IExecutionStateSource source, ISpecProvider 
         long bytes = transaction.DataLength;
         if (transaction.Frames is { } frames)
             foreach (TxFrame frame in frames) bytes += frame.Data.Length;
-        if (transaction.FrameSignatures is { } signatures)
-            foreach (TxFrameSignature signature in signatures) bytes += signature.Signature.Length + signature.Msg.Length;
         return bytes;
     }
 

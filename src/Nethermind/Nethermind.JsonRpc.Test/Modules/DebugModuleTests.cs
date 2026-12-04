@@ -316,7 +316,6 @@ public class DebugModuleTests
         Transaction frameTx = Build.A.Transaction.WithShardBlobTxTypeAndFields().SignedAndResolved().TestObject;
         frameTx.Type = TxType.FrameTx;
         frameTx.Frames = [];
-        frameTx.FrameSignatures = [];
         frameTx.Hash = frameTx.CalculateHash();
         yield return new TestCaseData(frameTx).SetName("{m}(Blob-carrying frame)");
     }

@@ -56,6 +56,9 @@ public sealed class FrameTxValidationTracer(
     /// carve-outs let it write state.</summary>
     private bool _inDeployFrame;
     private bool _inExpiryFrame;
+    private bool _inProofFrame;
+
+    /// <summary>The number of prefix frames other than proof frames started so far.</summary>
     private int _prefixFrameIndex;
 
     /// <summary>Set between a CREATE2 and the creation frame it is expected to open.</summary>
@@ -132,19 +135,20 @@ public sealed class FrameTxValidationTracer(
             }
         }
 
-        _inExpiryFrame = _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
+        _inProofFrame = frame.IsProof;
+        _inExpiryFrame = !frame.IsProof && _prefixFrameIndex++ == 0 && !isDeployFrame && target == expiryVerifier;
         _inPaymasterFrame = frame.Mode == FrameMode.Verify && (frame.Flags & FrameFlags.ApprovePayment) != 0 && target != sender;
 
         // The processor dispatches this target rather than an opcode, so it never meets the CALL* rule below,
         // and it is the one arbitrary address the prefix executes. A delegated factory is mutable by its
         // authority, which is the dependency that rule exists to close.
-        if (isDeployFrame && IsForbiddenCallTarget(target))
+        if ((isDeployFrame || frame.IsProof) && IsForbiddenCallTarget(target))
         {
-            Violate($"deploy frame target {target} is not an undelegated contract");
+            Violate($"{(isDeployFrame ? "deploy frame target" : "proof frame verifier")} {target} is neither a precompile nor an undelegated contract");
         }
-        else if (isDeployFrame && HasMutableCode(target))
+        else if ((isDeployFrame || frame.IsProof) && HasMutableCode(target))
         {
-            Violate($"deploy frame target {target} has mutable code");
+            Violate($"{(isDeployFrame ? "deploy frame target" : "proof frame verifier")} {target} has mutable code");
         }
     }
 
@@ -160,6 +164,9 @@ public sealed class FrameTxValidationTracer(
         switch (opcode)
         {
             case Instruction.GAS:
+                // A proof frame's gas depends only on the transaction.
+                if (_inProofFrame) break;
+
                 // Permitted only immediately before a *CALL, the gas-forwarding idiom that adds no
                 // mempool dependency. GAS has no immediate, so the next opcode is the byte at pc + 1.
                 ReadOnlySpan<byte> code = env.CodeInfo.CodeSpan;

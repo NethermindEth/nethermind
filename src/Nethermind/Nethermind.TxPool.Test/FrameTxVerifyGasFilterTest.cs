@@ -61,11 +61,10 @@ internal class FrameTxVerifyGasFilterTest
     }
 
     [Test]
-    public void Accept_IncludesSignatureVerificationInTheConfiguredBudget(
-        [Values(300_000UL, 500_000UL)] ulong budget, [Values(0UL, 1UL)] ulong excessGas)
+    public void Accept_CountsProofFramesInTheConfiguredBudget(
+        [Values(300_000UL, 500_000UL)] ulong budget, [Values(Secp256k1ProofGas, 50_000UL)] ulong proofGas, [Values(0UL, 1UL)] ulong excessGas)
     {
-        Transaction tx = FrameTx(TestItem.AddressA, [Secp256k1Signature(TestItem.AddressA)],
-            SelfVerify(budget - Eip8141Constants.Secp256k1VerificationGasCost + excessGas));
+        Transaction tx = FrameTx(Secp256k1Proof(TestItem.AddressA, proofGas), DefaultSelfVerify(0, budget - proofGas + excessGas));
         FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = budget }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 
@@ -111,43 +110,39 @@ internal class FrameTxVerifyGasFilterTest
         Assert.That(filter.Accept(tx, ref state, TxHandlingOptions.None), Is.EqualTo(expected));
     }
 
-    private static TxFrameSignature[] Signatures(int count, byte scheme)
+    private static TxFrame[] Proofs(int count, ulong gasLimit, params TxFrame[] trailing)
     {
-        TxFrameSignature[] signatures = new TxFrameSignature[count];
+        TxFrame[] frames = new TxFrame[count + trailing.Length];
         for (int i = 0; i < count; i++)
         {
-            signatures[i] = scheme switch
-            {
-                TxFrameSignature.SchemeSecp256k1 => Secp256k1Signature(TestItem.AddressA),
-                TxFrameSignature.SchemeP256 => new TxFrameSignature(TxFrameSignature.SchemeP256, TestItem.AddressA, default, new byte[TxFrameSignature.P256SignatureLength]),
-                _ => new TxFrameSignature(TxFrameSignature.SchemeArbitrary, null, default, default),
-            };
+            frames[i] = Secp256k1Proof(TestItem.AddressA, gasLimit);
         }
 
-        return signatures;
+        trailing.CopyTo(frames, count);
+        return frames;
     }
 
-    private static readonly int Secp256k1AtCeiling = (int)(TxPoolConfig.DefaultFrameTxMaxVerifyGas / Eip8141Constants.Secp256k1VerificationGasCost);
-    private static readonly int P256AtCeiling = (int)(TxPoolConfig.DefaultFrameTxMaxVerifyGas / Eip8141Constants.P256VerificationGasCost);
+    private const int Secp256k1AtCeiling = (int)(TxPoolConfig.DefaultFrameTxMaxVerifyGas / Secp256k1ProofGas);
+    private const ulong Fallback = TxPoolConfig.DefaultFrameTxMaxVerifyGas;
 
     private static IEnumerable<TestCaseData> LiftedCeilingCases()
     {
-        yield return new TestCaseData(Secp256k1AtCeiling, TxFrameSignature.SchemeSecp256k1, AcceptTxResult.Accepted)
-            .SetName("secp256k1 verification at the default fallback is accepted with the ceiling lifted");
-        yield return new TestCaseData(Secp256k1AtCeiling + 1, TxFrameSignature.SchemeSecp256k1, AcceptTxResult.FrameTxVerifyGasTooHigh)
-            .SetName("secp256k1 verification over the default fallback is rejected with the ceiling lifted");
-        yield return new TestCaseData(P256AtCeiling, TxFrameSignature.SchemeP256, AcceptTxResult.Accepted)
-            .SetName("P256 verification at the default fallback is accepted with the ceiling lifted");
-        yield return new TestCaseData(P256AtCeiling + 1, TxFrameSignature.SchemeP256, AcceptTxResult.FrameTxVerifyGasTooHigh)
-            .SetName("P256 verification over the default fallback is rejected with the ceiling lifted");
-        yield return new TestCaseData(1024, TxFrameSignature.SchemeArbitrary, AcceptTxResult.Accepted)
-            .SetName("the maximum decodable arbitrary signature list fits the default fallback");
+        yield return new TestCaseData(Proofs(Secp256k1AtCeiling, Secp256k1ProofGas, Execution()), AcceptTxResult.Accepted)
+            .SetName("secp256k1 proof frames within the default fallback are accepted with the ceiling lifted");
+        yield return new TestCaseData(Proofs(Secp256k1AtCeiling + 1, Secp256k1ProofGas, Execution()), AcceptTxResult.FrameTxVerifyGasTooHigh)
+            .SetName("secp256k1 proof frames over the default fallback are rejected with the ceiling lifted");
+        yield return new TestCaseData(Proofs(1, Fallback, Execution()), AcceptTxResult.Accepted)
+            .SetName("a proof frame limit exactly at the default fallback is accepted with the ceiling lifted");
+        yield return new TestCaseData(Proofs(1, Fallback + 1, Execution()), AcceptTxResult.FrameTxVerifyGasTooHigh)
+            .SetName("a proof frame limit one gas over the default fallback is rejected with the ceiling lifted");
+        yield return new TestCaseData(Proofs(2, Fallback / 2, DefaultSelfVerify(0, Fallback), Execution(3_000_000)), AcceptTxResult.Accepted)
+            .SetName("only the proof frames are bounded with the ceiling lifted");
     }
 
     [TestCaseSource(nameof(LiftedCeilingCases))]
-    public void Accept_BoundsSignatureVerificationGasAtTheDefaultFallback_WhenVerifyGasIsLifted(int signatureCount, byte scheme, AcceptTxResult expected)
+    public void Accept_BoundsProofFrameGasAtTheDefaultFallback_WhenVerifyGasIsLifted(TxFrame[] frames, AcceptTxResult expected)
     {
-        Transaction tx = FrameTx(TestItem.AddressA, Signatures(signatureCount, scheme), Execution());
+        Transaction tx = FrameTx(TestItem.AddressA, frames);
         FrameTxVerifyGasFilter filter = new(new TxPoolConfig { FrameTxMaxVerifyGas = 0, FrameTxMaxVerifyStateGas = 0 }, LimboLogs.Instance.GetClassLogger<FrameTxVerifyGasFilterTest>());
         TxFilteringState state = new(tx, Substitute.For<IAccountStateProvider>(), Eip8141Prototype.Instance);
 

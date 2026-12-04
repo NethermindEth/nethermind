@@ -137,7 +137,74 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             if (mask != UInt256.MaxValue)
                 PrepareFilteredOpcodes(mask, table.GetHandlers<SilentInstructionFlag, TCancelable>(spec));
         }
+
+        if (_txExecutionContext.IsPureContext)
+            PreparePureOpcodes<TTracingInst, TCancelable>(spec);
     }
+
+    /// <summary>
+    /// EIP-8141 pure context: every opcode that reads the call's context, another account, the chain, the block or the
+    /// transaction, and every opcode the pure context does not admit, halts exceptionally.
+    /// </summary>
+    /// <remarks>Rebuilt only when the source table changes; a filtered source refilled in place drops the cached build.
+    /// <c>STATICCALL</c> stays and refuses non-precompile targets. <c>PUSH2</c> runs unfused, as the untraced one otherwise
+    /// runs a following EIP-7979 <c>CALLSUB</c> without dispatching it.</remarks>
+    private void PreparePureOpcodes<TTracingInst, TCancelable>(IReleaseSpec spec)
+        where TTracingInst : struct, IFlag
+        where TCancelable : struct, IFlag
+    {
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[] source = _opcodeHandlers;
+        bool unfusePush2 = !TTracingInst.IsActive && spec.IsEip7979Enabled;
+        if (_pureOpcodeHandlers is not null && _pureSource == source && _pureUnfusedPush2 == unfusePush2)
+        {
+            _opcodeHandlers = _pureOpcodeHandlers;
+            return;
+        }
+
+        if (_pureOpcodeHandlers is null || _pureOpcodeHandlers.Length != source.Length)
+            _pureOpcodeHandlers = new delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[source.Length];
+        _pureSource = source;
+        _pureUnfusedPush2 = unfusePush2;
+
+        // Every undefined opcode holds the one bad-instruction entry, in both halves of a table; 0x0c is never assigned.
+        const int NeverAssigned = 0x0c;
+        delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> badInstruction = source[NeverAssigned];
+        for (int i = 0; i < source.Length; i++)
+            _pureOpcodeHandlers[i] = IsAdmittedInPureContext((Instruction)(i % FallbackHandlersOffset)) ? source[i] : badInstruction;
+
+        if (unfusePush2)
+        {
+            delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType> push2 =
+                OpcodeHandler<Push2Opcode<TTracingInst, OffFlag>, TTracingInst, TCancelable>();
+            for (int i = (int)Instruction.PUSH2; i < source.Length; i += FallbackHandlersOffset)
+                _pureOpcodeHandlers[i] = push2;
+        }
+
+        _opcodeHandlers = _pureOpcodeHandlers;
+    }
+
+    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _pureOpcodeHandlers;
+    private delegate*<ref EvmStack, ref TGasPolicy, ref DispatchState, nint, nint, EvmExceptionType>[]? _pureSource;
+    private bool _pureUnfusedPush2;
+
+    /// <summary>Whether <paramref name="opcode"/> may run in the EIP-8141 pure context.</summary>
+    /// <remarks>An allowlist, so an opcode a later EIP introduces halts until that EIP admits it.</remarks>
+    internal static bool IsAdmittedInPureContext(Instruction opcode) => opcode switch
+    {
+        <= Instruction.SIGNEXTEND => true,
+        >= Instruction.LT and <= Instruction.CLZ => true,
+        Instruction.KECCAK256 => true,
+        >= Instruction.CALLVALUE and <= Instruction.CODECOPY => true,
+        Instruction.RETURNDATASIZE or Instruction.RETURNDATACOPY => true,
+        >= Instruction.POP and <= Instruction.MSTORE8 => true,
+        Instruction.SSTORE or Instruction.TSTORE or Instruction.MCOPY => true,
+        >= Instruction.JUMP and <= Instruction.JUMPDEST => true,
+        >= Instruction.PUSH0 and <= Instruction.LOG4 => true,
+        Instruction.DUPN or Instruction.SWAPN or Instruction.EXCHANGE => true,
+        Instruction.CREATE or Instruction.CREATE2 or Instruction.RETURN or Instruction.STATICCALL => true,
+        Instruction.REVERT or Instruction.INVALID or Instruction.SELFDESTRUCT => true,
+        _ => false,
+    };
 
     /// <summary>Resolves what an attached frame code runner needs for the coming transaction; nothing in builds without one.</summary>
     partial void PrepareFrameCodeRunner<TTracingInst>(IReleaseSpec spec) where TTracingInst : struct, IFlag;
@@ -151,6 +218,7 @@ public unsafe partial class VirtualMachine<TGasPolicy>
             _filteredTracedSource = _opcodeHandlers;
             _filteredSilentSource = silent;
             _filteredInstructionMask = mask;
+            if (_pureSource == _filteredOpcodeHandlers) _pureSource = null;
             for (int opcode = 0; opcode < _filteredOpcodeHandlers.Length; opcode++)
             {
                 _filteredOpcodeHandlers[opcode] = (mask & (UInt256.One << opcode)) != UInt256.Zero

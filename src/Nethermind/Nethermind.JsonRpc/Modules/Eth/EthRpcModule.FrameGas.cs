@@ -8,6 +8,7 @@ using Nethermind.Blockchain.Find;
 using Nethermind.Core;
 using Nethermind.Core.Specs;
 using Nethermind.Evm;
+using Nethermind.Evm.Precompiles;
 using Nethermind.Facade;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Int256;
@@ -79,9 +80,21 @@ public partial class EthRpcModule
         bool[] fillState = new bool[input.Length];
         for (int i = 0; i < input.Length; i++)
         {
+            TxFrame frame = tx.Frames![i];
             fillExecution[i] = input[i].ExecutionGas is null;
-            fillState[i] = input[i].StateGas is null;
+            // A proof frame's state limit is zero by construction, and it is charged its whole execution limit, so a
+            // verifier precompile gets exactly its access and cost rather than whatever a search settles on.
+            fillState[i] = input[i].StateGas is null && !frame.IsProof;
+            Address verifier = frame.Target ?? tx.SenderAddress!;
+            if (fillExecution[i] && frame.IsProof && spec.IsPrecompile(verifier) && FrameTxProofVerifier.GetVerifierPrecompile(verifier) is { } precompile)
+            {
+                ulong gas = Eip8038Constants.WarmAccess + precompile.BaseGasCost(spec) + precompile.DataGasCost(frame.Data, spec);
+                tx.Frames[i] = new TxFrame(frame.Mode, frame.Flags, frame.Target, gas, 0, frame.Value, frame.Data);
+                fillExecution[i] = false;
+            }
         }
+
+        tx.GasLimit = FrameTxValidation.TotalGasLimit(tx.Frames);
         BlockHeader executionHeader = header.Clone();
         if (!request.ShouldSetBaseFee())
         {

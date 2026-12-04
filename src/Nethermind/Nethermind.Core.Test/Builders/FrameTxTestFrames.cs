@@ -18,105 +18,91 @@ public static class FrameTxTestFrames
     /// <summary>A validation-prefix gas limit in the range a real prefix uses.</summary>
     public const ulong PrefixFrameGas = 100_000;
 
-    public static Transaction FrameTx(params TxFrame[] frames) => FrameTx(TestItem.AddressA, [], frames);
+    /// <summary>The execution gas a proof frame needs to verify a secp256k1 signature: the warm access of its
+    /// verifier precompile plus the precompile's cost.</summary>
+    public const ulong Secp256k1ProofGas = Eip8038Constants.WarmAccess + Eip8141Constants.Secp256k1VerifierGasCost;
 
-    public static Transaction FrameTx(Address sender, TxFrameSignature[] signatures, params TxFrame[] frames) => new()
+    public static Transaction FrameTx(params TxFrame[] frames) => FrameTx(TestItem.AddressA, frames);
+
+    public static Transaction FrameTx(Address sender, params TxFrame[] frames) => new()
     {
         Type = TxType.FrameTx,
         SenderAddress = sender,
         Frames = frames,
-        FrameSignatures = signatures,
     };
 
-    /// <summary>A secp256k1 entry of the right shape, carrying placeholder signature bytes.</summary>
-    public static TxFrameSignature Secp256k1Signature(Address signer) =>
-        new(TxFrameSignature.SchemeSecp256k1, signer, default, new byte[TxFrameSignature.Secp256k1SignatureLength]);
-
-    /// <summary>Installs a single secp256k1 entry over <paramref name="tx"/>'s canonical signature hash.</summary>
-    /// <remarks>compute_sig_hash covers the entry's scheme, signer and msg, so a placeholder is installed and
-    /// replaced rather than returned for the caller to install.</remarks>
-    public static void SignSecp256k1(Transaction tx, PrivateKey key, Address? signer)
+    /// <summary>A proof frame's data: <paramref name="key"/> left-padded to a word, <paramref name="msg"/> (zero for the
+    /// canonical signature hash) and <paramref name="proof"/>.</summary>
+    public static byte[] ProofData(ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof)
     {
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer, default, new byte[TxFrameSignature.Secp256k1SignatureLength])];
+        byte[] data = new byte[TxFrame.ClaimLength + proof.Length];
+        key.CopyTo(data.AsSpan(32 - key.Length, key.Length));
+        msg.CopyTo(data.AsSpan(32, msg.Length));
+        proof.CopyTo(data.AsSpan(TxFrame.ClaimLength));
+        return data;
+    }
+
+    /// <summary>A proof frame with the given claim and proof.</summary>
+    public static TxFrame Proof(Address verifier, ReadOnlySpan<byte> key, ReadOnlySpan<byte> msg, ReadOnlySpan<byte> proof, ulong gasLimit, FrameFlags flags = FrameFlags.None) =>
+        new(FrameMode.Proof, flags, verifier, gasLimit, UInt256.Zero, ProofData(key, msg, proof));
+
+    /// <summary>A secp256k1 proof frame by <paramref name="signer"/> over the canonical signature hash, carrying a
+    /// placeholder signature of the right length.</summary>
+    public static TxFrame Secp256k1Proof(Address signer, ulong gasLimit = Secp256k1ProofGas) =>
+        Proof(Eip8141Constants.Secp256k1VerifierAddress, signer.Bytes, default, new byte[Eip8141Constants.Secp256k1ProofLength], gasLimit);
+
+    /// <summary>Signs the canonical signature hash of <paramref name="tx"/> into its proof frame at
+    /// <paramref name="proofIndex"/>, a secp256k1 proof frame over that hash.</summary>
+    /// <remarks>compute_sig_hash elides the proof, so it can be filled in after the hash is taken.</remarks>
+    public static void SignSecp256k1(Transaction tx, PrivateKey key, int proofIndex = 0)
+    {
         byte[] raw = Secp256k1SignatureBytes(new Ecdsa().Sign(key, FrameTxSigHash.ComputeValue(tx)));
-        tx.FrameSignatures = [new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, signer, default, raw)];
+        TxFrame proof = tx.Frames![proofIndex];
+        tx.Frames[proofIndex] = new TxFrame(proof.Mode, proof.Flags, proof.Target, proof.ExecutionGasLimit, proof.StateGasLimit, proof.Value,
+            ProofData(proof.GetProofKey(), proof.GetProofMsg(), raw));
     }
 
     /// <summary>A signature in the EIP-8141 <c>v || r || s</c> encoding, <c>v</c> being the 0/1 recovery id.</summary>
     public static byte[] Secp256k1SignatureBytes(Signature signature)
     {
-        byte[] bytes = new byte[TxFrameSignature.Secp256k1SignatureLength];
+        byte[] bytes = new byte[Eip8141Constants.Secp256k1ProofLength];
         bytes[0] = signature.RecoveryId;
         signature.Bytes.CopyTo(bytes.AsSpan(1));
         return bytes;
     }
 
-    /// <summary>A chain of secp256k1 entries that all require curve recovery, the last one failing signer
-    /// validation.</summary>
-    /// <remarks>The admission measurements need the worst case: no entry short-circuits before the mismatch,
-    /// so the whole chain is recovered before the transaction is rejected.</remarks>
-    public static TxFrameSignature[] RecoveredSecp256k1Signatures(EthereumEcdsa ecdsa, int count)
-    {
-        TxFrameSignature[] entries = new TxFrameSignature[count];
-        for (int i = 0; i < count; i++)
-        {
-            byte[] msg = ValueKeccak.Compute(BitConverter.GetBytes(i)).ToByteArray();
-            byte[] signed = i == count - 1 ? ValueKeccak.Compute("mismatch"u8).ToByteArray() : msg;
-            entries[i] = new TxFrameSignature(
-                TxFrameSignature.SchemeSecp256k1,
-                TestItem.PrivateKeyA.Address,
-                msg,
-                Secp256k1SignatureBytes(ecdsa.Sign(TestItem.PrivateKeyA, new Hash256(signed))));
-        }
-
-        return entries;
-    }
-
-    /// <summary>A SECP256K1 entry by <paramref name="key"/> over an explicit digest, so entries can be built
+    /// <summary>A secp256k1 proof frame by <paramref name="key"/> over an explicit digest, so frames can be built
     /// independently of each other and of the transaction's signature hash.</summary>
-    public static TxFrameSignature DigestSignature(PrivateKey key, byte fill)
+    public static TxFrame DigestProof(PrivateKey key, byte fill, ulong gasLimit = Secp256k1ProofGas)
     {
         byte[] digest = new byte[Hash256.Size];
         digest[31] = fill;
         byte[] raw = Secp256k1SignatureBytes(new Ecdsa().Sign(key, new ValueHash256(digest)));
-        return new TxFrameSignature(TxFrameSignature.SchemeSecp256k1, key.Address, digest, raw);
+        return Proof(Eip8141Constants.Secp256k1VerifierAddress, key.Address.Bytes, digest, raw, gasLimit);
     }
 
-    /// <summary>A low-s P256 entry signed by a new key over a new explicit digest.</summary>
-    /// <remarks>Its <c>(msg, r, s, qx, qy)</c> tuple is new to the process, so no result for it can be in the
-    /// process-wide verification cache, and tests running in parallel cannot share one through it.</remarks>
-    public static TxFrameSignature FreshP256DigestSignature()
+    /// <summary>A chain of secp256k1 proof frames over explicit digests that all require curve recovery, the last one
+    /// failing.</summary>
+    /// <remarks>The worst case for admission measurements: the whole chain is recovered before the rejection.</remarks>
+    public static TxFrame[] RecoveredSecp256k1Proofs(int count)
     {
-        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        ECParameters publicKey = key.ExportParameters(includePrivateParameters: false);
-        byte[] digest = RandomNumberGenerator.GetBytes(Hash256.Size);
-        byte[] raw = new byte[TxFrameSignature.P256SignatureLength];
-        key.SignHash(digest).CopyTo(raw.AsSpan()); // IEEE P1363: r || s
-        publicKey.Q.X!.CopyTo(raw.AsSpan(96 - publicKey.Q.X!.Length));
-        publicKey.Q.Y!.CopyTo(raw.AsSpan(128 - publicKey.Q.Y!.Length));
-
-        // EIP-8141 accepts only the low-s encoding, which .NET does not guarantee.
-        UInt256 s = new(raw.AsSpan(32, 32), isBigEndian: true);
-        if (s > SecP256r1Curve.HalfN) (SecP256r1Curve.N - s).ToBigEndian(raw.AsSpan(32, 32));
-
-        Address signer = new(Keccak.Compute(raw.AsSpan(64)).Bytes[12..]);
-        return new TxFrameSignature(TxFrameSignature.SchemeP256, signer, digest, raw);
-    }
-
-    /// <summary>New entries with the same content, as a node holds after decoding a gossiped transaction.</summary>
-    /// <remarks>An entry caches its recovered signer, so transactions sharing entries pay for each recovery only
-    /// once; a measurement that charges recovery per transaction must give each one its own.</remarks>
-    public static TxFrameSignature[] Fresh(TxFrameSignature[] entries)
-    {
-        TxFrameSignature[] copies = new TxFrameSignature[entries.Length];
-        for (int i = 0; i < entries.Length; i++)
+        TxFrame[] proofs = new TxFrame[count];
+        Ecdsa ecdsa = new();
+        for (int i = 0; i < count; i++)
         {
-            TxFrameSignature entry = entries[i];
-            copies[i] = new TxFrameSignature(entry.Scheme, entry.Signer, entry.Msg, entry.Signature);
+            byte[] msg = ValueKeccak.Compute(BitConverter.GetBytes(i)).ToByteArray();
+            byte[] signed = i == count - 1 ? ValueKeccak.Compute("mismatch"u8).ToByteArray() : msg;
+            proofs[i] = Proof(Eip8141Constants.Secp256k1VerifierAddress, TestItem.PrivateKeyA.Address.Bytes, msg,
+                Secp256k1SignatureBytes(ecdsa.Sign(TestItem.PrivateKeyA, new Hash256(signed))), Secp256k1ProofGas);
         }
 
-        return copies;
+        return proofs;
     }
+
+    /// <summary>A default-code VERIFY frame approving execution and payment on the claim of the proof frame at
+    /// <paramref name="proofIndex"/>.</summary>
+    public static TxFrame DefaultSelfVerify(byte proofIndex = 0, ulong gasLimit = 1_000) =>
+        new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit, UInt256.Zero, new[] { proofIndex });
 
     public static TxFrame SelfVerify(ulong gasLimit = 1_000) =>
         new(FrameMode.Verify, FrameFlags.ApproveExecutionAndPayment, target: null, gasLimit, UInt256.Zero, default);

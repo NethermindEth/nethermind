@@ -3,22 +3,20 @@
 
 using System;
 using Nethermind.Core;
+using Nethermind.Core.Extensions;
 using Nethermind.Logging;
 
 namespace Nethermind.TxPool.Filters;
 
 /// <summary>
-/// Rejects an EIP-8141 frame transaction whose validation prefix and signature verification would cost more than
+/// Rejects an EIP-8141 frame transaction whose validation prefix, its proof frames included, would cost more than
 /// the node's configured headroom to check, or whose validation prefix budgets more than
 /// <c>MAX_VERIFY_STATE_GAS</c> of state gas.
 /// </summary>
 /// <remarks>
-/// A public-mempool DoS bound, not a validity rule: a block carrying such a transaction stays valid. Must run after
-/// <see cref="MalformedTxFilter"/>, which guarantees the frame list is well-formed, and before
-/// <see cref="FrameTxSignatureFilter"/>, so the per-signature elliptic-curve recovery it gates stays bounded. A
-/// configured gas limit of 0 lifts the operator ceiling, matching the other per-sender pool limits; signature
-/// verification then falls back to the default <see cref="TxPoolConfig.DefaultFrameTxMaxVerifyGas"/>, so lifting the ceiling
-/// cannot uncap per-signature recovery.
+/// A public-mempool DoS bound, not a validity rule. Must run after <see cref="MalformedTxFilter"/> and before
+/// <see cref="FrameTxProofFilter"/>. A configured limit of 0 lifts the operator ceiling, but proof frames then fall back to
+/// <see cref="TxPoolConfig.DefaultFrameTxMaxVerifyGas"/>, so the pool's pre-simulation verification stays capped.
 /// </remarks>
 internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger logger) : IIncomingTxFilter
 {
@@ -46,11 +44,17 @@ internal sealed class FrameTxVerifyGasFilter(ITxPoolConfig txPoolConfig, ILogger
         }
         else
         {
-            ulong signatureGas = FrameTxValidation.SignatureVerificationWorkGas(tx.Transaction);
-            if (signatureGas > TxPoolConfig.DefaultFrameTxMaxVerifyGas)
+            ulong proofGas = 0;
+            TxFrame[] frames = tx.Transaction.Frames ?? [];
+            for (int i = 0; i < FrameTxValidation.ProofFrameCount(frames); i++)
+            {
+                proofGas = proofGas.SaturatingAdd(frames[i].ExecutionGasLimit);
+            }
+
+            if (proofGas > TxPoolConfig.DefaultFrameTxMaxVerifyGas)
             {
                 Metrics.PendingTransactionsFrameTxVerifyGasTooHigh++;
-                if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, signature verification costs {signatureGas} gas (max {TxPoolConfig.DefaultFrameTxMaxVerifyGas}).");
+                if (logger.IsTrace) logger.Trace($"Skipped adding transaction {tx.ToString("  ")}, proof frames budget {proofGas} gas (max {TxPoolConfig.DefaultFrameTxMaxVerifyGas}).");
                 return AcceptTxResult.FrameTxVerifyGasTooHigh;
             }
         }
