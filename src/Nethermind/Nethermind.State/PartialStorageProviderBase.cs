@@ -41,7 +41,7 @@ namespace Nethermind.State
         // In a large journal, cache only the last dictionary hit. The slot's low word rejects
         // misses before touching the journal. The full cell check handles collisions and position reuse.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private ref Change FindRememberedChange(in StorageCell cell, int after)
+        private ref Change FindRememberedChange(in StorageCell cell, nint after)
         {
             nint position;
             if (_changes.Count <= CachedPositions) position = _positions[(int)cell.Index.u0 & (CachedPositions - 1)];
