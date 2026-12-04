@@ -58,6 +58,7 @@ public class Startup : IStartup
     // stack must not be re-advertised through an error this endpoint serves unauthenticated.
     private const string RequestBodyTimeoutMessage = "Request body read timed out.";
     private const string UnsupportedContentEncodingMessage = "Unsupported request body content encoding. Supported: gzip, deflate, br.";
+    private const string RequestDecompressionSizeLimitRequiredMessage = "Compressed request bodies require a configured size limit.";
 
     private IJsonRpcProcessor _jsonRpcProcessor = null!;
     private IJsonRpcService _jsonRpcService = null!;
@@ -590,6 +591,12 @@ public class Startup : IStartup
 
             if (!IsIdentityContentEncoding(contentEncoding))
             {
+                if (jsonRpcUrl.MaxRequestBodySize is null && _jsonRpcConfig.MaxRequestBodySize is null)
+                {
+                    await PushErrorResponseAsync(ctx, StatusCodes.Status415UnsupportedMediaType, ErrorCodes.InvalidRequest, RequestDecompressionSizeLimitRequiredMessage);
+                    return;
+                }
+
                 JsonRpcRequestFeature request = new(jsonRpcUrl, startTime, IsBrotliContentEncoding(contentEncoding));
                 ctx.Features.Set(request);
                 try

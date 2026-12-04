@@ -949,6 +949,54 @@ public class StartupTests
         AssertErrorCodeResponse(response, ErrorCodes.InvalidRequest);
     }
 
+    [Test]
+    public async Task ProcessJsonRpcRequest_CompressedBodyWithoutSizeLimit_RequiresConfiguredSizeLimit()
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            MaxRequestBodySize = null,
+            RequestDecompressionEnabled = true
+        });
+        byte[] compressed = Compress(CreateJsonRpcRequest(), "gzip");
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(compressed), compressed.Length, startup: startup,
+            configureContext: static ctx => ctx.Request.Headers.ContentEncoding = "gzip",
+            useRequestDecompressionMiddleware: true);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status415UnsupportedMediaType));
+        AssertJsonResponse(response, static root =>
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(root.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(ErrorCodes.InvalidRequest));
+                Assert.That(root.GetProperty("error").GetProperty("message").GetString(), Is.EqualTo("Compressed request bodies require a configured size limit."));
+            }
+        });
+    }
+
+    [TestCase("")]
+    [TestCase("identity")]
+    public async Task ProcessJsonRpcRequest_UncompressedBodyWithoutSizeLimit_IsAccepted(string contentEncoding)
+    {
+        Startup startup = CreateStartup(rpcConfig: new JsonRpcConfig
+        {
+            EnabledModules = [ModuleType.Engine],
+            MaxRequestBodySize = null,
+            RequestDecompressionEnabled = true
+        });
+        byte[] request = Encoding.UTF8.GetBytes(CreateJsonRpcRequest());
+
+        (string response, int statusCode) = await ProcessJsonRpcRequestWithStatus(
+            new MemoryStream(request), request.Length, startup: startup,
+            configureContext: ctx => ctx.Request.Headers.ContentEncoding = contentEncoding,
+            useRequestDecompressionMiddleware: true);
+
+        Assert.That(statusCode, Is.EqualTo(StatusCodes.Status200OK));
+        AssertArrayResultResponse(response);
+    }
+
     [TestCase("gzip")]
     [TestCase("deflate")]
     [TestCase("br")]
@@ -1035,6 +1083,7 @@ public class StartupTests
         {
             Enabled = true,
             EnabledModules = [ModuleType.Engine],
+            MaxRequestBodySize = null,
             RequestDecompressionEnabled = true,
             CorsOrigins = [AllowedOrigin]
         };
@@ -2302,7 +2351,11 @@ public class StartupTests
             builder.Services.AddCors(options => options.AddDefaultPolicy(Startup.CreateCorsPolicy(config)));
             builder.Services.AddResponseCompression(options => options.Providers.Add<GzipCompressionProvider>());
             Startup.AddJsonRpcRequestDecompression(builder.Services);
-            builder.WebHost.UseKestrelCore().ConfigureKestrel(static options => options.Listen(IPAddress.Loopback, 0));
+            builder.WebHost.UseKestrelCore().ConfigureKestrel(options =>
+            {
+                options.Limits.MaxRequestBodySize = config.MaxRequestBodySize;
+                options.Listen(IPAddress.Loopback, 0);
+            });
 
             WebApplication app = builder.Build();
             new Startup().Configure(
