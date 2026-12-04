@@ -4,6 +4,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -19,11 +20,27 @@ namespace Nethermind.Core.Test
     [TestFixture]
     public class KeccakCacheTests
     {
+        private const string ChildMode = "NETHERMIND_KECCAK_CACHE_TEST";
+
+        [ModuleInitializer]
+        [SuppressMessage("Usage", "CA2255", Justification = "Configures the isolated Keccak cache child before NUnit discovers tests.")]
+        internal static void ConfigureChildCache()
+        {
+            int? bits = Environment.GetEnvironmentVariable(ChildMode) switch
+            {
+                "bits17" => 17,
+                "bits20" or "compactOverride" => 20,
+                _ => null
+            };
+
+            if (bits is int selectedBits && !KeccakCache.Configuration.TrySetBucketBits(selectedBits))
+                throw new InvalidOperationException($"Could not configure the Keccak cache to {selectedBits} bits before test discovery.");
+        }
+
         [Test]
         [CancelAfter(60_000)]
         public async Task Native_cache_preserves_hashes_at_each_capacity(CancellationToken token)
         {
-            const string ChildMode = "NETHERMIND_KECCAK_CACHE_TEST";
             string? mode = Environment.GetEnvironmentVariable(ChildMode);
             if (mode is "default" or "compact" or "bits17" or "bits20" or "invalid" or "compactOverride" or "late")
             {
@@ -44,7 +61,7 @@ namespace Nethermind.Core.Test
                     _ => null
                 };
                 if (configuredBits is int bits)
-                    Assert.That(KeccakCache.Configuration.TrySetBucketBits(bits), Is.True);
+                    Assert.That(KeccakCache.Configuration.TrySetBucketBits(bits), Is.False);
                 else if (mode == "invalid")
                 {
                     using (Assert.EnterMultipleScope())
