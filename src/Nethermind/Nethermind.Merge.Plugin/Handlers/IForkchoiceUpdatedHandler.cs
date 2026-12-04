@@ -10,5 +10,9 @@ namespace Nethermind.Merge.Plugin.Handlers;
 
 public interface IForkchoiceUpdatedHandler
 {
-    Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int fcuVersion);
+    /// <summary>Whether a call without payload attributes starts a simulated build.</summary>
+    bool SimulatesBlockProduction { get; }
+
+    /// <param name="startBuild"><c>false</c> applies the forkchoice state without starting any build, simulated or requested.</param>
+    Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int fcuVersion, bool startBuild = true);
 }

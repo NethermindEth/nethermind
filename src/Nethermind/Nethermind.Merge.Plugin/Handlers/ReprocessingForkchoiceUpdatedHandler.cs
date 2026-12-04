@@ -37,9 +37,11 @@ internal sealed class ReprocessingForkchoiceUpdatedHandler(
     private readonly ILogger _logger = logManager.GetClassLogger<ReprocessingForkchoiceUpdatedHandler>();
     private Task _reprocessing = Task.CompletedTask;
 
-    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version)
+    public bool SimulatesBlockProduction => inner.SimulatesBlockProduction;
+
+    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version, bool startBuild = true)
     {
-        ResultWrapper<ForkchoiceUpdatedV1Result> result = await inner.Handle(forkchoiceState, payloadAttributes, version);
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await inner.Handle(forkchoiceState, payloadAttributes, version, startBuild);
         if (result.Data?.PayloadStatus.Status is PayloadStatus.Syncing && _reprocessing.IsCompleted && processingQueue.Count == 0)
         {
             TryReprocess(forkchoiceState.HeadBlockHash);

@@ -56,7 +56,7 @@ public partial class EngineRpcModule : IEngineRpcModule
         => NewPayload(executionPayload, EngineApiVersions.NewPayload.V1);
 
     protected async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdated(
-        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version)
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version, bool startBuild = true)
     {
         _engineRequestsTracker.OnForkchoiceUpdatedCalled();
         if (await _locker.WaitAsync(LockTimeout))
@@ -64,7 +64,7 @@ public partial class EngineRpcModule : IEngineRpcModule
             long startTime = Stopwatch.GetTimestamp();
             try
             {
-                return await _forkchoiceUpdatedV1Handler.Handle(forkchoiceState, payloadAttributes, version);
+                return await _forkchoiceUpdatedV1Handler.Handle(forkchoiceState, payloadAttributes, version, startBuild);
             }
             finally
             {

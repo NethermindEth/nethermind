@@ -753,6 +753,41 @@ public partial class EngineModuleTests
         }
     }
 
+    [Test]
+    public async Task ForkchoiceUpdatedV5_simulates_no_build_while_the_head_verdict_is_undecidable()
+    {
+        HeadStateInterceptor headState = new();
+        PayloadPreparationCounter preparations = new();
+        using MergeTestBlockchain chain = await CreateBlockchainWithHeadState(headState,
+            new MergeConfig { TerminalTotalDifficulty = "0", SimulateBlockProduction = true },
+            builder => builder.AddDecorator<IPayloadPreparationService>((_, inner) =>
+            {
+                preparations.Inner = inner;
+                return preparations;
+            }));
+        IEngineRpcModule rpc = chain.EngineRpcModule;
+        ExecutionPayloadV4 payload = await BuildEmptyPayload(rpc, chain.BlockTree.HeadHash);
+        ForkchoiceStateV1 forkchoice = new(payload.BlockHash, payload.BlockHash, payload.BlockHash);
+
+        await NewPayloadV6(rpc, payload, [], []);
+        headState.PrunedBlock = payload.BlockHash;
+        await NewPayloadV6(rpc, payload, [], [Rlp.Encode(BuildInclusionListTransfer())]);
+        int startedBefore = preparations.Started;
+        ResultWrapper<ForkchoiceUpdatedV1Result> whileUndecidable = await rpc.engine_forkchoiceUpdatedV5(forkchoice);
+        int startedWhileUndecidable = preparations.Started - startedBefore;
+        headState.PrunedBlock = null;
+        ResultWrapper<ForkchoiceUpdatedV1Result> decided = await rpc.engine_forkchoiceUpdatedV5(forkchoice);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(whileUndecidable.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Syncing));
+            Assert.That(startedWhileUndecidable, Is.Zero);
+            Assert.That(decided.Data.PayloadStatus.Status, Is.EqualTo(PayloadStatus.Valid));
+            Assert.That(HeadVerdict(decided), Is.False);
+            Assert.That(preparations.Started - startedBefore, Is.EqualTo(1));
+        }
+    }
+
     [TestCase(false, TestName = "ForkchoiceUpdatedV5_reports_the_verdict_of_a_valid_tip_past_many_later_verdicts")]
     [TestCase(true, TestName = "ForkchoiceUpdatedV5_reports_the_verdict_of_an_accepted_tip_past_many_later_verdicts")]
     public async Task ForkchoiceUpdatedV5_reports_the_verdict_of_a_live_tip_past_many_later_verdicts(bool undecidedAtFirst)
@@ -1770,6 +1805,24 @@ public partial class EngineModuleTests
 
             return await Inner.CheckAsync(executionPayload, inclusionLists, claims, cancellationToken);
         }
+    }
+
+    /// <summary>Wraps the chain's <see cref="IPayloadPreparationService"/> to count the builds it is asked to start.</summary>
+    private sealed class PayloadPreparationCounter : IPayloadPreparationService
+    {
+        public IPayloadPreparationService Inner { get; set; } = null!;
+
+        public int Started { get; private set; }
+
+        public string? StartPreparingPayload(BlockHeader parentHeader, PayloadAttributes payloadAttributes)
+        {
+            Started++;
+            return Inner.StartPreparingPayload(parentHeader, payloadAttributes);
+        }
+
+        public ValueTask<IBlockProductionContext?> GetPayload(string payloadId, bool skipCancel = false) => Inner.GetPayload(payloadId, skipCancel);
+
+        public void CancelBlockProduction(string payloadId) => Inner.CancelBlockProduction(payloadId);
     }
 
     /// <summary>Builds a Bogota chain whose <see cref="NewPayloadHandler"/> reads state through <paramref name="headState"/>.</summary>

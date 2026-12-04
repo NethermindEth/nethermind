@@ -129,11 +129,11 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     }
 
     /// <remarks>A head whose retained inputs cannot be checked yet answers <c>SYNCING</c> and keeps them for the
-    /// next call, since <c>VALID</c> must carry a completed verdict. Payload attributes start the build only after
-    /// the head verdict is known, since <c>SYNCING</c> must not begin a payload build.</remarks>
+    /// next call, since <c>VALID</c> must carry a completed verdict. A build, requested by payload attributes or
+    /// simulated, starts only after the head verdict is known, since <c>SYNCING</c> must not begin a payload build.</remarks>
     private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> ForkchoiceUpdatedWithHeadInclusionVerdict(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes)
     {
-        ResultWrapper<ForkchoiceUpdatedV1Result> result = await ForkchoiceUpdatedV3(forkchoiceState, null, EngineApiVersions.Fcu.V5);
+        ResultWrapper<ForkchoiceUpdatedV1Result> result = await ForkchoiceUpdatedV3(forkchoiceState, null, EngineApiVersions.Fcu.V5, startBuild: false);
         if (result.Result.ResultType != ResultType.Success) return result;
         if (result.Data.PayloadStatus.Status == PayloadStatus.Valid) RetainedInclusionInputs.ReleaseFinalized(forkchoiceState.FinalizedBlockHash);
 
@@ -142,7 +142,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
         if (undecidable)
             return ResultWrapper<ForkchoiceUpdatedV1Result>.Success(new ForkchoiceUpdatedV1Result { PayloadStatus = new PayloadStatusV2 { Status = PayloadStatus.Syncing } });
 
-        if (payloadAttributes is not null && status.Status == PayloadStatus.Valid)
+        if (status.Status == PayloadStatus.Valid && (payloadAttributes is not null || _forkchoiceUpdatedV1Handler.SimulatesBlockProduction))
         {
             result = await StartBuildUnlessSuperseded(forkchoiceState, payloadAttributes, result);
             if (result.Result.ResultType != ResultType.Success) return result;
@@ -168,7 +168,7 @@ public partial class EngineRpcModule : IEngineRpcModule, IExecutionOnlyNewPayloa
     /// <returns><paramref name="applied"/>, with no build, when a later forkchoice update replaced that state while
     /// the head check ran, so the earlier update is not applied over the later one.</returns>
     private async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> StartBuildUnlessSuperseded(
-        ForkchoiceStateV1 forkchoiceState, PayloadAttributes payloadAttributes, ResultWrapper<ForkchoiceUpdatedV1Result> applied)
+        ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, ResultWrapper<ForkchoiceUpdatedV1Result> applied)
     {
         if (!await _locker.WaitAsync(LockTimeout))
         {

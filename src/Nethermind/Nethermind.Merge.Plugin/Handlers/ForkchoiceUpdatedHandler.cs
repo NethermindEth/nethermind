@@ -72,9 +72,10 @@ public class ForkchoiceUpdatedHandler(
     protected readonly IBlockTree _blockTree = blockTree ?? throw new ArgumentNullException(nameof(blockTree));
     private readonly IPoSSwitcher _poSSwitcher = poSSwitcher ?? throw new ArgumentNullException(nameof(poSSwitcher));
     private readonly ILogger _logger = logManager.GetClassLogger<ForkchoiceUpdatedHandler>();
-    private readonly bool _simulateBlockProduction = mergeConfig.SimulateBlockProduction;
 
-    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version)
+    public bool SimulatesBlockProduction { get; } = mergeConfig.SimulateBlockProduction;
+
+    public async Task<ResultWrapper<ForkchoiceUpdatedV1Result>> Handle(ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes, int version, bool startBuild = true)
     {
         BlockHeader? newHeadHeader = GetBlockHeader(forkchoiceState.HeadBlockHash);
         // Before ApplyForkchoiceUpdate boosts this thread: an await inside that scope would resume elsewhere and the
@@ -82,7 +83,9 @@ public class ForkchoiceUpdatedHandler(
         if (newHeadHeader is not null) await WaitForHeadCommitAsync(newHeadHeader);
         return await ApplyForkchoiceUpdate(newHeadHeader, forkchoiceState, payloadAttributes)
             ?? ValidateAttributes(payloadAttributes, version)
-            ?? StartBuildingPayload(newHeadHeader!, forkchoiceState, payloadAttributes);
+            ?? (startBuild
+                ? StartBuildingPayload(newHeadHeader!, forkchoiceState, payloadAttributes)
+                : ForkchoiceUpdatedV1Result.Valid(null, forkchoiceState.HeadBlockHash));
     }
 
     /// <summary>
@@ -345,7 +348,7 @@ public class ForkchoiceUpdatedHandler(
     private ResultWrapper<ForkchoiceUpdatedV1Result> StartBuildingPayload(BlockHeader newHeadHeader, ForkchoiceStateV1 forkchoiceState, PayloadAttributes? payloadAttributes)
     {
         string? payloadId = null;
-        bool isPayloadSimulated = _simulateBlockProduction && payloadAttributes is null;
+        bool isPayloadSimulated = SimulatesBlockProduction && payloadAttributes is null;
 
         if (isPayloadSimulated)
         {
