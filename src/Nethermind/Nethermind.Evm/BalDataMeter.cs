@@ -32,7 +32,7 @@ public sealed class BalDataMeter
     // Populate hints only on a duplicate. A scan of distinct accounts only touches the set.
     private AddressHints _addressHints;
     private Address? _firstRepeatedAddress;
-    // The first storage account uses slot indexes alone. Other accounts share the full-cell set.
+    // The first storage account uses slot indexes alone for both low and mapping slots.
     private Address? _storageAccount;
     private OptimizedHashSet<StorageSlotKey>? _accountSlots;
     private UInt256 _firstKey;
@@ -40,6 +40,11 @@ public sealed class BalDataMeter
     // The third distinct mapping key moves both inline keys into the set for the rest of the transaction.
     private nuint _keyCount;
     private ulong _smallSlots;
+
+#if !ZK_EVM
+    // A bucket stays with its first account for the transaction. Replacing it would lose paid keys.
+    private LowSlotAccounts _secondaryAccounts;
+#endif
     private ulong _staticFloor;
     private ulong _floorLimit;
 
@@ -68,6 +73,9 @@ public sealed class BalDataMeter
         _accountSlots?.ClearAndTrim();
         _keyCount = 0;
         _smallSlots = 0;
+#if !ZK_EVM
+        _secondaryAccounts = default;
+#endif
         // Trimmed after a large transaction so later resets do not keep walking its buckets.
         _meteredAddresses.ClearAndTrim();
         _meteredStorageKeys.ClearAndTrim();
@@ -115,15 +123,28 @@ public sealed class BalDataMeter
     public bool TryMeterStorageKey(in StorageCell cell)
     {
         Address account = cell.Address;
+        ref ulong slots = ref _smallSlots;
         if (!ReferenceEquals(_storageAccount, account) && !IsStorageAccount(account))
+        {
+#if !ZK_EVM
+            if (!cell.Index.IsUint64 || cell.Index.u0 >= 64) return TryMeterOtherSlot(in cell);
+            ref LowSlotAccounts.Entry entry = ref _secondaryAccounts.For(account);
+            if (entry.Account is null) entry.Account = account;
+            else if (entry.Account != account) return TryMeterOtherSlot(in cell);
+            slots = ref entry.Slots;
+#else
             return TryMeterOtherSlot(in cell);
-
-        if (!cell.Index.IsUint64 || cell.Index.u0 >= 64) return TryMeterAccountSlot(in cell.Index);
+#endif
+        }
+        else if (!cell.Index.IsUint64 || cell.Index.u0 >= 64)
+        {
+            return TryMeterAccountSlot(in cell.Index);
+        }
 
         ulong bit = 1UL << (int)cell.Index.u0;
-        if ((_smallSlots & bit) != 0) return true;
+        if ((slots & bit) != 0) return true;
         if (!TryMeter(Eip8279Constants.StorageKeyBytes)) return false;
-        _smallSlots |= bit;
+        slots |= bit;
         return true;
     }
 

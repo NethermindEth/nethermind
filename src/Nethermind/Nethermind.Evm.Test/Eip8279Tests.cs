@@ -86,7 +86,10 @@ public class Eip8279Tests : VirtualMachineTestsBase
     {
         BalDataMeter meter = new();
         Address alias = new(Executing.Bytes);
-        List<StorageCell> cells = [new(Executing, 63), new(alias, 63), new(Callee, 63), new(Callee, 64)];
+        Address collision = Address.FromNumber((uint)(Callee.Bytes[^1] + 4));
+        Address calleeAlias = new(Callee.Bytes);
+        List<StorageCell> cells = [new(Executing, 63), new(alias, 63), new(Callee, 63), new(Callee, 64),
+            new(collision, 63), new(calleeAlias, 63), new(collision, 63)];
         for (int i = 0; i < mappingCount; i++)
         {
             UInt256 index = i == 0 ? 64 : new UInt256(63, 0, 0, (ulong)i);
@@ -94,14 +97,14 @@ public class Eip8279Tests : VirtualMachineTestsBase
             cells.Add(new StorageCell(alias, index));
         }
 
-        ulong expected = (ulong)(3 + mappingCount) * Eip8279Constants.StorageKeyBytes;
+        ulong expected = (ulong)(4 + mappingCount) * Eip8279Constants.StorageKeyBytes;
         for (int transaction = 0; transaction < 2; transaction++)
         {
             meter.Reset(0, expected * Eip8131Constants.FloorGasPerByte);
             foreach (StorageCell cell in cells)
                 Assert.That(meter.TryMeterStorageKey(in cell), Is.True);
 
-            foreach (StorageCell unaffordable in new StorageCell[] { new(Executing, 0), new(Executing, 65), new(Callee, 0) })
+            foreach (StorageCell unaffordable in new StorageCell[] { new(Executing, 0), new(Executing, 65), new(Callee, 0), new(collision, 0) })
             {
                 Assert.That(meter.TryMeterStorageKey(in unaffordable), Is.False);
                 Assert.That(meter.TryMeterStorageKey(in unaffordable), Is.False);
