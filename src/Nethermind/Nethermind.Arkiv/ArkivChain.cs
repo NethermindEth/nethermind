@@ -59,6 +59,8 @@ public sealed class ArkivChain : IDisposable
     private const byte RootPrefix = 0x02;
     private const byte EntityIndexPrefix = 0x03;
     private const byte EntityPrefix = 0x04;
+    private const int EntityIndexKeyLength = 1 + Hash256.Size;
+    private const int EntityKeyLength = 1 + Hash256.Size + sizeof(ulong);
     private const string RestoreBackupSuffix = ".restore-backup";
     private const string RestoreStagingSuffix = ".restore-staging";
     private const byte RestoreJournalPending = 1;
@@ -846,48 +848,55 @@ public sealed class ArkivChain : IDisposable
     }
 
     /// <summary>
-    /// Checks, once, the archive of a database kept before the history-tracking stamp existed. Every block from the
-    /// head down to 1 whose cached result reaches its header's state root has its entities recorded again (recording is
-    /// idempotent and keeps each entity's order); history stays unknown from the lowest block without such a result, or
-    /// from 1 when a header is missing. The stamp is written last, in one batch with that height, so a check that is
-    /// interrupted starts over. The caller holds the execution lock.
+    /// Rebuilds, once, the archive of a database kept before the history-tracking stamp existed. What that archive holds
+    /// is not trusted: an earlier version could leave behind an abandoned branch's snapshots, at heights the recorded
+    /// branch never touched. So every entity-history row is removed, and the blocks from the recorded head down to 1 are
+    /// recorded again from their cached results: those below the lowest block whose cached result is missing or does
+    /// not reach its header's state root (below 1, so none, when a header is missing). History stays unknown from that
+    /// block. The stamp is written last, in one batch with that height: a rebuild that stops halfway leaves no stamp, and
+    /// the next start removes the rows again and starts over. Past entity reads are refused until then. The work is
+    /// linear in the rows: snapshots are written as the walk finds them, and each entity's index is built afterwards in
+    /// one pass over them in key order. Writes go in bounded batches. The caller holds the execution lock.
     /// </summary>
     private void CheckUnstampedEntityHistory()
     {
         if (!_unstampedHistoryCheck) return;
         (ulong head, Hash256 headHash) = Head;
-        if (_logger.IsInfo) _logger.Info($"Arkiv: the arkiv database predates entity-history tracking; checking the entity history of blocks 1 to {head} against the cached block results");
+        if (_logger.IsInfo) _logger.Info($"Arkiv: the arkiv database predates entity-history tracking; rebuilding the entity history of blocks 1 to {head} from the cached block results");
+        RemoveEntityHistory();
+
         IBlockTree tree = _blockTree.Value;
         BlockHeader? cursor = tree.FindHeader(headHash, BlockTreeLookupOptions.None);
         ulong? unproven = null;
         bool headerMissing = false;
-        ulong checkedBlocks = 0;
-        while (true)
+        ulong walked = 0;
+        using (BoundedWriteBatch rows = new(_db))
         {
-            if (cursor is null)
+            while (true)
             {
-                // Nothing below a missing header can be tied to the canonical chain.
-                (unproven, headerMissing) = (1, true);
-                break;
-            }
-            if (cursor.Number == 0) break;
-            if (cursor.Hash is { } hash && TryGetCachedEntities(cursor, hash, out ArkivBlockResult result))
-            {
-                // One batch per block: RecordEntities reads each entity's index as the blocks before it left it.
-                if (result.Entities.Length > 0)
+                if (cursor is null)
                 {
-                    using IWriteBatch batch = _db.StartWriteBatch();
-                    RecordEntities(batch, cursor.Number, result.Entities);
+                    // Nothing below a missing header can be tied to the recorded branch.
+                    (unproven, headerMissing) = (1, true);
+                    break;
                 }
+                if (cursor.Number == 0) break;
+                if (cursor.Hash is { } hash && TryGetCachedEntities(cursor, hash, out ArkivBlockResult result))
+                {
+                    // The native side reports each touched entity once per block. Rows at or above the lowest unproven
+                    // block, which the walk finds last, are removed again when the indexes are built.
+                    foreach (ArkivEntitySnapshot entity in result.Entities) rows.Set(EntityKey(entity.Key, cursor.Number), entity.Json ?? Tombstone);
+                }
+                else
+                {
+                    unproven = cursor.Number;
+                }
+                if (++walked % 100_000 == 0 && _logger.IsInfo) _logger.Info($"Arkiv: entity history rebuilt from block {head} down to block {cursor.Number}");
+                if (cursor.Number == 1) break;
+                cursor = ParentHeader(tree, cursor);
             }
-            else
-            {
-                unproven = cursor.Number;
-            }
-            if (++checkedBlocks % 100_000 == 0 && _logger.IsInfo) _logger.Info($"Arkiv: entity history checked from block {head} down to block {cursor.Number}");
-            if (cursor.Number == 1) break;
-            cursor = ParentHeader(tree, cursor);
         }
+        IndexEntityHistory(unproven);
 
         using (IWriteBatch batch = _db.StartWriteBatch())
         {
@@ -898,13 +907,90 @@ public sealed class ArkivChain : IDisposable
         if (unproven is { } gap)
         {
             ReportEntityHistoryCutoff(null, gap, headerMissing
-                ? "the arkiv database predates entity-history tracking, and a canonical header between its head and genesis is missing"
+                ? "the arkiv database predates entity-history tracking, and a header between its recorded head and genesis is missing"
                 : $"the arkiv database predates entity-history tracking, and block {gap}'s cached result is missing or does not reach its header's state root");
         }
         else if (_logger.IsInfo)
         {
-            _logger.Info($"Arkiv: the entity history of blocks 1 to {head} is complete: every block's cached result reaches its header's state root");
+            _logger.Info($"Arkiv: the entity history of blocks 1 to {head} is complete: rebuilt from cached results that each reach their header's state root");
         }
+    }
+
+    /// <summary>Removes every entity-history row: the indexes and the snapshots.</summary>
+    private void RemoveEntityHistory()
+    {
+        using BoundedWriteBatch writes = new(_db);
+        foreach (byte[] key in KeysInRange(EntityIndexPrefix, EntityPrefix + 1))
+        {
+            if (key.Length is EntityIndexKeyLength or EntityKeyLength) writes.Set(key, null);
+        }
+    }
+
+    /// <summary>
+    /// Writes each entity's index from its snapshot rows, which key order gives grouped by entity and in block order,
+    /// and removes the rows at or above <paramref name="unknownFrom"/>, whose blocks the archive does not cover.
+    /// </summary>
+    private void IndexEntityHistory(ulong? unknownFrom)
+    {
+        using BoundedWriteBatch writes = new(_db);
+        byte[]? entity = null;
+        List<ulong> numbers = [];
+        foreach (byte[] key in KeysInRange(EntityPrefix, EntityPrefix + 1))
+        {
+            if (key.Length != EntityKeyLength) continue;
+            ulong number = BinaryPrimitives.ReadUInt64BigEndian(key.AsSpan(1 + Hash256.Size));
+            if (number >= unknownFrom)
+            {
+                writes.Set(key, null);
+                continue;
+            }
+            ReadOnlySpan<byte> owner = key.AsSpan(1, Hash256.Size);
+            if (entity is null || !owner.SequenceEqual(entity))
+            {
+                if (entity is not null) writes.Set(Key(EntityIndexPrefix, entity), EncodeEntityIndex(numbers));
+                entity = owner.ToArray();
+                numbers.Clear();
+            }
+            numbers.Add(number);
+        }
+        if (entity is not null) writes.Set(Key(EntityIndexPrefix, entity), EncodeEntityIndex(numbers));
+    }
+
+    /// <summary>
+    /// The keys whose first byte is from <paramref name="first"/> up to, not including, <paramref name="end"/>, in key
+    /// order: through a range view where the database has one, otherwise by reading all its keys in order.
+    /// </summary>
+    private IEnumerable<byte[]> KeysInRange(byte first, int end)
+    {
+        if (_db is ISortedKeyValueStore sorted)
+        {
+            using ISortedView view = sorted.GetViewBetween([first], [(byte)end]);
+            while (view.MoveNext()) yield return view.CurrentKey.ToArray();
+            yield break;
+        }
+        foreach (byte[] key in _db.GetAllKeys(ordered: true))
+        {
+            if (key.Length > 0 && key[0] >= first && key[0] < end) yield return key;
+        }
+    }
+
+    /// <summary>Writes through batches of at most a few thousand rows, so that a long rebuild holds little in memory.</summary>
+    private sealed class BoundedWriteBatch(IDb db) : IDisposable
+    {
+        private const int MaxRows = 4096;
+        private IWriteBatch _batch = db.StartWriteBatch();
+        private int _rows;
+
+        public void Set(ReadOnlySpan<byte> key, byte[]? value)
+        {
+            _batch.Set(key, value);
+            if (++_rows < MaxRows) return;
+            _batch.Dispose();
+            _batch = db.StartWriteBatch();
+            _rows = 0;
+        }
+
+        public void Dispose() => _batch.Dispose();
     }
 
     private EntityHistoryRepair BuildEntityHistoryRepair(Hash256 previousManagedHash, BlockHeader actualHead, IBlockTree tree)

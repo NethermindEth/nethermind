@@ -1457,10 +1457,108 @@ public class ArkivChainTests
             Assert.That(entity?.GetRawText(), Is.EqualTo(System.Text.Encoding.UTF8.GetString(snapshot.Json!)));
             Assert.That(_db[UnknownHistoryKey], Is.Null);
             Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
-            Assert.That(logger.LevelsOf("predates entity-history tracking; checking"), Is.EqualTo(new[] { "Info" }));
+            Assert.That(logger.LevelsOf("predates entity-history tracking; rebuilding"), Is.EqualTo(new[] { "Info" }));
             Assert.That(logger.LevelsOf("is complete"), Is.EqualTo(new[] { "Info" }));
             Assert.That(CutoffMessages(logger), Is.Empty);
         }
+    }
+
+    [Test]
+    public void Rebuilding_a_legacy_archive_drops_an_abandoned_blocks_entity_at_a_height_the_recorded_branch_never_touched()
+    {
+        int created = RabdiFixture.EntityBlockIndexes.First() + 1;
+        // The recorded branch: an empty block where the abandoned one creates an entity, then another empty block.
+        Block empty = EmptyAfter(B(created - 1));
+        Block next = EmptyAfter(empty);
+        _tree[empty.Hash!] = empty;
+        _tree[next.Hash!] = next;
+        // A sorted store, as RocksDB is; it can drop the archive's writes, as an earlier version's reorg left them.
+        TestMemDb db = new();
+        _db = db;
+        bool keepArchive = false;
+        db.WriteFunc = (key, _) => !keepArchive || key.Length == 0 || key[0] is not (0x03 or 0x04);
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        Hash256 key;
+        using (ArkivChain earlier = Open(checkpointInterval: (ulong)(created - 1), blockTree: tree))
+        {
+            for (int n = 1; n < created; n++) earlier.Execute(B(n), commit: true);
+            key = earlier.Execute(B(created), commit: true).Entities.First(e => e.Json is not null).Key;
+            keepArchive = true;
+            earlier.Execute(empty, commit: true);
+            keepArchive = false;
+            earlier.Execute(next, commit: true);
+            Assert.That(earlier.EntityAt(key, (ulong)created).Found, Is.True, "the abandoned block's snapshot is left in the archive");
+        }
+        db[HistoryTrackingKey] = null;
+        tree.Head.Returns(next);
+
+        LevelLogger logger = new();
+        using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager);
+        ArkivRpcModule rpc = new(upgraded, tree);
+        ResultWrapper<JsonElement?> exists = rpc.arkiv_debugEntityExists(key, created.ToString());
+        ResultWrapper<JsonElement?> entity = rpc.arkiv_getEntity(key, created.ToString());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(exists.Data?.GetBoolean(), Is.False, "the recorded branch never created it");
+            Assert.That(entity.Result.ResultType, Is.EqualTo(ResultType.Success));
+            Assert.That(entity.Data, Is.Null);
+            Assert.That(upgraded.EntityAt(key, (ulong)created).Found, Is.False);
+            Assert.That(db[EntityValueKey(key, (ulong)created)], Is.Null);
+            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(db[UnknownHistoryKey], Is.Null);
+            Assert.That(logger.LevelsOf("is complete"), Is.EqualTo(new[] { "Info" }));
+        }
+    }
+
+    [Test]
+    public void Rebuilding_a_legacy_archive_over_a_missing_header_keeps_no_history()
+    {
+        int created = RabdiFixture.EntityBlockIndexes.First() + 1;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        Hash256 key;
+        using (ArkivChain chain = Open(blockTree: tree))
+        {
+            for (int n = 1; n < created; n++) chain.Execute(B(n), commit: true);
+            key = chain.Execute(B(created), commit: true).Entities.First(e => e.Json is not null).Key;
+            for (int n = created + 1; n <= created + 3; n++) chain.Execute(B(n), commit: true);
+        }
+        _db[HistoryTrackingKey] = null;
+        // Results missing above and below the entity's block, and a header missing below that.
+        _db[ResultKey(B(created + 2).Hash!)] = null;
+        _db[ResultKey(B(created - 1).Hash!)] = null;
+        _tree.Remove(B(2).Hash!);
+
+        LevelLogger logger = new();
+        using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager);
+        upgraded.PrepareBuild(B(created + 4).Header);
+
+        (string Level, string Text)[] messages = CutoffMessages(logger);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_db[UnknownHistoryKey], Is.EqualTo(HeightBytes(1)), "nothing below a missing header is tied to the recorded branch");
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(upgraded.IsEntityHistoryUnavailable(1), Is.True);
+            Assert.That(_db[EntityValueKey(key, (ulong)created)], Is.Null, "no row is kept where history is unknown");
+            Assert.That(_db.GetAllKeys().Count(k => k[0] is 0x03 or 0x04), Is.Zero);
+            Assert.That(messages, Has.Length.EqualTo(1));
+            Assert.That(messages[0].Text, Does.Contain("unknown from block 1:").And.Contain("a header between its recorded head and genesis is missing"));
+            Assert.That(messages[0].Level, Is.EqualTo("Warn"));
+        }
+    }
+
+    /// <summary>A block after <paramref name="parent"/> with no transactions: it changes nothing, so the store commits nothing for it.</summary>
+    private static Block EmptyAfter(Block parent)
+    {
+        BlockHeader header = B((int)parent.Number + 1).Header.Clone();
+        header.ParentHash = parent.Hash;
+        header.StateRoot = parent.StateRoot;
+        header.TxRoot = Keccak.EmptyTreeHash;
+        header.ReceiptsRoot = Keccak.EmptyTreeHash;
+        header.Bloom = Bloom.Empty;
+        header.GasUsed = 0;
+        header.Hash = header.CalculateHash();
+        return new Block(header, [], [], []);
     }
 
     [Test]
@@ -1523,7 +1621,7 @@ public class ArkivChainTests
         reopened.Execute(B(21), commit: true);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(logger.LevelsOf("predates entity-history tracking; checking"), Is.EqualTo(new[] { "Info", "Info" }), "the check starts over");
+            Assert.That(logger.LevelsOf("predates entity-history tracking; rebuilding"), Is.EqualTo(new[] { "Info", "Info" }), "the rebuild starts over");
             Assert.That(db[UnknownHistoryKey], Is.EqualTo(HeightBytes(12)));
             Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
             Assert.That(reopened.Head, Is.EqualTo((21UL, B(21).Hash!)));

@@ -10,6 +10,7 @@ using System.Net;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nethermind.Api;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Sync;
 using Nethermind.Blockchain.Synchronization;
@@ -435,6 +436,31 @@ public class ArkivStateSyncTests
         {
             Assert.That(reopenedFound, Is.True);
             Assert.That(reopenedEntity?.GetRawText(), Is.EqualTo(expected));
+        }
+    }
+
+    [TestCase(true, "Warn", TestName = "An_installed_copy_logs_the_history_it_skips(history on: Warn)")]
+    [TestCase(false, "Info", TestName = "An_installed_copy_logs_the_history_it_skips(history off: Info)")]
+    public void An_installed_copy_logs_the_history_it_skips(bool entityHistory, string level)
+    {
+        using ArkivChain server = Open("server");
+        for (int n = 1; n <= 2; n++) server.Execute(B(n), commit: true);
+        ArkivStoreCopy copy = WaitForCopy(server, 2);
+
+        LevelLogger logger = new();
+        string node = Path.Combine(_directory, "node");
+        using ArkivChain receiver = RabdiFixture.OpenChain(RabdiFixture.Config(node, entityHistory: entityHistory), new InitConfig { BaseDbPath = node },
+            new MemDb(), RabdiFixture.BlockTreeOver(_tree), logger.Manager);
+        _ = Fetch(server, copy, receiver.IncomingStoreDirectory);
+        receiver.InstallStore(B(2).Header, static _ => Keccak.Zero);
+
+        (string Level, string Text)[] messages = logger.Containing("entity history is unknown from block");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(receiver.Head, Is.EqualTo((2UL, B(2).Hash)));
+            Assert.That(messages, Has.Length.EqualTo(1));
+            Assert.That(messages[0].Text, Does.Contain("unknown from block 1:").And.Contain("the state-sync store installed at block 2"));
+            Assert.That(messages[0].Level, Is.EqualTo(level), entityHistory ? "history the node keeps is lost" : "the operator turned history off");
         }
     }
 
