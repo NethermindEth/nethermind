@@ -124,6 +124,7 @@ BFLAT_REFS := \
   -r $(BIN_DIR)/Nethermind.Serialization.FluentRlp.dll \
   -r $(BIN_DIR)/Nethermind.Serialization.Rlp.dll \
   -r $(BIN_DIR)/Nethermind.Serialization.Ssz.dll \
+  -r $(BIN_DIR)/Nethermind.Specs.ChainSpec.dll \
   -r $(BIN_DIR)/Nethermind.Specs.dll \
   -r $(BIN_DIR)/Nethermind.State.dll \
   -r $(BIN_DIR)/Nethermind.Stateless.Executor.dll \

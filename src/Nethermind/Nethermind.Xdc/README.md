@@ -722,7 +722,7 @@ What that file has to get right:
   transient storage. Where the two clients disagree here they diverge on execution rather than fail loudly, so
   verify against the Go client's behaviour, not against its config.
 - **Genesis fields** — only the members of
-  [`ChainSpecGenesisJson`](../Nethermind.Specs/ChainSpecStyle/Json/ChainSpecGenesisJson.cs) are bound, and
+  [`ChainSpecGenesisJson`](../Nethermind.Specs.ChainSpec/ChainSpecStyle/Json/ChainSpecGenesisJson.cs) are bound, and
   unmapped JSON members are dropped without a warning: the beneficiary key is `author`, not `coinbase`, and a
   Go-client genesis' `validators`, `nextValidators`, `penalties`, `number`, `nonce`, `mixHash` and `gasUsed`
   have no effect — the subnet genesis header ends up with empty validator and penalty fields. Compare the

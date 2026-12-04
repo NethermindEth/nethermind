@@ -49,7 +49,6 @@ System.Security.Cryptography.ProtectedData.dll
 Testably.Abstractions.FileSystem.Interface.dll
 Testably.Abstractions.Interface.dll
 Testably.Abstractions.dll
-ZstdSharp.dll
 ckzg.so
 libblst.so
 libgmp.so

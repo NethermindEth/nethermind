@@ -45,6 +45,7 @@
     <Project Path="Nethermind.Serialization.Ssz/Nethermind.Serialization.Ssz.csproj" />
     <Project Path="Nethermind.Serialization.SszGenerator/Nethermind.Serialization.SszGenerator.csproj" />
     <Project Path="Nethermind.Sockets/Nethermind.Sockets.csproj" />
+    <Project Path="Nethermind.Specs.ChainSpec/Nethermind.Specs.ChainSpec.csproj" />
     <Project Path="Nethermind.Specs.Test/Nethermind.Specs.Test.csproj" />
     <Project Path="Nethermind.Specs/Nethermind.Specs.csproj" />
     <Project Path="Nethermind.State.Flat.History/Nethermind.State.Flat.History.csproj" />

@@ -29,6 +29,7 @@
     <Project Path="Nethermind.Serialization.Rlp/Nethermind.Serialization.Rlp.csproj" />
     <Project Path="Nethermind.Serialization.Ssz/Nethermind.Serialization.Ssz.csproj" />
     <Project Path="Nethermind.Serialization.SszGenerator/Nethermind.Serialization.SszGenerator.csproj" />
+    <Project Path="Nethermind.Specs.ChainSpec/Nethermind.Specs.ChainSpec.csproj" />
     <Project Path="Nethermind.Specs/Nethermind.Specs.csproj" />
     <Project Path="Nethermind.State/Nethermind.State.csproj" />
     <Project Path="Nethermind.Synchronization/Nethermind.Synchronization.csproj" />

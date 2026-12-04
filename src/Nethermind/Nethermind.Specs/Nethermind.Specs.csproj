@@ -5,24 +5,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Nethermind.Config\Nethermind.Config.csproj" />
+    <InternalsVisibleTo Include="Nethermind.Specs.Test" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Nethermind.Core\Nethermind.Core.csproj" />
-    <ProjectReference Include="..\Nethermind.Serialization.Json\Nethermind.Serialization.Json.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="ZstdSharp.Port" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <AdditionalFiles Include="Forks\*.cs" />
-  </ItemGroup>
-
-  <!-- The zkEVM guest never reads a chainspec; embedding chainspecs would add 6.9 MB, a third of the guest image. -->
-  <ItemGroup Condition="'$(EnableZkEvm)' != 'true'">
-    <EmbeddedResource Include="..\Chains\**\*.*">
-      <Link>chainspec\%(RecursiveDir)%(Filename)%(Extension)</Link>
-    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

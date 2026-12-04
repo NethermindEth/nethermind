@@ -87,10 +87,10 @@ Every consensus EIP that needs a feature flag requires changes in about **10 fil
 
 **Layer 4 — Chain spec pipeline (4 files):**
 
-6. `Nethermind.Specs/ChainSpecStyle/Json/ChainSpecParamsJson.cs` — add `public ulong? EipXXXXTransitionTimestamp { get; set; }`
-7. `Nethermind.Specs/ChainSpecStyle/ChainParameters.cs` — add `public ulong? EipXXXXTransitionTimestamp { get; set; }`
-8. `Nethermind.Specs/ChainSpecStyle/ChainSpecLoader.cs` — map: `EipXXXXTransitionTimestamp = chainSpecJson.Params.EipXXXXTransitionTimestamp,`
-9. `Nethermind.Specs/ChainSpecStyle/ChainSpecBasedSpecProvider.cs` — activate: `releaseSpec.IsEipXXXXEnabled = (chainSpec.Parameters.EipXXXXTransitionTimestamp ?? ulong.MaxValue) <= releaseStartTimestamp;`
+6. `Nethermind.Specs.ChainSpec/ChainSpecStyle/Json/ChainSpecParamsJson.cs` — add `public ulong? EipXXXXTransitionTimestamp { get; set; }`
+7. `Nethermind.Specs.ChainSpec/ChainSpecStyle/ChainParameters.cs` — add `public ulong? EipXXXXTransitionTimestamp { get; set; }`
+8. `Nethermind.Specs.ChainSpec/ChainSpecStyle/ChainSpecLoader.cs` — map: `EipXXXXTransitionTimestamp = chainSpecJson.Params.EipXXXXTransitionTimestamp,`
+9. `Nethermind.Specs.ChainSpec/ChainSpecStyle/ChainSpecBasedSpecProvider.cs` — activate: `releaseSpec.IsEipXXXXEnabled = (chainSpec.Parameters.EipXXXXTransitionTimestamp ?? ulong.MaxValue) <= releaseStartTimestamp;`
 
 **Layer 5 — Spec provider tests (1-2 files):**
 
@@ -177,5 +177,5 @@ Adds an optional field to the block header RLP encoding. If the new field is int
 8. `Nethermind.Merge.Plugin/EngineRpcModule.{ForkName}.cs` — new `engine_newPayloadVN` / `engine_getPayloadVN` methods (partial class per fork)
 9. `Nethermind.Merge.Plugin/IEngineRpcModule.{ForkName}.cs` — interface for the new engine API methods
 10. `Nethermind.Merge.Plugin/Handlers/EngineRpcCapabilitiesProvider.cs` — register the new engine API method capabilities
-11. `Nethermind.Specs/ChainSpecStyle/Json/ChainSpecGenesisJson.cs` — add genesis JSON field if the header field appears in genesis
+11. `Nethermind.Specs.ChainSpec/ChainSpecStyle/Json/ChainSpecGenesisJson.cs` — add genesis JSON field if the header field appears in genesis
 12. **Test:** add encode→decode roundtrip in `HeaderDecoderTests.cs` with the new field present and absent
