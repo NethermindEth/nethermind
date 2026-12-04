@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Nethermind.Core.Collections;
 using Nethermind.Evm.CodeAnalysis;
@@ -30,6 +31,8 @@ public partial struct EvmPooledMemory
     {
         if (length.IsZero) return default;
 
+        Debug.Assert(location.IsUint64);
+        Debug.Assert(length.IsUint64);
         PrepareAccessAfterGas(location.u0 + length.u0);
         int offset = TruncateToInt32(location.u0);
         int count = TruncateToInt32(length.u0);
