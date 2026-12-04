@@ -1720,6 +1720,88 @@ public class GethLikeJavaScriptTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
+    public void Creation_output_survives_code_deposit_failure(
+        [Values("root", "root-no-hooks", "CREATE", "CREATE2")] string kind,
+        [Values("prefix", "size", "deposit", "success", "revert", "return-oog", "execution-oog", "empty")] string outcome,
+        [Values(0, 37)] int offset, [Values] bool callFromInit)
+    {
+        int length = outcome switch { "size" => 24577, "deposit" => 1024, "return-oog" => 1_000_000, "empty" => 0, _ => 2 };
+        byte firstByte = outcome == "prefix" ? (byte)0xEF : (byte)0x42;
+        byte[] initCode = outcome == "execution-oog"
+            ? Prepare.EvmCode.Op(Instruction.JUMPDEST).PushData(0).Op(Instruction.JUMP).Done
+            : Prepare.EvmCode.PushData(firstByte).PushData(offset).Op(Instruction.MSTORE8)
+                .PushData(length).PushData(offset).Op(outcome == "revert" ? Instruction.REVERT : Instruction.RETURN).Done;
+        if (callFromInit)
+        {
+            byte[] calledCode = Prepare.EvmCode.PushData(0x43).PushData(0).Op(Instruction.MSTORE8)
+                .PushData(1).PushData(0).Op(Instruction.RETURN).Done;
+            TestState.CreateAccount(TestItem.AddressC, 0);
+            TestState.InsertCode(TestItem.AddressC, calledCode, Spec);
+            byte[] prefix = Prepare.EvmCode.Call(TestItem.AddressC, 10000).Op(Instruction.POP).Done;
+            if (outcome == "execution-oog")
+                initCode = Prepare.EvmCode.Op(Instruction.JUMPDEST).PushData(prefix.Length).Op(Instruction.JUMP).Done;
+            initCode = [.. prefix, .. initCode];
+        }
+        ulong gasLimit = outcome == "size" ? 6_000_000UL : 100_000UL;
+        bool root = kind.StartsWith("root", StringComparison.Ordinal);
+        (Block block, Transaction transaction) = root
+            ? PrepareInitTx(MainnetSpecProvider.CancunActivation, gasLimit, initCode)
+            : PrepareTx(MainnetSpecProvider.CancunActivation, gasLimit, (kind == "CREATE"
+                ? Prepare.EvmCode.Create(initCode, 0)
+                : Prepare.EvmCode.Create2(initCode, new byte[32], 0)).STOP().Done);
+        string hooks = kind == "root-no-hooks" ? "" : """
+            enter:function(){},
+            exit:function(result){this.exits.push({output:toHex(result.getOutput()),error:result.getError() || null});},
+            """;
+        string script = "{exits:[]," + hooks + """
+            fault:function(){},
+            result:function(ctx){return {output:toHex(ctx.output),error:ctx.error || null,exits:this.exits};}}
+            """;
+        using GethLikeBlockJavaScriptTracer tracer = GetTracer(script);
+        tracer.StartNewBlockTrace(block);
+        ExecuteTraced(tracer, block, transaction);
+        tracer.EndBlockTrace();
+        using GethLikeTxTrace trace = tracer.BuildResult().First();
+        using JsonDocument result = JsonDocument.Parse(ResultJson(trace));
+        JsonElement value = result.RootElement;
+        byte[] expectedOutput = outcome is "return-oog" or "execution-oog" ? [] : new byte[length];
+        if (expectedOutput.Length > 0) expectedOutput[0] = firstByte;
+        string? expectedError = outcome switch
+        {
+            "prefix" => "invalid code: must not begin with 0xef",
+            "size" => "max code size exceeded: code size 24577 limit 24576",
+            "deposit" => "contract creation code storage out of gas",
+            "revert" => "execution reverted",
+            "return-oog" or "execution-oog" => "out of gas",
+            _ => null
+        };
+        JsonElement exits = value.GetProperty("exits");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Bytes.FromHexString(value.GetProperty("output").GetString()!), Is.EqualTo(root ? expectedOutput : Array.Empty<byte>()), "ctx.output");
+            Assert.That(value.GetProperty("error").GetString(), Is.EqualTo(root ? expectedError : null), "ctx.error");
+            Assert.That(exits.GetArrayLength(), Is.EqualTo(kind == "root-no-hooks" ? 0 : (root ? 0 : 1) + (callFromInit ? 1 : 0)), "exit count");
+        }
+        if (callFromInit && kind != "root-no-hooks")
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(exits[0].GetProperty("output").GetString(), Is.EqualTo("0x43"), "nested call output");
+                Assert.That(exits[0].GetProperty("error").GetString(), Is.Null, "nested call error");
+            }
+        }
+        if (!root)
+        {
+            JsonElement frame = exits[exits.GetArrayLength() - 1];
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Bytes.FromHexString(frame.GetProperty("output").GetString()!), Is.EqualTo(expectedOutput), "frameResult.getOutput()");
+                Assert.That(frame.GetProperty("error").GetString(), Is.EqualTo(expectedError), "frameResult.getError()");
+            }
+        }
+    }
+
+    [Test]
     public void Top_level_precompile_failure_sets_ctx_error_without_fault()
     {
         const string faultTracer = @"{
