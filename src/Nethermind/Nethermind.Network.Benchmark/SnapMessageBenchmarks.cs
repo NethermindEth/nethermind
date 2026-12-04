@@ -16,7 +16,6 @@ using Nethermind.Logging;
 using Nethermind.Network.P2P.Messages;
 using Nethermind.Network.Rlpx;
 using Nethermind.Network.Rlpx.Sockets;
-using Nethermind.Network.Test;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Specs.ChainSpecStyle;
 using Nethermind.State.Snap;
@@ -168,10 +167,9 @@ public class SnapMessageBenchmarks
         };
         _deserialize = body => service.Deserialize<T>(body);
 
-        byte[] content = service.SerializeToArray(message);
-        byte[] rented = ArrayPool<byte>.Shared.Rent(content.Length);
-        content.CopyTo(rented, 0);
-        _body = new PooledPacket(ArrayPool<byte>.Shared, rented, 0, content.Length);
+        (byte[] buffer, int length) = SocketRlpxConnection.Serialize(service, message, ArrayPool<byte>.Shared);
+        int offset = Rlp.LengthOf(message.AdaptivePacketType);
+        _body = new PooledPacket(ArrayPool<byte>.Shared, buffer, offset, length - offset);
     }
 
     private static Hash256[] Hashes(int count)

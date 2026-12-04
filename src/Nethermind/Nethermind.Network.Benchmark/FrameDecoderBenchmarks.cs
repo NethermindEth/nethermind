@@ -81,7 +81,7 @@ public class FrameDecoderBenchmarks
     /// <summary>Decodes the stream as it arrives in reads of <see cref="ReadSize"/> bytes, into a rented buffer per frame.</summary>
     /// <remarks>
     /// Mirrors the socket transport: a frame received whole is authenticated before it is decrypted, and a frame split
-    /// across reads is decrypted block by block as its bytes arrive.
+    /// across reads is decrypted block by block as its bytes arrive, into a buffer that grows with them.
     /// </remarks>
     [Benchmark]
     public int Decode()
@@ -109,7 +109,8 @@ public class FrameDecoderBenchmarks
 
                     frameSize = decoder.ReadHeader(wire.AsSpan(position, Frame.HeaderSize), wire.AsSpan(position + Frame.HeaderSize, Frame.MacSize), header);
                     position += Frame.HeaderSize + Frame.MacSize;
-                    frame = ArrayPool<byte>.Shared.Rent(Frame.HeaderSize + frameSize);
+                    int buffered = Math.Min(received - position, frameSize);
+                    frame = ArrayPool<byte>.Shared.Rent(Math.Min(Frame.HeaderSize + frameSize, Math.Max(Frame.InitialPartialFrameBufferSize, Frame.HeaderSize + buffered)));
                     header.CopyTo(frame);
                     filled = 0;
                     if (received - position < frameSize + Frame.MacSize)
@@ -126,6 +127,11 @@ public class FrameDecoderBenchmarks
                 else if (filled < frameSize)
                 {
                     int length = Math.Min(frameSize - filled, (received - position) / Frame.BlockSize * Frame.BlockSize);
+                    if (Frame.HeaderSize + filled + length > frame.Length)
+                    {
+                        frame = Grow(frame, Frame.HeaderSize + filled, Frame.HeaderSize + filled + Math.Min(received - position, frameSize - filled), Frame.HeaderSize + frameSize);
+                    }
+
                     ReadOnlySpan<byte> ciphertext = wire.AsSpan(position, length);
                     decoder.AbsorbPayload(ciphertext);
                     decoder.DecryptPayload(ciphertext, frame.AsSpan(Frame.HeaderSize + filled, length));
@@ -146,5 +152,14 @@ public class FrameDecoderBenchmarks
         }
 
         return frames;
+    }
+
+    /// <summary>Replaces <paramref name="frame"/> with a larger buffer that keeps its first <paramref name="filled"/> bytes.</summary>
+    private static byte[] Grow(byte[] frame, int filled, int bufferedEnd, int frameLength)
+    {
+        byte[] grown = ArrayPool<byte>.Shared.Rent(Math.Min(frameLength, Math.Max(bufferedEnd, frame.Length * 2)));
+        frame.AsSpan(0, filled).CopyTo(grown);
+        ArrayPool<byte>.Shared.Return(frame);
+        return grown;
     }
 }
