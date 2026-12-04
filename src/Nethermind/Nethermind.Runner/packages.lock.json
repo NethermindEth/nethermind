@@ -549,7 +549,14 @@
           "Ckzg.Bindings": "[2.1.8.1680, )",
           "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Crypto.Bls": "[0.3.17.15, )",
-          "Nethermind.Serialization.Rlp": "[2.4.0-preview, )",
+          "Nethermind.Serialization.Rlp": "[2.4.0-preview, )"
+        }
+      },
+      "nethermind.crypto.protection": {
+        "type": "Project",
+        "dependencies": {
+          "Nethermind.Core": "[2.4.0-preview, )",
+          "Nethermind.Crypto": "[2.4.0-preview, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.0, )"
         }
       },
@@ -763,6 +770,7 @@
           "Nethermind.Config": "[2.4.0-preview, )",
           "Nethermind.Core": "[2.4.0-preview, )",
           "Nethermind.Crypto": "[2.4.0-preview, )",
+          "Nethermind.Crypto.Protection": "[2.4.0-preview, )",
           "Nethermind.Serialization.Json": "[2.4.0-preview, )",
           "SCrypt": "[2.0.0.2, )"
         }

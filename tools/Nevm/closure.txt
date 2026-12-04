@@ -9,10 +9,6 @@ Collections.Pooled.dll
 DotNetty.Buffers.dll
 DotNetty.Common.dll
 FastEnum.Core.dll
-Microsoft.AspNetCore.Cryptography.Internal.dll
-Microsoft.AspNetCore.DataProtection.Abstractions.dll
-Microsoft.AspNetCore.DataProtection.Extensions.dll
-Microsoft.AspNetCore.DataProtection.dll
 Microsoft.Bcl.Cryptography.dll
 Microsoft.Extensions.Caching.Memory.dll
 Microsoft.Extensions.DependencyInjection.dll
@@ -51,9 +47,7 @@ NonBlocking.dll
 System.Configuration.ConfigurationManager.dll
 System.Diagnostics.EventLog.dll
 System.IO.Hashing.dll
-System.Security.Cryptography.Pkcs.dll
 System.Security.Cryptography.ProtectedData.dll
-System.Security.Cryptography.Xml.dll
 Testably.Abstractions.FileSystem.Interface.dll
 Testably.Abstractions.Interface.dll
 Testably.Abstractions.dll

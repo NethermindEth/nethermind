@@ -11,6 +11,7 @@
     <Project Path="Nethermind.Consensus/Nethermind.Consensus.csproj" />
     <Project Path="Nethermind.Core.Test/Nethermind.Core.Test.csproj" />
     <Project Path="Nethermind.Core/Nethermind.Core.csproj" />
+    <Project Path="Nethermind.Crypto.Protection/Nethermind.Crypto.Protection.csproj" />
     <Project Path="Nethermind.Crypto/Nethermind.Crypto.csproj" />
     <Project Path="Nethermind.Db.Rocks/Nethermind.Db.Rocks.csproj" />
     <Project Path="Nethermind.Db.Rpc/Nethermind.Db.Rpc.csproj" />
