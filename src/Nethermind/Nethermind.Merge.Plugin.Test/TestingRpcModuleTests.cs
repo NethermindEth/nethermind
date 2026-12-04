@@ -70,6 +70,36 @@ public class TestingRpcModuleTests
     }
 
     [Test]
+    public async Task Overlapping_builds_use_separate_environments()
+    {
+        IBlockProducerEnvFactory factory = Substitute.For<IBlockProducerEnvFactory>();
+        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        (TestingRpcModule module, Hash256 parent, BlockHeader header) = CreateBuildTestingModule(buildFactory: factory, onProcess: _ =>
+        {
+            if (Interlocked.Increment(ref calls) != 1) return;
+            processing.SetResult();
+            resume.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        });
+        PayloadAttributes attributes = CreateDefaultPayloadAttributes(header);
+        Task<ResultWrapper<object>> first = Task.Run(() => module.testing_buildBlockV1(parent, attributes, []));
+        try
+        {
+            await processing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That((await module.testing_buildBlockV1(parent, attributes, [])).Result.ResultType, Is.EqualTo(ResultType.Success));
+        }
+        finally
+        {
+            resume.SetResult();
+            await first;
+        }
+        Assert.That((await module.testing_buildBlockV1(parent, attributes, [])).Result.ResultType, Is.EqualTo(ResultType.Success));
+        factory.Received(1).CreatePersistent();
+        factory.Received(1).CreateTransient();
+    }
+
+    [Test]
     public async Task Json_rpc_accepts_omitted_extraData()
     {
         (TestingRpcModule module, Hash256 parentHash, BlockHeader parentHeader) = CreateBuildTestingModule();
@@ -385,7 +415,8 @@ public class TestingRpcModuleTests
         Func<Block, Block?>? processOverride = null,
         ITxSource? txSource = null,
         Action<Block, ProcessingOptions>? onProcessWithOptions = null,
-        IBlockTree? blockTree = null)
+        IBlockTree? blockTree = null,
+        IBlockProducerEnvFactory? buildFactory = null)
     {
         BlockHeader parentHeader = CreateDefaultParentHeader(slotNumber);
 
@@ -402,7 +433,7 @@ public class TestingRpcModuleTests
         if (txSource is not null)
             blockProducerEnv.TxSource.Returns(txSource);
 
-        IBlockProducerEnvFactory blockProducerEnvFactory = Substitute.For<IBlockProducerEnvFactory>();
+        IBlockProducerEnvFactory blockProducerEnvFactory = buildFactory ?? Substitute.For<IBlockProducerEnvFactory>();
         blockProducerEnvFactory.CreatePersistent().Returns(blockProducerEnv);
         blockProducerEnvFactory.CreateTransient().Returns(new ScopedBlockProducerEnv(blockProducerEnv, Substitute.For<IAsyncDisposable>()));
 
@@ -422,10 +453,11 @@ public class TestingRpcModuleTests
         ulong? slotNumber = null,
         Action<Block>? onProcess = null,
         Func<Block, Block?>? processOverride = null,
-        ITxSource? txSource = null)
+        ITxSource? txSource = null,
+        IBlockProducerEnvFactory? buildFactory = null)
     {
         (TestingRpcModule module, _, IBlockFinder blockFinder, BlockHeader parentHeader) =
-            CreateModuleWithMocks(spec, slotNumber, onProcess, processOverride, txSource);
+            CreateModuleWithMocks(spec, slotNumber, onProcess, processOverride, txSource, buildFactory: buildFactory);
 
         Hash256 parentHash = parentHeader.Hash!;
         Block parentBlock = new(parentHeader, [], [], []);

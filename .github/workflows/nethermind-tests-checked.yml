@@ -69,6 +69,7 @@ jobs:
               Nethermind.Facade.Test
               Nethermind.Hive.Test
               Nethermind.Trie.Test
+              Nethermind.Trie.PruningTrieStore.Test
           - name: Nethermind tests 2
             list: >-
               Ethereum.Abi.Test

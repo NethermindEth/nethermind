@@ -123,6 +123,7 @@
     <Project Path="Nethermind.Taiko.Test/Nethermind.Taiko.Test.csproj" />
     <Project Path="Nethermind.Test.Analyzers.CodeFixes/Nethermind.Test.Analyzers.CodeFixes.csproj" />
     <Project Path="Nethermind.Test.Analyzers/Nethermind.Test.Analyzers.csproj" />
+    <Project Path="Nethermind.Trie.PruningTrieStore.Test/Nethermind.Trie.PruningTrieStore.Test.csproj" />
     <Project Path="Nethermind.Trie.Test/Nethermind.Trie.Test.csproj" />
     <Project Path="Nethermind.TxPool.Test/Nethermind.TxPool.Test.csproj" />
     <Project Path="Nethermind.Wallet.Test/Nethermind.Wallet.Test.csproj" />
@@ -192,6 +193,7 @@
   <Project Path="Nethermind.Stateless.Executor/Nethermind.Stateless.Executor.csproj" />
   <Project Path="Nethermind.Synchronization/Nethermind.Synchronization.csproj" />
   <Project Path="Nethermind.Taiko/Nethermind.Taiko.csproj" />
+  <Project Path="Nethermind.Trie.PruningTrieStore/Nethermind.Trie.PruningTrieStore.csproj" />
   <Project Path="Nethermind.Trie/Nethermind.Trie.csproj" />
   <Project Path="Nethermind.TxPool/Nethermind.TxPool.csproj" />
   <Project Path="Nethermind.Wallet/Nethermind.Wallet.csproj" />

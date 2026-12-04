@@ -320,7 +320,7 @@ public abstract partial class BaseEngineModuleTests
         protected override IBlockProducer CreateTestBlockProducer()
         {
             IBlockProducer preMergeBlockProducer = base.CreateTestBlockProducer();
-            BlocksConfig blocksConfig = new() { MinGasPrice = 0 };
+            IBlocksConfig blocksConfig = Container.Resolve<IBlocksConfig>();
             TargetAdjustedGasLimitCalculator targetAdjustedGasLimitCalculator = new(SpecProvider, blocksConfig);
             InclusionListTxSource = Container.Resolve<IInclusionListTxSource>();
             PostMergeBlockProducerFactory blockProducerFactory = new(

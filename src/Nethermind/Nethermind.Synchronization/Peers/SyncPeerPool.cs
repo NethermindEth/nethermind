@@ -705,15 +705,22 @@ namespace Nethermind.Synchronization.Peers
             if (parent is not null && _blockTree.GetTotalDifficulty(parent) is { IsZero: false } parentTotalDifficulty)
             {
                 UInt256 newTotalDifficulty = parentTotalDifficulty + header.Difficulty;
-                bool newValueIsNotWorseThanPeer = _betterPeerStrategy.Compare((newTotalDifficulty, header.Number), syncPeer) >= 0;
-                if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number} based on totalDifficulty, newValueIsNotWorseThanPeer {newValueIsNotWorseThanPeer}, newTotalDifficulty: {newTotalDifficulty}, header.Difficulty: {header.Difficulty}, Parent total difficulty: {parentTotalDifficulty}");
-                if (newValueIsNotWorseThanPeer)
+                // For the peer's own head, the total difficulty derived from the locally known parent replaces the claimed one.
+                bool shouldUpdatePeer = header.Hash == syncPeer.HeadHash
+                    || _betterPeerStrategy.Compare((newTotalDifficulty, header.Number), syncPeer) >= 0;
+                if (_logger.IsTrace) _logger.Trace($"REFRESH Updating header of {syncPeer:hide} from {syncPeer.HeadNumber} to {header.Number} based on totalDifficulty, shouldUpdatePeer {shouldUpdatePeer}, newTotalDifficulty: {newTotalDifficulty}, header.Difficulty: {header.Difficulty}, Parent total difficulty: {parentTotalDifficulty}");
+                if (shouldUpdatePeer)
                 {
                     syncPeer.TotalDifficulty = newTotalDifficulty;
                     syncPeer.HeadNumber = header.Number;
                     syncPeer.HeadHash = header.Hash!;
                     PeerRefreshed?.Invoke(this, new PeerHeadRefreshedEventArgs(syncPeer, header));
                 }
+            }
+            else if (header.Hash == _blockTree.Genesis?.Hash && header.Hash == syncPeer.HeadHash)
+            {
+                syncPeer.TotalDifficulty = header.Difficulty;
+                PeerRefreshed?.Invoke(this, new PeerHeadRefreshedEventArgs(syncPeer, header));
             }
             else if (header.Number > syncPeer.HeadNumber)
             {

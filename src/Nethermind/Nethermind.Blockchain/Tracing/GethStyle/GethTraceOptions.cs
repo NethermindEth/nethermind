@@ -53,6 +53,8 @@ public record GethTraceOptions
 
     internal long OpcodeStepLimit { get; init; }
 
+    internal Custom.JavaScript.TracerRuntime.Batch? JavaScriptBatch { get; init; }
+
     internal ParsedTraceDuration ParsedTimeout { get; init; }
 
     [JsonConverter(typeof(CustomTimeDurationConverter))]

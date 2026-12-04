@@ -331,3 +331,12 @@ public class AuRaMergeEngineModuleTests(bool parallel) : EngineModuleTests(paral
         }
     }
 }
+
+[TestFixture(true)]
+[TestFixture(false)]
+[NonParallelizable]
+public class AuRaNewPayloadExecutionTimeTests(bool parallel) : NewPayloadExecutionTimeTests(parallel)
+{
+    protected override MergeTestBlockchain CreateBaseBlockchain(IMergeConfig? mergeConfig = null) =>
+        new AuRaMergeEngineModuleTests.MergeAuRaTestBlockchain(mergeConfig) { ParallelExecutionOverride = Parallel };
+}

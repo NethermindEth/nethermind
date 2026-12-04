@@ -79,6 +79,53 @@ public class RpcSubscriptionsTests
         static (string?, bool) LogIdentity(JsonElement log) => (log.GetProperty("blockHash").GetString(), log.GetProperty("removed").GetBoolean());
     }
 
+    [TestCase(16, 64)]
+    [TestCase(17, 64)]
+    [TestCase(16, 65)]
+    [TestCase(530, 530)]
+    public async Task Wide_log_filters_match_tail_values_via_queries_polls_and_subscriptions(int addressCount, int topicCount)
+    {
+        await using Harness harness = new();
+        FakeSocket socket = harness.Connect();
+        Hash256 secondTopic = Keccak.Compute("second subscription topic");
+        string[] addresses = Enumerable.Range(1, addressCount - 1).Select(i => $"0x{i:x40}").Append(Address.ToString()).ToArray();
+        string[] topics = Enumerable.Range(1, topicCount - 1).Select(i => $"0x{i:x64}").Append(secondTopic.ToString()).ToArray();
+        object filter = LogFilter(addresses, topics);
+        string subscription = (await socket.Request("eth_subscribe", "logs", filter)).GetProperty("result").GetString()!;
+        string filterId = (await harness.HttpRequest("eth_newFilter", [filter])).GetProperty("result").GetString()!;
+
+        Block next = harness.Source.Add(11, harness.Source.Current, 1, topics: [Topic, secondTopic]);
+        harness.Publish(next);
+        JsonElement notification = await socket.Next();
+        AssertLog(notification, next.Hash!, false, "0x010b");
+
+        JsonElement logs = (await harness.HttpRequest("eth_getLogs", [filter])).GetProperty("result");
+        JsonElement current = (await harness.HttpRequest("eth_getFilterLogs", [filterId])).GetProperty("result");
+        JsonElement changes = (await harness.HttpRequest("eth_getFilterChanges", [filterId])).GetProperty("result");
+        JsonElement addressMiss = (await harness.HttpRequest("eth_getLogs", [LogFilter(addresses[..^1], topics)])).GetProperty("result");
+        JsonElement topicMiss = (await harness.HttpRequest("eth_getLogs", [LogFilter(addresses, topics[..^1])])).GetProperty("result");
+
+        Assert.That(logs.GetArrayLength(), Is.EqualTo(1));
+        string? transactionHash = logs[0].GetProperty("transactionHash").GetString();
+        JsonElement logTopics = logs[0].GetProperty("topics");
+        Assert.That(logTopics.GetArrayLength(), Is.EqualTo(2));
+        string? actualTopic = logTopics[1].GetString();
+        string? subscriptionId = notification.GetProperty("params").GetProperty("subscription").GetString();
+        int addressMisses = addressMiss.GetArrayLength();
+        int topicMisses = topicMiss.GetArrayLength();
+        using IDisposable assertions = Assert.EnterMultipleScope();
+        Assert.That(transactionHash, Is.EqualTo(next.Transactions[0].Hash!.ToString()));
+        Assert.That(actualTopic, Is.EqualTo(secondTopic.ToString()));
+        Assert.That(subscriptionId, Is.EqualTo(subscription));
+        Assert.That(current.GetRawText(), Is.EqualTo(logs.GetRawText()));
+        Assert.That(changes.GetRawText(), Is.EqualTo(logs.GetRawText()));
+        Assert.That(addressMisses, Is.Zero);
+        Assert.That(topicMisses, Is.Zero);
+
+        static object LogFilter(string[] addresses, string[] alternatives) =>
+            new { address = addresses, topics = new object[] { Topic.ToString(), alternatives } };
+    }
+
     [Test]
     public async Task Cancelled_filter_poll_keeps_changes_for_retry_while_a_concurrent_poll_sees_none()
     {
@@ -274,6 +321,7 @@ public class RpcSubscriptionsTests
         {
             Assert.That(results[..3].Select(result => result.GetProperty("error").GetProperty("code").GetInt32()),
                 Is.All.EqualTo(Nethermind.JsonRpc.ErrorCodes.InvalidParams));
+            Assert.That(results[0].GetProperty("error").GetProperty("message").GetString(), Is.EqualTo("Invalid verified RPC parameters."));
             Assert.That(results[3].GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(Nethermind.JsonRpc.ErrorCodes.InvalidInput));
             Assert.That(results[4].GetProperty("result").GetBoolean(), Is.False);
         }
@@ -1639,13 +1687,13 @@ public class RpcSubscriptionsTests
 
         internal Source() => Current = Add(10, null, 0);
 
-        internal Block Add(ulong number, Block? parent, byte branch, int logCount = 1, ulong timestamp = 1_700_000_000)
+        internal Block Add(ulong number, Block? parent, byte branch, int logCount = 1, ulong timestamp = 1_700_000_000, Hash256[]? topics = null)
         {
             Transaction transaction = new() { Nonce = number, GasLimit = 500_000, GasPrice = 2, To = Address, Value = 3 };
             new EthereumEcdsa(1).Sign(_key, transaction, isEip155Enabled: true);
             transaction.Hash = transaction.CalculateHash();
             LogEntry[] logs = new LogEntry[logCount];
-            for (int i = 0; i < logs.Length; i++) logs[i] = new(Address, [branch, (byte)number], [Topic]);
+            for (int i = 0; i < logs.Length; i++) logs[i] = new(Address, [branch, (byte)number], topics ?? [Topic]);
             TxReceipt receipt = new()
             {
                 TxType = transaction.Type,
