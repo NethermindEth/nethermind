@@ -80,9 +80,9 @@ if [[ "$profile" == rollupx ]]; then
     if [[ -n "${EEZ_PROOF_SIGNER_TLS_DIR:-}" ]]; then
         [[ -d "$EEZ_PROOF_SIGNER_TLS_DIR" ]] || exit 1
         cp -R "$EEZ_PROOF_SIGNER_TLS_DIR" "$HERE/selected/tls"
-        chmod -R u=rwX,go=rX "$HERE/selected/tls"
+        chmod -R u=rwX,g=rX,o= "$HERE/selected/tls"
         mounts+=(--mount "type=bind,src=$HERE/selected/tls,dst=/tls,readonly")
-        settings+=(--env EEZ_PROOF_SIGNER_TLS_DIR=/tls)
+        settings+=(--group-add "$(id -g)" --env EEZ_PROOF_SIGNER_TLS_DIR=/tls)
     fi
     prover_args=(--l1-chain-config=/genesis/genesis.json)
     # The runner removes this container after collecting its logs, even on startup failure.
