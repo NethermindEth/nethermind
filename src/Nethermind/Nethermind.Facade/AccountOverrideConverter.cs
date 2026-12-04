@@ -7,10 +7,11 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Evm;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
 
-namespace Nethermind.Evm;
+namespace Nethermind.Facade;
 
 /// <summary>
 /// Reads an <see cref="AccountOverride"/> and rejects a key that names no field of it, or two keys that name the same

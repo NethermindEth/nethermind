@@ -12,6 +12,7 @@ using Nethermind.Blockchain.Tracing.ParityStyle;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Evm;
+using Nethermind.Facade;
 using Nethermind.Int256;
 using Nethermind.Serialization.Json;
 using Nethermind.State.Proofs;
@@ -65,7 +66,15 @@ namespace Nethermind.JsonRpc.Data;
 [JsonSerializable(typeof(Modules.Admin.PeerInfo.ProtocolVersion))]
 internal partial class EthRpcJsonContext : JsonSerializerContext
 {
+    /// <remarks>
+    /// The JSON-RPC module provider and service read every request that carries a state override, so registering the
+    /// <see cref="AccountOverrideConverter"/> here puts it in the options before any of them are built.
+    /// </remarks>
     [ModuleInitializer]
-    [SuppressMessage("Usage", "CA2255", Justification = "Registers the metadata before any code in this assembly serializes.")]
-    internal static void Register() => EthereumJsonSerializer.AddTypeInfoResolver(Default, JsonTypeInfoResolverPriority.EthRpc);
+    [SuppressMessage("Usage", "CA2255", Justification = "Registers the metadata and the state override converter before any code in this assembly serializes.")]
+    internal static void Register()
+    {
+        EthereumJsonSerializer.AddTypeInfoResolver(Default, JsonTypeInfoResolverPriority.EthRpc);
+        EthereumJsonSerializer.AddConverter(new AccountOverrideConverter());
+    }
 }
