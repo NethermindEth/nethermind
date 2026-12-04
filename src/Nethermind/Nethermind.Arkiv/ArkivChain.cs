@@ -85,6 +85,9 @@ public sealed class ArkivChain : IDisposable
     private readonly object _lock = new();
     private ulong _handle;
     private bool _publishedRestorePending;
+    // The arkiv database predates the history-tracking stamp and EntityHistory is on: its archive is checked once,
+    // under the execution lock, and past entity reads are refused until then.
+    private volatile bool _unstampedHistoryCheck;
 
     private sealed record EntityHistoryRepair(
         ulong PreserveThrough,
@@ -414,6 +417,7 @@ public sealed class ArkivChain : IDisposable
         lock (_lock)
         {
             RecoverPending();
+            CheckUnstampedEntityHistory();
             if (TryGetResult(block.Hash!, out ArkivBlockResult? replayed)) return replayed;
             try
             {
@@ -436,6 +440,7 @@ public sealed class ArkivChain : IDisposable
         lock (_lock)
         {
             RecoverPending();
+            CheckUnstampedEntityHistory();
             if (Head.Hash != header.ParentHash) BringHeadTo(header);
         }
     }
@@ -510,13 +515,20 @@ public sealed class ArkivChain : IDisposable
             batch.Set(HeadKey, HeadValue(number, hash));
             batch.Set(PendingKey, null);
         }
-        ReportEntityHistoryCutoff(unknownBefore, unknownAfter, $"{nameof(IArkivConfig.EntityHistory)} is off, so block {number}'s entity changes are not archived", warn: false);
+        // The operator turned history off, so this is Info; the reason is built only for a height that is logged.
+        if (IsNewCutoff(unknownBefore, unknownAfter))
+        {
+            ReportEntityHistoryCutoff(unknownBefore, unknownAfter, $"{nameof(IArkivConfig.EntityHistory)} is off, so block {number}'s entity changes are not archived", warn: false);
+        }
     }
+
+    private static bool IsNewCutoff(ulong? before, ulong? after) => after is { } cutoff && !(before <= cutoff);
 
     /// <summary>Logs an unknown-history height once it is durable, when it is new or earlier than the one before.</summary>
     private void ReportEntityHistoryCutoff(ulong? before, ulong? after, string reason, bool warn = true)
     {
-        if (after is not { } cutoff || before <= cutoff) return;
+        if (!IsNewCutoff(before, after)) return;
+        ulong cutoff = after!.Value;
         string message = $"Arkiv: entity history is unknown from block {cutoff}: {reason}. Past arkiv_getEntity and " +
             $"arkiv_debugEntityExists reads at block {cutoff} or later answer -32006; the latest state stays readable. Complete " +
             "history needs a checkpoint restore whose replay finds every later block's cached result, or a rebuild with " +
@@ -746,6 +758,13 @@ public sealed class ArkivChain : IDisposable
         bool missingNonGenesisCoverage = nativeTag != GenesisHash && !RecordedHeadBeyondGenesis();
         bool shouldMarkFromGenesis = nativeTag != GenesisHash && (!hasStamp || missingNonGenesisCoverage);
         if (hasStamp && !missingNonGenesisCoverage) return;
+        if (shouldMarkFromGenesis && !hasStamp && !missingNonGenesisCoverage && _config.EntityHistory)
+        {
+            // Kept before the stamp existed: what of it each cached block result proves is checked against the
+            // canonical headers, which the block tree has only once the node runs (CheckUnstampedEntityHistory).
+            _unstampedHistoryCheck = true;
+            return;
+        }
 
         ulong? unknown = UnknownEntityHistoryFrom();
         bool markFromGenesis = shouldMarkFromGenesis && (unknown is null || unknown.Value > 1);
@@ -758,7 +777,69 @@ public sealed class ArkivChain : IDisposable
         {
             ReportEntityHistoryCutoff(unknown, 1, hasStamp
                 ? "the store is past genesis, but the arkiv database records no head beyond it"
-                : "the arkiv database was written without entity-history tracking (by an earlier version or a peer sync), so none of its past entity history is trusted");
+                : $"the arkiv database was written without entity-history tracking (by an earlier version), and with {nameof(IArkivConfig.EntityHistory)} off it is not checked against the cached block results");
+        }
+    }
+
+    /// <summary>
+    /// Checks, once, the archive of a database kept before the history-tracking stamp existed. Every block from the
+    /// head down to 1 whose cached result reaches its header's state root has its entities recorded again (recording is
+    /// idempotent and keeps each entity's order); history stays unknown from the lowest block without such a result, or
+    /// from 1 when a header is missing. The stamp is written last, in one batch with that height, so a check that is
+    /// interrupted starts over. The caller holds the execution lock.
+    /// </summary>
+    private void CheckUnstampedEntityHistory()
+    {
+        if (!_unstampedHistoryCheck) return;
+        (ulong head, Hash256 headHash) = Head;
+        if (_logger.IsInfo) _logger.Info($"Arkiv: the arkiv database predates entity-history tracking; checking the entity history of blocks 1 to {head} against the cached block results");
+        IBlockTree tree = _blockTree.Value;
+        BlockHeader? cursor = tree.FindHeader(headHash, BlockTreeLookupOptions.None);
+        ulong? unproven = null;
+        bool headerMissing = false;
+        ulong checkedBlocks = 0;
+        while (true)
+        {
+            if (cursor is null)
+            {
+                // Nothing below a missing header can be tied to the canonical chain.
+                (unproven, headerMissing) = (1, true);
+                break;
+            }
+            if (cursor.Number == 0) break;
+            if (cursor.Hash is { } hash && TryGetCachedEntities(cursor, hash, out ArkivBlockResult result))
+            {
+                // One batch per block: RecordEntities reads each entity's index as the blocks before it left it.
+                if (result.Entities.Length > 0)
+                {
+                    using IWriteBatch batch = _db.StartWriteBatch();
+                    RecordEntities(batch, cursor.Number, result.Entities);
+                }
+            }
+            else
+            {
+                unproven = cursor.Number;
+            }
+            if (++checkedBlocks % 100_000 == 0 && _logger.IsInfo) _logger.Info($"Arkiv: entity history checked from block {head} down to block {cursor.Number}");
+            if (cursor.Number == 1) break;
+            cursor = ParentHeader(tree, cursor);
+        }
+
+        using (IWriteBatch batch = _db.StartWriteBatch())
+        {
+            batch.Set(UnknownEntityHistoryKey, unproven is { } from ? HeightValue(from) : null);
+            batch.Set(HistoryTrackingKey, [HistoryTrackingVersion]);
+        }
+        _unstampedHistoryCheck = false;
+        if (unproven is { } gap)
+        {
+            ReportEntityHistoryCutoff(null, gap, headerMissing
+                ? "the arkiv database predates entity-history tracking, and a canonical header between its head and genesis is missing"
+                : $"the arkiv database predates entity-history tracking, and block {gap}'s cached result is missing or does not reach its header's state root");
+        }
+        else if (_logger.IsInfo)
+        {
+            _logger.Info($"Arkiv: the entity history of blocks 1 to {head} is complete: every block's cached result reaches its header's state root");
         }
     }
 
@@ -1029,7 +1110,7 @@ public sealed class ArkivChain : IDisposable
 
     internal bool IsEntityHistoryUnavailable(ulong number)
     {
-        if (!_config.EntityHistory) return true;
+        if (!_config.EntityHistory || _unstampedHistoryCheck) return true;
         byte[]? encoded = _db.Get(UnknownEntityHistoryKey);
         if (encoded is null) return false;
         return encoded.Length != sizeof(ulong) || number >= BinaryPrimitives.ReadUInt64BigEndian(encoded);
@@ -1047,6 +1128,7 @@ public sealed class ArkivChain : IDisposable
     {
         lock (_lock)
         {
+            CheckUnstampedEntityHistory();
             (ulong committedNumber, Hash256 committedHash) = Head;
             Block? canonical = _blockTree.Value.Head;
             bool matchesCanonical = canonical?.Hash is { } canonicalHash &&

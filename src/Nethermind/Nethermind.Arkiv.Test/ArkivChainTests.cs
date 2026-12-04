@@ -1244,9 +1244,9 @@ public class ArkivChainTests
     {
         FaultingMemDb db = new();
         _db = db;
-        TestLogger logger = new();
+        LevelLogger logger = new();
         ArkivConfig config = RabdiFixture.Config(_directory, entityHistory: false);
-        using (ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, RabdiFixture.BlockTreeOver(_tree), new OneLoggerLogManager(new ILogger(logger))))
+        using (ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, RabdiFixture.BlockTreeOver(_tree), logger.Manager))
         {
             db.FailNextHeadBatch = true;
             Assert.Throws<IOException>(() => chain.Execute(B(1), commit: true));
@@ -1255,43 +1255,46 @@ public class ArkivChainTests
             for (int n = 2; n <= 5; n++) chain.Execute(B(n), commit: true);
             _ = chain.Rpc("arkiv_getEntityCount", "[]");
         }
-        using (ArkivChain reopened = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, RabdiFixture.BlockTreeOver(_tree), new OneLoggerLogManager(new ILogger(logger))))
+        using (ArkivChain reopened = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, db, RabdiFixture.BlockTreeOver(_tree), logger.Manager))
         {
             reopened.Execute(B(6), commit: true);
         }
 
-        string[] messages = CutoffMessages(logger);
+        (string Level, string Text)[] messages = CutoffMessages(logger);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(messages, Has.Length.EqualTo(1), "the retried publication logs once; later imports and reads add nothing");
-            Assert.That(messages[0], Does.Contain("unknown from block 1:").And.Contain("EntityHistory is off"));
+            Assert.That(messages[0].Text, Does.Contain("unknown from block 1:").And.Contain("EntityHistory is off"));
+            Assert.That(messages[0].Level, Is.EqualTo("Info"), "the operator turned history off");
         }
     }
 
     [Test]
     public void An_earlier_unknown_history_height_is_logged_with_its_new_height()
     {
-        TestLogger logger = new();
+        LevelLogger logger = new();
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
         using (ArkivChain chain = Open(blockTree: tree))
         {
             for (int n = 1; n <= 12; n++) chain.Execute(B(n), commit: true);
         }
-        // As an earlier version left the database: no history-tracking stamp, history unknown from 10.
+        // As an earlier version left the database: no history-tracking stamp, history unknown from 10. With EntityHistory
+        // off its archive is not checked, so history is unknown from genesis.
         _db[HistoryTrackingKey] = null;
         _db[UnknownHistoryKey] = HeightBytes(10);
 
         for (int open = 0; open < 2; open++)
         {
-            using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, _db, tree, new OneLoggerLogManager(new ILogger(logger)));
+            using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, entityHistory: false), new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager);
             upgraded.Execute(B(13 + open), commit: true);
         }
 
-        string[] messages = CutoffMessages(logger);
+        (string Level, string Text)[] messages = CutoffMessages(logger);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(messages, Has.Length.EqualTo(1), "the second open finds the stamp and logs nothing");
-            Assert.That(messages[0], Does.Contain("unknown from block 1:").And.Contain("without entity-history tracking"));
+            Assert.That(messages[0].Text, Does.Contain("unknown from block 1:").And.Contain("without entity-history tracking"));
+            Assert.That(messages[0].Level, Is.EqualTo("Warn"), "startup left history unknown");
             Assert.That(_db[UnknownHistoryKey], Is.EqualTo(HeightBytes(1)));
         }
     }
@@ -1299,9 +1302,9 @@ public class ArkivChainTests
     [Test]
     public void A_restore_that_cannot_rebuild_history_logs_its_unknown_height_once()
     {
-        TestLogger logger = new();
+        LevelLogger logger = new();
         IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
-        using ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 5), new InitConfig { BaseDbPath = _directory }, _db, tree, new OneLoggerLogManager(new ILogger(logger)));
+        using ArkivChain chain = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 5), new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager);
         for (int n = 1; n <= 10; n++) chain.Execute(B(n), commit: true);
         // A sibling of 9 restores the copy at 5 and replays 6-8: nothing is lost.
         Block sibling = RabdiFixture.Sibling(B(9));
@@ -1313,19 +1316,158 @@ public class ArkivChainTests
         _db[ResultKey(B(10).Hash!)] = null;
         for (int n = 11; n <= 13; n++) chain.Execute(B(n), commit: true);
 
-        string[] messages = CutoffMessages(logger);
+        (string Level, string Text)[] messages = CutoffMessages(logger);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(chain.Head, Is.EqualTo((13UL, B(13).Hash!)));
             Assert.That(messages, Has.Length.EqualTo(1));
-            Assert.That(messages[0], Does.Contain("unknown from block 10:").And.Contain("restoring the store copy at block 10"));
+            Assert.That(messages[0].Text, Does.Contain("unknown from block 10:").And.Contain("restoring the store copy at block 10"));
+            Assert.That(messages[0].Level, Is.EqualTo("Warn"), "with EntityHistory on, history was lost");
             Assert.That(chain.IsEntityHistoryUnavailable(9), Is.False);
             Assert.That(chain.IsEntityHistoryUnavailable(10), Is.True);
         }
     }
 
-    private static string[] CutoffMessages(TestLogger logger) =>
-        logger.GetSnapshot().Where(m => m.Contains("entity history is unknown from block")).ToArray();
+    [Test]
+    public void A_restore_with_entity_history_off_logs_its_unknown_height_at_info()
+    {
+        LevelLogger logger = new();
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain on = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 10), new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager))
+        {
+            for (int n = 1; n <= 20; n++) on.Execute(B(n), commit: true);
+            // A sibling of 15 restores the copy at 10; the copy at 20 stays, above the fork.
+            Block sibling = RabdiFixture.Sibling(B(15));
+            _tree[sibling.Hash!] = sibling;
+            on.Execute(sibling, commit: true);
+        }
+        Assert.That(CutoffMessages(logger), Is.Empty);
+
+        // With history off, back on 21 restores the copy at 20: blocks 15-20 come back unrecorded.
+        using ArkivChain off = RabdiFixture.OpenChain(RabdiFixture.Config(_directory, checkpointInterval: 10, entityHistory: false), new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager);
+        off.Execute(B(21), commit: true);
+
+        (string Level, string Text)[] messages = CutoffMessages(logger);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(off.Head, Is.EqualTo((21UL, B(21).Hash!)));
+            Assert.That(messages, Has.Length.EqualTo(1));
+            Assert.That(messages[0].Text, Does.Contain("unknown from block 15:").And.Contain("restoring the store copy at block 20"));
+            Assert.That(messages[0].Level, Is.EqualTo("Info"), "the operator turned history off");
+        }
+    }
+
+    [Test]
+    public void The_check_of_a_legacy_archive_records_the_blocks_imported_with_history_off()
+    {
+        int created = RabdiFixture.EntityBlockIndexes.First() + 1;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain on = Open(blockTree: tree))
+        {
+            for (int n = 1; n < created - 1; n++) on.Execute(B(n), commit: true);
+        }
+        ArkivEntitySnapshot snapshot = default;
+        using (ArkivChain off = RabdiFixture.OpenChain(_directory, _db, tree, entityHistory: false))
+        {
+            for (int n = created - 1; n <= created + 1; n++)
+            {
+                ArkivBlockResult result = off.Execute(B(n), commit: true);
+                if (n == created) snapshot = result.Entities.First(e => e.Json is not null);
+            }
+        }
+        // As an earlier version left the database: nothing recorded for the blocks imported with history off, no stamp.
+        _db[HistoryTrackingKey] = null;
+        _db[UnknownHistoryKey] = null;
+
+        LevelLogger logger = new();
+        using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager);
+        bool unavailableBeforeTheCheck = upgraded.IsEntityHistoryUnavailable((ulong)created);
+        upgraded.Execute(B(created + 2), commit: true);
+
+        (bool found, JsonElement? entity) = upgraded.EntityAt(snapshot.Key, (ulong)created);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(unavailableBeforeTheCheck, Is.True, "past reads wait for the check");
+            Assert.That(upgraded.IsEntityHistoryUnavailable((ulong)created), Is.False);
+            Assert.That(found, Is.True);
+            Assert.That(entity?.GetRawText(), Is.EqualTo(System.Text.Encoding.UTF8.GetString(snapshot.Json!)));
+            Assert.That(_db[UnknownHistoryKey], Is.Null);
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(logger.LevelsOf("predates entity-history tracking; checking"), Is.EqualTo(new[] { "Info" }));
+            Assert.That(logger.LevelsOf("is complete"), Is.EqualTo(new[] { "Info" }));
+            Assert.That(CutoffMessages(logger), Is.Empty);
+        }
+    }
+
+    [Test]
+    public void The_check_of_a_legacy_archive_leaves_history_unknown_from_a_block_without_its_result()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = Open(blockTree: tree))
+        {
+            for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        }
+        _db[HistoryTrackingKey] = null;
+        _db[ResultKey(B(12).Hash!)] = null;
+
+        LevelLogger logger = new();
+        using ArkivChain upgraded = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager);
+        upgraded.Execute(B(21), commit: true);
+
+        (string Level, string Text)[] messages = CutoffMessages(logger);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_db[UnknownHistoryKey], Is.EqualTo(HeightBytes(12)));
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(upgraded.IsEntityHistoryUnavailable(11), Is.False);
+            Assert.That(upgraded.IsEntityHistoryUnavailable(12), Is.True);
+            Assert.That(messages, Has.Length.EqualTo(1));
+            Assert.That(messages[0].Text, Does.Contain("unknown from block 12:").And.Contain("block 12's cached result is missing"));
+            Assert.That(messages[0].Level, Is.EqualTo("Warn"), "a gap remains");
+            Assert.That(logger.Containing("is complete"), Is.Empty);
+        }
+    }
+
+    [Test]
+    public void An_interrupted_check_of_a_legacy_archive_runs_again()
+    {
+        FaultingMemDb db = new();
+        _db = db;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = Open(blockTree: tree))
+        {
+            for (int n = 1; n <= 20; n++) chain.Execute(B(n), commit: true);
+        }
+        db[HistoryTrackingKey] = null;
+        db[ResultKey(B(12).Hash!)] = null;
+
+        LevelLogger logger = new();
+        using (ArkivChain interrupted = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager))
+        {
+            db.FailNextStampBatch = true;
+            Assert.Throws<IOException>(() => interrupted.Execute(B(21), commit: true));
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(db[HistoryTrackingKey], Is.Null, "the stamp is written last");
+                Assert.That(db[UnknownHistoryKey], Is.Null);
+                Assert.That(interrupted.IsEntityHistoryUnavailable(5), Is.True, "past reads still wait for the check");
+                Assert.That(interrupted.Head, Is.EqualTo((20UL, B(20).Hash!)));
+            }
+        }
+
+        using ArkivChain reopened = RabdiFixture.OpenChain(RabdiFixture.Config(_directory), new InitConfig { BaseDbPath = _directory }, db, tree, logger.Manager);
+        reopened.Execute(B(21), commit: true);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(logger.LevelsOf("predates entity-history tracking; checking"), Is.EqualTo(new[] { "Info", "Info" }), "the check starts over");
+            Assert.That(db[UnknownHistoryKey], Is.EqualTo(HeightBytes(12)));
+            Assert.That(db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(reopened.Head, Is.EqualTo((21UL, B(21).Hash!)));
+            Assert.That(reopened.IsEntityHistoryUnavailable(11), Is.False);
+        }
+    }
+
+    private static (string Level, string Text)[] CutoffMessages(LevelLogger logger) => logger.Containing("entity history is unknown from block");
 
     private static readonly byte[] UnknownHistoryKey = [0x05, (byte)'U'];
     private static readonly byte[] HistoryTrackingKey = [0x05, (byte)'T'];
@@ -1648,7 +1790,10 @@ public class ArkivChainTests
             }
         }
 
-        public override IWriteBatch StartWriteBatch() => new FaultingWriteBatch(new InMemoryWriteBatch(this), TakeHeadBatchFailure);
+        public override IWriteBatch StartWriteBatch() => new FaultingWriteBatch(new InMemoryWriteBatch(this), TakeHeadBatchFailure, TakeStampBatchFailure);
+
+        /// <summary>Fails the next batch that writes the history-tracking stamp.</summary>
+        public bool FailNextStampBatch { get; set; }
 
         private bool TakeHeadBatchFailure()
         {
@@ -1656,16 +1801,25 @@ public class ArkivChainTests
             FailNextHeadBatch = false;
             return true;
         }
+
+        private bool TakeStampBatchFailure()
+        {
+            if (!FailNextStampBatch) return false;
+            FailNextStampBatch = false;
+            return true;
+        }
     }
 
-    private sealed class FaultingWriteBatch(IWriteBatch inner, Func<bool> failHeadBatch) : IWriteBatch
+    private sealed class FaultingWriteBatch(IWriteBatch inner, Func<bool> failHeadBatch, Func<bool> failStampBatch) : IWriteBatch
     {
         private bool _hasHead;
+        private bool _hasStamp;
         private bool _disposed;
 
         public void Set(ReadOnlySpan<byte> key, byte[]? value, WriteFlags flags = WriteFlags.None)
         {
             _hasHead |= key.Length == 2 && key[0] == 0x05 && key[1] == (byte)'H';
+            _hasStamp |= key.Length == 2 && key[0] == 0x05 && key[1] == (byte)'T';
             inner.Set(key, value, flags);
         }
 
@@ -1677,7 +1831,7 @@ public class ArkivChainTests
         {
             if (_disposed) return;
             _disposed = true;
-            if (_hasHead && failHeadBatch())
+            if ((_hasHead && failHeadBatch()) || (_hasStamp && failStampBatch()))
             {
                 inner.Clear();
                 inner.Dispose();
