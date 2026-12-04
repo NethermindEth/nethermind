@@ -34,8 +34,7 @@ public class InclusionInputRetentionTests
         retention.Retain(later, Payload, laterLists, []);
         retention.Retain(earlier, Payload, [], []);
 
-        retention.TryGet(Payload.BlockHash, out InclusionInputRetention.Inputs? retained);
-        Assert.That(retained?.InclusionLists, Is.SameAs(laterLists));
+        Assert.That(retention.Lookup(Payload.BlockHash).Retained?.InclusionLists, Is.SameAs(laterLists));
     }
 
     [Test]
@@ -48,7 +47,7 @@ public class InclusionInputRetentionTests
         retention.Retain(later, Payload, [], []);
         retention.Release(earlier, Payload.BlockHash);
 
-        Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.True);
+        Assert.That(retention.Lookup(Payload.BlockHash).Retained, Is.Not.Null);
     }
 
     [Test]
@@ -61,7 +60,7 @@ public class InclusionInputRetentionTests
         retention.Release(later, Payload.BlockHash);
         retention.Retain(earlier, Payload, [], []);
 
-        Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.False);
+        Assert.That(retention.Lookup(Payload.BlockHash).Retained, Is.Null);
     }
 
     [TestCase(true, TestName = "Late_completion_does_not_replace_inputs_retained_before_many_other_payloads")]
@@ -84,8 +83,7 @@ public class InclusionInputRetentionTests
         }
         retention.Retain(earlier, Payload, [], []);
 
-        retention.TryGet(Payload.BlockHash, out InclusionInputRetention.Inputs? retained);
-        Assert.That(retained?.InclusionLists, laterRetains ? Is.SameAs(laterLists) : Is.Null);
+        Assert.That(retention.Lookup(Payload.BlockHash).Retained?.InclusionLists, laterRetains ? Is.SameAs(laterLists) : Is.Null);
     }
 
     [Test]
@@ -97,7 +95,7 @@ public class InclusionInputRetentionTests
         retention.Submitted(Child);
         retention.Retain(submission, Payload, [], []);
 
-        Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.False);
+        Assert.That(retention.Lookup(Payload.BlockHash).Retained, Is.Null);
     }
 
     [Test]
@@ -108,7 +106,7 @@ public class InclusionInputRetentionTests
         retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
         retention.Submitted(Child);
 
-        Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.False);
+        Assert.That(retention.Lookup(Payload.BlockHash).Retained, Is.Null);
     }
 
     [Test]
@@ -125,26 +123,24 @@ public class InclusionInputRetentionTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(retention.TryGet(ChildOnAnotherBranch.BlockHash, out _), Is.False);
-            Assert.That(retention.TryGet(Child.BlockHash, out _), Is.True);
-            Assert.That(retention.TryGet(Later.BlockHash, out _), Is.True);
+            Assert.That(retention.Lookup(ChildOnAnotherBranch.BlockHash).Retained, Is.Null);
+            Assert.That(retention.Lookup(Child.BlockHash).Retained, Is.Not.Null);
+            Assert.That(retention.Lookup(Later.BlockHash).Retained, Is.Not.Null);
         }
     }
 
     [Test]
-    public void Verdict_replaces_the_retained_inputs_of_its_payload()
+    public void Verdict_replaces_the_retained_inputs_of_its_payload([Values] bool decidedByResubmission)
     {
         InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
         retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
+        InclusionInputRetention.Inputs retained = retention.Lookup(Payload.BlockHash).Retained!;
 
-        retention.Decide(retention.BeginSubmission(Payload.BlockHash), Payload, false);
+        if (decidedByResubmission) retention.Decide(retention.BeginSubmission(Payload.BlockHash), Payload, false);
+        else retention.Decide(retained, false);
+        retention.Decide(retained, true);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.False);
-            Assert.That(retention.TryGetVerdict(Payload.BlockHash, out bool satisfied), Is.True);
-            Assert.That(satisfied, Is.False);
-        }
+        Assert.That(retention.Lookup(Payload.BlockHash).Verdict, Is.False);
     }
 
     [Test]
@@ -157,8 +153,7 @@ public class InclusionInputRetentionTests
         retention.Decide(later, Payload, true);
         retention.Decide(earlier, Payload, false);
 
-        retention.TryGetVerdict(Payload.BlockHash, out bool satisfied);
-        Assert.That(satisfied, Is.True);
+        Assert.That(retention.Lookup(Payload.BlockHash).Verdict, Is.True);
     }
 
     [Test]
@@ -166,20 +161,18 @@ public class InclusionInputRetentionTests
     {
         InclusionInputRetention retention = new(Substitute.For<IBlockFinder>());
         retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
-        retention.TryGet(Payload.BlockHash, out InclusionInputRetention.Inputs? replaced);
+        InclusionInputRetention.Inputs? replaced = retention.Lookup(Payload.BlockHash).Retained;
         retention.Retain(retention.BeginSubmission(Payload.BlockHash), Payload, [], []);
-        retention.TryGet(Payload.BlockHash, out InclusionInputRetention.Inputs? retained);
+        InclusionInputRetention.Inputs? retained = retention.Lookup(Payload.BlockHash).Retained;
 
         retention.Decide(replaced!, true);
-        bool keptForReplacedInputs = retention.TryGetVerdict(Payload.BlockHash, out _);
+        bool? verdictOfReplacedInputs = retention.Lookup(Payload.BlockHash).Verdict;
         retention.Decide(retained!, true);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(keptForReplacedInputs, Is.False);
-            Assert.That(retention.TryGetVerdict(Payload.BlockHash, out bool satisfied), Is.True);
-            Assert.That(satisfied, Is.True);
-            Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.False);
+            Assert.That(verdictOfReplacedInputs, Is.Null);
+            Assert.That(retention.Lookup(Payload.BlockHash).Verdict, Is.True);
         }
     }
 
@@ -195,9 +188,8 @@ public class InclusionInputRetentionTests
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(retention.TryGetVerdict(Payload.BlockHash, out _), Is.False);
-            Assert.That(retention.TryGetRecentVerdict(Payload.BlockHash, out _), Is.False);
-            Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.EqualTo(!childSubmitted));
+            Assert.That(retention.Lookup(Payload.BlockHash).Verdict, Is.Null);
+            Assert.That(retention.Lookup(Payload.BlockHash).Retained is not null, Is.EqualTo(!childSubmitted));
         }
     }
 
@@ -211,11 +203,7 @@ public class InclusionInputRetentionTests
         retention.Decide(later, Payload, false);
         retention.Retain(earlier, Payload, [], []);
 
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(retention.TryGetVerdict(Payload.BlockHash, out bool satisfied), Is.True);
-            Assert.That(satisfied, Is.False);
-        }
+        Assert.That(retention.Lookup(Payload.BlockHash).Verdict, Is.False);
     }
 
     [Test]
@@ -244,8 +232,9 @@ public class InclusionInputRetentionTests
 
         retention.Decide(retention.BeginSubmission(Payload.BlockHash), Payload, true);
         retention.Submitted(Child);
+        DecideManyOtherPayloads(retention);
 
-        Assert.That(retention.TryGetVerdict(Payload.BlockHash, out _), Is.False);
+        Assert.That(retention.Lookup(Payload.BlockHash).Verdict, Is.Null);
     }
 
     [Test]
@@ -256,8 +245,9 @@ public class InclusionInputRetentionTests
 
         retention.Submitted(Child);
         retention.Decide(submission, Payload, true);
+        DecideManyOtherPayloads(retention);
 
-        Assert.That(retention.TryGetVerdict(Payload.BlockHash, out _), Is.False);
+        Assert.That(retention.Lookup(Payload.BlockHash).Verdict, Is.Null);
     }
 
     [Test]
@@ -271,12 +261,13 @@ public class InclusionInputRetentionTests
         }
 
         retention.ReleaseFinalized(Child.BlockHash);
+        DecideManyOtherPayloads(retention);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(retention.TryGetVerdict(ChildOnAnotherBranch.BlockHash, out _), Is.False);
-            Assert.That(retention.TryGetVerdict(Child.BlockHash, out _), Is.True);
-            Assert.That(retention.TryGetVerdict(Later.BlockHash, out _), Is.True);
+            Assert.That(retention.Lookup(ChildOnAnotherBranch.BlockHash).Verdict, Is.Null);
+            Assert.That(retention.Lookup(Child.BlockHash).Verdict, Is.True);
+            Assert.That(retention.Lookup(Later.BlockHash).Verdict, Is.True);
         }
     }
 
@@ -290,6 +281,17 @@ public class InclusionInputRetentionTests
 
         retention.ReleaseFinalized(Child.BlockHash);
 
-        Assert.That(retention.TryGet(Payload.BlockHash, out _), Is.False);
+        Assert.That(retention.Lookup(Payload.BlockHash).Retained, Is.Null);
+    }
+
+    /// <summary>Pushes every earlier verdict out of the bounded recent-verdict cache, so that a lookup answers only
+    /// from the verdicts kept for branch tips.</summary>
+    private static void DecideManyOtherPayloads(InclusionInputRetention retention)
+    {
+        for (ulong i = 0; i < 4096; i++)
+        {
+            ExecutionPayloadV4 other = new() { BlockHash = Keccak.Compute(i.ToBigEndianByteArray()), ParentHash = TestItem.KeccakG, BlockNumber = 4 };
+            retention.Decide(retention.BeginSubmission(other.BlockHash), other, true);
+        }
     }
 }

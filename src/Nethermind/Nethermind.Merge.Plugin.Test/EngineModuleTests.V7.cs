@@ -926,15 +926,16 @@ public partial class EngineModuleTests
 
         headState.PrunedBlock = payload.BlockHash;
         await NewPayloadV6(rpc, payload, [], censoringList);
-        bool retainedWithoutVerdict = rpc.RetainedInclusionInputs.TryGet(payload.BlockHash, out _);
+        InclusionInputRetention.Inputs? retainedWithoutVerdict = rpc.RetainedInclusionInputs.Lookup(payload.BlockHash).Retained;
         headState.PrunedBlock = null;
         ResultWrapper<PayloadStatusV2> resubmitted = await NewPayloadV6(rpc, payload, [], censoringList);
+        Assert.That(retainedWithoutVerdict, Is.Not.Null);
+        rpc.RetainedInclusionInputs.Decide(retainedWithoutVerdict!, true);
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(retainedWithoutVerdict, Is.True);
             Assert.That(resubmitted.Data.InclusionListSatisfied, Is.False);
-            Assert.That(rpc.RetainedInclusionInputs.TryGet(payload.BlockHash, out _), Is.False);
+            Assert.That(rpc.RetainedInclusionInputs.Lookup(payload.BlockHash).Verdict, Is.False);
         }
     }
 

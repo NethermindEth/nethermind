@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -143,26 +142,6 @@ internal sealed class InclusionInputRetention(IBlockFinder blockFinder)
             if (_recentVerdicts.TryGet(blockHash, out bool recent)) return (recent, null);
             return (null, _tips.TryGetValue(blockHash, out Inputs? retained) ? retained : null);
         }
-    }
-
-    public bool TryGet(Hash256 blockHash, [NotNullWhen(true)] out Inputs? inputs)
-    {
-        lock (_lock) return _tips.TryGetValue(blockHash, out inputs);
-    }
-
-    public bool TryGetVerdict(Hash256 blockHash, out bool satisfied)
-    {
-        lock (_lock)
-        {
-            bool found = _verdicts.TryGetValue(blockHash, out Verdict verdict);
-            satisfied = verdict.Satisfied;
-            return found;
-        }
-    }
-
-    public bool TryGetRecentVerdict(Hash256 blockHash, out bool satisfied)
-    {
-        lock (_lock) return _recentVerdicts.TryGet(blockHash, out satisfied);
     }
 
     private void KeepVerdict(ExecutionPayload executionPayload, bool satisfied)
