@@ -198,6 +198,34 @@ public partial class SnapProviderTests
         }
     }
 
+    // A storage trie of one slot has a leaf as its root, so its proof is that leaf alone. As a proof of absence it holds
+    // only for a range the slot is not in.
+    [TestCase(false, false, AddRangeResult.InvalidProof, TestName = "{m} (slot inside the range)")]
+    [TestCase(false, true, AddRangeResult.InvalidProof, TestName = "{m} (slot at the limit)")]
+    [TestCase(true, false, AddRangeResult.OK, TestName = "{m} (slot before the range)")]
+    public void AddStorageRange_ProofOfAbsenceOfARootLeaf_HoldsOnlyOutsideTheRange(bool startAfterSlot, bool limitAtSlot, AddRangeResult expected)
+    {
+        (PathWithAccount account, PathWithStorageSlot[] slots, StateTree stateTree) = BuildAccountWithStorage(1);
+        ValueHash256 slot = slots[0].Path;
+        byte[][] proof = ProveStorage(stateTree, account.Path, slot);
+        Assert.That(proof, Has.Length.EqualTo(1), "guards the premise: the proof is the root leaf alone");
+
+        using IContainer container = CreateContainerBuilder(new TestSyncConfig { SnapSyncAccountRangePartitionCount = 1 })
+            .WithSuggestedHeaderOfStateRoot(Keccak.EmptyTreeHash)
+            .Build();
+        SnapProvider snapProvider = container.Resolve<SnapProvider>();
+
+        using StorageRange request = new()
+        {
+            StartingHash = startAfterSlot ? slot.IncrementPath() : ValueKeccak.Zero,
+            LimitHash = limitAtSlot ? slot : ValueKeccak.MaxValue,
+            Accounts = new ArrayPoolList<PathWithAccount>(1) { account },
+        };
+
+        Assert.That(snapProvider.AddStorageRangeForAccount(request, 0, [], new ByteArrayListAdapter(proof.ToPooledList())),
+            Is.EqualTo(expected));
+    }
+
     // A proof that does not prove the rest of the range empty must fail the range, and the account must be re-proven
     // from its origin rather than have its storage restarted from 0.
     [TestCase(false, TestName = "{m} (junk proof)")]
