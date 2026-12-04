@@ -153,7 +153,7 @@ public class ProducedPayloadImportBenchmarks : BaseEngineModuleTests
         void Write(string phase, double[] values)
         {
             double[] sorted = [.. values.Order()];
-            TestContext.Out.WriteLine($"{(flat ? "FlatDB" : "Patricia")}, {(logs ? "logs" : "log-free")}, {phase} median {(sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2:F4} ms");
+            TestContext.Out.WriteLine($"FlatDB, {(logs ? "logs" : "log-free")}, {phase} median {(sorted[(sorted.Length - 1) / 2] + sorted[sorted.Length / 2]) / 2:F4} ms");
         }
 
         static double[] BalancedGaps(double[] hits, double[] misses)
