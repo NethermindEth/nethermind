@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using Grpc.Core;
 using Nethermind.Eez.Execution;
 
 namespace Nethermind.Eez.Attester;
@@ -12,7 +13,11 @@ internal sealed class Rollup0ProvingProfile : StreamingProfile
 
     private Rollup0ProvingProfile() { }
 
-    internal override StreamingSettlementProfile Settlement => StreamingSettlementProfile.Rollup0Conditional;
+    internal override StreamingProtocolRules Protocol { get; } = new(HasNativeHistory: false, RetainsProvedWindow: true,
+        ChargesWireFrames: false, ReturnsBoundControlErrors: false, ZeroRollup: StatusCode.Unimplemented,
+        UnboundControl: StatusCode.InvalidArgument, InvalidRange: StatusCode.InvalidArgument, InvalidAncestor: StatusCode.InvalidArgument,
+        RetiredAttachment: StatusCode.Aborted, MessageSize: StatusCode.ResourceExhausted,
+        ValidateSettlement: Rollup0ConditionalFinalizer.ValidateSupportedSettlement);
 
     internal override int MaxSessions => 64;
 

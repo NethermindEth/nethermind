@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: LGPL-3.0-only
 
-using System;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -57,12 +56,12 @@ public sealed class NativeStreamingObservationTests(int version)
             new Address(metadata.GetProperty("registry").GetString()!), new Address(metadata.GetProperty("manager").GetString()!),
             signer, LimboLogs.Instance);
         StreamingBlockExecutor executor = new(profile, LimboLogs.Instance);
-        using StreamingSessionRegistry sessions = new(2, new WindowLimits(64, 8 * 1024 * 1024, 100_000), StreamingSettlementProfile.RollupXNative, profile);
+        using StreamingSessionRegistry sessions = new(2, new WindowLimits(64, 8 * 1024 * 1024, 100_000), RollupXProvingProfile.Instance.Protocol, profile);
         StreamingConnection connection = new(sessions, "composer", context.RollupId);
         try
         {
             EezTxType.RegisterDecoders(genesis.Rules, TxDecoder.Instance);
-            await Program.InitializeExecution(genesis.Rules);
+            await RollupXProvingProfile.Instance.InitializeAsync();
             using MemoryStream input = new(request, writable: false);
             ServerFrame previous = connection.Dispatch(ClientFrame.Parser.ParseDelimitedFrom(input)).Response!;
             int finalized = 0;

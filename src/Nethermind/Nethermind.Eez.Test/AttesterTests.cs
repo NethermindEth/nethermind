@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,10 +9,12 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
-using System.Threading;
 using Google.Protobuf;
 using Grpc.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Eez.Execution;
@@ -26,7 +27,6 @@ using Nethermind.Eez.Prove;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Logging;
 using NUnit.Framework;
-using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 using SettlementBatch = Nethermind.Eez.Execution.Settlement.PostBatch;
 using WirePostBatch = Nethermind.Eez.Prove.PostBatch;
 
@@ -139,6 +139,41 @@ public class AttesterTests
         }
     }
 
+    [Test]
+    public async Task StopAndDrain_HeldBackendLease_WaitsForWorkerCleanupAfterAppDisposal()
+    {
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        WebApplication app = builder.Build();
+        BackendAdmission admission = new(NullLogger<BackendAdmission>.Instance);
+        using BackendAdmission.BackendLease slot = admission.TryAcquire()!;
+        TaskCompletionSource worker = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool cleaned = false;
+        Task release = slot.ReleaseAfter(worker.Task, () => cleaned = true);
+        Task stop = Program.StopAndDrain(app, admission);
+        try
+        {
+            Assert.That(() => app.Services.GetService<object>(), Throws.TypeOf<ObjectDisposedException>(), "app disposal must precede the final backend drain");
+            Assert.That(stop.IsCompleted, Is.False, "shutdown cannot complete while the controlled worker still holds admission");
+            worker.SetResult();
+            await stop;
+            Assert.That(cleaned, Is.True, "runtime disposal is permitted only after worker cleanup releases admission");
+        }
+        finally
+        {
+            worker.TrySetResult();
+            await release;
+            await stop;
+        }
+    }
+
+    [Test]
+    public async Task InitializeAsync_RollupXProfile_LoadsKzg()
+    {
+        await StreamingProfile.Select(ChainConfigLoader.LoadProfile(StatelessFixtures.PathOf("rollupx/native-offline-v7", "l2-genesis.json")).Rules).InitializeAsync();
+        Assert.That(KzgPolynomialCommitments.IsInitialized, Is.True, "startup must load KZG before accepting blob-backed finalization");
+    }
+
     [TestCaseSource(nameof(InvalidSettings))]
     public void Parse_InvalidSetting_Throws(string[] args, string error)
     {
@@ -225,6 +260,8 @@ public class AttesterTests
         new(new[] { $"--proof-system=0x{new string('0', 40)}" }, "proof-system address must be non-zero") { TestName = "ZeroProofSystem" },
         new(new[] { $"--l2-system-address=0x{new string('0', 40)}" }, "reserved EEZ system address") { TestName = "OtherSystemAddress" },
         new(new[] { "--l2-block-time-secs=0" }, "--l2-block-time-secs must be a positive integer") { TestName = "ZeroBlockTime" },
+        new(new[] { "--registry-address=0x1234" }, "--registry-address must be a 20-byte hex address") { TestName = "MalformedRegistryAddress" },
+        new(new[] { "--manager-address=0xzz" }, "invalid hex string") { TestName = "MalformedManagerAddress" },
     ];
 
     /// <summary>The window as the composer streams it: the header, then each block with its witness.</summary>

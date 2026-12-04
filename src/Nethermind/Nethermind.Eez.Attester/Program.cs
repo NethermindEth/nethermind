@@ -16,6 +16,7 @@ using Nethermind.Crypto;
 using Nethermind.Core.Specs;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Logging;
 
 namespace Nethermind.Eez.Attester;
@@ -29,10 +30,10 @@ public static class Program
         root.SetAction(async (result, cancellation) =>
         {
             string chainConfig = AttesterCommandLine.Required(result, AttesterCommandLine.ChainConfig);
-            (ISpecProvider specs, EezChainRules rules) = ChainConfigLoader.LoadProfile(chainConfig);
+            (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis) = ChainConfigLoader.LoadProfile(chainConfig);
             if (AttesterCommandLine.Boolean(result, AttesterCommandLine.Rollup0NativeSystemTransactions))
                 rules = rules.WithRollup0NativeTransactions();
-            await Serve(AttesterCommandLine.Parse(result, rules), specs, rules);
+            await Serve(AttesterCommandLine.Parse(result, rules), specs, rules, genesis);
         });
 
         Command import = new("keystore-import", "Encrypts a raw private key read from standard input into the keystore");
@@ -79,17 +80,17 @@ public static class Program
         return app;
     }
 
-    private static async Task Serve(AttesterOptions options, ISpecProvider specProvider, EezChainRules rules)
+    private static async Task Serve(AttesterOptions options, ISpecProvider specProvider, EezChainRules rules, NativeGenesisSnapshot? genesis)
     {
         ILogManager logManager = SimpleConsoleLogManager.Instance;
         PrivateKey key = AttestationKeyStore.Unlock(options.KeyStoreDirectory, options.PasswordFile, options.AttesterAddress, logManager);
         if (options.SkipConsensusLayerCalls) rules = rules.WithoutConsensusLayerCalls();
-        await InitializeExecution(rules);
+        await StreamingProfile.Select(rules).InitializeAsync();
         EezSettlementContext context = new(options.RollupId, specProvider.ChainId, options.ProofSystem, options.VerificationKey, options.BlockTimeSeconds, options.GasLimit);
 
         EezAttestationSigner signer = new(key);
         AttestationPipeline pipeline = new(specProvider, context, logManager, rules);
-        using StreamingRuntime streaming = StreamingRuntime.Load(options, specProvider, pipeline, signer, logManager, rules);
+        using StreamingRuntime streaming = StreamingRuntime.Load(options, specProvider, pipeline, signer, logManager, rules, genesis);
         WebApplication app = Build(WebApplication.CreateSlimBuilder(), options, streaming);
 
         app.Services.GetRequiredService<ILogger<StreamingProverService>>().LogInformation(
@@ -98,11 +99,6 @@ public static class Program
         BackendAdmission admission = app.Services.GetRequiredService<BackendAdmission>();
         try { await app.StartAsync(); await app.WaitForShutdownAsync(); }
         finally { await StopAndDrain(app, admission); }
-    }
-
-    internal static async Task InitializeExecution(EezChainRules rules)
-    {
-        if (rules.IsRollupX) await KzgPolynomialCommitments.InitializeAsync();
     }
 
     internal static async Task StopAndDrain(WebApplication app, BackendAdmission admission)

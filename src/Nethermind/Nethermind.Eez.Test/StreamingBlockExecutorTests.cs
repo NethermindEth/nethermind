@@ -55,6 +55,13 @@ public class StreamingBlockExecutorTests
     }
 
     [Test]
+    public void ToWitness_L1Evidence_IsRejectedInsteadOfDropped()
+    {
+        ExecutionWitness witness = new() { L1HeadersRlp = { ByteString.CopyFrom([0xc0]) } };
+        AssertCode(() => StreamingBlockExecutor.ToWitness(witness).Dispose(), StatusCode.InvalidArgument);
+    }
+
+    [Test]
     public void Execute_RecordedBlock_AdvancesOnlyAfterExecutionCommits()
     {
         StreamingSession session = Session(_block);
@@ -185,7 +192,7 @@ public class StreamingBlockExecutorTests
             AnchorNumber = expected.Parent.Number,
             AnchorHash = block.ParentHash,
             AnchorStateRoot = ByteString.CopyFrom(expected.PreStateRoot.Bytes),
-        }, new WindowLimits(8, 16 * 1024 * 1024, 100_000));
+        }, new WindowLimits(8, 16 * 1024 * 1024, 100_000), Rollup0ProvingProfile.Instance.Protocol);
         StreamingBlockExecutor executor = new(specProvider, rules, LimboLogs.Instance);
         using SessionOperation operation = session.AdmitBlock(session.Binding, 1, block);
         Assert.That(session.CommitBlock(operation, executor.Execute(operation, CancellationToken.None)).Validated.Hash,
@@ -194,7 +201,7 @@ public class StreamingBlockExecutorTests
 
     private StreamingSession Session(BlockWitness block, ByteString? root = null) => new("composer",
         new Begin { RollupId = 1, AnchorNumber = block.Number - 1, AnchorHash = block.ParentHash, AnchorStateRoot = root ?? _parent.StateRoot },
-        new WindowLimits(8, 16 * 1024 * 1024, 100_000));
+        new WindowLimits(8, 16 * 1024 * 1024, 100_000), Rollup0ProvingProfile.Instance.Protocol);
 
     private static ByteString Hash(string value) => ByteString.CopyFrom(new Hash256(value).Bytes);
 

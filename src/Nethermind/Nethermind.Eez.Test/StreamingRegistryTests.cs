@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
 using Nethermind.Eez.Attester;
 using Nethermind.Eez.Prove;
 using Nethermind.Eez.Prove.V2;
+using Nethermind.Eez.Execution.Settlement;
+using Nethermind.Int256;
 using L1PostingContext = Nethermind.Eez.Prove.V2.L1PostingContext;
+using SettlementBatch = Nethermind.Eez.Execution.Settlement.PostBatch;
 using NUnit.Framework;
 
 namespace Nethermind.Eez.Test;
@@ -86,14 +88,14 @@ public class StreamingRegistryTests
             Is.EqualTo(((int)StatusCode.Unimplemented, ready.SessionId, ready.Epoch, 10UL)), "invalid envelopes leave the saved authorized binding usable");
     }
 
-    [TestCase(false, StatusCode.InvalidArgument, TestName = "Connection_UnsupportedBlobs_AreRejectedBeforeMissingRange")]
+    [TestCase(false, StatusCode.Unimplemented, TestName = "Connection_UnsupportedBlobs_AreRejectedBeforeMissingRange")]
     [TestCase(true, StatusCode.InvalidArgument, TestName = "Connection_MalformedPostingContext_IsRejectedBeforeMissingRange")]
     public void Connection_UnsupportedSettlement_DoesNotAdmitUnvalidatedRange(bool context, StatusCode code)
     {
         using StreamingSessionRegistry registry = Registry();
         StreamingConnection connection = new(registry, "first", 1);
         ServerFrame ready = connection.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        SettlementInput settlement = new() { AbiCalldata = Hash(50) };
+        SettlementInput settlement = new() { AbiCalldata = context ? Hash(50) : BlobBatch() };
         if (context) settlement.PostingContext = new L1PostingContext();
         else settlement.Blobs.Add(Hash(60));
         ClientFrame frame = Frame(ready, 7);
@@ -378,29 +380,47 @@ public class StreamingRegistryTests
     }
 
     [Test]
-    public void Capacity_SessionStillOwnedOrWorkerOwned_IsNotEvicted([Values("active", "worker", "resumed")] string state)
+    public void Capacity_SessionStillOwned_IsNotEvicted([Values("active", "resumed")] string state)
     {
         using StreamingSessionRegistry registry = Registry(1);
         StreamingConnection first = new(registry, "first", 1);
         ServerFrame ready = first.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        SessionOperation? pending = null;
-        if (state == "worker")
-        {
-            ClientFrame block = Frame(ready, 2);
-            block.Block = new Nethermind.Eez.Prove.V2.Block { Data = Block() };
-            pending = first.Dispatch(block).Operation!;
-        }
         if (state == "resumed")
             new StreamingConnection(registry, "first", 1).Dispatch(new ClientFrame { SessionId = ready.SessionId, Resume = new Resume() });
         if (state != "active") first.Detach();
         StreamingConnection other = new(registry, "second", 1);
         ServerFrame rejected = other.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        Assert.That(rejected.Rejected.Code, Is.EqualTo((int)StatusCode.ResourceExhausted), "capacity cannot evict active, resumed or worker-owned state, whoever asks");
-        if (pending is not null)
+        Assert.That(rejected.Rejected.Code, Is.EqualTo((int)StatusCode.ResourceExhausted), "capacity cannot evict an attached session, whoever asks");
+    }
+
+    [Test]
+    public void Capacity_DetachedSessionWithRunningWorker_IsEvictedAndFencesLateWork()
+    {
+        using StreamingSessionRegistry registry = Registry(1);
+        StreamingSession first = registry.Begin("first", Anchor());
+        using SessionOperation pending = first.AdmitBlock(first.Binding, 2, Block());
+        registry.Detach(first, first.Binding);
+        StreamingSession replacement = registry.Begin("second", Anchor());
+        using (Assert.EnterMultipleScope())
         {
-            first.FinishOperation(pending);
-            Assert.That(other.Dispatch(new ClientFrame { Begin = Anchor() }).Response!.Ready, Is.Not.Null, "capacity is released only after the detached worker drains");
+            Assert.That(replacement.Id, Is.Not.EqualTo(first.Id), "upstream evicts any disconnected session, even with work still draining");
+            AssertCode(() => first.CommitBlock(pending, Executed(pending)), StatusCode.Aborted);
+            AssertCode(() => registry.ResumeAttachment("first", first.Id, 1), StatusCode.NotFound);
         }
+    }
+
+    [Test]
+    public void Capacity_FailedBegin_KeepsTheDetachedSessionResumable()
+    {
+        using StreamingSessionRegistry registry = Registry(1);
+        StreamingConnection first = new(registry, "first", 1);
+        ServerFrame ready = first.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
+        first.Detach();
+        Begin invalid = Anchor();
+        invalid.AnchorHash = ByteString.Empty;
+        AssertCode(() => registry.Begin("second", invalid), StatusCode.InvalidArgument);
+        Assert.That(registry.ResumeAttachment("first", ready.SessionId, 1).Session.Id, Is.EqualTo(ready.SessionId),
+            "an invalid Begin is rejected before it can evict retained progress");
     }
 
     [Test]
@@ -426,21 +446,31 @@ public class StreamingRegistryTests
     }
 
     [Test]
-    public void Capacity_RefreshedDetachedSessionIsNewerThanAnotherDetachedSession()
+    public void Capacity_OldestCreatedDetachedSession_IsEvictedFirst()
     {
         using StreamingSessionRegistry registry = Registry(2);
-        StreamingConnection first = new(registry, "first", 1);
-        ServerFrame firstReady = first.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        first.Detach();
-        StreamingConnection second = new(registry, "first", 1);
-        ServerFrame secondReady = second.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
-        second.Detach();
-        (StreamingSession refreshed, SessionBinding binding, _) = registry.ResumeAttachment("first", firstReady.SessionId, 1);
-        registry.Detach(refreshed, binding);
+        StreamingConnection a = new(registry, "first", 1);
+        ServerFrame aReady = a.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
+        StreamingConnection b = new(registry, "first", 1);
+        ServerFrame bReady = b.Dispatch(new ClientFrame { Begin = Anchor() }).Response!;
+        b.Detach();
+        a.Detach();
         Assert.That(new StreamingConnection(registry, "first", 1).Dispatch(new ClientFrame { Begin = Anchor() }).Response!.Ready, Is.Not.Null);
-        AssertCode(() => registry.ResumeAttachment("first", secondReady.SessionId, 1), StatusCode.NotFound);
-        Assert.That(registry.ResumeAttachment("first", firstReady.SessionId, 1).Session.Id, Is.EqualTo(firstReady.SessionId));
+        AssertCode(() => registry.ResumeAttachment("first", aReady.SessionId, 1), StatusCode.NotFound);
+        Assert.That(registry.ResumeAttachment("first", bReady.SessionId, 1).Session.Id, Is.EqualTo(bReady.SessionId),
+            "eviction follows creation order, as upstream does, not detach order");
     }
+
+    [TestCase(false, 64, 128, TestName = "Caps_Rollup0_MatchesUpstream")]
+    [TestCase(true, 8, 8, TestName = "Caps_RollupX_MatchesUpstream")]
+    public void Caps_EachProfile_MatchesUpstream(bool rollupX, int sessions, int streams)
+    {
+        StreamingProfile profile = rollupX ? RollupXProvingProfile.Instance : Rollup0ProvingProfile.Instance;
+        Assert.That((profile.MaxSessions, profile.MaxStreams), Is.EqualTo((sessions, streams)));
+    }
+
+    internal static ByteString BlobBatch() => ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(
+        new SettlementBatch([], [], [], UInt256.Zero, UInt256.Zero, [], [], [UInt256.Zero], [], [], 0, false)));
 
     private static void Commit(StreamingConnection connection, ServerFrame ready, ulong requestId)
     {
@@ -451,7 +481,7 @@ public class StreamingRegistryTests
         connection.FinishOperation(operation);
     }
 
-    private static StreamingSessionRegistry Registry(int count = 4) => new(count, new WindowLimits(8, 1000, 16));
+    private static StreamingSessionRegistry Registry(int count = 4) => new(count, new WindowLimits(8, 1000, 16), Rollup0ProvingProfile.Instance.Protocol);
     private static Begin Anchor() => new() { RollupId = 1, AnchorNumber = 10, AnchorHash = Hash(1), AnchorStateRoot = Hash(2) };
     private static ClientFrame Frame(ServerFrame ready, ulong requestId) => new() { SessionId = ready.SessionId, Epoch = ready.Epoch, RequestId = requestId };
     private static ByteString Hash(byte value)

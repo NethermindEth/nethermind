@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
-using Nethermind.Eez.Execution;
 using Nethermind.Eez.Prove.V2;
 
 namespace Nethermind.Eez.Attester;
@@ -18,18 +17,16 @@ internal sealed class StreamingSessionRegistry : IDisposable
     private readonly int _maxSessions;
     private readonly WindowLimits _sessionLimits;
     private readonly NativeStreamingProfile? _nativeProfile;
-    private long _detachments;
+    private long _created;
     private bool _disposed;
     internal StreamingProtocolRules Rules { get; }
-    internal bool SupportsOfflineSettlement => _nativeProfile?.Genesis.Rules.NativeFormat is NativeSystemTxFormat.ContractV4 or NativeSystemTxFormat.ContractV6 or NativeSystemTxFormat.ContractV7;
 
-    internal StreamingSessionRegistry(int maxSessions, WindowLimits sessionLimits,
-        StreamingSettlementProfile profile = StreamingSettlementProfile.Rollup0Conditional, NativeStreamingProfile? nativeProfile = null)
+    internal StreamingSessionRegistry(int maxSessions, WindowLimits sessionLimits, StreamingProtocolRules rules, NativeStreamingProfile? nativeProfile = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSessions);
-        Rules = new StreamingProtocolRules(profile);
-        if (Rules.HasNativeHistory != (nativeProfile is not null))
+        if (rules.HasNativeHistory != (nativeProfile is not null))
             throw new ArgumentException("Native session profile does not match its execution configuration.", nameof(nativeProfile));
+        Rules = rules;
         _nativeProfile = nativeProfile;
         _maxSessions = maxSessions;
         _sessionLimits = sessionLimits;
@@ -40,14 +37,14 @@ internal sealed class StreamingSessionRegistry : IDisposable
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            StreamingSession session = new(authenticatedOwner, begin, _sessionLimits, Rules, frameBytes, _nativeProfile);
             List<ByteString>? released = null;
             foreach (KeyValuePair<ByteString, Entry> pair in _sessions)
                 if (pair.Value.Session.CanRelease) (released ??= []).Add(pair.Key);
             if (released is not null) foreach (ByteString id in released) _sessions.Remove(id);
             if (_sessions.Count >= _maxSessions && !EvictDetached())
                 throw new RpcException(new Status(StatusCode.ResourceExhausted, "session registry limit exceeded"));
-            StreamingSession session = new(authenticatedOwner, begin, _sessionLimits, Rules, frameBytes, _nativeProfile);
-            _sessions.Add(session.Id, new Entry(session));
+            _sessions.Add(session.Id, new Entry(session, ++_created));
             return session;
         }
     }
@@ -68,8 +65,8 @@ internal sealed class StreamingSessionRegistry : IDisposable
     {
         lock (_lock)
         {
-            if (!_disposed && _sessions.TryGetValue(session.Id, out Entry? entry) && ReferenceEquals(entry.Session, session) && session.Detach(binding))
-                entry.DetachedAt = ++_detachments;
+            if (!_disposed && _sessions.TryGetValue(session.Id, out Entry? entry) && ReferenceEquals(entry.Session, session))
+                session.Detach(binding);
         }
     }
 
@@ -77,7 +74,7 @@ internal sealed class StreamingSessionRegistry : IDisposable
     {
         Entry? oldest = null;
         foreach (Entry entry in _sessions.Values)
-            if (entry.Session.CanEvict && (oldest is null || entry.DetachedAt < oldest.DetachedAt)) oldest = entry;
+            if (entry.Session.CanEvict && (oldest is null || entry.Created < oldest.Created)) oldest = entry;
         if (oldest is null || !oldest.Session.RetireDetached()) return false;
         _sessions.Remove(oldest.Session.Id);
         return true;
@@ -94,9 +91,5 @@ internal sealed class StreamingSessionRegistry : IDisposable
         }
     }
 
-    private sealed class Entry(StreamingSession session)
-    {
-        internal StreamingSession Session { get; } = session;
-        internal long DetachedAt { get; set; }
-    }
+    private sealed record Entry(StreamingSession Session, long Created);
 }

@@ -84,8 +84,8 @@ internal static class AttesterCommandLine
         {
             SkipConsensusLayerCalls = Boolean(result, SkipConsensusLayerCalls),
             L1ChainConfigPath = result.GetValue(L1ChainConfig),
-            Registry = result.GetValue(RegistryAddress) is { } registry ? new Address(registry) : null,
-            Manager = result.GetValue(ManagerAddress) is { } manager ? new Address(manager) : null,
+            Registry = OptionalAddress(result, RegistryAddress),
+            Manager = OptionalAddress(result, ManagerAddress),
         };
     }
 
@@ -107,6 +107,10 @@ internal static class AttesterCommandLine
 
     private static ulong NonZero(ParseResult result, Option<string?> option) =>
         ulong.TryParse(Required(result, option), out ulong value) && value != 0 ? value : throw new FormatException($"{option.Name} must be a positive integer");
+
+    private static Address? OptionalAddress(ParseResult result, Option<string?> option) =>
+        result.GetValue(option) is not { } value ? null
+        : Address.TryParse(value, out Address? address) ? address : throw new FormatException($"{option.Name} must be a 20-byte hex address");
 
     private static Option<string?> Flag(string name, string environmentVariable, string description, string? fallback = null) => new(name)
     {

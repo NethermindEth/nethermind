@@ -9,6 +9,8 @@ using System.Security.Cryptography.X509Certificates;
 using Google.Protobuf;
 using Grpc.Core;
 using Microsoft.AspNetCore.Http;
+using Nethermind.Core.Test;
+using Nethermind.Logging;
 using Nethermind.Eez.Attester;
 using NUnit.Framework;
 
@@ -24,7 +26,7 @@ public class StreamingIdentityTests
     public void SetUp()
     {
         _tls = new TestTls();
-        _identity = StreamingIdentity.Load(_tls.DirectoryPath, IPEndPoint.Parse("0.0.0.0:50062"));
+        _identity = StreamingIdentity.Load(_tls.DirectoryPath, IPEndPoint.Parse("0.0.0.0:50062"), true, LimboLogs.Instance.GetClassLogger<StreamingIdentityTests>());
     }
 
     [TearDown]
@@ -66,13 +68,13 @@ public class StreamingIdentityTests
             "grants accept upper or lower case, with or without 0x, and blank lines");
     }
 
-    [TestCase("plaintext", TestName = "Authenticate_Plaintext_IsRejected")]
-    [TestCase("missing", TestName = "Authenticate_MissingCertificate_IsRejected")]
-    [TestCase("ungranted", TestName = "Authenticate_UngrantedLeafOfTheCa_IsRejected")]
-    [TestCase("foreign", TestName = "Authenticate_GrantedFingerprintOutsideTheCa_IsRejected")]
-    [TestCase("expired", TestName = "Authenticate_ExpiredCertificate_IsRejected")]
-    [TestCase("future", TestName = "Authenticate_NotYetValidCertificate_IsRejected")]
-    public void Authenticate_UnverifiedTransport_RejectsWithoutOwner(string mutation)
+    [TestCase("plaintext", StatusCode.Unauthenticated, TestName = "Authenticate_Plaintext_IsRejected")]
+    [TestCase("missing", StatusCode.Unauthenticated, TestName = "Authenticate_MissingCertificate_IsRejected")]
+    [TestCase("ungranted", StatusCode.PermissionDenied, TestName = "Authenticate_UngrantedLeafOfTheCa_IsPermissionDenied")]
+    [TestCase("foreign", StatusCode.Unauthenticated, TestName = "Authenticate_GrantedFingerprintOutsideTheCa_IsRejected")]
+    [TestCase("expired", StatusCode.Unauthenticated, TestName = "Authenticate_ExpiredCertificate_IsRejected")]
+    [TestCase("future", StatusCode.Unauthenticated, TestName = "Authenticate_NotYetValidCertificate_IsRejected")]
+    public void Authenticate_UnverifiedTransport_RejectsWithoutOwner(string mutation, StatusCode expected)
     {
         using X509Certificate2 ungranted = TestTls.Create("other", _tls.Authority);
         using X509Certificate2 foreign = TestTls.Create("foreign", null);
@@ -88,7 +90,8 @@ public class StreamingIdentityTests
         };
         StreamingIdentity selected = mutation == "foreign" ? identity : _identity;
         RpcException exception = Assert.Throws<RpcException>(() => selected.Authenticate(mutation != "plaintext", certificate, now))!;
-        Assert.That(exception.StatusCode, Is.EqualTo(StatusCode.Unauthenticated), "only a granted leaf that chains to the client CA is an owner");
+        Assert.That(exception.StatusCode, Is.EqualTo(expected), "only a granted leaf that chains to the client CA is an owner");
+        if (expected == StatusCode.PermissionDenied) Assert.That(exception.Status.Detail, Is.EqualTo("client certificate is not authorized"));
     }
 
     [TestCase(true, true, true, TestName = "Authenticate_AuthenticatedCallContext_ReturnsGrantedOwner")]
@@ -111,18 +114,40 @@ public class StreamingIdentityTests
     [Test]
     public void Authenticate_LoopbackWithoutTls_UsesTheLoopbackOwner()
     {
-        using StreamingIdentity loopback = StreamingIdentity.Load(null, IPEndPoint.Parse("127.0.0.1:50062"));
+        using StreamingIdentity loopback = StreamingIdentity.Load(null, IPEndPoint.Parse("127.0.0.1:50062"), true, LimboLogs.Instance.GetClassLogger<StreamingIdentityTests>());
         Assert.That((loopback.Certificate, loopback.Authenticate(new AttesterCallContext())), Is.EqualTo(((X509Certificate2?)null, StreamingIdentity.LoopbackOwner)));
     }
 
-    [TestCase("0.0.0.0:50062", true, false, TestName = "Load_NonLoopbackWithoutTls_Rejects")]
-    [TestCase("0.0.0.0:50062", false, true, TestName = "Load_NonLoopbackWithoutTlsWhenSpecAllows_Accepts")]
-    [TestCase("[::1]:50062", true, true, TestName = "Load_Ipv6LoopbackWithoutTls_Accepts")]
-    public void Load_WithoutTlsDirectory_FollowsListenerAndSpec(string listen, bool requiresTls, bool accepted)
+    [TestCase("0.0.0.0:50062", true, false, false, TestName = "Load_NonLoopbackWithoutTls_Rejects")]
+    [TestCase("0.0.0.0:50062", false, true, true, TestName = "Load_Rollup0NonLoopbackWithoutTls_AcceptsWithWarning")]
+    [TestCase("[::1]:50062", true, true, false, TestName = "Load_Ipv6LoopbackWithoutTls_Accepts")]
+    [TestCase("127.0.0.1:50062", false, true, false, TestName = "Load_Rollup0LoopbackWithoutTls_AcceptsSilently")]
+    public void Load_WithoutTlsDirectory_FollowsListenerAndSpec(string listen, bool requiresTls, bool accepted, bool warns)
     {
-        Action load = () => StreamingIdentity.Load(null, IPEndPoint.Parse(listen), requiresTls).Dispose();
+        TestLogger logger = new();
+        Action load = () => StreamingIdentity.Load(null, IPEndPoint.Parse(listen), requiresTls, new ILogger(logger)).Dispose();
         if (accepted) Assert.That(load, Throws.Nothing);
         else Assert.That(load, Throws.TypeOf<FormatException>());
+        Assert.That(logger.LogList.Exists(static line => line.Contains("binding beyond loopback", StringComparison.Ordinal)), Is.EqualTo(warns),
+            "a Rollup0 plaintext listener beyond loopback starts with the upstream operator warning");
+    }
+
+    [TestCase("direct", true, TestName = "IsChainTrusted_ClientAuthLeafOfTheCa_IsTrusted")]
+    [TestCase("intermediate", true, TestName = "IsChainTrusted_LeafWithPresentedIntermediate_IsTrusted")]
+    [TestCase("intermediate-missing", false, TestName = "IsChainTrusted_LeafWithoutItsIntermediate_IsRejected")]
+    [TestCase("server-eku", false, TestName = "IsChainTrusted_LeafWithoutClientAuthUsage_IsRejected")]
+    public void IsChainTrusted_RequiresClientAuthChainToTheCa(string shape, bool trusted)
+    {
+        using X509Certificate2 intermediate = TestTls.Create("intermediate", _tls.Authority, authority: true);
+        using X509Certificate2 leaf = shape switch
+        {
+            "direct" => TestTls.Create("direct", _tls.Authority),
+            "server-eku" => TestTls.Create("server-eku", _tls.Authority, server: true),
+            _ => TestTls.Create("issued", intermediate),
+        };
+        using X509Chain presented = new();
+        if (shape == "intermediate") presented.ChainPolicy.ExtraStore.Add(intermediate);
+        Assert.That(_identity.IsChainTrusted(leaf, presented, Now), Is.EqualTo(trusted));
     }
 
     [TestCase("relative", TestName = "Load_RelativeTlsDirectory_Rejects")]
@@ -146,7 +171,7 @@ public class StreamingIdentityTests
             case "no-key": File.Delete(Path.Combine(_tls.DirectoryPath, "key.pem")); break;
         }
         string directory = mutation == "relative" ? Path.GetFileName(_tls.DirectoryPath) : _tls.DirectoryPath;
-        Assert.That(() => StreamingIdentity.Load(directory, IPEndPoint.Parse("0.0.0.0:50062")).Dispose(),
+        Assert.That(() => StreamingIdentity.Load(directory, IPEndPoint.Parse("0.0.0.0:50062"), true, LimboLogs.Instance.GetClassLogger<StreamingIdentityTests>()).Dispose(),
             Throws.InstanceOf<FormatException>().Or.InstanceOf<IOException>().Or.InstanceOf<CryptographicException>());
     }
 }

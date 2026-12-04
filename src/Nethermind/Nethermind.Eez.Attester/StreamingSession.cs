@@ -41,7 +41,7 @@ internal sealed class StreamingSession
     internal ulong RollupId { get; }
     internal ByteString Id { get; } = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(32));
 
-    internal StreamingSession(string authenticatedOwner, Begin begin, WindowLimits limits, StreamingProtocolRules rules = default,
+    internal StreamingSession(string authenticatedOwner, Begin begin, WindowLimits limits, StreamingProtocolRules rules,
         int frameBytes = 0, NativeStreamingProfile? nativeProfile = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(authenticatedOwner);
@@ -98,7 +98,7 @@ internal sealed class StreamingSession
 
     internal bool CanEvict
     {
-        get { lock (_lock) return !_attached && !_cancelled && _pending is null; }
+        get { lock (_lock) return !_attached && !_cancelled; }
     }
 
     internal bool Detach(SessionBinding binding)

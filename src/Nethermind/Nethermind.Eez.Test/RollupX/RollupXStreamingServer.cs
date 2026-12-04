@@ -2,46 +2,29 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
-using Grpc.Core;
 using Grpc.Net.Client;
-using Nethermind.Consensus.Stateless;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Nethermind.Core.Test.Encoding;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
-using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
-using Nethermind.Core.Test.Builders;
 using Nethermind.Core.Test.IO;
 using Nethermind.Crypto;
 using Nethermind.Eez.Attester;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
-using Nethermind.Eez.Execution.Stateless;
-using Nethermind.Eez.Prove.V2;
 using Nethermind.Logging;
-using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
-using Block = Nethermind.Core.Block;
 
 namespace Nethermind.Eez.Test.RollupX;
 
@@ -78,13 +61,13 @@ internal sealed class RollupXStreamingServer : IAsyncDisposable
         string l1Path = Path.Combine(_directory.Path, "l1.json");
         File.WriteAllText(chainPath, genesis.RootElement.GetRawText());
         File.WriteAllText(l1Path, l1Genesis.RootElement.GetRawText());
-        (ISpecProvider specs, EezChainRules rules) = ChainConfigLoader.LoadProfile(chainPath);
+        (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? loaded) = ChainConfigLoader.LoadProfile(chainPath);
         EezSettlementContext context = new(identity.RootElement.GetProperty("rollup_id").GetUInt64(), specs.ChainId,
             new Address(identity.RootElement.GetProperty("proof_system").GetString()!),
             new ValueHash256(identity.RootElement.GetProperty("vkey").GetString()!), rules.Schedule!.BlockIntervalSeconds);
         _nativeDecoder = true;
         EezTxType.RegisterDecoders(rules, TxDecoder.Instance);
-        await Program.InitializeExecution(rules);
+        await StreamingProfile.Select(rules).InitializeAsync();
         NativeGenesisSnapshot nativeGenesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(chainPath), rules.NativeFormat);
         NativeL1Rules nativeL1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(l1Path));
         NativeOfflineProfile.Inputs network = nativeL1.Profile(nativeGenesis);
@@ -111,7 +94,7 @@ internal sealed class RollupXStreamingServer : IAsyncDisposable
         };
         EezAttestationSigner signer = new(key);
         AttestationPipeline pipeline = new(specs, context, LimboLogs.Instance, rules);
-        _runtime = StreamingRuntime.Load(options, specs, pipeline, signer, LimboLogs.Instance, rules);
+        _runtime = StreamingRuntime.Load(options, specs, pipeline, signer, LimboLogs.Instance, rules, loaded);
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         _app = Program.Build(builder, options, _runtime);

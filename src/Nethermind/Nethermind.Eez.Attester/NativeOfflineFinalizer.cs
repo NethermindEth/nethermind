@@ -53,6 +53,12 @@ internal sealed class NativeOfflineFinalizer
         _logs = logs;
     }
 
+    internal static void ValidateSettlement(SettlementInput? settlement)
+    {
+        if (settlement is null || settlement.AbiCalldata.IsEmpty || settlement.Blobs.Count == 0)
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "native settlement input missing"));
+    }
+
     internal Task<Proof> Finalize(SessionOperation operation, CancellationToken cancellation) =>
         Task.Run(() => Validate(operation, cancellation), CancellationToken.None);
 

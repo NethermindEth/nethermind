@@ -38,7 +38,7 @@ public class StreamingTransportTests
     [SetUp]
     public void SetUp()
     {
-        _registry = new StreamingSessionRegistry(4, new WindowLimits(8, 1000, 16));
+        _registry = new StreamingSessionRegistry(4, new WindowLimits(8, 1000, 16), Rollup0ProvingProfile.Instance.Protocol);
         _admission = new BackendAdmission(NullLogger<BackendAdmission>.Instance);
         _input = new Reader();
         _output = new Writer();
@@ -52,16 +52,16 @@ public class StreamingTransportTests
     [TearDown]
     public void TearDown() => _registry.Dispose();
 
-    [TestCase((int)StreamingSettlementProfile.RollupXNative, "Received message exceeds the maximum configured message size.", StatusCode.OutOfRange, TestName = "Run_RollupXReaderSizeLimit_IsOutOfRange")]
-    [TestCase((int)StreamingSettlementProfile.RollupXNative, "other capacity", StatusCode.ResourceExhausted, TestName = "Run_RollupXReaderOtherCapacity_RemainsResourceExhausted")]
-    [TestCase((int)StreamingSettlementProfile.RollupXNative, "Received message exceeds the maximum configured message size. suffix", StatusCode.ResourceExhausted, TestName = "Run_RollupXReaderNonexactSizeError_RemainsResourceExhausted")]
-    [TestCase((int)StreamingSettlementProfile.Rollup0Conditional, "Received message exceeds the maximum configured message size.", StatusCode.ResourceExhausted, TestName = "Run_Rollup0ReaderSizeLimit_RemainsResourceExhausted")]
-    public async Task Run_ReaderCapacityException_MapsOnlyExactSdkMessageSizeInSelectedProfile(int profile, string detail, StatusCode expected)
+    [TestCase(true, "Received message exceeds the maximum configured message size.", StatusCode.OutOfRange, TestName = "Run_RollupXReaderSizeLimit_IsOutOfRange")]
+    [TestCase(true, "other capacity", StatusCode.ResourceExhausted, TestName = "Run_RollupXReaderOtherCapacity_RemainsResourceExhausted")]
+    [TestCase(true, "Received message exceeds the maximum configured message size. suffix", StatusCode.ResourceExhausted, TestName = "Run_RollupXReaderNonexactSizeError_RemainsResourceExhausted")]
+    [TestCase(false, "Received message exceeds the maximum configured message size.", StatusCode.ResourceExhausted, TestName = "Run_Rollup0ReaderSizeLimit_RemainsResourceExhausted")]
+    public async Task Run_ReaderCapacityException_MapsOnlyExactSdkMessageSizeInSelectedProfile(bool rollupX, string detail, StatusCode expected)
     {
         _registry.Dispose();
-        StreamingSettlementProfile selected = (StreamingSettlementProfile)profile;
-        _registry = new StreamingSessionRegistry(4, new WindowLimits(8, 1000, 16), selected,
-            selected == StreamingSettlementProfile.RollupXNative ? NativeStreamingSessionTests.CurrentProfile() : null);
+        _registry = rollupX
+            ? new StreamingSessionRegistry(4, new WindowLimits(8, 1000, 16), RollupXProvingProfile.Instance.Protocol, NativeStreamingSessionTests.CurrentProfile())
+            : new StreamingSessionRegistry(4, new WindowLimits(8, 1000, 16), Rollup0ProvingProfile.Instance.Protocol);
         _transport = Transport(Execute);
         _input = new Reader();
         _input.AddAsync(() => Task.FromException<ClientFrame?>(new RpcException(new Status(StatusCode.ResourceExhausted, detail))));
@@ -82,7 +82,7 @@ public class StreamingTransportTests
         Block block = Rlp.Decode<Block>(encoded)!;
         BlockHeader parent = Rlp.Decode<BlockHeader>(witness.Headers.Single())!;
         _registry.Dispose();
-        _registry = new StreamingSessionRegistry(4, new WindowLimits(8, 16 * 1024 * 1024, 100_000));
+        _registry = new StreamingSessionRegistry(4, new WindowLimits(8, 16 * 1024 * 1024, 100_000), Rollup0ProvingProfile.Instance.Protocol);
         StreamingBlockExecutor executor = new(StatelessFixtures.ReadSpecProvider(fixture, "chain-config.json"), EezChainRules.Rollup0, LimboLogs.Instance);
         _transport = new StreamingTransport(_registry, _admission, executor,
             new StreamingTransportLimits(2, 16 * 1024 * 1024, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)),
@@ -525,7 +525,7 @@ public class StreamingTransportTests
         }
     }
 
-    [TestCase(false, StatusCode.InvalidArgument, TestName = "Run_UnsupportedBlobs_DoNotWaitForBusyBackend")]
+    [TestCase(false, StatusCode.Unimplemented, TestName = "Run_UnsupportedBlobs_DoNotWaitForBusyBackend")]
     [TestCase(true, StatusCode.InvalidArgument, TestName = "Run_MalformedPostingContext_DoesNotWaitForBusyBackend")]
     public async Task Run_UnsupportedSettlement_RejectsBeforeWaitingForAdmission(bool context, StatusCode code)
     {
@@ -533,7 +533,7 @@ public class StreamingTransportTests
         _transport = Transport(Execute, finalize: (_, _) => Task.FromResult(TestProof()));
         _input.Add(() =>
         {
-            SettlementInput settlement = new() { AbiCalldata = Hash(90) };
+            SettlementInput settlement = new() { AbiCalldata = context ? Hash(90) : StreamingRegistryTests.BlobBatch() };
             if (context) settlement.PostingContext = new L1PostingContext();
             else settlement.Blobs.Add(Hash(60));
             return Bound(2, new Finalize { FromBlock = 11, ToBlock = 11, TerminalHash = Hash(11), Settlement = settlement });

@@ -239,13 +239,16 @@ public partial class RollupXGenesisTests
     [TestCase("zero-registry", TestName = "StreamingRuntime_RollupXZeroRegistry_Rejects")]
     [TestCase("no-manager", TestName = "StreamingRuntime_RollupXWithoutManager_Rejects")]
     [TestCase("public-plaintext", TestName = "StreamingRuntime_RollupXPublicListenerWithoutTls_Rejects")]
+    [TestCase("wrong-chain", TestName = "StreamingRuntime_RollupXOtherL2ChainId_Rejects")]
+    [TestCase("rollup0-format", TestName = "StreamingRuntime_RollupXBindWithoutNativeFormat_Rejects")]
     public void StreamingRuntime_ChiadoPreset_StartsOnlyForTheSelectedNetworkAndSigner(string mutation)
     {
         using TempPath directory = TempPath.GetTempDirectory();
         Directory.CreateDirectory(directory.Path);
         string chainPath = Path.Combine(directory.Path, "l2.json");
         File.Copy(StatelessFixtures.PathOf(ChiadoCapture, "genesis.json"), chainPath);
-        (ISpecProvider specs, EezChainRules rules) = ChainConfigLoader.LoadProfile(chainPath);
+        (ISpecProvider specs, EezChainRules rules, NativeGenesisSnapshot? genesis) = ChainConfigLoader.LoadProfile(chainPath);
+        if (mutation == "wrong-chain") specs = StatelessFixtures.ReadSpecProvider(StatelessFixtures.Window84, "chain-config.json");
         using JsonDocument expected = JsonDocument.Parse(File.ReadAllBytes(StatelessFixtures.PathOf(ChiadoCapture, "profile.json")));
         ValueHash256 network = new(expected.RootElement.GetProperty("networkProfileHash").GetString()!);
         Address registry = new("0x6258189d3a04eb31a196a8931077dfe001a9f6fd");
@@ -269,12 +272,15 @@ public partial class RollupXGenesisTests
             Manager = mutation == "no-manager" ? null : manager,
         };
         AttestationPipeline pipeline = new(specs, context, LimboLogs.Instance, rules);
-        if (mutation != "valid")
-            Assert.That(() => StreamingRuntime.Load(options, specs, pipeline, signer, LimboLogs.Instance, rules), Throws.TypeOf<FormatException>().Or.TypeOf<ArgumentException>(),
+        if (mutation == "rollup0-format")
+            Assert.That(() => RollupXProvingProfile.Instance.Bind(new StreamingProfile.Inputs(options, specs, pipeline, signer, LimboLogs.Instance, EezChainRules.Rollup0, genesis)),
+                Throws.TypeOf<FormatException>(), "the RollupX profile accepts only the current native contract formats");
+        else if (mutation != "valid")
+            Assert.That(() => StreamingRuntime.Load(options, specs, pipeline, signer, LimboLogs.Instance, rules, genesis), Throws.TypeOf<FormatException>().Or.TypeOf<ArgumentException>(),
                 "the prover must reject missing trust inputs and a key that differs from the selected network and local signer");
         else
         {
-            using StreamingRuntime runtime = StreamingRuntime.Load(options, specs, pipeline, signer, LimboLogs.Instance, rules);
+            using StreamingRuntime runtime = StreamingRuntime.Load(options, specs, pipeline, signer, LimboLogs.Instance, rules, genesis);
             Assert.That((runtime.Capabilities.Read().ValidationIdentity.Length == 32, runtime.Identity.Certificate), Is.EqualTo((true, (X509Certificate2?)null)),
                 "the production prover loads the preset without treating it as a file and serves loopback in plaintext");
         }

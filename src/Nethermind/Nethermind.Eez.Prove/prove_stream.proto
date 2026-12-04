@@ -147,9 +147,8 @@ message Validated {
   uint64 number = 1;
   bytes hash = 2;
   bytes post_state_root = 3;
-
-
-  bool reused = 4;
+  reserved 4;
+  reserved "reused";
 }
 
 message Proof {

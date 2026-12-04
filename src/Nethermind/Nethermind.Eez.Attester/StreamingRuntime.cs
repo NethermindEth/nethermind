@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.Logging;
 using Nethermind.Core.Specs;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Logging;
 
@@ -40,12 +41,13 @@ internal sealed class StreamingRuntime : IDisposable
     }
 
     internal static StreamingRuntime Load(AttesterOptions options, ISpecProvider specs, AttestationPipeline pipeline,
-        EezAttestationSigner signer, ILogManager logs, EezChainRules rules)
+        EezAttestationSigner signer, ILogManager logs, EezChainRules rules, NativeGenesisSnapshot? genesis = null)
     {
         StreamingProfile profile = StreamingProfile.Select(rules);
-        StreamingProfile.Binding binding = profile.Bind(new StreamingProfile.Inputs(options, specs, pipeline, signer, logs, rules));
-        StreamingIdentity identity = StreamingIdentity.Load(options.TlsDirectory, options.ListenAddress, profile.RequiresTlsOffLoopback);
-        StreamingSessionRegistry registry = new(profile.MaxSessions, options.Limits, profile.Settlement, binding.Native);
+        StreamingProfile.Binding binding = profile.Bind(new StreamingProfile.Inputs(options, specs, pipeline, signer, logs, rules, genesis));
+        StreamingIdentity identity = StreamingIdentity.Load(options.TlsDirectory, options.ListenAddress, profile.RequiresTlsOffLoopback,
+            logs.GetClassLogger<StreamingRuntime>());
+        StreamingSessionRegistry registry = new(profile.MaxSessions, options.Limits, profile.Protocol, binding.Native);
         StreamingTransportLimits transport = new(profile.MaxStreams, options.Limits.MaxMessageBytes, options.StreamIdleTimeout,
             TimeSpan.FromSeconds(30), options.RequestTimeout);
         return new StreamingRuntime(options, identity, registry, binding, transport, pipeline.Context.RollupId);
@@ -56,7 +58,6 @@ internal sealed class StreamingRuntime : IDisposable
 
     internal void ConfigureListener(IWebHostBuilder host) => host.ConfigureKestrel(kestrel =>
     {
-        kestrel.Limits.MaxConcurrentConnections = TransportLimits.MaxConnections;
         kestrel.Limits.Http2.MaxStreamsPerConnection = 32;
         kestrel.Listen(_options.ListenAddress, listen =>
         {
@@ -66,7 +67,7 @@ internal sealed class StreamingRuntime : IDisposable
             {
                 tls.ServerCertificate = certificate;
                 tls.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
-                tls.ClientCertificateValidation = (client, _, _) => Identity.IsTrusted(client, DateTimeOffset.UtcNow);
+                tls.ClientCertificateValidation = (client, chain, _) => Identity.IsChainTrusted(client, chain, DateTimeOffset.UtcNow);
                 tls.HandshakeTimeout = TimeSpan.FromSeconds(10);
             });
         });

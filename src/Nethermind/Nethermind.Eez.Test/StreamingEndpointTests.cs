@@ -108,25 +108,83 @@ public class StreamingEndpointTests(string fixture, int from, int to, bool live)
         await _server.Admission.WaitUntilIdle();
     }
 
-    [TestCase("none", TestName = "ProveStream_WithoutClientCertificate_IsRejected")]
-    [TestCase("ungranted", TestName = "ProveStream_UngrantedLeafOfTheCa_IsRejected")]
-    [TestCase("self-signed", TestName = "ProveStream_CertificateOutsideTheCa_IsRejected")]
-    [TestCase("plaintext", TestName = "ProveStream_PlaintextToTheTlsListener_IsRejected")]
+    [TestCase("none", TestName = "ProveStream_WithoutClientCertificate_FailsTheHandshake")]
+    [TestCase("self-signed", TestName = "ProveStream_CertificateOutsideTheCa_FailsTheHandshake")]
+    [TestCase("plaintext", TestName = "ProveStream_PlaintextToTheTlsListener_FailsTheHandshake")]
     public async Task ProveStream_UnauthenticatedClient_DoesNotReachTheBackend(string client)
     {
-        using X509Certificate2 ungranted = TestTls.Create("other", _server.Tls.Authority);
         using X509Certificate2 selfSigned = TestTls.Create("composer-a", null);
         using GrpcChannel channel = client == "plaintext"
             ? GrpcChannel.ForAddress(new UriBuilder(_server.Address) { Scheme = "http" }.Uri)
-            : _server.Channel(client switch { "ungranted" => ungranted, "self-signed" => selfSigned, _ => null });
+            : _server.Channel(client == "self-signed" ? selfSigned : null);
         using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = OpenStream(channel, "prove.v2", Options());
         Task<bool> response = call.ResponseStream.MoveNext();
         try { await call.RequestStream.WriteAsync(new ClientFrame { Begin = _server.Anchor }); }
         catch (Exception exception) when (exception is IOException or RpcException) { }
         RpcException failure = (await Assert.ThrowsAsync<RpcException>(async () => await response))!;
-        Assert.That(failure.StatusCode, Is.AnyOf(StatusCode.Unavailable, StatusCode.Unauthenticated, StatusCode.Internal), $"TLS requires a granted client leaf: {failure}");
+        (StatusCode code, string detail) = client == "plaintext"
+            ? (StatusCode.Unavailable, "server did not complete the HTTP/2 handshake")
+            : (StatusCode.Internal, "The SSL connection could not be established");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failure.StatusCode, Is.EqualTo(code), $"the TLS handshake, not the gRPC handler, refuses the client: {failure}");
+            Assert.That(failure.Status.Detail, Does.Contain(detail), "the refusal happens before any gRPC status is produced by the server");
+        }
         using BackendAdmission.BackendLease? lease = _server.Admission.TryAcquire();
         Assert.That(lease, Is.Not.Null, "a rejected connection never holds the backend");
+    }
+
+    [Test]
+    public async Task UngrantedLeafOfTheCa_IsPermissionDeniedOnEveryMethod()
+    {
+        using X509Certificate2 ungranted = TestTls.Create("other", _server.Tls.Authority);
+        using GrpcChannel channel = _server.Channel(ungranted);
+        RpcException capabilities = (await Assert.ThrowsAsync<RpcException>(async () =>
+            await new Nethermind.Eez.Prove.V2.Prover.ProverClient(channel).CapabilitiesAsync(new Nethermind.Eez.Prove.V2.CapabilitiesRequest(), Options())))!;
+        using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = OpenStream(channel, "prove.v2", Options());
+        RpcException stream = (await Assert.ThrowsAsync<RpcException>(async () => await call.ResponseStream.MoveNext()))!;
+        foreach (RpcException denied in new[] { capabilities, stream })
+            Assert.That((denied.StatusCode, denied.Status.Detail), Is.EqualTo((StatusCode.PermissionDenied, "client certificate is not authorized")));
+        using BackendAdmission.BackendLease? lease = _server.Admission.TryAcquire();
+        Assert.That(lease, Is.Not.Null, "a denied caller never holds the backend");
+    }
+
+    [Test]
+    public async Task Resume_RealTlsCertificateOwner_PreservesProgressAndRejectsAnotherGrantedOwner()
+    {
+        using GrpcChannel channelA = _server.Channel(_server.Tls.ClientA);
+        ServerFrame ready;
+        using (AsyncDuplexStreamingCall<ClientFrame, ServerFrame> first = OpenStream(channelA, "prove.v2", Options()))
+        {
+            ready = await Begin(first);
+            BlockWitness block = _server.Chunks[1].Block;
+            await first.RequestStream.WriteAsync(new ClientFrame { SessionId = ready.SessionId, Epoch = ready.Epoch, RequestId = 2, Block = new StreamBlock { Data = block } });
+            Assert.That(await first.ResponseStream.MoveNext(), Is.True, "first owner validates a real block before detaching");
+            ready = first.ResponseStream.Current;
+            Assert.That(ready.Validated?.Hash, Is.EqualTo(block.Hash), "retained progress comes from execution");
+            await first.RequestStream.CompleteAsync();
+            Assert.That(await first.ResponseStream.MoveNext(), Is.False, "half-close detaches without canceling the retained session");
+        }
+        using GrpcChannel channelB = _server.Channel(_server.Tls.ClientB);
+        using (AsyncDuplexStreamingCall<ClientFrame, ServerFrame> other = OpenStream(channelB, "prove.v2", Options(new Metadata
+            { { "owner", TestTls.Fingerprint(_server.Tls.ClientA) } })))
+        {
+            await other.RequestStream.WriteAsync(new ClientFrame { SessionId = ready.SessionId, RequestId = 3, Resume = new Resume() });
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(await other.ResponseStream.MoveNext(), Is.True, "another owner receives a correlated refusal");
+                Assert.That(other.ResponseStream.Current.Rejected?.Code, Is.EqualTo((int)StatusCode.NotFound), "another granted certificate cannot take the first owner's session");
+            }
+            await other.RequestStream.CompleteAsync();
+            Assert.That(await other.ResponseStream.MoveNext(), Is.False, "a foreign resume does not attach");
+        }
+        using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> resumed = OpenStream(channelA, "prove.v2", Options());
+        await resumed.RequestStream.WriteAsync(new ClientFrame { SessionId = ready.SessionId, RequestId = 4, Resume = new Resume() });
+        Assert.That(await resumed.ResponseStream.MoveNext(), Is.True, "the original authenticated owner can resume");
+        ServerFrame attachment = resumed.ResponseStream.Current;
+        Assert.That((attachment.Ready?.ValidatedThrough, attachment.Epoch), Is.EqualTo(((ulong?)from, ready.Epoch + 1)), "resume keeps progress and fences the old epoch");
+        await resumed.RequestStream.CompleteAsync();
+        Assert.That(await resumed.ResponseStream.MoveNext(), Is.False, "the resumed attachment detaches cleanly");
     }
 
     [Test]

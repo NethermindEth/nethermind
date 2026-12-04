@@ -15,7 +15,6 @@ using Nethermind.Core;
 using Nethermind.Core.Crypto;
 using Nethermind.Crypto;
 using Nethermind.Eez.Attester;
-using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Prove.V2;
 using NUnit.Framework;
 
@@ -178,7 +177,6 @@ public class StreamingConformanceTests
     {
         string diagnostic = actual.Rejected?.Message ?? "";
         NormalizeBindings(expected, actual, sessions, epochs, context);
-        if (actual.Validated is not null) actual.Validated.Reused = false;
         if (actual.Rejected is not null) actual.Rejected.Message = "";
         if (actual.Proof is not null)
         {

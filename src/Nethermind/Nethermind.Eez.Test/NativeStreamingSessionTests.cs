@@ -4,13 +4,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Net;
 using System.Text.Json;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.Extensions.DependencyInjection;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Logging.Abstractions;
 using Google.Protobuf;
 using Grpc.Core;
 using Nethermind.Core;
@@ -24,7 +20,6 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Prove;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Logging;
-using Nethermind.Serialization.FluentRlp;
 using Nethermind.Serialization.Rlp;
 using NUnit.Framework;
 using Block = Nethermind.Core.Block;
@@ -71,7 +66,8 @@ public sealed class NativeStreamingSessionTests(int version)
         }
         Assert.That(_blocks, Has.Count.EqualTo(30));
         EezTxType.RegisterDecoders(genesis.Rules, TxDecoder.Instance);
-        await Program.InitializeExecution(genesis.Rules);
+        await RollupXProvingProfile.Instance.InitializeAsync();
+        Assert.That(KzgPolynomialCommitments.IsInitialized, Is.True, "the RollupX profile loads KZG before accepting blob-backed finalization");
     }
 
     [OneTimeTearDown]
@@ -101,7 +97,7 @@ public sealed class NativeStreamingSessionTests(int version)
             return;
         }
         NativeOfflineFinalizer finalizer = new(_profile, context, registry, manager, signer, LimboLogs.Instance);
-        using StreamingSessionRegistry sessions = new(2, new WindowLimits(64, 4 * 1024 * 1024, 100_000), StreamingSettlementProfile.RollupXNative, _profile);
+        using StreamingSessionRegistry sessions = new(2, new WindowLimits(64, 4 * 1024 * 1024, 100_000), RollupXProvingProfile.Instance.Protocol, _profile);
         int retainedBlocks = scenario == "fresh begin" ? _blocks.Count - 5 : 0;
         if (retainedBlocks != 0)
         {
@@ -112,7 +108,6 @@ public sealed class NativeStreamingSessionTests(int version)
         StreamingConnection connection = new(sessions, "composer", context.RollupId);
         ServerFrame previous = connection.Dispatch(_frames[0].Clone()).Response!;
         Assert.That(previous.Ready.ValidatedThrough, Is.EqualTo(_frames[0].Begin.AnchorNumber));
-        int reusedBlocks = 0;
         foreach (BlockWitness block in _blocks)
         {
             ClientFrame frame = new()
@@ -129,11 +124,9 @@ public sealed class NativeStreamingSessionTests(int version)
                 if (scenario == "wrong L1 prefix" && ReferenceEquals(block, _blocks[0]))
                     executed = executed with { NativeBlock = executed.NativeBlock!.Value with { L1CheckpointHash = TestItem.KeccakA.ValueHash256 } };
                 previous = connection.CommitBlock(append, executed);
-                if (previous.Validated.Reused) reusedBlocks++;
             }
             finally { connection.FinishOperation(append); }
         }
-        Assert.That(reusedBlocks, Is.Zero, "upstream never reports a block as reused");
         ClientFrame request = _frames[^1].Clone();
         request.SessionId = previous.SessionId;
         request.Epoch = previous.Epoch;
@@ -199,7 +192,6 @@ public sealed class NativeStreamingSessionTests(int version)
                 Assert.That(ack.Validated.Number, Is.EqualTo(input.Number));
                 Assert.That(ack.Validated.Hash, Is.EqualTo(input.Hash));
                 Assert.That(new ValueHash256(ack.Validated.PostStateRoot.Span), Is.EqualTo(recorded.Header.StateRoot!.ValueHash256));
-                Assert.That(ack.Validated.Reused, Is.False);
             }
         }
         Assert.That(headers, Is.GreaterThan(1), "the capture must extend its checked L1 evidence");
@@ -315,9 +307,9 @@ public sealed class NativeStreamingSessionTests(int version)
     }
 
     [Test]
-    public void FreshBegin_ReusesOnlyMatchingLiveSessionEvidence([Values("different owner", "changed witness", "changed L1", "retired source")] string scenario)
+    public void FreshBegin_AfterPriorSession_RevalidatesEveryBlockIndependently([Values("different owner", "changed witness", "changed L1", "retired source")] string scenario)
     {
-        using StreamingSessionRegistry registry = new(2, new WindowLimits(64, 4 * 1024 * 1024, 100_000), StreamingSettlementProfile.RollupXNative, _profile);
+        using StreamingSessionRegistry registry = new(2, new WindowLimits(64, 4 * 1024 * 1024, 100_000), RollupXProvingProfile.Instance.Protocol, _profile);
         StreamingSession prior = registry.Begin("composer", _frames[0].Begin, _frames[0].CalculateSize());
         BlockWitness block = _blocks[0].Clone();
         Append(prior, block);
@@ -332,7 +324,7 @@ public sealed class NativeStreamingSessionTests(int version)
         else
         {
             if (scenario == "changed witness") block.Witness.Keys.Add(ByteString.CopyFrom(new byte[32]));
-            Assert.That(Append(retry, block).Validated.Reused, Is.False);
+            Assert.That(Append(retry, block).Validated.Hash, Is.EqualTo(block.Hash));
         }
     }
 
@@ -365,10 +357,98 @@ public sealed class NativeStreamingSessionTests(int version)
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(cached, Is.SameAs(duplicate.ReusedBlock));
-                Assert.That(session.CommitBlock(duplicate, cached).Validated.Reused, Is.False, "the wire flag matches upstream, which never sets it");
+                Assert.That(session.CommitBlock(duplicate, cached).Validated.Hash, Is.EqualTo(_blocks[0].Hash));
             }
         }
         AssertCode(() => Admit(session, _blocks[1]), StatusCode.ResourceExhausted);
+    }
+
+    [Test]
+    public void Finalize_RollupXAggregateWireQuota_AcceptsExactLimitAndRejectsOneByteOver()
+    {
+        Finalize finalize = new()
+        {
+            FromBlock = _blocks[0].Number,
+            ToBlock = _blocks[0].Number,
+            TerminalHash = _blocks[0].Hash,
+            Settlement = new SettlementInput { AbiCalldata = ByteString.CopyFrom([1]), Blobs = { ByteString.CopyFrom([2]) } }
+        };
+        ClientFrame frame = new() { SessionId = ByteString.CopyFrom(new byte[32]), Epoch = 1, RequestId = 3, Finalize = finalize };
+        StreamingSession session = Session(new WindowLimits(64, _frames[0].CalculateSize() + FrameSize(_blocks[0]) + frame.CalculateSize(), 100_000));
+        Append(session, _blocks[0]);
+        using (SessionOperation exact = session.AdmitFinalize(session.Binding, 3, finalize, frame.CalculateSize()))
+            Assert.That(exact.TerminalTimestamp, Is.Not.Zero, "the exact aggregate wire size is admitted");
+        finalize.Settlement.AbiCalldata = ByteString.CopyFrom([1, 1]);
+        AssertCode(() => session.AdmitFinalize(session.Binding, 4, finalize, frame.CalculateSize()), StatusCode.ResourceExhausted);
+        Assert.That(session.Ready(session.Binding, 5).Ready.ValidatedThrough, Is.EqualTo(_blocks[0].Number));
+    }
+
+    [Test]
+    public void Rewind_RollupXMalformedAncestor_IsFailedPrecondition()
+    {
+        StreamingSession session = Session();
+        SessionBinding binding = session.Binding;
+        AssertCode(() => session.RewindAttachment(binding, 2, ByteString.Empty), StatusCode.FailedPrecondition);
+        Assert.That((session.Binding, session.Ready(binding, 3).Ready.ValidatedThrough), Is.EqualTo((binding, _frames[0].Begin.AnchorNumber)));
+    }
+
+    [Test]
+    public void RepeatControl_RollupXBinding_ReturnsOnlyItsOwnCursor()
+    {
+        using StreamingSessionRegistry registry = new(2, new WindowLimits(64, 4 * 1024 * 1024, 100_000), RollupXProvingProfile.Instance.Protocol, _profile);
+        StreamingConnection connection = new(registry, "first", _frames[0].Begin.RollupId);
+        ServerFrame ready = connection.Dispatch(_frames[0].Clone()).Response!;
+        ClientFrame repeated = new() { SessionId = ready.SessionId, Epoch = ready.Epoch, RequestId = 2, Resume = new Resume() };
+        ServerFrame current = connection.Dispatch(repeated).Response!;
+        repeated.SessionId = ByteString.CopyFrom(new byte[32]);
+        ServerFrame foreign = connection.Dispatch(repeated).Response!;
+        repeated.SessionId = ready.SessionId;
+        repeated.Epoch++;
+        ServerFrame stale = connection.Dispatch(repeated).Response!;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((current.SessionId.Length, foreign.SessionId.Length, stale.SessionId.Length), Is.EqualTo((32, 0, 0)));
+            Assert.That((foreign.Rejected.ValidatedHash.Length, stale.Rejected.ValidatedHash.Length), Is.EqualTo((0, 0)));
+        }
+    }
+
+    [TestCase("attached", TestName = "RollupXCapacity_FinalProofDelivery_RetainsAttachment")]
+    [TestCase("detached", TestName = "RollupXCapacity_CompletedDetachedProof_IsEvictable")]
+    [TestCase("resumed", TestName = "RollupXCapacity_ResumedAfterProof_RejectsStaleDetach")]
+    public void RollupXCapacity_CompletedProofRemainsOwnedUntilItsActualAttachmentDetaches(string state)
+    {
+        using StreamingSessionRegistry registry = new(1, new WindowLimits(64, 4 * 1024 * 1024, 100_000), RollupXProvingProfile.Instance.Protocol, _profile);
+        ulong rollup = _frames[0].Begin.RollupId;
+        StreamingConnection connection = new(registry, "first", rollup);
+        ServerFrame ready = connection.Dispatch(_frames[0].Clone()).Response!;
+        ClientFrame block = new() { SessionId = ready.SessionId, Epoch = ready.Epoch, RequestId = 2, Block = new ProveBlock { Data = _blocks[0].Clone() } };
+        SessionOperation append = connection.Dispatch(block).Operation!;
+        try { connection.CommitBlock(append, _executor.Execute(append, CancellationToken.None)); }
+        finally { connection.FinishOperation(append); }
+        ClientFrame finalize = new()
+        {
+            SessionId = ready.SessionId,
+            Epoch = ready.Epoch,
+            RequestId = 3,
+            Finalize = new Finalize
+            {
+                FromBlock = _blocks[0].Number,
+                ToBlock = _blocks[0].Number,
+                TerminalHash = _blocks[0].Hash,
+                Settlement = new SettlementInput { AbiCalldata = ByteString.CopyFrom([1]), Blobs = { ByteString.CopyFrom([2]) } }
+            }
+        };
+        SessionOperation operation = connection.Dispatch(finalize).Operation!;
+        ServerFrame proof = connection.CompleteProof(operation, new Proof { PublicInputsHash = ByteString.CopyFrom(new byte[32]), Proof_ = ByteString.CopyFrom([1]) });
+        connection.FinishOperation(operation);
+        StreamingConnection replacement = new(registry, "first", rollup);
+        if (state == "resumed")
+            new StreamingConnection(registry, "first", rollup).Dispatch(new ClientFrame { SessionId = ready.SessionId, Resume = new Resume() });
+        if (state != "attached") connection.Detach();
+        ServerFrame result = replacement.Dispatch(_frames[0].Clone()).Response!;
+        Assert.That(proof.Epoch, Is.EqualTo(ready.Epoch), "wire proof keeps its admitted epoch");
+        if (state == "detached") Assert.That(result.Ready, Is.Not.Null, "completed and detached proof sessions release capacity");
+        else Assert.That(result.Rejected.Code, Is.EqualTo((int)StatusCode.ResourceExhausted), "in-flight terminal delivery and a resumed owner remain protected");
     }
 
     [Test]
@@ -416,10 +496,10 @@ public sealed class NativeStreamingSessionTests(int version)
     {
         WindowLimits sessionLimits = new(64, 4 * 1024 * 1024, 100_000);
         Assert.That(() => new StreamingSession("composer", _frames[0].Begin, sessionLimits,
-            new StreamingProtocolRules(StreamingSettlementProfile.RollupXNative), _frames[0].CalculateSize()), Throws.ArgumentException);
-        Assert.That(() => { using (new StreamingSessionRegistry(2, sessionLimits, StreamingSettlementProfile.Rollup0Conditional, _profile)) { } }, Throws.ArgumentException);
-        Assert.That(() => { using (new StreamingSessionRegistry(2, sessionLimits, StreamingSettlementProfile.RollupXNative)) { } }, Throws.ArgumentException);
-        using StreamingSessionRegistry registry = new(2, sessionLimits, StreamingSettlementProfile.RollupXNative, _profile);
+            RollupXProvingProfile.Instance.Protocol, _frames[0].CalculateSize()), Throws.ArgumentException);
+        Assert.That(() => { using (new StreamingSessionRegistry(2, sessionLimits, Rollup0ProvingProfile.Instance.Protocol, _profile)) { } }, Throws.ArgumentException);
+        Assert.That(() => { using (new StreamingSessionRegistry(2, sessionLimits, RollupXProvingProfile.Instance.Protocol)) { } }, Throws.ArgumentException);
+        using StreamingSessionRegistry registry = new(2, sessionLimits, RollupXProvingProfile.Instance.Protocol, _profile);
         StreamingSession session = registry.Begin("composer", _frames[0].Begin, _frames[0].CalculateSize());
         Assert.That(Append(session, _blocks[0]).Validated.Hash, Is.EqualTo(_blocks[0].Hash));
         NativeL1Rules l1 = NativeL1Rules.LoadEthereum(File.ReadAllBytes(StatelessFixtures.PathOf(Capture, "l1-genesis.json")));
@@ -432,7 +512,7 @@ public sealed class NativeStreamingSessionTests(int version)
 
     private StreamingSession Session(WindowLimits? limits = null) => new("composer", _frames[0].Begin,
         limits ?? new WindowLimits(64, 4 * 1024 * 1024, 100_000),
-        new StreamingProtocolRules(StreamingSettlementProfile.RollupXNative), _frames[0].CalculateSize(), _profile);
+        RollupXProvingProfile.Instance.Protocol, _frames[0].CalculateSize(), _profile);
 
     private static long Items(BlockWitness block) => (long)block.Witness.State.Count + block.Witness.Codes.Count
         + block.Witness.Keys.Count + block.Witness.Headers.Count + block.Witness.L1HeadersRlp.Count;

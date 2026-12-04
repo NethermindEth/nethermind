@@ -15,17 +15,17 @@ namespace Nethermind.Eez.Attester;
 
 internal static class ChainConfigLoader
 {
-    internal static (ISpecProvider Specs, EezChainRules Rules) LoadProfile(string path)
+    internal static (ISpecProvider Specs, EezChainRules Rules, NativeGenesisSnapshot? Native) LoadProfile(string path)
     {
         JsonNode document = JsonNode.Parse(File.ReadAllText(path)) ?? throw new InvalidDataException($"{path} is empty");
         if (document["config"]?["rollupX"] is JsonObject rollup &&
             (rollup.ContainsKey("feeCollector") || rollup.ContainsKey("historyUpdateOffset")))
         {
             NativeGenesisSnapshot native = NativeGenesisSnapshot.Load(File.ReadAllBytes(path), NativeSystemTxFormat.ContractV7);
-            return (native.Specs, native.Rules);
+            return (native.Specs, native.Rules, native);
         }
         EezChainRules rules = EezChainRules.FromGenesis(JsonSerializer.SerializeToElement(document));
         ChainSpec spec = new GethGenesisLoader(new EthereumJsonSerializer()).Load(new MemoryStream(Encoding.UTF8.GetBytes(document.ToJsonString())));
-        return (new EezSpecProvider(new ChainSpecBasedSpecProvider(spec), rules), rules);
+        return (new EezSpecProvider(new ChainSpecBasedSpecProvider(spec), rules), rules, null);
     }
 }

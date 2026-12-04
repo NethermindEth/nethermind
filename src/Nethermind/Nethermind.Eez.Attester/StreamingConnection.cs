@@ -23,18 +23,6 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
     private Task? _proofRevoked;
     private Task _attachmentRevoked = Unbound;
 
-    private void ValidateSettlement(SettlementInput? settlement)
-    {
-        if (registry.Rules.HasNativeHistory)
-        {
-            if (!registry.SupportsOfflineSettlement) throw Error(StatusCode.Unimplemented, "native settlement authorization unavailable");
-            if (settlement is null || settlement.AbiCalldata.IsEmpty || settlement.Blobs.Count == 0)
-                throw Error(StatusCode.InvalidArgument, "native settlement input missing");
-            return;
-        }
-        Rollup0ConditionalFinalizer.ValidateSupportedSettlement(settlement);
-    }
-
     internal StreamingDispatch Dispatch(ClientFrame frame)
     {
         lock (_lock)
@@ -87,7 +75,7 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
             {
                 StreamingDispatch? rejection = AuthorizeBound(frame);
                 if (rejection is not null) return rejection;
-                if (frame.Finalize is not null) ValidateSettlement(frame.Finalize.Settlement);
+                if (frame.Finalize is not null) registry.Rules.ValidateSettlement(frame.Finalize.Settlement);
                 return null;
             }
             catch (RpcException exception)
@@ -145,7 +133,7 @@ internal sealed class StreamingConnection(StreamingSessionRegistry registry, str
                 _pending = _session!.AdmitBlock(_binding, frame.RequestId, frame.Block.Data, WireSize(frame));
                 return StreamingDispatch.Work(_pending);
             case ClientFrame.KindOneofCase.Finalize:
-                ValidateSettlement(frame.Finalize.Settlement);
+                registry.Rules.ValidateSettlement(frame.Finalize.Settlement);
                 _pending = _session!.AdmitFinalize(_binding, frame.RequestId, frame.Finalize, WireSize(frame));
                 return StreamingDispatch.Work(_pending);
             case ClientFrame.KindOneofCase.Rewind:

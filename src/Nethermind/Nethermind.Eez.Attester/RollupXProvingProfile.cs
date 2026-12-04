@@ -3,9 +3,12 @@
 
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using Google.Protobuf;
+using Grpc.Core;
 using Nethermind.Core;
 using Nethermind.Core.Crypto;
+using Nethermind.Crypto;
 using Nethermind.Eez.Execution;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 
@@ -17,11 +20,17 @@ internal sealed class RollupXProvingProfile : StreamingProfile
 
     private RollupXProvingProfile() { }
 
-    internal override StreamingSettlementProfile Settlement => StreamingSettlementProfile.RollupXNative;
+    internal override StreamingProtocolRules Protocol { get; } = new(HasNativeHistory: true, RetainsProvedWindow: false,
+        ChargesWireFrames: true, ReturnsBoundControlErrors: true, ZeroRollup: StatusCode.InvalidArgument,
+        UnboundControl: StatusCode.PermissionDenied, InvalidRange: StatusCode.FailedPrecondition, InvalidAncestor: StatusCode.FailedPrecondition,
+        RetiredAttachment: StatusCode.PermissionDenied, MessageSize: StatusCode.OutOfRange,
+        ValidateSettlement: NativeOfflineFinalizer.ValidateSettlement);
 
     internal override int MaxSessions => 8;
 
     internal override int MaxStreams => 8;
+
+    internal override Task InitializeAsync() => KzgPolynomialCommitments.InitializeAsync();
 
     internal override Binding Bind(in Inputs inputs)
     {
@@ -32,7 +41,7 @@ internal sealed class RollupXProvingProfile : StreamingProfile
             registry == Address.Zero || manager == Address.Zero)
             throw new FormatException("RollupX attestation requires the native profile, --l1-chain-config, --registry-address and --manager-address");
 
-        NativeGenesisSnapshot genesis = NativeGenesisSnapshot.Load(File.ReadAllBytes(options.ChainConfigPath), rules.NativeFormat);
+        NativeGenesisSnapshot genesis = inputs.Genesis ?? NativeGenesisSnapshot.Load(File.ReadAllBytes(options.ChainConfigPath), rules.NativeFormat);
         if (genesis.Specs.ChainId != inputs.Specs.ChainId) throw new FormatException("L2 chain id differs from the chain config");
         NativeStreamingProfile native = new(genesis, NativeL1Rules.Load(l1Path));
         NativeOfflineFinalizer finalizer = new(native, inputs.Pipeline.Context, registry, manager, inputs.Signer, inputs.Logs);

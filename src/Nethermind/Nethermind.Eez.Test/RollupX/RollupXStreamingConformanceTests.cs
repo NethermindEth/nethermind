@@ -6,28 +6,18 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Nethermind.Core;
-using Nethermind.Core.Crypto;
-using Nethermind.Core.Specs;
 using Nethermind.Core.Test.Builders;
-using Nethermind.Core.Test.IO;
-using Nethermind.Crypto;
 using Nethermind.Eez.Attester;
-using Nethermind.Eez.Execution;
-using Nethermind.Eez.Execution.Stateless;
-using Nethermind.Logging;
 using Nethermind.Serialization.Rlp;
 using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Execution.Settlement.RollupX;
-using Nethermind.Eez.Prove;
 using Nethermind.Eez.Prove.V2;
 using NUnit.Framework;
-using ProverV1 = Nethermind.Eez.Prove.Prover;
 using ProverV2 = Nethermind.Eez.Prove.V2.Prover;
 using PostBatch = Nethermind.Eez.Execution.Settlement.PostBatch;
 
@@ -71,6 +61,50 @@ public partial class RollupXStreamingConformanceTests
         Address attester = new(document.RootElement.GetProperty("oracle").GetProperty("attester").GetString()!);
         await Replay(new ProverV2.ProverClient(channel), document.RootElement, attester,
             settlement => MutateSettlement(settlement, change), StatusCode.FailedPrecondition, server.ExpectedValidationIdentity);
+        await server.Admission.WaitUntilIdle();
+    }
+
+    [Test]
+    public async Task ProveStream_NinthConnection_IsResourceExhaustedWhileCapabilitiesStillServe()
+    {
+        using JsonDocument document = RollupXRecordedExecutionTests.ReadSelected(DirectoryPath, "baseline-lookup.json");
+        await using RollupXStreamingServer server = await RollupXStreamingServer.Start(DirectoryPath, document.RootElement);
+        ClientFrame begin = document.RootElement.GetProperty("events").EnumerateArray()
+            .Where(static item => item.GetProperty("direction").GetString() == "client")
+            .Select(static item => ClientFrame.Parser.ParseFrom(Convert.FromHexString(item.GetProperty("protobuf_hex").GetString()!)))
+            .First(static frame => frame.Begin is not null);
+        Metadata headers = new() { { StreamingIdentity.ValidationIdentityHeader, server.ExpectedValidationIdentity.ToByteArray() } };
+        List<GrpcChannel> channels = [];
+        List<AsyncDuplexStreamingCall<ClientFrame, ServerFrame>> calls = [];
+        try
+        {
+            AsyncDuplexStreamingCall<ClientFrame, ServerFrame> Open()
+            {
+                GrpcChannel channel = server.Channel();
+                channels.Add(channel);
+                AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = new ProverV2.ProverClient(channel).ProveStream(new CallOptions(headers, DateTime.UtcNow.AddMinutes(1)));
+                calls.Add(call);
+                return call;
+            }
+            for (int i = 0; i < RollupXProvingProfile.Instance.MaxStreams; i++)
+            {
+                AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = Open();
+                await call.RequestStream.WriteAsync(begin);
+                Assert.That(await call.ResponseStream.MoveNext() && call.ResponseStream.Current.Ready is not null, Is.True, $"stream {i} is admitted on its own connection");
+            }
+            AsyncDuplexStreamingCall<ClientFrame, ServerFrame> extra = Open();
+            RpcException refused = (await Assert.ThrowsAsync<RpcException>(async () => await extra.ResponseStream.MoveNext()))!;
+            Assert.That(refused.StatusCode, Is.EqualTo(StatusCode.ResourceExhausted), "the stream cap answers in gRPC, not by refusing the TCP connection");
+            GrpcChannel probe = server.Channel();
+            channels.Add(probe);
+            Nethermind.Eez.Prove.V2.CapabilitiesResponse capabilities = await new ProverV2.ProverClient(probe).CapabilitiesAsync(new Nethermind.Eez.Prove.V2.CapabilitiesRequest());
+            Assert.That(capabilities.ValidationIdentity, Is.EqualTo(server.ExpectedValidationIdentity), "discovery still works while every stream slot is busy");
+        }
+        finally
+        {
+            foreach (AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call in calls) call.Dispose();
+            foreach (GrpcChannel channel in channels) channel.Dispose();
+        }
         await server.Admission.WaitUntilIdle();
     }
 

@@ -67,7 +67,7 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
     [Test]
     public async Task Run_RecordedWindowWithOwnedEvidence_ReturnsIndependentReferenceProofAndEof()
     {
-        using StreamingSessionRegistry registry = new(4, new WindowLimits(8, 16 * 1024 * 1024, 100_000));
+        using StreamingSessionRegistry registry = new(4, new WindowLimits(8, 16 * 1024 * 1024, 100_000), Rollup0ProvingProfile.Instance.Protocol);
         BackendAdmission admission = new(NullLogger<BackendAdmission>.Instance);
         RecordingLogger logger = new();
         StreamingTransport transport = new(registry, admission, _executor,
@@ -368,7 +368,7 @@ public class Rollup0ConditionalFinalizerTests(string fixture, int from, int to, 
 
     private StreamingSession ExecutedSession()
     {
-        StreamingSession session = new("composer", _predecessor, new WindowLimits(8, 16 * 1024 * 1024, 100_000));
+        StreamingSession session = new("composer", _predecessor, new WindowLimits(8, 16 * 1024 * 1024, 100_000), Rollup0ProvingProfile.Instance.Protocol);
         foreach (ProveChunk chunk in _chunks.Skip(1))
         {
             using SessionOperation operation = session.AdmitBlock(session.Binding, chunk.Block.Number, chunk.Block);
