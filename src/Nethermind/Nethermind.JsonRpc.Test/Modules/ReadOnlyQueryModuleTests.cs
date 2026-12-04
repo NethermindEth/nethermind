@@ -160,9 +160,18 @@ public class ReadOnlyQueryModuleTests
             "trace_replayBlockTransactions" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, "latest", types),
             "trace_block" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, "latest"),
             "trace_transaction" => RpcTest.TestSerializedRequest(chain.TraceRpcModule, method, target),
-            "proof_getTransactionReceipt" => RpcTest.TestSerializedRequest(chain.ProofRpcModule, method, target, true),
+            "proof_getTransactionReceipt" => ProveReceiptByReplay(chain, block, target),
             _ => throw new ArgumentOutOfRangeException(nameof(method), method, null),
         };
+    }
+
+    /// <summary>Forces <c>proof_getTransactionReceipt</c> onto its replay fallback so the proof module's trace environment runs.</summary>
+    private static Task<string> ProveReceiptByReplay(TestRpcBlockchain chain, Block block, Hash256 target)
+    {
+        TxReceipt[] storedReceipts = chain.ReceiptStorage.Get(block);
+        storedReceipts[0].GasUsedTotal++;
+        chain.ReceiptStorage.Insert(block, storedReceipts);
+        return RpcTest.TestSerializedRequest(chain.ProofRpcModule, "proof_getTransactionReceipt", target, true);
     }
 
     /// <summary>A transaction from <see cref="TestItem.AddressB"/> at its next nonce calling <paramref name="to"/>.</summary>

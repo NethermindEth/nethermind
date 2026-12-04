@@ -235,12 +235,6 @@ jobs:
       id-token: write
     timeout-minutes: 15
     steps:
-      - name: Reject a partial re-run
-        if: needs.sync-hoodi.result == 'skipped' && needs.create-runner.result == 'success' && needs.create-runner.outputs.attempt != github.run_attempt
-        run: |
-          echo "::error title=Sync PR Gate::Re-run failed jobs cannot recreate the deleted runner. Re-run this entry's 'Create runner' job instead, which also re-runs its sync and teardown."
-          exit 1
-
       - name: Checkout
         uses: actions/checkout@v6
         with:
@@ -268,6 +262,12 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           spawner_service_account: ${{ vars.GCP_SPAWNER_SERVICE_ACCOUNT }}
           runner_service_account: ${{ vars.GCP_RUNNER_SERVICE_ACCOUNT }}
+
+      - name: Reject a partial re-run
+        if: always() && needs.sync-hoodi.result == 'skipped' && needs.create-runner.result == 'success' && needs.create-runner.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error title=Sync PR Gate::Re-run failed jobs cannot recreate the deleted runner. Re-run this entry's 'Create runner' job instead, which also re-runs its sync and teardown."
+          exit 1
 
       - name: Explain a preemption
         if: always() && steps.destroy.outputs.preempted == 'true' && needs.sync-hoodi.result != 'success'

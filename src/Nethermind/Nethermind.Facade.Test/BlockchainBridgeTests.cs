@@ -61,7 +61,7 @@ public class BlockchainBridgeTests
     private IStateReader _stateReader;
     private IContainer _container;
 
-    private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees;
+    private const ExecutionOptions CallOptions = ExecutionOptions.SkipValidation | ExecutionOptions.BuildUp | ExecutionOptions.SkipRollupFees | ExecutionOptions.SkipTxGasCaps;
 
     [SetUp]
     public Task SetUp()
@@ -259,9 +259,9 @@ public class BlockchainBridgeTests
         OverridableReleaseSpec headSpec = new(Eip8141Prototype.Instance) { IsEip2780Enabled = false };
         ISpecProvider specProvider = new TestSpecProvider(headSpec) { NextForkSpec = Eip8141Prototype.Instance, ForkOnBlockNumber = 1 };
         ITxPool txPool = Substitute.For<ITxPool>();
-        txPool.TryGetPendingTransaction(tx.Hash, out Arg.Any<Transaction?>()).Returns(call =>
+        txPool.TryGetPendingTransaction(tx.Hash, out Arg.Any<MempoolTransaction?>()).Returns(call =>
         {
-            call[1] = tx;
+            call[1] = new MempoolTransaction(tx, null);
             return true;
         });
         IBlockTree blockTree = Substitute.For<IBlockTree>();
@@ -411,13 +411,13 @@ public class BlockchainBridgeTests
     }
 
     [Test]
-    public void Call_computes_the_hash_of_other_types()
+    public void Call_computes_the_hash_of_custom_types()
     {
-        // Stands in for a plugin's decoder: core registers none for deposit transactions.
-        TxDecoder.Instance.RegisterDecoder(TxType.DepositTx, new EIP1559TxDecoder());
+        TxType customType = (TxType)0x7D;
+        TxDecoder.Instance.RegisterDecoder(customType, new EIP1559TxDecoder());
         try
         {
-            Transaction tx = Build.A.Transaction.WithType(TxType.DepositTx).TestObject;
+            Transaction tx = Build.A.Transaction.WithType(customType).TestObject;
             tx.Hash = TestItem.KeccakA;
 
             _blockchainBridge.Call(Build.A.BlockHeader.TestObject, tx);
@@ -426,7 +426,7 @@ public class BlockchainBridgeTests
         }
         finally
         {
-            TxDecoder.Instance.RegisterDecoder(TxType.DepositTx, null!);
+            TxDecoder.Instance.RegisterDecoder(customType, null!);
         }
     }
 

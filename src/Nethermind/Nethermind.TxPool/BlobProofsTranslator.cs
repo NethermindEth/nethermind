@@ -14,10 +14,12 @@ namespace Nethermind.TxPool;
 
 internal static class BlobProofsTranslator
 {
-    public static bool TryTranslateToCurrentProofVersion(Transaction tx, ProofVersion currentProofVersion)
+    /// <param name="tx">The transaction the sidecar belongs to.</param>
+    /// <param name="wrapper">The sidecar, replaced by its translation when its proof version differs from <paramref name="currentProofVersion"/>.</param>
+    /// <param name="currentProofVersion">The proof version the sidecar must carry.</param>
+    public static bool TryTranslateToCurrentProofVersion(Transaction tx, ref ShardBlobNetworkWrapper? wrapper, ProofVersion currentProofVersion)
     {
-        if (tx is not { CarriesBlobs: true, NetworkWrapper: ShardBlobNetworkWrapper wrapper }
-            || wrapper.Version == currentProofVersion)
+        if (!tx.CarriesBlobs || wrapper is null || wrapper.Version == currentProofVersion)
         {
             return true;
         }
@@ -27,20 +29,18 @@ internal static class BlobProofsTranslator
             return false;
         }
 
-        if (wrapper.Version is ProofVersion.V0 && currentProofVersion is ProofVersion.V1)
+        ShardBlobNetworkWrapper? translated = (wrapper.Version, currentProofVersion) switch
         {
-            return TryConvertBlobProofsToCellProofs(tx, wrapper);
-        }
+            (ProofVersion.V0, ProofVersion.V1) => ConvertBlobProofsToCellProofs(wrapper),
+            (ProofVersion.V1, ProofVersion.V0) => ConvertCellProofsToBlobProofs(wrapper),
+            _ => wrapper
+        };
 
-        if (wrapper.Version is ProofVersion.V1 && currentProofVersion is ProofVersion.V0)
-        {
-            return TryConvertCellProofsToBlobProofs(tx, wrapper);
-        }
-
-        return true;
+        wrapper = translated ?? wrapper;
+        return translated is not null;
     }
 
-    private static bool TryConvertBlobProofsToCellProofs(Transaction tx, ShardBlobNetworkWrapper wrapper)
+    private static ShardBlobNetworkWrapper? ConvertBlobProofsToCellProofs(ShardBlobNetworkWrapper wrapper)
     {
         int blobCount = wrapper.Blobs.Length;
         const int proofsPerBlobLength = Ckzg.CellsPerExtBlob * Ckzg.BytesPerProof;
@@ -52,7 +52,7 @@ internal static class BlobProofsTranslator
             {
                 if (!TryComputeCellProofsForBlob(wrapper.Blobs[blobIndex], cellProofs, blobIndex * proofsPerBlobLength, proofsPerBlobLength))
                 {
-                    return false;
+                    return null;
                 }
             }
         }
@@ -74,13 +74,11 @@ internal static class BlobProofsTranslator
 
             if (Volatile.Read(ref failed) != 0)
             {
-                return false;
+                return null;
             }
         }
 
-        tx.NetworkWrapper = wrapper with { Proofs = cellProofs, Version = ProofVersion.V1 };
-        tx.ClearLengthCache();
-        return true;
+        return wrapper with { Proofs = cellProofs, Version = ProofVersion.V1 };
     }
 
     private static bool TryComputeCellProofsForBlob(byte[] blob, byte[] cellProofs, int offset, int length)
@@ -96,7 +94,7 @@ internal static class BlobProofsTranslator
         }
     }
 
-    private static bool TryConvertCellProofsToBlobProofs(Transaction tx, ShardBlobNetworkWrapper wrapper)
+    private static ShardBlobNetworkWrapper? ConvertCellProofsToBlobProofs(ShardBlobNetworkWrapper wrapper)
     {
         int blobCount = wrapper.Blobs.Length;
         byte[] proofs = new byte[blobCount * Ckzg.BytesPerProof];
@@ -107,7 +105,7 @@ internal static class BlobProofsTranslator
             {
                 if (!TryComputeBlobProofForBlob(wrapper.Blobs[i], wrapper.Commitments[i], proofs, i * Ckzg.BytesPerProof))
                 {
-                    return false;
+                    return null;
                 }
             }
         }
@@ -129,13 +127,11 @@ internal static class BlobProofsTranslator
 
             if (Volatile.Read(ref failed) != 0)
             {
-                return false;
+                return null;
             }
         }
 
-        tx.NetworkWrapper = wrapper with { Proofs = proofs, Version = ProofVersion.V0 };
-        tx.ClearLengthCache();
-        return true;
+        return wrapper with { Proofs = proofs, Version = ProofVersion.V0 };
     }
 
     private static bool TryComputeBlobProofForBlob(byte[] blob, byte[] commitment, byte[] proofs, int offset)

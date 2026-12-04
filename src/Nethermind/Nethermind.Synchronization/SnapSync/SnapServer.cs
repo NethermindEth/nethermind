@@ -169,15 +169,20 @@ public sealed class SnapServer(
         Span<ulong?> numbers = stackalloc ulong?[AccessListReadChunkSize];
         Span<ValueHash256> knownHashes = stackalloc ValueHash256[AccessListReadChunkSize];
         Span<ulong> knownNumbers = stackalloc ulong[AccessListReadChunkSize];
+        Span<int> slots = stackalloc int[AccessListReadChunkSize];
         Span<Range?> ranges = stackalloc Range?[AccessListReadChunkSize];
 
         try
         {
             // A batch of lists is read whole even past the byte limit, which a peer sets. Batches start at one list
-            // and grow with the lists read, but a batch takes only as many lists as fit, at the mean size so far, in the
-            // bytes left, plus one to pass the limit. The rest of a split batch is read next, so the split never reads
-            // past the end of the batch.
+            // and grow with the lists read, but a batch takes only as many lists as fit, at the largest size so far (at
+            // least the one byte of an empty item), in the bytes left, plus one to pass the limit. The mean size would
+            // let small lists after a large one pull many large lists into one batch. The largest size only grows, so
+            // one early large list keeps later batches small: more reads, but less read past the limit. The rest of a
+            // split batch is read next, so the split never reads past the end of the batch. A hash repeated in a chunk
+            // is read once.
             int listReads = 0;
+            long largestList = 0;
             for (int start = 0; start < blockHashes.Count; start += AccessListReadChunkSize)
             {
                 if (currentByteCount > byteLimit || cancellationToken.IsCancellationRequested) break;
@@ -192,37 +197,49 @@ public sealed class SnapServer(
                 int known = 0;
                 for (int i = 0; i < count; i++)
                 {
-                    if (numbers[i] is not { } number) continue;
-                    knownHashes[known] = hashes[i];
-                    knownNumbers[known++] = number;
+                    if (numbers[i] is not { } number)
+                    {
+                        slots[i] = -1;
+                        continue;
+                    }
+
+                    int slot = knownHashes[..known].IndexOf(hashes[i]);
+                    if (slot < 0)
+                    {
+                        slot = known;
+                        knownHashes[known] = hashes[i];
+                        knownNumbers[known++] = number;
+                    }
+
+                    slots[i] = slot;
                 }
 
+                // The ranges of a repeated hash point into an earlier batch, so the lists stay until the chunk ends.
+                lists.Clear();
                 int read = 0;
                 int batchEnd = 0;
-                int next = 0;
                 for (int i = 0; i < count; i++)
                 {
                     if (currentByteCount > byteLimit || cancellationToken.IsCancellationRequested) break;
 
-                    if (numbers[i] is not null && next == read)
+                    int slot = slots[i];
+                    if (slot == read)
                     {
                         if (batchEnd == read) batchEnd = read + Math.Min(Math.Clamp(listReads, 1, AccessListReadChunkSize), known - read);
                         int batch = batchEnd - read;
-                        if (currentByteCount > 0) batch = (int)Math.Min(batch, (byteLimit - currentByteCount) * listReads / currentByteCount + 1);
+                        batch = (int)Math.Min(batch, (byteLimit - currentByteCount) / Math.Max(largestList, 1) + 1);
                         if (lists.Capacity == 0)
                         {
-                            // A batch grows only to the lists read before it, so to at most half of the hashes.
                             lists.Dispose();
-                            lists = [with(GetAccessListsCapacity(Math.Clamp(blockHashes.Count / 2, 1, AccessListReadChunkSize), AccessListSizeEstimate, byteLimit))];
+                            lists = [with(GetAccessListsCapacity(Math.Min(blockHashes.Count, AccessListReadChunkSize), AccessListSizeEstimate, byteLimit))];
                         }
 
-                        lists.Clear();
                         blockAccessListStore.AppendRlps(knownNumbers.Slice(read, batch), knownHashes.Slice(read, batch), lists, ranges.Slice(read, batch));
                         read += batch;
                         listReads += batch;
                     }
 
-                    if (numbers[i] is null || ranges[next++] is not { } range)
+                    if (slot < 0 || ranges[slot] is not { } range)
                     {
                         if (builder is null) missingBeforeFirstList++;
                         else writer.WriteValue([]);
@@ -239,6 +256,7 @@ public sealed class SnapServer(
 
                     writer.WriteValue(span);
                     currentByteCount += span.Length;
+                    largestList = Math.Max(largestList, span.Length);
                 }
             }
 
