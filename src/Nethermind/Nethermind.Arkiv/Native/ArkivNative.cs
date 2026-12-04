@@ -50,7 +50,7 @@ internal static unsafe partial class ArkivNative
     private const string LibraryFileName = "libarkiv_ffi.so";
 
     /// <summary>The <c>arkiv_ffi::ABI_VERSION</c> this plugin is written for: its calls, wire formats and statuses.</summary>
-    internal const uint AbiVersion = 1;
+    internal const uint AbiVersion = 2;
 
     private static string? _libraryPath;
     private static int _resolverSet;

@@ -59,7 +59,8 @@ public sealed class ArkivNativeLoaderTests
         }
     }
 
-    [TestCase(2u, "is of ABI version 2")]
+    [TestCase(1u, "is of ABI version 1")]
+    [TestCase(3u, "is of ABI version 3")]
     [TestCase(0u, "is of ABI version 0")]
     [TestCase(null, "has no arkiv_abi_version export (it predates versioning)")]
     public void Refuses_a_library_of_another_version(uint? actual, string found)

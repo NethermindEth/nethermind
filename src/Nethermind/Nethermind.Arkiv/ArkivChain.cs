@@ -737,6 +737,19 @@ public sealed class ArkivChain : IDisposable
         return new Hash256(head.Slice(sizeof(ulong) + Hash256.Size, Hash256.Size));
     }
 
+    /// <summary>
+    /// The block the native head commit is tagged with: what the store's files hold, and so what a copy of them reopens
+    /// at. After a block that changed nothing it is older than <see cref="NativeHeadHash"/>, which names that block.
+    /// </summary>
+    private static Hash256 NativeCommittedHash(ReadOnlySpan<byte> head)
+    {
+        if (head.Length < sizeof(ulong) + 3 * Hash256.Size)
+        {
+            throw new InvalidDataException($"Arkiv: native head response has {head.Length} bytes");
+        }
+        return new Hash256(head.Slice(sizeof(ulong) + 2 * Hash256.Size, Hash256.Size));
+    }
+
     // ---- block building ------------------------------------------------------------------------------------------
 
     /// <summary>The keys the purge of block <paramref name="number"/> names, chosen at the store's head (its parent) as arkiv-reth chooses them.</summary>
@@ -1859,6 +1872,8 @@ public sealed class ArkivChain : IDisposable
     // ---- state sync -----------------------------------------------------------------------------------------------
 
     private string ServedRoot => StoreDirectoryPath + ".served";
+    // Beside each served copy's directory: written once the copy was made from files shown to hold its block.
+    private const string ServedLabelSuffix = ".label";
     private readonly object _servedLock = new();
     private ArkivStoreCopy? _served;
     // The copy before the newest, kept readable for peers still fetching it.
@@ -1922,16 +1937,31 @@ public sealed class ArkivChain : IDisposable
                     if (_logger.IsDebug) _logger.Debug($"Arkiv: not copying the store to serve: its head {number} is below the requested block {minNumber}");
                     return;
                 }
-                // The files must be the managed head's: not while an adoption is unrecorded, nor while the native head
-                // lags the managed one after a restart over blocks that changed nothing.
-                if (AdoptionUnrecorded() || NativeHeadHash(ArkivNative.Head(_handle)) != hash)
+                // A copy reopens at the block the store's head commit is tagged with, so it is made only when that is
+                // the recorded head, at its header's state root, and no adoption is unrecorded. After a block that
+                // changed nothing the commit is still tagged with an earlier block (the native side keeps unchanged
+                // blocks in memory only), and no copy is made until a block commits state.
+                byte[] native = ArkivNative.Head(_handle);
+                Hash256 committed = NativeCommittedHash(native);
+                string? refusal = AdoptionUnrecorded() ? "the arkiv database has not recorded the block the store adopted yet"
+                    : committed != hash ? $"its files hold block {committed}, not the recorded head {number} ({hash})"
+                    : _blockTree.Value.FindHeader(hash, BlockTreeLookupOptions.None)?.StateRoot != NativeHeadRoot(native) ? $"its state root is not the one block {number} ({hash}) names"
+                    : null;
+                if (refusal is not null)
                 {
-                    if (_logger.IsInfo) _logger.Info($"Arkiv: not copying the store to serve: its files are not those of the recorded head {number} ({hash}) yet");
+                    if (_logger.IsInfo) _logger.Info($"Arkiv: not copying the store to serve: {refusal}");
                     return;
                 }
                 attempted = number;
                 target = Path.Combine(ServedRoot, $"{number:D12}-{hash}");
-                if (!Directory.Exists(target)) CopyStore(ServedRoot, target);
+                if (!File.Exists(target + ServedLabelSuffix))
+                {
+                    // A directory without the label file was not shown to hold its block (an earlier build made it, or
+                    // the process stopped before labelling it): it is made again.
+                    if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+                    CopyStore(ServedRoot, target);
+                    File.WriteAllText(target + ServedLabelSuffix, $"{hash}\n");
+                }
             }
             ArkivStoreCopy copy = DescribeCopy(target);
             lock (_servedLock)
@@ -1941,7 +1971,9 @@ public sealed class ArkivChain : IDisposable
                 _lastCopyAttempt = Math.Max(_lastCopyAttempt ?? 0, copy.Number);
                 foreach (string old in Directory.GetDirectories(ServedRoot))
                 {
-                    if (old != _served.Directory && old != _servedBefore?.Directory) Directory.Delete(old, recursive: true);
+                    if (old == _served.Directory || old == _servedBefore?.Directory) continue;
+                    Directory.Delete(old, recursive: true);
+                    File.Delete(old + ServedLabelSuffix);
                 }
             }
             if (_logger.IsInfo) _logger.Info($"Arkiv: serving a store copy at block {copy.Number} ({copy.Hash}) to peers that state-sync");
@@ -1958,13 +1990,27 @@ public sealed class ArkivChain : IDisposable
         }
     }
 
+    /// <summary>
+    /// Offers the copies already on disk: only those labelled once they were shown to hold their block. A staging
+    /// directory, or a copy without its label file (published by an earlier build, which labelled a copy by the live
+    /// head, or left by a process that stopped before labelling it), is removed.
+    /// </summary>
     private void LoadServedCopies()
     {
         if (!Directory.Exists(ServedRoot)) return;
-        string[] copies = Directory.GetDirectories(ServedRoot).Where(d => !d.EndsWith(".partial", StringComparison.Ordinal)).OrderByDescending(d => d).ToArray();
-        foreach (string partial in Directory.GetDirectories(ServedRoot).Where(d => d.EndsWith(".partial", StringComparison.Ordinal))) Directory.Delete(partial, recursive: true);
-        if (copies.Length > 0) _served = DescribeCopy(copies[0]);
-        if (copies.Length > 1) _servedBefore = DescribeCopy(copies[1]);
+        List<string> copies = [];
+        foreach (string directory in Directory.GetDirectories(ServedRoot))
+        {
+            if (!directory.EndsWith(".partial", StringComparison.Ordinal) && File.Exists(directory + ServedLabelSuffix)) copies.Add(directory);
+            else Directory.Delete(directory, recursive: true);
+        }
+        foreach (string label in Directory.GetFiles(ServedRoot, "*" + ServedLabelSuffix))
+        {
+            if (!Directory.Exists(label[..^ServedLabelSuffix.Length])) File.Delete(label);
+        }
+        copies.Sort(StringComparer.Ordinal);
+        if (copies.Count > 0) _served = DescribeCopy(copies[^1]);
+        if (copies.Count > 1) _servedBefore = DescribeCopy(copies[^2]);
         _lastCopyAttempt = _served?.Number;
     }
 

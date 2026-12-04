@@ -161,11 +161,18 @@ impl Node {
     /// The head: the store's head commit number, the latest block applied (the block that commit is tagged with,
     /// or an unchanged block applied since) and the state root.
     pub fn head(&self) -> eyre::Result<(u64, B256, B256)> {
+        let (commit, latest, root, _) = self.head_and_tag()?;
+        Ok((commit, latest, root))
+    }
+
+    /// [`Node::head`], and the block the head commit itself is tagged with: what the store's files hold, and so what
+    /// a copy of them reopens at. Unchanged blocks are kept in memory only, so after one this is older than the latest.
+    pub fn head_and_tag(&self) -> eyre::Result<(u64, B256, B256, B256)> {
         let head = self.store.head();
-        let tag = self.store.tag_of(head).map_err(|e| eyre::eyre!("tag_of: {e:?}"))?.unwrap_or_default();
+        let tag = B256::from(self.store.tag_of(head).map_err(|e| eyre::eyre!("tag_of: {e:?}"))?.unwrap_or_default());
         let root = self.store.commit_hash(head).map_err(|e| eyre::eyre!("commit_hash: {e:?}"))?;
-        let latest = self.unchanged_blocks.lock().expect("unchanged blocks poisoned").last().copied().unwrap_or(B256::from(tag));
-        Ok((head.0, latest, B256::from(root)))
+        let latest = self.unchanged_blocks.lock().expect("unchanged blocks poisoned").last().copied().unwrap_or(tag);
+        Ok((head.0, latest, B256::from(root), tag))
     }
 
     /// Execute `block` on the store's head and, when the root it reaches is the header's, apply it as `apply` says.
@@ -582,7 +589,10 @@ fn guarded(out_ptr: *mut *mut u8, out_len: *mut usize, f: impl FnOnce() -> Resul
 /// the environment of the block the host selects (a live held child reads its committed parent), apart from the block
 /// number it simulates. A library without this export may implement some of these, but the host cannot establish the
 /// whole contract from it.
-pub const ABI_VERSION: u32 = 1;
+///
+/// Version 2: [`arkiv_head`] also returns the block the head commit is tagged with, after the root. It differs from the
+/// latest block after unchanged blocks, which are kept in memory only, and it is what a copy of the store reopens at.
+pub const ABI_VERSION: u32 = 2;
 
 /// [`ABI_VERSION`].
 #[unsafe(no_mangle)]
@@ -636,7 +646,8 @@ pub unsafe extern "C" fn arkiv_free(ptr: *mut u8, len: usize) {
     }
 }
 
-/// The store's head: `commit (8 LE) ‖ block hash tag (32) ‖ root (32)`.
+/// The store's head: `commit (8 LE) ‖ latest block hash (32) ‖ root (32) ‖ the head commit's block hash tag (32)`
+/// ([`Node::head_and_tag`]).
 ///
 /// # Safety
 /// Out pointers valid.
@@ -644,10 +655,12 @@ pub unsafe extern "C" fn arkiv_free(ptr: *mut u8, len: usize) {
 pub unsafe extern "C" fn arkiv_head(handle: u64, out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
     guarded(out_ptr, out_len, || {
         let node = lookup(&NODES, handle)?;
-        let (commit, tag, root) = node.head().map_err(internal)?;
-        let mut out = commit.to_le_bytes().to_vec();
-        out.extend_from_slice(tag.as_slice());
+        let (commit, latest, root, tag) = node.head_and_tag().map_err(internal)?;
+        let mut out = Vec::with_capacity(8 + 3 * 32);
+        out.extend_from_slice(&commit.to_le_bytes());
+        out.extend_from_slice(latest.as_slice());
         out.extend_from_slice(root.as_slice());
+        out.extend_from_slice(tag.as_slice());
         Ok(out)
     })
 }

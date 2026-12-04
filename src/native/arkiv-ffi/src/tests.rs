@@ -259,6 +259,8 @@ fn empty_blocks_are_accepted_and_the_chain_continues() {
         node.execute_block(block.clone(), senders.clone(), Apply::Commit).unwrap();
     }
     let (_, _, root) = node.head().unwrap();
+    let tenth = blocks[9].0.header.hash_slow();
+    assert_eq!(node.head_and_tag().unwrap().3, tenth);
     let empty_after = |parent: &alloy_consensus::Header| {
         let mut header = parent.clone();
         header.parent_hash = parent.hash_slow();
@@ -277,6 +279,9 @@ fn empty_blocks_are_accepted_and_the_chain_continues() {
     node.execute_block(second.clone(), vec![], Apply::Commit).unwrap();
     let (_, tag, head_root) = node.head().unwrap();
     assert_eq!((tag, head_root), (second.header.hash_slow(), root), "the head names the latest block, its state unchanged");
+    let (commit, latest, persisted_root, persisted) = node.head_and_tag().unwrap();
+    assert_eq!((commit, latest, persisted_root), node.head().unwrap());
+    assert_eq!(persisted, tenth, "the head commit, which a copy of the files reopens at, is still the last block that changed state");
 
     let session = node.build_begin(empty_after(&second.header).header).unwrap();
     assert_eq!(session.finish().unwrap().state_root, root, "a build with nothing applied keeps the parent's root");

@@ -1668,7 +1668,7 @@ public class ArkivChainTests
         {
             Assert.That(probe.Calls, Is.EqualTo(2));
             Assert.That((copy!.Number, copy.Hash), Is.EqualTo((10UL, B(10).Hash)));
-            Assert.That(ServedEntries(), Is.EqualTo(new[] { $"{10:D12}-{B(10).Hash}" }));
+            Assert.That(ServedEntries(), Is.EquivalentTo(new[] { $"{10:D12}-{B(10).Hash}", $"{10:D12}-{B(10).Hash}.label" }));
             Assert.That(copy.Files, Is.Not.Empty);
             Assert.That(CheckpointNativeTag(copy.Directory), Is.EqualTo(B(10).Hash));
         }
@@ -1695,7 +1695,7 @@ public class ArkivChainTests
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(RequestsStartNoCopy(chain, 10, probe, 2), Is.True, "a burst after the failure starts no copy");
-                Assert.That(ServedEntries(), Is.EqualTo(new[] { $"{5:D12}-{B(5).Hash}" }), "no partial copy is left");
+                Assert.That(ServedEntries(), Is.EquivalentTo(new[] { $"{5:D12}-{B(5).Hash}", $"{5:D12}-{B(5).Hash}.label" }), "no partial copy is left");
                 Assert.That(chain.ServedCopy(5), Is.SameAs(first), "the earlier copy is still served");
             }
         }
@@ -1820,6 +1820,104 @@ public class ArkivChainTests
         }
         // The attempt still counts at 12, the head it was queued at, so a request at the new head starts nothing.
         Assert.That(RequestsStartNoCopy(chain, 7, probe, callsAfterReorg), Is.True);
+    }
+
+    [Test]
+    public void No_copy_is_served_under_a_block_that_changed_nothing()
+    {
+        Block empty = EmptyAfter(B(10));
+        _tree[empty.Hash!] = empty;
+        SpaceProbe probe = new();
+        LevelLogger logger = new();
+        using ArkivChain chain = OpenServing(probe, servedCopyAge: 0, logger.Manager);
+        for (int n = 1; n <= 10; n++) chain.Execute(B(n), commit: true);
+        ArkivStoreCopy? atTen = null;
+        Assert.That(() => atTen = chain.ServedCopy(10), Is.Not.Null.After(60_000, 50));
+        AwaitCopy(chain);
+
+        // Block 11 changes nothing: the store's head commit stays tagged with block 10, which a copy would reopen at.
+        chain.Execute(empty, commit: true);
+        (Hash256 managed, Hash256 live) = (chain.Head.Hash, NativeTag(chain));
+        Assert.That(chain.ServedCopy(11), Is.Null);
+        AwaitCopy(chain);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((managed, live), Is.EqualTo((empty.Hash!, empty.Hash!)), "both live heads name block 11");
+            Assert.That(logger.Containing($"its files hold block {B(10).Hash}, not the recorded head 11"), Has.Length.EqualTo(1));
+            Assert.That(probe.Calls, Is.EqualTo(1), "only the copy at 10 was made");
+            Assert.That(chain.ServedCopy(10), Is.SameAs(atTen), "the copy at 10 is still served");
+            Assert.That(CheckpointNativeTag(atTen!.Directory), Is.EqualTo(B(10).Hash), "and reopens at its label");
+            Assert.That(ServedEntries(), Is.EquivalentTo(new[] { $"{10:D12}-{B(10).Hash}", $"{10:D12}-{B(10).Hash}.label" }));
+        }
+    }
+
+    [Test]
+    public void After_a_restart_over_a_block_that_changed_nothing_only_labelled_copies_are_served()
+    {
+        Block empty = EmptyAfter(B(10));
+        _tree[empty.Hash!] = empty;
+        string unlabelled = Path.Combine(_directory, "store.served", $"{11:D12}-{empty.Hash}");
+        using (ArkivChain chain = OpenServing(new SpaceProbe(), servedCopyAge: 0))
+        {
+            for (int n = 1; n <= 10; n++) chain.Execute(B(n), commit: true);
+            Assert.That(() => chain.ServedCopy(10), Is.Not.Null.After(60_000, 50));
+            AwaitCopy(chain);
+            chain.Execute(empty, commit: true);
+        }
+        // As an earlier build published it: the store's files, which hold block 10, under block 11's name and unlabelled.
+        CopyDirectoryForRestoreTest(Path.Combine(_directory, "store"), unlabelled);
+
+        SpaceProbe probe = new();
+        LevelLogger logger = new();
+        using ArkivChain resumed = OpenServing(probe, servedCopyAge: 0, logger.Manager);
+        (Hash256 managed, Hash256 native) = (resumed.Head.Hash, NativeTag(resumed));
+        Assert.That(resumed.ServedCopy(11), Is.Null, "the unlabelled copy is not offered");
+        AwaitCopy(resumed);
+        ArkivStoreCopy? atTen = resumed.ServedCopy(10);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((managed, native), Is.EqualTo((empty.Hash!, B(10).Hash!)), "the store reopens at the block its files hold");
+            Assert.That(logger.Containing($"its files hold block {B(10).Hash}, not the recorded head 11"), Has.Length.EqualTo(1), "and none is made");
+            Assert.That(probe.Calls, Is.Zero);
+            Assert.That(Directory.Exists(unlabelled), Is.False, "the unlabelled copy is removed");
+            Assert.That((atTen?.Number, atTen?.Hash), Is.EqualTo(((ulong?)10, B(10).Hash)), "the labelled copy at 10 is offered after the restart");
+            Assert.That(CheckpointNativeTag(atTen!.Directory), Is.EqualTo(B(10).Hash), "and reopens at its label");
+        }
+    }
+
+    [Test]
+    public void No_copy_is_served_while_an_adoption_is_staged_but_not_applied()
+    {
+        FaultingMemDb db = new();
+        _db = db;
+        SpaceProbe probe = new();
+        LevelLogger logger = new();
+        using ArkivChain chain = OpenServing(probe, servedCopyAge: 0, logger.Manager);
+        chain.Execute(B(1), commit: true);
+        // Block 2's adoption is staged, and the sync after it fails before the store applies the block.
+        db.FailNextWal = true;
+        Assert.Throws<IOException>(() => chain.Execute(B(2), commit: true));
+        (bool staged, Hash256 native) = (db[PendingKey] is not null, NativeTag(chain));
+
+        Assert.That(chain.ServedCopy(1), Is.Null);
+        AwaitCopy(chain);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((staged, native), Is.EqualTo((true, chain.Head.Hash)), "the marker alone: the store still holds the recorded head");
+            Assert.That(logger.Containing("the arkiv database has not recorded the block the store adopted yet"), Has.Length.EqualTo(1));
+            Assert.That(probe.Calls, Is.Zero, "no copy was started");
+            Assert.That(ServedEntries(), Is.Empty);
+        }
+    }
+
+    /// <summary>Waits for the served-copy worker started last, so that what follows sees that attempt over.</summary>
+    private static void AwaitCopy(ArkivChain chain)
+    {
+        Task copying = (Task)typeof(ArkivChain).GetField("_copying", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(chain)!;
+        Assert.That(copying.Wait(TimeSpan.FromMinutes(1)), Is.True, "the copy worker finished");
     }
 
     /// <summary>The lock every store operation takes; a test holding it keeps a queued copy from starting.</summary>
