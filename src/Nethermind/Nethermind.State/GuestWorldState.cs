@@ -68,7 +68,7 @@ public sealed partial class GuestWorldState : IWorldState
     private int[] _slotBuckets = new int[16_384];
     private SlotEntry[] _slots = new SlotEntry[8_192];
     private int _slotCount;
-    private int _lastSlot;
+    private int _lastSlot = NoSlot;
 
     // Whether the entries of the last scope's block are still to be cleared; see EndScope.
     private bool _blockChangesLeft;
@@ -634,7 +634,7 @@ public sealed partial class GuestWorldState : IWorldState
         // The zkVM guest keeps a cell's hash in the cell, so taking it costs a load there.
         long hash = cell.GetHashCode64();
         int last = _lastSlot;
-        if ((uint)last < (uint)_slotCount && IsCell(ref _slots[last], in cell, hash)) return last;
+        if (last != NoSlot && IsCell(ref _slots[last], in cell, hash)) return last;
 
         int[] buckets = _slotBuckets;
         int mask = buckets.Length - 1;
@@ -1290,7 +1290,7 @@ public sealed partial class GuestWorldState : IWorldState
         Array.Clear(_slotBuckets);
         Array.Clear(_slots, 0, _slotCount);
         _slotCount = 0;
-        _lastSlot = 0;
+        _lastSlot = NoSlot;
         _accountsToFlush.Clear();
         _storageToFlush.Clear();
         _insertedCode?.Clear();
