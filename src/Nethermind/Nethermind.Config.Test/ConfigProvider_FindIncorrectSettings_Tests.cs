@@ -100,7 +100,7 @@ public class ConfigProvider_FindIncorrectSettings_Tests
             Assert.That(initConfig.KeccakCacheBits, Is.EqualTo(22));
             Assert.That(errors, Has.Count.EqualTo(1));
             Assert.That(errors, Has.Exactly(1).Matches<(IConfigSource Source, string? Category, string Name)>(static error =>
-                error.Source is EnvConfigSource && error.Category is null && error.Name == "KECCAK_CACHE_BITS"));
+                error.Source is EnvConfigSource && error.Category is null && error.Name == "KECCAKCACHEBITS"));
         }
     }
 
