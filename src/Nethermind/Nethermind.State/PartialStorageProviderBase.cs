@@ -26,6 +26,16 @@ namespace Nethermind.State
         private int _protectedPosition = Resettable.EmptyPosition;
         private int _intraBlockCacheHighWater;
 
+        /// <summary>The journal entry heading the change chain of the cell written last, or -1.</summary>
+        /// <remarks>
+        /// A read-modify-write of one slot looks its cell up several times: the read, the current and original values
+        /// the SSTORE charge needs, and the write. The entry answers all but the write with a cell compare instead of
+        /// hashing the 52-byte cell. It stays the cell's head until the next write moves it, which
+        /// <see cref="PushUpdate(in StorageCell, in UInt256, ref HeadChange, bool)"/> records, or a restore or reset
+        /// shrinks the journal, which forgets it.
+        /// </remarks>
+        private int _lastWrittenIdx = -1;
+
         // stack of snapshot indexes on changes for start of each transaction
         // this is needed for OriginalValues for new transactions
         protected readonly Stack<int> _transactionChangesSnapshots = new();
@@ -82,6 +92,8 @@ namespace Nethermind.State
             {
                 return;
             }
+
+            _lastWrittenIdx = -1;
 
             if (_intraBlockCache.Count > _intraBlockCacheHighWater) _intraBlockCacheHighWater = _intraBlockCache.Count;
 
@@ -161,6 +173,7 @@ namespace Nethermind.State
 
             ClearIntraBlockCache();
             _changes.Clear();
+            _lastWrittenIdx = -1;
             _protectedPosition = Resettable.EmptyPosition;
             _transactionChangesSnapshots.Clear();
         }
@@ -200,6 +213,12 @@ namespace Nethermind.State
         /// <returns>True if value has been set</returns>
         protected bool TryGetCachedValue(in StorageCell storageCell, out UInt256 value)
         {
+            if (IsLastWritten(in storageCell, out int lastWritten))
+            {
+                value = CollectionsMarshal.AsSpan(_changes)[lastWritten].Value;
+                return true;
+            }
+
             // If the cache is completely empty (no writes or reads yet this transaction),
             // skip hashing the 52-byte cell.
             if (_intraBlockCache.Count != 0)
@@ -214,6 +233,18 @@ namespace Nethermind.State
 
             value = default;
             return false;
+        }
+
+        /// <summary>Whether <paramref name="storageCell"/> is the cell written last, and if so the journal entry heading its chain.</summary>
+        /// <remarks>That entry holds what the cell's <see cref="HeadChange"/> does: its value and original index.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        protected bool IsLastWritten(in StorageCell storageCell, out int index)
+        {
+            index = _lastWrittenIdx;
+            bool isLastWritten = index >= 0 && CollectionsMarshal.AsSpan(_changes)[index].StorageCell.Equals(storageCell);
+            Debug.Assert(!isLastWritten || _intraBlockCache.TryGetValue(storageCell, out HeadChange head) && head.CurrentIdx == index,
+                "The cell written last must head its change chain at the remembered journal index.");
+            return isLastWritten;
         }
 
         /// <summary>
@@ -245,6 +276,7 @@ namespace Nethermind.State
                 // No snapshot can observe the intermediate value of this entry.
                 CollectionsMarshal.AsSpan(_changes)[prevIdx].Value = value;
                 head.Value = value;
+                _lastWrittenIdx = prevIdx;
                 return;
             }
 
@@ -258,6 +290,7 @@ namespace Nethermind.State
             head.Set(value, index, originalIdx);
             CollectionsMarshal.SetCount(_changes, index + 1);
             CollectionsMarshal.AsSpan(_changes)[index].SetUpdate(in cell, in value, prevIdx, originalIdx);
+            _lastWrittenIdx = index;
         }
 
         protected void PushStorageClear(int journalIndex)
