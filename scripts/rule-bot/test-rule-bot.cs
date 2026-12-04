@@ -936,6 +936,26 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal(0, (await Llm(Done, "*.cs", "echo y > src/A.cs")).Code);
         Equal(0, (await Llm(Done, "*.cs", "echo y > src/New.cs")).Code);
     }),
+    ("test_llm_reports_the_stop_reason_when_there_is_no_result", async () =>
+    {
+        var (_, output) = await Llm("""{"subtype":"error_max_turns","num_turns":81}""", "");
+        True(output.Contains("llm: error_max_turns after 81 turns", StringComparison.Ordinal));
+    }),
+    ("test_llm_denies_writes_under_the_runner_temp_directory", async () =>
+    {
+        const string Done = """{"result":"done","permission_denials":[]}""";
+        const string ShowArguments = "printf 'arg:%s\\n' \"$@\"";
+        var (_, denied) = await Llm(Done, "", ShowArguments, "/tmp/runner");
+        True(denied.Contains("arg:Write(//tmp/runner/**)", StringComparison.Ordinal));
+        True(denied.Contains("arg:Edit(//tmp/runner/**)", StringComparison.Ordinal));
+        var (_, open) = await Llm(Done, "", ShowArguments);
+        True(!open.Contains("--disallowedTools", StringComparison.Ordinal));
+    }),
+    ("test_route_b_uploads_the_analyzer_logs_when_the_job_fails", Sync(() =>
+    {
+        var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "rule-bot.yml"));
+        True(workflow.Contains("- name: Upload analyzer\n        if: always()\n", StringComparison.Ordinal));
+    })),
     ("test_fix_job_builds_ethereum_tests_with_submodules_and_stops_on_llm_failure", Sync(() =>
     {
         var workflow = File.ReadAllText(Path.Combine(repositoryRoot, ".github", "workflows", "rule-bot.yml"));
@@ -989,7 +1009,7 @@ static class RuleBotTestSupport
         throw new InvalidOperationException("expected BotExit");
     }
 
-    internal static async Task<(int Code, string Output)> Llm(string answer, string expectEdits, string edit = ":")
+    internal static async Task<(int Code, string Output)> Llm(string answer, string expectEdits, string edit = ":", string runnerTemp = "")
     {
         using var directory = new TempDirectory();
         string In(string name) => Path.Combine(directory.Path, name);
@@ -1001,7 +1021,7 @@ static class RuleBotTestSupport
         await ScriptProcess.Run("chmod", ["+x", In("bot/rule-bot"), In("bin/claude")], default);
         foreach (var git in new[] { "init -q", "add .", "-c user.name=t -c user.email=t@t commit -qm init" })
             await ScriptProcess.Run("bash", ["-c", $"cd \"$1\" && git {git}", "git", In("repo")], default);
-        var result = await ScriptProcess.Run("bash", ["-c", "cd \"$3\" && PATH=\"$1:$PATH\" RULE_BOT_EXPECT_EDITS=\"$4\" exec bash \"$2\" prompt.txt Read 2>&1", "llm", In("bin"), In("bot/llm.sh"), In("repo"), expectEdits], default);
+        var result = await ScriptProcess.Run("bash", ["-c", "cd \"$3\" && PATH=\"$1:$PATH\" RULE_BOT_EXPECT_EDITS=\"$4\" RUNNER_TEMP=\"$5\" exec bash \"$2\" prompt.txt Read 2>&1", "llm", In("bin"), In("bot/llm.sh"), In("repo"), expectEdits, runnerTemp], default);
         return (result.Code, result.Output);
     }
 
