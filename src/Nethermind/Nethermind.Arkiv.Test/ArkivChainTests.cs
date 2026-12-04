@@ -1869,14 +1869,20 @@ public class ArkivChainTests
             // A genesis store, made with an arkiv database of its own.
             OpenAt(at.Preferred, at.Relative, new MemDb()).Dispose();
             Dictionary<string, string> recorded = Snapshot(_db);
+            string[] preferredEntries = Directory.GetFileSystemEntries(at.Preferred);
+            FileInfo data = new(Path.Combine(at.Preferred, "mdbx.dat"));
+            (long Length, DateTime Written) dataBefore = (data.Length, data.LastWriteTimeUtc);
 
             InvalidDataException refused = Assert.Throws<InvalidDataException>(() => InDirectory(at.WorkingDirectory, () => OpenWithDefaultStore(at.Relative, _db)).Dispose())!;
 
+            data.Refresh();
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(refused.Message, Does.Contain($"the store at {at.Preferred} holds block {RabdiFixture.GenesisHash}, which the arkiv database has not recorded (its head is block {created})")
                     .And.Contain($"found a store at {at.Former}").And.Contain("Arkiv.StoreDirectory"));
                 Assert.That(Snapshot(_db), Is.EqualTo(recorded), "the managed head and the entity history are unchanged");
+                Assert.That(Directory.GetFileSystemEntries(at.Preferred), Is.EquivalentTo(preferredEntries), "nothing is created there");
+                Assert.That((data.Length, data.LastWriteTimeUtc), Is.EqualTo(dataBefore), "the store's data file is not written");
             }
         }
         finally
@@ -1937,6 +1943,37 @@ public class ArkivChainTests
                 Assert.That(Snapshot(_db), Is.EqualTo(recorded), "the journal and the managed head are unchanged");
                 Assert.That(Directory.Exists(at.Former + ".restore-backup"), Is.True);
                 Assert.That(Directory.GetFileSystemEntries(at.Preferred), Is.EquivalentTo(preferredEntries));
+            }
+        }
+        finally
+        {
+            DeleteRunnerBase(at);
+        }
+    }
+
+    [TestCase(true, TestName = "An_earlier_versions_store_left_only_as_a_restore_backup_still_counts(journal recorded)")]
+    [TestCase(false, TestName = "An_earlier_versions_store_left_only_as_a_restore_backup_still_counts(no journal)")]
+    public void An_earlier_versions_store_left_only_as_a_restore_backup_still_counts(bool journal)
+    {
+        DefaultLocations at = NewDefaultLocations();
+        try
+        {
+            using (ArkivChain earlier = OpenAt(at.Former, at.Relative, _db)) earlier.Execute(B(1), commit: true);
+            // A restore an earlier version ran there stopped after moving the live store aside: no data file is left at
+            // the former location, only the backup beside it.
+            Directory.Move(at.Former, at.Former + ".restore-backup");
+            if (journal) _db[RestoreJournalKey] = [1];
+            Dictionary<string, string> recorded = Snapshot(_db);
+
+            InvalidDataException refused = Assert.Throws<InvalidDataException>(() => InDirectory(at.WorkingDirectory, () => OpenWithDefaultStore(at.Relative, _db)).Dispose())!;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(refused.Message, Does.Contain(journal ? $"an unfinished restore left its directories beside {at.Former}" : $"no store at {at.Preferred}")
+                    .And.Contain($"found a restore's directories beside {at.Former}").And.Contain("Arkiv.StoreDirectory"));
+                Assert.That(Snapshot(_db), Is.EqualTo(recorded), "the managed head and the journal are unchanged");
+                Assert.That(File.Exists(Path.Combine(at.Former + ".restore-backup", "mdbx.dat")), Is.True, "the backup is left as it is");
+                Assert.That(Directory.Exists(at.Preferred), Is.False, "nothing is created at the default location");
             }
         }
         finally
