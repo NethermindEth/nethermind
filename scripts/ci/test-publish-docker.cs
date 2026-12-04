@@ -14,18 +14,18 @@ var saved = new Dictionary<string, string?>();
 var passed = 0;
 const string clientProject = "src/Nethermind/Nethermind.LightClient/Nethermind.LightClient.csproj";
 const string clientDockerfile = "src/Nethermind/Nethermind.LightClient/Deployment/Dockerfile";
-var clientVersion = ScriptVersion.Read(Path.Combine(root, clientProject));
-var clientTag = $"light-client-{clientVersion}";
-var executionVersion = ScriptVersion.Read(Path.Combine(root, "src/Nethermind/Directory.Build.props"));
-var executionVersionAsClientTag = $"light-client-{executionVersion}";
+const string versionProps = "src/Nethermind/Directory.Build.props";
+// The light client shares the execution client's version.
+var version = ScriptVersion.Read(Path.Combine(root, versionProps));
+var clientTag = $"light-client-{version}";
 try
 {
     foreach (var (project, dockerfile, tag, expected) in new[]
     {
-        ("src/Nethermind/Directory.Build.props", "Dockerfile", "test", executionVersion),
-        (clientProject, clientDockerfile, clientTag, clientVersion),
-        ("./" + clientProject, "./" + clientDockerfile, clientTag, clientVersion),
-        ("", "./src/../" + clientDockerfile, clientTag, clientVersion)
+        (versionProps, "Dockerfile", "test", version),
+        (versionProps, clientDockerfile, clientTag, version),
+        ("./" + versionProps, "./" + clientDockerfile, clientTag, version),
+        ("", "./src/../" + clientDockerfile, clientTag, version)
     })
     {
         var result = await Publish(project, dockerfile, tag);
@@ -35,16 +35,11 @@ try
     }
     foreach (var tag in new[] { "latest", "performance", "test", "master", "master-abcdef0", "nightly", "light-client-wrong-version", "" })
         foreach (var reference in new[] { "refs/heads/test", "refs/heads/master" })
-            Rejected(await Publish(clientProject, clientDockerfile, tag, reference), $"LC tag isolation {tag}/{reference}");
-    foreach (var (dockerfile, project, tag) in new[]
-    {
-        (clientDockerfile, "src/Nethermind/Directory.Build.props", executionVersionAsClientTag),
-        ("Dockerfile", clientProject, "test"), ("Dockerfile", clientProject, "nightly"),
-        ("Dockerfile", "", clientTag), ("tools/Bootnode/Dockerfile", "", clientTag),
-        ("Dockerfile", "", executionVersionAsClientTag)
-    })
-        Rejected(await Publish(project, dockerfile, tag, "refs/heads/master"), $"product version isolation {dockerfile}/{project}/{tag}");
-    var clientPush = await Publish(clientProject, clientDockerfile, clientTag, "refs/heads/master", "push");
+            Rejected(await Publish("", clientDockerfile, tag, reference), $"LC tag isolation {tag}/{reference}");
+    foreach (var dockerfile in new[] { "Dockerfile", "tools/Bootnode/Dockerfile" })
+        Rejected(await Publish("", dockerfile, clientTag, "refs/heads/master"), $"LC tag reserved for its Dockerfile {dockerfile}");
+    Rejected(await Publish(clientProject, clientDockerfile, clientTag, "refs/heads/master"), "LC project declares no version of its own");
+    var clientPush = await Publish("", clientDockerfile, clientTag, "refs/heads/master", "push");
     Check(clientPush.Code == 0 && !clientPush.Output.Contains("DOCKER_ARG=nethermindeth/nethermind:master-", StringComparison.Ordinal),
         "LC master push does not add execution alias", clientPush);
     foreach (var (tag, reference, eventName, allowed, masterAlias) in new[]
@@ -72,10 +67,10 @@ try
     var bootnode = await Publish("tools/Bootnode/Nethermind.Bootnode/Nethermind.Bootnode.csproj", "tools/Bootnode/Dockerfile", "1.0.0", image: "bootnode");
     Check(bootnode.Code == 0 && bootnode.Output.Contains("DOCKER_ARG=nethermindeth/bootnode:1.0.0\n", StringComparison.Ordinal) &&
         bootnode.Output.Contains("DOCKER_ARG=VERSION=1.0.0\n", StringComparison.Ordinal), "other product keeps its repository/version", bootnode);
-    var projectWithSpaces = Path.Combine(temporary.FullName, "light client.csproj");
-    File.Copy(Path.Combine(root, clientProject), projectWithSpaces);
-    var spaced = await Publish(projectWithSpaces.Replace('\\', '/'));
-    Check(spaced.Code == 0 && spaced.Output.Contains($"DOCKER_ARG=VERSION={clientVersion}\n", StringComparison.Ordinal), "version path with spaces", spaced);
+    var propsWithSpaces = Path.Combine(temporary.FullName, "version props.props");
+    File.Copy(Path.Combine(root, versionProps), propsWithSpaces);
+    var spaced = await Publish(propsWithSpaces.Replace('\\', '/'));
+    Check(spaced.Code == 0 && spaced.Output.Contains($"DOCKER_ARG=VERSION={version}\n", StringComparison.Ordinal), "version path with spaces", spaced);
     var invalidProject = Path.Combine(temporary.FullName, "invalid.csproj");
     foreach (var declaration in new[] { "", "1.0.0 extra", "1.0.0\nextra" })
     {
