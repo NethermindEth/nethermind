@@ -1338,7 +1338,8 @@ public class ArkivChainTests
         string store = Path.Combine(_directory, "store");
         ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
         config.StoreDirectory = store + Path.DirectorySeparatorChar;
-        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree));
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree).FollowedBy(tree, _tree);
         for (int n = 1; n <= 5; n++) chain.Execute(B(n), commit: true);
         ArkivStoreCopy? served = null;
         Assert.That(() => served = chain.ServedCopy(5), Is.Not.Null.After(60_000, 50));
@@ -2099,7 +2100,8 @@ public class ArkivChainTests
         LevelLogger logger = new();
         ArkivConfig config = RabdiFixture.Config(_directory, checkpointInterval: 5);
         config.ServedCopyAge = 5;
-        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree), logger.Manager, probe.Probe);
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager, probe.Probe).FollowedBy(tree, _tree);
         for (int n = 1; n <= 12; n++) chain.Execute(B(n), commit: true);
         Block tip = RabdiFixture.Sibling(B(7));
         _tree[tip.Hash!] = tip;
@@ -2177,6 +2179,42 @@ public class ArkivChainTests
             Assert.That(chain.ServedCopy(10), Is.SameAs(atTen), "the copy at 10 is still served");
             Assert.That(CheckpointNativeTag(atTen!.Directory), Is.EqualTo(B(10).Hash), "and reopens at its label");
             Assert.That(ServedEntries(), Is.EquivalentTo(new[] { $"{10:D12}-{B(10).Hash}", $"{10:D12}-{B(10).Hash}.label" }));
+        }
+    }
+
+    [Test]
+    public void No_copy_is_served_from_a_recorded_sibling_of_the_canonical_tip()
+    {
+        Block other = RabdiFixture.Sibling(B(2));
+        _tree[other.Hash!] = other;
+        SpaceProbe probe = new();
+        LevelLogger logger = new();
+        ArkivConfig config = RabdiFixture.Config(_directory);
+        config.ServedCopyAge = 0;
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        tree.Head.Returns(B(2));
+        using ArkivChain chain = RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree, logger.Manager, probe.Probe);
+        chain.Execute(B(1), commit: true);
+        // The store commits a sibling of the canonical block 2: its files hold the recorded head, with its root.
+        chain.Execute(other, commit: true);
+        (Hash256 managed, Hash256 native) = (chain.Head.Hash, NativeTag(chain));
+        Assert.That(chain.ServedCopy(2), Is.Null);
+        AwaitCopy(chain);
+        (int callsOnSibling, string[] entriesOnSibling) = (probe.Calls, ServedEntries());
+
+        // The canonical tip moves to the recorded block: the same request is served from it.
+        tree.Head.Returns(other);
+        ArkivStoreCopy? copy = null;
+        Assert.That(() => copy = chain.ServedCopy(2), Is.Not.Null.After(60_000, 50));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((managed, native), Is.EqualTo((other.Hash!, other.Hash!)), "the tags agree");
+            Assert.That(callsOnSibling, Is.Zero, "no copy of a block off the canonical chain");
+            Assert.That(entriesOnSibling, Is.Empty);
+            Assert.That(logger.Containing($"the recorded head 2 ({other.Hash}) is not the canonical tip"), Has.Length.EqualTo(1));
+            Assert.That(copy!.Hash, Is.EqualTo(other.Hash));
+            Assert.That(probe.Calls, Is.EqualTo(1));
         }
     }
 
@@ -2325,7 +2363,8 @@ public class ArkivChainTests
     {
         ArkivConfig config = RabdiFixture.Config(_directory);
         config.ServedCopyAge = servedCopyAge;
-        return RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, RabdiFixture.BlockTreeOver(_tree), logManager, probe.Probe);
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        return RabdiFixture.OpenChain(config, new InitConfig { BaseDbPath = _directory }, _db, tree, logManager, probe.Probe).FollowedBy(tree, _tree);
     }
 
     /// <summary>Asks for a copy at <paramref name="minNumber"/> for a second; true when no copy was started meanwhile.</summary>

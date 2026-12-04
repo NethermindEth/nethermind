@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Nethermind.Api;
 using Nethermind.Arkiv.Native;
 using Nethermind.Arkiv.Sync;
+using Nethermind.Blockchain;
 using Nethermind.Blockchain.Synchronization;
 using Nethermind.Config;
 using Nethermind.Core;
@@ -56,11 +57,13 @@ public class ArkivStateSyncTests
         if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
     }
 
-    private ArkivChain Open(string name) =>
-        RabdiFixture.OpenChain(Path.Combine(_directory, name), new MemDb(), RabdiFixture.BlockTreeOver(_tree));
+    private ArkivChain Open(string name) => Open(name, new MemDb());
 
-    private ArkivChain Open(string name, IDb db) =>
-        RabdiFixture.OpenChain(Path.Combine(_directory, name), db, RabdiFixture.BlockTreeOver(_tree));
+    private ArkivChain Open(string name, IDb db)
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        return RabdiFixture.OpenChain(Path.Combine(_directory, name), db, tree).FollowedBy(tree, _tree);
+    }
 
     private static Block B(int number) => RabdiFixture.Blocks[number - 1];
 

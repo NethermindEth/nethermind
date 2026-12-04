@@ -50,6 +50,16 @@ public static class RabdiFixture
     }
 
     /// <summary>
+    /// Makes <paramref name="tree"/>'s canonical tip the block <paramref name="chain"/> records as its head, looked up in
+    /// <paramref name="blocks"/>, as a node's block tree is once it has processed that block.
+    /// </summary>
+    public static ArkivChain FollowedBy(this ArkivChain chain, IBlockTree tree, Dictionary<Hash256, Block> blocks)
+    {
+        tree.Head.Returns(_ => blocks.GetValueOrDefault(chain.Head.Hash));
+        return chain;
+    }
+
+    /// <summary>
     /// Opens an <see cref="ArkivChain"/> on Rabdi's genesis over a store in <paramref name="baseDbPath"/>; the test is
     /// skipped when the native library was not built (<c>-p:BuildArkivNative=true</c>), as Nethermind builds without Rust,
     /// and fails instead when <c>ARKIV_REQUIRE_NATIVE</c> is set (the Arkiv CI workflow). Blocks commit as they execute

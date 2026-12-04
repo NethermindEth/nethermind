@@ -2070,12 +2070,14 @@ public sealed class ArkivChain : IDisposable
                     return;
                 }
                 // A copy reopens at the block the store's head commit is tagged with, so it is made only when that is
-                // the recorded head, at its header's state root, and no adoption is unrecorded. After a block that
-                // changed nothing the commit is still tagged with an earlier block (the native side keeps unchanged
-                // blocks in memory only), and no copy is made until a block commits state.
+                // the recorded head, at its header's state root, no adoption is unrecorded, and the recorded head is
+                // the canonical tip or the parent of a held canonical tip (as for the registered reads). After a block
+                // that changed nothing the commit is still tagged with an earlier block (the native side keeps
+                // unchanged blocks in memory only), and no copy is made until a block commits state.
                 byte[] native = ArkivNative.Head(_handle);
                 Hash256 committed = NativeCommittedHash(native);
                 string? refusal = AdoptionUnrecorded() ? "the arkiv database has not recorded the block the store adopted yet"
+                    : !IsCanonicalView(number, hash) ? $"the recorded head {number} ({hash}) is not the canonical tip or the parent of a held canonical tip"
                     : committed != hash ? $"its files hold block {committed}, not the recorded head {number} ({hash})"
                     : _blockTree.Value.FindHeader(hash, BlockTreeLookupOptions.None)?.StateRoot != NativeHeadRoot(native) ? $"its state root is not the one block {number} ({hash}) names"
                     : null;
