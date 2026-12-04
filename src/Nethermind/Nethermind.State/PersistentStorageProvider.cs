@@ -215,6 +215,26 @@ internal sealed partial class PersistentStorageProvider(StateProvider stateProvi
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryGetJournalledTransactionStartValue(in StorageCell storageCell, int currentSnapshot, out UInt256 value)
     {
+        if (IsLastWritten(in storageCell, out int lastWritten))
+        {
+            Span<Change> changes = CollectionsMarshal.AsSpan(_changes);
+            ref Change last = ref changes[lastWritten];
+            if (lastWritten <= currentSnapshot)
+            {
+                value = last.Value;
+                return true;
+            }
+
+            if (last.OriginalIdx != -1)
+            {
+                value = changes[last.OriginalIdx].Value;
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
         ref HeadChange head = ref _intraBlockCache.GetValueRefOrNullRef(storageCell);
         if (!Unsafe.IsNullRef(ref head))
         {

@@ -102,6 +102,45 @@ public partial class StorageProviderTests(bool useFlat)
     }
 
     [Test]
+    public void Restored_rewrite_of_the_last_written_cell_reads_the_value_before_it()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        StorageCell other = new(ctx.Address1, 2);
+        provider.Set(cell, 1);
+        Snapshot snapshot = provider.TakeSnapshot();
+        provider.Set(cell, 2);
+        provider.Restore(snapshot);
+        provider.Set(other, 3);
+
+        provider.Get(cell, out UInt256 afterRestore);
+        provider.Set(cell, 4);
+        provider.Get(cell, out UInt256 rewritten);
+        Assert.That((afterRestore, rewritten), Is.EqualTo(((UInt256)1, (UInt256)4)));
+    }
+
+    [Test]
+    public void Original_of_the_last_written_cell_is_its_value_at_the_transaction_start()
+    {
+        using Context ctx = new(useFlat);
+        WorldState provider = BuildStorageProvider(ctx);
+        StorageCell cell = new(ctx.Address1, 1);
+        // As an SSTORE does: the current value before the original, which the first read captures.
+        provider.Get(cell, out _);
+        provider.Set(cell, 1);
+        provider.TakeSnapshot(newTransactionStart: true);
+        provider.Get(cell, out _);
+        provider.GetOriginal(cell, out UInt256 beforeWrite);
+        provider.Set(cell, 2);
+        provider.Set(cell, 3);
+
+        provider.Get(cell, out UInt256 current);
+        provider.GetOriginal(cell, out UInt256 afterWrites);
+        Assert.That((beforeWrite, afterWrites, current), Is.EqualTo(((UInt256)1, (UInt256)1, (UInt256)3)));
+    }
+
+    [Test]
     public void Committed_clear_restores_a_slot_rewritten_to_its_original_value()
     {
         using Context ctx = new(useFlat);
