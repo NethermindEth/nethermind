@@ -42,6 +42,9 @@ public sealed class EezDriver(
     /// <summary>Whether the loop sequences the rollup as well as following it.</summary>
     internal bool Sequences => sequencer is not null;
 
+    /// <summary>Whether the loop signs and publishes the heads once the follower is caught up.</summary>
+    internal bool Publishes => publisher is not null;
+
     /// <summary>Starts driving; the returned task runs until the node stops.</summary>
     /// <remarks>Every failure is handled inside: transient ones are retried, the rest stop the node.</remarks>
     public Task Start() => _running ??= Run(_cancellation.Token);

@@ -17,16 +17,9 @@ using Nethermind.State.Proofs;
 
 namespace Nethermind.Eez.Sequencer;
 
-/// <summary>Produces the blocks of an L1 slot that hold pool transactions: the Live and Future blocks.</summary>
-public interface ILiveBlockProducer
-{
-    /// <returns>The processed block on <paramref name="parent"/>, not yet inserted, or <see langword="null"/> when processing fails.</returns>
-    Block? Produce(BlockHeader parent, CancellationToken token);
-}
-
 /// <summary>
-/// Produces a block from the transaction pool with the header derivation rebuilds: every field
-/// <see cref="IDerivedHeaderRules"/> decides, an empty extra data and the configured beneficiary, both of which the
+/// Produces the blocks of an L1 slot that hold pool transactions, the Live and Future blocks, with the header derivation
+/// rebuilds: every field <see cref="IDerivedHeaderRules"/> decides, an empty extra data and the configured beneficiary, both of which the
 /// batch's DA carries. The pool's own rules keep system and blob transactions out, and the production executor
 /// leaves out a transaction that does not execute instead of failing the block. The block's transactions stay within
 /// the DA budget per block, so no calldata a user sends can grow a slot past what one batch settles.
@@ -35,10 +28,11 @@ public sealed class LiveBlockProducer(
     IBlockProducerEnvFactory envFactory,
     IDerivedHeaderRules headerRules,
     Address beneficiary,
-    int daBytesPerBlock) : ILiveBlockProducer
+    int daBytesPerBlock)
 {
     private readonly IBlockProducerEnv _env = envFactory.CreatePersistent();
 
+    /// <returns>The processed block on <paramref name="parent"/>, not yet inserted, or <see langword="null"/> when processing fails.</returns>
     public Block? Produce(BlockHeader parent, CancellationToken token)
     {
         (BlockHeader header, IReleaseSpec spec) = headerRules.Build(parent, beneficiary, [], Keccak.Zero);

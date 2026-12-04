@@ -141,15 +141,9 @@ public sealed class Rollup0SlotComposer(
 
             proved = new ProvedBlock[span.Count];
             Prove(cursor, span, proved);
-            ProveRequest request = new(context.RollupId, cursor.Number + 1, last.Number, batch, proved, Anchor: new Begin
-            {
-                RollupId = context.RollupId,
-                AnchorNumber = cursor.Number,
-                AnchorHash = ByteString.CopyFrom(cursor.Hash!.Bytes),
-                AnchorStateRoot = ByteString.CopyFrom(cursor.StateRoot!.Bytes),
-            });
+            ProveRequest request = new(context.RollupId, cursor.Number + 1, last.Number, batch, Anchor(cursor), Array.ConvertAll(proved, StreamingEvidence.Block));
             QuorumRegistration registration = await registrations.Read(quorum.Attesters, token);
-            check.Check(request, registration, quorum.Attesters);
+            check.Check(request, proved, registration, quorum.Attesters);
             await settlement.Settle(request, registration, last, target, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -172,6 +166,15 @@ public sealed class Rollup0SlotComposer(
             }
         }
     }
+
+    /// <summary>The block a window after <paramref name="cursor"/> executes on.</summary>
+    private Begin Anchor(BlockHeader cursor) => new()
+    {
+        RollupId = context.RollupId,
+        AnchorNumber = cursor.Number,
+        AnchorHash = ByteString.CopyFrom(cursor.Hash!.Bytes),
+        AnchorStateRoot = ByteString.CopyFrom(cursor.StateRoot!.Bytes),
+    };
 
     /// <summary>
     /// The longest start of <paramref name="span"/> that ends on the slot grid of its last block and fits one batch's

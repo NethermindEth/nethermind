@@ -53,14 +53,15 @@ public class ProvingTests
         LocalSettlementCheck check = new(provider, context, LimboLogs.Instance, rules);
         IAttester attester = Substitute.For<IAttester>();
         attester.ProofSystem.Returns(context.ProofSystem);
-        ProveRequest request = RecordedRequest();
+        ProvedBlock[] blocks = RecordedBlocks();
+        ProveRequest request = RecordedRequest(blocks);
         if (skipConsensusLayerCalls)
         {
-            Assert.That(() => check.Check(request, Registration(oracle), [attester]), Throws.Nothing);
+            Assert.That(() => check.Check(request, blocks, Registration(oracle), [attester]), Throws.Nothing);
         }
         else
         {
-            Assert.That(() => check.Check(request, Registration(oracle), [attester]),
+            Assert.That(() => check.Check(request, blocks, Registration(oracle), [attester]),
                 Throws.TypeOf<InvalidOperationException>().With.Message.EqualTo("consensus transition consulted"));
         }
     }
@@ -86,7 +87,7 @@ public class ProvingTests
             Assert.That((server.Prover.Methods.Single(), server.Prover.IdentityHeaders.Single()), Is.EqualTo(("/prove.v1.Prover/ProveStream", false)),
                 "Rollup0 streams on prove.v1, which binds no validation identity");
             Assert.That(frames[0].Begin, Is.EqualTo(request.Anchor), "the window begins on its anchor");
-            Assert.That(frames[1..^1].Select(static f => f.Block.Data.Number), Is.EqualTo(request.Blocks.Select(static b => b.Number)), "one Block frame per block, in order");
+            Assert.That(frames[1..^1].Select(static f => f.Block.Data), Is.EqualTo(request.Evidence), "one Block frame per block, in order, as the spec built it");
             Assert.That(frames[^1].Finalize.Settlement.AbiCalldata.ToByteArray(), Is.EqualTo(EezCalldata.EncodePostAndVerifyBatch(request.For(proofSystem).Batch)),
                 "Finalize carries the proofless batch the attester signs");
             Assert.That((frames[^1].Finalize.Settlement.Blobs.Count, frames[^1].Finalize.Settlement.PostingContext), Is.EqualTo((0, (L1PostingContext?)null)),
@@ -329,25 +330,28 @@ public class ProvingTests
     private static AttestationQuorum Quorum(RollupTiming timing, params IAttester[] attesters) =>
         new(attesters, new ProveRetry(timing, Timestamper.Default), TimeSpan.Zero, LimboLogs.Instance);
 
-    private static ProveRequest RecordedRequest()
+    private static ProvedBlock[] RecordedBlocks() => StatelessFixtures.ReadJson(Window, "blocks.json").EnumerateArray().Select(static e =>
+    {
+        ulong number = e.GetProperty("number").GetUInt64();
+        return new ProvedBlock(number, new Hash256(e.GetProperty("hash").GetString()!), new Hash256(e.GetProperty("parent_hash").GetString()!),
+            StatelessFixtures.ReadBlock(Window, $"block-{number}.rlp.hex"), StatelessFixtures.ReadWitness(Window, $"witness-{number}.json"));
+    }).ToArray();
+
+    private static ProveRequest RecordedRequest() => RecordedRequest(RecordedBlocks());
+
+    private static ProveRequest RecordedRequest(ProvedBlock[] blocks)
     {
         JsonElement oracle = StatelessFixtures.ReadJson(Window, "oracle.json");
         PostBatch mined = EezCalldata.DecodePostAndVerifyBatch(StatelessFixtures.ReadPostBatch(Window));
-        ProvedBlock[] blocks = StatelessFixtures.ReadJson(Window, "blocks.json").EnumerateArray().Select(static e =>
-        {
-            ulong number = e.GetProperty("number").GetUInt64();
-            return new ProvedBlock(number, new Hash256(e.GetProperty("hash").GetString()!), new Hash256(e.GetProperty("parent_hash").GetString()!),
-                StatelessFixtures.ReadBlock(Window, $"block-{number}.rlp.hex"), StatelessFixtures.ReadWitness(Window, $"witness-{number}.json"));
-        }).ToArray();
         ulong rollupId = oracle.GetProperty("rollup_id").GetUInt64();
         Begin anchor = new() { RollupId = rollupId, AnchorNumber = blocks[0].Number - 1, AnchorHash = ByteString.CopyFrom(blocks[0].ParentHash.Bytes) };
-        return new ProveRequest(rollupId, blocks[0].Number, blocks[^1].Number, mined with { Proofs = [] }, blocks, Anchor: anchor);
+        return new ProveRequest(rollupId, blocks[0].Number, blocks[^1].Number, mined with { Proofs = [] }, anchor, Array.ConvertAll(blocks, StreamingEvidence.Block));
     }
 
     private static QuorumRegistration Registration(JsonElement oracle) => new(1, [new ValueHash256(oracle.GetProperty("proof_system_vkey").GetString()!)]);
 
     private static ProveRequest SyntheticRequest() =>
-        new(1, 1, 1, AnchorBatch.Build(1, Keccak.Compute("settled").ValueHash256, Keccak.Compute("last").ValueHash256, [new DaBlock(Address.Zero, [], [])], []), []);
+        new(1, 1, 1, AnchorBatch.Build(1, Keccak.Compute("settled").ValueHash256, Keccak.Compute("last").ValueHash256, [new DaBlock(Address.Zero, [], [])], []), new Begin(), []);
 
     private static QuorumRegistration Keys(int attesters, int threshold) =>
         new(threshold, [.. Enumerable.Range(1, attesters).Select(static i => Keccak.Compute($"key {i}").ValueHash256)]);

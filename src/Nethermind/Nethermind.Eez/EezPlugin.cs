@@ -48,7 +48,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         EnsureEezGenesis(chainSpec, Rules);
         ProfileModule.ValidateRoles();
         EnsureFollowerConfig(eezConfig);
-        EnsurePeerSyncConfig(eezConfig, Rules);
+        EnsurePeerSyncConfig(eezConfig);
         if (eezConfig.SnapBootstrapEnabled)
             EnsureSnapBootstrapConfig(eezConfig, Rules, api.Config<ISyncConfig>(), initConfig, api.Config<IJsonRpcConfig>());
         EnsureSequencerConfig(eezConfig, api.Config<IKeyStoreConfig>());
@@ -139,7 +139,7 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         }
     }
 
-    internal static void EnsurePeerSyncConfig(IEezConfig config, EezChainRules rules)
+    internal static void EnsurePeerSyncConfig(IEezConfig config)
     {
         if (!config.PeerSyncEnabled)
         {
@@ -151,7 +151,6 @@ public abstract class EezPlugin(ChainSpec chainSpec, IEezConfig eezConfig, IInit
         string? violation = config switch
         {
             { FollowerEnabled: false } => "requires an L1 follower",
-            _ when !rules.UsesRollup0NativeTransactions => "requires the Rollup0 0x45 peer profile",
             { SequencerEnabled: true, SequencerHeadKeyFile: null or "" } => $"requires {nameof(IEezConfig)}.{nameof(IEezConfig.SequencerHeadKeyFile)} on a sequencer",
             { SequencerEnabled: false, SequencerHeadKeyFile: { Length: > 0 } } => "signs heads only on a sequencer",
             { SnapBootstrapEnabled: true } => "cannot run during static SNAP bootstrap",

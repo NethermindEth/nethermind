@@ -20,8 +20,10 @@ using Nethermind.Core.Test.Builders;
 using Nethermind.Eez.Execution.Settlement.RollupX;
 using Nethermind.Eez.Prove.V2;
 using Nethermind.Eez.Proving;
+using NSubstitute;
 using NUnit.Framework;
 using BlockWitness = Nethermind.Eez.Prove.BlockWitness;
+using InboundFailure = Nethermind.Eez.Prove.InboundFailure;
 using OutboundFailure = Nethermind.Eez.Prove.OutboundFailure;
 using ProveFailure = Nethermind.Eez.Prove.ProveFailure;
 
@@ -50,22 +52,79 @@ public class StreamingProverTests
             Throws.TypeOf<ProveException>());
     }
 
-    [TestCase(StatusCode.FailedPrecondition, true, ProveFailureKind.Actionable, TestName = "Prove_RefusalNamingAnEffect_IsActionable")]
-    [TestCase(StatusCode.FailedPrecondition, false, ProveFailureKind.Backend, TestName = "Prove_RefusalWithoutDetails_RefusesTheBatch")]
-    [TestCase(StatusCode.Unavailable, true, ProveFailureKind.Retryable, TestName = "Prove_UnavailableWithDetails_IsRetryable")]
-    public async Task Prove_ProverRejectsABlock_ClassifiesTheRejection(StatusCode code, bool details, ProveFailureKind expected)
+    private static readonly ValueHash256 RefusedHash = Keccak.Compute("refused").ValueHash256;
+
+    private static IEnumerable<TestCaseData> Rejections()
     {
-        ValueHash256 hash = Keccak.Compute("outbound").ValueHash256;
-        ProveFailure failure = new() { Outbound = new OutboundFailure { TransactionIndex = 3, TransactionHash = ByteString.CopyFrom(hash.Bytes) } };
-        Server server = new(answerAfter: 1, frame => new ServerFrame
+        ByteString outbound = new ProveFailure { Outbound = new OutboundFailure { TransactionIndex = 3, TransactionHash = ByteString.CopyFrom(RefusedHash.Bytes) } }.ToByteString();
+        ByteString inbound = new ProveFailure { Inbound = new InboundFailure { EntryIndex = 5, EntryHash = ByteString.CopyFrom(RefusedHash.Bytes) } }.ToByteString();
+        ByteString shortHash = new ProveFailure { Inbound = new InboundFailure { EntryIndex = 5, EntryHash = ByteString.CopyFrom(new byte[31]) } }.ToByteString();
+        ByteString garbage = ByteString.CopyFrom(0xff, 0xff, 0xff);
+        yield return new TestCaseData(false, StatusCode.FailedPrecondition, outbound, ProveFailureKind.Actionable, new RefusedEffect(true, 3, RefusedHash))
+            .SetName("Prove_RefusalNamingAnOutboundEffect_IsActionable");
+        yield return new TestCaseData(false, StatusCode.FailedPrecondition, inbound, ProveFailureKind.Actionable, new RefusedEffect(false, 5, RefusedHash))
+            .SetName("Prove_RefusalNamingAnInboundEntry_IsActionable");
+        yield return new TestCaseData(false, StatusCode.FailedPrecondition, shortHash, ProveFailureKind.Backend, null)
+            .SetName("Prove_RefusalWithA31ByteHash_RefusesTheBatch");
+        yield return new TestCaseData(false, StatusCode.FailedPrecondition, garbage, ProveFailureKind.Backend, null)
+            .SetName("Prove_RefusalWithGarbageDetails_RefusesTheBatch");
+        yield return new TestCaseData(false, StatusCode.FailedPrecondition, ByteString.Empty, ProveFailureKind.Backend, null)
+            .SetName("Prove_RefusalWithoutDetails_RefusesTheBatch");
+        yield return new TestCaseData(false, StatusCode.Unavailable, outbound, ProveFailureKind.Retryable, null)
+            .SetName("Prove_UnavailableWithDetails_IsRetryable");
+        yield return new TestCaseData(false, StatusCode.ResourceExhausted, ByteString.Empty, ProveFailureKind.Backend, null)
+            .SetName("Prove_V1ResourceExhausted_RefusesTheBatch");
+        yield return new TestCaseData(true, StatusCode.ResourceExhausted, ByteString.Empty, ProveFailureKind.Retryable, null)
+            .SetName("Prove_V2ResourceExhausted_IsRetryable");
+        yield return new TestCaseData(false, StatusCode.NotFound, ByteString.Empty, ProveFailureKind.Retryable, null)
+            .SetName("Prove_V1SessionNotFound_IsRetryable");
+        yield return new TestCaseData(true, StatusCode.NotFound, ByteString.Empty, ProveFailureKind.Backend, null)
+            .SetName("Prove_V2SessionNotFound_RefusesTheBatch");
+    }
+
+    [TestCaseSource(nameof(Rejections))]
+    [CancelAfter(10_000)]
+    public async Task Prove_ProverRejectsABlock_ClassifiesTheRejection(bool v2, StatusCode code, ByteString details, ProveFailureKind expected,
+        RefusedEffect? refused, CancellationToken token)
+    {
+        Server server = new(answerAfter: 1, frame => new ServerFrame { Rejected = new Rejected { Code = (int)code, Message = "refused", Details = details } });
+
+        ProveException e = (await Assert.ThrowsAsync<ProveException>(() =>
+            new StreamingProver(server, v2 ? ProveService.V2 : ProveService.V1).Prove(Request(1), v2 ? ByteString.Empty : null, token)))!;
+
+        Assert.That((e.Kind, e.Refused), Is.EqualTo((expected, refused)), "the effect a prover names in the Rejected details lets the composer drop it");
+    }
+
+    [TestCase(false, StatusCode.FailedPrecondition, true, ProveFailureKind.Actionable, TestName = "Failure_V1RefusalWithStatusDetails_IsActionable")]
+    [TestCase(false, StatusCode.FailedPrecondition, false, ProveFailureKind.Backend, TestName = "Failure_V1RefusalWithoutStatusDetails_RefusesTheBatch")]
+    [TestCase(false, StatusCode.ResourceExhausted, false, ProveFailureKind.Backend, TestName = "Failure_V1ResourceExhausted_RefusesTheBatch")]
+    [TestCase(true, StatusCode.ResourceExhausted, false, ProveFailureKind.Retryable, TestName = "Failure_V2ResourceExhausted_IsRetryable")]
+    [TestCase(false, StatusCode.Aborted, false, ProveFailureKind.Retryable, TestName = "Failure_V1Aborted_IsRetryable")]
+    [TestCase(false, StatusCode.DeadlineExceeded, false, ProveFailureKind.Retryable, TestName = "Failure_V1DeadlineExceeded_IsRetryable")]
+    public void Failure_CallFails_ClassifiesTheStatus(bool v2, StatusCode code, bool details, ProveFailureKind expected)
+    {
+        ProveFailure failure = new() { Outbound = new OutboundFailure { TransactionIndex = 3, TransactionHash = ByteString.CopyFrom(RefusedHash.Bytes) } };
+        Metadata trailers = details ? new Metadata { { StreamingProver.StatusDetailsTrailer, failure.ToByteArray() } } : [];
+        StreamingProver prover = new(Substitute.For<CallInvoker>(), v2 ? ProveService.V2 : ProveService.V1);
+
+        ProveException e = (ProveException)prover.Failure(new RpcException(new Status(code, "refused"), trailers), "Prove 1-1", CancellationToken.None);
+
+        Assert.That((e.Kind, e.Refused), Is.EqualTo((expected, expected == ProveFailureKind.Actionable ? new RefusedEffect(true, 3, RefusedHash) : (RefusedEffect?)null)),
+            "a prove.v1 refusal carries its ProveFailure in the grpc-status-details-bin trailer");
+    }
+
+    [Test]
+    public void Printable_ProverMessage_IsCutAndEscaped()
+    {
+        string printable = StreamingProver.Printable("line\nforged\u001b[31m" + new string('a', 1_000));
+
+        using (Assert.EnterMultipleScope())
         {
-            Rejected = new Rejected { Code = (int)code, Message = "refused", Details = details ? failure.ToByteString() : ByteString.Empty },
-        });
-
-        ProveException e = (await Assert.ThrowsAsync<ProveException>(() => new StreamingProver(server, ProveService.V1).Prove(Request(1), null, CancellationToken.None)))!;
-
-        Assert.That((e.Kind, e.Refused), Is.EqualTo((expected, expected == ProveFailureKind.Actionable ? new RefusedEffect(true, 3, hash) : (RefusedEffect?)null)),
-            "the effect a prover names in the Rejected details lets the composer drop it");
+            Assert.That(printable, Does.StartWith("line\\u000aforged\\u001b[31m"));
+            Assert.That(printable, Has.Length.EqualTo(StreamingProver.MaxMessageLength + 2 * 5 + 3));
+            Assert.That(printable, Does.EndWith("..."));
+            Assert.That(printable.Any(char.IsControl), Is.False);
+        }
     }
 
     [Test]
@@ -81,9 +140,9 @@ public class StreamingProverTests
         await app.StartAsync();
         using StreamingAttester attester = new(GrpcChannel.ForAddress("http://localhost", new GrpcChannelOptions { HttpHandler = app.GetTestServer().CreateHandler() }),
             ProveService.V2, TestItem.AddressA, TestItem.AddressB);
-        ProveRequest request = new(1, 1, 1, RollupXAnchorBatch.Build(1, Keccak.Zero, Keccak.Zero, 1, [TestItem.AddressA]), [],
-            new RollupXEvidence(new Begin(), [new BlockWitness { Number = 1, Hash = ByteString.CopyFrom(new byte[32]) }],
-                new ShardBlobNetworkWrapper([new byte[1]], [], [], ProofVersion.V1), [Keccak.Compute("blob")], new L1PostingContext()));
+        ProveRequest request = new(1, 1, 1, RollupXAnchorBatch.Build(1, Keccak.Zero, Keccak.Zero, 1, [TestItem.AddressA]), new Begin(),
+            [new BlockWitness { Number = 1, Hash = ByteString.CopyFrom(new byte[32]) }],
+            new BlobSettlement(new ShardBlobNetworkWrapper([new byte[1]], [], [], ProofVersion.V1), [Keccak.Compute("blob")], new L1PostingContext()));
 
         Assert.That(() => attester.Prove(request, CancellationToken.None), Throws.TypeOf<ProveException>());
         await attester.Capabilities(CancellationToken.None);

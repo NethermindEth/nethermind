@@ -32,6 +32,9 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
         if (config.SequencerEnabled && !rules.UsesRollup0NativeTransactions)
             throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.SequencerEnabled)} produces the 0x45 blocks of " +
                 $"{nameof(IEezConfig)}.{nameof(IEezConfig.Rollup0NativeSystemTransactions)}.", ExitCodes.ConflictingConfigurations);
+        if (config.PeerSyncEnabled && !rules.UsesRollup0NativeTransactions)
+            throw new InvalidConfigurationException($"{nameof(IEezConfig)}.{nameof(IEezConfig.PeerSyncEnabled)} carries the 0x45 blocks of " +
+                $"{nameof(IEezConfig)}.{nameof(IEezConfig.Rollup0NativeSystemTransactions)}.", ExitCodes.ConflictingConfigurations);
     }
 
     public override void RegisterTransactionTypes(INethermindApi api)
@@ -76,7 +79,7 @@ internal sealed class Rollup0Module(IEezConfig config, EezChainRules rules) : Ee
             .AddDatabase(WitnessStore.DbName, WitnessStore.DbName, "eezWitnesses")
             .AddSingleton<IWitnessStore, WitnessStore>()
             .AddSingleton<IWitnessRecorder, WitnessRecorder>()
-            .AddSingleton<ILiveBlockProducer, IBlockProducerEnvFactory, IDerivedHeaderRules>((envFactory, headerRules) =>
+            .AddSingleton<LiveBlockProducer, IBlockProducerEnvFactory, IDerivedHeaderRules>((envFactory, headerRules) =>
                 new LiveBlockProducer(envFactory, headerRules, beneficiary,
                     PostBatchGas.DaBytesPerBlock(config.MaxPostBatchGas, config.RollupId, beneficiary, config.Provers.Length, timing.K)))
             .AddSingleton<ISequencedBlocks, SequencedBlocks>()

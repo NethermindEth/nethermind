@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -23,17 +25,22 @@ internal sealed record StreamingProveRequest(Begin Begin, IReadOnlyList<BlockWit
 
 /// <summary>The gRPC service an attester serves <c>ProveStream</c> on; the frames are the same in both.</summary>
 /// <param name="Capabilities">Whether the service advertises its limits and binds sessions to its validation identity.</param>
-internal readonly record struct ProveService(string Name, bool Capabilities)
+/// <param name="RetriesExhausted">Whether a prover out of resources may take the same request later.</param>
+internal readonly record struct ProveService(string Name, bool Capabilities, bool RetriesExhausted)
 {
-    public static ProveService V1 => new("prove.v1.Prover", false);
+    public static ProveService V1 => new("prove.v1.Prover", false, false);
 
-    public static ProveService V2 => new("prove.v2.Prover", true);
+    public static ProveService V2 => new("prove.v2.Prover", true, true);
 }
 
 /// <summary>A <c>ProveStream</c> client running the baseline flow: one stream per range, Begin, every Block, Finalize.</summary>
 internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
 {
     internal const string ValidationIdentityHeader = "eez-validation-identity-bin";
+    internal const string StatusDetailsTrailer = "grpc-status-details-bin";
+
+    /// <summary>The most characters of a prover's message that reach the log.</summary>
+    internal const int MaxMessageLength = 256;
 
     /// <summary>The most frames written ahead of their answers.</summary>
     internal const int MaxInFlight = 32;
@@ -58,7 +65,7 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
         using CancellationTokenSource abort = CancellationTokenSource.CreateLinkedTokenSource(token);
         using AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call = invoker.AsyncDuplexStreamingCall(_proveStream, null, new CallOptions(headers, cancellationToken: abort.Token));
         using SemaphoreSlim window = new(MaxInFlight);
-        Session session = new(call);
+        Session session = new(call, this);
         Task sending = Task.CompletedTask;
         try
         {
@@ -118,24 +125,53 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
         }
     }
 
-    internal static Exception Failure(RpcException e, string call, CancellationToken token) =>
-        e.StatusCode == StatusCode.Cancelled && token.IsCancellationRequested
-            ? new OperationCanceledException($"{call} was cancelled.", e, token)
-            : new ProveException(Kind(e.StatusCode), $"{call}: {e.StatusCode} {e.Status.Detail}");
+    /// <summary>A refusal naming one effect, in the status details, lets the composer drop it; any other failure is classified by its status.</summary>
+    internal Exception Failure(RpcException e, string call, CancellationToken token)
+    {
+        if (e.StatusCode == StatusCode.Cancelled && token.IsCancellationRequested)
+        {
+            return new OperationCanceledException($"{call} was cancelled.", e, token);
+        }
 
-    private static ProveFailureKind Kind(StatusCode code) =>
-        code is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Aborted or StatusCode.ResourceExhausted
+        byte[]? details = e.Trailers.GetValueBytes(StatusDetailsTrailer);
+        return Classify(e.StatusCode, details is null ? ByteString.Empty : ByteString.CopyFrom(details), $"{call}: {e.StatusCode} {Printable(e.Status.Detail)}");
+    }
+
+    private ProveFailureKind Kind(StatusCode code) =>
+        code is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Aborted
+            || code == StatusCode.ResourceExhausted && service.RetriesExhausted
             ? ProveFailureKind.Retryable
             : ProveFailureKind.Backend;
 
-    /// <summary>A refusal naming one effect lets the composer drop it; any other refusal is classified by its status.</summary>
-    private static ProveException Rejection(ulong request, Rejected rejected)
-    {
-        StatusCode code = (StatusCode)rejected.Code;
-        string message = $"The prover rejected request {request}: {code} {rejected.Message}";
-        return code == StatusCode.FailedPrecondition && Refused(rejected.Details) is { } refused
+    private ProveException Classify(StatusCode code, ByteString details, string message) =>
+        code == StatusCode.FailedPrecondition && Refused(details) is { } refused
             ? new ProveException(ProveFailureKind.Actionable, message, refused)
             : new ProveException(Kind(code), message);
+
+    /// <summary>A rejected frame, classified as a failed call is; on <c>prove.v1</c> a session the prover no longer holds is retried.</summary>
+    private ProveException Rejection(ulong request, Rejected rejected)
+    {
+        StatusCode code = (StatusCode)rejected.Code;
+        string message = $"The prover rejected request {request}: {code} {Printable(rejected.Message)}";
+        return code == StatusCode.NotFound && !service.Capabilities
+            ? new ProveException(ProveFailureKind.Retryable, message)
+            : Classify(code, rejected.Details, message);
+    }
+
+    /// <summary>The prover's text, cut short and with control characters escaped, so it cannot forge or flood log lines.</summary>
+    internal static string Printable(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        bool cut = text.Length > MaxMessageLength;
+        StringBuilder printable = new(Math.Min(text.Length, MaxMessageLength) + 8);
+        foreach (char c in cut ? text.AsSpan(0, MaxMessageLength) : text.AsSpan())
+        {
+            if (char.IsControl(c)) printable.Append(CultureInfo.InvariantCulture, $"\\u{(int)c:x4}");
+            else printable.Append(c);
+        }
+
+        if (cut) printable.Append("...");
+        return printable.ToString();
     }
 
     private static RefusedEffect? Refused(ByteString details)
@@ -161,7 +197,7 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
         };
     }
 
-    private sealed class Session(AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call)
+    private sealed class Session(AsyncDuplexStreamingCall<ClientFrame, ServerFrame> call, StreamingProver prover)
     {
         private ByteString _id = ByteString.Empty;
         private ulong _epoch;
@@ -192,7 +228,7 @@ internal sealed class StreamingProver(CallInvoker invoker, ProveService service)
             {
                 { RequestId: var id } when id != request =>
                     throw new ProveException(ProveFailureKind.Backend, $"The prover answered request {id} instead of {request}."),
-                { KindCase: ServerFrame.KindOneofCase.Rejected } => throw Rejection(request, response.Rejected),
+                { KindCase: ServerFrame.KindOneofCase.Rejected } => throw prover.Rejection(request, response.Rejected),
                 _ when response.KindCase != expected =>
                     throw new ProveException(ProveFailureKind.Backend, $"The prover answered request {request} with {response.KindCase} instead of {expected}."),
                 _ => response,
@@ -325,7 +361,7 @@ internal sealed class SessionQuorum
     }
 }
 
-/// <summary>An attester behind <c>ProveStream</c>: RollupX windows with their streamed evidence and blobs, Rollup0 windows with their witnesses.</summary>
+/// <summary>An attester behind <c>ProveStream</c>, sent each window as its spec built it.</summary>
 /// <remarks>The capabilities are the ones the attester advertises, read once.</remarks>
 internal sealed class StreamingAttester(GrpcChannel channel, ProveService service, Address proofSystem, Address signer) : IAttester, IDisposable
 {
@@ -347,6 +383,8 @@ internal sealed class StreamingAttester(GrpcChannel channel, ProveService servic
 
     public Address Signer => signer;
 
+    internal ProveService Service => service;
+
     /// <summary>The attesters of the configured <c>url=attester=proofSystem</c> entries, all on <paramref name="service"/>.</summary>
     public static StreamingAttester[] For(string[] provers, ProveService service)
     {
@@ -362,43 +400,31 @@ internal sealed class StreamingAttester(GrpcChannel channel, ProveService servic
 
     public async Task<byte[]> Prove(ProveRequest request, CancellationToken token)
     {
-        StreamingProveRequest stream = request.RollupX is { } evidence ? RollupX(request, evidence) : Rollup0(request);
         ByteString? identity = service.Capabilities ? (_capabilities ?? await Capabilities(token)).ValidationIdentity : null;
-        Proof proof = await _prover.Prove(stream, identity, token);
+        Proof proof = await _prover.Prove(new StreamingProveRequest(request.Anchor, request.Evidence, Finalize(request)), identity, token);
         return proof.Proof_.ToByteArray();
     }
 
-    private static StreamingProveRequest RollupX(ProveRequest request, RollupXEvidence evidence)
+    private static Finalize Finalize(ProveRequest request)
     {
-        Finalize finalize = Finalize(request, evidence.Blocks[^1].Hash);
-        finalize.Settlement.PostingContext = evidence.Posting;
-        foreach (byte[] blob in evidence.Sidecar.Blobs)
+        Finalize finalize = new()
         {
-            finalize.Settlement.Blobs.Add(UnsafeByteOperations.UnsafeWrap(blob));
+            FromBlock = request.FromBlock,
+            ToBlock = request.ToBlock,
+            TerminalHash = request.Evidence[^1].Hash,
+            Settlement = new SettlementInput { AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(request.Batch)) },
+        };
+        if (request.Blobs is { } blobs)
+        {
+            finalize.Settlement.PostingContext = blobs.Posting;
+            foreach (byte[] blob in blobs.Sidecar.Blobs)
+            {
+                finalize.Settlement.Blobs.Add(UnsafeByteOperations.UnsafeWrap(blob));
+            }
         }
 
-        return new StreamingProveRequest(evidence.Begin, evidence.Blocks, finalize);
+        return finalize;
     }
-
-    private static StreamingProveRequest Rollup0(ProveRequest request)
-    {
-        Begin anchor = request.Anchor ?? throw new ProveException(ProveFailureKind.Backend, "A Rollup0 window needs the anchor it executes on.");
-        BlockWitness[] blocks = new BlockWitness[request.Blocks.Count];
-        for (int i = 0; i < blocks.Length; i++)
-        {
-            blocks[i] = StreamingEvidence.Block(request.Blocks[i]);
-        }
-
-        return new StreamingProveRequest(anchor, blocks, Finalize(request, blocks[^1].Hash));
-    }
-
-    private static Finalize Finalize(ProveRequest request, ByteString terminalHash) => new()
-    {
-        FromBlock = request.FromBlock,
-        ToBlock = request.ToBlock,
-        TerminalHash = terminalHash,
-        Settlement = new SettlementInput { AbiCalldata = ByteString.CopyFrom(EezCalldata.EncodePostAndVerifyBatch(request.Batch)) },
-    };
 
     /// <summary>Reads the attester's capabilities afresh, which later sessions then carry the validation identity of.</summary>
     /// <exception cref="ProveException">The attester does not answer.</exception>
@@ -410,7 +436,7 @@ internal sealed class StreamingAttester(GrpcChannel channel, ProveService servic
         }
         catch (RpcException e)
         {
-            throw StreamingProver.Failure(e, "Capabilities", token);
+            throw _prover.Failure(e, "Capabilities", token);
         }
     }
 

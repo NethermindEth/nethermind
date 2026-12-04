@@ -80,10 +80,33 @@ public class Rollup0SlotComposerTests
     }
 
     [Test]
+    public async Task Compose_OnTime_ProvesFromTheCursorAsTheAnchor()
+    {
+        BlockHeader cursor = await _blocks.Live(_heads.Head, _heads, CancellationToken.None);
+        await _heads.AdvanceSafe(cursor);
+        BlockHeader parent = await _blocks.Live(_heads.Head, _heads, CancellationToken.None);
+        IAttester attester = Signing();
+
+        await Composer(attester: attester).Compose(parent, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
+
+        ProveRequest request = attester.ReceivedCalls().Where(static c => c.GetMethodInfo().Name == nameof(IAttester.Prove))
+            .Select(static c => (ProveRequest)c.GetArguments()[0]!).Single();
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That((request.Anchor.RollupId, request.Anchor.AnchorNumber), Is.EqualTo((RollupId, cursor.Number)), "the stream begins on the cursor");
+            Assert.That(request.Anchor.AnchorHash.ToByteArray(), Is.EqualTo(cursor.Hash!.BytesToArray()));
+            Assert.That(request.Anchor.AnchorStateRoot.ToByteArray(), Is.EqualTo(cursor.StateRoot!.BytesToArray()));
+            Assert.That((request.FromBlock, request.ToBlock), Is.EqualTo((cursor.Number + 1, 3UL)));
+            Assert.That(request.Evidence.Select(static block => block.Number), Is.EqualTo(new ulong[] { 2, 3 }), "every block after the cursor is streamed");
+            Assert.That(request.Blobs, Is.Null, "a Rollup0 batch carries no blobs");
+        }
+    }
+
+    [Test]
     public async Task Compose_BatchFailsTheLocalCheck_PostsNothing()
     {
         IBatchCheck check = Substitute.For<IBatchCheck>();
-        check.When(static c => c.Check(Arg.Any<ProveRequest>(), Arg.Any<QuorumRegistration>(), Arg.Any<IReadOnlyList<IAttester>>()))
+        check.When(static c => c.Check(Arg.Any<ProveRequest>(), Arg.Any<IReadOnlyList<ProvedBlock>>(), Arg.Any<QuorumRegistration>(), Arg.Any<IReadOnlyList<IAttester>>()))
             .Do(static _ => throw new EezSettlementException("the span does not settle"));
 
         BlockHeader sync = await Composer(check: check).Compose(_heads.Head, SlotPlan.Steady(Pinned, 10), _heads, CancellationToken.None);
@@ -221,9 +244,10 @@ public class Rollup0SlotComposerTests
         _witnesses.Received(1).ForgetThrough(1);
     }
 
-    private Rollup0SlotComposer Composer(ulong maxBlocksPerBatch = 300, ulong maxPostBatchGas = PostBatchGas.DefaultLimit, IBatchCheck? check = null)
+    private Rollup0SlotComposer Composer(ulong maxBlocksPerBatch = 300, ulong maxPostBatchGas = PostBatchGas.DefaultLimit, IBatchCheck? check = null,
+        IAttester? attester = null)
     {
-        AttestationQuorum quorum = new([Signing()], new ProveRetry(Timing, Timestamper.Default), TimeSpan.Zero, LimboLogs.Instance);
+        AttestationQuorum quorum = new([attester ?? Signing()], new ProveRetry(Timing, Timestamper.Default), TimeSpan.Zero, LimboLogs.Instance);
         return new(_chain, _blocks, _witnesses, new SequencerSettlement(_ledger, quorum, _poster, _witnesses, LimboLogs.Instance), quorum,
             _registrations, check ?? Substitute.For<IBatchCheck>(), DerivedChain.Context with { RollupId = RollupId }, Timing,
             new ComposerSettings(maxBlocksPerBatch, maxPostBatchGas, Beneficiary), LimboLogs.Instance);

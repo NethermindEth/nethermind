@@ -66,13 +66,13 @@ public class RollupXDevnetTests
         (ProveRequest request, BundleTarget target) = await devnet.Window(anchor, terminal);
         PostBatch batch = AttestationQuorum.Attested(request.Batch, RollupId, await devnet.Attest(request));
 
-        RollupXEvidence evidence = request.RollupX!;
-        PostBatchPoster poster = devnet.Poster(batch, evidence.Posting.ChainId);
-        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), evidence.Sidecar, devnet.Token);
+        BlobSettlement blobs = request.Blobs!;
+        PostBatchPoster poster = devnet.Poster(batch, blobs.Posting.ChainId);
+        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), blobs.Sidecar, devnet.Token);
         TimeSpan lead = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) - TimeSpan.FromMilliseconds(7_500) - DateTimeOffset.UtcNow;
         if (lead > TimeSpan.Zero) await Task.Delay(lead, devnet.Token);
         ulong block = await poster.Submit(signed, target, devnet.Token);
-        PostResult result = await poster.Observe(signed.Hash, block, target, new ValueHash256(evidence.Blocks[^1].Hash.Span), devnet.Token);
+        PostResult result = await poster.Observe(signed.Hash, block, target, new ValueHash256(request.Evidence[^1].Hash.Span), devnet.Token);
 
         Assert.That(result, Is.EqualTo(new PostResult(PostOutcome.Settled, target.Block)), $"batch {signed.Hash} settles block {terminal}");
     }
@@ -164,8 +164,8 @@ public class RollupXDevnetTests
                 AnchorStateRoot = ByteString.CopyFrom(anchorBlock.StateRoot!.Bytes),
             };
             (ShardBlobNetworkWrapper sidecar, Hash256[] versionedHashes) = PostBatchPoster.Sidecar(blobs, ProofVersion.V1);
-            RollupXEvidence evidence = new(begin, witnesses, sidecar, versionedHashes, posting);
-            return (new ProveRequest(RollupId, anchor + 1, terminal, batch, [], evidence), new BundleTarget((ulong)parent.Number + 1, timestamp));
+            return (new ProveRequest(RollupId, anchor + 1, terminal, batch, begin, witnesses, new BlobSettlement(sidecar, versionedHashes, posting)),
+                new BundleTarget((ulong)parent.Number + 1, timestamp));
         }
 
         /// <returns>A proof of every prover, each checked against the public inputs derived here.</returns>

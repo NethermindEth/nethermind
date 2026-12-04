@@ -25,7 +25,7 @@ public interface ISequencedBlocks
 
 /// <summary>Commits each block into the node through its engine, as the head, with its witness recorded.</summary>
 public sealed class SequencedBlocks(
-    ILiveBlockProducer live,
+    LiveBlockProducer live,
     IDerivedBlockExecutor derived,
     IEezL2Engine engine,
     IWitnessRecorder witnesses,

@@ -60,13 +60,16 @@ public sealed class SequencerSettlement(
         return true;
     }
 
-    /// <summary>Proves <paramref name="request"/> with the quorum, posts it and follows it to L1 in the background.</summary>
+    /// <summary>
+    /// Proves <paramref name="request"/> with the quorum, posts it with the blobs it carries, if any, and follows it to L1
+    /// in the background.
+    /// </summary>
     /// <param name="last">The block the batch settles.</param>
     public async Task Settle(ProveRequest request, QuorumRegistration registration, BlockHeader last, BundleTarget target, CancellationToken token)
     {
         Attestation[] attestations = await quorum.Attest(request, registration, target, token);
         PostBatch attested = AttestationQuorum.Attested(request.Batch, request.RollupId, attestations);
-        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(attested), null, token);
+        SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(attested), request.Blobs?.Sidecar, token);
         ledger.Begin(new PostedBatch(last.Number, signed.Hash, last));
         _ = Follow(signed, last.Number, last.Hash!, target, token);
     }

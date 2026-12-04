@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Security;
 using System.Threading.Tasks;
 using System.Threading;
@@ -13,6 +16,7 @@ using Nethermind.Consensus.Validators;
 using Nethermind.Core;
 using Nethermind.Core.ExecutionRequest;
 using Nethermind.Core.Exceptions;
+using Nethermind.Core.Extensions;
 using Nethermind.Core.Specs;
 using Nethermind.Blockchain;
 using Nethermind.Core.Test;
@@ -21,6 +25,7 @@ using Nethermind.Core.Test.Modules;
 using Nethermind.Crypto;
 using Nethermind.Eez.Config;
 using Nethermind.Eez.Execution;
+using Nethermind.Eez.Execution.Settlement;
 using Nethermind.Eez.Follower;
 using Nethermind.Eez.Posting;
 using Nethermind.Eez.Network;
@@ -47,6 +52,7 @@ public class EezModuleTests
 {
     private IContainer _container = null!;
     private ILifetimeScope _scope = null!;
+    private readonly List<string> _files = [];
     private IWorldState _codelessState = null!;
 
     [SetUp]
@@ -65,6 +71,8 @@ public class EezModuleTests
     {
         _scope.Dispose();
         _container.Dispose();
+        foreach (string file in _files) File.Delete(file);
+        _files.Clear();
     }
 
     [Test]
@@ -196,7 +204,7 @@ public class EezModuleTests
             Assert.That(container.Resolve<EezDriver>().Sequences, Is.True, "the driver runs the sequencer after the follower");
             Assert.That(container.Resolve<IEezSequencer>(), Is.InstanceOf<Rollup0Sequencer>(), "the Rollup0 spec sequences a Rollup0 chain");
             Assert.That(container.Resolve<ISyncSlotComposer>(), Is.Not.Null, "the composer, the quorum, the registration reader and the poster resolve");
-            Assert.That(container.Resolve<ILiveBlockProducer>(), Is.Not.Null, "the Live block producer opens its producer environment");
+            Assert.That(container.Resolve<LiveBlockProducer>(), Is.Not.Null, "the Live block producer opens its producer environment");
             Assert.That(container.Resolve<AttestationQuorum>().ProofSystems, Has.Length.EqualTo(1), "one attester per configured prover");
         }
     }
@@ -214,8 +222,7 @@ public class EezModuleTests
     [Test]
     public void Resolve_SequencerOnTheOverlay_SignsHeadsAndTakesNoneFromPeers()
     {
-        string keyFile = Path.GetTempFileName();
-        File.WriteAllText(keyFile, TestItem.PrivateKeyB.ToString());
+        string keyFile = TempFile(TestItem.PrivateKeyB.ToString());
         using IContainer container = SequencerContainer(Result.Success, keyFile);
 
         using (Assert.EnterMultipleScope())
@@ -223,13 +230,52 @@ public class EezModuleTests
             Assert.That(container.Resolve<SequencerHeadPublisher>(), Is.Not.Null, "the head key belongs to the configured signer");
             Assert.That(container.Resolve<IUnsafeHeadSource>(), Is.SameAs(NullUnsafeHeadSource.Instance), "the sequencer makes its own unsafe heads");
             Assert.That(container.Resolve<EezDriver>().Sequences, Is.True);
+            Assert.That(container.Resolve<EezDriver>().Publishes, Is.True, "the driver enables the head publisher once the follower is caught up");
         }
     }
 
-    private static IContainer SequencerContainer(Result opened, string? headKeyFile = null)
+    [Test]
+    public void Resolve_SequencerOffTheOverlay_PublishesNoHeads()
     {
-        string passwordFile = Path.GetTempFileName();
-        File.WriteAllText(passwordFile, "poster");
+        using IContainer container = SequencerContainer(Result.Success);
+
+        Assert.That(container.Resolve<EezDriver>().Publishes, Is.False);
+    }
+
+    /// <summary>The Rollup0 attesters, as the module builds them, against the attester endpoint executing captured window 84.</summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task Prove_Rollup0Attester_ProvesTheCapturedWindowOverProveV1(CancellationToken token)
+    {
+        await using StreamingEndpointTests.EndpointServer server = await StreamingEndpointTests.EndpointServer.Start(StatelessFixtures.Window84, tls: false);
+        JsonElement oracle = StatelessFixtures.ReadJson(StatelessFixtures.Window84, "oracle.json");
+        using IContainer container = SequencerContainer(Result.Success,
+            prover: $"{server.Address}={AttesterServer.AttesterKey.Address}={oracle.GetProperty("proof_system").GetString()}");
+        IAttester attester = container.Resolve<AttestationQuorum>().Attesters.Single();
+        ProveRequest request = new(1, 79, 84, EezCalldata.DecodePostAndVerifyBatch(server.Window.Calldata.Span), server.Anchor, server.Window.Blocks);
+
+        byte[] proof = await attester.Prove(request, token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(((StreamingAttester)attester).Service, Is.EqualTo(ProveService.V1), "Rollup0 attesters speak prove.v1, as upstream");
+            Assert.That(proof.ToHexString(true), Is.EqualTo(oracle.GetProperty("expected_test_signature").GetString()), "the attester signs the window it executed");
+        }
+    }
+
+    /// <summary>A file only its owner reads, deleted after the test.</summary>
+    private string TempFile(string content)
+    {
+        string path = Path.GetTempFileName();
+        _files.Add(path);
+        File.WriteAllText(path, content);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        return path;
+    }
+
+    private IContainer SequencerContainer(Result opened, string? headKeyFile = null, string? prover = null)
+    {
+        string passwordFile = TempFile("poster");
         EezConfig config = new()
         {
             FollowerEnabled = true,
@@ -239,7 +285,7 @@ public class EezModuleTests
             RegistryAddress = "0x5fbdb2315678afecb367f032d93f642f64180aa3",
             RegistryDeployBlock = 1,
             RollupId = 2,
-            Provers = ["http://127.0.0.1:50061=0x70997970c51812dc3a010c7d01b50e0d17dc79c8=0xe7f1725e7734ce288f8367e1bb143e90bb3f0512"],
+            Provers = [prover ?? "http://127.0.0.1:50061=0x70997970c51812dc3a010c7d01b50e0d17dc79c8=0xe7f1725e7734ce288f8367e1bb143e90bb3f0512"],
             PosterAddress = TestItem.PrivateKeyA.Address.ToString(),
             PosterPasswordFile = passwordFile,
             PeerSyncEnabled = headKeyFile is not null,

@@ -93,16 +93,20 @@ public class EezPluginTests
 
     [Test]
     public void EnsurePeerSyncConfig_ValidFollower_Starts() =>
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(PeerSyncConfig(), EezChainRules.Rollup0.WithRollup0NativeTransactions()), Throws.Nothing);
+        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(PeerSyncConfig()), Throws.Nothing);
 
     [Test]
     public void EnsurePeerSyncConfig_Disabled_DoesNotChangeOtherProfiles() =>
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(new EezConfig(), RollupX), Throws.Nothing);
+        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(new EezConfig()), Throws.Nothing);
 
     [Test]
-    public void EnsurePeerSyncConfig_RollupX_RefusesRollup0PeerRules() =>
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(PeerSyncConfig(), RollupX),
-            Throws.TypeOf<InvalidConfigurationException>());
+    public void ValidateRoles_RollupXPeerSync_RefusesRollup0PeerRules() =>
+        Assert.That(() => EezTestProfiles.ValidateRoles(PeerSyncConfig(), RollupX),
+            Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains(nameof(IEezConfig.PeerSyncEnabled)));
+
+    [Test]
+    public void ValidateRoles_Rollup0PeerSyncWith0x45_Starts() =>
+        Assert.That(() => EezTestProfiles.ValidateRoles(PeerSyncConfig(), EezChainRules.Rollup0.WithRollup0NativeTransactions()), Throws.Nothing);
 
     [Test]
     public void EnsurePeerSyncConfig_SequencerWithHeadKey_Starts()
@@ -110,17 +114,17 @@ public class EezPluginTests
         EezConfig config = PeerSyncConfig();
         config.SequencerEnabled = true;
         config.SequencerHeadKeyFile = "head.key";
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config, EezChainRules.Rollup0.WithRollup0NativeTransactions()), Throws.Nothing);
+        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config), Throws.Nothing);
     }
 
     [Test]
     public void EnsurePeerSyncConfig_HeadKeyWithoutOverlay_RefusesToStart() =>
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(new EezConfig { SequencerHeadKeyFile = "head.key" }, EezChainRules.Rollup0),
+        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(new EezConfig { SequencerHeadKeyFile = "head.key" }),
             Throws.TypeOf<InvalidConfigurationException>());
 
     [Test]
-    public void EnsurePeerSyncConfig_Rollup0Without0x45_RefusesToStart() =>
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(PeerSyncConfig(), EezChainRules.Rollup0),
+    public void ValidateRoles_Rollup0PeerSyncWithout0x45_RefusesToStart() =>
+        Assert.That(() => EezTestProfiles.ValidateRoles(PeerSyncConfig(), EezChainRules.Rollup0),
             Throws.TypeOf<InvalidConfigurationException>().With.Message.Contains("0x45"));
 
     [Test]
@@ -142,7 +146,7 @@ public class EezPluginTests
             case "nullPeers": config.SequencerP2PStaticPeers = null!; break;
             case "peerId": config.SequencerP2PStaticPeers = ["/ip4/127.0.0.1/tcp/30304"]; break;
         }
-        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config, EezChainRules.Rollup0.WithRollup0NativeTransactions()),
+        Assert.That(() => EezPlugin.EnsurePeerSyncConfig(config),
             Throws.TypeOf<InvalidConfigurationException>());
     }
 

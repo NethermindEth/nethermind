@@ -20,7 +20,7 @@ using Nethermind.Eez.Proving;
 namespace Nethermind.Eez.Test;
 
 /// <summary>
-/// An in-process <c>prove.v1.Prover/ProveStream</c> server that validates every block it is sent and signs a recorded
+/// An in-process <c>prove.v1.Prover/ProveStream</c> server that acknowledges every block it is sent and signs a recorded
 /// window's reference public inputs hash with the devnet attester key.
 /// </summary>
 internal sealed class AttesterServer : IAsyncDisposable

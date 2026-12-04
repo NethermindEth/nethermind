@@ -111,7 +111,7 @@ internal sealed class RollupXComposer(
 
             Attestation[] attestations = await quorum.Attest(request, asked, target, token);
             PostBatch batch = AttestationQuorum.Attested(request.Batch, request.RollupId, attestations);
-            SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), request.RollupX!.Sidecar, token);
+            SignedPostBatch signed = await poster.Sign(EezCalldata.EncodePostAndVerifyBatch(batch), request.Blobs!.Sidecar, token);
 
             TimeSpan wait = DateTimeOffset.FromUnixTimeSeconds((long)target.Timestamp) - TimeSpan.FromMilliseconds(timing.SubmissionSlackMs) - clock.UtcNowOffset;
             if (wait > TimeSpan.Zero) await Task.Delay(wait, token);
