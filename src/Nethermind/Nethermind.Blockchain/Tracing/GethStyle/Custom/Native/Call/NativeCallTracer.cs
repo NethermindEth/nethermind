@@ -310,9 +310,12 @@ public sealed class NativeCallTracer : GethLikeNativeTxTracer, IFrameTxReceiptTr
             MarkFrameFailed(firstCallFrame, errorType);
             if (errorType == EvmExceptionType.Revert)
             {
-                // Decoded from the output, not from the error text, which reads "revert" both for undecodable
-                // data and for a decoded Error("revert").
-                ProcessRevertReason(firstCallFrame, output);
+                // The error text already holds the decoded reason, except "revert", which reads the same for
+                // undecodable data and for a decoded Error("revert"); only then, or with no text, decode the output.
+                if (error is null or TransactionSubstate.Revert)
+                    ProcessRevertReason(firstCallFrame, output);
+                else
+                    firstCallFrame.RevertReason = error;
             }
         }
 

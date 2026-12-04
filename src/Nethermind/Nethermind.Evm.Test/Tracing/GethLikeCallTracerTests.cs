@@ -649,29 +649,18 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
     }
 
     [Test]
-    public void Call_trace_decodes_non_ascii_and_padded_offset_revert_reasons(
-        [Values("réverted ✓", "a\nb\tc")] string reason, [Values(32, 64)] int offset, [Values] bool nested)
-    {
-        byte[] payload = TransactionSubstateTests.ErrorStringPayload(reason, offset);
-        byte[] revertCode = Prepare.EvmCode.StoreDataInMemory(0, payload).Revert(payload.Length, 0).Done;
-        byte[] code = revertCode;
-        if (nested)
-        {
-            TestState.CreateAccount(TestItem.AddressC, 0);
-            TestState.InsertCode(TestItem.AddressC, revertCode, Spec);
-            code = Prepare.EvmCode.Call(TestItem.AddressC, 50000).STOP().Done;
-        }
+    public void Call_trace_decodes_revert_reasons_from_revert_data(
+        [Values("réverted ✓", "a\nb\tc", "0xdead", TransactionSubstate.Revert)] string reason,
+        [Values(32, 64)] int offset, [Values] bool nested) =>
+        Assert.That(TraceRevertReason(TransactionSubstateTests.ErrorStringPayload(reason, offset), nested), Is.EqualTo(reason));
 
-        using JsonDocument trace = JsonDocument.Parse(ExecuteCallTrace(code));
-        JsonElement frame = nested ? trace.RootElement.GetProperty("calls")[0] : trace.RootElement;
-        Assert.That(frame.GetProperty("revertReason").GetString(), Is.EqualTo(reason));
-    }
-
+    // Undecodable data also leaves the error text "revert", but sets no reason.
     [Test]
-    public void Call_trace_keeps_revert_reasons_that_look_like_hex_or_the_revert_sentinel(
-        [Values("0xdead", TransactionSubstate.Revert)] string reason, [Values] bool nested)
+    public void Call_trace_sets_no_revert_reason_for_undecodable_revert_data([Values] bool nested) =>
+        Assert.That(TraceRevertReason(Bytes.FromHexString("deadbeef" + new string('0', 64)), nested), Is.Null);
+
+    private string? TraceRevertReason(byte[] payload, bool nested)
     {
-        byte[] payload = TransactionSubstateTests.ErrorStringPayload(reason, 32);
         byte[] revertCode = Prepare.EvmCode.StoreDataInMemory(0, payload).Revert(payload.Length, 0).Done;
         byte[] code = revertCode;
         if (nested)
@@ -683,8 +672,7 @@ public class GethLikeCallTracerTests : VirtualMachineTestsBase
 
         using JsonDocument trace = JsonDocument.Parse(ExecuteCallTrace(code));
         JsonElement frame = nested ? trace.RootElement.GetProperty("calls")[0] : trace.RootElement;
-        string? revertReason = frame.TryGetProperty("revertReason", out JsonElement decoded) ? decoded.GetString() : null;
-        Assert.That(revertReason, Is.EqualTo(reason));
+        return frame.TryGetProperty("revertReason", out JsonElement decoded) ? decoded.GetString() : null;
     }
 
     private static TestCaseData[] ActionDiagnosticCompositionCases =>

@@ -109,6 +109,14 @@ public readonly ref partial struct TransactionSubstate
 
     public LogEntry[] LogsToArray() => _logs is null ? [] : _logs.ToArray();
 
+    public static string EncodeErrorMessage(ReadOnlySpan<byte> span)
+    {
+        if (span.IndexOfAnyExceptInRange((byte)32, (byte)126) >= 0)
+            return span.ToHexString(true);
+
+        return Encoding.ASCII.GetString(span);
+    }
+
     /// <summary>Decodes an <c>Error(string)</c> reason as UTF-8, replacing each invalid byte with U+FFFD.</summary>
     /// <remarks>
     /// Matches Geth, which keeps the raw string and lets <c>encoding/json</c> replace every invalid byte, rather
