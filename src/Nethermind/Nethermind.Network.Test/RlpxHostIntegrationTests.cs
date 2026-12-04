@@ -228,7 +228,7 @@ public class RlpxHostIntegrationTests
             Assert.Ignore("IPv6 is not supported on this host.");
         }
 
-        int port = GetAvailablePort();
+        int port = GetAvailablePort(IPAddress.Parse(configuredIp));
         await using IContainer container = CreateListenerContainer(configuredIp, IPAddress.Parse(configuredIp), port);
         RlpxHost host = container.Resolve<RlpxHost>();
         NetworkListenerState listenerState = container.Resolve<NetworkListenerState>();
@@ -246,6 +246,31 @@ public class RlpxHostIntegrationTests
         finally
         {
             await host.Shutdown();
+        }
+    }
+
+    [Test]
+    public void GetAvailablePort_PicksPortFreeOnRequestedAddress()
+    {
+        List<Socket> wildcardListeners = [];
+        try
+        {
+            for (int i = 0; i < 200; i++)
+            {
+                wildcardListeners.Add(CreateTcpListenerSocket(IPAddress.Any, 0, exclusiveAddressUse: false));
+            }
+
+            for (int i = 0; i < 500; i++)
+            {
+                using Socket listener = CreateTcpListenerSocket(IPAddress.Any, GetAvailablePort(IPAddress.Any));
+            }
+        }
+        finally
+        {
+            foreach (Socket wildcardListener in wildcardListeners)
+            {
+                wildcardListener.Dispose();
+            }
         }
     }
 
@@ -388,7 +413,7 @@ public class RlpxHostIntegrationTests
     [Test]
     public async Task DefaultListener_UsesSupportedFamiliesAndNormalizesIpv4Session()
     {
-        int port = GetAvailablePort();
+        int port = GetAvailablePort(IPAddress.Any);
         IPrivilegedIpProvider privilegedIpProvider = Substitute.For<IPrivilegedIpProvider>();
         await using IContainer container = CreateListenerContainer(
             null,
@@ -427,7 +452,7 @@ public class RlpxHostIntegrationTests
         }
 
         using Socket? ipv6Blocker = portInUse ? CreateTcpListenerSocket(IPAddress.IPv6Any, 0) : null;
-        int port = ipv6Blocker is not null ? ((IPEndPoint)ipv6Blocker.LocalEndPoint!).Port : GetAvailablePort();
+        int port = ipv6Blocker is not null ? ((IPEndPoint)ipv6Blocker.LocalEndPoint!).Port : GetAvailablePort(IPAddress.Any);
         NetworkListenerState listenerState = new(IPAddress.Any, IPAddress.IPv6Any, LimboLogs.Instance);
         Ipv4ServerChannelFactory? channelFactory = portInUse ? null : new();
         InterfaceLogger underlyingLogger = Substitute.For<InterfaceLogger>();
@@ -1400,9 +1425,15 @@ public class RlpxHostIntegrationTests
         return socket;
     }
 
-    internal static int GetAvailablePort()
+    /// <summary>Returns a port that is free on <paramref name="address"/>, <see cref="IPAddress.Loopback"/> by default.</summary>
+    /// <remarks>
+    /// .NET binds TCP sockets with <c>SO_REUSEADDR</c>, under which BSD-derived stacks such as macOS pick an ephemeral
+    /// port free only on the exact address bound. A port picked on the loopback can thus still be held on the wildcard
+    /// address, so a test binding the wildcard must pick its port there.
+    /// </remarks>
+    internal static int GetAvailablePort(IPAddress? address = null)
     {
-        using System.Net.Sockets.TcpListener listener = new(IPAddress.Loopback, 0);
+        using System.Net.Sockets.TcpListener listener = new(address ?? IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
