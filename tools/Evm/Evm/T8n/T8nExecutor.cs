@@ -27,6 +27,7 @@ using Nethermind.Blockchain;
 using Nethermind.State;
 using Nethermind.Trie;
 using Nethermind.Trie.Pruning;
+using Nethermind.Trie.PruningTrieStore;
 using Testably.Abstractions;
 
 namespace Evm.T8n;

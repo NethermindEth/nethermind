@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Nethermind.Core;
+using Nethermind.Core.Extensions;
 using Nethermind.Facade.Eth;
 using Nethermind.Facade.Eth.RpcTransaction;
 using Nethermind.Serialization.Json;
@@ -46,9 +47,11 @@ namespace Nethermind.JsonRpc.Modules.TxPool
             JsonSerializerOptions options)
         {
             writer.WriteStartObject();
+            Span<char> address = stackalloc char[2 + 2 * Address.Size];
             foreach (KeyValuePair<AddressAsKey, IDictionary<TxPoolTxKey, Transaction>> byAddress in source)
             {
-                writer.WritePropertyName(((Address)byAddress.Key).ToString(withZeroX: true, withEip55Checksum: true));
+                byAddress.Key.Value.Bytes.OutputBytesToCharHexWithEip55Checksum(address, withZeroX: true);
+                writer.WritePropertyName(address);
                 writer.WriteStartObject();
                 foreach (KeyValuePair<TxPoolTxKey, Transaction> kv in byAddress.Value)
                 {
