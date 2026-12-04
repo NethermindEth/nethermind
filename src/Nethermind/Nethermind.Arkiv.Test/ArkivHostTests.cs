@@ -25,8 +25,9 @@ namespace Nethermind.Arkiv.Test;
 
 /// <summary>
 /// The node as the Runner composes it (<see cref="ArkivHost"/>): blocks built by its registered producer and imported
-/// through <c>engine_newPayloadV4</c>, so each verdict below is the one a node gives. The shapes and verdicts are those
-/// arkiv-reth v1.0.0 and Nethermind gave side by side on the same dev genesis.
+/// through <c>engine_newPayloadV4</c>, so each verdict below is the one a node gives. Each case's arkiv-reth v1.0.0
+/// verdict, and how it is known (measured side by side on the same dev genesis, analogous, read from source, expected
+/// or not established), is in the Block admission table of <c>tools/Arkiv/docs/compatibility.md</c>.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -270,8 +271,9 @@ public sealed class ArkivHostTests
 
     /// <summary>
     /// The controls for the purge above: a purgeExpired call from anyone but the protocol sender is not the protocol purge, so it pays its
-    /// calldata floor like an ordinary call below its floor, and both are refused (arkiv-reth v1.0.0's executor refuses
-    /// the first as "purgeExpired is protocol-only").
+    /// calldata floor like an ordinary call below its floor, and both are refused. arkiv-reth v1.0.0's executor refuses
+    /// the first as "purgeExpired is protocol-only" by its source; for the second, an entity operation one gas below its
+    /// floor was measured refused, not this call.
     /// </summary>
     [TestCase(true, TxErrorMessages.IntrinsicGasTooLow)]
     [TestCase(false, TxErrorMessages.IntrinsicGasTooLow)]

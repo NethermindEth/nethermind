@@ -544,7 +544,8 @@ public sealed class ArkivChain : IDisposable
             batch.Set(HeadKey, HeadValue(number, hash));
             batch.Set(PendingKey, null);
         }
-        // The operator turned history off, so this is Info; the reason is built only for a height that is logged.
+        // The operator turned history off, so this is Info. The reason is formatted only for a new or earlier cutoff,
+        // whether or not Info is enabled.
         if (IsNewCutoff(unknownBefore, unknownAfter))
         {
             ReportEntityHistoryCutoff(unknownBefore, unknownAfter, $"{nameof(IArkivConfig.EntityHistory)} is off, so block {number}'s entity changes are not archived", warn: false);
@@ -559,7 +560,7 @@ public sealed class ArkivChain : IDisposable
         if (!IsNewCutoff(before, after)) return;
         ulong cutoff = after!.Value;
         string message = $"Arkiv: entity history is unknown from block {cutoff}: {reason}. Past arkiv_getEntity and " +
-            $"arkiv_debugEntityExists reads at block {cutoff} or later answer -32006; the latest state stays readable. Complete " +
+            $"arkiv_debugEntityExists reads at block {cutoff} or later answer -32006; reads at the committed head are unaffected. Complete " +
             "history needs a checkpoint restore whose replay finds every later block's cached result, or a rebuild with " +
             $"Arkiv.{nameof(IArkivConfig.EntityHistory)}=true from genesis or from a matching backup of both the store and the arkiv database.";
         if (warn)
@@ -1427,7 +1428,10 @@ public sealed class ArkivChain : IDisposable
     /// Restores the newest usable store copy on the new branch's ancestry. A copy that is too large for the free space
     /// beside the store is skipped without copying, and one that cannot be read or fails validation is skipped too: an
     /// older copy may serve. A failure to write the staging copy, or to open it while a staged directory takes no new
-    /// file, is the node's own and ends the restore.
+    /// file, is the node's own and ends the restore; so does a staging copy that could not be removed after a failure.
+    /// When no copy is restored, the error is that of the last copy that could not be read, prepared or validated, even
+    /// when older ones were then skipped for space; only when every copy was skipped for space is it the space the
+    /// smallest needs.
     /// </summary>
     private BlockHeader RestoreCheckpointOnAncestry(BlockHeader forkCursor, List<BlockHeader> ancestry)
     {
@@ -1902,7 +1906,7 @@ public sealed class ArkivChain : IDisposable
     /// </summary>
     private static string ResolveLinks(string path, int depth = 0)
     {
-        // As the kernel does, give up on a chain of links this long: it is a loop.
+        // Gives up past 40 nested link resolutions, the kernel's limit, whether the chain loops or not.
         if (depth > 40) throw new IOException($"Arkiv: too many levels of links in {path}");
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         string resolved = Path.GetPathRoot(full)!;

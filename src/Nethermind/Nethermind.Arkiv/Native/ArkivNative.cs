@@ -58,8 +58,9 @@ internal static unsafe partial class ArkivNative
 
     /// <summary>Points the loader at <paramref name="path"/>, or at the packaged native library when null.</summary>
     /// <remarks>
-    /// The library loads once per process, so only the first path counts. A <paramref name="path"/> with no file is
-    /// refused: the runtime's own search would otherwise load whatever library of that name it finds.
+    /// The first configuration that succeeds selects the path for this loaded assembly, and a later one does not change
+    /// it; each <paramref name="path"/> given, later ones too, must name a file. One with no file is refused: the
+    /// runtime's own search would otherwise load whatever library of that name it finds.
     /// </remarks>
     public static void Configure(string? path)
     {

@@ -46,8 +46,8 @@ namespace Nethermind.Arkiv.Test;
 /// Rabdi preset is. It composes the production Arkiv validator, processor, producer and Merge Engine module within a
 /// test runner; the test substitutes synchronization services and can prepend a private source of candidates. It runs
 /// Arkiv's dev genesis (chain 1337), the chain arkiv-reth v1.0.0 and Nethermind ran side by side. Blocks are built by
-/// the registered producer and imported through <c>engine_newPayloadV4</c>. The databases are in memory, with no peers
-/// and nothing to sync.
+/// the registered producer and imported through <c>engine_newPayloadV4</c>. Nethermind's databases are in memory and
+/// the native Arkiv store is in a temporary directory, with no peers and nothing to sync.
 /// </summary>
 internal sealed class ArkivHost : IAsyncDisposable
 {

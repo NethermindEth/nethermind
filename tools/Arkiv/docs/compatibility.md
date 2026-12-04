@@ -1,10 +1,11 @@
 # Compatibility with arkiv-reth (the Rabdi reference client)
 
 Reference: `arkiv-reth` v1.0.0 as Rabdi deployed it when these checks ran (`ghcr.io/arkiv-network/arkiv-reth:v1.0.0`, the public RPC
-`rpc.rabdi.db-chain.testnet.arkiv.network`, `web3_clientVersion` `reth/v2.7.0-a91d851`). Every row below was checked
-against that RPC or the reference binary built from the same tag, except the admission verdicts marked as not
-measured; the checks are in `tools/differential.py`, the [sync report](sync-report.md) (27 474 comparisons,
-0 mismatches) and the tests named in [Block admission](#block-admission).
+`rpc.rabdi.db-chain.testnet.arkiv.network`, `web3_clientVersion` `reth/v2.7.0-a91d851`). The rows outside
+[Block admission](#block-admission) were checked against that RPC or the reference binary built from the same tag. In
+that section each verdict says how it is known: measured on the reference, measured on an analogous transaction,
+read from the v1.0.0 source, expected, or not established. The checks are in `tools/differential.py`, the
+[sync report](sync-report.md) (27 474 comparisons, 0 mismatches) and the tests named in [Block admission](#block-admission).
 
 **Pinned stack.** The native shim builds against the crates of that release: Arkiv `v1.0.0` (`827a83b`), GolemDB
 `v1.0.0` (`aa20dbe`) and Arkiv's reth fork `custom-golemdb-v2.7.0-v1.0.0` (`a91d851`), pinned by tag in
@@ -71,9 +72,11 @@ plugin's production validator, processor and producer and the Merge plugin's Eng
 verdicts were measured on (chain 1337). An accepted block must import with a successful receipt (unless shown
 otherwise) and the state root of Arkiv's executor (the library arkiv-reth runs); a refused one must be `INVALID` with
 Nethermind's reason and the head unchanged. The arkiv-reth column is arkiv-reth v1.0.0's verdict: *measured* means a
-transaction of the same shape (type, gas, calldata and list sizes, signed with other keys and nonces) was sent to it
-on a devnet with that genesis; *source* means it was read from the v1.0.0 stack's source, not measured; *not measured*
-means neither, and the verdict shown is the one expected; *not established* means no arkiv-reth verdict is claimed.
+transaction of the same shape (type, gas, calldata and list sizes, signed with other keys and nonces; the protocol
+purge with the protocol key and the block number as nonce, as every purge is) was sent to it on a devnet with that
+genesis; *analogous* means a transaction of another shape that the same rule refuses was measured, not this one;
+*source* means it was read from the v1.0.0 stack's source, not measured; *not measured* means neither, and the verdict
+shown is the one expected; *not established* means no arkiv-reth verdict is claimed.
 arkiv-reth reports a refused transaction as "EVM reported invalid transaction" without the reason, so the verdict, not
 the text, is compared. The tests are in `src/Nethermind/Nethermind.Arkiv.Test/ArkivHostTests.cs` unless named
 otherwise.
@@ -87,7 +90,7 @@ otherwise.
 | Contract creation, types 0, 1 and 2; type 2 with 64 bytes of init code at the calldata floor and at the floor plus 32 004 | `INVALID`, creation refused | `INVALID` | measured | `Refuses_what_arkiv_reth_refuses` |
 | The protocol purge naming 800 keys, whose calldata floor is above its 1 000 000 gas limit | `VALID`, the purge's receipt failed with no gas used | `VALID`, the same receipt | measured | `Imports_the_protocol_purge_naming_800_keys_with_its_failed_receipt` |
 | The same purge call sent by a user | `INVALID`, intrinsic gas too low: it is not the protocol purge, so its calldata floor applies | `INVALID` (its executor: purgeExpired is protocol-only) | source | `Refuses_an_impostor_purge_and_an_ordinary_call_below_its_floor` |
-| Another call to the Arkiv address below its calldata floor | `INVALID`, intrinsic gas too low | `INVALID` | measured, on an entity operation one gas below its floor | `Refuses_an_impostor_purge_and_an_ordinary_call_below_its_floor` |
+| Another call to the Arkiv address below its calldata floor | `INVALID`, intrinsic gas too low | `INVALID` | analogous: an entity operation one gas below its floor was measured | `Refuses_an_impostor_purge_and_an_ordinary_call_below_its_floor` |
 | Type-3 transfer with an empty blob hash list | `VALID`, no blob gas used; the pool still refuses it | `VALID` | measured | `Imports_a_blob_transaction_without_blobs` |
 | Type-3 transfer with one blob hash | `VALID` | `VALID` | measured | `Imports_a_blob_transaction_with_one_blob_hash` |
 | Type-3 transfer with a version-2 blob hash | `INVALID`, the blob hash version | not established | not measured | `Refuses_a_blob_hash_of_another_version` |

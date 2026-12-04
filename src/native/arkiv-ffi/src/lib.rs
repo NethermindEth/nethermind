@@ -808,7 +808,8 @@ pub unsafe extern "C" fn arkiv_build_begin(handle: u64, header_rlp: *const u8, h
 /// Apply one EIP-2718 transaction from `sender` (20 bytes) to an open build. Output: its receipt
 /// ([`wire::Receipt::encode_into`]), or with [`Status::InvalidBlock`] the reason Arkiv's executor refused it (or could
 /// not decode it) — the build goes on without it. An error in the arguments (an unknown session, no sender) is reported
-/// before the request reaches the build, which stays open. Any other status from the build itself is fatal: the build
+/// before the request reaches any build; an open build stays open after a missing sender. Any other status from the
+/// build itself is fatal: the build
 /// is over (see [`build::BuildSession::apply`]). The host aborts the build on an error of its own.
 ///
 /// # Safety
