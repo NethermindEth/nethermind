@@ -161,14 +161,14 @@ public class StateSyncRunnerTests : StateSyncFeedTestsBase
         try
         {
             await secondWaitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            _snapSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
+            _ = _snapSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
         }
         finally
         {
             await CancelAndDrain(cts, snap);
         }
 
-        _snapSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
+        _ = _snapSyncRunner.DidNotReceive().Run(Arg.Any<CancellationToken>());
     }
 
     private static async Task CancelAndDrain(CancellationTokenSource cancellation, Task task)
