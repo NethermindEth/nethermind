@@ -1665,7 +1665,10 @@ public sealed class ArkivChain : IDisposable
 
     /// <summary>
     /// The first directory of the staged store that does not take a new file of a few kilobytes (the size of a store's
-    /// lock file), with the error, or null when each does. Each test file is removed as it is closed.
+    /// lock file), with the error, or null when each does. Each test file has a name of its own and is removed as it is
+    /// closed; a file already under that name is left alone, and as it says nothing about the directory, the check
+    /// then reports none, so the validation error decides. This is evidence about the test file's own creation and
+    /// write only, not about what made the validation open fail.
     /// </summary>
     private static (string Directory, Exception Error)? StagingRefusesFiles(string staging)
     {
@@ -1674,12 +1677,25 @@ public sealed class ArkivChain : IDisposable
         {
             // Only after a failed validation: the buffer is not worth pooling, and it must not carry stale bytes.
             byte[] contents = new byte[StagingCheckBytes];
+            string name = $".arkiv-write-check-{Guid.NewGuid():N}";
             foreach (string directory in Directory.EnumerateDirectories(staging, "*", SearchOption.AllDirectories).Prepend(staging))
             {
                 current = directory;
-                using FileStream file = new(Path.Combine(directory, ".arkiv-write-check"), FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0, FileOptions.DeleteOnClose);
-                file.Write(contents);
-                file.Flush(flushToDisk: true);
+                string path = Path.Combine(directory, name);
+                FileStream file;
+                try
+                {
+                    file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0, FileOptions.DeleteOnClose);
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    return null;
+                }
+                using (file)
+                {
+                    file.Write(contents);
+                    file.Flush(flushToDisk: true);
+                }
             }
             return null;
         }

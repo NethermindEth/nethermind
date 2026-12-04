@@ -580,6 +580,35 @@ public class ArkivChainTests
         }
     }
 
+    [Test]
+    public void A_file_in_the_copy_named_like_the_staging_check_does_not_stop_the_fallback()
+    {
+        LevelLogger logger = new();
+        (ArkivChain chain, Block fork101) = ImportWithTwoCopies(logger, new SpaceProbe());
+        using (chain)
+        {
+            // The newest copy is another network's store, with a file under the staging check's earlier fixed name.
+            string newest = CheckpointAt(100);
+            ArkivConfig other = RabdiFixture.Config(Path.Combine(_directory, "dev"));
+            other.GenesisFile = Path.Combine(AppContext.BaseDirectory, "TestData", "arkiv-dev-genesis.json");
+            RabdiFixture.OpenChain(other, new InitConfig { BaseDbPath = _directory }, new MemDb(), RabdiFixture.BlockTreeOver(_tree)).Dispose();
+            Directory.Delete(newest, recursive: true);
+            ArkivChain.CopyDirectory(other.StoreDirectory!, newest);
+            string sidecar = Path.Combine(newest, ".arkiv-write-check");
+            File.WriteAllText(sidecar, "kept");
+
+            ArkivBlockResult restored = chain.Execute(fork101, commit: true);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(restored.StateRoot, Is.EqualTo(B(101).StateRoot!));
+                Assert.That(chain.Head, Is.EqualTo((101UL, fork101.Hash!)));
+                Assert.That(logger.Containing($"Arkiv: checkpoint store at {newest} could not be prepared or validated; trying an older store copy"), Has.Length.EqualTo(1));
+                Assert.That(File.ReadAllText(sidecar), Is.EqualTo("kept"));
+            }
+        }
+    }
+
     /// <summary>
     /// Opens over <paramref name="logger"/> and <paramref name="probe"/>, imports blocks 1-120 with store copies at 50
     /// and 100, and adds a sibling of 101 to the block tree, whose import restores a copy.
