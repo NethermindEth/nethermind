@@ -11,13 +11,13 @@ using Nethermind.Eez.Execution.Settlement.RollupX;
 
 namespace Nethermind.Eez.Follower.RollupX;
 
-internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules rules) : IEezL1History
+internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules rules) : IEezL1History, IDisposable
 {
     private const int ReadConcurrency = 8;
     private readonly Lock _gate = new();
+    private readonly SemaphoreSlim _preparing = new(1, 1);
     private NativeL1HeaderChain? _ready;
     private long _generation;
-    private int _preparing;
 
     internal Task<NativeL1Header> ReadCanonical(ulong number, CancellationToken token) => source.Read(number, token);
 
@@ -47,9 +47,7 @@ internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules r
         if (firstNumber < bootstrap || firstNumber > through.Number || through.Number == ulong.MaxValue ||
             through.Number - firstNumber >= NativeL1HeaderChain.MaxHeaders)
             throw new L1SourceIncompleteException(firstNumber, "Canonical native L1 history exceeds the supported range.");
-        token.ThrowIfCancellationRequested();
-        if (Interlocked.CompareExchange(ref _preparing, 1, 0) != 0)
-            throw new InvalidOperationException("Native history preparation must be serialized by the follower.");
+        await _preparing.WaitAsync(token);
         try
         {
             return await PrepareCore(firstNumber, through, token);
@@ -61,9 +59,11 @@ internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules r
         }
         finally
         {
-            Volatile.Write(ref _preparing, 0);
+            _preparing.Release();
         }
     }
+
+    public void Dispose() => _preparing.Dispose();
 
     private async Task<NativeL1HeaderChain> PrepareCore(ulong firstNumber, L1Anchor through, CancellationToken token)
     {
@@ -99,19 +99,7 @@ internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules r
                 ulong keepFrom = through.Number - previous.FirstNumber < NativeL1HeaderChain.MaxHeaders ? previous.FirstNumber : firstNumber;
                 prepared = previous.Range(keepFrom, last);
             }
-            else throw Reorganized(through.Number);
         }
-        else if (previous is not null && firstNumber < previous.FirstNumber && previous.FirstNumber <= through.Number)
-        {
-            ulong last = Math.Min(previous.Endpoint.Number, through.Number);
-            NativeL1Header boundary = await source.Read(last, token);
-            if (boundary.Hash != previous.At(last).Hash) throw Reorganized(through.Number);
-            prepared.AppendChecked([first]);
-            await AppendThrough(prepared, previous.FirstNumber - 1, token);
-            prepared.AppendRange(previous, previous.FirstNumber, last);
-        }
-        else if (previous is not null && firstNumber <= previous.Endpoint.Number && through.Number >= previous.FirstNumber)
-            throw Reorganized(through.Number);
         if (prepared.Count == 0) prepared.AppendChecked([first]);
         await AppendThrough(prepared, through.Number, token);
         if (prepared.Endpoint.Number != through.Number || prepared.Endpoint.Hash != through.Hash.ValueHash256 ||
@@ -124,23 +112,17 @@ internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules r
             throw new L1SourceIncompleteException(through.Number, "L1 reorganized during native history preparation.");
         }
         token.ThrowIfCancellationRequested();
-        NativeL1HeaderChain published = prepared;
-        if (previous is not null && prepared.FirstNumber < previous.FirstNumber && previous.FirstNumber <= prepared.Endpoint.Number &&
-            previous.Endpoint.Number > prepared.Endpoint.Number && previous.Endpoint.Number - prepared.FirstNumber < NativeL1HeaderChain.MaxHeaders)
-        {
-            published = prepared.Prefix(prepared.Count);
-            published.AppendRange(previous, prepared.Endpoint.Number + 1, previous.Endpoint.Number);
-        }
         lock (_gate)
         {
             if (_generation != generation)
                 throw new L1SourceIncompleteException(through.Number, "Canonical native L1 history was invalidated during preparation.");
             bool contained = previous is not null && previous.FirstNumber <= prepared.FirstNumber &&
                 previous.Endpoint.Number >= prepared.Endpoint.Number && previous.At(prepared.Endpoint.Number).Hash == prepared.Endpoint.Hash;
-            _ready = contained ? previous : published;
+            _ready = contained ? previous : prepared;
         }
         return prepared;
     }
+
     private async Task AppendThrough(NativeL1HeaderChain prepared, ulong lastNumber, CancellationToken token)
     {
         for (ulong next = prepared.Endpoint.Number + 1; next <= lastNumber;)
@@ -153,11 +135,4 @@ internal sealed class NativeCanonicalHistory(NativeL1Rpc source, EezChainRules r
             next += (ulong)count;
         }
     }
-
-    private L1SourceIncompleteException Reorganized(ulong number)
-    {
-        Invalidate();
-        return new L1SourceIncompleteException(number, "L1 reorganized while reusing native history.");
-    }
-
 }

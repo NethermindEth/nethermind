@@ -185,7 +185,7 @@ public partial class RollupXGenesisTests
                 Assert.That(second.MixHash, Is.EqualTo(source.Headers[0].MixHash));
                 Assert.That(observed.ToValueHash(), Is.EqualTo(source.Headers[0].MixHash!.ValueHash256));
                 Assert.That(history.Read().FirstNumber, Is.Zero);
-                Assert.That(history.Read().Endpoint.Hash, Is.EqualTo(source.Headers[5].Hash!.ValueHash256), "global readiness preserves checked descendants");
+                Assert.That(history.Read().Endpoint.Hash, Is.EqualTo(anchor.Hash.ValueHash256), "upstream replaces ready history that does not hold the new range");
                 Assert.That(reads, Does.Contain(anchor.Number).And.Not.Contain(5UL), "expansion binds the batch anchor instead of the newer ready endpoint");
                 Assert.That(borrowed.FirstNumber, Is.EqualTo(1UL), "the borrowed execution snapshot stays immutable");
             }

@@ -97,7 +97,7 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public async Task NativeCanonicalHistory_ExpandEarlierOrigin_VerifiesGapAndReusesCachedSuffix([Values(3UL, 5UL)] ulong through)
+    public async Task NativeCanonicalHistory_ExpandEarlierOrigin_ReadsTheRangeAgain([Values(3UL, 5UL)] ulong through)
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
         NativeL1HeaderChain borrowed = await fixture.History.Prepare(2, fixture.Anchor(5), CancellationToken.None);
@@ -108,13 +108,31 @@ public partial class RollupXGenesisTests
         {
             Assert.That(expanded.FirstNumber, Is.Zero);
             Assert.That(expanded.Endpoint.Number, Is.EqualTo(through));
-            Assert.That(expanded.At(2), Is.SameAs(borrowed.At(2)), "already checked suffix headers are reused without decoding or copying bodies");
             Assert.That(borrowed.FirstNumber, Is.EqualTo(2UL));
             Assert.That(borrowed.Count, Is.EqualTo(4));
-            Assert.That(reads, Does.Contain(1UL));
-            Assert.That(reads, Does.Not.Contain(2UL).And.Not.Contain(4UL), "cached interior headers require no RPC reads");
-            Assert.That(fixture.History.Read().FirstNumber, Is.Zero);
-            Assert.That(fixture.History.Read().Endpoint.Number, Is.EqualTo(5UL), "historical lookback preserves checked descendants");
+            Assert.That(reads, Does.Contain(1UL).And.Contain(2UL), "upstream reuses ready history only when it holds the first header");
+            Assert.That(fixture.History.Read(), Is.SameAs(expanded), "upstream replaces ready history that does not hold the new range");
+        }
+    }
+
+    [Test]
+    public async Task NativeCanonicalHistory_ReorganizedOverlap_ReadsTheRangeAgain([Values(1UL, 3UL)] ulong forkFrom)
+    {
+        using NativeHistoryTestSource fixture = CreateHistorySource();
+        NativeL1HeaderChain borrowed = await fixture.History.Prepare(0, fixture.Anchor(4), CancellationToken.None);
+        for (ulong number = forkFrom; number <= 6; number++)
+            fixture.Headers[number] = RpcHeader(L1HeaderBytes(number, (ulong)fixture.Headers[number].Timestamp,
+                fixture.Headers[number - 1].Hash!.ValueHash256, 21, 12, Rlp.Encode(new byte[] { 7 })), 21);
+        L1Anchor anchor = fixture.Anchor(5);
+
+        NativeL1HeaderChain rebuilt = await fixture.History.Prepare(1, anchor, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(rebuilt.FirstNumber, Is.EqualTo(1UL));
+            Assert.That(rebuilt.Endpoint.Hash, Is.EqualTo(anchor.Hash.ValueHash256), "upstream reads an overlap that L1 reorganized again instead of failing");
+            Assert.That(fixture.History.Read(), Is.SameAs(rebuilt));
+            Assert.That(borrowed.Endpoint.Number, Is.EqualTo(4UL), "the borrowed snapshot stays intact");
         }
     }
 
@@ -267,28 +285,41 @@ public partial class RollupXGenesisTests
     }
 
     [Test]
-    public async Task NativeCanonicalHistory_CanceledHttpRequest_ReleasesOwnershipAfterTransportStops()
+    public async Task NativeCanonicalHistory_ConcurrentPreparation_WaitsForTheRunningOne()
     {
         using NativeHistoryTestSource fixture = CreateHistorySource();
         using CancellationTokenSource cancellation = new();
-        TaskCompletionSource blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool active = false;
+        bool blocked = false;
+        bool overlapped = false;
         fixture.WaitOnRead = async (_, token) =>
         {
-            active = true;
-            entered.SetResult();
-            try { await blocked.Task.WaitAsync(token); }
-            finally { active = false; }
+            if (cancellation.IsCancellationRequested)
+            {
+                overlapped |= blocked;
+                return;
+            }
+
+            blocked = true;
+            entered.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { blocked = false; }
         };
         Task<NativeL1HeaderChain> preparation = fixture.History.Prepare(0, fixture.Anchor(4), cancellation.Token);
         await entered.Task;
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await fixture.History.Prepare(0, fixture.Anchor(4), CancellationToken.None));
+
+        Task<NativeL1HeaderChain> waiting = fixture.History.Prepare(1, fixture.Anchor(4), CancellationToken.None);
+
+        Assert.That(waiting.IsCompleted, Is.False, "a second preparation waits for the running one instead of failing");
         cancellation.Cancel();
         await Assert.CatchAsync<OperationCanceledException>(async () => await preparation);
-        Assert.That(active, Is.False, "the real transport token must stop the request before another preparation can start");
-        fixture.WaitOnRead = null;
-        await fixture.History.Prepare(0, fixture.Anchor(4), CancellationToken.None);
+        NativeL1HeaderChain prepared = await waiting;
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(prepared.Endpoint.Number, Is.EqualTo(4UL));
+            Assert.That(fixture.History.Read(), Is.SameAs(prepared));
+            Assert.That(overlapped, Is.False, "the real transport token stops the first request before the second preparation reads");
+        }
     }
 
     [Test]
