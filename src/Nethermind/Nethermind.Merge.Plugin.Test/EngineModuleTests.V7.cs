@@ -844,9 +844,8 @@ public partial class EngineModuleTests
         }
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task ForkchoiceUpdatedV5_logs_the_three_argument_handler_once(bool wrappedForReprocessing)
+    [Test]
+    public async Task ForkchoiceUpdatedV5_logs_the_three_argument_handler_once([Values] bool wrappedForReprocessing)
     {
         TestLogger logger = new() { IsWarn = false, IsInfo = false, IsDebug = false, IsTrace = false };
         ILogManager logManager = new OneLoggerLogManager(new ILogger(logger));
