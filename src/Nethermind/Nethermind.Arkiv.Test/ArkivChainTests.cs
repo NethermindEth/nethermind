@@ -1695,6 +1695,40 @@ public class ArkivChainTests
         }
     }
 
+    [Test]
+    public void A_refused_read_leaves_a_legacy_archive_unchanged()
+    {
+        IBlockTree tree = RabdiFixture.BlockTreeOver(_tree);
+        using (ArkivChain chain = Open(blockTree: tree))
+        {
+            for (int n = 1; n <= 4; n++) chain.Execute(B(n), commit: true);
+        }
+        _db[HistoryTrackingKey] = null;
+        // After the restart the block tree is behind the recorded head 4, and the header of 3 is not there yet.
+        tree.Head.Returns(B(1));
+        _tree.Remove(B(3).Hash!);
+        using ArkivChain restarted = Open(blockTree: tree);
+        ArkivRpcModule rpc = new(restarted, tree);
+
+        ResultWrapper<JsonElement?> refused = rpc.arkiv_getEntityCount();
+        byte[]? stampAfterRefusal = _db[HistoryTrackingKey];
+        byte[]? cutoffAfterRefusal = _db[UnknownHistoryKey];
+        _tree[B(3).Hash!] = B(3);
+        tree.Head.Returns(B(4));
+        ResultWrapper<JsonElement?> past = rpc.arkiv_debugEntityExists(Keccak.Zero, "1");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(refused.ErrorCode, Is.EqualTo(-32006));
+            Assert.That(stampAfterRefusal, Is.Null, "a refused read does not rebuild the archive");
+            Assert.That(cutoffAfterRefusal, Is.Null);
+            Assert.That(past.Result.ResultType, Is.EqualTo(ResultType.Success), "the rebuild ran once the read was answerable");
+            Assert.That(past.Data?.GetBoolean(), Is.False);
+            Assert.That(_db[HistoryTrackingKey], Is.EqualTo(new byte[] { 1 }));
+            Assert.That(_db[UnknownHistoryKey], Is.Null);
+        }
+    }
+
     /// <summary>A block after <paramref name="parent"/> with no transactions: it changes nothing, so the store commits nothing for it.</summary>
     private static Block EmptyAfter(Block parent)
     {

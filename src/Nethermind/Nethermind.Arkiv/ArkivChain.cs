@@ -1250,20 +1250,30 @@ public sealed class ArkivChain : IDisposable
     /// <remarks>
     /// The callback runs under the execution lock and receives the committed store height, which is also returned, read
     /// or refused. When the canonical tip is a held block, that height is its direct parent, whose state the native store
-    /// still serves.
+    /// still serves. A refused read changes nothing: the one-time rebuild of an older database's entity history runs only
+    /// for a read that is answered, so a block tree that is briefly behind cannot fix a cutoff in the archive.
     /// </remarks>
     internal (bool Available, ulong Committed, T Result) TryReadAtCanonical<T>(Func<ulong, T> read)
     {
         lock (_lock)
         {
-            CheckUnstampedEntityHistory();
             (ulong committedNumber, Hash256 committedHash) = Head;
-            Block? canonical = _blockTree.Value.Head;
-            bool matchesCanonical = canonical?.Hash is { } canonicalHash &&
-                ((canonical.Number == committedNumber && canonicalHash == committedHash) || IsHeldChild(canonical, committedNumber, committedHash));
-            if (!matchesCanonical || AdoptionUnrecorded()) return (false, committedNumber, default!);
+            if (!IsCanonicalView(committedNumber, committedHash)) return (false, committedNumber, default!);
+            CheckUnstampedEntityHistory();
             return (true, committedNumber, read(committedNumber));
         }
+    }
+
+    /// <summary>
+    /// Whether the managed head is the canonical tip, or the parent of a canonical tip that is held over it, with no
+    /// adoption pending. The caller holds the execution lock.
+    /// </summary>
+    private bool IsCanonicalView(ulong committedNumber, Hash256 committedHash)
+    {
+        Block? canonical = _blockTree.Value.Head;
+        bool matchesCanonical = canonical?.Hash is { } canonicalHash &&
+            ((canonical.Number == committedNumber && canonicalHash == committedHash) || IsHeldChild(canonical, committedNumber, committedHash));
+        return matchesCanonical && !AdoptionUnrecorded();
     }
 
     /// <summary>
