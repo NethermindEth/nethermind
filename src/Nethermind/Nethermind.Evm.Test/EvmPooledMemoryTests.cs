@@ -1013,7 +1013,7 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
     }
 
     [Test]
-    public void Initcode_from_inline_memory_is_already_padded([Values(0, EvmPooledMemory.InlineCapacity)] int offset)
+    public void Create_frame_owns_its_padded_initcode([Values(0, EvmPooledMemory.InlineCapacity)] int offset)
     {
         using EvmFrameMemory owner = new();
         EvmPooledMemory memory = new(owner);
@@ -1024,9 +1024,10 @@ public class EvmPooledMemoryTests : EvmMemoryTestsBase
             bool loaded = CodeInfo.TryLoadInitCode(ref memory, (UInt256)offset, (UInt256)expected.Length, 1, out ReadOnlyMemory<byte> initCode);
             bool padded = ExecutableCodeMemory.TryGetExecutionBuffer(initCode, out byte[]? buffer);
             CodeInfo code = CodeInfo.ForInitCode(initCode, 1);
+            bool overwritten = memory.TrySaveByte((UInt256)offset, (byte)~expected[0]);
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(saved && loaded, Is.True);
+                Assert.That(saved && loaded && overwritten, Is.True);
                 Assert.That(padded, Is.EqualTo(offset == 0));
                 Assert.That(code.ExecutionCodeSpan.SequenceEqual(expected), Is.True);
                 if (buffer is not null)

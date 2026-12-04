@@ -41,8 +41,26 @@ public sealed partial class CodeInfo
                 : code;
     }
 
-    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth) => new(initCode);
+    private CodeInfo(byte[] executionBuffer, int codeLength)
+    {
+        _code = executionBuffer;
+        _codeLength = codeLength;
+        _analyzer = new JumpDestinationAnalyzer(this);
+    }
 
+    internal static partial CodeInfo ForInitCode(ReadOnlyMemory<byte> initCode, int callDepth)
+    {
+        if (initCode.IsEmpty) return new CodeInfo(initCode);
+
+        // A creation frame is about to execute this code. Own the padded bytes before publishing the frame.
+        byte[] executionBuffer = ExecutableCodeMemory.TryGetExecutionBuffer(initCode, out byte[]? padded)
+            ? padded
+            : CreatePaddedCode(initCode.Span);
+        return new CodeInfo(executionBuffer, initCode.Length);
+    }
+
+    // Keep the memory load and inline-copy setup out of each fork's CREATE handler.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal static partial bool TryLoadInitCode(ref EvmPooledMemory memory, in UInt256 location, in UInt256 length, int callDepth, out ReadOnlyMemory<byte> initCode) =>
         memory.TryLoadOwned(in location, in length, out initCode, forExecution: true);
 
